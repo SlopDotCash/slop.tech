@@ -22,7 +22,10 @@ schema Release {
   approval?: Approval
   production?: Production
 }
-schema ReadHosting { release?: Release }
+schema ReadHosting {
+  publication?: "unavailable" | "platform" | "platformAndCustom"
+  release?: Release
+}
 const Nonempty = Schema.String.check(Schema.isMinLength(1))
 schema RecordValue { type: "CNAME" | "TXT"; name: Nonempty; value: Nonempty }
 schema CustomDomain {
@@ -75,11 +78,12 @@ export function watchHosting(project: ReleaseProject) {
       const reply = callTool("hosting_readHosting", project) catch () => undefined
       if (reply === undefined) return [undefined, "retry"] as const
       if (reply.kind !== "done") return [undefined, "idle"] as const
-      const release = Option.getOrUndefined(Schema.decodeUnknownOption(ReadHosting)(reply.value))?.release
+      const hosting = Option.getOrUndefined(Schema.decodeUnknownOption(ReadHosting)(reply.value))
+      const release = hosting?.release
       const domain = Option.getOrUndefined(Schema.decodeUnknownOption(DomainInfoSchema)(reply.value))
       const approval = release?.approval
       const publishing = approval?.status === "publishing" && !sameRelease(release?.production, approval)
-      return [{ release, domain }, publishing ? "publishing" : "idle"] as const
+      return [{ publication: hosting?.publication, release, domain }, publishing ? "publishing" : "idle"] as const
     })
   })
 }

@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 import { ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, readSurplusMessage, surplusModel } from "@vc/kit"
-import type { Endpoints, OrgId, ProjectId } from "@vc/kit"
+import type { Endpoints, IdemKey, OrgId, ProjectId } from "@vc/kit"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
 import type { GeneratedAppFile } from "./scaffold.ts"
 import starter from "./starter.json" with { type: "json" }
@@ -23,6 +23,11 @@ interface Workspace {
   readonly thread: string
   readonly branch: string
   readonly sandboxId?: string
+}
+
+interface EditorOperation {
+  readonly operationId: IdemKey
+  readonly canPublish: boolean!!
 }
 
 export interface WorkspaceExecInput extends Workspace {
@@ -48,9 +53,9 @@ export service ChatProviders {
   coordinate(prompt: string, attachments?: ReadonlyArray<PromptAttachment>, model?: string, system?: string): LlmReply!{ readonly retryable: boolean }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
   dispatchHarness(vendor: "codex" | "grok", prompt: string, threadKey: string): HarnessDispatch!{ readonly retryable: boolean }
-  executeWorkspace(input: WorkspaceExecInput): WorkspaceExecResult!{ readonly retryable: boolean }
-  rebaseBranch(input: WorkspaceMergeInput): WorkspaceExecResult!{ readonly retryable: boolean }
-  mergeBranch(input: WorkspaceMergeInput): WorkspaceMergeResult!{ readonly retryable: boolean }
+  executeWorkspace(input: WorkspaceExecInput & EditorOperation): WorkspaceExecResult!{ readonly retryable: boolean }
+  rebaseBranch(input: WorkspaceMergeInput & EditorOperation): WorkspaceExecResult!{ readonly retryable: boolean }
+  mergeBranch(input: WorkspaceMergeInput & EditorOperation): WorkspaceMergeResult!{ readonly retryable: boolean }
 }
 
 schema RefsResponse {
@@ -63,19 +68,23 @@ schema HarnessResponse {
   status?: string
 }
 
+const Sandbox = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^bx_[23456789abcdefghjkmnpqrstuvwxyz]{8}$/)),
+  name: Schema.NonEmptyString,
+  state: Schema.NonEmptyString,
+})
 schema BoatSandboxReply {
-  id?: string
-  state?: string
-  sandbox?: {
-    id?: string
-    state?: string
-  }
+  ok: true
+  type: "sandbox.created" | "sandbox.info"
+  sandbox: Sandbox
 }
+type Editor = { readonly sandbox: typeof Sandbox.Type; readonly created: boolean }
+type Publication = EditorOperation & (WorkspaceExecInput | (WorkspaceMergeInput & { readonly operation: "merge" | "rebase" }))
 
 schema BoatCommandReply {
-  ok?: boolean
-  type?: string
-  commandId?: string
+  ok: boolean
+  type: string
+  commandId: string
   success: boolean
   exitCode: number | null
   timedOut?: boolean
@@ -99,6 +108,12 @@ interface ProviderFailure {
 
 const retryable = { retryable: true } as const
 const terminal = { retryable: false } as const
+schema Creating { code: "idempotency_in_progress" }
+
+effect function editorRequest<A>(request: A!ProviderFailure!HttpClient.HttpClient) {
+  const bounded = Effect.timeoutOrElse(request, { duration: "10 seconds", orElse: () => Effect.fail(retryable) })
+  return try Effect.retry(bounded, { times: 2, schedule: Schedule.exponential("250 millis"), while: (failure) => failure.retryable })
+}
 
 function trimSlash(url: string): string {
   return url.endsWith("/") ? url.slice(0, -1) : url
@@ -110,16 +125,21 @@ effect function postJson(url: string, headers: Readonly<Record<string, string>>,
   for (const [k, v] of Object.entries(headers)) req = HttpClientRequest.setHeader(req, k, v)
   const response = HttpClient.execute(req) catch effect () => { throw retryable }
   if (response.status === 402) throw { retryable: false, paymentRequired: true }
+  if (response.status === 409 && headers["idempotency-key"]) {
+    const reason = response.json catch () => undefined
+    throw Schema.is(Creating)(reason) ? retryable : terminal
+  }
   if (response.status >= 500 || response.status === 429 || response.status === 408 || response.status === 404) throw retryable
   if (response.status >= 400) throw terminal
   return response.json catch effect () => { throw retryable }
 }
 
-effect function getJson(url: string, headers: Readonly<Record<string, string>>): unknown!{ readonly retryable: boolean }!HttpClient.HttpClient {
+effect function getJson(url: string, headers: Readonly<Record<string, string>>, allowMissing = false): unknown!{ readonly retryable: boolean }!HttpClient.HttpClient {
   if (url === "" || (!url.startsWith("http://") && !url.startsWith("https://"))) throw retryable
   let req = HttpClientRequest.get(url)
   for (const [k, v] of Object.entries(headers)) req = HttpClientRequest.setHeader(req, k, v)
   const response = HttpClient.execute(req) catch effect () => { throw retryable }
+  if (allowMissing && response.status === 404) return undefined
   if (response.status >= 500 || response.status === 429 || response.status === 408 || response.status === 404) throw retryable
   if (response.status >= 400) throw terminal
   return response.json catch effect () => { throw retryable }
@@ -148,14 +168,47 @@ function buildCoordinateBlocks(prompt: string, attachments: ReadonlyArray<Prompt
   return blocks
 }
 
-function sandboxFromReply(parsed: typeof BoatSandboxReply.Type): { readonly id: string; readonly state: string } {
-  const id = parsed.sandbox?.id ?? parsed.id ?? ""
-  const state = parsed.sandbox?.state ?? parsed.state ?? "provisioning"
-  return { id, state }
+function finishedCommand(raw: unknown) {
+  const parsed = Schema.decodeUnknownOption(BoatCommandReply)(raw)
+  if (Option.isNone(parsed)) return undefined
+  const { ok, type, commandId, stdout, stderr, success, exitCode, signal, ...failures } = parsed.value
+  if (!ok || type !== "command.finished" || !commandId.trim() || signal != null || Object.values(failures).some(Boolean)) return undefined
+  return { stdout, stderr, success, exitCode }
 }
+
+const editorPath = 'export PATH="$PWD/.slop-editor/bin:$PATH"'
+const editorBootstrap = [
+  "set -eu",
+  editorPath,
+  'slop_admin() { if test "$(id -u)" = 0; then "$@"; else sudo -n "$@"; fi; }',
+  'if git --version >/dev/null 2>&1; then case "$(node --version 2>/dev/null || true)" in v26.*) exit 0 ;; esac; fi',
+  'for tool in git curl tar gzip sha256sum; do',
+  '  if command -v "$tool" >/dev/null && test -s /etc/ssl/certs/ca-certificates.crt; then continue; fi',
+  '  slop_admin apt-get update -q',
+  '  slop_admin env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git curl tar gzip coreutils',
+  '  break',
+  'done',
+  'git --version',
+  'case "$(node --version 2>/dev/null || true)" in v26.*) exit 0 ;; esac',
+  'case $(uname -m) in',
+  '  x86_64) arch=x64; digest=a7511cc4a13d9812d011c6a2315dabf4623f6288654085ace80167fb8c7f614b ;;',
+  '  aarch64|arm64) arch=arm64; digest=16811f474204e9edf6958f9528b67895feaea26f0fa582a1bf27850b5354fbd9 ;;',
+  '  *) exit 1 ;;',
+  'esac',
+  'mkdir -p .slop-editor/bin',
+  'work="$(mktemp -d "$PWD/.slop-editor/install.XXXXXXXX")"',
+  'trap \'rm -rf "$work"\' EXIT',
+  'cd "$work"',
+  'curl --fail --silent --show-error --location --proto =https --proto-redir =https "https://github.com/actions/node-versions/releases/download/26.13.0-41378513395/node-26.13.0-linux-$arch.tar.gz" -o node.tar.gz',
+  'printf "%s  node.tar.gz\\n" "$digest" | sha256sum --check --strict',
+  'tar -xzf node.tar.gz ./bin/node',
+  'test "$(./bin/node --version)" = "v26.13.0"',
+  'mv ./bin/node ../bin/node',
+].join("\n")
 
 const gitSetup = [
   "set -eu",
+  editorPath,
   'work="$(mktemp -d)"',
   'trap \'rm -rf "$work"\' EXIT',
   'cd "$work"',
@@ -271,43 +324,62 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     ...(boatKey === "" ? {} : { authorization: `Bearer ${boatKey}` }),
   }
 
-  effect function ensureBoatSandbox(name: string, existingId?: string): string!ProviderFailure!HttpClient.HttpClient {
-    if (existingId !== undefined && existingId !== "") {
-      const checkRaw = getJson(`${boatBase}/sandboxes/${encodeURIComponent(existingId)}`, boatHeaders) catch () => undefined
-      if (checkRaw !== undefined) {
-        const checked = Schema.decodeUnknownOption(BoatSandboxReply)(checkRaw)
-        if (Option.isSome(checked)) {
-          const info = sandboxFromReply(checked.value)
-          if (info.id === existingId && info.state === "ready") return info.id
-        }
-      }
-    }
-    const createdRaw = try postJson(`${boatBase}/sandboxes`, boatHeaders, { name, type: "default", ttlSeconds: 600, noEnv: true })
-    const createdParsed = Schema.decodeUnknownEffect(BoatSandboxReply)(createdRaw) catch effect () => { throw retryable }
-    const info = sandboxFromReply(createdParsed)
-    if (info.id === "") throw retryable
-    let ready = info.state === "ready"
-    for (let attempt = 0; attempt < 100 && !ready; attempt += 1) {
-      try sleep("100 millis")
-      const statusRaw = getJson(`${boatBase}/sandboxes/${encodeURIComponent(info.id)}`, boatHeaders) catch () => undefined
-      if (statusRaw !== undefined) {
-        const statusParsed = Schema.decodeUnknownOption(BoatSandboxReply)(statusRaw)
-        if (Option.isSome(statusParsed)) {
-          const status = sandboxFromReply(statusParsed.value)
-          ready = status.id === info.id && status.state === "ready"
-        }
-      }
-    }
-    if (!ready) throw retryable
-    return info.id
+  const sandboxes = `${boatBase}/sandboxes`
+  const repoAuth = { authorization: `Bearer ${artifactsToken}` }
+  const nsUrl = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/artifacts/namespaces/${encodeURIComponent(artifactsNamespace)}`
+
+  effect function readSandbox(id: string) {
+    if (!Schema.is(Sandbox.fields.id)(id)) throw terminal
+    const raw = try editorRequest(getJson(`${sandboxes}/${id}`, boatHeaders, true))
+    if (raw === undefined) return undefined
+    const reply = Schema.decodeUnknownEffect(BoatSandboxReply)(raw) catch effect () => { throw terminal }
+    if (reply.type !== "sandbox.info" || reply.sandbox.id !== id) throw terminal
+    return reply.sandbox
   }
 
-  effect function artifactsRemoteFor(org: string, project: string): ({ readonly remote: string; readonly token: string } | undefined)!!HttpClient.HttpClient {
+  effect function editorFor(input: Workspace & EditorOperation): Editor!ProviderFailure!HttpClient.HttpClient {
+    const name = `slop-${input.org}-${input.project}-${input.thread}`
+    if (input.sandboxId) {
+      const prior = try readSandbox(input.sandboxId)
+      const abbreviated = `thr-${input.thread.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 28)}`
+      if (prior && prior.name !== abbreviated) {
+        if (prior.name !== name) throw terminal
+        if (!["archived", "archiving", "error"].includes(prior.state)) return { sandbox: prior, created: false }
+      }
+    }
+    const headers = { ...boatHeaders, "idempotency-key": `editor:${input.operationId}` }
+    const raw = try editorRequest(postJson(sandboxes, headers, { name, type: "default", ttlSeconds: 600, noEnv: true }))
+    const reply = Schema.decodeUnknownEffect(BoatSandboxReply)(raw) catch effect () => { throw terminal }
+    if (reply.type !== "sandbox.created" || reply.sandbox.name !== name) throw terminal
+    return { sandbox: reply.sandbox, created: true }
+  }
+
+  effect function waitForEditor(editor: Editor) {
+    let current = editor.sandbox
+    for (let attempt = 0; ; attempt += 1) {
+      if (["ready", "idle", "running"].includes(current.state)) return true
+      if (!["provisioning", "provisioned", "cloning"].includes(current.state)) return false
+      try sleep(attempt === 0 ? "100 millis" : "1 second")
+      const refreshed = try readSandbox(current.id)
+      if (!refreshed || refreshed.name !== current.name) return false
+      current = refreshed
+    }
+  }
+
+  effect function deleteSandbox(id: string) {
+    const req = HttpClientRequest.setHeaders(HttpClientRequest.delete(`${sandboxes}/${id}`), {
+      ...boatHeaders, "x-ascii-confirm-delete": id,
+    })
+    const response = HttpClient.execute(req) catch effect () => { throw retryable }
+    if (response.status !== 404 && (response.status < 200 || response.status >= 300)) {
+      throw response.status >= 500 || response.status === 408 || response.status === 429 ? retryable : terminal
+    }
+  }
+
+  effect function artifactsRemoteFor(org: string, project: string) {
     if (artifactsBase === "" || cfAccountId === "" || artifactsToken === "") return undefined
     const repo = artifactsRepoName({ org: org as OrgId, project: project as ProjectId })
-    const nsUrl = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/artifacts/namespaces/${encodeURIComponent(artifactsNamespace)}`
-    const auth = { authorization: `Bearer ${artifactsToken}` }
-    const repoRaw = getJson(`${nsUrl}/repos/${encodeURIComponent(repo)}`, auth) catch () => undefined
+    const repoRaw = editorRequest(getJson(`${nsUrl}/repos/${encodeURIComponent(repo)}`, repoAuth)) catch () => undefined
     if (repoRaw === undefined) return undefined
     const repoParsed = Schema.decodeUnknownOption(ArtifactsRepoReply)(repoRaw)
     if (Option.isNone(repoParsed) || repoParsed.value.result.name !== repo) return undefined
@@ -315,54 +387,50 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const api = Effect.try(() => new URL(artifactsBase)) catch () => undefined
     if (remote === undefined || api === undefined || remote.username || remote.password || remote.search || remote.hash) return undefined
     const origin = api.hostname === "api.cloudflare.com" ? `https://${cfAccountId.toLowerCase()}.artifacts.cloudflare.net` : api.origin
-    if (remote.origin !== origin) return undefined
-    const tokenRaw = postJson(`${nsUrl}/tokens`, auth, { repo, scope: "write", ttl: 300 }) catch () => undefined
-    const tokenParsed = Schema.decodeUnknownOption(ArtifactsTokenReply)(tokenRaw)
-    if (Option.isNone(tokenParsed) || tokenParsed.value.result.scope !== "write") return undefined
-    return { remote: remote.href, token: tokenParsed.value.result.plaintext }
+    return remote.origin === origin ? { name: repo, remote: remote.href } : undefined
   }
 
-  effect function publish(input: WorkspaceExecInput | (WorkspaceMergeInput & { readonly operation: "merge" | "rebase" })): WorkspaceExecResult!!HttpClient.HttpClient {
-    if (!boatKey || !boatBase) return { pushed: false, message: "Build machines are not configured. Ask your administrator to connect Boat and retry." }
-    if (input.branch !== `thread/${input.thread}`) return { pushed: false, message: "The workspace branch does not match the thread. Reopen the thread and retry." }
-    const repo = try artifactsRemoteFor(input.org, input.project)
-    if (repo === undefined) return { pushed: false, message: "Could not access the project repository. Check repository permissions and retry." }
-    const name = `thr-${input.thread.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 28) || "work"}`
-    const sandbox = ensureBoatSandbox(name, input.sandboxId) catch (failure) => failure
-    if (typeof sandbox !== "string") {
-      const message = sandbox.paymentRequired
-        ? "Boat declined the build. Ask your administrator to check the plan and build credits, then retry."
-        : "Could not start a build machine. Check Boat availability and retry."
-      return { pushed: false, message }
+  const missingRepo = { pushed: false as const, message: "Could not access the project repository. Check repository permissions and retry." }
+  const noEditor = { pushed: false as const, message: "Could not start a build machine. Check Boat availability and retry." }
+
+  effect function execute(editor: Editor, input: Publication, repo: { readonly name: string; readonly remote: string }): WorkspaceExecResult!!HttpClient.HttpClient {
+    const ready = Effect.timeout(waitForEditor(editor), "60 seconds") catch () => false
+    if (!ready) return noEditor
+    const sandbox = editor.sandbox.id
+    const endpoint = `${sandboxes}/${sandbox}/commands`
+    if (editor.created) {
+      const setup = Effect.timeout(postJson(endpoint, boatHeaders, { command: editorBootstrap, timeoutSeconds: 180 }), "190 seconds") catch () => undefined
+      const installed = finishedCommand(setup)
+      if (!installed?.success || installed.exitCode !== 0) {
+        return { pushed: false, message: "Could not prepare Git and Node on the build machine. Retry with a fresh machine." }
+      }
     }
+    const tokenRaw = Effect.timeout(postJson(`${nsUrl}/tokens`, repoAuth, { repo: repo.name, scope: "write", ttl: 300 }), "10 seconds") catch () => undefined
+    const token = Schema.decodeUnknownOption(ArtifactsTokenReply)(tokenRaw)
+    if (Option.isNone(token) || token.value.result.scope !== "write") return missingRepo
+    if (!(try input.canPublish)) return { pushed: false, message: "Work stopped before publishing. Check the project and billing status before retrying." }
     const writing = "files" in input
     const rebasing = !writing && input.operation === "rebase"
-    const execRaw = postJson(
-      `${boatBase}/sandboxes/${encodeURIComponent(sandbox)}/commands`,
-      boatHeaders,
-      {
-        command: writing ? writeFilesScript : rebasing ? rebaseScript : mergeScript,
-        timeoutSeconds: 120,
-        ...(writing ? { stdin: JSON.stringify({ files: input.files, starter, previousEntry: input.previousEntry }) } : {}),
-        env: {
-          SLOP_REPO_URL: repo.remote,
-          SLOP_REPO_AUTH: repo.token,
-          SLOP_BRANCH: input.branch,
-          GIT_TERMINAL_PROMPT: "0",
-          ...(writing ? { SLOP_MESSAGE: input.commitMessage } : { SLOP_SHA: input.sha }),
-        },
+    const execRaw = Effect.timeout(postJson(endpoint, boatHeaders, {
+      command: writing ? writeFilesScript : rebasing ? rebaseScript : mergeScript,
+      timeoutSeconds: 120,
+      ...(writing ? { stdin: JSON.stringify({ files: input.files, starter, previousEntry: input.previousEntry }) } : {}),
+      env: {
+        SLOP_REPO_URL: repo.remote,
+        SLOP_REPO_AUTH: token.value.result.plaintext,
+        SLOP_BRANCH: input.branch,
+        GIT_TERMINAL_PROMPT: "0",
+        ...(writing ? { SLOP_MESSAGE: input.commitMessage } : { SLOP_SHA: input.sha }),
       },
-    ) catch () => undefined
-    const parsed = Schema.decodeUnknownOption(BoatCommandReply)(execRaw)
-    if (Option.isSome(parsed)) {
-      const { ok, type, commandId, stdout, stderr, success, exitCode, signal, ...failures } = parsed.value
+    }), "130 seconds") catch () => undefined
+    const command = finishedCommand(execRaw)
+    if (command) {
+      const { stdout, stderr, success, exitCode } = command
       const sha = stdout?.trim().split("\n").at(-1)?.trim()
-      const finished = ok !== false && (type === undefined || type === "command.finished") && commandId?.trim() !== "" &&
-        signal == null && !Object.values(failures).some(Boolean)
-      if (finished && success && exitCode === 0 && Schema.is(SourceRevisionSchema.fields.sha)(sha)) {
+      if (success && exitCode === 0 && Schema.is(SourceRevisionSchema.fields.sha)(sha)) {
         return { pushed: true, sha, sandboxId: sandbox }
       }
-      if (finished && !success && !writing && (exitCode === 1 || exitCode === 128) && /CONFLICT|Automatic merge failed|refusing to merge unrelated histories/i.test(`${stdout}\n${stderr}`)) {
+      if (!success && !writing && (exitCode === 1 || exitCode === 128) && /CONFLICT|Automatic merge failed|refusing to merge unrelated histories/i.test(`${stdout}\n${stderr}`)) {
         return { pushed: false, conflict: true, message: rebasing
           ? "This branch and main changed the same files. Git stopped the rebase and left both branches unchanged. How should I reconcile the changes?"
           : "Merge conflict detected. Rebase the thread on main and retry." }
@@ -375,6 +443,25 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
         ? "Could not confirm a push to the project repository. Check branch access and retry."
         : "Could not confirm a merge to main. Check the branches in the project repository.",
     }
+  }
+
+  effect function publish(input: Publication): WorkspaceExecResult!!HttpClient.HttpClient {
+    if (!boatKey || !boatBase) return { pushed: false, message: "Build machines are not configured. Ask your administrator to connect Boat and retry." }
+    if (input.branch !== `thread/${input.thread}`) return { pushed: false, message: "The workspace branch does not match the thread. Reopen the thread and retry." }
+    const repo = try artifactsRemoteFor(input.org, input.project)
+    if (repo === undefined) return missingRepo
+    return Effect.acquireUseRelease(
+      editorFor(input),
+      (editor) => execute(editor, input, repo),
+      (editor, exit) => effect {
+        const pushed = Exit.isSuccess(exit) && exit.value.pushed
+        if (pushed ? "operation" in input && input.operation === "merge" : editor.created) {
+          editorRequest(deleteSandbox(editor.sandbox.id)) catch () => undefined
+        }
+      },
+    ) catch (failure) => failure.paymentRequired
+      ? { pushed: false as const, message: "Boat declined the build. Ask your administrator to check the plan and build credits, then retry." }
+      : noEditor
   }
 
   return Layer.succeed(ChatProviders, {

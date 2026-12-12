@@ -566,8 +566,11 @@ After confirmation, the wallet refuses further live quotes and
 orders, including quotes obtained earlier for another project.
 
 One order at a time can hold this wallet's money. New quotes wait while
-an order holds funds. The full amount has to fit
-the paid balance and both caps. Trial credit, included usage and automatic
+an order holds funds. The full amount has to fit the paid balance and
+both caps. Before asking for a top-up or a passkey, check that the original
+Stripe payments cover the paid balance and that the price fits both caps.
+Adding funds cannot repair a missing payment record or raise a cap.
+Trial credit, included usage and automatic
 top-ups cannot fund the order. Only the provider's confirmed registration
 settles it. A definitive failure restores exactly the hold. An unknown result
 keeps it reserved for reconciliation. Replaying an order never buys another

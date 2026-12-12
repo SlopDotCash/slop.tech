@@ -1,0 +1,100 @@
+// spec/chat/index.md, "Story: Attach files to a prompt or message"
+import type { R2Bucket } from "@cloudflare/workers-types"
+import { chat, defaultEncodingFor, validateAttachmentBatch, type AttachmentReader, type PromptAttachmentInput } from "@vc/chat"
+import type { CellRef, Command, ToolError } from "@vc/kit"
+
+module codec {
+  import { Buffer } from "node:buffer"
+  import { createHash } from "node:crypto"
+
+  /** @throws {never} */
+  export function sha256(data: string | Uint8Array): string {
+    return createHash("sha256").update(data).digest("hex")
+  }
+
+  /** @throws {never} */
+  export function checkedBytes(content: string, encoding: "utf8" | "base64", size: number): Uint8Array | undefined {
+    if (encoding === "base64" ? content.length !== Math.ceil(size / 3) * 4 : content.length > size) return undefined
+    const data = Buffer.from(content, encoding)
+    return data.length === size && data.toString(encoding) === content ? data : undefined
+  }
+
+  /** @throws {never} */
+  export function encoded(data: ArrayBuffer, encoding: "utf8" | "base64"): string {
+    return Buffer.from(data).toString(encoding)
+  }
+}
+
+import { checkedBytes, encoded, sha256 } from codec
+
+type Thread = Extract<CellRef, { kind: "thread" }>
+type Bucket = Pick<R2Bucket, "put" | "get">
+type Message = { readonly attachments?: ReadonlyArray<PromptAttachmentInput> }
+const acceptsFiles = new Set(["chat_attachFile", "chat_startThread", "chat_steer", "chat_answer", "chat_addToGoal"])
+const digest = /^[0-9a-f]{64}$/
+const invalid = { kind: "NotAnInput", issues: "Invalid prompt attachment or digest" } as const
+const unavailable = { kind: "Rejected", event: "attachmentStorageUnavailable" } as const
+
+function isBucket(value: unknown): value is Bucket {
+  return typeof value === "object" && value !== null && "put" in value && typeof value.put === "function" &&
+    "get" in value && typeof value.get === "function"
+}
+
+function objectKey(cell: Thread, hash: string): string {
+  return `chat/v1/${sha256(cell.org)}/${sha256(cell.project)}/${sha256(cell.thread)}/${hash}`
+}
+
+export effect function stageAttachments(storage: unknown, cell: CellRef, command: Command): Command!ToolError {
+  if (cell.kind !== "thread" || command.kind !== "tool" || !acceptsFiles.has(command.tool)) return command
+  const tool = chat.tools.find((candidate) => candidate.instance.fullName === command.tool)
+  if (!tool) throw invalid
+  const parsed = Schema.decodeUnknownOption(tool.input as Schema.Codec<unknown>)(command.input)
+  if (Option.isNone(parsed)) throw invalid
+  const single = command.tool === "chat_attachFile"
+  const files = single ? [parsed.value as PromptAttachmentInput] : (parsed.value as Message).attachments
+  if (!files?.length) return { ...command, input: parsed.value }
+  if (command.acting.principal.kind !== "person" || command.acting.org !== cell.org) {
+    throw { kind: "Rejected" as const, event: "attachFile" }
+  }
+  const batch = validateAttachmentBatch(files)
+  if (!batch.ok) throw invalid
+  if (!isBucket(storage)) throw unavailable
+  const staged: Array<PromptAttachmentInput> = []
+  const seen = new Set<string>()
+  const uploads = new Map<string, Uint8Array>()
+  for (const file of batch.attachments) {
+    const { id, name, mimeType, kind, bytes, encoding, content } = file
+    if (!encoding || encoding !== defaultEncodingFor(kind, mimeType) || name.length > 255 || id.length > 512 ||
+        mimeType.length > 255 || seen.has(id) || (file.sha256 !== undefined && !digest.test(file.sha256))) throw invalid
+    seen.add(id)
+    const fields = { ...(single && !files[0]?.id?.trim() ? {} : { id }), name, mimeType, bytes, encoding }
+    if (content === undefined) {
+      if (single || !file.sha256) throw invalid
+      staged.push({ ...fields, sha256: file.sha256 })
+      continue
+    }
+    const data = checkedBytes(content, encoding, bytes)
+    if (!data) throw invalid
+    const hash = sha256(data)
+    if (file.sha256 !== undefined && file.sha256 !== hash) throw invalid
+    uploads.set(hash, data)
+    staged.push({ ...fields, sha256: hash, stored: true })
+  }
+  for (const [hash, data] of uploads) {
+    const stored = Effect.tryPromise(() => storage.put(objectKey(cell, hash), data, { sha256: hash })) catch () => undefined
+    if (!stored || stored.size !== data.length) throw unavailable
+  }
+  const input = single
+    ? { org: cell.org, project: cell.project, thread: cell.thread, ...staged[0] }
+    : { ...parsed.value as Message, attachments: staged }
+  return { ...command, input }
+}
+
+export const attachmentReader = (storage: unknown): AttachmentReader => (cell, file) => effect {
+  if (!isBucket(storage) || !digest.test(file.sha256) || !file.encoding) return undefined
+  const object = Effect.tryPromise(() => storage.get(objectKey(cell, file.sha256))) catch () => undefined
+  if (!object || object.size !== file.bytes) return undefined
+  const bytes = Effect.tryPromise(() => object.arrayBuffer()) catch () => undefined
+  if (!bytes || bytes.byteLength !== file.bytes || sha256(new Uint8Array(bytes)) !== file.sha256) return undefined
+  return encoded(bytes, file.encoding)
+}

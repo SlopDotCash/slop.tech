@@ -27,6 +27,7 @@ export const routes = {
   "/connect": { place: "connect", shell: "public", who: "anyone", title: "Use your agent", watches: [] },
   "/start": { place: "start", shell: "public", who: "anyone", title: "Connect your agent", watches: [] },
   "/signin": { place: "signin", shell: "public", who: "anyone", title: "Sign in", watches: [] },
+  "/signin/consent": { place: "signin", shell: "public", who: "anyone", title: "Connect an agent", watches: [] },
   "/r/:link": { place: "review", shell: "bare", who: "reviewer", title: "Review", watches: ["project › review"] },
   "/approve/:ask": { place: "approve", shell: "bare", who: "person", title: "Approve", watches: ["org › approvals"] },
   "/:org": { place: "projects", shell: "org", who: "person", title: "Projects", watches: ["org › billing", "D1 projects of the org"] },
@@ -223,7 +224,10 @@ const addressOf = (to: string): Address => {
   return { pathname, search, hash }
 }
 
-const signinOnly = (route: Route | undefined) => route?.place === "signin" && !route.query.has("user_code") && !route.query.has("code") && !route.query.has("device")
+export const isConsentRoute = (route: Route) => route.pattern === "/signin/consent" ||
+  (route.pattern === "/signin" && (route.query.has("sig") || route.query.has("client_id")))
+
+const signinOnly = (route: Route | undefined) => route?.place === "signin" && !isConsentRoute(route) && !route.query.has("user_code") && !route.query.has("code") && !route.query.has("device")
 
 export type Awaited = { readonly fact: "running" | "sections"; readonly org: string; readonly project: string } | { readonly fact: "home" }
 

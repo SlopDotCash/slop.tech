@@ -88,7 +88,7 @@ const corsHeaders = (req: IncomingMessage): Record<string, string> => ({
   "access-control-allow-origin": req.headers.origin ?? "*",
   "access-control-allow-credentials": "true",
   "access-control-allow-methods": "GET, POST, OPTIONS",
-  "access-control-allow-headers": "content-type, idempotency-key, x-csrf-token, x-vibecloud-ask, accept",
+  "access-control-allow-headers": "content-type, idempotency-key, x-csrf-token, x-vibecloud-ask, x-slop-person, accept",
 })
 
 const writeJson = (req: IncomingMessage, res: ServerResponse, status: number, body: unknown) => {
@@ -112,6 +112,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const claimed = new Set<string>()
   const decisions: Array<{ readonly path: string; readonly body: Record<string, unknown> }> = []
   const signInReturns: Array<unknown> = []
+  const resume = "R".repeat(32)
+  let pendingConsent: string | undefined
+  let invalidCallback = false
   const checkoutUrl = "https://checkout.stripe.com/g/pay/cs_test_wallet"
   let checkoutAsk = ids.make("AskId")
   let domainOrder = ids.make("IdemKey")
@@ -497,6 +500,28 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       if (path === "/auth/oauth2/public-client" && signedIn && url.searchParams.get("client_id") === "cli") {
         return writeJson(req, res, 200, { client_id: "cli", client_name: "Slop CLI on MacBook Air" })
       }
+      if (path === "/auth/oauth2/consent-request") {
+        const body = await readJsonBody(req)
+        const query = body.resume === resume ? pendingConsent : body.query
+        if (typeof query !== "string" || !["signed", "renewed", "redirect", "switched"].includes(new URLSearchParams(query).get("sig") ?? "")) {
+          return writeJson(req, res, 400, {})
+        }
+        if (signedIn) return writeJson(req, res, 200, { query, person: "mara" })
+        pendingConsent = query
+        return writeJson(req, res, 200, { resume })
+      }
+      if (path === "/auth/oauth2/consent") {
+        const body = await readJsonBody(req)
+        if (!signedIn || req.headers["x-slop-person"] !== "mara" || typeof body.oauth_query !== "string") return writeJson(req, res, 403, {})
+        decisions.push({ path, body })
+        const params = new URLSearchParams(body.oauth_query)
+        const callback = new URL(params.get("redirect_uri") ?? "")
+        callback.searchParams.set("iss", `${baseUrl}/auth`)
+        callback.searchParams.set("state", params.get("state") ?? "")
+        callback.searchParams.set(body.accept ? "code" : "error", body.accept ? "protected" : "access_denied")
+        if (invalidCallback) callback.hostname = "other.example"
+        return writeJson(req, res, 200, { redirect: true, url: callback.href })
+      }
       if (req.method === "POST" && (path === "/auth/device/approve" || path === "/auth/device/deny")) {
         const body = await readJsonBody(req)
         decisions.push({ path, body })
@@ -589,6 +614,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 200, { kind: "done", seq, value: { state, metadata, platform: target, deviceAvailable: key !== "android" } })
         }
 
+        if (options.checkoutOrg && tool === "hosting_readHosting" && body.org === options.checkoutOrg && body.project === domainProject) {
+          return writeJson(req, res, 200, { kind: "done", seq, value: {
+            publication: "platformAndCustom",
+            app: { domain: "NoDomain", hostname: "", paused: false, stopped: false },
+            customDomainsAvailable: false, quotes: {},
+          } })
+        }
         if (options.publishRelease && tool === "hosting_readHosting") {
           if (releaseRead === "drop-next") {
             releaseRead = "dropped"
@@ -839,6 +871,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     baseUrl,
     toolCalls,
     decisions,
+    invalidateCallback: () => { invalidCallback = true },
     signInReturns,
     checkoutUrl,
     domainOrder: () => domainOrder,
@@ -894,6 +927,7 @@ const fakePasskeyRegistration = () => Promise.resolve({
 
 async function mountLoopback(to: string, options: LoopbackOptions = {}) {
   const srv = await startLoopbackServer(options)
+  const redirects: string[] = []
   const stepUps: Array<string> = []
   const pageErrors: Array<string> = []
   const consoleTarget = Reflect.get(globalThis, "console") as { error: (...args: ReadonlyArray<unknown>) => void }
@@ -906,7 +940,7 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
   window.addEventListener("error", onWindowError)
 
   const layer = Layer.mergeAll(
-    makeHttpSession({ baseUrl: srv.baseUrl, getAssertion: fakePasskeyAssertion, createPasskey: fakePasskeyRegistration }),
+    makeHttpSession({ baseUrl: srv.baseUrl, getAssertion: fakePasskeyAssertion, createPasskey: fakePasskeyRegistration, redirect: (url) => redirects.push(url) }),
     makeHttpTransport({
       baseUrl: srv.baseUrl,
       initialBackoffMs: 10,
@@ -944,7 +978,7 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
   const shows = (words: string) => vi.waitFor(() => assert.include(text(), words), { timeout: 4000 })
   const here = () => `${window.location.pathname}${window.location.search}${window.location.hash}`
   const lands = (addr: string) => vi.waitFor(() => assert.strictEqual(here(), addr), { timeout: 4000 })
-  return { srv, stepUps, runtime, text, shows, here, lands, close }
+  return { srv, redirects, stepUps, runtime, text, shows, here, lands, close }
 }
 
 const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -1046,6 +1080,70 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   await clickButton("Deny")
   await vi.waitFor(() => assert.deepStrictEqual(direct.srv.decisions, [{ path: "/auth/device/deny", body: { userCode: "KQ7M2298" } }]))
   await direct.close()
+
+  const consent = await mountLoopback("/connect", { signedIn: false })
+  const callback = "http://127.0.0.1:33418/callback?client=cli"
+  const params = new URLSearchParams({
+    client_id: "cli", response_type: "code", redirect_uri: callback, state: "A+B &=/?",
+    resource: `${consent.srv.baseUrl}/mcp`, scope: "openid offline_access mcp", code_challenge_method: "S256",
+    code_challenge: "p".repeat(43), sig: "signed",
+  })
+  params.append("ba_param", "client_id")
+  params.append("ba_param", "state")
+  const launch = (query: string) => act(() => navigate(`/signin/consent?${query}`))
+  act(() => navigate(`/signin?${params}`))
+  const field = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("missing email"))
+  setInput(field, "mara@tidewater.example")
+  await clickButton("Email me a link")
+  await clickButton("Back")
+  await clickButton("GitHub")
+  await consent.shows("Slop CLI on MacBook Air")
+  const resume = `/signin/consent?resume=${"R".repeat(32)}`
+  await consent.lands(resume)
+  assert.deepStrictEqual(consent.srv.signInReturns, [resume, resume])
+  assert.deepStrictEqual(consent.srv.decisions, [])
+  await clickButton("Deny")
+  await vi.waitFor(() => assert.lengthOf(consent.redirects, 1))
+  const denied = new URL(consent.redirects[0])
+  assert.strictEqual(denied.searchParams.get("error"), "access_denied")
+  assert.isFalse(denied.searchParams.has("code"))
+  const deniedQuery = params.toString()
+  params.set("sig", "renewed")
+  launch(params.toString())
+  await clickButton("Approve")
+  await vi.waitFor(() => assert.lengthOf(consent.redirects, 2))
+  const approved = new URL(consent.redirects[1])
+  assert.strictEqual(approved.searchParams.get("code"), "protected")
+  assert.strictEqual(approved.searchParams.get("state"), params.get("state"))
+  assert.deepStrictEqual(consent.srv.decisions, [
+    { path: "/auth/oauth2/consent", body: { accept: false, oauth_query: deniedQuery } },
+    { path: "/auth/oauth2/consent", body: { accept: true, oauth_query: params.toString() } },
+  ])
+  for (const [field, value] of [
+    ["redirect_uri", "javascript:alert(1)"], ["resource", "https://other.example/mcp"], ["scope", "email"], ["sig", "expired"], ["duplicate", callback],
+    ["prompt", "create"], ["max_age", "0"],
+  ] as const) {
+    const invalid = new URLSearchParams(params)
+    if (field === "duplicate") invalid.append("redirect_uri", value)
+    else invalid.set(field, value)
+    launch(invalid.toString())
+    await consent.shows("invalid or has expired")
+    assert.isFalse(consent.text().includes("Approve"))
+  }
+  consent.srv.invalidateCallback()
+  params.set("sig", "redirect")
+  launch(params.toString())
+  await clickButton("Approve")
+  await consent.shows("Could not confirm the response")
+  assert.lengthOf(consent.redirects, 2)
+  params.set("sig", "switched")
+  launch(`${params}&prompt=consent`)
+  await consent.shows("Slop CLI on MacBook Air")
+  consent.srv.setSignedIn(false)
+  await clickButton("Approve")
+  await consent.shows("Your account changed")
+  assert.lengthOf(consent.srv.decisions, 3)
+  await consent.close()
 }, journeyTimeout)
 
 it(`Journey 2 — First app in the browser: sign up, create an organization and project, merge ready threads, and verify non-staff gating (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it")`, async () => {
@@ -1551,11 +1649,17 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     const path = `/tidewater/${project}/ship/web`
     const funded = { ...initialWallet, made: true, cap: 20000, projectCap: 10000, balance: 3500 }
     const registrar = { kind: "domainRegistrar", sandbox: true }
-    const update = (state: typeof funded, ...rows: ReadonlyArray<unknown>) => act(() => checkout.srv.publish(`org:${org}/billing/`, state, rows))
+    const update = (state: typeof funded, ...rows: ReadonlyArray<unknown>) => act(() => checkout.srv.publish(`org:${org}/billing/`, state, [
+      { kind: "walletRefunds", organizationActive: true, refundableCents: state.domainHold ? 0 : state.balance }, ...rows,
+    ]))
     const pilot = { kind: "domainRegistrar", sandbox: false }
     update(funded, registrar, pilot)
     act(() => navigate(path))
     await checkout.lands(path)
+    await checkout.shows("Publish this project to production before linking a domain.")
+    const openChat = document.querySelector<HTMLAnchorElement>('[aria-label="Production"] a')
+    assert.strictEqual(openChat?.pathname, `/${org}/${project}/chat`)
+    assert.isNull(document.querySelector("#ship-domain"))
     assert.isNull(document.querySelector("#domain-search"))
     update(funded, registrar)
     await checkout.shows("Register a domain")
@@ -1591,6 +1695,16 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await checkout.shows("This quote expired")
     update({ ...funded, balance: 100 }, registrar, quoted)
     await checkout.shows("Add paid funds")
+    const paymentLink = document.querySelector<HTMLAnchorElement>('a[target="_blank"][href$="/billing"]')
+    assert.strictEqual(paymentLink?.pathname, `/${org}/billing`)
+    act(() => checkout.srv.publish(`org:${org}/billing/`, funded, [
+      { kind: "walletRefunds", organizationActive: true, refundableCents: funded.balance - 1 }, registrar, quoted,
+    ]))
+    await checkout.shows("verify the original Stripe payments")
+    assert.isNull(document.querySelector("#registration-terms"))
+    update({ ...funded, balance: 0, cap: 200 }, registrar, quoted)
+    await checkout.shows("spending caps")
+    assert.isNull(document.querySelector('a[target="_blank"][href$="/billing"]'))
     update({ ...funded, projectCap: 100 }, registrar, quoted)
     await checkout.shows("spending caps")
     assert.isNull(document.querySelector("#registration-terms"))

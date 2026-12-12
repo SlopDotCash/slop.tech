@@ -25,6 +25,7 @@ export const AttachmentSchema = Schema.Struct({
   kind: Schema.Literals(["Image", "Html", "Pdf", "Markdown", "Text"]),
   bytes: Schema.Number,
   content: Schema.optional(Schema.String),
+  sha256: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
   encoding: Schema.optional(Schema.Literals(["utf8", "base64"])),
 })
 
@@ -265,7 +266,7 @@ export const buildSendInput = (
     project,
     thread,
     ...(clientId ? { clientId } : {}),
-    ...(attachmentPayload.length > 0 ? { attachments: attachmentPayload } : {}),
+    attachments: attachmentPayload,
   }
   if (tool === "chat_answer") return text ? { ...base, answer: text, message: text } : base
   if (tool === "chat_addToGoal") return text ? { ...base, note: text, message: text } : base

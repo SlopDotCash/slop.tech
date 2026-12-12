@@ -1,12 +1,12 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from "better-auth"
-import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
-import { makeSignature } from "better-auth/crypto"
+import { APIError, createAuthEndpoint, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
+import { generateRandomString, makeSignature } from "better-auth/crypto"
 import { getMigrations } from "better-auth/db/migration"
 import { genericOAuth, jwt, magicLink, organization, type GenericOAuthConfig } from "better-auth/plugins"
 import { adminAc, memberAc, ownerAc } from "better-auth/plugins/organization/access"
 import { mcp } from "@better-auth/mcp"
-import { oauthDeviceAuthorization } from "@better-auth/oauth-provider"
+import { oauthDeviceAuthorization, verifyOAuthQueryParams } from "@better-auth/oauth-provider"
 import { passkey } from "@better-auth/passkey"
 import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, ids, isReservedSlug } from "@vc/kit"
 import type { AskId, ClockShape, Endpoints, PersonId } from "@vc/kit"
@@ -391,6 +391,69 @@ function passkeysNeedAPasskey(clock: ClockShape, stepUps?: AuthPasskeyStepUps) {
   } satisfies BetterAuthPlugin
 }
 
+const consentRequest = Schema.toStandardSchemaV1(Schema.Union([
+  Schema.Struct({ query: Schema.NonEmptyString }),
+  Schema.Struct({ resume: Schema.NonEmptyString }),
+]))
+
+async function signedConsent(query: unknown, secret: string) {
+  if (typeof query !== "string" || !await verifyOAuthQueryParams(query, secret)) throw new APIError("BAD_REQUEST")
+  const params = new URLSearchParams(query)
+  const signature = params.get("sig")
+  const prompt = params.get("prompt")?.split(" ") ?? []
+  if (!signature || params.has("max_age") || prompt.some((token) => token !== "login" && token !== "consent")) {
+    throw new APIError("BAD_REQUEST")
+  }
+  const canonical = signature.replace(/[ +]/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+  return {
+    query,
+    identifier: `mcp-decided:${await makeSignature(canonical, secret)}`,
+    expiresAt: new Date(Number(params.get("exp")) * 1000),
+    loginAfter: prompt.includes("login") ? Number(params.get("ba_iat")) : 0,
+  }
+}
+
+function browserConsent() {
+  return {
+    id: "browser-consent",
+    endpoints: {
+      reviewConsent: createAuthEndpoint("/oauth2/consent-request", { method: "POST", body: consentRequest }, async (ctx) => {
+        ctx.setHeader("cache-control", "no-store")
+        const store = ctx.context.internalAdapter
+        const resume = "resume" in ctx.body ? ctx.body.resume : undefined
+        const input = "query" in ctx.body ? ctx.body.query : (await store.findVerificationValue(`mcp-consent:${resume}`))?.value
+        const { query, identifier, expiresAt, loginAfter } = await signedConsent(input, ctx.context.secret)
+        if (await store.findVerificationValue(identifier)) throw new APIError("BAD_REQUEST")
+        const session = await getSessionFromCtx(ctx)
+        if (session === null || session.session.createdAt.getTime() < loginAfter) {
+          if (resume) return ctx.json({ resume })
+          const nonce = generateRandomString(32, "a-z", "A-Z", "0-9")
+          if (!await store.createVerificationValue({ identifier: `mcp-consent:${nonce}`, value: query, expiresAt })) {
+            throw new APIError("INTERNAL_SERVER_ERROR")
+          }
+          return ctx.json({ resume: nonce })
+        }
+        return ctx.json({ person: session.user.id, query })
+      }),
+    },
+    hooks: {
+      before: [{
+        matcher: (ctx) => ctx.path === "/oauth2/consent",
+        handler: createAuthMiddleware(async (ctx) => {
+          const person = ctx.headers?.get("x-slop-person")
+          const session = await getSessionFromCtx(ctx)
+          if (!session || (person !== null && person !== undefined && session.user.id !== person)) throw new APIError("FORBIDDEN")
+          const { identifier, expiresAt, loginAfter } = await signedConsent(ctx.body?.oauth_query, ctx.context.secret)
+          if (typeof ctx.body?.accept !== "boolean" || session.session.createdAt.getTime() < loginAfter) throw new APIError("BAD_REQUEST")
+          if (!await ctx.context.internalAdapter.reserveVerificationValue({ identifier, expiresAt, value: "decided" })) {
+            throw new APIError("BAD_REQUEST")
+          }
+        }),
+      }],
+    },
+  } satisfies BetterAuthPlugin
+}
+
 const turnstileProtected: ReadonlySet<string> = new Set(["/sign-in/magic-link", "/sign-up/email", "/redeem-key"])
 
 function turnstileGuard(config: TurnstileConfig) {
@@ -567,6 +630,7 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
         },
       }),
       jwt({ disableSettingJwtHeader: true }),
+      browserConsent(),
       mcp({
         loginPage: authPaths.signIn,
         consentPage: authPaths.consent,

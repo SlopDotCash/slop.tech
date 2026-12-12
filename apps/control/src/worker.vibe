@@ -8,7 +8,7 @@ import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNoth
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, type ListSubscription } from "./lists.vibe"
-import { mayStartWork, wholeOrg } from "./policies.vibe"
+import { WalletStatus, interactiveWork, wholeOrg } from "./policies.vibe"
 
 export service AuthService {
   readonly handle: (request: globalThis.Request) => Promise<globalThis.Response>
@@ -117,20 +117,10 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
 }
 
 schema CheckoutWallet { readonly made: boolean; readonly dormantClosed: boolean }
-schema WalletStatus { readonly kind: "walletRefunds"; readonly organizationActive: boolean; readonly organizationSuspended?: boolean }
 
 effect function mayOpenDevice(cell: CellRef, viewer: Acting) {
   if (cell.kind !== "project" || parseCellName(cellName(cell)) === undefined) return false
-  const org = { kind: "org" as const, org: cell.org }
-  const cells = try Cells
-  return try mayStartWork((area, key) => effect {
-    const frame = try cells.read(org, area, key, viewer)
-    if (area === "billing" && key === wholeOrg) {
-      const status = Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0])
-      if (Option.isNone(status) || !status.value.organizationActive || status.value.organizationSuspended) return undefined
-    }
-    return frame?.state
-  }, cell.project, "device")
+  return try interactiveWork((try Cells).read, cell.org, cell.project, viewer)
 }
 
 const checkoutApprovalMs = 15 * 60_000

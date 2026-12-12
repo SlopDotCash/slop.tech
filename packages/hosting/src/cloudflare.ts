@@ -372,7 +372,7 @@ export async function listCustomHostnameIds(config: CloudflareConfig): Promise<r
   const ids = new Set<string>();
   const pageSize = 50;
   for (let page = 1; ; page++) {
-    const response = await fetch(`${url}?page=${page}&per_page=${pageSize}`, { headers: cfHeaders(config), redirect: "error" });
+    const response = await fetch(`${url}?page=${page}&per_page=${pageSize}`, { headers: cfHeaders(config), redirect: "manual" });
     if (!response.ok) throw new Error("Cloudflare hostname usage unavailable");
     const { result, result_info: info } = Schema.decodeUnknownSync(CustomHostnamePage)(await response.json());
     if (info.page !== page || info.per_page !== pageSize || info.count !== result.length || result.length > pageSize) {

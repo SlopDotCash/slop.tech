@@ -2,6 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, signStripePayload, trialLength, type Registrar, type Wallet } from "@vc/billing"
 import { builds } from "@vc/builds"
+import { chatWithAdmission } from "@vc/chat"
 import { checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore } from "@vc/dispatch"
 import { leasedContainers } from "@vc/containers"
@@ -13,6 +14,7 @@ import type { CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, Sign
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { areas as defaultAreas } from "../src/areas.vibe"
+import { attachmentReader, stageAttachments } from "../src/attachments.vibe"
 import { sandboxRegistrar } from "../src/registration.vibe"
 import { d1ListsStore } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
@@ -21,7 +23,8 @@ import { d1FromBridge } from "../src/db.vibe"
 import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } from "../src/edge.auth.vibe"
 import { memoryPermitStore } from "../src/git.vibe"
 import { serveLocal } from "../src/local.vibe"
-import { policiesFor } from "../src/policies.vibe"
+import { firstFrame, type Cells } from "../src/cells.vibe"
+import { policiesFor, projectAdmission } from "../src/policies.vibe"
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
 import { buildRevision } from "../src/revision.build.vibe"
 import { customerDomains, tenantPublication } from "../src/revision.publish.vibe"
@@ -65,6 +68,23 @@ module node {
   /** @throws {never} */
   export function sha256Of(bytes: Uint8Array | string): string {
     return createHash("sha256").update(bytes).digest("hex")
+  }
+
+  /** @throws {never} */
+  export function attachmentBucket(url: string) {
+    return {
+      put: async (key: string, body: Uint8Array, checksum: { readonly sha256: string }) => {
+        if (sha256Of(body) !== checksum.sha256) return undefined
+        const response = await fetch(`${url}/${key}`, { method: "PUT", body: new Uint8Array(body) })
+        return response.ok ? { size: body.byteLength } : undefined
+      },
+      get: async (key: string) => {
+        const response = await fetch(`${url}/${key}`)
+        if (!response.ok) return undefined
+        const bytes = await response.arrayBuffer()
+        return { size: bytes.byteLength, arrayBuffer: async () => bytes }
+      },
+    }
   }
 
   /** @throws {never} */
@@ -151,7 +171,7 @@ module node {
     }
   }
 }
-import { makeCacheWorker, makeControlProxy, makeDispatchWorker, publishedRoute, signEmailWebhook } from node
+import { attachmentBucket, makeCacheWorker, makeControlProxy, makeDispatchWorker, publishedRoute, signEmailWebhook } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 const minuteMs = 60 * 1000
@@ -572,6 +592,12 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
           try cells.settle()
           const projectStatus = routesDb.rows<{ readonly active: number }>("SELECT active FROM dispatch_project_policy WHERE org_id = ? AND project_id = ?", org, project)
           try same(projectStatus, [{ active: 1 }])
+          const firstRead = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
+          if (firstRead.kind !== "done") return try Effect.die("Expected hosting status before the first push")
+          const beforePush = Schema.decodeUnknownSync(Schema.Struct({
+            publication: Schema.String, customDomainsAvailable: Schema.Boolean, release: Schema.optional(Schema.Unknown),
+          }))(firstRead.value)
+          try same(beforePush, { publication: stage === "production" ? "platformAndCustom" : "platform", customDomainsAvailable: false })
           const id = "verified-push"
           const push = {
             kind: "outside" as const, type: "repo.pushed", id,
@@ -920,6 +946,120 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
     }
   },
 )
+
+it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project" — wait for setup, recover after restart and run only the latest funded prompt`, () => effect {
+  provide startTwins(["clock", "cloudflare", "llm", "boat", "artifacts", "r2", "harness"]) {
+    const { endpoints } = try Twins
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const acting = releaseOwner(org, ids.make("PersonId"))
+    const secrets = {
+      CF_ACCOUNT_ID: "00000000000000000000000000000001", ARTIFACTS_TOKEN: "cf_twin_token",
+      ARTIFACTS_NAMESPACE: "vibecloud", CACHE_BUCKET: "vc-cache", LLM_API_KEY: "sk-ant-twin",
+    }
+    try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: secrets.CF_ACCOUNT_ID, name: secrets.CACHE_BUCKET } }))
+    let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
+    const bucket = attachmentBucket(`${endpoints.r2}/${secrets.CACHE_BUCKET}`)
+    const chat = chatWithAdmission(projectAdmission((...args) => read(...args)), attachmentReader(bucket))
+    const cells = try inCells([projects, billing, identity, chat], { policy: policiesFor("20"), webhooks: false, secrets })
+    read = (ref, area, key, viewer) => effect {
+      const target = try cells.at(ref)
+      return try firstFrame(target.watch(area, key, viewer))
+    }
+    try ensuring(effect {
+      const setup = { kind: "project" as const, org, project }
+      const prompt = "Design the kayak reservation calendar"
+      const note = "Allow weekend reservations"
+      const created = try (try cells.at(setup)).command({
+        kind: "tool", tool: "projects_create", acting, idem: ids.make("IdemKey"),
+        input: { org, project, origin: "Prompted", name: "Kayak", prompt },
+      })
+      try same(created.kind, "done")
+      const address = () => ({ kind: "thread" as const, org, project, thread: ids.make("ThreadId") })
+      const send = (ref: ReturnType<typeof address>, tool: string, fields: Record<string, unknown> = {}) => effect {
+        const cell = try cells.at(ref)
+        const command = try stageAttachments(bucket, ref, {
+          kind: "tool", tool, acting, idem: ids.make("IdemKey"), input: { org, project, thread: ref.thread, ...fields },
+        })
+        const reply = try cell.command(command)
+        try same(reply.kind, "done")
+        try cell.pump
+      }
+      const status = (ref: ReturnType<typeof address>) => effect {
+        const frame = try read(ref, "chat", ref.thread as unknown as InstanceKey, acting)
+        const row = try Schema.decodeUnknownEffect(Schema.Struct({
+          buildState: Schema.Struct({ phase: Schema.String }),
+          turns: Schema.Array(Schema.Struct({ text: Schema.String })),
+        }))(frame?.rows?.[0])
+        return { phase: row.buildState.phase, last: row.turns.at(-1)?.text }
+      }
+      const calls = () => effect {
+        const response = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+        const log = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(response.json)
+        return log.messages.map((message) => message.prompt)
+      }
+      const stalled = address()
+      try send(stalled, "chat_startThread", { prompt: "Wait for a project", mode: "Plan" })
+      try same((try status(stalled)).phase, "provisioning")
+      try Effect.promise(() => sendHttp("POST", endpoints.clock.replace(/\/clock$/, "/__control/clock"), { body: { advance: 10 * minuteMs } }))
+      try (try cells.at(stalled)).pump
+      try same((try status(stalled)).phase, "failed")
+      const kept = address()
+      const discarded = address()
+      const requirements = "Only show available kayaks"
+      const file = { id: "list", name: "kayaks.txt", mimeType: "text/plain", bytes: requirements.length, content: requirements }
+      try send(kept, "chat_attachFile", file)
+      const staged = try read(kept, "chat", kept.thread as unknown as InstanceKey, acting)
+      const metadata = try Schema.decodeUnknownEffect(Schema.Struct({
+        draftAttachments: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, bytes: Schema.Int, mimeType: Schema.String, sha256: Schema.String })),
+      }))(staged?.rows?.[0])
+      try check(!JSON.stringify(staged).includes(requirements), "stored contents stay out of the chat stream")
+      const copied = try stageAttachments(bucket, discarded, {
+        kind: "tool", tool: "chat_startThread", acting, idem: ids.make("IdemKey"),
+        input: { org, project, thread: discarded.thread, attachments: metadata.draftAttachments },
+      })
+      try same((try (try cells.at(discarded)).command(copied)).kind, "refused")
+      try send(kept, "chat_attachFile", { id: "other", name: "old.txt", mimeType: "text/plain", bytes: 5, content: "stale" })
+      const changed = try (try cells.at(kept)).command({
+        kind: "tool", tool: "chat_clearAttachments", acting, idem: ids.make("IdemKey"),
+        input: { org, project, thread: kept.thread, expectedIds: ["other"], keepIds: [] },
+      })
+      try same(changed.kind, "refused")
+      try send(kept, "chat_clearAttachments", { expectedIds: ["other", file.id], keepIds: [file.id] })
+      try send(kept, "chat_startThread", { prompt, mode: "Plan", attachments: metadata.draftAttachments })
+      try same((try status(kept)).phase, "provisioning")
+      for (let day = 1; day <= 8; day += 1) try send(kept, "chat_steer", { note: `Show day ${day}` })
+      try send(kept, "chat_steer", { note })
+      try cells.crash(kept)
+      try send(discarded, "chat_startThread", { prompt: "Discard this idea", mode: "Plan" })
+      try send(discarded, "chat_discard")
+      try same(try calls(), [])
+      try cells.settle()
+      const unfunded = address()
+      try send(unfunded, "chat_startThread", { prompt: "No funds", mode: "Plan" })
+      try same((try status(unfunded)).phase, "failed")
+      try same(try calls(), [])
+      const wallet = try cells.at({ kind: "org", org })
+      try wallet.command({ kind: "outside", type: "billing.makeOrganization", id: "create-wallet", body: { hadTrial: false } })
+      const answer = "A seven-day view with available rental times"
+      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "text", text: answer }] } }))
+      try cells.at(kept)
+      try cells.advance(2_000)
+      try same(try status(kept), { phase: "waiting", last: answer })
+      try same((try status(discarded)).phase, "done")
+      const empty = address()
+      try send(empty, "chat_startThread")
+      try same((try status(empty)).phase, "failed")
+      try cells.advance(10 * minuteMs)
+      try same((try status(stalled)).phase, "failed")
+      const sent = try calls()
+      try same(sent.length, 1)
+      const request = sent[0] ?? ""
+      try check(request.includes(prompt) && request.includes(note) && request.includes("Show day 1"), "the revised request retains all pending instructions")
+      try check(request.includes(requirements) && !request.includes("old.txt"), "only the retained file reaches the model after setup")
+    }, cells.close())
+  }
+})
 
 it.live(`Journey 2: First app in the browser — prompt project, thread preview, passkey production deploy, and 1-click rollback preserving DB (${j2Cite})`, () =>
   effect {

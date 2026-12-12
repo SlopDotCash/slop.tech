@@ -1038,11 +1038,13 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   effect function performJob(row: OutboxRow) {
     const target = fromJson(row.target) as JobTarget
     const jobRef = { module: target.module, key: target.key, job: target.job }
-    const job = def.hosts.find((h) => h.module === target.module)?.jobs.find((j) => j.name === target.job)
-    if (job === undefined) return try drop(row, { job: jobRef, why: "no such job here" })
+    const host = hostOf(cell, target.module)
+    const job = host?.jobs.find((j) => j.name === target.job)
+    if (!host || !job) return try drop(row, { job: jobRef, why: "no such job here" })
     if (try settle(try clock.now, (r) => unleased(r, row, target))) return
     const permitted = permitsFor(row.id)
-    const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey, { cell: ref, input: target.input, now: (try clock.now) as Instant, lastAttempt: row.attempts + 1 >= jobAttempts })
+    const currentState = Effect.suspend(() => inStore(inArea(target.module, host.lens.load(target.key))))
+    const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey, { cell: ref, currentState, input: target.input, now: (try clock.now) as Instant, lastAttempt: row.attempts + 1 >= jobAttempts })
       |> Effect.provideService(%, Permits, permitted.permits)
       |> Effect.provideService(%, ProviderInputs, definedByArea(job) ? inputs : { secrets: {}, endpoints: inputs.endpoints })
     const outcome = try Effect.promise((signal) => Effect.runPromiseExit(performed, { signal }))

@@ -2,9 +2,10 @@ import { CellStore, accept, bindTools, defineArea, emit, host, ids, shown, whole
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, ThreadId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
+import { makeProjectsProviderLayer } from "./setup.vibe"
 import {
   ProjectsProvider,
-  makeProjectsProviderLayer,
+  type ProjectsProviderShape,
   mirrorRefusalMessage,
   verifyArtifactsWebhook,
   verifyGitHubWebhook,
@@ -110,6 +111,7 @@ schema StoredProjectMeta {
   name: string
   prompt?: string
   createdAt: number
+  retryAt?: number
 }
 
 const StoredProjectMetaJson = Schema.fromJsonString(StoredProjectMeta)
@@ -165,6 +167,7 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
       name: state.name !== "" ? state.name : (meta?.name ?? ""),
       ...(meta?.prompt !== undefined ? { prompt: meta.prompt } : {}),
       createdAt: meta?.createdAt ?? 0,
+      ...(meta?.retryAt !== undefined ? { retryAt: meta.retryAt } : {}),
     }]
   },
 }
@@ -180,44 +183,43 @@ function projectClock(state: Project, _last: Instant, _now: Instant, ticks: Time
   return { events }
 }
 
-const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider>> = [
-  {
-    name: "provision_step_1_repo",
-    when: (accepted, event) => event.type === "create" && accepted.phase === "Provisioning" && accepted.provisioned === 0,
+const setupDelaySeconds = [5, 10, 20, 40, 80, 160, 300, 3600, 7200, 14400, 28800, 57600]
+
+function provision(
+  name: string,
+  part: number,
+  run: (provider: ProjectsProviderShape, cell: Extract<CellRef, { kind: "project" }>) => unknown!{ readonly retryable: boolean },
+): Job<Event, Project, ProjectsProvider> {
+  return {
+    name,
+    when: (accepted, event) => event.type === (part === 0 ? "create" : "provision") && accepted.phase === "Provisioning" && accepted.provisioned === part,
     perform: (_key, _accepted, _idem, { cell }) => effect {
       if (cell.kind !== "project") throw { retryable: false }
       const provider = try ProjectsProvider
-      try provider.createArtifactsRepo(cell)
-      return [{ type: "provision" as const }]
+      const ready = (run(provider, cell) |> Effect.timeout(%, "10 seconds") |> Effect.as(%, true)) catch () => false
+      return { events: [], result: ready }
     },
-  },
-  {
-    name: "provision_step_2_cache",
-    when: (accepted, event) => event.type === "provision" && accepted.phase === "Provisioning" && accepted.provisioned === 1,
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.ensureCacheNamespace(key as string)
-      return [{ type: "provision" as const }]
+    complete: (key, input, ready, now) => effect {
+      const current = try baseProjectsLens.load(key)
+      if (current.phase !== "Provisioning" || current.provisioned !== part) return { kind: "stale" as const }
+      if (ready === true) return { kind: "accepted" as const, detail: {}, events: [{ type: "provision" as const }] }
+      const attempt = typeof input === "number" ? input : 0
+      const afterMs = (setupDelaySeconds[attempt] ?? DAY_MS / 1000) * 1000
+      const store = try CellStore
+      store.run(
+        "update row set body = json_set(body, '$.retryAt', ?) where area = 'projects' and kind = 'meta' and id = ?",
+        now + afterMs, key,
+      )
+      return { kind: "accepted" as const, detail: undefined, next: { afterMs, input: Math.min(attempt + 1, setupDelaySeconds.length) } }
     },
-  },
-  {
-    name: "provision_step_3_preview",
-    when: (accepted, event) => event.type === "provision" && accepted.phase === "Provisioning" && accepted.provisioned === 2,
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.preparePreviewEnvironment(key as string)
-      return [{ type: "provision" as const }]
-    },
-  },
-  {
-    name: "provision_step_4_container",
-    when: (accepted, event) => event.type === "provision" && accepted.phase === "Provisioning" && accepted.provisioned === 3,
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.prepareFirstContainer(key as string)
-      return [{ type: "provision" as const }]
-    },
-  },
+  }
+}
+
+const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider>> = [
+  provision("provision_step_1_repo", 0, (provider, cell) => provider.createArtifactsRepo(cell)),
+  provision("provision_step_2_cache", 1, (provider, cell) => provider.ensureCacheNamespace(cell.project)),
+  provision("provision_step_3_preview", 2, (provider, cell) => provider.preparePreviewEnvironment(cell.project)),
+  provision("provision_step_4_container", 3, (provider, cell) => provider.prepareFirstContainer(cell.project)),
   {
     name: "export_project_archive",
     when: (_accepted, event) => event.type === "exportProject",
@@ -533,7 +535,9 @@ export const projects = defineArea({
     "GITHUB_INSTALLATION_TOKEN",
     "GITHUB_WEBHOOK_SECRET",
     "EXPORT_BUCKET",
-    "CACHE_BUCKET",
+    "CACHE_GATEWAY_URL",
+    "VC_ORIGIN",
+    "BOAT_API_KEY",
   ],
   providers: (secrets, endpoints) => makeProjectsProviderLayer(secrets, endpoints),
 })

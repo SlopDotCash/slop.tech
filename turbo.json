@@ -71,6 +71,16 @@
         ".cache/test-result-*.json"
       ]
     },
+    "@vc/web#test": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.cache/toolchain.json",
+        "$TURBO_ROOT$/packages/*/src/*.{ts,vibe}",
+        "$TURBO_ROOT$/apps/control/src/lists.vibe"
+      ],
+      "outputs": [".cache/test-result-*.json"]
+    },
     "test:browser": {
       "dependsOn": [
         "gen",
@@ -84,6 +94,7 @@
       "outputs": []
     },
     "test:deploy": {
+      "cache": false,
       "dependsOn": [
         "build"
       ],

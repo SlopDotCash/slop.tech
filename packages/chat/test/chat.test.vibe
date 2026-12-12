@@ -303,6 +303,7 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
 
     const allFiveAttachments: ReadonlyArray<PromptAttachmentInput> = [
       {
+        id: "draft-mockup",
         name: "mockup.png",
         mimeType: "image/png",
         bytes: 128,
@@ -350,6 +351,21 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
     try same(stillUnstarted.group, "Unstarted")
     try same(stillUnstarted.state.attachments, 0)
     try same(stillUnstarted.state.draftAttachments, 0)
+
+    const mockup = allFiveAttachments[0]!
+    const staged = try done<ThreadSnapshot>(try transport.tool("chat_attachFile", { ...base, ...mockup }, ids.make("IdemKey")), "stage before sending")
+    const stale = (transport.tool("chat_startThread", {
+      ...base, prompt: "Build without files", attachments: [],
+    }, ids.make("IdemKey")) |> Effect.map(%, (reply) => reply.kind)) catch (err) => err.kind
+    try same(stale, "Rejected")
+    const conflict = (transport.tool("chat_startThread", {
+      ...base,
+      prompt: "Build from files",
+      attachments: [{ ...mockup, content: "YWJj" }],
+    }, ids.make("IdemKey")) |> Effect.map(%, (reply) => reply.kind)) catch (err) => err.kind
+    try same(conflict, "Rejected")
+    const preserved = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "retain staged bytes after a failed send")
+    try same(preserved.draftAttachments, staged.draftAttachments)
 
     try scriptReplies(endpoints.llm, appReply("Yoga studio"), appReply("Yoga studio with badge"))
     const started = try done<ThreadSnapshot>(try transport.tool("chat_startThread", {
@@ -566,6 +582,23 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
     try same(planned.buildState.phase, "waiting")
     try check(planned.messages.some((m) => m.role === "assistant" && m.kind === "question"), "plan mode posts assistant question turn")
 
+    const twinOrigin = endpoints.llm.replace(/\/llm$/, "")
+    const sandboxes = `${endpoints.boat}/sandboxes`
+    const headers = { authorization: `Bearer ${buildSecrets.BOAT_API_KEY}` }
+    effect function boatFault(method: string, path: string, status: number, body?: unknown) {
+      const result = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
+        body: { method, path: `/boat/sandboxes${path}`, status, count: 1, body },
+      }))
+      try same(result.status, 200)
+    }
+    effect function editors() {
+      const response = try Effect.tryPromise(() => sendHttp("GET", sandboxes, { headers }))
+      const inventory = try Schema.decodeUnknownEffect(Schema.Struct({
+        sandboxes: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, name: Schema.NonEmptyString })),
+      }))(response.json)
+      return inventory.sandboxes
+    }
+    try boatFault("POST", "", 409, { code: "idempotency_in_progress" })
     try done<ThreadSnapshot>(try transport.tool("chat_setMode", { ...planBase, mode: "Build" }, ids.make("IdemKey")), "switch to Build mode")
     try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...planBase, answer: "Looks good, build it" }, ids.make("IdemKey")), "answer plan confirmation")
     try cells.deliverAll()
@@ -574,10 +607,12 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
     try same(builtFromPlan.state.stage, "Review")
     try same(builtFromPlan.buildState.phase, "checking")
     try check((builtFromPlan.buildState.diffFiles?.length ?? 0) > 0, "answering in Build mode generates app files")
+    const [editor] = try editors()
+    if (!editor) throw new UnexpectedReply({ label: "plan editor is live" })
+    try same(editor.id, builtFromPlan.buildState.sandboxId)
 
     const errThread = ids.make("ThreadId")
     const errBase = { org, project, thread: errThread }
-    const twinOrigin = endpoints.llm.replace(/\/llm$/, "")
     const armed = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
       body: { method: "POST", path: "/llm/anthropic/v1/messages", status: 400, count: 1 },
     }))
@@ -644,6 +679,19 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
 
     const rejected = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes: 1 } }))
     try same(rejected.status, 200)
+    const beforeRejected = try editors()
+    const write = {
+      ...blockedBase, branch: `thread/${blockedBase.thread}`, operationId: ids.make("IdemKey"),
+      canPublish: Effect.succeed(true),
+      files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Planner</main> }" }],
+      commitMessage: "Create planner",
+    }
+    provide makeChatProviders(buildSecrets, endpoints) {
+      const providers = try ChatProviders
+      try same((try providers.executeWorkspace(write)).pushed, false)
+    }
+    try same(try editors(), beforeRejected)
+    try same(try head(repo, write.branch), undefined)
     try done<ThreadSnapshot>(try transport.tool("chat_steer", { ...errBase, note: "Add today's forecast" }, ids.make("IdemKey")), "steer during rejected push")
     try cells.deliverAll()
     const unpushed = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), "read after rejected push")
@@ -665,24 +713,56 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
     try check(unmerged.messages.at(-1)?.kind === "error" && !unmerged.messages.some((m) => m.action === "merge" && m.kind === "summary"), "an unconfirmed merge only reports failure")
     const restored = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes: 64 * 1024 * 1024 } }))
     try same(restored.status, 200)
+    const replay = { ...write, operationId: ids.make("IdemKey") }
+    provide makeChatProviders(buildSecrets, endpoints) {
+      const providers = try ChatProviders
+      const stopped = try providers.executeWorkspace({ ...write, operationId: ids.make("IdemKey"), canPublish: Effect.succeed(false) })
+      try same(stopped.pushed, false)
+      try same(try editors(), beforeRejected)
+      try same(try head(repo, write.branch), undefined)
+    }
+    try boatFault("POST", "", 503)
+    provide makeChatProviders(buildSecrets, endpoints) {
+      const providers = try ChatProviders
+      const firstWrite = try providers.executeWorkspace(replay)
+      if (!firstWrite.pushed) throw new UnexpectedReply({ label: "retry a transient start" })
+      try same(try providers.executeWorkspace(replay), firstWrite)
+      try same(try head(repo, write.branch), firstWrite.sha)
+      try same((try editors()).length, beforeRejected.length + 1)
+      const former = { id: firstWrite.sandboxId, name: `thr-${write.thread.replace("_", "").slice(0, 28).toLowerCase()}` }
+      const renamed = try Effect.tryPromise(() => sendHttp("PATCH", `${sandboxes}/${former.id}`, { headers, body: { name: former.name } }))
+      try same(renamed.status, 200)
+      try boatFault("GET", `/${former.id}`, 200, { ok: true, type: "sandbox.info", sandbox: { ...former, state: "idle" } })
+      const resumed = try providers.executeWorkspace({ ...write, operationId: ids.make("IdemKey"), sandboxId: former.id })
+      if (!resumed.pushed) throw new UnexpectedReply({ label: "recover an existing thread in an isolated editor" })
+      try same(resumed.sha, firstWrite.sha)
+      try check(resumed.sandboxId !== former.id, "a legacy editor without project identity is never reused")
+      try same((try editors()).find((item) => item.id === former.id), former)
+    }
+    try boatFault("GET", `/${editor.id}`, 200, { ok: true, type: "sandbox.info", sandbox: { ...editor, name: "another-project", state: "ready" } })
+    try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "merge with a mismatched editor")
+    try cells.deliverAll()
+    try same(try head(repo, "main"), undefined)
+    try check((try editors()).some((item) => item.id === editor.id), "an unverified editor is never deleted")
     const command = { ok: true, type: "command.finished", commandId: "cmd_twin", success: true, exitCode: 0, stdout: unmerged.buildState.sha }
     for (const invalid of [{ timedOut: true }, { signal: "SIGKILL" }, { commandId: "" }, { stdoutTruncated: true }, { ok: false }]) {
-      const fault = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
-        body: { method: "POST", path: `/boat/sandboxes/${unmerged.buildState.sandboxId}/commands`, status: 200, count: 1, body: { ...command, ...invalid } },
-      }))
-      try same(fault.status, 200)
+      try boatFault("POST", `/${editor.id}/commands`, 200, { ...command, ...invalid })
       try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "merge during interrupted command")
       try cells.deliverAll()
       const interrupted = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after interrupted merge")
       try same([interrupted.state.stage, interrupted.state.merging, interrupted.state.merged], ["Review", false, false])
       try same(try head(repo, "main"), undefined)
     }
+    try boatFault("GET", `/${editor.id}`, 200, { ok: true, type: "sandbox.info", sandbox: { ...editor, state: "idle" } })
+    try boatFault("DELETE", `/${editor.id}`, 503)
+    const beforeMerge = try editors()
     try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "retry the same rejected merge")
     try cells.deliverAll()
     const recoveredMerge = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after retrying the merge")
     try same([recoveredMerge.state.stage, recoveredMerge.state.merging, recoveredMerge.state.merged], ["Done", false, true])
     try same(try head(repo, "main"), unmerged.buildState.sha)
     try same(recoveredMerge.messages.filter((m) => m.action === "merge" && m.kind === "summary").length, 1)
+    try same(try editors(), beforeMerge.filter((item) => item.id !== editor.id))
 
     const competing = { org, project, thread: ids.make("ThreadId") }
     const toRebase = { org, project, thread: ids.make("ThreadId") }

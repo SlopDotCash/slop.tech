@@ -74,13 +74,19 @@ const makeOversizedFile = (name: string, type: string, size: number) => {
 
 interface FakeServerOptions {
   readonly signedIn?: boolean
+  readonly person?: string
   readonly goalRunning?: boolean
+  readonly stagedFiles?: ReadonlyArray<unknown>
 }
 
 function makeFakeServer(options: FakeServerOptions = {}) {
   const isSignedIn = options.signedIn ?? true
   const goalRunning = options.goalRunning ?? false
-  const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown> }> = []
+  const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown>; readonly idem: string | null }> = []
+  const accepted = new Map<string, string>()
+  const refuse = new Set<string>()
+  const loseReply = new Set<string>()
+  const corruptReply = new Set<string>()
   let projects = [
     { id: "harbor", name: "Harbor Booking", running: 1, waiting: 1 },
   ]
@@ -132,7 +138,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     "thread:tidewater/harbor/t4/chat/": {
       autoMerge: false,
       threads: [
-        { id: "t4", title: "Approve refund window", state: "waiting", messages: [] },
+        { id: "t4", title: "Approve refund window", state: "waiting", messages: [], draftAttachments: options.stagedFiles ?? [] },
       ],
     },
     "thread:tidewater/harbor/root/chat/": {
@@ -151,7 +157,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
 
     if (path === "/auth/get-session") {
       if (!isSignedIn) return jsonResponse({ error: "unauthorized" }, 401)
-      return jsonResponse({ user: { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff: false } })
+      return jsonResponse({ user: { id: options.person ?? "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff: false } })
     }
     if (path === "/auth/organization/list") {
       if (!isSignedIn) return jsonResponse([], 401)
@@ -162,7 +168,15 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       const bodyText = typeof init?.body === "string" ? init.body : "{}"
       const parsed: unknown = JSON.parse(bodyText)
       const record = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {}
-      toolCalls.push({ tool, input: record })
+      const idem = new Headers(init?.headers).get("idempotency-key")
+      toolCalls.push({ tool, input: record, idem })
+      if (refuse.delete(tool)) return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: tool } })
+      const key = `${tool}/${idem}`
+      if (accepted.has(key)) {
+        if (accepted.get(key) !== bodyText) return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: tool } })
+        if (corruptReply.delete(tool)) return new Response("truncated")
+        return jsonResponse({ kind: "done", value: { ok: true }, seq: accepted.size })
+      }
       if (tool === "projects_create" && typeof record.project === "string" && typeof record.name === "string" && typeof record.origin === "string") {
         const projectId = record.project
         const threadId = projectId.startsWith("prj_") ? `thr_${projectId.slice(4)}` : "main"
@@ -172,7 +186,9 @@ function makeFakeServer(options: FakeServerOptions = {}) {
           threads: [{ id: threadId, title: record.name, state: "working", messages: [] }],
         }
       }
-      return jsonResponse({ kind: "done", value: { ok: true }, seq: toolCalls.length })
+      accepted.set(key, bodyText)
+      if (loseReply.delete(tool)) throw new TypeError("Disconnected after submit")
+      return jsonResponse({ kind: "done", value: { ok: true }, seq: accepted.size })
     }
     if (path === "/api/v1/lists/projects") {
       return isSignedIn ? jsonResponse({ seq: 1, state: { projects } }) : jsonResponse({ error: "forbidden" }, 403)
@@ -201,11 +217,14 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   return {
     fetcher: ((input, init) => Promise.resolve(handleFetch(input, init))) as typeof globalThis.fetch,
     toolCalls,
+    accepted,
+    refuse,
+    loseReply,
+    corruptReply,
   }
 }
 
-const mountApp = (to: string, options: FakeServerOptions = {}) => {
-  const server = makeFakeServer(options)
+const mountApp = (to: string, options: FakeServerOptions = {}, server = makeFakeServer(options)) => {
   const layer = Layer.mergeAll(
     makeHttpSession({ baseUrl: "https://slop.example", fetch: server.fetcher }),
     makeHttpTransport({ baseUrl: "https://slop.example", fetch: server.fetcher }),
@@ -360,6 +379,165 @@ it(`Home prompt attaches all 5 allowed kinds, rejects unsupported and oversized 
   await page.close()
 }, timeout)
 
+it(`A large prompt survives sign-in and a reload with exact bytes, and unavailable files block creation until removed (spec/chat/index.md, "Story: Attach files to a prompt or message")`, async () => {
+  const body = "\ufeff" + "draft".repeat(1_250_000)
+  const page = mountApp("/", { signedIn: false })
+  await page.shows("What do you want to build?")
+  const field = document.querySelector<HTMLTextAreaElement>("textarea") ?? assert.fail("No prompt")
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker")
+  selectFiles(input, [new File([body], "large.txt", { type: "text/plain" })])
+  setTextarea(field, "Turn my draft into a site")
+  await page.shows("large.txt")
+  clickButton("Start")
+  await page.lands("/signin?mode=join")
+  await page.close()
+  const start = mountApp("/start", { signedIn: true })
+  await start.shows("Turn my draft into a site")
+  await start.shows("large.txt")
+  clickButton("Start in browser")
+  await vi.waitFor(() => assert.isTrue(start.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
+  const submission = start.server.toolCalls.find(({ tool }) => tool === "chat_startThread")
+  assert.isDefined(submission)
+  const files = submission.input.attachments as ReadonlyArray<Record<string, unknown>>
+  assert.strictEqual(files.length, 1)
+  assert.strictEqual(files[0]?.content, body)
+  await start.close()
+
+  saveHomeDraft({ prompt: "Build a storefront", attachments: [{ id: "missing", name: "missing.txt", mimeType: "text/plain", bytes: 30, kind: "Text" }] })
+  const missing = mountApp("/start?step=project", { signedIn: true })
+  await missing.shows("missing.txt")
+  clickButton("Start project")
+  await missing.shows("Remove and reattach missing.txt")
+  assert.isEmpty(missing.server.toolCalls)
+  const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove missing.txt"]') ?? assert.fail("No remove action")
+  act(() => remove.click())
+  clickButton("Start project")
+  await vi.waitFor(() => assert.isTrue(missing.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
+}, timeout)
+
+it(`Delayed file reads and unconfirmed sends stay with their original thread (spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Talk to one chat per project")`, async () => {
+  const page = mountApp("/tidewater/harbor/chat/t1", { signedIn: true })
+  await page.shows("Class passes checkout")
+  const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("No composer")
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker")
+  setTextarea(composer(), "Use my private notes")
+  const read = Promise.withResolvers<ArrayBuffer>()
+  const file = new File(["Only for checkout"], "private.txt", { type: "text/plain" })
+  Object.defineProperty(file, "arrayBuffer", { value: () => read.promise })
+  selectFiles(input, [file])
+  act(() => navigate("/tidewater/harbor/chat/t4"))
+  await page.shows("Approve refund window")
+  assert.strictEqual(composer().value, "")
+  setTextarea(composer(), "Refund window only")
+  read.resolve(new TextEncoder().encode("Only for checkout").buffer)
+  await vi.waitFor(() => assert.strictEqual(page.server.toolCalls.find(({ tool }) => tool === "chat_attachFile")?.input.thread, "t1"))
+  assert.notInclude(page.text(), "private.txt")
+  clickButton("Send answer")
+  await vi.waitFor(() => assert.strictEqual(composer().value, ""))
+  const refund = page.server.toolCalls.find(({ tool }) => tool === "chat_answer")
+  assert.strictEqual(refund?.input.thread, "t4")
+  assert.strictEqual(refund?.input.message, "Refund window only")
+  assert.deepStrictEqual(refund?.input.attachments, [])
+  act(() => navigate("/tidewater/harbor/chat/t1"))
+  await page.shows("Class passes checkout")
+  await page.shows("private.txt")
+  assert.strictEqual(composer().value, "Use my private notes")
+  page.server.refuse.add("chat_clearAttachments")
+  const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove private.txt"]') ?? assert.fail("No attachment")
+  act(() => remove.click())
+  await page.shows("Could not update the attached files")
+  assert.include(page.text(), "private.txt")
+  page.server.loseReply.add("chat_steer")
+  clickButton("Send")
+  await page.shows("Could not send message")
+  assert.strictEqual(composer().value, "Use my private notes")
+  assert.include(page.text(), "private.txt")
+  clickButton("Send")
+  await vi.waitFor(() => assert.strictEqual(composer().value, ""))
+  const sends = page.server.toolCalls.filter(({ tool }) => tool === "chat_steer")
+  assert.strictEqual(sends.length, 2)
+  assert.deepStrictEqual(sends[0]?.input, sends[1]?.input)
+  assert.strictEqual(sends[0]?.input.thread, "t1")
+  assert.strictEqual(page.server.toolCalls.filter(({ tool }) => tool === "chat_clearAttachments").length, 1)
+}, timeout)
+
+it(`Recover one project and one initial build after both responses are lost (spec/projects/index.md, "Story: Start a project from a prompt"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice")`, async () => {
+  const page = mountApp("/", { signedIn: true })
+  await page.shows("What do you want to build?")
+  setTextarea(document.querySelector("textarea") ?? assert.fail("No prompt"), "Build a customer portal")
+  selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [makeSampleFiles().markdown])
+  await page.shows("spec.md")
+  const { server } = page
+  server.loseReply.add("projects_create")
+  clickButton("Start")
+  await page.shows("Could not start the project")
+  const project = String(server.toolCalls.find(({ tool }) => tool === "projects_create")?.input.project)
+  assert.match(project, /^prj_[0-9A-HJKMNP-TV-Z]{26}$/)
+  server.loseReply.add("chat_startThread")
+  clickButton("Start")
+  await page.shows("Could not confirm your first message")
+  await page.close()
+  const recovered = mountApp("/start", {}, server)
+  await recovered.shows("Build a customer portal")
+  server.corruptReply.add("chat_startThread")
+  clickButton("Start in browser")
+  await recovered.shows("Could not confirm your first message")
+  clickButton("Start in browser")
+  await recovered.lands(`/tidewater/${project}/chat`)
+  await recovered.shows("spec.md")
+  const accepted = [...server.accepted.keys()].map((key) => key.split("/")[0])
+  assert.deepStrictEqual(accepted, ["projects_create", "chat_startThread"])
+  const sends = server.toolCalls.filter(({ tool }) => tool === "chat_startThread")
+  assert.strictEqual(sends.length, 3)
+  assert.deepStrictEqual(sends[2], sends[0])
+  assert.deepStrictEqual(sends[1], sends[0])
+  assert.isString(sends[0]?.idem)
+  assert.strictEqual(sends[0]?.input.clientId, sends[0]?.idem)
+  assert.isEmpty(loadHomeDraft().attachments)
+}, timeout)
+
+it(`Changing account cannot resume a previous user's pending project (spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
+  const field = () => document.querySelector("textarea") ?? assert.fail("No prompt")
+  const first = mountApp("/", { signedIn: true })
+  await first.shows("What do you want to build?")
+  setTextarea(field(), "A shopping list")
+  first.server.loseReply.add("projects_create")
+  clickButton("Start")
+  await first.shows("Could not start the project")
+  const previous = first.server.toolCalls.find(({ tool }) => tool === "projects_create")
+  assert.isDefined(previous)
+  await first.close()
+  const second = mountApp("/", { signedIn: true, person: "other" })
+  await second.shows("What do you want to build?")
+  assert.strictEqual(field().value, "")
+  setTextarea(field(), "A shopping list")
+  clickButton("Start")
+  await vi.waitFor(() => assert.isTrue(second.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
+  const next = second.server.toolCalls.find(({ tool }) => tool === "projects_create")
+  assert.isDefined(next)
+  assert.notStrictEqual(next.input.project, previous.input.project)
+  assert.notStrictEqual(next.idem, previous.idem)
+}, timeout)
+
+it(`Resuming a server draft sends retained digests and removes only the selected file (spec/chat/index.md, "Story: Attach files to a prompt or message")`, async () => {
+  const kept = { id: "a", name: "draft.txt", kind: "Text", mimeType: "text/plain", encoding: "utf8", bytes: 200, sha256: "a".repeat(64) }
+  const remove = { ...kept, id: "b", name: "remove.txt", sha256: "b".repeat(64) }
+  const page = mountApp("/tidewater/harbor/chat/t4", { stagedFiles: [kept, remove] })
+  await page.shows("remove.txt")
+  const drop = document.querySelector<HTMLButtonElement>('button[aria-label="Remove remove.txt"]') ?? assert.fail("No remove action")
+  act(() => drop.click())
+  await vi.waitFor(() => assert.notInclude(page.text(), "remove.txt"))
+  assert.deepStrictEqual(page.server.toolCalls[0]?.input, { org: "tidewater", project: "harbor", thread: "t4", expectedIds: ["a", "b"], keepIds: ["a"] })
+  clickButton("Send answer")
+  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some(({ tool }) => tool === "chat_answer")))
+  const answer = page.server.toolCalls.find(({ tool }) => tool === "chat_answer")
+  const [file] = answer?.input.attachments as ReadonlyArray<Record<string, unknown>>
+  assert.strictEqual(file?.sha256, kept.sha256)
+  assert.strictEqual(file?.id, kept.id)
+  assert.isUndefined(file?.content)
+  assert.isFalse(page.server.toolCalls.some(({ tool }) => tool === "chat_attachFile"))
+}, timeout)
+
 it(`Signed-in Home prompt creates project, sends attachments on chat_startThread, and renders sent attachments in Chat (spec/chat/index.md, "Story: Attach files to a prompt or message")`, async () => {
   const page = mountApp("/", { signedIn: true })
   await page.shows("What do you want to build?")
@@ -402,7 +580,7 @@ it(`Signed-in Home prompt creates project, sends attachments on chat_startThread
   await page.close()
 }, timeout)
 
-it(`Project Chat renders sent attachments, stages/removes/clears composer files via chat_attachFile and chat_clearAttachments, rejects invalid files, and sends attachments on chat_steer, chat_answer, and chat_addToGoal (spec/chat/index.md, "Story: Attach files to a prompt or message")`, async () => {
+it(`Chat validates, stages and removes files, then sends follow-ups, answers and goals (spec/chat/index.md, "Story: Attach files to a prompt or message")`, async () => {
   const page = mountApp("/tidewater/harbor/chat/t1", { signedIn: true })
   await page.shows("Class passes checkout")
   await page.shows("wireframe.png")

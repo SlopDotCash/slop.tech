@@ -1,6 +1,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"
-import { ids, type OrgId, type ProjectId, type Reply, type ThreadId, type ToolError } from "@vc/kit"
+import { ids, type OrgId, type PersonId, type ProjectId, type Reply, type ThreadId, type ToolError } from "@vc/kit"
 import { type PromptAttachment, toAttachmentInput } from "./attachments.ts"
+import { beginLaunch, finishLaunch, resolveFiles } from "./drafts.vibe"
 import { seedProject } from "./lists.vibe"
 import { attempt, type Outcome } from "./run.ts"
 import type { AppRuntime } from "./shell/watches.ts"
@@ -50,7 +51,12 @@ export const replyFailureMessage = (
   return undefined
 }
 
+export const confirmedRefusal = (outcome: Outcome<Reply, ToolError>) =>
+  outcome.kind === "ok" && outcome.value.kind === "refused" &&
+  outcome.value.why.kind !== "Rejected" && outcome.value.why.kind !== "NotAnInput"
+
 export interface CreateProjectRequest {
+  readonly person: PersonId
   readonly org: OrgId
   readonly source: CreateSource
   readonly name?: string
@@ -68,7 +74,9 @@ export async function createProjectAndThread(
   runtime: AppRuntime,
   request: CreateProjectRequest,
 ): Promise<CreateProjectOutcome> {
-  const attachments = request.attachments ?? []
+  const loaded = await attempt(runtime, resolveFiles(request.attachments ?? []))
+  if (loaded.kind === "failed") return { ok: false, message: loaded.error ?? "Could not load your draft files. Reattach them to continue." }
+  const attachments = loaded.value
   const trimmedPrompt = request.prompt?.trim() ?? ""
   const cleanName = request.name?.trim()
     || (request.source === "prompt"
@@ -76,21 +84,23 @@ export async function createProjectAndThread(
       : request.source === "github"
         ? request.repoUrl?.trim().split("/").pop() || "Imported project"
         : request.template || "New project")
-  const project = ids.make("ProjectId")
   const promptForCreate = request.source === "prompt"
     ? trimmedPrompt || (attachments.length > 0 ? `Attached ${attachments.map((item) => item.name).join(", ")}` : undefined)
     : undefined
   const importRepo = request.source === "github" ? request.repoUrl?.trim() || undefined : undefined
-  const created = await attempt(runtime, callTool("projects_create", {
+  const fields = {
     org: request.org,
-    project,
     origin: originOf(request.source),
     name: cleanName,
     ...(promptForCreate ? { prompt: promptForCreate } : {}),
     ...(importRepo ? { importRepo } : {}),
-  }))
+  }
+  const launch = await attempt(runtime, beginLaunch(request.person, request.org, JSON.stringify([fields, trimmedPrompt, request.template]), attachments))
+  if (launch.kind !== "ok") return { ok: false, message: launch.error ?? "Could not save this project submission. Try again." }
+  const { project, createId, startId, key } = launch.value
+  const created = await attempt(runtime, callTool("projects_create", { ...fields, project }, createId))
   const failure = replyFailureMessage(created, "Could not start the project. Try again.")
-  if (failure !== undefined) return { ok: false, message: failure }
+  if (created.kind !== "ok" || created.value.kind !== "done") return { ok: false, message: failure ?? "Project creation is still unconfirmed." }
 
   let threadStarted = false
   let threadError: string | undefined
@@ -100,15 +110,22 @@ export async function createProjectAndThread(
       org: request.org,
       project,
       thread: rootThreadId(project),
+      clientId: startId,
       mode: "build",
       ...(trimmedPrompt ? { prompt: trimmedPrompt, message: trimmedPrompt } : {}),
-      ...(payload.length > 0 ? { attachments: payload } : {}),
-    }))
+      attachments: payload,
+    }, startId))
     threadStarted = started.kind === "ok" && started.value.kind === "done"
     if (!threadStarted) {
-      threadError = replyFailureMessage(started, "Your project was created, but the initial build thread could not start. Send your prompt below to try again.")
+      if (!confirmedRefusal(started)) {
+        const message = "Project created. Could not confirm your first message. Retry without changing the draft to check the same request."
+        return { ok: false, message: replyFailureMessage(started, message) ?? message }
+      }
+      const message = "Your project was created, but the initial build thread could not start. Send your prompt below to try again."
+      threadError = replyFailureMessage(started, message) ?? message
     }
   }
+  await attempt(runtime, finishLaunch(key))
   seedProject(request.org, { id: project, name: cleanName, running: threadStarted ? 1 : 0, waiting: 0 })
   return { ok: true, id: project, name: cleanName, threadStarted, ...(threadError === undefined ? {} : { threadError }) }
 }

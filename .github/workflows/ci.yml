@@ -16,6 +16,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      TURBO_CACHE_DIR: .turbo/ci-cache
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,9 +45,20 @@ jobs:
           restore-keys: |
             verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-
             verification-${{ runner.os }}-${{ runner.arch }}-
-      - run: pnpm check --frozen
-      - run: pnpm lint
+      - uses: actions/cache/restore@v6
+        id: workspace
+        with:
+          path: ${{ env.TURBO_CACHE_DIR }}
+          key: workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-${{ github.sha }}
+          restore-keys: |
+            workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-
+      - run: pnpm verify --frozen
       - run: pnpm test:deploy
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.workspace.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.TURBO_CACHE_DIR }}
+          key: ${{ steps.workspace.outputs.cache-primary-key }}
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verification.outputs.cache-hit != 'true'
         with:

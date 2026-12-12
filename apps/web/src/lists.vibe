@@ -76,6 +76,7 @@ const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Rec
         return {
           id: str(row.id ?? row.project_id ?? row.slug),
           name: str(row.name ?? row.slug ?? row.project_id),
+          ...(row.status === "Provisioning" ? { settingUp: num(row.provisioned) } : {}),
           running: num(row.running),
           waiting: num(row.waiting),
         }

@@ -223,6 +223,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
 
 export interface JobContext {
   readonly cell: CellRef
+  readonly currentState: Effect.Effect<unknown>
   readonly input?: unknown
   readonly now: Instant
   readonly lastAttempt: boolean

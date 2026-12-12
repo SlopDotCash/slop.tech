@@ -23,7 +23,7 @@ import { ids, type OrgId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
-import { clearHomeDraft, loadHomeDraft, type PromptAttachment, saveHomeDraft } from "../../attachments.ts"
+import { clearSubmittedDraft, loadHomeDraft, type PromptAttachment, saveHomeDraft } from "../../attachments.ts"
 import type { ProjectRow, Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { navigate } from "../../location.ts"
@@ -57,6 +57,7 @@ const deletedOf = (org: OrgId): Watch<DeletedProjects> => ({
 
 const statusOf = (project: ProjectRow, stopped: boolean): { readonly variant: "danger" | "warning" | "info" | "success" | "neutral"; readonly label: string } => {
   if (stopped) return { variant: "danger", label: "Production stopped" }
+  if (project.settingUp !== undefined) return { variant: "info", label: `Setting up · ${project.settingUp} of 4` }
   if (project.waiting > 0) return { variant: "warning", label: `${project.waiting} waiting on you` }
   if (project.running > 0) return { variant: "info", label: `${project.running} running` }
   return { variant: "success", label: "Ready" }
@@ -91,6 +92,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, initialSourc
     setError(undefined)
     const trimmedPrompt = source === "prompt" ? prompt.trim() : ""
     const outcome = await createProjectAndThread(where.runtime, {
+      person: where.viewer.id,
       org: where.org,
       source,
       name: cleanName,
@@ -210,6 +212,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     setQuickBusy(true)
     const carried = quickAttachments
     const outcome = await createProjectAndThread(where.runtime, {
+      person: where.viewer.id,
       org: where.org,
       source: "prompt",
       prompt: trimmed,
@@ -223,10 +226,12 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     const sentTurn = outcome.threadStarted && (trimmed || carried.length > 0)
       ? { text: trimmed, attachments: carried }
       : undefined
-    setQuickPrompt("")
-    setQuickAttachments([])
-    clearHomeDraft()
-    toast({ title: `Started ${outcome.name}`, variant: "success" })
+    if (outcome.threadStarted) {
+      setQuickPrompt("")
+      setQuickAttachments([])
+      clearSubmittedDraft({ prompt: trimmed, attachments: carried })
+      toast({ title: `Started ${outcome.name}`, variant: "success" })
+    }
     navigate(
       to.chat(where.org, outcome.id),
       sentTurn
@@ -280,7 +285,10 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
               placeholder="What do you want to build?"
               value={quickPrompt}
               disabled={blocked || quickBusy}
-              onChange={(e) => setQuickPrompt(e.target.value)}
+              onChange={(e) => {
+                setQuickPrompt(e.target.value)
+                saveHomeDraft({ prompt: e.target.value, attachments: quickAttachments })
+              }}
               className="flex-1"
             />
             <Button type="submit" disabled={blocked || quickBusy} loading={quickBusy}>Start</Button>

@@ -80,13 +80,26 @@ pure def create(p: Project, origin: Origin, by: Actor): Project =
 ### The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there
 
 The repository comes first, so it is there before anything that needs it.
+For hosted projects, confirm the project repository, check the shared cache
+gateway, verify access to the preview namespace and check that the Slop
+Boat workspace can start a machine. Cache entries are created on demand.
+The last step checks capacity without renting a machine before there is
+work to do. A failed check holds progress at that step. Retry automatically
+with increasing delays, at most a day apart, and show the next attempt in
+chat while waiting.
 
 On screen, while a project is provisioning, its card on the projects page and
 the header of its chat read "Setting up · N of 4", N being the parts set up
 so far. A project made from a prompt shows the prompt as its first message,
 and the thread that prompt starts waits, queued, until the project is
 active. The composer takes messages meanwhile, and each waits, queued, in the
-same way, since no work starts before the project is active. Settings › Code
+same way, since no work starts before the project is active. The thread
+keeps those messages when the browser disconnects. A later instruction
+updates the queued conversation. Only the latest turn goes to the model.
+Check the project's state and the organization's permission to work before
+calling the model and again before pushing changes. A stopped thread never
+resumes just because setup finished. After ten minutes of waiting, keep
+the conversation and show the builder how to retry. Settings › Code
 shows the clone command from the moment the repository is set up.
 
 ```quint

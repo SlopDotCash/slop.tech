@@ -12,6 +12,7 @@ export schema OrgFrame {
 export schema ProjectRow {
   readonly id: string
   readonly name: string
+  readonly settingUp?: number
   readonly running: number
   readonly waiting: number
 }
@@ -127,6 +128,7 @@ export schema ProjectCellFrame {
   readonly name: string
   readonly phase: "Absent" | "Provisioning" | "Active" | "Deleted" | "Purged"
   readonly provisioned: number
+  readonly retryAt?: number
   readonly running: number
   readonly waiting: number
   readonly mirrored: boolean
@@ -467,6 +469,8 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       name: str(metaRec?.name) || str(raw.name),
       phase,
       provisioned: num(raw.provisioned),
+      ...(typeof metaRec?.retryAt === "number" && Number.isSafeInteger(metaRec.retryAt) && metaRec.retryAt > 0
+        ? { retryAt: metaRec.retryAt } : {}),
       running: num(raw.running),
       waiting: num(raw.waiting),
       mirrored: raw.mirrored === true,

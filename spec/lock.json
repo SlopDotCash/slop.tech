@@ -771,7 +771,7 @@
         "48b914816470"
       ],
       "Story: Never be surprised by a bill / A domain order reserves the entire price from paid balance and settles or releases once": [
-        "fd33235278e2",
+        "b14a20e76f73",
         "4cf7444e8efc",
         "b5bf363a37fa"
       ],
@@ -1498,7 +1498,7 @@
         "4e6ed54fae12"
       ],
       "## Story: Attach files to a prompt or message": [
-        "4428d730ab81"
+        "bf2af97298a6"
       ],
       "Story: Attach files to a prompt or message / Only images, HTML, PDFs, Markdown and plain text files within the size and count limits may be attached to a composer draft": [
         "6eef4547ea25",
@@ -2632,7 +2632,7 @@
         "c112cd34f493"
       ],
       "## Story: Use my own domain": [
-        "b40241e233c7"
+        "188751225341"
       ],
       "Story: Use my own domain / An Owner or an Admin adds a domain after accepting its monthly fee and serves it after ownership and certificate verification": [
         "065cf0b52aa2",
@@ -2973,7 +2973,7 @@
         "9baa2856be02"
       ],
       "Story: Start a project from a prompt / The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there": [
-        "82ca6a237daf",
+        "f1b251b00f05",
         "f097387b99de",
         "9baa2856be02"
       ],

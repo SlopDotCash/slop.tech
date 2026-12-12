@@ -1,0 +1,50 @@
+// spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
+import type { Endpoints } from "@vc/kit"
+import { ProjectsProvider, projectOperations } from "./providers.ts"
+
+const cacheHealth = Schema.is(Schema.Struct({ ok: Schema.Literal(true), service: Schema.Literal("cache-gateway") }))
+const namespaceAccess = Schema.is(Schema.Struct({ success: Schema.Literal(true), result: Schema.Array(Schema.Unknown) }))
+const canStart = Schema.is(Schema.Struct({
+  ok: Schema.Literal(true), type: Schema.Literal("limits.info"), canStart: Schema.Literal(true),
+  checkoutRequired: Schema.optional(Schema.Literal(false)),
+}))
+
+function local(url: string) {
+  return url === "" || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(url)
+}
+
+export function makeProjectsProviderLayer(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
+  const configured = (name: string) => {
+    const value = secrets[name]?.trim() ?? ""
+    return value === `twin-${name}` ? "" : value
+  }
+  const cache = configured("CACHE_GATEWAY_URL").replace(/\/+$/, "")
+  const namespace = configured("CLOUDFLARE_DISPATCH_NAMESPACE")
+  const hosted = !!cache || namespace === "vibecloud-tenants-staging" || namespace === "vibecloud-tenants-production"
+    || ![configured("VC_ORIGIN"), endpoints.artifacts, endpoints.boat, endpoints.cloudflare].every(local)
+  const account = configured("WFP_ACCOUNT_ID") || configured("CLOUDFLARE_ACCOUNT_ID") || configured("CF_ACCOUNT_ID")
+  const token = configured("WFP_RUNTIME_TOKEN") || configured("CLOUDFLARE_API_TOKEN")
+  const scripts = `/client/v4/accounts/${encodeURIComponent(account)}/workers/dispatch/namespaces/${encodeURIComponent(namespace)}/scripts?tags=slop-provision:yes`
+
+  function check(base: string, path: string, valid: (body: unknown) => boolean, bearer?: string) {
+    if (!hosted) return Effect.void
+    return Effect.provide(effect {
+      const unavailable = { retryable: true }
+      if (base === "" || bearer === "" || !(base.startsWith("https://") || local(base))) throw unavailable
+      const req = HttpClientRequest.get(`${base.replace(/\/+$/, "")}${path}`)
+      const request = bearer === undefined ? req : HttpClientRequest.setHeader(req, "authorization", `Bearer ${bearer}`)
+      const response = (HttpClient.execute(request)
+        |> Effect.provideService(%, FetchHttpClient.RequestInit, { redirect: "manual" })) catch effect () => { throw unavailable }
+      if (response.status !== 200) throw unavailable
+      const body = response.json catch effect () => { throw unavailable }
+      if (!valid(body)) throw unavailable
+    }, FetchHttpClient.layer)
+  }
+
+  return Layer.succeed(ProjectsProvider, {
+    ...projectOperations(secrets, endpoints, hosted),
+    ensureCacheNamespace: () => check(cache, "/health", cacheHealth),
+    preparePreviewEnvironment: () => check(endpoints.cloudflare, scripts, namespaceAccess, account && namespace && token),
+    prepareFirstContainer: () => check(endpoints.boat, "/limits", canStart, configured("BOAT_API_KEY")),
+  })
+}

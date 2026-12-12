@@ -22,6 +22,11 @@ export interface DeviceRequest {
 
 export type CodeAsk = { readonly kind: "unknown" } | { readonly kind: "signIn" } | DeviceRequest
 
+export function mcpScopes(scope: string) {
+  const scopes = decodeScopes(scope.split(" "))
+  return Option.isSome(scopes) && scopes.value.includes("mcp") ? scopes.value : undefined
+}
+
 export function reviewDevice(raw: unknown, code: string, audience: string, person: PersonId | undefined): CodeAsk {
   const request = decodeRequest(raw)
   if (Option.isNone(request) || request.value.user_code !== code) return { kind: "unknown" }
@@ -29,7 +34,7 @@ export function reviewDevice(raw: unknown, code: string, audience: string, perso
   const { client_id, scope, resource } = request.value
   const target = typeof resource === "string" ? resource : resource?.[0]
   if (!client_id || !scope || target !== audience) return { kind: "unknown" }
-  const scopes = decodeScopes(scope.split(" "))
-  if (Option.isNone(scopes) || !scopes.value.includes("mcp")) return { kind: "unknown" }
-  return { kind: "review", person, code, clientId: client_id, scopes: scopes.value }
+  const scopes = mcpScopes(scope)
+  if (!scopes) return { kind: "unknown" }
+  return { kind: "review", person, code, clientId: client_id, scopes }
 }

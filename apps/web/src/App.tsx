@@ -7,11 +7,12 @@ import { Icon } from "./Icon.tsx"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
 import { type Here, type Kept, navigate, useHere } from "./location.ts"
-import { type Route, shipWeb } from "./routes.ts"
+import { isConsentRoute, type Route, shipWeb } from "./routes.ts"
 import { ApproveScreen } from "./screens/approve/ApproveScreen.tsx"
 import { Closed } from "./screens/public/Closed.tsx"
 import { deviceCode } from "./screens/public/code.ts"
 import { Connect } from "./screens/public/Connect.tsx"
+import { Consent } from "./screens/public/Consent.tsx"
 import { BadCode, Device, EnterCode } from "./screens/public/Device.tsx"
 import { Home } from "./screens/public/Home.tsx"
 import { Pricing } from "./screens/public/Pricing.tsx"
@@ -36,6 +37,7 @@ function WorkspaceLoading() {
 }
 
 function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly kept: Kept }) {
+  if (isConsentRoute(route)) return <Consent key={`${viewer?.id}/${route.query}`} runtime={runtime} viewer={viewer} query={route.query} />
   const codes = [...route.query.getAll("user_code"), ...route.query.getAll("code")]
   const back = route.query.get("back")
   const invite = route.query.get("invite")
