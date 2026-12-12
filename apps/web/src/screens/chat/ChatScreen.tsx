@@ -21,6 +21,7 @@ import {
 } from "@repo/ui"
 import { type IdemKey, ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from "react"
+import { DocumentText } from "../../DocumentText.tsx"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -33,12 +34,15 @@ import { resolveFiles } from "../../drafts.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { type Kept, navigate, useHere } from "../../location.ts"
-import { confirmedRefusal, replyFailureMessage, rootThreadId } from "../../projects.ts"
+import { approvePlan, confirmedRefusal, replyFailureMessage, rootThreadId } from "../../projects.ts"
+import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
-import { to, type Where } from "../../shell/where.ts"
+import { outline } from "../../headings.ts"
+import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
+import { SourceHistoryPanel } from "../settings/SourceHistoryPanel.tsx"
 import {
   type BuildStep,
   buildSendInput,
@@ -51,9 +55,13 @@ import {
   type DiffFile,
   handoffOf,
   hostingOf,
+  revisionChecks,
+  revisionSource,
   mergeSidebarThreads,
+  planReady,
   projectStateOf,
   reconcileMessages,
+  remainingWork,
   type ResolvedChecks,
   type ResolvedPreview,
   resolveChecks,
@@ -194,6 +202,7 @@ interface ChatMessagesCardProps {
   readonly autoMerge: boolean
   readonly canBuild: boolean
   readonly canMerge: boolean
+  readonly mirror?: { readonly githubRepo?: string }
   readonly busy: boolean
   readonly queued: boolean
   readonly showConflict: boolean
@@ -204,6 +213,12 @@ interface ChatMessagesCardProps {
   readonly onStopAgent: () => void
   readonly onRetry: () => void
   readonly onOpenPanel: (tab: InspectionTab) => void
+}
+
+function GitHubReview({ repo }: { repo?: string }) {
+  return repo && /^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(repo)
+    ? <Button size="sm" asChild><a href={`https://github.com/${repo}/pulls`} target="_blank" rel="noreferrer">Review and merge on GitHub</a></Button>
+    : <span>Review and merge on GitHub</span>
 }
 
 function ChatMessagesCard({
@@ -218,6 +233,7 @@ function ChatMessagesCard({
   autoMerge,
   canBuild,
   canMerge,
+  mirror,
   busy,
   queued,
   showConflict,
@@ -232,7 +248,7 @@ function ChatMessagesCard({
   const hasAssistantAck = messages.some((msg) => msg.from === "agent")
   const hasBuildError = active.checksFailed === true || checks.result === "Failed" || Boolean(active.error) || (active.buildState?.phase === "failed" && !active.buildState.mergeError)
   const reviewing = active.state === "review" && !hasBuildError && !showConflict && !active.paused
-  const reviewStatus = active.merging ? "Merging to main…" : !reviewing || canMerge ? undefined
+  const reviewStatus = mirror ? undefined : active.merging ? "Merging to main…" : !reviewing || canMerge ? undefined
     : checks.result === "Running" ? "Checks running…"
     : checks.result === "Cancelled" ? "Checks cancelled"
     : checks.result !== "Passed" || !active.checksPassed ? "Waiting for checks on this commit"
@@ -241,7 +257,7 @@ function ChatMessagesCard({
     : "Waiting for a published preview."
 
   return (
-    <Card className="flex min-h-72 flex-1 flex-col gap-3 p-4">
+    <Card className="flex min-h-64 min-w-0 flex-1 flex-col gap-4 border-0 bg-transparent p-0 shadow-none">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h2 className="truncate text-base font-semibold">{title}</h2>
@@ -267,19 +283,20 @@ function ChatMessagesCard({
               <div
                 key={msg.id}
                 className={cn(
-                  "rounded-lg px-3.5 py-2.5 text-sm",
+                  "rounded-xl px-3.5 py-3 text-base leading-relaxed break-words",
                   msg.from === "user"
                     ? "ml-auto max-w-[85%] bg-accent text-accent-foreground"
                     : msg.kind === "error"
                       ? "max-w-[92%] border border-destructive/40 bg-destructive/10 text-foreground"
-                      : "max-w-[92%] bg-muted text-foreground",
+                      : "max-w-[95%] px-0 text-foreground",
                 )}
               >
-                {msg.mode ? <span className="mb-1 block text-xs text-muted-foreground">{msg.mode === "plan" ? "Plan" : "Build"}</span> : null}
                 {msg.kind === "ack" ? <span className="mb-1 block text-xs font-medium text-info">Acknowledged</span> : null}
-                {msg.kind === "question" ? <span className="mb-1 block text-xs font-medium text-warn">Question</span> : null}
+                {msg.kind === "question" && msg.mode !== "plan" ? <span className="mb-1 block text-xs font-medium text-warn">Question</span> : null}
                 {msg.kind === "error" ? <span className="mb-1 block text-xs font-medium text-destructive">Build error</span> : null}
-                {msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
+                {msg.text === active.buildState?.requirements && msg.mode === "plan" && msg.from === "agent"
+                  ? <p>Your plan is ready. Review it in Plan or describe a change here.</p>
+                  : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
                 {msg.diffSummary ? <p className="mt-1.5 font-mono text-xs text-muted-foreground">{msg.diffSummary}</p> : null}
                 {msg.attachments && msg.attachments.length > 0 ? (
                   <AttachmentChips
@@ -325,7 +342,7 @@ function ChatMessagesCard({
             ) : null}
 
             {active.state === "review" && preview.url && !hasBuildError ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-3 text-sm">
+              <div role="status" aria-live="polite" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-3 text-sm">
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <div className="flex items-center gap-2">
                     <Badge variant="success" dot>Preview ready</Badge>
@@ -358,12 +375,12 @@ function ChatMessagesCard({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+      {active.state === "review" || autoMerge ? <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
         <div className="flex items-center gap-2">
           <Switch
             id="chat-auto-merge"
-            checked={autoMerge}
-            disabled={!canBuild || busy}
+            checked={!mirror && autoMerge}
+            disabled={!canBuild || !!mirror || busy}
             onCheckedChange={onToggleAutoMerge}
           />
           <Label htmlFor="chat-auto-merge" className="text-xs text-muted-foreground">Auto-merge when checks pass</Label>
@@ -371,14 +388,16 @@ function ChatMessagesCard({
         {canBuild ? (
           <div className="flex flex-wrap items-center gap-2">
             {reviewStatus && !showProgress ? <span role="status" className="text-xs text-muted-foreground">{reviewStatus}</span> : null}
-            {canMerge ? (
+            {mirror && active.state === "review" ? (
+              <GitHubReview repo={mirror.githubRepo} />
+            ) : canMerge ? (
               <Button size="sm" disabled={busy} onClick={queued ? onMergeReady : onMergeThread}>
                 {active.buildState?.mergeError ? "Retry merge" : queued ? "Merge this ready thread" : "Merge"}
               </Button>
             ) : null}
           </div>
         ) : null}
-      </div>
+      </div> : null}
     </Card>
   )
 }
@@ -449,10 +468,10 @@ function ChatComposer({
   const placeholder = isDone
     ? "Start a follow-up thread to build what comes next…"
     : isWaiting
-      ? "Reply to the coordinator to continue…"
+      ? "Reply or describe a change…"
       : mode === "plan"
-        ? "Ask the coordinator to plan changes before editing…"
-        : "Tell the coordinator what to build…"
+        ? "Describe what the app should do…"
+        : "What would you like to change?"
 
   return (
     <Card
@@ -587,7 +606,7 @@ function ChatSidebar({
   const draftThreads = threads.filter((t) => t.state === "unstarted")
   const doneThreads = threads.filter((t) => t.state === "done")
   return (
-    <aside aria-label="Threads" className="flex flex-col gap-4 rounded-lg border border-border bg-card p-3">
+    <aside aria-label="Threads" className="order-last flex min-w-0 flex-col gap-4 border-t border-border pt-4 lg:order-first lg:border-0 lg:pt-0">
       <div className="flex items-center justify-between gap-2 px-1">
         <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Threads</span>
         {canBuild ? (
@@ -678,7 +697,7 @@ function ChatBanners({
       {active.paused ? (
         <Alert variant="warn">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>Builds are paused for this organization. Top up or raise the spend limit to resume.</span>
+            <span>Builds are paused. Check your plan, balance and spending limits in Billing.</span>
             {may(where.orgFrame?.role, "billing") ? (
               <Button asChild size="sm" variant="outline">
                 <Link to={to.orgPlace(where.org, "billing")}>Open billing</Link>
@@ -766,17 +785,18 @@ function WaitingBanner({
   readonly onApprove: () => void
   readonly onApprovePlan: () => void
 }) {
-  if (active.state !== "waiting") return null
+  if (active.state !== "waiting" || (active.need === "Question" && (active.error || active.buildState?.phase === "failed"))) return null
+  const ready = mode === "plan" && planReady(active)
   return (
-    <Alert variant={active.need === "Retry" ? "destructive" : "warn"}>
+    <Alert variant={active.need === "Retry" ? "destructive" : mode === "plan" ? "info" : "warn"}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span>
           {active.need === "Retry"
             ? "The previous build attempt stopped and needs a retry."
             : active.need === "Approval"
               ? "Approval is required before the coordinator can continue."
-              : mode === "plan"
-                ? "Review the plan above — reply with adjustments or approve to start building."
+              : ready
+                ? "Reply with changes or start building."
                 : "The coordinator is waiting on your answer. Reply below to continue."}
         </span>
         {canBuild && active.need === "Retry" ? (
@@ -787,7 +807,7 @@ function WaitingBanner({
           <Button type="button" size="sm" disabled={busy} onClick={onApprove}>
             Approve & continue
           </Button>
-        ) : canBuild && mode === "plan" ? (
+        ) : canBuild && ready ? (
           <Button type="button" size="sm" disabled={busy} onClick={onApprovePlan}>
             Approve plan & build
           </Button>
@@ -887,12 +907,20 @@ function createChatActions(args: {
   const { where, projectId, active, mode, canBuild, sendAction, draftFiles, setModeByThread, setLocalMessages, toast } = args
   const { scope, setBusy } = draftFiles
 
+  const followChanges = (from: string) => {
+    if (from !== window.location.href || !where.route.query.has("revision")) return
+    const url = new URL(from)
+    url.searchParams.delete("revision")
+    navigate(url.pathname + url.search + url.hash, { replace: true })
+  }
+
   const runAction = async (tool: string, input: Record<string, unknown>, successMessage: string, after?: () => void) => {
     if ((tool === "chat_answer" || tool === "chat_steer") && draftFiles.attachments.length) {
       draftFiles.update({ attachError: "Send or remove your draft files first so they aren't submitted with this action." })
       return
     }
     setBusy(true)
+    const from = window.location.href
     const attachments = tool === "chat_answer" || tool === "chat_steer" ? { attachments: [] } : {}
     const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...attachments, ...input }))
     setBusy(false)
@@ -901,6 +929,7 @@ function createChatActions(args: {
       toast({ title: failure ?? "Action is still unconfirmed", variant: "danger" })
       return
     }
+    if (["chat_answer", "chat_steer", "chat_rebase", "chat_mergeThread", "chat_mergeReady"].includes(tool)) followChanges(from)
     after?.()
     toast({ title: successMessage, variant: "success" })
   }
@@ -923,7 +952,7 @@ function createChatActions(args: {
     const text = draftFiles.text.trim()
     if ((!text && !draftFiles.attachments.length) || !canBuild || draftFiles.busy) return
     setBusy(true)
-    const currentPath = window.location.pathname
+    const from = window.location.href
     const loaded = await attempt(where.runtime, resolveFiles(draftFiles.attachments, "chat"))
     if (loaded.kind === "failed") {
       draftFiles.update({ busy: false, attachError: loaded.error ?? "Could not load your files. Reattach them to continue." })
@@ -949,11 +978,12 @@ function createChatActions(args: {
     }
     draftFiles.reset()
     if (thread !== active.id) {
-      if (window.location.pathname === currentPath) {
+      if (window.location.href === from) {
         navigate(to.chat(where.org, projectId, thread), { kept: { sentTurn: { text, attachments } } })
       }
       return
     }
+    followChanges(from)
     const nextMsg: ChatMessage = {
       id: `local-${clientId}`,
       clientId,
@@ -979,44 +1009,39 @@ function createChatActions(args: {
       return
     }
     setBusy(true)
-    const changed = await attempt(where.runtime, callTool("chat_setMode", { org: where.org, project: projectId, thread: active.id, mode: "Build" }))
-    if (changed.kind !== "ok" || changed.value.kind !== "done") {
-      setBusy(false)
-      toast({ title: replyFailureMessage(changed, "Could not switch to build mode") ?? "Could not confirm build mode", variant: "danger" })
+    const from = window.location.href
+    const failure = await approvePlan(where.runtime, { org: where.org, project: projectId, thread: active.id, expectedPlan: active.buildState?.requirements })
+    setBusy(false)
+    if (failure) {
+      toast({ title: failure, variant: "danger" })
       return
     }
     setModeByThread((prev) => ({ ...prev, [scope]: "build" }))
-    const message = "Approved — proceed with building this plan."
-    await runAction("chat_answer", { thread: active.id, answer: message, message }, "Plan approved — building now")
+    if (from === window.location.href) navigate(to.spine(where.org, projectId, "design", studioThread(where)))
   }
 
   return { runAction, handleModeChange, sendMessage, retryBuild, approvePlanAndBuild }
 }
 
-export function ChatScreen({ where }: { readonly where: Where }) {
-  const { toast } = useToast()
+function useThreadWorkspace(where: Where) {
   const here = useHere()
   const project = where.project
   const projectId = (project?.id ?? where.route.params.project ?? "") as ProjectId
   const canBuild = may(where.orgFrame?.role, "build")
-  const threadId = (where.route.params.thread ?? (ids.parse("ProjectId", projectId) ? rootThreadId(projectId) : "main")) as ThreadId
-  const defaultThreadId = where.route.params.thread ?? (ids.parse("ThreadId", threadId) ? threadId : "root")
+  const design = where.route.place === "design"
+  const build = where.route.place === "build"
+  const selectedThread = studioThread(where)
+  const threadId = (selectedThread ?? (ids.parse("ProjectId", projectId) ? rootThreadId(projectId) : "main")) as ThreadId
+  const defaultThreadId = selectedThread ?? (ids.parse("ThreadId", threadId) ? threadId : "root")
 
   const chatLive = useFrame(where.runtime, projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing")
   const live = valueOf(chatLive)
-  const watchProjectCell = Boolean(projectId) && (!project || project.settingUp !== undefined || !live ||
-    live.threads.some((thread) => thread.state === "unstarted" || thread.state === "working" || thread.state === "waiting"))
-  const projectLive = valueOf(useFrame(where.runtime, watchProjectCell ? projectStateOf(where.org, projectId) : undefined, "missing"))
+  const projectLive = valueOf(useFrame(where.runtime, projectId && canBuild ? projectStateOf(where.org, projectId) : undefined, "missing"))
   const listedThreads = valueOf(useFrame(where.runtime, projectId ? threadsOf(where.org, projectId) : undefined, "missing"))?.threads
 
-  const [modeByThread, setModeByThread] = useState<Readonly<Record<string, "plan" | "build">>>({})
-  const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
-  const [autoMergeOverride, setAutoMergeOverride] = useState<{ readonly value: boolean; readonly syncedFrom: boolean | undefined } | undefined>(undefined)
-  const [goalStopped, setGoalStopped] = useState(false)
-  const [handedOffIds, setHandedOffIds] = useState<ReadonlyArray<string>>([])
-  const [panelTabState, setPanelTabState] = useState<{ readonly threadId: string; readonly tab: InspectionTab } | undefined>(undefined)
+  const [panelTabState, setPanelTabState] = useState<{ readonly threadId: string; readonly tab?: InspectionTab } | undefined>(undefined)
 
-  const initialPanel: InspectionTab = where.route.query.get("panel") === "checks"
+  const initialPanel: InspectionTab = design ? "preview" : build || where.route.query.get("panel") === "checks"
     ? "checks"
     : where.route.query.get("panel") === "preview"
       ? "preview"
@@ -1030,26 +1055,73 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     messages: [],
   }
   const liveThreads = live && live.threads.length > 0 ? live.threads : [fallbackThread]
-  const active = (where.route.params.thread ? liveThreads.find((t) => t.id === where.route.params.thread) : liveThreads[0]) ?? fallbackThread
-  const activeTab: InspectionTab = panelTabState?.threadId === active.id ? panelTabState.tab : initialPanel
-  const setActiveTab = (tab: InspectionTab) => setPanelTabState({ threadId: active.id, tab })
-  const checksLive = currentChecks(active, valueOf(useFrame(where.runtime, canBuild ? checksOf(where.org, projectId, threadId, active) : undefined, "missing")))
+  const active = (selectedThread ? liveThreads.find((t) => t.id === selectedThread) : liveThreads[0]) ?? fallbackThread
+  const activeTab: InspectionTab = panelTabState?.threadId === active.id ? panelTabState.tab ?? initialPanel : initialPanel
+  const setActiveTab = (tab?: InspectionTab) => setPanelTabState({ threadId: active.id, tab })
+  const source = revisionSource(active, selectedThread, projectLive)
+  const mainChecks = revisionChecks(where.org, projectId, source)
+  const checkFrame = useFrame(where.runtime, canBuild ? mainChecks ?? checksOf(where.org, projectId, threadId, active) : undefined, "missing")
+  const checksLive = currentChecks(active, valueOf(checkFrame), source)
   const needHosting = canBuild && Boolean(projectId) && (activeTab === "preview" || active.state === "review")
   const hostingLive = valueOf(useFrame(where.runtime, needHosting ? hostingOf(where.org, projectId) : undefined, "missing"))
   const needHandoff = projectId && (active.state === "working" || active.state === "waiting")
   const handoffLive = valueOf(useFrame(where.runtime, needHandoff ? handoffOf(where.org, projectId, threadId) : undefined, "missing"))
   const containerLive = valueOf(useFrame(where.runtime, projectId ? containerOf(where.org, projectId, active.containerId ?? active.buildState?.containerId) : undefined, "missing"))
 
+  const threads = mergeSidebarThreads(liveThreads, listedThreads, active)
+  const checks = resolveChecks(checksLive)
+  const preview = resolvePreview(active, mainChecks ? undefined : checksLive, hostingLive)
+  const diffFiles = resolveDiffFiles(active)
+  const buildSteps = deriveBuildSteps(active, projectLive, containerLive, checks, preview)
+  const containerBadge = containerBadgeOf(containerLive, active)
+  const activeTitle = active.title || project?.name || projectLive?.name || "New thread"
+  const showProgress = active.state === "working" || (active.state === "review" && checks.result === "Running" && !active.checksFailed)
+  const focus = studioFocus(where)
+  const stale = !!focus.revision && focus.revision !== (active.buildState?.sha ?? source?.sha)
+  const canMerge = !stale && preview.state === "Live" && !active.merging && !active.conflict && !active.starterLeft
+  const showLoadingSkeleton = chatLive.kind === "waiting" && here.kept.sentTurn === undefined
+  const watchTrouble = chatLive.kind === "failed" ? chatLive.trouble : undefined
+
+  const go = (place: "prd" | "design" | "build" | "chat") =>
+    to.spine(where.org, projectId, place, selectedThread, place === "design" && canMerge ? { ...focus, revision: active.buildState?.sha } : focus)
+  const release = !stale && mainChecks && checksLive?.result === "Passed" && checksLive.trigger === "Merge" && source
+    ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: selectedThread, revision: source.sha }) : undefined
+  const showInspector = panelTabState?.threadId === active.id ? !!panelTabState.tab : where.route.query.has("panel")
+  return {
+    here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks,
+    checks, checkFrame, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
+    showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
+  }
+}
+
+function ThreadRecovery({ where, project, active }: { where: Where; project: ProjectId; active: Thread }) {
+  if (!active.buildState?.sha || (active.state !== "review" && active.state !== "done")) return null
+  const sha = active.buildState.sha
+  const branch = active.merged ? "main" : active.buildState.branch ?? "thread/" + active.id
+  return <SourceHistoryPanel key={project + "/" + branch + "/" + sha} where={where} project={project} canBuild thread={{ branch, sha }} />
+}
+
+export function ChatScreen({ where }: { readonly where: Where }) {
+  const { toast } = useToast()
+  const {
+    here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks,
+    checks, checkFrame, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
+    showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
+  } = useThreadWorkspace(where)
+  const [modeByThread, setModeByThread] = useState<Readonly<Record<string, "plan" | "build">>>({})
+  const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
+  const [autoMergeOverride, setAutoMergeOverride] = useState<{ readonly value: boolean; readonly syncedFrom: boolean | undefined } | undefined>(undefined)
+  const [goalStopped, setGoalStopped] = useState(false)
+  const [handedOffIds, setHandedOffIds] = useState<ReadonlyArray<string>>([])
   const draftFiles = useChatDraft(where, projectId, active, canBuild, here.kept)
   const { scope, busy } = draftFiles
 
-  const threads = mergeSidebarThreads(liveThreads, listedThreads, active)
   const serverAutoMerge = live?.autoMerge
   const autoMerge = autoMergeOverride && autoMergeOverride.syncedFrom === serverAutoMerge
     ? autoMergeOverride.value
     : (serverAutoMerge ?? false)
 
-  const mode: "plan" | "build" = modeByThread[scope] ?? active.mode ?? "build"
+  const mode: "plan" | "build" = modeByThread[scope] ?? active.mode ?? (here.kept.sentTurn ? "plan" : "build")
 
   const messages = reconcileMessages(active, here.kept.sentTurn, localMessages[scope] ?? [])
   const asleepDevice = active.asleepDevice ?? handoffLive?.asleepDevice
@@ -1057,33 +1129,118 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const showHandoff = asleepDevice !== undefined && !handedOffIds.includes(active.id)
   const goalActive = live?.goal?.running === true && !goalStopped
   const sendAction = sendActionFor(active, mode, goalActive)
-  const checks = resolveChecks(checksLive)
-  const preview = resolvePreview(active, checksLive, hostingLive)
-  const diffFiles = resolveDiffFiles(active)
-  const buildSteps = deriveBuildSteps(active, projectLive, containerLive, checks, preview)
-  const containerBadge = containerBadgeOf(containerLive, active)
-  const activeTitle = active.title || project?.name || projectLive?.name || "New thread"
-  const showProgress = active.state === "working" || (active.state === "review" && checks.result === "Running" && !active.checksFailed)
-  const canMerge = preview.state === "Live" && !active.merging && !active.conflict && !active.starterLeft
-  const showLoadingSkeleton = chatLive.kind === "waiting" && here.kept.sentTurn === undefined
-  const watchTrouble = chatLive.kind === "failed" ? chatLive.trouble : undefined
-
   const startNewThread = () => navigate(to.chat(where.org, projectId, ids.make("ThreadId")))
   const { runAction, handleModeChange, sendMessage, retryBuild, approvePlanAndBuild } = createChatActions({
-    where,
-    projectId,
-    active,
-    mode,
-    canBuild,
-    sendAction,
-    draftFiles,
-    setModeByThread,
-    setLocalMessages,
-    toast,
+    where, projectId, active, mode, canBuild, sendAction,
+    draftFiles, setModeByThread, setLocalMessages, toast,
   })
 
+  const inspector = (
+      <InspectionPanel
+        design={design}
+        key={active.id}
+        tab={activeTab}
+        onTabChange={setActiveTab}
+        diffFiles={diffFiles}
+        checks={checks}
+        preview={preview}
+        previewVersion={`${active.steers ?? 0}-${hostingLive?.pushed ?? 0}-${checks.result}-${active.buildState?.sha ?? ""}`}
+        isWorking={active.state === "working"}
+      />
+  )
+  const reviewingPlan = mode === "plan" && planReady(active)
+  const recovery = canBuild ? <ThreadRecovery where={where} project={projectId} active={active} /> : null
+  const selection = focus.section && active.buildState?.requirements
+    ? outline(active.buildState.requirements).find((part) => part.id === focus.section)
+    : undefined
+  const selectedStory = selection?.proposals.find((story) => story.id === focus.story)
+  const context = focus.section ? (
+    <aside className="flex flex-col gap-1 border-l-2 border-primary pl-3 text-sm">
+      <Link to={go("prd")} className="font-medium">{selectedStory?.title ?? selection?.title ?? "Back to Plan"}</Link>
+      {selectedStory ? <DocumentText body={selectedStory.body} /> : null}
+    </aside>
+  ) : null
+  if (stale && !showLoadingSkeleton) {
+    return (
+      <EmptyState title="This build has changed">
+        <Link to={to.spine(where.org, projectId, "build", studioThread(where), { ...focus, revision: undefined })}>View latest build</Link>
+      </EmptyState>
+    )
+  }
+  if (build) {
+    const revision = active.buildState?.sha ?? source?.sha
+    const problem = projectLive?.importError ?? active.error ?? active.buildState?.mergeError
+    const outstanding = remainingWork(active.buildState?.requirements)
+    const status = problem ? "Build needs attention"
+      : checks.result === "Failed" ? "Checks failed"
+      : checks.result === "Cancelled" ? "Checks cancelled"
+      : checkFrame.kind === "failed" && checkFrame.trouble !== "missing" ? "Check results unavailable"
+      : active.merging ? "Merging changes"
+      : active.conflict ? "Resolve the conflict in Chat"
+      : active.paused ? "Build paused"
+      : active.stopped ? "Build stopped"
+      : outstanding && (release || canMerge) ? "Checks passed with work remaining"
+      : release ? "Ready for release review"
+      : source && checks.result === "Passed" ? "Import verified"
+      : canMerge ? "Build complete"
+      : reviewingPlan ? "Review your plan"
+      : checks.activeStage ? `Checking ${checks.activeStage}`
+      : active.state === "working" ? active.buildState?.currentStep ?? "Building"
+      : active.merged ? "Checking merged revision"
+      : source ? "Checking imported revision"
+      : projectLive?.phase === "Provisioning" ? "Setting up project"
+      : active.state === "waiting" ? "Waiting for your reply"
+      : preview.state === "Failed" ? "Preview unavailable"
+      : preview.state === "Lapsed" ? "Preview expired"
+      : active.state === "review" ? checks.result === "Passed" ? "Preparing preview" : "Waiting for checks"
+      : "No build yet"
+    return (
+      <section className="mx-auto grid w-full max-w-6xl items-start gap-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-14">
+        <div className="flex min-w-0 flex-col gap-5">
+          <div role="status" aria-live="polite" className="space-y-2">
+            <h2 className="text-3xl font-bold tracking-tight">{status}</h2>
+            {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
+            {revision ? <p className="font-mono text-sm text-muted-foreground">{revision.slice(0, 12)}</p> : null}
+          </div>
+          {context}
+          {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
+          {problem ? <Alert variant="destructive">{problem}</Alert> : null}
+          {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
+          {active.state === "working" || (active.state === "review" && !mainChecks) ? (
+            <ol className="divide-y divide-border">
+              {buildSteps.map((step) => (
+                <li key={step.id} className="flex items-center justify-between gap-4 py-3">
+                  <span>{step.label}</span>
+                  <span className={cn("text-sm text-muted-foreground", step.status === "running" && "text-primary", step.status === "failed" && "text-destructive", step.status === "done" && "text-ok")}>{step.status}</span>
+                </li>
+              ))}
+            </ol>
+          ) : null}
+          {checks.failedStage ? <p>{checks.stages.find((step) => step.state === "fail")?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            {canMerge && canBuild ? projectLive?.mirrored ? <GitHubReview repo={projectLive.githubRepo} />
+              : <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id }, "Merge requested")}>Merge for release</Button> : null}
+            {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
+            {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
+            {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}
+            {active.state === "working" && canBuild ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
+            <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>
+          </div>
+          {recovery}
+        </div>
+        {inspector}
+      </section>
+    )
+  }
   return (
-    <div className="mx-auto grid w-full max-w-7xl grid-cols-1 gap-6 lg:grid-cols-[15rem_minmax(0,1fr)_26rem]">
+    <div className={cn("mx-auto grid w-full grid-cols-1 items-start gap-7", design ? "max-w-screen-2xl xl:grid-cols-[minmax(0,1fr)_24rem]" : showInspector ? "max-w-7xl xl:grid-cols-[13rem_minmax(0,1fr)_minmax(0,1fr)]" : "max-w-5xl lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-14")}>
+      {design ? (reviewingPlan ? (
+        <section className="space-y-4 rounded-xl border border-border bg-card p-6">
+          <h2 className="text-2xl font-bold tracking-tight">Review your plan</h2>
+          <DocumentText body={active.buildState?.requirements ?? messages.at(-1)?.text ?? ""} />
+          <Button asChild variant="outline"><Link to={go("prd")}>Edit in Plan</Link></Button>
+        </section>
+      ) : inspector) : (
       <ChatSidebar
         threads={threads}
         activeId={active.id}
@@ -1092,8 +1249,10 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         canBuild={canBuild}
         onStartNewThread={startNewThread}
       />
+      )}
 
       <section aria-label={activeTitle} className="flex min-w-0 flex-col gap-4">
+        {context}
         {projectLive?.phase === "Provisioning" ? (
           <p role="status" className="text-sm text-muted-foreground">
             Setting up · {projectLive.provisioned} of 4
@@ -1120,7 +1279,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         />
 
         {showLoadingSkeleton ? (
-          <Card className="flex min-h-72 flex-1 flex-col gap-3 p-4">
+          <Card className="flex min-h-64 min-w-0 flex-1 flex-col gap-4 border-0 bg-transparent p-0 shadow-none">
             <Skeleton className="h-6 w-48" />
             <Skeleton className="h-16 w-3/4 self-end" />
             <Skeleton className="h-24 w-5/6" />
@@ -1138,6 +1297,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             autoMerge={autoMerge}
             canBuild={canBuild}
             canMerge={canMerge}
+            mirror={projectLive?.mirrored ? projectLive : undefined}
             busy={busy}
             queued={threads.some((thread) => thread.id !== active.id && thread.state === "review")}
             showConflict={showConflict}
@@ -1151,6 +1311,14 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           />
         )}
 
+        <div className="flex flex-wrap items-center gap-2">
+          {active.buildState?.requirements && !context ? <Button asChild variant="outline" size="sm"><Link to={go("prd")}>Review plan</Link></Button> : null}
+          {release ? <Button asChild size="sm"><Link to={release}>Review release</Link></Button> : null}
+          {canMerge && !design ? <Button asChild size="sm"><Link to={go("design")}>Open design</Link></Button> : null}
+          {active.buildState?.sha || active.error ? <Button asChild variant="ghost" size="sm"><Link to={go("build")}>Build status</Link></Button> : null}
+          {!design && (diffFiles.length > 0 || active.state === "review" || showInspector) ? <Button variant="ghost" size="sm" onClick={() => setActiveTab(showInspector ? undefined : "changes")}>{showInspector ? "Close inspector" : "Inspect changes"}</Button> : null}
+        </div>
+        {recovery}
         <WaitingBanner
           active={active}
           mode={mode}
@@ -1182,16 +1350,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         ) : null}
       </section>
 
-      <InspectionPanel
-        key={active.id}
-        tab={activeTab}
-        onTabChange={setActiveTab}
-        diffFiles={diffFiles}
-        checks={checks}
-        preview={preview}
-        previewVersion={`${active.steers ?? 0}-${hostingLive?.pushed ?? 0}-${checks.result}-${active.buildState?.sha ?? ""}`}
-        isWorking={active.state === "working"}
-      />
+      {showInspector && !design ? inspector : null}
     </div>
   )
 }

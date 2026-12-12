@@ -1,0 +1,622 @@
+// spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/identity/index.md, "Story: Work as a team"; spec/cache/index.md, "Story: Keep my cache mine"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/containers/index.md, "Story: Start working in seconds"
+import { assert, it } from "@effect/vitest"
+import { Transport, cellName, ids, remoteMachine, verifiedFrom } from "../src/index.ts"
+import type { Acting, Frame, InstanceKey, Instant, Reply, Signal, TransportShape } from "../src/index.ts"
+import { acting, actingAs, booting, callTool, called, crashed, drain, echoed, failing, frame, ledger, makeWorld, minted, peeked, refs, rings, routeTo, serve, state, timer, toySecrets, viewerOf } from "./toy.vibe"
+import type { BoxState, LedgerEvent, LedgerState, PurseState, Served, SpareState, TickerState, TimerEvent, TimerState, TrialState, WalletState, World } from "./toy.vibe"
+import { parseJson, scratchDir } from "./sqlite.ts"
+
+const story = `spec/delivery/index.md, "Story: A message between cells is applied once"`
+const kept = `spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"`
+const team = `spec/identity/index.md, "Story: Work as a team"`
+const cacheMine = `spec/cache/index.md, "Story: Keep my cache mine"`
+const leases = `spec/system/index.md, "Story: Work runs only while the team may work"`
+const liveLease = `spec/system/index.md, "A box starts, wakes or takes a run only on a live lease"`
+const awakeHeld = `spec/system/index.md, "Every awake box holds a live lease"`
+const timePasses = `spec/system/index.md, "Time passes a minute at a time, never past a lease a box is still awake on"`
+const startSeconds = `spec/containers/index.md, "Story: Start working in seconds"`
+const stopsWithinQuantum = `spec/system/index.md, "Once the team may not work, every lease and every grant in flight ends within one quantum"`
+
+effect function check(condition: boolean, message: string) {
+  try Effect.try(() => assert.isTrue(condition, message))
+}
+
+effect function same(actual: unknown, expected: unknown) {
+  try Effect.try(() => assert.deepStrictEqual(actual, expected))
+}
+
+function count(served: Served, table: string) {
+  return served.db.rows<{ readonly n: number }>(`select count(*) as n from ${table}`)[0]?.n ?? 0
+}
+
+effect function world() {
+  const made = makeWorld(scratchDir())
+  const at = refs(made)
+  const org = try serve(made, at.org)
+  const project = try serve(made, at.project)
+  const container = try serve(made, at.container)
+  const platform = try serve(made, at.platform)
+  return { made, at, org, project, container, platform }
+}
+
+effect function alarm(made: World, served: Served) {
+  const at = served.db.alarm()
+  try check(at !== undefined, "the cell set no alarm")
+  made.time.now = at as number
+  return try served.runtime.command({ kind: "alarm", now: at! })
+}
+
+it.effect(`A message between cells is applied once: a step commits with its outbox row, and the message is applied once however often it arrives (${story}; ${kept})`, () => effect {
+  const { made, at, org, project } = try world()
+  const key = made.project as string
+
+  const added = try callTool(project, "add", { key, note: "first" }, "idem-1")
+  try check(added.kind === "done", `add was ${added.kind}`)
+  try same(try state(project, "toy__ledger", key), { count: 1, secrets: 0 })
+  try same(try state(project, "toy__mirror", "mirror"), { seen: 1 })
+  try same(count(project, "outbox"), 1)
+  try same(try state(org, "toy__tally", "tally"), { total: 0 })
+
+  const replayed = try callTool(project, "add", { key, note: "first" }, "idem-1")
+  try same(replayed, added)
+  try same(try state(project, "toy__ledger", key), { count: 1, secrets: 0 })
+
+  const refused = try callTool(project, "addThenRefuse", { key, note: "never" })
+  try same(refused, { kind: "refused", why: { kind: "NotPermitted", needs: "Owner" } } satisfies Reply)
+  try same(try state(project, "toy__ledger", key), { count: 1, secrets: 0 })
+  try same(try state(project, "toy__mirror", "mirror"), { seen: 1 })
+  try same(count(project, "outbox"), 1)
+
+  const [row] = project.db.rows<{ readonly body: string }>("select body from outbox")
+  const sent = parseJson(row!.body) as Signal
+  try drain(made)
+  try same(try state(org, "toy__tally", "tally"), { total: 1 })
+  try same(count(project, "outbox"), 0)
+  try same(org.db.rows("select id from inbox"), [{ id: sent.id }])
+
+  try same(try org.runtime.command({ kind: "signal", signal: sent }), { kind: "ack" })
+  try same(try state(org, "toy__tally", "tally"), { total: 1 })
+
+  try callTool(project, "add", { key, note: "second" })
+  project.db.close()
+  const reopened = try serve(made, at.project)
+  try same(count(reopened, "outbox"), 1)
+  try drain(made)
+  try same(try state(org, "toy__tally", "tally"), { total: 2 })
+  try same((try frame(reopened, "toy__ledger", key)).seq, 2)
+})
+
+it.effect(`A message between cells is applied once: a signal to a cell that cannot be reached stays in the outbox and is sent again later (${story})`, () => effect {
+  const made = makeWorld(scratchDir())
+  const at = refs(made)
+  const project = try serve(made, at.project, { deliver: () => Effect.fail({ kind: "Unreachable" as const }) })
+  const key = made.project as string
+  try callTool(project, "add", { key, note: "lost" })
+  try project.runtime.pump
+  const [held] = project.db.rows<{ readonly attempts: number; readonly due: number }>("select attempts, due from outbox")
+  try same(held, { attempts: 1, due: made.time.now + 1_000 })
+  const org = try serve(made, at.org)
+  project.db.close()
+  const again = try serve(made, at.project, routeTo(made))
+  made.time.now += 1_000
+  try again.runtime.pump
+  try same(try state(org, "toy__tally", "tally"), { total: 1 })
+  try same(count(again, "outbox"), 0)
+})
+
+it.effect(`Work runs only while the team may work: time passes by each cell's clock, so a timer a page's machine armed through its cell wakes the cell at that instant, a refused event or command leaves it waiting where it was, and it never runs a box past its lease, even when a command comes before the lease's end was handled (${leases}; ${timePasses}; ${awakeHeld})`, () => effect {
+  const { made, org, project, container } = try world()
+  const at = made.time.now + 5_000
+  const machine = remoteMachine({
+    tag: Timed,
+    cell: project.ref,
+    area: "toy__timer",
+    key: "first" as InstanceKey,
+    decodeState: (raw) => Schema.decodeUnknownEffect(Schema.Struct({ armed: Schema.Boolean, at: Schema.Number, fired: Schema.Number }))(raw),
+    apply: timer.apply,
+    toolFor: () => "toy_arm",
+  })
+  provide Layer.provide(machine, Layer.succeed(Transport, transportTo(project, () => viewerOf(project.ref)))) {
+    const timed = try Timed
+    try same(try timed.get(), { armed: false, at: 0, fired: 0 })
+    try same(try timed.send({ type: "Arm", at }), { armed: true, at, fired: 0 })
+    const again = timed.send({ type: "Arm", at: at + 1 }) |> Effect.map(%, () => "accepted") catch (error) => error
+    try same(again, { kind: "Rejected" })
+    try same(try timed.get(), { armed: true, at, fired: 0 })
+  }
+  const refused = try callTool(project, "fireThenRefuse", { key: "first" })
+  try same(refused, { kind: "refused", why: { kind: "NotPermitted", needs: "Owner" } } satisfies Reply)
+  try same(try state(project, "toy__timer", "first"), { armed: true, at, fired: 0 })
+  try callTool(project, "arm", { key: "second", at: at + 10_000 })
+  try same(project.db.alarm(), at)
+  try same(try alarm(made, project), { kind: "ack" })
+  try same(try state(project, "toy__timer", "first"), { armed: false, at, fired: 1 })
+  try same(project.db.alarm(), at + 10_000)
+  try alarm(made, project)
+  try same(try state(project, "toy__timer", "second"), { armed: false, at: at + 10_000, fired: 1 })
+  try same(project.db.alarm(), undefined)
+
+  const start = made.time.now
+  const key = "box"
+  try callTool(container, "run", { key, at: start })
+  try drain(made)
+  const until = leaseUntil(container)!
+  try check((try callTool(container, "run", { key, at: start })).kind === "done", "the box did not run on its lease")
+  made.time.now = until + 120_000
+  try same(try callTool(container, "halt", { key }), { kind: "refused", why: { kind: "Rejected", event: "Halt" } } satisfies Reply)
+  try same(try state<BoxState>(container, "toy__box", key), { running: false, since: until, worked: until - start })
+  try same(try callTool(container, "run", { key, at: made.time.now }), { kind: "refused", why: { kind: "NoLease" } } satisfies Reply)
+  try drain(made)
+  try same(try state<WalletState>(org, "toy__wallet", ""), { paused: false, charged: until - start, absorbed: 0 })
+})
+
+it.effect(`Work runs only while the team may work: gated work waits for a lease, the lease's end stops it, a box start that outlasts its lease puts the box back to sleep at once, and a start still waiting for a permit when its lease ends never reaches the provider (${leases}; ${liveLease}; ${awakeHeld})`, () => effect {
+  const { made, container, platform } = try world()
+  const key = "worker"
+  const first = try callTool(container, "work", { key })
+  try same(first, { kind: "refused", why: { kind: "NoLease" } } satisfies Reply)
+  try drain(made)
+  try same(container.db.rows<{ readonly until: number }>("select until from lease"), [{ until: made.time.now + 600_000 }])
+  const second = try callTool(container, "work", { key })
+  try check(second.kind === "done", `work was ${second.kind}`)
+  try same(try state(container, "toy__worker", key), { busy: true, done: 1 })
+
+  made.allow.value = false
+  try alarm(made, container)
+  try drain(made)
+  try same(try state(container, "toy__worker", key), { busy: true, done: 1 })
+  try alarm(made, container)
+  try same(try state(container, "toy__worker", key), { busy: false, done: 1 })
+  try same(count(container, "lease"), 0)
+  const third = try callTool(container, "work", { key })
+  try same(third, { kind: "refused", why: { kind: "NoLease" } } satisfies Reply)
+
+  made.allow.value = true
+  made.time.now += 300_000
+  const spare = "spare"
+  try same(try callTool(container, "boot", { key: spare }), { kind: "refused", why: { kind: "NoLease" } } satisfies Reply)
+  try drain(made)
+  const booted = try callTool(container, "boot", { key: spare })
+  try check(booted.kind === "done", `boot was ${booted.kind}`)
+  const [held] = container.db.rows<{ readonly until: number }>("select until from lease")
+  booting.time = made.time
+  booting.slowMs = held!.until - made.time.now + 1000
+  try drain(made)
+  try check(made.time.now > held!.until, "the box's start ended before its lease did")
+  try same(try state<SpareState>(container, "toy__spare", spare), { booting: false, up: false })
+  try same(count(container, "lease"), 0)
+
+  const late = ["late-1", "late-2"]
+  const started = booting.started.length
+  try same(try callTool(container, "boot", { key: late[0] }), { kind: "refused", why: { kind: "NoLease" } } satisfies Reply)
+  try drain(made)
+  const [renewed] = container.db.rows<{ readonly until: number }>("select until from lease")
+  made.time.now = renewed!.until - 500
+  for (const key of late) {
+    const reply = try callTool(container, "boot", { key })
+    try check(reply.kind === "done", `boot was ${reply.kind}`)
+  }
+  try drain(made)
+  const spares = () => Effect.forEach(late, (key) => state<SpareState>(container, "toy__spare", key))
+  try same(try spares(), [{ booting: false, up: true }, { booting: true, up: false }])
+  made.time.now = renewed!.until
+  try container.runtime.command({ kind: "alarm", now: renewed!.until as Instant })
+  try finish(made)
+  try same(booting.started.slice(started), [late[0]])
+  try same(try spares(), [{ booting: false, up: false }, { booting: false, up: false }])
+  try same([count(container, "outbox"), count(platform, "outbox")], [0, 0])
+  try same(platform.db.rows("select until from lease where holder = 'bucket:boatStart' and until >= ?", renewed!.until - 500).length, 1)
+})
+
+it.effect(`Work runs only while the team may work: a start queued under a lease that has ended never reaches the provider, even when a renewal granted late brings the same lease back, while a start queued on the lease it brought back does (${leases}; ${liveLease}; ${awakeHeld})`, () => effect {
+  const made = makeWorld(scratchDir())
+  const at = refs(made)
+  const network = routeTo(made)
+  const grants = { held: false }
+  const org = try serve(made, at.org, { deliver: (signal: Signal) => (grants.held && signal.body.kind === "grant" ? Effect.fail({ kind: "Unreachable" as const }) : network.deliver(signal)) })
+  try serve(made, at.project)
+  const container = try serve(made, at.container)
+  try serve(made, at.platform)
+  const spare = (key: string) => state<SpareState>(container, "toy__spare", key)
+  const late = "late"
+  try same(try callTool(container, "boot", { key: late }), { kind: "refused", why: { kind: "NoLease" } } satisfies Reply)
+  try drain(made)
+  const [lease] = container.db.rows<{ readonly id: string; readonly until: number }>("select id, until from lease where id like 'lse_%'")
+  const renewAt = lease!.until - 150_000
+  made.time.now = renewAt
+  try check((try callTool(container, "boot", { key: late })).kind === "done", "the box did not boot on its lease")
+  grants.held = true
+  try container.runtime.command({ kind: "alarm", now: renewAt as Instant })
+  const started = booting.started.length
+  booting.time = made.time
+  booting.fails = 1
+  booting.slowMs = 149_500
+  try drain(made)
+  const grant = sentBy(org).find((signal) => signal.body.kind === "grant" && signal.body.lease === lease!.id)
+  try check(grant !== undefined, "the organization granted no renewal")
+  try same([booting.started.length - started, container.db.rows<{ readonly due: number }>("select due from outbox where kind = 'job'").every((row) => row.due > lease!.until)], [0, true])
+
+  made.time.now = lease!.until
+  try container.runtime.command({ kind: "alarm", now: lease!.until as Instant })
+  try same([try spare(late), leaseUntil(container)], [{ booting: false, up: false }, undefined])
+  made.time.now = lease!.until + 100
+  try container.runtime.command({ kind: "signal", signal: grant! })
+  try same(container.db.rows("select id, until from lease where id like 'lse_%'"), [{ id: lease!.id, until: renewAt + 600_000 }])
+  grants.held = false
+  try finish(made)
+  try same([booting.started.slice(started), try spare(late), count(container, "outbox")], [[], { booting: false, up: false }, 0])
+
+  const fresh = "fresh"
+  try check((try callTool(container, "boot", { key: fresh })).kind === "done", "the box did not boot on the lease the late grant brought back")
+  try finish(made)
+  try same([booting.started.slice(started), try spare(fresh)], [[fresh], { booting: false, up: true }])
+})
+
+effect function finish(made: World) {
+  for (let round = 0; round < 50; round++) {
+    const dues = [...made.cells.values()].flatMap((c) => c.db.rows<{ readonly due: number | null }>("select min(due) as due from outbox")).map((row) => row.due).filter((due): due is number => due !== null)
+    if (dues.length === 0) return
+    made.time.now = Math.max(made.time.now, Math.min(...dues))
+    try drain(made)
+  }
+}
+
+it.effect(`Start working in seconds: a job takes a fresh permit for every provider call it makes, a retried job too, a start the plan's caps defer waits until every window of its bucket has room, each window fixed to the clock so a full one opens again at its next start, and a call that failed slowly backs off from when it failed (${startSeconds}; ${kept})`, () => effect {
+  const made = makeWorld(scratchDir())
+  const at = refs(made)
+  const asked = new Map<string, string>()
+  const granted: Array<string> = []
+  const network = routeTo(made)
+  const watching = {
+    deliver: (signal: Signal) => {
+      if (signal.body.kind === "permit") asked.set(signal.body.job, signal.body.bucket)
+      if (signal.body.kind === "permitted") granted.push(asked.get(signal.body.job) ?? "unasked")
+      return network.deliver(signal)
+    },
+  }
+  const project = try serve(made, at.project, watching)
+  const platform = try serve(made, at.platform, watching)
+  const calls = called.length
+  const start = made.time.now
+  const key = "deploy"
+  const tally = (list: ReadonlyArray<string>) => ["boatStart", "cloudflare"].map((bucket) => list.filter((b) => b === bucket).length)
+
+  try callTool(project, "request", { key })
+  try drain(made)
+  try same(try state(project, "toy__deploy", key), { requested: 1, done: 0 })
+  made.time.now = start + 1024
+  try drain(made)
+  try same(try state(project, "toy__deploy", key), { requested: 1, done: 1 })
+  try same(called.slice(calls), ["boatStart", "boatStart", "cloudflare"])
+  try same(tally(granted), [2, 1])
+
+  try callTool(project, "request", { key })
+  made.time.now = start + 2048
+  try drain(made)
+  try same(try state(project, "toy__deploy", key), { requested: 2, done: 1 })
+  try finish(made)
+  try same(try state(project, "toy__deploy", key), { requested: 2, done: 2 })
+  const opens = (at: number, windowMs: number) => Math.floor(at / windowMs) * windowMs + windowMs
+  const minute = opens(start, 60_000)
+  try same(platform.db.rows<{ readonly until: number }>("select until from lease where holder = 'bucket:boatStart' order by until").slice(2).map((row) => row.until), [minute, opens(minute, 1024)])
+
+  failing.calls = 1
+  failing.rings = 1
+  failing.slowMs = 120_000
+  failing.time = made.time
+  try callTool(project, "request", { key })
+  try finish(made)
+  try check(made.time.now >= failing.failedAt + 1000, "a call that failed slowly was retried before its backoff from the failure had passed")
+  try same(try state(project, "toy__deploy", key), { requested: 3, done: 3 })
+  try same(tally(granted), tally(called.slice(calls)))
+  try same(count(project, "outbox"), 0)
+  try same(project.db.rows("select id from row where kind = 'permits'"), [])
+  try same(project.db.rows("select id from row where kind = 'stuck'"), [])
+})
+
+it.effect(`Nothing is lost and nothing is taken twice: the log keeps redacted events that still replay to the state the cell holds, an event or message the cell refuses is kept by its type alone, a job runs with its own area's providers and secrets and never the Worker's others, and a credential a tool returns reaches its caller once and is kept nowhere, not even for a repeat of the same request (${kept})`, () => effect {
+  const { made, at, org, project } = try world()
+  const key = made.project as string
+  try callTool(project, "secret", { key, note: "hunter2" })
+  try callTool(project, "add", { key, note: "after" })
+  const log = project.db.rows<{ readonly event: string }>("select event from log where area = 'toy__ledger' and key = ? order by seq", key)
+  try check(log.every((row) => !row.event.includes("hunter2")), "the log kept the secret")
+  let replayed: LedgerState = ledger.initial
+  for (const row of log) {
+    replayed = try orDie(ledger.apply(replayed, parseJson(row.event) as LedgerEvent, "person"))
+  }
+  try same(replayed, try state(project, "toy__ledger", key))
+  try callTool(project, "secret", { key, note: echoed })
+  try callTool(project, "secret", { key, note: crashed })
+  try drain(made)
+  try project.runtime.command({ kind: "outside", id: "leak-1", type: "toy.leak", body: { token: "hunter2" } })
+  const cause = { cell: at.project, area: "toy__ledger", key: key as InstanceKey, seq: 1 }
+  try org.runtime.command({ kind: "signal", signal: { id: "leak-2", from: at.project, to: at.org, key: "tally" as InstanceKey, body: { kind: "wire", wire: "ledgerToTally", msg: { project: 7, token: "hunter2" } }, cause } })
+  try same(
+    [project, org].flatMap((served) => served.db.rows<{ readonly kind: string; readonly body: string }>("select kind, body from row where area = '~kit' and kind in ('refused', 'stuck') order by kind, id")),
+    [
+      { kind: "refused", body: JSON.stringify({ type: "toy.leak", event: "Leak", why: "no machine here takes it" }) },
+      { kind: "refused", body: JSON.stringify({ job: "echo", event: "Leak", why: "not an event" }) },
+      { kind: "stuck", body: JSON.stringify({ job: { module: "toy__ledger", key, job: "crash" }, attempts: 1, died: "Error" }) },
+      { kind: "stuck", body: JSON.stringify({ wire: "ledgerToTally", key: "tally", why: "not a message of this wire" }) },
+    ],
+  )
+  const rang = rings.length
+  try callTool(project, "request", { key: "ring" })
+  try finish(made)
+  try same(rings.slice(rang), [{ key: "ring", secrets: { TOY_BELL: toySecrets.TOY_BELL }, inputs: false }])
+  const peeks = peeked.length
+  try callTool(project, "peek", { key: "peek" })
+  try drain(made)
+  try same(peeked.slice(peeks), [{}])
+  const remote = "https://git.invalid/toy.git"
+  const idem = ids.make("Idem")
+  const mints = minted.length
+  const first = try callTool(project, "mint", { key }, idem)
+  const token = minted[mints] ?? ""
+  try same(first.kind === "done" ? first.value : first, { remote, token })
+  const again = try callTool(project, "mint", { key }, idem)
+  try same(again.kind === "done" ? again.value : again, { remote, token: "<redacted>" })
+  try same(minted.length, mints + 1)
+  for (const served of [project, org]) {
+    for (const { name } of served.db.rows<{ readonly name: string }>("select name from sqlite_master where type = 'table'")) {
+      const rows = JSON.stringify(served.db.rows(`select * from ${name}`))
+      try check(!rows.includes("hunter2") && !rows.includes(toySecrets.TOY_BELL) && !rows.includes(token), `${cellName(served.ref)} keeps a secret in ${name}`)
+    }
+  }
+})
+
+it.effect(`Work as a team: two people who send the same tool with the same idempotency key each get their own result (${team})`, () => effect {
+  const { made, project } = try world()
+  const key = made.project as string
+  const mine = try callTool(project, "add", { key, note: "mine" }, "shared-key")
+  const theirs = try callTool(project, "add", { key, note: "theirs" }, "shared-key", actingAs(ids.make("PersonId"), made.org))
+  try check(mine.kind === "done" && mine.value === "mine", "the first person's add was not done")
+  try check(theirs.kind === "done" && theirs.value === "theirs", "the second person got the first person's result")
+  try same(try state(project, "toy__ledger", key), { count: 2, secrets: 0 })
+  try same(try callTool(project, "add", { key, note: "again" }, "shared-key"), mine)
+})
+
+
+it.effect(`Work runs only while the team may work: an idle box with a live lease sleeps until the lease ends instead of asking to renew it (${leases})`, () => effect {
+  const { made, container } = try world()
+  const key = "worker"
+  try callTool(container, "work", { key })
+  try drain(made)
+  const [lease] = container.db.rows<{ readonly until: number }>("select until from lease")
+  try check(lease !== undefined, "the organization granted no lease")
+  try callTool(container, "work", { key })
+  try callTool(container, "rest", { key })
+  try same(try state(container, "toy__worker", key), { busy: false, done: 1 })
+  try same(container.db.alarm(), lease!.until)
+  made.time.now = lease!.until - 100_000
+  try container.runtime.command({ kind: "alarm", now: made.time.now as never })
+  try same(container.db.alarm(), lease!.until)
+  try same(container.db.rows("select id from outbox"), [])
+
+  try callTool(container, "work", { key })
+  try check((container.db.alarm() ?? Infinity) <= made.time.now, "a busy box past its renewal point did not wake to ask")
+  try container.runtime.command({ kind: "alarm", now: made.time.now as never })
+  try same(container.db.rows<{ readonly kind: string }>("select kind from outbox"), [{ kind: "signal" }])
+  try drain(made)
+  try check((container.db.rows<{ readonly until: number }>("select until from lease")[0]?.until ?? 0) > lease!.until, "the renewal was not granted")
+  try check((container.db.alarm() ?? 0) > made.time.now, "the box kept waking after its lease was renewed")
+})
+
+it.effect(`A message between cells is applied once: a message to a machine in the same cell that needs a lease waits in the outbox until the lease comes (${story}; ${kept})`, () => effect {
+  const { made, container } = try world()
+  const kicked = try callTool(container, "kick", { key: "kicker" })
+  try check(kicked.kind === "done", `kick was ${kicked.kind}`)
+  try same(try state(container, "toy__kicker", "kicker"), { kicks: 1 })
+  try same(try state(container, "toy__worker", "worker"), { busy: false, done: 0 })
+  try same(container.db.rows<{ readonly target: string }>("select target from outbox order by id").map((row) => row.target).sort(), [
+    `container:${made.org}/${made.project}/${made.container}`,
+    `org:${made.org}`,
+  ])
+  try drain(made)
+  made.time.now += 60_000
+  try drain(made)
+  try same(try state(container, "toy__worker", "worker"), { busy: true, done: 1 })
+  try same(count(container, "outbox"), 0)
+  try same(container.db.rows("select id from row where kind in ('stuck', 'dropped')"), [])
+})
+
+it.effect(`Work runs only while the team may work: a message a box refused for want of a lease is sent again while the lease its refusal asked for is live, so work the team stopped for longer than a quantum resumes once it may work again (${leases}; ${story}; ${kept})`, () => effect {
+  const { made, project, container } = try world()
+  const incoming = () => state<{ readonly taken: number }>(container, "toy__incoming", "incoming")
+  const stoppedFor = 30 * 60_000
+  made.allow.value = false
+  const start = made.time.now
+  try check((try callTool(project, "ship", { key: made.container })).kind === "done", "ship was not done")
+  while (made.time.now < start + stoppedFor) try finish(made)
+  try same([try incoming(), count(project, "outbox")], [{ taken: 0 }, 1])
+  try check(project.db.rows<{ readonly attempts: number }>("select attempts from outbox")[0]!.attempts >= 10, "the sender had not yet backed off to its longest wait")
+
+  made.allow.value = true
+  const resumed = made.time.now
+  while ((try incoming()).taken === 0 && made.time.now < resumed + 2 * 60 * 60_000) try finish(made)
+  try same([try incoming(), count(project, "outbox")], [{ taken: 1 }, 0])
+  try check(made.time.now - resumed <= 600_000, `the message waited ${made.time.now - resumed} ms after the organization could pay again`)
+})
+
+function sentBy(served: Served) {
+  return served.db.rows<{ readonly body: string }>("select body from outbox where kind = 'signal' order by rowid").map((row) => parseJson(row.body) as Signal)
+}
+
+function asksOf(served: Served) {
+  return sentBy(served).flatMap((signal) => (signal.body.kind === "ask" ? [{ signal, at: signal.body.at }] : []))
+}
+
+function readingsOf(served: Served) {
+  return sentBy(served).flatMap((signal) => (signal.body.kind === "wire" && signal.body.wire === "boxUsed" ? [{ msg: signal.body.msg }] : []))
+}
+
+function leaseUntil(served: Served) {
+  return served.db.rows<{ readonly until: number }>("select until from lease where id like 'lse_%'")[0]?.until
+}
+
+it.effect(`Work runs only while the team may work: a box asks with the minute it asked, its team grants one quantum from that minute, a stop ends the box's lease within one quantum, and a team answers an ask from what its trial says at that minute, even before its own alarm ran (${leases}; ${stopsWithinQuantum})`, () => effect {
+  const { made, org, container } = try world()
+  const quantum = 600_000
+  const key = "box"
+  const noLease: Reply = { kind: "refused", why: { kind: "NoLease" } }
+  const start = made.time.now
+  try same(try callTool(container, "run", { key, at: start }), noLease)
+  try same(asksOf(container).map(({ at }) => at), [start])
+  try drain(made)
+  try same(leaseUntil(container), start + quantum)
+  const ran = try callTool(container, "run", { key, at: start })
+  try check(ran.kind === "done", `run was ${ran.kind}`)
+
+  try same(container.db.alarm(), start + quantum * 3 / 4)
+  const renewal = start + quantum * 3 / 4
+  try alarm(made, container)
+  try container.runtime.command({ kind: "alarm", now: made.time.now as Instant })
+  const [reading] = readingsOf(container)
+  const asks = asksOf(container)
+  try same([reading?.msg, asks.map(({ at }) => at)], [{ ms: renewal - start }, [renewal]])
+  const lease = (asks[0]!.signal.body as { readonly lease: string }).lease
+  try same(org.db.rows("select until from lease where id = ?", lease), [{ until: start + quantum }])
+
+  made.time.now += 60_000
+  try drain(made)
+  try same(leaseUntil(container), renewal + quantum)
+  try same(try state<WalletState>(org, "toy__wallet", ""), { paused: false, charged: renewal - start, absorbed: 0 })
+
+  try callTool(org, "pause", { key: "" })
+  try alarm(made, container)
+  try drain(made)
+  try alarm(made, container)
+  try drain(made)
+  try same(made.time.now, renewal + quantum)
+  try same(try state<BoxState>(container, "toy__box", key), { running: false, since: renewal + quantum, worked: renewal + quantum - start })
+  try same(try state<WalletState>(org, "toy__wallet", ""), { paused: true, charged: renewal - start, absorbed: quantum })
+  try same(try callTool(container, "run", { key, at: made.time.now }), noLease)
+
+  const trial = try world()
+  const ends = trial.made.time.now + 60_000
+  try callTool(trial.org, "trial", { key: "", at: ends })
+  try same(trial.org.db.alarm(), ends)
+  trial.made.time.now = ends + 120_000
+  try same(try callTool(trial.container, "run", { key, at: trial.made.time.now }), noLease)
+  try drain(trial.made)
+  try same([leaseUntil(trial.container), try state<TrialState>(trial.org, "toy__trial", ""), try callTool(trial.container, "run", { key, at: trial.made.time.now })], [0, { ends, over: true }, noLease])
+})
+
+it.effect(`Time passes a minute at a time, never past a lease a box is still awake on: a box's clock reads its time up to an event that ends it before the event, so a message of what it read carries every second once, even when its team cannot be reached for a while, and a box whose first message waits to be sent again sleeps until then (${timePasses}; ${kept})`, () => effect {
+  const { made, at, org, container } = try world()
+  const start = made.time.now
+  const key = "box"
+  try callTool(container, "run", { key, at: start })
+  try drain(made)
+  const ran = try callTool(container, "run", { key, at: start })
+  try check(ran.kind === "done", `run was ${ran.kind}`)
+  made.time.now = start + 240_000
+  const halted = try callTool(container, "halt", { key })
+  try check(halted.kind === "done", `halt was ${halted.kind}`)
+  try same(readingsOf(container).map((reading) => reading.msg), [{ ms: 240_000 }])
+  try same(try state<BoxState>(container, "toy__box", key), { running: false, since: start + 240_000, worked: 240_000 })
+  try drain(made)
+  try same(try state<WalletState>(org, "toy__wallet", ""), { paused: false, charged: 240_000, absorbed: 0 })
+  made.cells.delete(cellName(at.org))
+  try callTool(container, "run", { key, at: made.time.now })
+  made.time.now += 60_000
+  try callTool(container, "halt", { key })
+  try container.runtime.pump
+  const retried = made.time.now + 1_000
+  try callTool(container, "run", { key, at: made.time.now })
+  made.time.now += 600
+  try callTool(container, "halt", { key })
+  try same([container.db.alarm(), readingsOf(container).map((reading) => reading.msg)], [retried, [{ ms: 60_000 }, { ms: 600 }]])
+  try alarm(made, container)
+  try container.runtime.pump
+  try check((container.db.alarm() ?? 0) > made.time.now, "the box woke again at once while its organization's queue waited out a retry")
+  made.cells.set(cellName(at.org), org)
+  try alarm(made, container)
+  try drain(made)
+  try same(try state<WalletState>(org, "toy__wallet", ""), { paused: false, charged: 300_600, absorbed: 0 })
+})
+
+it.effect(`Time passes a minute at a time, never past a lease a box is still awake on: time a box's clock has read is never read again, even when what it read waits for a lease the box then asks for (${timePasses}; ${kept})`, () => effect {
+  const { made, container } = try world()
+  const key = "ticker"
+  const started = try callTool(container, "start", { key })
+  try check(started.kind === "done", `start was ${started.kind}`)
+  made.time.now += 60_000
+  try container.runtime.command({ kind: "alarm", now: made.time.now as Instant })
+  try same(try state<TickerState>(container, "toy__ticker", key), { running: true, metered: 60_000 })
+  try same(asksOf(container).length, 1)
+})
+
+it.effect(`Work as a team: a watcher of one project's slice of a shared machine sees what another project's step did to the part they share (${team})`, () => effect {
+  const { org } = try world()
+  const frames: Array<Frame> = []
+  const first = try Deferred.make<void>()
+  const watching = fork.detached (org.runtime.watch("toy__purse", "q" as InstanceKey, viewerOf(org.ref))
+    |> Stream.tap(%, (frame) => effect {
+      frames.push(frame)
+      try Deferred.succeed(first, undefined)
+    })
+    |> Stream.take(%, 2)
+    |> Stream.runDrain(%))
+  try Deferred.await(first)
+  const spent = try callTool(org, "spend", { key: "p" })
+  try check(spent.kind === "done", `spend was ${spent.kind}`)
+  try Fiber.join(watching)
+  try same(frames.map((frame) => frame.state as PurseState), [{ spent: 0, mine: 0 }, { spent: 1, mine: 0 }])
+  try same(try state<PurseState>(org, "toy__purse", "p"), { spent: 1, mine: 1 })
+})
+
+effect function watched(served: Served, area: string, key: string, viewer: Acting) {
+  const frames = served.runtime.watch(area, key as InstanceKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%)
+  const outcome: string = (frames |> Effect.map(%, () => "streamed")) catch (error) => error.kind
+  return outcome
+}
+
+it.effect(`Work as a team: a cell streams its machines only to viewers of its own tenant, and a run token only its own project and container (${team}; ${cacheMine})`, () => effect {
+  const { made, at, org, project, container } = try world()
+  const cache = try serve(made, at.cache)
+  const otherProject = try serve(made, { kind: "project", org: made.org, project: ids.make("ProjectId") })
+  const otherContainer = try serve(made, { kind: "container", org: made.org, project: made.project, container: ids.make("ContainerId") })
+  const key = made.project as string
+  const outsider = actingAs(ids.make("PersonId"), ids.make("OrgId"))
+  const member = viewerOf(org.ref)
+  try same(try watched(project, "toy__ledger", key, viewerOf(project.ref)), "streamed")
+  try same(try watched(project, "toy__ledger", key, outsider), "Forbidden")
+  try same(try watched(project, "toy__ledger", key, acting), "Forbidden")
+  try same(try watched(project, "toy__ledger", key, { principal: verifiedFrom({ kind: "access", person: ids.make("PersonId") }) }), "streamed")
+  try same(try watched(org, "toy__tally", "tally", outsider), "Forbidden")
+  try same(try watched(org, "toy__tally", "tally", member), "streamed")
+  try same(try watched(cache, "toy__stash", "stash", member), "streamed")
+  for (const trusted of [false, true]) {
+    const run: Acting = {
+      principal: verifiedFrom({ kind: "runToken", org: made.org, project: made.project, container: made.container, lease: ids.make("LeaseId"), trusted }),
+    }
+    try same(try watched(project, "toy__ledger", key, run), "streamed")
+    try same(try watched(container, "toy__worker", "worker", run), "streamed")
+    try same(try watched(org, "toy__tally", "tally", run), "Forbidden")
+    try same(try watched(org, "toy__tally", "tally", { ...run, org: made.org, role: "Owner" }), "Forbidden")
+    try same(try watched(cache, "toy__stash", "stash", run), "Forbidden")
+    try same(try watched(otherProject, "toy__ledger", key, run), "Forbidden")
+    try same(try watched(otherContainer, "toy__worker", "worker", run), "Forbidden")
+  }
+})
+
+export service Timed {
+  readonly changes: Stream.Stream<TimerState>
+  get(): TimerState!!
+  send(event: TimerEvent): TimerState!unknown
+  receive(input: unknown): TimerState!unknown
+}
+
+function transportTo(served: Served, by: () => Acting): TransportShape {
+  return {
+    tool: (fullName, input, idem) => served.runtime.command({ kind: "tool", tool: fullName, acting: by(), input, idem })
+      |> Effect.flatMap(%, (reply) => (reply.kind === "refused" ? Effect.fail(reply.why) : Effect.succeed(reply))),
+    watch: (cell, area, key) => (sameRef(cell, served.ref) ? served.runtime.watch(area, key, by()) : Stream.fail({ kind: "Forbidden" as const })),
+  }
+}
+
+function sameRef(a: unknown, b: unknown) {
+  return cellName(a as Served["ref"]) === cellName(b as Served["ref"])
+}

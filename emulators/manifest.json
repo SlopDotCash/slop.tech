@@ -24,7 +24,7 @@
         "packages/twins/src/artifacts.vibe"
       ],
       "status": "unverified",
-      "contractHash": "beeff39504e0f12f78954eb7ac52ddb35f3c4357c81ac31b465ab1a244546baf",
+      "contractHash": "06e9856286e86f5e56e0dfabaafe40bbe9a100b51a1007553b3922a8a0b63bf2",
       "notes": "Cloudflare Artifacts git hosting & scoped token emulator backed by real bare git repositories (mounted at /artifacts)."
     },
     {
@@ -108,7 +108,7 @@
         "packages/twins/src/github.vibe"
       ],
       "status": "verified",
-      "contractHash": "0ceca523452968454f1a24dad617c5222e16bca2dc727e14d093e104590e8d9d",
+      "contractHash": "28e5a984b14252fa29fe78bf6a39c5382b353dfe3621279965a1d6f2698175e7",
       "notes": "GitHub REST, GitHub Apps, repository mirror, PR, and signed webhook delivery emulator (mounted at /github).",
       "verifiedAt": "2026-12-06T11:42:25.669Z",
       "verifiedEndpoints": [
@@ -219,8 +219,8 @@
         "packages/twins/src/runners.vibe"
       ],
       "status": "unverified",
-      "contractHash": "b254dd1bd90444598e976c0215d604d6963880c564a720c5d57da5e6765f1a4d",
-      "notes": "Mobile build runner emulator (EAS / macOS & Android build jobs, artifact outputs, and signing state; mounted at /runners)."
+      "contractHash": "6096bc73df98c4485c1d3746465b54a0c0b4b7b289e103cb22ace2760517b933",
+      "notes": "Native packaging jobs, release receipts, and retained artifacts at /runners."
     },
     {
       "service": "stripe",

@@ -1,0 +1,132 @@
+// spec/builds/index.md, "Story: Create the app"; spec/web/index.md, "Story: Create the app, follow its build and publish it"
+import { NativeJob, NativeTrack, type NativeSession } from "@vc/kit"
+import type { Twin } from "./twin.vibe"
+import { bearer, bodyJson, header, origin, query, reply, sameText, segments, sha256Hex } from "./boat.vibe"
+
+const targets = {
+  ios: ["macos", "ios", "app.app.zip", "app.ipa"],
+  android: ["linux", "android", "app.apk", "app.aab"],
+  macos: ["macos", "desktop", "app.dmg", "app.pkg"],
+  windows: ["windows", "desktop", "app.msi", "app.msix"],
+  linux: ["linux", "desktop", "app.AppImage", "app.snap"],
+} as const
+
+const destinations = {
+  AppStore: "ios", TestFlightExternal: "ios", PlayClosedTesting: "android", GooglePlay: "android",
+  MacAppStore: "macos", MicrosoftStore: "windows", SnapCandidate: "linux", SnapStore: "linux",
+} as const
+
+interface Submission {
+  readonly id: string
+  readonly jobId: string
+  readonly track: typeof NativeTrack.Type
+  status: "submitted" | "in_review" | "rejected" | "released"
+  reason?: string
+}
+
+export const runners: Twin = {
+  name: "runners",
+  start: () => effect {
+    const jobs = new Map<string, NativeJob>()
+    const fingerprints = new Map<string, string>()
+    const receipts = new Map<string, Submission>()
+    const sessions = new Map<string, { jobId: string; session: NativeSession }>()
+    const tokens = new Set<string>()
+    const releases = (id: string) => [...receipts.values()].filter((item) => item.jobId === id).reverse()
+    const bytes = (job: NativeJob, name: string) => new TextEncoder().encode(JSON.stringify([job.id, job.ref, job.appId, name]))
+    const missing = () => reply({ error: "Not found" }, 404)
+    const conflict = () => reply({ error: "Conflicting native request" }, 409)
+    return {
+      control: (request, action) => effect {
+        const body = try bodyJson(request)
+        if (action === "tokens" && typeof body.token === "string") {
+          tokens.add(body.token)
+          return try reply({ ok: true }, 201)
+        }
+        if (typeof body.id !== "string") return try missing()
+        if (action === "review") {
+          const item = receipts.get(body.id)
+          if (!item || !["submitted", "in_review"].includes(item.status)) return try conflict()
+          if (body.status !== "in_review" && body.status !== "released" && body.status !== "rejected") return try conflict()
+          item.status = body.status
+          if (typeof body.reason === "string") item.reason = body.reason
+          return try reply(item)
+        }
+        const job = jobs.get(body.id)
+        if (!job || action !== "advance") return try missing()
+        if (job.status !== "running" || (body.to !== "failed" && body.to !== "succeeded")) return try conflict()
+        const artifacts = body.to === "failed" ? [] : targets[job.target].slice(2).map((name) => {
+          const data = bytes(job, name)
+          return { name, size: data.byteLength, sha256: sha256Hex(data), url: origin(request) + "/runners/v1/jobs/" + job.id + "/artifacts/" + name }
+        })
+        jobs.set(job.id, { ...job, status: body.to, artifacts })
+        return try reply(jobs.get(job.id))
+      },
+      answer: (request, path) => effect {
+        const [version, resource, id, action, name] = segments(path)
+        if (version !== "v1") return try missing()
+        const token = bearer(request)
+        if (!token || ![...tokens].some((trusted) => sameText(token, trusted))) return try reply({ error: "Unauthorized" }, 401)
+        const base = origin(request) + "/runners"
+        if (request.method === "GET" && resource === "jobs") {
+          if (!id) {
+            const scope = query(request)
+            const listed = [...jobs.values()].filter((job) => job.org === scope.get("org") && job.project === scope.get("project") && job.target === scope.get("target"))
+            return try reply({ jobs: listed.reverse() })
+          }
+          const job = jobs.get(id)
+          if (!job) return try missing()
+          if (!action) return try reply(job)
+          if (action === "releases") return try reply({ receipts: releases(id) })
+          if (action === "artifacts" && job.artifacts.some((item) => item.name === name)) return HttpServerResponse.uint8Array(bytes(job, name), { contentType: "application/octet-stream" })
+          return try missing()
+        }
+        const key = header(request, "idempotency-key")
+        if (request.method !== "POST" || !key) return try missing()
+        const body = try bodyJson(request)
+        const attempt = sha256Hex(path + "\n" + key)
+        if (resource === "jobs" && !id) {
+          const parsed = Schema.decodeUnknownOption(NativeJob)({ ...body, id: attempt, artifacts: [], status: "running", billedSeconds: 0, secretReleased: false })
+          if (Option.isNone(parsed) || !Array.isArray(body.files) || body.files.length === 0) return try conflict()
+          const job = parsed.value
+          if (job.unsigned || job.platform !== targets[job.target][0]) return try conflict()
+          const fingerprint = sha256Hex(JSON.stringify(body))
+          if (jobs.has(attempt)) return fingerprints.get(attempt) === fingerprint ? try reply(jobs.get(attempt)) : try conflict()
+          jobs.set(attempt, job)
+          fingerprints.set(attempt, fingerprint)
+          return try reply(job, 202)
+        }
+        if (resource === "sessions" && id && action === "end") {
+          const active = sessions.get(id)
+          if (!active || active.jobId !== body.jobId) return try conflict()
+          const job = jobs.get(active.jobId)
+          if (job?.preview?.id === id) jobs.set(job.id, { ...job, preview: undefined })
+          active.session = { ...active.session, status: "ended" }
+          return try reply(active.session)
+        }
+        const jobId = resource === "jobs" ? id : body.jobId
+        const job = typeof jobId === "string" ? jobs.get(jobId) : undefined
+        if (!job || job.status !== "succeeded" || job.clientReference !== body.clientReference) return try conflict()
+        const [, device, preview, store] = targets[job.target]
+        if (resource === "sessions" && !id) {
+          const file = job.artifacts.find((item) => item.name === preview)
+          if (job.preview || !file || body.platform !== device || file.name !== body.artifactName || file.sha256 !== body.sha256) return try conflict()
+          const session: NativeSession = { id: attempt, platform: device, status: "running", streamUrl: base + "/preview/" + attempt, artifactUrl: file.url, billedSeconds: 0, idleSeconds: 0, recordingUrl: null }
+          sessions.set(attempt, { jobId: job.id, session })
+          jobs.set(job.id, { ...job, preview: session })
+          return try reply(session)
+        }
+        if (resource !== "jobs" || action !== "releases" || !Schema.is(NativeTrack)(body.track)) return try missing()
+        const track = body.track
+        const file = job.artifacts.find((item) => item.name === store)
+        if (!file || body.appId !== job.appId || body.name !== store || file.sha256 !== body.sha256 || destinations[track] !== job.target) return try conflict()
+        const receipt = receipts.get(attempt) ?? releases(job.id).find((item) => item.track === track)
+        if (receipt && (receipt.id === attempt || receipt.status !== "rejected")) return try reply(receipt)
+        const submitted: Submission = { id: attempt, jobId: job.id, track, status: "submitted" }
+        receipts.set(attempt, submitted)
+        return try reply(submitted, 202)
+      },
+      snapshot: () => succeed({ jobs: [...jobs.values()], receipts: [...receipts.values()] }),
+    }
+  },
+}

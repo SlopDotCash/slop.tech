@@ -1,0 +1,1130 @@
+import type { Controls, Twin } from "./twin.vibe"
+import { type Json, bearer, bodyJson, header, iso, query, randomToken, reply, segments } from "./boat.vibe"
+
+module node {
+  import {
+    asBoolean as rawAsBoolean,
+    asNumber as rawAsNumber,
+    asRecord as rawAsRecord,
+    asString as rawAsString,
+    asStringArray as rawAsStringArray,
+    createCannedMatcher,
+    formatCannedSseStream as rawFormatCannedSseStream,
+    UnmatchedCannedRequestError,
+    type CannedMatcher,
+    type CannedRule,
+    type CannedSseChunk,
+  } from "vibestack/emulate"
+
+  export type { CannedSseChunk }
+
+  /** @throws {never} */
+  export function asBoolean(value: unknown): boolean | undefined {
+    return rawAsBoolean(value)
+  }
+
+  /** @throws {never} */
+  export function asNumber(value: unknown): number | undefined {
+    return rawAsNumber(value)
+  }
+
+  /** @throws {never} */
+  export function asRecord(value: unknown): Record<string, unknown> | undefined {
+    return rawAsRecord(value)
+  }
+
+  /** @throws {never} */
+  export function asString(value: unknown): string | undefined {
+    return rawAsString(value)
+  }
+
+  /** @throws {never} */
+  export function asStringArray(value: unknown): ReadonlyArray<string> | undefined {
+    return rawAsStringArray(value)
+  }
+
+  /** @throws {never} */
+  export function formatCannedSseStream(chunks: ReadonlyArray<CannedSseChunk>, options?: { readonly doneSentinel?: boolean }): string {
+    return rawFormatCannedSseStream(chunks, options)
+  }
+
+  export type LlmVendor = "anthropic" | "openai" | "xai" | "meta" | "gemini" | "gateway"
+
+  export interface LlmModelInfo {
+    readonly id: string
+    readonly vendor: LlmVendor
+    readonly displayName: string
+    readonly createdAt: string
+    readonly createdUnix: number
+  }
+
+  export interface LlmUsageOverride {
+    readonly inputTokens?: number
+    readonly outputTokens?: number
+    readonly cachedTokens?: number
+  }
+
+  export type LlmContentBlock =
+    | { readonly type: "text"; readonly text: string }
+    | { readonly type: "tool_use"; readonly id: string; readonly name: string; readonly input: Readonly<Record<string, unknown>> }
+
+  export type ScriptedLlmReply =
+    | { readonly kind: "text"; readonly text: string; readonly stopReason?: "end_turn" | "max_tokens"; readonly usage?: LlmUsageOverride }
+    | { readonly kind: "tool_use"; readonly id?: string; readonly name: string; readonly input: Readonly<Record<string, unknown>>; readonly text?: string; readonly usage?: LlmUsageOverride }
+    | { readonly kind: "blocks"; readonly content: ReadonlyArray<LlmContentBlock>; readonly stopReason?: "end_turn" | "tool_use" | "max_tokens"; readonly usage?: LlmUsageOverride }
+    | { readonly kind: "error"; readonly status: number; readonly errorType?: string; readonly code?: string; readonly message: string; readonly retryAfter?: number; readonly inBody?: boolean }
+
+  export interface MatchInput {
+    readonly vendor: LlmVendor
+    readonly path: string
+    readonly model: string
+    readonly text: string
+    readonly tools: ReadonlyArray<string>
+    readonly turn: number
+  }
+
+  export type ScriptedMatchOutcome =
+    | { readonly kind: "matched"; readonly reply: ScriptedLlmReply }
+    | { readonly kind: "fallback" }
+    | { readonly kind: "unmatched"; readonly message: string; readonly requestSummary: string; readonly availableRules: ReadonlyArray<string> }
+
+  export interface ScriptRuleInput {
+    readonly id?: string
+    readonly vendor?: string
+    readonly model?: string
+    readonly path?: string
+    readonly tool?: string
+    readonly textContains?: string | ReadonlyArray<string>
+    readonly caseSensitive?: boolean
+    readonly turn?: number
+    readonly callCount?: number
+    readonly respond?: ScriptedLlmReply
+    readonly sequence?: ReadonlyArray<ScriptedLlmReply>
+  }
+
+  /** @throws {never} */
+  export function estimateTokens(text: string): number {
+    const trimmed = text.trim()
+    if (trimmed === "") return 1
+    return Math.max(1, Math.ceil(trimmed.length / 4))
+  }
+
+  /** @throws {never} */
+  export function chunkText(text: string, size: number): ReadonlyArray<string> {
+    if (text === "") return [""]
+    const out: Array<string> = []
+    for (let i = 0; i < text.length; i += size) out.push(text.slice(i, i + size))
+    return out
+  }
+
+  function parseUsageOverride(raw: unknown): LlmUsageOverride | undefined {
+    const rec = asRecord(raw)
+    if (rec === undefined) return undefined
+    const inputTokens = asNumber(rec.inputTokens ?? rec.input_tokens ?? rec.prompt_tokens)
+    const outputTokens = asNumber(rec.outputTokens ?? rec.output_tokens ?? rec.completion_tokens)
+    const cachedTokens = asNumber(rec.cachedTokens ?? rec.cached_tokens)
+    if (inputTokens === undefined && outputTokens === undefined && cachedTokens === undefined) return undefined
+    return {
+      ...(inputTokens !== undefined ? { inputTokens: Math.max(0, Math.floor(inputTokens)) } : {}),
+      ...(outputTokens !== undefined ? { outputTokens: Math.max(0, Math.floor(outputTokens)) } : {}),
+      ...(cachedTokens !== undefined ? { cachedTokens: Math.max(0, Math.floor(cachedTokens)) } : {}),
+    }
+  }
+
+  /** @throws {never} */
+  export function parseScriptedReply(raw: unknown): ScriptedLlmReply | undefined {
+    const rec = asRecord(raw)
+    if (rec === undefined) return undefined
+    const kind = asString(rec.kind)
+    const usage = parseUsageOverride(rec.usage)
+    if (kind === "text") {
+      const text = asString(rec.text)
+      if (text === undefined) return undefined
+      const stop = asString(rec.stopReason ?? rec.stop_reason)
+      const stopReason = stop === "max_tokens" ? "max_tokens" : "end_turn"
+      return { kind: "text", text, stopReason, ...(usage !== undefined ? { usage } : {}) }
+    }
+    if (kind === "tool_use") {
+      const name = asString(rec.name)
+      const input = asRecord(rec.input ?? rec.arguments)
+      if (name === undefined || input === undefined) return undefined
+      const id = asString(rec.id)
+      const text = asString(rec.text)
+      return {
+        kind: "tool_use",
+        name,
+        input,
+        ...(id !== undefined ? { id } : {}),
+        ...(text !== undefined ? { text } : {}),
+        ...(usage !== undefined ? { usage } : {}),
+      }
+    }
+    if (kind === "blocks") {
+      const rawBlocks = Array.isArray(rec.content) ? rec.content : undefined
+      if (rawBlocks === undefined || rawBlocks.length === 0) return undefined
+      const content: Array<LlmContentBlock> = []
+      for (const item of rawBlocks) {
+        const block = asRecord(item)
+        const blockType = asString(block?.type)
+        if (blockType === "text") {
+          const text = asString(block?.text)
+          if (text === undefined) return undefined
+          content.push({ type: "text", text })
+        } else if (blockType === "tool_use") {
+          const name = asString(block?.name)
+          const input = asRecord(block?.input)
+          if (name === undefined || input === undefined) return undefined
+          const id = asString(block?.id) ?? `toolu_${Math.random().toString(36).slice(2, 12)}`
+          content.push({ type: "tool_use", id, name, input })
+        } else {
+          return undefined
+        }
+      }
+      const stop = asString(rec.stopReason ?? rec.stop_reason)
+      const stopReason = stop === "tool_use" || stop === "max_tokens" ? stop : "end_turn"
+      return { kind: "blocks", content, stopReason, ...(usage !== undefined ? { usage } : {}) }
+    }
+    if (kind === "error") {
+      const status = asNumber(rec.status)
+      const message = asString(rec.message)
+      if (status === undefined || !Number.isInteger(status) || status < 400 || status > 599 || message === undefined) return undefined
+      const errorType = asString(rec.errorType ?? rec.error_type)
+      const code = asString(rec.code)
+      const retryAfter = asNumber(rec.retryAfter ?? rec.retry_after)
+      const inBody = asBoolean(rec.inBody)
+      return {
+        kind: "error",
+        status,
+        message,
+        ...(inBody === true ? { inBody } : {}),
+        ...(errorType !== undefined ? { errorType } : {}),
+        ...(code !== undefined ? { code } : {}),
+        ...(retryAfter !== undefined ? { retryAfter } : {}),
+      }
+    }
+    if (kind === undefined && asString(rec.text) !== undefined) {
+      return { kind: "text", text: asString(rec.text) ?? "", stopReason: "end_turn", ...(usage !== undefined ? { usage } : {}) }
+    }
+    return undefined
+  }
+
+  /** @throws {never} */
+  export function parseScriptRule(raw: unknown): ScriptRuleInput | undefined {
+    const rec = asRecord(raw)
+    if (rec === undefined) return undefined
+    const respond = rec.respond !== undefined ? parseScriptedReply(rec.respond) : undefined
+    let sequence: Array<ScriptedLlmReply> | undefined
+    if (Array.isArray(rec.sequence) && rec.sequence.length > 0) {
+      sequence = []
+      for (const item of rec.sequence) {
+        const parsed = parseScriptedReply(item)
+        if (parsed === undefined) return undefined
+        sequence.push(parsed)
+      }
+    }
+    if (respond === undefined && sequence === undefined) return undefined
+    const rawContains = rec.textContains ?? rec.text_contains
+    const textContains = typeof rawContains === "string" ? rawContains : asStringArray(rawContains)
+    return {
+      id: asString(rec.id),
+      vendor: asString(rec.vendor),
+      model: asString(rec.model),
+      path: asString(rec.path),
+      tool: asString(rec.tool),
+      textContains,
+      caseSensitive: asBoolean(rec.caseSensitive ?? rec.case_sensitive),
+      turn: asNumber(rec.turn),
+      callCount: asNumber(rec.callCount ?? rec.call_count),
+      ...(respond !== undefined ? { respond } : {}),
+      ...(sequence !== undefined ? { sequence } : {}),
+    }
+  }
+
+  export interface LlmMatcherBox {
+    matcher: CannedMatcher<MatchInput, ScriptedLlmReply | undefined>
+    strict: boolean
+    ruleCount: number
+  }
+
+  /** @throws {never} */
+  export function buildMatcher(rules: ReadonlyArray<ScriptRuleInput>, strict: boolean): LlmMatcherBox {
+    const cannedRules: Array<CannedRule<MatchInput, ScriptedLlmReply | undefined>> = rules.map((r) => ({
+      ...(r.id !== undefined ? { id: r.id } : {}),
+      ...(r.model !== undefined ? { model: r.model } : {}),
+      ...(r.path !== undefined ? { path: r.path } : {}),
+      ...(r.tool !== undefined ? { tool: r.tool } : {}),
+      ...(r.textContains !== undefined ? { textContains: r.textContains } : {}),
+      ...(r.caseSensitive !== undefined ? { caseSensitive: r.caseSensitive } : {}),
+      ...(r.turn !== undefined ? { turn: r.turn } : {}),
+      ...(r.callCount !== undefined ? { callCount: r.callCount } : {}),
+      ...(r.vendor !== undefined ? { match: (req: MatchInput) => req.vendor === r.vendor } : {}),
+      ...(r.respond !== undefined ? { respond: r.respond } : {}),
+      ...(r.sequence !== undefined ? { sequence: r.sequence } : {}),
+    }))
+    const matcher = createCannedMatcher<MatchInput, ScriptedLlmReply | undefined>({
+      name: "llm",
+      strict,
+      rules: cannedRules,
+      fallback: () => undefined,
+    })
+    return { matcher, strict, ruleCount: cannedRules.length }
+  }
+
+  /** @throws {never} */
+  export function runMatcher(box: LlmMatcherBox, input: MatchInput): ScriptedMatchOutcome {
+    try {
+      const matched = box.matcher.match(input)
+      if (matched === undefined) return { kind: "fallback" }
+      return { kind: "matched", reply: matched }
+    } catch (error) {
+      if (error instanceof UnmatchedCannedRequestError) {
+        return {
+          kind: "unmatched",
+          message: error.message,
+          requestSummary: error.requestSummary,
+          availableRules: error.availableRules,
+        }
+      }
+      return {
+        kind: "unmatched",
+        message: error instanceof Error ? error.message : String(error),
+        requestSummary: `vendor=${input.vendor}, model=${input.model}`,
+        availableRules: [],
+      }
+    }
+  }
+
+  /** @throws {never} */
+  export function extractText(value: unknown): string {
+    if (typeof value === "string") return value
+    if (Array.isArray(value)) {
+      const parts: Array<string> = []
+      for (const item of value) {
+        const text = extractText(item)
+        if (text !== "") parts.push(text)
+      }
+      return parts.join("\n").trim()
+    }
+    const rec = asRecord(value)
+    if (rec === undefined) return ""
+    const type = asString(rec.type)
+    if (type === "text" || type === "input_text" || type === "output_text") return asString(rec.text) ?? ""
+    if (type === "tool_result" || type === "function_call_output") return extractText(rec.content ?? rec.output)
+    if (typeof rec.text === "string") return rec.text
+    if (rec.parts !== undefined) return extractText(rec.parts)
+    if (rec.content !== undefined) return extractText(rec.content)
+    if (rec.functionResponse !== undefined) return JSON.stringify(rec.functionResponse)
+    return ""
+  }
+
+  /** @throws {never} */
+  export function extractToolNames(rawTools: unknown): ReadonlyArray<string> {
+    if (!Array.isArray(rawTools)) return []
+    const names: Array<string> = []
+    for (const item of rawTools) {
+      const rec = asRecord(item)
+      if (rec === undefined) continue
+      const direct = asString(rec.name)
+      if (direct !== undefined) names.push(direct)
+      const fn = asRecord(rec.function)
+      const fnName = asString(fn?.name)
+      if (fnName !== undefined) names.push(fnName)
+      const decls = Array.isArray(rec.functionDeclarations) ? rec.functionDeclarations : Array.isArray(rec.function_declarations) ? rec.function_declarations : []
+      for (const decl of decls) {
+        const declName = asString(asRecord(decl)?.name)
+        if (declName !== undefined) names.push(declName)
+      }
+    }
+    return names
+  }
+}
+
+import {
+  asBoolean,
+  asNumber,
+  asRecord,
+  asString,
+  asStringArray,
+  buildMatcher,
+  chunkText,
+  estimateTokens,
+  extractText,
+  extractToolNames,
+  formatCannedSseStream,
+  parseScriptedReply,
+  parseScriptRule,
+  runMatcher,
+} from node
+import type {
+  CannedSseChunk,
+  LlmContentBlock,
+  LlmMatcherBox,
+  LlmModelInfo,
+  LlmVendor,
+  ScriptedLlmReply,
+  ScriptRuleInput,
+} from node
+
+export const llmTwinKeys = {
+  anthropic: "sk-ant-twin-test",
+  openai: "sk-openai-twin-test",
+  siwc: "siwc_twin_test",
+  siwcLimited: "siwc_limited_twin_test",
+  xai: "xai-twin-test",
+  meta: "meta-twin-test",
+  gemini: "AIzaTwinTestKey",
+} as const
+
+const seededModels: ReadonlyArray<LlmModelInfo> = [
+  { id: "claude-sonnet-4-6", vendor: "anthropic", displayName: "Claude Sonnet 4.6", createdAt: "2026-02-17T00:00:00Z", createdUnix: 1771286400 },
+  { id: "claude-opus-4-6", vendor: "anthropic", displayName: "Claude Opus 4.6", createdAt: "2026-02-05T00:00:00Z", createdUnix: 1770249600 },
+  { id: "claude-haiku-4-5-20251001", vendor: "anthropic", displayName: "Claude Haiku 4.5", createdAt: "2025-10-01T00:00:00Z", createdUnix: 1759276800 },
+  { id: "gpt-6.2-sol", vendor: "openai", displayName: "GPT-6.2 Sol", createdAt: "2026-09-01T00:00:00Z", createdUnix: 1788220800 },
+  { id: "gpt-6.2-astra", vendor: "openai", displayName: "GPT-6.2 Astra", createdAt: "2026-09-01T00:00:00Z", createdUnix: 1788220800 },
+  { id: "gpt-6.1-terra", vendor: "openai", displayName: "GPT-6.1 Terra", createdAt: "2026-06-01T00:00:00Z", createdUnix: 1780272000 },
+  { id: "gpt-6-luna", vendor: "openai", displayName: "GPT-6 Luna", createdAt: "2026-03-01T00:00:00Z", createdUnix: 1772323200 },
+  { id: "grok-4.7", vendor: "xai", displayName: "Grok 4.7", createdAt: "2026-08-15T00:00:00Z", createdUnix: 1786752000 },
+  { id: "muse-spark-1.3", vendor: "meta", displayName: "Muse Spark 1.3", createdAt: "2026-09-15T00:00:00Z", createdUnix: 1789430400 },
+  { id: "gemini-4-hydrogen", vendor: "gemini", displayName: "Gemini 4 Hydrogen", createdAt: "2026-08-01T00:00:00Z", createdUnix: 1785542400 },
+  { id: "gemini-4-neon", vendor: "gemini", displayName: "Gemini 4 Neon", createdAt: "2026-08-01T00:00:00Z", createdUnix: 1785542400 },
+  { id: "gemini-4-carbon", vendor: "gemini", displayName: "Gemini 4 Carbon", createdAt: "2026-08-01T00:00:00Z", createdUnix: 1785542400 },
+  { id: "deepseek-v4.1-flash", vendor: "gateway", displayName: "DeepSeek V4.1 Flash", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
+  { id: "claude-haiku-5.5", vendor: "gateway", displayName: "Claude Haiku 5.5", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
+  { id: "claude-sonnet-5.5", vendor: "gateway", displayName: "Claude Sonnet 5.5", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
+  { id: "claude-opus-5.5", vendor: "gateway", displayName: "Claude Opus 5.5", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
+]
+
+interface TokenMeter {
+  requests: number
+  inputTokens: number
+  outputTokens: number
+  cachedTokens: number
+}
+
+interface RecordedCall {
+  readonly seq: number
+  readonly id: string
+  readonly vendor: LlmVendor
+  readonly path: string
+  readonly model: string
+  readonly stream: boolean
+  readonly store: boolean
+  readonly prompt: string
+  readonly tools: ReadonlyArray<string>
+  readonly stopReason: string
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly cachedTokens: number
+  readonly at: string
+}
+
+interface OverloadRule {
+  readonly vendor: string | undefined
+  readonly status: number
+  remaining: number
+  readonly retryAfter: number
+}
+
+interface ResolvedTurn {
+  readonly blocks: ReadonlyArray<LlmContentBlock>
+  readonly stopReason: "end_turn" | "tool_use" | "max_tokens"
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly cachedTokens: number
+}
+
+interface LlmWorld {
+  readonly controls: Controls
+  seq: number
+  readonly queue: Array<ScriptedLlmReply>
+  matcherBox: LlmMatcherBox
+  currentRules: ReadonlyArray<ScriptRuleInput>
+  siwcLimit: boolean
+  readonly overloads: Array<OverloadRule>
+  readonly allowedKeys: Set<string>
+  readonly storedResponses: Map<string, Json>
+  readonly replays: Map<string, ScriptedLlmReply | undefined>
+  readonly recorded: Array<RecordedCall>
+  readonly totals: TokenMeter
+  readonly byVendor: Map<string, TokenMeter>
+  readonly byModel: Map<string, TokenMeter>
+}
+
+function emptyMeter(): TokenMeter {
+  return { requests: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 }
+}
+
+function addMeter(target: TokenMeter, inputTokens: number, outputTokens: number, cachedTokens: number): void {
+  target.requests += 1
+  target.inputTokens += inputTokens
+  target.outputTokens += outputTokens
+  target.cachedTokens += cachedTokens
+}
+
+function makeLlmWorld(controls: Controls): LlmWorld {
+  return {
+    controls,
+    seq: 0,
+    queue: [],
+    matcherBox: buildMatcher([], false),
+    currentRules: [],
+    siwcLimit: false,
+    overloads: [],
+    allowedKeys: new Set<string>(Object.values(llmTwinKeys)),
+    storedResponses: new Map(),
+    replays: new Map(),
+    recorded: [],
+    totals: emptyMeter(),
+    byVendor: new Map(),
+    byModel: new Map(),
+  }
+}
+
+function recordUsage(world: LlmWorld, vendor: LlmVendor, model: string, turn: ResolvedTurn): void {
+  addMeter(world.totals, turn.inputTokens, turn.outputTokens, turn.cachedTokens)
+  const v = world.byVendor.get(vendor) ?? emptyMeter()
+  addMeter(v, turn.inputTokens, turn.outputTokens, turn.cachedTokens)
+  world.byVendor.set(vendor, v)
+  const m = world.byModel.get(model) ?? emptyMeter()
+  addMeter(m, turn.inputTokens, turn.outputTokens, turn.cachedTokens)
+  world.byModel.set(model, m)
+}
+
+function takeOverload(world: LlmWorld, vendor: LlmVendor): OverloadRule | undefined {
+  const idx = world.overloads.findIndex((o) => o.remaining > 0 && (o.vendor === undefined || o.vendor === vendor))
+  if (idx < 0) return undefined
+  const found = world.overloads[idx]
+  if (found === undefined) return undefined
+  found.remaining -= 1
+  return found
+}
+
+function anthropicAuthOk(world: LlmWorld, request: HttpServerRequest.HttpServerRequest): boolean {
+  const direct = (header(request, "x-api-key") ?? "").trim()
+  if (direct === "") return false
+  return world.allowedKeys.has(direct) || direct.startsWith("sk-ant-")
+}
+
+function openaiAuthToken(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, vendor: LlmVendor): string | undefined {
+  const token = (bearer(request) ?? "").trim()
+  if (token === "") return undefined
+  if (world.allowedKeys.has(token)) return token
+  if (vendor === "openai" && (token.startsWith("sk-") || token.startsWith("siwc_"))) return token
+  if (vendor === "xai" && (token.startsWith("xai-") || token.startsWith("sk-"))) return token
+  if (vendor === "meta" && (token.startsWith("meta-") || token.startsWith("sk-"))) return token
+  return undefined
+}
+
+function geminiAuthOk(world: LlmWorld, request: HttpServerRequest.HttpServerRequest): boolean {
+  const viaHeader = (header(request, "x-goog-api-key") ?? "").trim()
+  const viaQuery = (query(request).get("key") ?? "").trim()
+  const viaBearer = (bearer(request) ?? "").trim()
+  const key = viaHeader !== "" ? viaHeader : viaQuery !== "" ? viaQuery : viaBearer
+  if (key === "") return false
+  return world.allowedKeys.has(key) || key.startsWith("AIza") || key.startsWith("ya29.")
+}
+
+function resolveScripted(world: LlmWorld, vendor: LlmVendor, path: string, model: string, prompt: string, tools: ReadonlyArray<string>):
+  | { readonly kind: "reply"; readonly scripted: ScriptedLlmReply | undefined }
+  | { readonly kind: "unmatched"; readonly message: string; readonly requestSummary: string; readonly availableRules: ReadonlyArray<string> } {
+  const queued = world.queue.shift()
+  if (queued !== undefined) return { kind: "reply", scripted: queued }
+  if (world.matcherBox.ruleCount > 0 || world.matcherBox.strict) {
+    const outcome = runMatcher(world.matcherBox, { vendor, path, model, text: prompt, tools, turn: world.seq + 1 })
+    if (outcome.kind === "matched") return { kind: "reply", scripted: outcome.reply }
+    if (outcome.kind === "unmatched") return outcome
+  }
+  return { kind: "reply", scripted: undefined }
+}
+
+function sseResponse(payload: string) {
+  return HttpServerResponse.text(payload, {
+    status: 200,
+    contentType: "text/event-stream; charset=utf-8",
+    headers: { "cache-control": "no-cache, no-transform" },
+  })
+}
+
+function blocksFromReply(scripted: ScriptedLlmReply | undefined, lastUserText: string): { readonly blocks: ReadonlyArray<LlmContentBlock>; readonly stopReason: "end_turn" | "tool_use" | "max_tokens" } {
+  if (scripted === undefined) {
+    const text = lastUserText === "" ? "Acknowledged." : `Echo: ${lastUserText}`
+    return { blocks: [{ type: "text", text }], stopReason: "end_turn" }
+  }
+  if (scripted.kind === "text") return { blocks: [{ type: "text", text: scripted.text }], stopReason: scripted.stopReason ?? "end_turn" }
+  if (scripted.kind === "tool_use") {
+    const blocks: Array<LlmContentBlock> = []
+    if (scripted.text !== undefined && scripted.text !== "") blocks.push({ type: "text", text: scripted.text })
+    blocks.push({ type: "tool_use", id: scripted.id ?? `toolu_${randomToken(6)}`, name: scripted.name, input: scripted.input })
+    return { blocks, stopReason: "tool_use" }
+  }
+  if (scripted.kind === "blocks") return { blocks: scripted.content, stopReason: scripted.stopReason ?? "end_turn" }
+  return { blocks: [{ type: "text", text: "" }], stopReason: "end_turn" }
+}
+
+function computeUsage(
+  inputText: string,
+  blocks: ReadonlyArray<LlmContentBlock>,
+  cacheHint: boolean,
+  override?: { readonly inputTokens?: number; readonly outputTokens?: number; readonly cachedTokens?: number },
+) {
+  const inputTokens = override?.inputTokens ?? estimateTokens(inputText)
+  const outputText = blocks.map((b) => b.type === "text" ? b.text : `${b.name} ${JSON.stringify(b.input)}`).join(" ")
+  const outputTokens = override?.outputTokens ?? estimateTokens(outputText)
+  const cachedTokens = override?.cachedTokens ?? (cacheHint ? Math.floor(inputTokens / 2) : 0)
+  return { inputTokens, outputTokens, cachedTokens }
+}
+
+function anthropicError(status: number, errorType: string, message: string, retryAfter?: number) {
+  const headers: Record<string, string> = retryAfter !== undefined ? { "retry-after": String(Math.ceil(retryAfter)) } : {}
+  return reply({ type: "error", error: { type: errorType, message } }, status, headers)
+}
+
+function openaiError(status: number, type: string, code: string, message: string, retryAfter?: number) {
+  const headers: Record<string, string> = retryAfter !== undefined ? { "retry-after": String(Math.ceil(retryAfter)) } : {}
+  return reply({ error: { message, type, param: null, code } }, status, headers)
+}
+
+function geminiError(status: number, statusName: string, message: string, retryAfter?: number) {
+  const headers: Record<string, string> = retryAfter !== undefined ? { "retry-after": String(Math.ceil(retryAfter)) } : {}
+  return reply({ error: { code: status, message, status: statusName } }, status, headers)
+}
+
+function unmatchedResponse(message: string, requestSummary: string, availableRules: ReadonlyArray<string>) {
+  return reply({
+    type: "error",
+    error: { type: "unmatched_canned_request", code: "unmatched_canned_request", message, requestSummary, availableRules },
+  }, 500)
+}
+
+function anthropicSse(messageId: string, model: string, turn: ResolvedTurn): string {
+  const chunks: Array<CannedSseChunk> = [
+    {
+      event: "message_start",
+      data: {
+        type: "message_start",
+        message: {
+          id: messageId,
+          type: "message",
+          role: "assistant",
+          model,
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: { input_tokens: turn.inputTokens, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: turn.cachedTokens },
+        },
+      },
+    },
+    { event: "ping", data: { type: "ping" } },
+  ]
+  for (let index = 0; index < turn.blocks.length; index += 1) {
+    const block = turn.blocks[index]
+    if (block === undefined) continue
+    if (block.type === "text") {
+      chunks.push({ event: "content_block_start", data: { type: "content_block_start", index, content_block: { type: "text", text: "" } } })
+      for (const piece of chunkText(block.text, 24)) {
+        chunks.push({ event: "content_block_delta", data: { type: "content_block_delta", index, delta: { type: "text_delta", text: piece } } })
+      }
+      chunks.push({ event: "content_block_stop", data: { type: "content_block_stop", index } })
+    } else {
+      chunks.push({ event: "content_block_start", data: { type: "content_block_start", index, content_block: { type: "tool_use", id: block.id, name: block.name, input: {} } } })
+      for (const piece of chunkText(JSON.stringify(block.input), 32)) {
+        chunks.push({ event: "content_block_delta", data: { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: piece } } })
+      }
+      chunks.push({ event: "content_block_stop", data: { type: "content_block_stop", index } })
+    }
+  }
+  chunks.push({ event: "message_delta", data: { type: "message_delta", delta: { stop_reason: turn.stopReason, stop_sequence: null }, usage: { output_tokens: turn.outputTokens } } })
+  chunks.push({ event: "message_stop", data: { type: "message_stop" } })
+  return formatCannedSseStream(chunks)
+}
+
+function openaiResponsesOutput(blocks: ReadonlyArray<LlmContentBlock>) {
+  const output: Array<Json> = []
+  const texts: Array<string> = []
+  for (const block of blocks) {
+    if (block.type === "text") {
+      texts.push(block.text)
+      output.push({ id: `msg_${randomToken(6)}`, type: "message", status: "completed", role: "assistant", content: [{ type: "output_text", text: block.text, annotations: [] }] })
+    } else {
+      output.push({ id: `fc_${randomToken(6)}`, type: "function_call", status: "completed", call_id: block.id, name: block.name, arguments: JSON.stringify(block.input) })
+    }
+  }
+  return { output, outputText: texts.join("") }
+}
+
+function openaiResponsesSse(responseId: string, model: string, createdAt: number, store: boolean, turn: ResolvedTurn): string {
+  const { output, outputText } = openaiResponsesOutput(turn.blocks)
+  const usage = {
+    input_tokens: turn.inputTokens,
+    output_tokens: turn.outputTokens,
+    total_tokens: turn.inputTokens + turn.outputTokens,
+    cached_tokens: turn.cachedTokens,
+    input_tokens_details: { cached_tokens: turn.cachedTokens },
+  }
+  const chunks: Array<CannedSseChunk> = [
+    { event: "response.created", data: { type: "response.created", response: { id: responseId, object: "response", created_at: createdAt, status: "in_progress", model, store, output: [] } } },
+  ]
+  for (let i = 0; i < turn.blocks.length; i += 1) {
+    const block = turn.blocks[i]
+    const item = output[i]
+    if (block === undefined || item === undefined) continue
+    chunks.push({ event: "response.output_item.added", data: { type: "response.output_item.added", output_index: i, item } })
+    if (block.type === "text") {
+      for (const piece of chunkText(block.text, 24)) {
+        chunks.push({ event: "response.output_text.delta", data: { type: "response.output_text.delta", output_index: i, content_index: 0, delta: piece } })
+      }
+      chunks.push({ event: "response.output_text.done", data: { type: "response.output_text.done", output_index: i, content_index: 0, text: block.text } })
+    } else {
+      const serialized = JSON.stringify(block.input)
+      for (const piece of chunkText(serialized, 32)) {
+        chunks.push({ event: "response.function_call_arguments.delta", data: { type: "response.function_call_arguments.delta", output_index: i, call_id: block.id, delta: piece } })
+      }
+      chunks.push({ event: "response.function_call_arguments.done", data: { type: "response.function_call_arguments.done", output_index: i, call_id: block.id, arguments: serialized } })
+    }
+    chunks.push({ event: "response.output_item.done", data: { type: "response.output_item.done", output_index: i, item } })
+  }
+  chunks.push({ event: "response.completed", data: { type: "response.completed", response: { id: responseId, object: "response", created_at: createdAt, status: "completed", model, store, output, output_text: outputText, usage } } })
+  return formatCannedSseStream(chunks, { doneSentinel: true })
+}
+
+function openaiChatSse(completionId: string, model: string, created: number, turn: ResolvedTurn): string {
+  const chunks: Array<CannedSseChunk> = [
+    { data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] } },
+  ]
+  let toolIndex = 0
+  for (const block of turn.blocks) {
+    if (block.type === "text") {
+      for (const piece of chunkText(block.text, 24)) {
+        chunks.push({ data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] } })
+      }
+    } else {
+      const serialized = JSON.stringify(block.input)
+      chunks.push({ data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { tool_calls: [{ index: toolIndex, id: block.id, type: "function", function: { name: block.name, arguments: "" } }] }, finish_reason: null }] } })
+      for (const piece of chunkText(serialized, 32)) {
+        chunks.push({ data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { tool_calls: [{ index: toolIndex, function: { arguments: piece } }] }, finish_reason: null }] } })
+      }
+      toolIndex += 1
+    }
+  }
+  const finishReason = turn.stopReason === "tool_use" ? "tool_calls" : turn.stopReason === "max_tokens" ? "length" : "stop"
+  chunks.push({
+    data: {
+      id: completionId,
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+      usage: { prompt_tokens: turn.inputTokens, completion_tokens: turn.outputTokens, total_tokens: turn.inputTokens + turn.outputTokens, prompt_tokens_details: { cached_tokens: turn.cachedTokens } },
+    },
+  })
+  return formatCannedSseStream(chunks, { doneSentinel: true })
+}
+
+function geminiParts(blocks: ReadonlyArray<LlmContentBlock>): ReadonlyArray<Json> {
+  return blocks.map((block) => block.type === "text" ? { text: block.text } : { functionCall: { name: block.name, args: block.input } })
+}
+
+function geminiSse(model: string, turn: ResolvedTurn): string {
+  const usageMetadata = {
+    promptTokenCount: turn.inputTokens,
+    candidatesTokenCount: turn.outputTokens,
+    cachedContentTokenCount: turn.cachedTokens,
+    totalTokenCount: turn.inputTokens + turn.outputTokens,
+  }
+  const chunks: Array<CannedSseChunk> = []
+  for (const block of turn.blocks) {
+    if (block.type === "text") {
+      const pieces = chunkText(block.text, 24)
+      for (let i = 0; i < pieces.length; i += 1) {
+        const isLast = i === pieces.length - 1
+        chunks.push({
+          data: {
+            candidates: [{ index: 0, content: { role: "model", parts: [{ text: pieces[i] ?? "" }] }, ...(isLast ? { finishReason: turn.stopReason === "max_tokens" ? "MAX_TOKENS" : "STOP" } : {}) }],
+            modelVersion: model,
+            ...(isLast ? { usageMetadata } : {}),
+          },
+        })
+      }
+    } else {
+      chunks.push({
+        data: {
+          candidates: [{ index: 0, content: { role: "model", parts: [{ functionCall: { name: block.name, args: block.input } }] }, finishReason: "STOP" }],
+          modelVersion: model,
+          usageMetadata,
+        },
+      })
+    }
+  }
+  return formatCannedSseStream(chunks)
+}
+
+effect function handleAnthropic(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {
+  if (!anthropicAuthOk(world, request)) return try anthropicError(401, "authentication_error", "Invalid x-api-key header.")
+  const version = (header(request, "anthropic-version") ?? "").trim()
+  if (version === "") return try anthropicError(400, "invalid_request_error", "anthropic-version header is required.")
+  if (rest[0] === "v1" && rest[1] === "models" && request.method === "GET") {
+    const models = seededModels.filter((m) => m.vendor === "anthropic").map((m) => ({ id: m.id, type: "model", display_name: m.displayName, created_at: m.createdAt }))
+    if (rest.length === 2) return try reply({ data: models, has_more: false, first_id: models[0]?.id ?? null, last_id: models[models.length - 1]?.id ?? null })
+    const found = models.find((m) => m.id === rest[2])
+    if (found === undefined) return try anthropicError(404, "not_found_error", `model: ${rest[2] ?? ""}`)
+    return try reply(found)
+  }
+  if (rest[0] === "v1" && rest[1] === "messages" && rest[2] === "count_tokens" && request.method === "POST") {
+    const body = try bodyJson(request)
+    const model = asString(body.model)
+    const messages = Array.isArray(body.messages) ? body.messages : undefined
+    if (model === undefined || messages === undefined || messages.length === 0) return try anthropicError(400, "invalid_request_error", "model and non-empty messages are required.")
+    const msgText = messages.map((m) => extractText(asRecord(m)?.content)).join("\n")
+    return try reply({ input_tokens: estimateTokens(`${extractText(body.system)}\n${msgText}`) })
+  }
+  if (rest[0] === "v1" && rest[1] === "messages" && rest.length === 2 && request.method === "POST") {
+    const overloaded = takeOverload(world, "anthropic")
+    if (overloaded !== undefined) {
+      const errType = overloaded.status === 529 ? "overloaded_error" : overloaded.status === 429 ? "rate_limit_error" : "api_error"
+      const errMsg = overloaded.status === 529 ? "Anthropic API is temporarily overloaded." : "Number of request tokens has exceeded your rate limit."
+      return try anthropicError(overloaded.status, errType, errMsg, overloaded.retryAfter)
+    }
+    const body = try bodyJson(request)
+    const model = asString(body.model)
+    const maxTokens = asNumber(body.max_tokens)
+    const messages = Array.isArray(body.messages) ? body.messages : undefined
+    if (model === undefined || maxTokens === undefined || !Number.isInteger(maxTokens) || maxTokens <= 0 || messages === undefined || messages.length === 0) {
+      return try anthropicError(400, "invalid_request_error", "model, positive integer max_tokens, and non-empty messages are required.")
+    }
+    const stream = asBoolean(body.stream) === true
+    const tools = extractToolNames(body.tools)
+    let lastUserText = ""
+    let inputText = extractText(body.system)
+    let cacheHint = Array.isArray(body.system) && body.system.some((b) => asRecord(b)?.cache_control !== undefined)
+    for (const item of messages) {
+      const msg = asRecord(item)
+      const text = extractText(msg?.content)
+      inputText += `\n${text}`
+      if (asString(msg?.role) === "user") lastUserText = text
+      if (Array.isArray(msg?.content) && msg.content.some((c) => asRecord(c)?.cache_control !== undefined)) cacheHint = true
+    }
+    const resolved = resolveScripted(world, "anthropic", fullPath, model, inputText.trim(), tools)
+    if (resolved.kind === "unmatched") return try unmatchedResponse(resolved.message, resolved.requestSummary, resolved.availableRules)
+    if (resolved.scripted?.kind === "error") {
+      const fallbackType = resolved.scripted.status === 529 ? "overloaded_error" : resolved.scripted.status === 429 ? "rate_limit_error" : "api_error"
+      return try anthropicError(resolved.scripted.status, resolved.scripted.errorType ?? fallbackType, resolved.scripted.message, resolved.scripted.retryAfter)
+    }
+    const { blocks, stopReason } = blocksFromReply(resolved.scripted, lastUserText)
+    const usage = computeUsage(inputText, blocks, cacheHint, resolved.scripted?.usage)
+    const turn: ResolvedTurn = { blocks, stopReason, ...usage }
+    world.seq += 1
+    const id = `msg_twin_${String(world.seq).padStart(4, "0")}`
+    recordUsage(world, "anthropic", model, turn)
+    world.recorded.push({ seq: world.seq, id, vendor: "anthropic", path: fullPath, model, stream, store: false, prompt: lastUserText, tools, stopReason, ...usage, at: iso(try world.controls.now) })
+    if (stream) return sseResponse(anthropicSse(id, model, turn))
+    return try reply({
+      id,
+      type: "message",
+      role: "assistant",
+      model,
+      content: blocks,
+      stop_reason: stopReason,
+      stop_sequence: null,
+      usage: { input_tokens: turn.inputTokens, output_tokens: turn.outputTokens, cache_creation_input_tokens: 0, cache_read_input_tokens: turn.cachedTokens },
+    })
+  }
+  return try anthropicError(404, "not_found_error", `Unknown Anthropic route: ${request.method} ${fullPath}`)
+}
+
+effect function handleOpenAiResponses(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, token: string, fullPath: string) {
+  if (world.siwcLimit || token.startsWith("siwc_limited_")) {
+    return try openaiError(429, "insufficient_quota", "subscription_sharing_usage_limit_exceeded", "Subscription sharing usage limit exceeded. Manage usage at https://chatgpt.com/settings/usage.")
+  }
+  const overloaded = takeOverload(world, "openai")
+  if (overloaded !== undefined) {
+    return try openaiError(overloaded.status, "rate_limit_error", overloaded.status === 429 ? "rate_limit_exceeded" : "server_error", "OpenAI API rate limit or overload.", overloaded.retryAfter)
+  }
+  const body = try bodyJson(request)
+  const model = asString(body.model)
+  if (model === undefined || body.input === undefined) return try openaiError(400, "invalid_request_error", "invalid_request", "model and input are required.")
+  const stream = asBoolean(body.stream) === true
+  const store = body.store === undefined ? true : asBoolean(body.store) !== false
+  const tools = extractToolNames(body.tools)
+  const promptText = extractText(body.input)
+  const inputText = `${asString(body.instructions) ?? ""}\n${promptText}`.trim()
+  const resolved = resolveScripted(world, "openai", fullPath, model, inputText, tools)
+  if (resolved.kind === "unmatched") return try unmatchedResponse(resolved.message, resolved.requestSummary, resolved.availableRules)
+  if (resolved.scripted?.kind === "error") {
+    const code = resolved.scripted.code ?? (resolved.scripted.status === 429 ? "rate_limit_exceeded" : "server_error")
+    return try openaiError(resolved.scripted.status, resolved.scripted.errorType ?? "api_error", code, resolved.scripted.message, resolved.scripted.retryAfter)
+  }
+  const { blocks, stopReason } = blocksFromReply(resolved.scripted, promptText)
+  const usage = computeUsage(inputText, blocks, asString(body.prompt_cache_key) !== undefined, resolved.scripted?.usage)
+  const turn: ResolvedTurn = { blocks, stopReason, ...usage }
+  world.seq += 1
+  const nowMs = try world.controls.now
+  const createdAt = Math.floor(nowMs / 1000)
+  const id = `resp_twin_${String(world.seq).padStart(4, "0")}`
+  recordUsage(world, "openai", model, turn)
+  world.recorded.push({ seq: world.seq, id, vendor: "openai", path: fullPath, model, stream, store, prompt: promptText, tools, stopReason, ...usage, at: iso(nowMs) })
+  const { output, outputText } = openaiResponsesOutput(blocks)
+  const responseObj: Json = {
+    id,
+    object: "response",
+    created_at: createdAt,
+    status: "completed",
+    model,
+    store,
+    output,
+    output_text: outputText,
+    usage: { input_tokens: turn.inputTokens, output_tokens: turn.outputTokens, cached_tokens: turn.cachedTokens, total_tokens: turn.inputTokens + turn.outputTokens, input_tokens_details: { cached_tokens: turn.cachedTokens } },
+  }
+  if (store) world.storedResponses.set(id, responseObj)
+  if (stream) return sseResponse(openaiResponsesSse(id, model, createdAt, store, turn))
+  return try reply(responseObj)
+}
+
+effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "meta" | "gateway", request: HttpServerRequest.HttpServerRequest, fullPath: string, catalog?: ReadonlyArray<string>) {
+  const overloaded = takeOverload(world, vendor)
+  if (overloaded !== undefined) {
+    return try openaiError(overloaded.status, "rate_limit_error", overloaded.status === 429 ? "rate_limit_exceeded" : "server_error", `${vendor} API temporarily overloaded.`, overloaded.retryAfter)
+  }
+  const body = try bodyJson(request)
+  const model = asString(body.model)
+  const messages = Array.isArray(body.messages) ? body.messages : undefined
+  if (model === undefined || messages === undefined || messages.length === 0) {
+    return try openaiError(400, "invalid_request_error", "invalid_request", "model and non-empty messages are required.")
+  }
+  if (catalog !== undefined && !catalog.includes(model)) return try openaiError(404, "invalid_request_error", "no_sellers_for_model", `No trusted seller serves '${model}'.`)
+  const stream = asBoolean(body.stream) === true
+  const tools = extractToolNames(body.tools)
+  let lastUserText = ""
+  let inputText = ""
+  for (const item of messages) {
+    const msg = asRecord(item)
+    const text = extractText(msg?.content)
+    inputText += `\n${text}`
+    if (asString(msg?.role) === "user") lastUserText = text
+  }
+  const replayKey = vendor === "gateway" ? header(request, "idempotency-key") : undefined
+  const replayAt = replayKey === undefined || replayKey === "" ? undefined : `${bearer(request) ?? ""}\n${replayKey}`
+  const resolved = replayAt !== undefined && world.replays.has(replayAt)
+    ? { kind: "reply" as const, scripted: world.replays.get(replayAt) }
+    : resolveScripted(world, vendor, fullPath, model, inputText.trim(), tools)
+  if (resolved.kind === "unmatched") return try unmatchedResponse(resolved.message, resolved.requestSummary, resolved.availableRules)
+  if (replayAt !== undefined && resolved.scripted?.kind !== "error") world.replays.set(replayAt, resolved.scripted)
+  if (resolved.scripted?.kind === "error") {
+    const code = resolved.scripted.code ?? (resolved.scripted.status === 429 ? "rate_limit_exceeded" : "server_error")
+    if (resolved.scripted.inBody === true) {
+      return sseResponse(formatCannedSseStream([{ data: { error: { message: resolved.scripted.message, type: resolved.scripted.errorType ?? "api_error", code } } }]))
+    }
+    return try openaiError(resolved.scripted.status, resolved.scripted.errorType ?? "api_error", code, resolved.scripted.message, resolved.scripted.retryAfter)
+  }
+  const { blocks, stopReason } = blocksFromReply(resolved.scripted, lastUserText)
+  const usage = computeUsage(inputText, blocks, false, resolved.scripted?.usage)
+  const turn: ResolvedTurn = { blocks, stopReason, ...usage }
+  world.seq += 1
+  const nowMs = try world.controls.now
+  const created = Math.floor(nowMs / 1000)
+  const id = `chatcmpl_${vendor}_${String(world.seq).padStart(4, "0")}`
+  recordUsage(world, vendor, model, turn)
+  world.recorded.push({ seq: world.seq, id, vendor, path: fullPath, model, stream, store: false, prompt: lastUserText, tools, stopReason, ...usage, at: iso(nowMs) })
+  if (stream) return sseResponse(openaiChatSse(id, model, created, turn))
+  const textParts = blocks.filter((b): b is { readonly type: "text"; readonly text: string } => b.type === "text").map((b) => b.text)
+  const toolCalls = blocks
+    .filter((b): b is { readonly type: "tool_use"; readonly id: string; readonly name: string; readonly input: Readonly<Record<string, unknown>> } => b.type === "tool_use")
+    .map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input) } }))
+  const finishReason = stopReason === "tool_use" ? "tool_calls" : stopReason === "max_tokens" ? "length" : "stop"
+  return try reply({
+    id,
+    object: "chat.completion",
+    created,
+    model,
+    choices: [{ index: 0, message: { role: "assistant", content: textParts.length > 0 ? textParts.join("\n") : null, ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}) }, finish_reason: finishReason }],
+    usage: { prompt_tokens: turn.inputTokens, completion_tokens: turn.outputTokens, total_tokens: turn.inputTokens + turn.outputTokens, prompt_tokens_details: { cached_tokens: turn.cachedTokens } },
+  })
+}
+
+effect function handleOpenAiLike(world: LlmWorld, vendor: "openai" | "xai" | "meta", request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {
+  const token = openaiAuthToken(world, request, vendor)
+  if (token === undefined) return try openaiError(401, "invalid_request_error", "invalid_api_key", "Incorrect API key provided.")
+  if (rest[0] === "v1" && rest[1] === "models" && request.method === "GET") {
+    const models = seededModels
+      .filter((m) => vendor === "openai" ? (m.vendor === "openai" || m.vendor === "xai" || m.vendor === "meta") : m.vendor === vendor)
+      .map((m) => ({ id: m.id, object: "model", created: m.createdUnix, owned_by: m.vendor }))
+    if (rest.length === 2) return try reply({ object: "list", data: models })
+    const found = models.find((m) => m.id === rest[2])
+    if (found === undefined) return try openaiError(404, "invalid_request_error", "model_not_found", `The model '${rest[2] ?? ""}' does not exist`)
+    return try reply(found)
+  }
+  if (vendor === "openai" && rest[0] === "v1" && rest[1] === "responses" && rest.length === 3 && request.method === "GET") {
+    const found = world.storedResponses.get(rest[2] ?? "")
+    if (found === undefined) return try openaiError(404, "invalid_request_error", "not_found", `Response '${rest[2] ?? ""}' not found.`)
+    return try reply(found)
+  }
+  if (vendor === "openai" && rest[0] === "v1" && rest[1] === "responses" && rest.length === 2 && request.method === "POST") {
+    return try handleOpenAiResponses(world, request, token, fullPath)
+  }
+  if (rest[0] === "v1" && rest[1] === "chat" && rest[2] === "completions" && rest.length === 3 && request.method === "POST") {
+    return try handleOpenAiChat(world, vendor, request, fullPath)
+  }
+  return try openaiError(404, "invalid_request_error", "not_found", `Unknown ${vendor} route: ${request.method} ${fullPath}`)
+}
+
+function gatewayAuthOk(world: LlmWorld, request: HttpServerRequest.HttpServerRequest): boolean {
+  const token = (bearer(request) ?? "").trim()
+  return token !== "" && (world.allowedKeys.has(token) || token.startsWith("inf_"))
+}
+
+effect function handleGateway(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {
+  if (!gatewayAuthOk(world, request)) return try openaiError(401, "authentication_error", "invalid_api_key", "Invalid API key.")
+  const models = seededModels.filter((m) => m.vendor === "gateway")
+  if (rest[0] === "models" && rest.length === 1 && request.method === "GET") {
+    return try reply({ object: "list", data: models.map((m) => ({ id: m.id, object: "model", created: m.createdUnix, owned_by: "surplus" })) })
+  }
+  if (rest[0] === "chat" && rest[1] === "completions" && rest.length === 2 && request.method === "POST") {
+    return try handleOpenAiChat(world, "gateway", request, fullPath, models.map((m) => m.id))
+  }
+  return try openaiError(404, "invalid_request_error", "not_found", `Unknown gateway route: ${request.method} ${fullPath}`)
+}
+
+effect function handleGemini(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {
+  if (!geminiAuthOk(world, request)) return try geminiError(401, "UNAUTHENTICATED", "API key not valid.")
+  if (rest[0] === "v1beta" && rest[1] === "models" && rest.length === 2 && request.method === "GET") {
+    const models = seededModels.filter((m) => m.vendor === "gemini").map((m) => ({ name: `models/${m.id}`, displayName: m.displayName, supportedGenerationMethods: ["generateContent", "streamGenerateContent"] }))
+    return try reply({ models })
+  }
+  if (rest[0] === "v1beta" && rest[1] === "models" && rest.length === 3 && request.method === "POST") {
+    const target = rest[2] ?? ""
+    const colon = target.lastIndexOf(":")
+    const model = colon > 0 ? target.slice(0, colon) : ""
+    const action = colon > 0 ? target.slice(colon + 1) : ""
+    if (model === "" || (action !== "generateContent" && action !== "streamGenerateContent")) return try geminiError(404, "NOT_FOUND", `Unknown Gemini action: ${target}`)
+    const overloaded = takeOverload(world, "gemini")
+    if (overloaded !== undefined) return try geminiError(overloaded.status, overloaded.status === 429 ? "RESOURCE_EXHAUSTED" : "UNAVAILABLE", "Gemini API quota or capacity exceeded.", overloaded.retryAfter)
+    const body = try bodyJson(request)
+    const contents = Array.isArray(body.contents) ? body.contents : undefined
+    if (contents === undefined || contents.length === 0) return try geminiError(400, "INVALID_ARGUMENT", "contents must be a non-empty array.")
+    const stream = action === "streamGenerateContent"
+    const tools = extractToolNames(body.tools)
+    let lastUserText = ""
+    let inputText = extractText(body.systemInstruction ?? body.system_instruction)
+    for (const item of contents) {
+      const entry = asRecord(item)
+      const text = extractText(entry?.parts ?? entry)
+      inputText += `\n${text}`
+      const role = asString(entry?.role)
+      if (role === undefined || role === "user") lastUserText = text
+    }
+    const resolved = resolveScripted(world, "gemini", fullPath, model, inputText.trim(), tools)
+    if (resolved.kind === "unmatched") return try unmatchedResponse(resolved.message, resolved.requestSummary, resolved.availableRules)
+    if (resolved.scripted?.kind === "error") {
+      const statusName = resolved.scripted.status === 429 ? "RESOURCE_EXHAUSTED" : resolved.scripted.status === 503 ? "UNAVAILABLE" : "INTERNAL"
+      return try geminiError(resolved.scripted.status, resolved.scripted.errorType ?? statusName, resolved.scripted.message, resolved.scripted.retryAfter)
+    }
+    const { blocks, stopReason } = blocksFromReply(resolved.scripted, lastUserText)
+    const usage = computeUsage(inputText, blocks, asString(body.cachedContent) !== undefined, resolved.scripted?.usage)
+    const turn: ResolvedTurn = { blocks, stopReason, ...usage }
+    world.seq += 1
+    const id = `gem_twin_${String(world.seq).padStart(4, "0")}`
+    recordUsage(world, "gemini", model, turn)
+    world.recorded.push({ seq: world.seq, id, vendor: "gemini", path: fullPath, model, stream, store: false, prompt: lastUserText, tools, stopReason, ...usage, at: iso(try world.controls.now) })
+    const payload = {
+      candidates: [{ index: 0, content: { role: "model", parts: geminiParts(blocks) }, finishReason: stopReason === "max_tokens" ? "MAX_TOKENS" : "STOP" }],
+      usageMetadata: { promptTokenCount: turn.inputTokens, candidatesTokenCount: turn.outputTokens, cachedContentTokenCount: turn.cachedTokens, totalTokenCount: turn.inputTokens + turn.outputTokens },
+      modelVersion: model,
+    }
+    if (stream) return query(request).get("alt") === "json" ? try reply([payload]) : sseResponse(geminiSse(model, turn))
+    return try reply(payload)
+  }
+  return try geminiError(404, "NOT_FOUND", `Unknown Gemini route: ${request.method} ${fullPath}`)
+}
+
+effect function handleLlmControl(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, action: string) {
+  if (action === "script" && request.method === "DELETE") {
+    world.queue.length = 0
+    world.currentRules = []
+    world.matcherBox = buildMatcher([], false)
+    world.siwcLimit = false
+    world.overloads.length = 0
+    return try reply({ ok: true, namespace: world.controls.namespace, strict: false, queued: 0, ruleCount: 0 })
+  }
+  if (action === "script" && request.method === "POST") {
+    const input = try bodyJson(request)
+    if (asBoolean(input.reset) === true) {
+      world.queue.length = 0
+      world.currentRules = []
+      world.matcherBox = buildMatcher([], false)
+      world.siwcLimit = false
+      world.overloads.length = 0
+    }
+    const extraKeys = asStringArray(input.apiKeys)
+    if (extraKeys !== undefined) for (const k of extraKeys) world.allowedKeys.add(k)
+    if (asBoolean(input.siwcLimit) !== undefined) world.siwcLimit = asBoolean(input.siwcLimit) === true
+    const overloadRec = asRecord(input.overload)
+    if (overloadRec !== undefined) {
+      const status = asNumber(overloadRec.status) ?? 529
+      const times = Math.max(1, Math.floor(asNumber(overloadRec.times ?? overloadRec.remaining) ?? 1))
+      const retryAfter = asNumber(overloadRec.retryAfter ?? overloadRec.retry_after) ?? 5
+      world.overloads.push({ vendor: asString(overloadRec.vendor), status, remaining: times, retryAfter })
+    }
+    const strict = asBoolean(input.strict) ?? world.matcherBox.strict
+    if (Array.isArray(input.rules)) {
+      const parsedRules: Array<ScriptRuleInput> = []
+      for (const rawRule of input.rules) {
+        const parsed = parseScriptRule(rawRule)
+        if (parsed === undefined) return try reply({ ok: false, error: "invalid_script_rule" }, 400)
+        parsedRules.push(parsed)
+      }
+      world.currentRules = parsedRules
+      world.matcherBox = buildMatcher(world.currentRules, strict)
+    } else if (asBoolean(input.strict) !== undefined) {
+      world.matcherBox = buildMatcher(world.currentRules, strict)
+    }
+    const rawReplies = Array.isArray(input.replies) ? input.replies : input.reply !== undefined ? [input.reply] : undefined
+    if (rawReplies !== undefined) {
+      for (const rawItem of rawReplies) {
+        const parsed = parseScriptedReply(rawItem)
+        if (parsed === undefined) return try reply({ ok: false, error: "invalid_scripted_reply" }, 400)
+        world.queue.push(parsed)
+      }
+    }
+    return try reply({ ok: true, namespace: world.controls.namespace, strict: world.matcherBox.strict, queued: world.queue.length, ruleCount: world.matcherBox.ruleCount, siwcLimit: world.siwcLimit })
+  }
+  if (action === "messages" && request.method === "GET") return try reply({ ok: true, namespace: world.controls.namespace, messages: world.recorded })
+  if (action === "usage" && request.method === "GET") {
+    return try reply({
+      ok: true,
+      namespace: world.controls.namespace,
+      totals: { ...world.totals },
+      byVendor: Object.fromEntries(world.byVendor.entries()),
+      byModel: Object.fromEntries(world.byModel.entries()),
+    })
+  }
+  return try reply({ ok: false, error: `unknown llm control ${request.method} ${action}` }, 404)
+}
+
+export const llm: Twin = {
+  name: "llm",
+  start: (controls: Controls) => effect {
+    const world = makeLlmWorld(controls)
+    return {
+      answer: (request, path) => effect {
+        const parts = segments(path)
+        if (parts[0] === "__twin") return try handleLlmControl(world, request, parts.slice(1).join("/"))
+        const vendor = parts[0] ?? ""
+        const rest = parts.slice(1)
+        if (vendor === "anthropic") return try handleAnthropic(world, request, rest, path)
+        if (vendor === "openai" || vendor === "xai" || vendor === "meta") return try handleOpenAiLike(world, vendor, request, rest, path)
+        if (vendor === "gemini") return try handleGemini(world, request, rest, path)
+        if (vendor === "v1") return try handleGateway(world, request, rest, path)
+        return try reply({ error: `Unknown LLM vendor route ${request.method} ${path}` }, 404)
+      },
+      control: (request, action) => handleLlmControl(world, request, action),
+      snapshot: () => succeed({
+        namespace: controls.namespace,
+        strict: world.matcherBox.strict,
+        queued: world.queue.length,
+        ruleCount: world.matcherBox.ruleCount,
+        siwcLimit: world.siwcLimit,
+        totals: { ...world.totals },
+        recordedCount: world.recorded.length,
+      }),
+    }
+  },
+}

@@ -103,15 +103,16 @@ function toBytes(content: string | Uint8Array): Uint8Array {
 }
 
 function toBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  const parts: string[] = [];
+  const chunk = 3 * 8192;
+  for (let offset = 0; offset < bytes.length; offset += chunk) {
+    parts.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunk))));
+  }
+  return parts.join("");
 }
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const digest = await crypto.subtle.digest("SHA-256", copy);
+  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
   const view = new Uint8Array(digest);
   let hex = "";
   for (const b of view) hex += b.toString(16).padStart(2, "0");
@@ -275,6 +276,16 @@ export async function deleteDispatchWorker(config: CloudflareConfig, scriptName:
   return true;
 }
 
+export async function verifyDispatchWorker(config: DispatchConfig, artifact: { readonly scriptName: string; readonly etag: string }): Promise<boolean> {
+  const response = await fetch(scriptBaseUrl(config, artifact.scriptName), { headers: cfHeaders(config) });
+  if (response.status === 404) return false;
+  const result = await parseEnvelope<unknown>(response, "inspect worker");
+  const metadata = Schema.decodeUnknownSync(Schema.Struct({
+    script: Schema.Struct({ etag: Schema.NonEmptyString }),
+  }))(result);
+  return metadata.script.etag === artifact.etag;
+}
+
 export async function rollbackDispatchWorker(
   config: CloudflareConfig,
   scriptName: string,
@@ -288,7 +299,7 @@ export async function rollbackDispatchWorker(
     versionsRes,
     "list versions",
   );
-  const chosen = versions.items.find((v) => v.number === targetVersionNumber) ?? versions.items[versions.items.length - 1];
+  const chosen = versions.items.find((v) => v.number === targetVersionNumber);
   if (chosen === undefined) {
     throw new Error(`cloudflare rollback: no version found for ${scriptName}`);
   }

@@ -1,0 +1,443 @@
+// spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "A task's helper says what it is doing in words of a fixed list, and only while the task works"; spec/models/index.md, "Story: Record every model call"; spec/containers/index.md, "Story: Clean up after me"
+import { ids } from "@vc/kit"
+import { createEgressGuard, type EgressGuard } from "./egress.ts"
+import { resolveWorkspaceCwd, runStreamingExec, type ExecNdjsonFrame } from "./exec.ts"
+
+export interface Helper {
+  readonly controlUrl: string
+  readonly runToken: string
+  readonly org: string
+  readonly project: string
+  readonly container: string
+  readonly workspaceDir: string
+}
+
+export interface Brief {
+  readonly goal: string
+  readonly task: number
+  readonly branch: string
+}
+
+type Activity = "Reading" | "Writing" | "Commanding" | "Testing"
+
+interface Attempt {
+  readonly helper: Helper
+  readonly brief: Brief
+  readonly repairs: number
+  readonly guard: EgressGuard
+  readonly frames: Array<ExecNdjsonFrame>
+  readonly said: { activity: Activity | undefined }
+}
+
+interface Ran {
+  readonly exitCode: number
+  readonly out: string
+  readonly output: string
+}
+
+export error Unreachable { path: string }
+
+export error TaskEnded { status: number }
+
+export error GitFailed { step: string; exitCode: number; output: string }
+
+export error Refused { status: number }
+
+export error NoBrief { goal: string; task: number }
+
+export error NotHandedIn { repairs: number }
+
+schema ToolCall {
+  id: string
+  type?: string
+  function: { name: string; arguments: string }
+}
+
+schema Message {
+  content?: string | null
+  tool_calls?: ReadonlyArray<ToolCall>
+}
+
+schema Completion {
+  choices: ReadonlyArray<{ message: Message }>
+}
+
+schema PathArgs { path: string }
+
+schema WriteArgs { path: string; content: string }
+
+schema RunArgs { command: ReadonlyArray<string> }
+
+schema TaskView { stage: string; repairs: number; container: string }
+
+schema GoalReply { value: { phase: string; tasks: Record<string, TaskView> } }
+
+schema BriefReply { value: string }
+
+type Merged =
+  | { readonly kind: "alone" }
+  | { readonly kind: "clean" }
+  | { readonly kind: "conflicts"; readonly files: ReadonlyArray<string> }
+  | { readonly kind: "refused"; readonly output: string }
+
+export const helperSize = "Medium"
+
+export const helperTurns = 40
+
+export const checkCommand: ReadonlyArray<string> = ["pnpm", "check"]
+
+const resultLimit = 8000
+
+const outputLimit = 262144
+
+const frameLimit = 16384
+
+const logBudget = 4 * 1024 * 1024
+
+const helperName = "slop.tech helper"
+
+const helperEmail = "helper@slop.tech"
+
+const activityOf: Readonly<Record<string, Activity>> = {
+  read_file: "Reading",
+  write_file: "Writing",
+  run: "Commanding",
+  check: "Testing",
+}
+
+const offered = [
+  {
+    type: "function",
+    function: {
+      name: "read_file",
+      description: "Read a file of the repository.",
+      parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "write_file",
+      description: "Write a whole file of the repository, making its folders.",
+      parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run",
+      description: "Run a command in the repository, as its program and arguments.",
+      parameters: { type: "object", properties: { command: { type: "array", items: { type: "string" } } }, required: ["command"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "check",
+      description: "Run the repository's checks.",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+]
+
+const instructions = [
+  "You are a build helper of slop.tech. The repository of the app is the current directory.",
+  "Do the task below with the tools: read and write files, run commands and run the checks.",
+  "When the task is done and the checks pass, reply with one sentence and call no tool.",
+].join(" ")
+
+function remoteOf(helper: Helper): string {
+  return `${helper.controlUrl.replace(/\/+$/, "")}/git/${helper.org}/${helper.project}.git`
+}
+
+function clipped(text: string): string {
+  return text.length <= resultLimit ? text : `${text.slice(0, resultLimit)}\n[${text.length - resultLimit} characters cut]`
+}
+
+function said(frames: ReadonlyArray<ExecNdjsonFrame>, streams: ReadonlyArray<string>): string {
+  return frames.map((frame) => (frame.type === "stdout" || frame.type === "stderr") && streams.includes(frame.type) ? frame.data : "").join("")
+}
+
+function logged(frames: ReadonlyArray<ExecNdjsonFrame>): ReadonlyArray<ExecNdjsonFrame> {
+  const encoder = new TextEncoder()
+  let room = logBudget
+  return frames.toReversed().flatMap((frame): ReadonlyArray<ExecNdjsonFrame> => {
+    if (frame.type !== "stdout" && frame.type !== "stderr") return [frame]
+    const data = frame.data.length <= frameLimit ? frame.data : `${frame.data.slice(0, frameLimit)}\n[${frame.data.length - frameLimit} characters cut]`
+    room -= encoder.encode(data).byteLength
+    return room < 0 ? [] : [frame.type === "stdout" ? { type: "stdout" as const, data } : { type: "stderr" as const, data }]
+  }).toReversed()
+}
+
+effect function sent(attempt: Attempt, path: string, body: unknown, headers: Readonly<Record<string, string>> = {}) {
+  const decision = attempt.guard.checkHost(attempt.helper.controlUrl, `POST ${path}`)
+  if (!decision.allowed) throw new Unreachable({ path })
+  const asked = HttpClientRequest.post(`${attempt.helper.controlUrl.replace(/\/+$/, "")}${path}`)
+    |> HttpClientRequest.bodyText(%, JSON.stringify(body), "application/json")
+    |> HttpClientRequest.setHeaders(%, { ...headers, authorization: `Bearer ${attempt.helper.runToken}` })
+  provide FetchHttpClient.layer {
+    const answered = HttpClient.execute(asked) catch effect () => { throw new Unreachable({ path }) }
+    const text = answered.text catch () => ""
+    return { status: answered.status, text }
+  }
+}
+
+effect function tool(attempt: Attempt, name: string, input: Record<string, unknown>) {
+  const { helper, brief } = attempt
+  const path = `/api/v1/tools/${name}`
+  const answered = try (sent(attempt, path, { org: helper.org, project: helper.project, goal: brief.goal, task: brief.task, ...input })
+    |> Effect.flatMap(%, (reply) => reply.status >= 500 ? Effect.fail(new Unreachable({ path })) : Effect.succeed(reply))
+    |> Effect.retry(%, { schedule: Schedule.exponential("1 second"), times: 6 }))
+  if (answered.status >= 300) throw new TaskEnded({ status: answered.status })
+  return answered
+}
+
+effect function report(attempt: Attempt, activity: Activity) {
+  if (attempt.said.activity === activity) return
+  try tool(attempt, "swarm_report", { activity })
+  attempt.said.activity = activity
+}
+
+effect function exec(attempt: Attempt, cmd: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}, egressTargets: ReadonlyArray<string> = []): Ran!! {
+  const frames: Array<ExecNdjsonFrame> = []
+  const ran = try promise(() => runStreamingExec(
+    { cmd, env, egressTargets, maxOutputBytes: outputLimit, timeoutMs: 300_000 },
+    attempt.helper.workspaceDir,
+    attempt.guard,
+    () => Date.now(),
+    (frame) => {
+      frames.push(frame)
+      attempt.frames.push(frame)
+    },
+  ))
+  return { exitCode: ran.exitCode ?? 1, out: said(frames, ["stdout"]), output: said(frames, ["stdout", "stderr"]) }
+}
+
+effect function git(attempt: Attempt, args: ReadonlyArray<string>) {
+  const env = {
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.extraHeader",
+    GIT_CONFIG_VALUE_0: `Authorization: Bearer ${attempt.helper.runToken}`,
+  }
+  return try exec(attempt, ["git", "-c", `user.name=${helperName}`, "-c", `user.email=${helperEmail}`, ...args], env, [attempt.helper.controlUrl])
+}
+
+effect function gitStep(attempt: Attempt, args: ReadonlyArray<string>) {
+  const ran = try git(attempt, args)
+  if (ran.exitCode !== 0) throw new GitFailed({ step: args[0] ?? "", exitCode: ran.exitCode, output: clipped(ran.output) })
+  return ran
+}
+
+effect function checkOut(attempt: Attempt) {
+  const fs = try FileSystem.FileSystem
+  const path = try Path.Path
+  const own = `refs/heads/${attempt.brief.branch}`
+  const main = "refs/heads/main"
+  try fs.makeDirectory(attempt.helper.workspaceDir, { recursive: true })
+  if (!(try fs.exists(path.join(attempt.helper.workspaceDir, ".git")))) try gitStep(attempt, ["init", "-q"])
+  if ((try git(attempt, ["rev-parse", "--verify", "-q", own])).exitCode === 0) return "here" as const
+  const remote = remoteOf(attempt.helper)
+  const listed = try gitStep(attempt, ["ls-remote", remote, own, main])
+  const refs = new Set(listed.out.split("\n").map((line) => line.split("\t")[1] ?? ""))
+  const base = refs.has(own) ? own : refs.has(main) ? main : undefined
+  if (base === undefined) {
+    try gitStep(attempt, ["symbolic-ref", "HEAD", own])
+    return "fetched" as const
+  }
+  try gitStep(attempt, ["fetch", "-q", remote, base])
+  try gitStep(attempt, ["checkout", "-q", "-B", attempt.brief.branch, "FETCH_HEAD"])
+  return "fetched" as const
+}
+
+effect function unmerged(attempt: Attempt) {
+  return (try gitStep(attempt, ["diff", "--name-only", "--diff-filter=U"])).out.split("\n").filter((file) => file !== "")
+}
+
+effect function mergeMain(attempt: Attempt): Merged!GitFailed! {
+  if ((try git(attempt, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0) {
+    const files = try unmerged(attempt)
+    return files.length === 0 ? { kind: "clean" } : { kind: "conflicts", files }
+  }
+  const remote = remoteOf(attempt.helper)
+  const main = "refs/heads/main"
+  if ((try gitStep(attempt, ["ls-remote", remote, main])).out.trim() === "") return { kind: "alone" }
+  try gitStep(attempt, ["fetch", "-q", remote, main])
+  const merged = try git(attempt, ["merge", "-q", "--no-edit", "--allow-unrelated-histories", "FETCH_HEAD"])
+  if (merged.exitCode === 0) return { kind: "clean" }
+  const files = try unmerged(attempt)
+  if (files.length > 0) return { kind: "conflicts", files }
+  try git(attempt, ["merge", "--abort"])
+  return { kind: "refused", output: clipped(merged.output) }
+}
+
+function mergedSaid(merged: Merged): string {
+  switch (merged.kind) {
+    case "alone": return ""
+    case "clean": return "main is now merged into it."
+    case "conflicts": return `main is now merged into it and conflicts in ${merged.files.join(", ")}. Resolve those conflicts.`
+    case "refused": return `main could not be merged into it; git said:\n${merged.output}\nKeep working on the task's branch as it is.`
+  }
+}
+
+effect function briefText(attempt: Attempt) {
+  const answered = try tool(attempt, "builds_readBrief", {})
+  const reply = Schema.decodeUnknownEffect(Schema.fromJsonString(BriefReply))(answered.text) catch () => undefined
+  const text = reply?.value.trim() ?? ""
+  if (text === "") throw new NoBrief({ goal: attempt.brief.goal, task: attempt.brief.task })
+  return text
+}
+
+effect function asked(attempt: Attempt, from: "here" | "fetched") {
+  const text = try briefText(attempt)
+  if (attempt.repairs === 0) return text
+  const merged = mergedSaid(try mergeMain(attempt))
+  const back = from === "fetched"
+    ? ["This task was begun in another container, which was lost before its work was handed in. Whatever of that work reached the task's branch is checked out.", merged, "Finish the task and run the checks."]
+    : ["The work handed in came back: its checks failed or it no longer merged with main.", merged, "Run the checks, find what fails and fix it."]
+  return `${text}\n\n${back.filter((line) => line !== "").join(" ")}`
+}
+
+effect function handOver(attempt: Attempt) {
+  try gitStep(attempt, ["add", "-A"])
+  try gitStep(attempt, ["commit", "-q", "--allow-empty", "-m", `Task ${attempt.brief.task} of ${attempt.brief.goal}`])
+  try gitStep(attempt, ["push", "-q", remoteOf(attempt.helper), `HEAD:refs/heads/${attempt.brief.branch}`])
+}
+
+effect function inside(attempt: Attempt, raw: string) {
+  const at = resolveWorkspaceCwd(attempt.helper.workspaceDir, raw)
+  if (at === undefined || raw.split(/[\\/]/).includes(".git")) return undefined
+  return at
+}
+
+effect function readFile(attempt: Attempt, args: string) {
+  const asked = Schema.decodeUnknownEffect(Schema.fromJsonString(PathArgs))(args) catch () => undefined
+  if (asked === undefined) return "read_file takes a path."
+  const at = try inside(attempt, asked.path)
+  if (at === undefined) return `${asked.path} is not a file of the repository.`
+  const fs = try FileSystem.FileSystem
+  const text = fs.readFileString(at) catch () => `There is no file ${asked.path}.`
+  return clipped(text)
+}
+
+effect function writeFile(attempt: Attempt, args: string) {
+  const asked = Schema.decodeUnknownEffect(Schema.fromJsonString(WriteArgs))(args) catch () => undefined
+  if (asked === undefined) return "write_file takes a path and the whole content."
+  const at = try inside(attempt, asked.path)
+  if (at === undefined) return `${asked.path} is not a file of the repository.`
+  const fs = try FileSystem.FileSystem
+  const path = try Path.Path
+  const written = effect {
+    try fs.makeDirectory(path.dirname(at), { recursive: true })
+    try fs.writeFileString(at, asked.content)
+    return `Wrote ${asked.path}.`
+  } catch () => `Could not write ${asked.path}.`
+  return written
+}
+
+effect function runCommand(attempt: Attempt, args: string) {
+  const asked = Schema.decodeUnknownEffect(Schema.fromJsonString(RunArgs))(args) catch () => undefined
+  if (asked === undefined || asked.command.length === 0) return "run takes a command as its program and arguments."
+  const ran = try exec(attempt, asked.command)
+  return clipped(`exit ${ran.exitCode}\n${ran.output}`)
+}
+
+effect function use(attempt: Attempt, called: ToolCall) {
+  const name = called.function.name
+  const activity = activityOf[name]
+  if (activity === undefined) return `There is no tool ${name}.`
+  try report(attempt, activity)
+  return match (name) {
+    when "read_file": try readFile(attempt, called.function.arguments);
+    when "write_file": try writeFile(attempt, called.function.arguments);
+    when "run": try runCommand(attempt, called.function.arguments);
+    default: do {
+      const ran = try exec(attempt, checkCommand)
+      clipped(`exit ${ran.exitCode}\n${ran.output}`)
+    };
+  }
+}
+
+effect function ask(attempt: Attempt, messages: ReadonlyArray<unknown>) {
+  const call = ids.make("Call")
+  const body = { model: helperSize, stream: false, messages, tools: offered }
+  const headers = { "x-slop-call": call, "x-slop-trace": attempt.brief.goal }
+  const answered = try (sent(attempt, "/api/v1/gateway/chat/completions", body, headers)
+    |> Effect.flatMap(%, (reply) => reply.status === 503 || reply.status === 502 ? Effect.fail(new Unreachable({ path: "gateway" })) : Effect.succeed(reply))
+    |> Effect.retry(%, { schedule: Schedule.spaced("2 seconds"), times: 3 }))
+  if (answered.status >= 300) throw new Refused({ status: answered.status })
+  const completion = Schema.decodeUnknownEffect(Schema.fromJsonString(Completion))(answered.text) catch () => undefined
+  const message = completion?.choices[0]?.message
+  if (message === undefined) throw new Refused({ status: answered.status })
+  return message
+}
+
+effect function work(attempt: Attempt, task: string) {
+  const messages: Array<unknown> = [{ role: "system", content: instructions }, { role: "user", content: task }]
+  for (let turn = 0; turn < helperTurns; turn++) {
+    const reply = try ask(attempt, messages)
+    const calls = reply.tool_calls ?? []
+    if (calls.length === 0) return
+    messages.push({ role: "assistant", content: reply.content ?? "", tool_calls: calls.map((called) => ({ id: called.id, type: "function", function: called.function })) })
+    for (const called of calls) messages.push({ role: "tool", tool_call_id: called.id, content: try use(attempt, called) })
+  }
+}
+
+effect function keepLog(attempt: Attempt) {
+  const body = { attempt: attempt.repairs, exec: logged(attempt.frames), egress: attempt.guard.logs() }
+  const kept = (sent(attempt, "/api/v1/gateway/helper-log", body)
+    |> Effect.flatMap(%, (reply) => reply.status >= 500 ? Effect.fail(new Unreachable({ path: "helper-log" })) : Effect.succeed(reply))
+    |> Effect.retry(%, { schedule: Schedule.spaced("2 seconds"), times: 3 })) catch () => undefined
+  if (kept === undefined || kept.status >= 300) try (Effect.logWarning("a helper's log was not kept") |> Effect.annotateLogs(%, { goal: attempt.brief.goal, task: attempt.brief.task }))
+}
+
+function attemptOf(helper: Helper, brief: Brief, repairs: number): Attempt {
+  return { helper, brief, repairs, guard: createEgressGuard({ gateway: helper.controlUrl }), frames: [], said: { activity: undefined } }
+}
+
+effect function handIn(attempt: Attempt) {
+  try tool(attempt, "swarm_handIn", {})
+}
+
+effect function attempt(helper: Helper, brief: Brief, repairs: number) {
+  const each = attemptOf(helper, brief, repairs)
+  const built = effect {
+    const from = try checkOut(each)
+    try work(each, try asked(each, from))
+    try report(each, "Testing")
+    try handOver(each)
+  }
+  try (built |> Effect.onError(%, () => keepLog(each)))
+  try keepLog(each)
+  try handIn(each)
+}
+
+effect function standing(helper: Helper, brief: Brief) {
+  const answered = try tool(attemptOf(helper, brief, 0), "swarm_readGoal", {})
+  const goal = Schema.decodeUnknownEffect(Schema.fromJsonString(GoalReply))(answered.text) catch effect () => { throw new TaskEnded({ status: answered.status }) }
+  return { phase: goal.value.phase, task: goal.value.tasks[String(brief.task)] }
+}
+
+effect function next(helper: Helper, brief: Brief, done: number) {
+  const seen = try standing(helper, brief)
+  const task = seen.task
+  if (seen.phase === "Draft" || task === undefined) return { kind: "wait" as const }
+  if (seen.phase !== "Running" || task.container !== helper.container || task.stage === "Merged" || task.stage === "Ended") return { kind: "finished" as const }
+  if (task.stage !== "Working") return { kind: "wait" as const }
+  if (task.repairs <= done) throw new NotHandedIn({ repairs: task.repairs })
+  return { kind: "work" as const, repairs: task.repairs }
+}
+
+export effect function helpTask(helper: Helper, brief: Brief) {
+  let done = -1
+  while (true) {
+    const step = try next(helper, brief, done)
+    if (step.kind === "finished") return
+    if (step.kind === "wait") {
+      try sleep("3 seconds")
+      continue
+    }
+    try (attempt(helper, brief, step.repairs) |> Effect.catchTag(%, "TaskEnded", () => Effect.void))
+    done = step.repairs
+  }
+}

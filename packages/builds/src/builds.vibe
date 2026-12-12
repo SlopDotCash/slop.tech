@@ -1,5 +1,6 @@
+// spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"
 import {
-  CellStore, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown,
+  CellStore, SourceRevisionSchema, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown,
   type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type Instant, type TimerTicks, type Job, type OrgId, type ProjectId, type ToolError,
 } from "@vc/kit"
 import {
@@ -14,12 +15,11 @@ import {
   instances,
   itemsFor,
   orgItemsFor,
-  releaseTracks,
+  releaseTracks, retained, canRequestSubmission, canSendDownload,
   triedOn,
   type Actor,
   type Event,
   type Platform,
-  type ReleaseTrack,
   type StoreTarget,
 } from "../gen/builds.effect.vibe"
 
@@ -46,16 +46,30 @@ const [
   toolCancelTesterInvite,
   toolRemoveTester,
 ] = instances.Tool
-import { BuildsProviders, buildsProvidersLayer, devicePlatformOf, playTrackOf } from "./providers.ts"
-import { buildsVault, configureBuildsWebhookSecrets, type OrgSigningKey, type TargetMetadata } from "./vault.ts"
+import { BuildsProviders, buildsProvidersLayer, devicePlatformOf, runnerTargetOf, type NativeServices } from "./providers.ts"
+import { buildsVault, configureBuildsWebhookSecrets, KeyKind, validCredential, sealSigningKey, leaseSigningKey, type OrgSigningKey, type SigningVault, type TargetMetadata } from "./vault.ts"
+import { NativeJob, NativeReceipt, NativeSession, NativeArtifact, NativeTrack, nativeArtifact } from "./native.ts"
 import { buildsWebhooks } from "./webhooks.ts"
 
 const staffActor: Actor!! = Effect.succeed("Staff")
 const msPerDay = 86_400_000
 
-const PlatformSchema = Schema.Literals(["Web", "WebApp", "Ios", "Android", "MacOs", "Windows"])
-const ReleaseTrackSchema = Schema.Literals(["AppStore", "TestFlightExternal", "GooglePlay", "PlayClosedTesting"])
-const KeyKindSchema = Schema.Literals(["asc_p8", "play_service_account", "apple_developer_id", "azure_artifact_signing"])
+const PlatformSchema = Schema.Literals(["Web", "WebApp", "Ios", "Android", "MacOs", "Windows", "Linux"])
+const Version = Schema.String.check(Schema.isPattern(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/))
+const Revision = SourceRevisionSchema.fields.sha
+const CheckedRevision = Schema.Struct({ ...SourceRevisionSchema.fields, scriptName: Schema.NonEmptyString })
+const candidateFields = {
+  org: shown(Schema.String),
+  project: shown(Schema.String),
+  key: Schema.optional(shown(Schema.String)),
+  platform: shown(PlatformSchema),
+  appId: shown(Schema.NonEmptyString),
+  revision: shown(Revision),
+  build: shown(Schema.Int),
+  sha256: shown(NativeArtifact.fields.sha256),
+  version: shown(Version),
+}
+schema BuildInput { org: string; project: string; key?: string; version: Version; revision: Revision }
 
 schema TargetCoord {
   org: string
@@ -67,20 +81,13 @@ schema OpenDeviceInput {
   org: string
   project: string
   key?: string
-  target?: "Web" | "WebApp" | "Ios" | "Android" | "MacOs" | "Windows"
+  target?: "Web" | "WebApp" | "Ios" | "Android" | "MacOs" | "Windows" | "Linux"
   device?: "browser" | "ios" | "android" | "desktop"
 }
 
 schema StopDeviceInput { org: string; project: string; key?: string; session?: string }
-schema DeviceRequest { source: string; job?: string; url?: string }
+schema DeviceRequest { source: string; job?: string; artifact?: NativeArtifact; url?: string }
 const DeviceUrl = Schema.optional(Schema.NullOr(Schema.String))
-const LiveDevice = Schema.Struct({
-  id: Schema.String,
-  status: Schema.Literal("live"),
-  platform: Schema.Literals(["browser", "ios", "android", "desktop"]),
-  artifactUrl: DeviceUrl,
-  url: DeviceUrl,
-})
 class FinishedDevice extends Schema.Class<FinishedDevice>("FinishedDevice")({
   id: Schema.String,
   status: Schema.Literal("ended"),
@@ -91,22 +98,16 @@ schema UsageInterval { at: number; seconds: number }
 schema DeviceSettlement { confirmed: boolean; seconds: number; periods: Array<UsageInterval>; recordingUrl?: string }
 schema DeviceInterval { at: number; start: number; duration: number }
 schema DeviceClose { source: string; id: string; intervals: Array<DeviceInterval>; receipt?: FinishedDevice }
-schema FinishedArtifact { name: string; size: number; url: string; sha256: string }
-schema FinishedBuild { id: string; status: "succeeded"; target: string; artifacts: Array<FinishedArtifact> }
 schema ProductionReceipt { version: number; active: number; stopped: number; url: string }
 
 schema AddTargetInput {
   org: string
   project: string
   key?: string
-  target: "Web" | "WebApp" | "Ios" | "Android" | "MacOs" | "Windows"
-  held?: boolean
+  target: "Web" | "WebApp" | "Ios" | "Android" | "MacOs" | "Windows" | "Linux"
   bundleId?: string
   appStoreAppId?: string
   packageName?: string
-  repo?: string
-  ref?: string
-  r2Bucket?: string
 }
 
 export class AddKeyInput extends Schema.Class<AddKeyInput>("AddKeyInput")({
@@ -114,7 +115,7 @@ export class AddKeyInput extends Schema.Class<AddKeyInput>("AddKeyInput")({
   project: Schema.String,
   key: Schema.optional(Schema.String),
   platform: PlatformSchema,
-  kind: Schema.optional(KeyKindSchema),
+  kind: Schema.optional(KeyKind),
   secret: Schema.RedactedFromValue(Schema.String),
   kid: Schema.optional(Schema.String),
   iss: Schema.optional(Schema.String),
@@ -123,19 +124,13 @@ export class AddKeyInput extends Schema.Class<AddKeyInput>("AddKeyInput")({
 }) {}
 
 export class SubmitForReviewInput extends Schema.Class<SubmitForReviewInput>("SubmitForReviewInput")({
-  org: shown(Schema.String),
-  project: shown(Schema.String),
-  key: Schema.optional(shown(Schema.String)),
-  track: Schema.optional(shown(ReleaseTrackSchema)),
-  versionString: Schema.optional(shown(Schema.String)),
+  ...candidateFields,
+  track: shown(NativeTrack),
 }) {}
 
 export class PublishDownloadInput extends Schema.Class<PublishDownloadInput>("PublishDownloadInput")({
-  org: shown(Schema.String),
-  project: shown(Schema.String),
-  key: Schema.optional(shown(Schema.String)),
+  ...candidateFields,
   listed: shown(Schema.Boolean),
-  version: Schema.optional(shown(Schema.String)),
 }) {}
 
 schema TesterInput {
@@ -153,24 +148,20 @@ schema BillingPauseMsg {
   paused: boolean
 }
 
-schema AppStoreReviewOutside {
-  submissionId: string
-  state: string
-  reason?: string
-}
+schema RunnerLaunch { source: string; started: number; revision: CheckedRevision; appId: string; version: Version; sealed?: string; job?: string }
+schema ReleaseRequest { source: string; jobId: string; appId: string; version: Version; file: NativeArtifact; sealed?: string; receipt?: string }
+schema Published { artifactKey: string; downloadUrl: string; feedUrl: string }
+schema ProviderFailure { failure: string }
+const NoSubmission = Schema.Struct({ absent: Schema.Literal(true), failure: Schema.String })
 
-schema PlayReviewOutside {
-  packageName: string
-  status: string
-  message?: string
-}
 
-schema RunnerLaunch { source: string; started: number; repo: string; ref: string }
-
+const StoreNotice = Schema.Struct({ ...NativeReceipt.fields, sha256: NativeArtifact.fields.sha256 })
 schema RunnerJobOutside {
   source: string
   key: string
   jobId: string
+  job?: NativeJob
+  release?: StoreNotice
   event: string
   status: string
 }
@@ -187,7 +178,7 @@ export const buildsMachine: GenMachine<StoreTarget, Event, Actor, StoreTarget> =
   apply: (current, event, by) =>
     genApply(current, event, by as never) |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent: genDecodeEvent,
-  decodeState: genDecodeState,
+  decodeState: decodeState,
 }
 
 function keyOf(key?: string): InstanceKey {
@@ -211,7 +202,15 @@ function defaultKeyKind(platform: Platform): OrgSigningKey["kind"] {
   if (platform === "Android") return "play_service_account"
   if (platform === "MacOs") return "apple_developer_id"
   if (platform === "Windows") return "azure_artifact_signing"
+  if (platform === "Linux") return "snapcraft"
   return "asc_p8"
+}
+
+function decodeState(raw: unknown) {
+  const state = typeof raw === "object" && raw !== null
+    ? { trackedSigned: false, track: "AppStore", sending: false, requestedTrack: "AppStore", publishing: false, requestedListed: false, ...raw }
+    : raw
+  return genDecodeState(state)
 }
 
 effect function readBuildsState(key: InstanceKey): StoreTarget!! {
@@ -225,7 +224,7 @@ effect function readBuildsState(key: InstanceKey): StoreTarget!! {
   if (row === undefined) return initial
   const parsed = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
   if (parsed === undefined) return initial
-  return genDecodeState(parsed) catch () => initial
+  return decodeState(parsed) catch () => initial
 }
 
 effect function rememberState(org: string, project: string, key: string, after: unknown): StoreTarget!! {
@@ -236,13 +235,6 @@ effect function rememberState(org: string, project: string, key: string, after: 
   meta.lastState = next
   buildsVault.persistTarget(Option.isSome(store) ? store.value : undefined, meta)
   return next
-}
-
-function targetMetaForJob(idem: string, key: InstanceKey): TargetMetadata | undefined {
-  const colon = idem.lastIndexOf(":")
-  const ref = colon > 0 ? parseCellName(idem.slice(0, colon)) : undefined
-  if (ref === undefined || ref.kind !== "project") return undefined
-  return buildsVault.getTarget(ref.org, ref.project, key as string)
 }
 
 function clockStep(state: StoreTarget, _last: Instant, _now: Instant, ticks: TimerTicks, event?: Event) {
@@ -260,7 +252,7 @@ function clockStep(state: StoreTarget, _last: Instant, _now: Instant, ticks: Tim
     const days = ticks("artifacts", msPerDay, { wakeAfter: Number.isFinite(daysLeft) ? daysLeft : false })
     if (days > 0 && Number.isFinite(daysLeft)) events.push({ type: "ageArtifacts", days })
     if (state.keptRecordings > 0 && state.recordingAgeDays + days >= artifactRetentionDays) events.push({ type: "expireRecording" })
-    if (state.unreleasedKept && state.unreleasedAgeDays + days >= artifactRetentionDays && state.tracked > state.released && state.tracked > state.download && state.submission !== "Submitted" && state.submission !== "InReview") {
+    if (state.unreleasedKept && state.unreleasedAgeDays + days >= artifactRetentionDays && !state.publishing && !state.sending && state.tracked > state.released && state.tracked > state.download && state.submission !== "Submitted" && state.submission !== "InReview") {
       events.push({ type: "expireUnreleasedBuild" })
     }
   }
@@ -294,18 +286,10 @@ effect function deviceSource(state: StoreTarget, meta: TargetMetadata, platform:
     const url = try browserRelease(meta)
     return url ? { url } : undefined
   }
-  const retained = state.unreleasedKept || state.tracked === state.released || state.tracked === state.download
-  return retained && state.build === "Built" && meta.activeJobId ? { job: meta.activeJobId } : undefined
-}
-
-effect function deviceArtifact(target: Platform, job: string) {
-  const providers = try BuildsProviders
-  const build = Schema.decodeUnknownOption(FinishedBuild)(try providers.getRunnerJob(job))
-  if (Option.isNone(build) || build.value.id !== job || build.value.target !== target.toLowerCase()) return undefined
-  const ext = target === "Ios" ? ".ipa" : target === "Android" ? ".aab" : target === "MacOs" ? ".dmg" : ".exe"
-  return build.value.artifacts.find((artifact) =>
-    artifact.name.endsWith(ext) && artifact.size > 0 && /^[a-f0-9]{64}$/.test(artifact.sha256) &&
-    artifact.url === providers.runnerArtifactUrl(job, artifact.name))?.url
+  const job = meta.candidate
+  const artifact = job && nativeArtifact(job, "preview")
+  return retained(state) && job && job.target === runnerTargetOf(platform) && job.build === state.tracked && artifact
+    ? { job: job.id, artifact } : undefined
 }
 
 effect function deviceIntervals(key: InstanceKey, last: Event) {
@@ -333,151 +317,324 @@ effect function deviceIntervals(key: InstanceKey, last: Event) {
   return intervals
 }
 
-const buildsJobs: ReadonlyArray<Job<Event, StoreTarget, BuildsProviders>> = [
-  {
-    name: "launchRunner",
-    when: (accepted, event) =>
-      event.type === "startBuild" || (event.type === "setPaused" && !accepted.paused && accepted.build === "Building"),
-    prepare: ({ cell, key, accepted, before }) => effect {
-      if (cell.kind !== "project" || accepted.started === (try orDie(genDecodeState(before))).started) return { kind: "skip" as const }
-      const store = try CellStore
-      const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
-      meta.activeJobId = undefined
-      meta.lastState = accepted
-      buildsVault.persistTarget(store, meta)
-      if (!meta.repo) return { kind: "skip" as const }
-      const input: RunnerLaunch = { source: cellName(cell), started: accepted.started, repo: meta.repo, ref: meta.ref ?? "main" }
-      return { kind: "run" as const, input }
-    },
-    perform: (key, accepted, idem, { cell, input }) => effect {
-      const launch = Schema.decodeUnknownOption(RunnerLaunch)(input)
-      if (cell.kind !== "project" || Option.isNone(launch) || launch.value.source !== cellName(cell) || launch.value.started !== accepted.started) return []
-      const providers = try BuildsProviders
-      const leased = buildsVault.leaseOrgKey(cell.org, accepted.platform)
-      if (!accepted.unsigned && leased === undefined) return []
-      const job = try providers.submitRunnerJob({
-        target: accepted.platform,
-        clientReference: JSON.stringify({ source: launch.value.source, key }),
-        repo: launch.value.repo,
-        ref: launch.value.ref,
-        unsigned: accepted.unsigned,
-        signingKey: leased,
-        idempotencyKey: idem,
-      })
-      return { events: [], result: job.id }
-    },
-    complete: (key, input, result) => effect {
-      const launch = try orDie(Schema.decodeUnknownEffect(RunnerLaunch)(input))
-      const cell = parseCellName(launch.source)
-      const current = try readBuildsState(key)
-      if (cell?.kind !== "project" || typeof result !== "string" || !result.trim() ||
-          current.started !== launch.started || current.build !== "Building") return { kind: "stale" as const }
-      const store = try CellStore
-      const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
-      meta.activeJobId = result
-      buildsVault.persistTarget(store, meta)
-    },
-  },
-  {
-    name: "cancelRunner",
-    when: (_accepted, event) => event.type === "stopBuild",
-    prepare: ({ cell, key }) => effect {
-      if (cell.kind !== "project") return { kind: "skip" as const }
-      const store = try CellStore
-      const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
-      const id = meta.activeJobId
-      if (!id) return { kind: "skip" as const }
-      meta.activeJobId = undefined
-      buildsVault.persistTarget(store, meta)
-      return { kind: "run" as const, input: id }
-    },
-    perform: (_key, _accepted, _idem, { input }) => effect {
-      if (typeof input !== "string" || !input) return []
-      const providers = try BuildsProviders
-      providers.cancelRunnerJob(input) catch effect (err) => {
-        if (err.status === 404) return undefined
-        throw err
-      }
-      return []
-    },
-  },
-  {
-    name: "submitStore",
-    when: (_accepted, event) => event.type === "submitForReview",
-    perform: (key, accepted, idem) => effect {
-      const meta = targetMetaForJob(idem as string, key)
-      if (meta === undefined) return []
-      const providers = try BuildsProviders
-      const leased = buildsVault.leaseOrgKey(meta.org, accepted.platform)
-      if (leased === undefined) return []
-      if (accepted.platform === "Ios" && meta.appStoreAppId !== undefined) {
-        const res = try providers.submitAppStoreReview({
-          key: leased,
-          appId: meta.appStoreAppId,
-          versionString: meta.latestBuildVersion ?? `1.0.${accepted.sent}`,
-          buildVersion: String(accepted.sent),
-          platform: "IOS",
-          nowSec: Math.floor(Date.now() / 1000),
-        })
-        meta.latestBuildId = res.buildId
-        meta.activeVersionId = res.versionId
-        meta.activeSubmissionId = res.submissionId
-        buildsVault.indexExternal("appstore", res.submissionId, meta.org, meta.project, meta.key)
+function applicationId(meta: TargetMetadata) {
+  return meta.packageName ?? meta.bundleId
+}
+
+function failureOf(result: unknown) {
+  return Option.getOrUndefined(Schema.decodeUnknownOption(ProviderFailure)(result))?.failure
+}
+
+function jobEvents(meta: TargetMetadata, current: StoreTarget, job: NativeJob): Event[] {
+  const ref = JSON.stringify({ source: cellName({ kind: "project", org: meta.org, project: meta.project }), key: meta.key })
+  if (job.id !== meta.activeJobId || job.build !== current.started || job.clientReference !== ref ||
+      job.target !== runnerTargetOf(current.platform) || job.ref !== meta.activeRef ||
+      (current.build !== "Building" && current.build !== "Signing")) return []
+  if (job.status === "cancelled") return [{ type: "stopBuild" }]
+  if (job.status === "failed") return [{ type: "failBuild" }]
+  const signing: Event[] = current.build === "Building" && !current.unsigned ? [{ type: "beginSigning" }] : []
+  if (job.status === "signing") return signing
+  if (job.status !== "succeeded") return []
+  const preview = nativeArtifact(job, "preview")
+  const pkg = nativeArtifact(job, "store")
+  if (!preview || (!current.unsigned && !pkg) || (!current.unsigned && triedOn(current.platform) === "Desktop" && !preview.signature)) {
+    meta.failure = "The runner did not return all required signed files."
+    return [{ type: "failBuild" }]
+  }
+  meta.candidate = job
+  meta.latestBuildId = job.id
+  meta.latestBuildVersion = meta.activeVersion
+  meta.latestArtifactName = (pkg ?? preview).name
+  meta.latestArtifactSha256 = (pkg ?? preview).sha256
+  meta.failure = undefined
+  return [...signing, { type: "finishBuild" }]
+}
+
+function approval(meta: TargetMetadata, input: SubmitForReviewInput | PublishDownloadInput) {
+  const job = meta.candidate
+  const file = job && nativeArtifact(job, "track" in input ? "store" : "preview")
+  const appId = applicationId(meta)
+  return job && file && file.sha256 === input.sha256 && job.ref === input.revision && job.build === input.build &&
+    job.target === runnerTargetOf(input.platform) && meta.platform === input.platform &&
+    input.version === meta.latestBuildVersion && appId === input.appId
+}
+
+export interface NativeBuildConfig extends NativeServices {
+  readonly checked: (org: OrgId, project: ProjectId) => (typeof CheckedRevision.Type | undefined)!!CellStore
+  readonly vault: SigningVault
+  readonly saveOrgKey?: (org: OrgId, platform: Platform, sealed: string) => Promise<void>
+}
+
+effect function targetMeta(input: TargetCoord) {
+  const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+  return buildsVault.hydrateTarget(store, input.org as OrgId, input.project as ProjectId, input.key ?? "")
+}
+
+effect function currentSource(meta: TargetMetadata, config?: NativeBuildConfig) {
+  const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+  if (!store || !config) return undefined
+  const revision = try Effect.provideService(config.checked(meta.org, meta.project), CellStore, store)
+  return revision?.org === meta.org && revision.project === meta.project && revision.ref === "refs/heads/main" ? revision : undefined
+}
+
+type BuildsJob = Job<Event, StoreTarget, BuildsProviders>
+
+function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
+  const vault = config?.vault
+  return [
+    {
+      name: "saveSigningIdentity",
+      when: (_accepted, event) => event.type === "addKey" && config?.saveOrgKey !== undefined,
+      prepare: ({ detail }) => Effect.succeed({ kind: "run" as const, input: detail }),
+      perform: (_key, accepted, _idem, { cell, input }) => effect {
+        if (cell.kind === "project" && typeof input === "string" && config?.saveOrgKey) {
+          const org = cell.org
+          const save = config.saveOrgKey
+          try Effect.tryPromise({ try: () => save(org, accepted.platform, input), catch: () => ({ retryable: true }) })
+        }
         return []
-      }
-      if (accepted.platform === "Android" && meta.packageName !== undefined) {
-        const payload = new TextEncoder().encode(`PK\x03\x04AAB:${meta.packageName}:${accepted.sent}`)
-        const res = try providers.uploadPlayRelease({
-          key: leased,
-          packageName: meta.packageName,
-          aabBytes: payload,
-          track: playTrackOf(meta.releaseTrack),
-          releaseName: meta.latestBuildVersion ?? `1.0.${accepted.sent}`,
-        })
-        meta.latestBuildVersion = String(res.versionCode)
-        meta.latestArtifactSha256 = res.sha256
-        buildsVault.indexExternal("play", meta.packageName, meta.org, meta.project, meta.key)
-      }
-      return []
+      },
     },
-  },
-  {
-    name: "publishDesktop",
-    when: (_accepted, event) => event.type === "publishDownload",
-    perform: (key, accepted, idem) => effect {
-      const meta = targetMetaForJob(idem as string, key)
-      if (meta === undefined || meta.r2Bucket === undefined) return []
-      const providers = try BuildsProviders
-      const ext = accepted.platform === "Windows" ? "exe" : "dmg"
-      const artifactName = `${meta.project}-${accepted.download}.${ext}`
-      const artifactBytes = new TextEncoder().encode(`VIBECLOUD-DESKTOP:${meta.project}:${accepted.platform}:${accepted.download}`)
-      let signature: string | null = accepted.unsigned ? null : `sig_${accepted.download}`
-      if (accepted.platform === "Windows") {
-        const signed = try providers.signWindowsArtifact({
-          artifactSha256: meta.latestArtifactSha256 ?? "0".repeat(64),
-          artifactName,
-          unsigned: accepted.unsigned,
-          signingKey: buildsVault.leaseOrgKey(meta.org, "Windows"),
+    {
+      name: "launchRunner",
+      when: (accepted, event) =>
+        event.type === "askToBuild" || event.type === "startBuild" || (event.type === "setPaused" && !accepted.paused && accepted.build === "Building"),
+      prepare: ({ cell, key, accepted, before, event, detail }) => effect {
+        if (cell.kind !== "project" || (event.type !== "askToBuild" && accepted.started === (try orDie(decodeState(before))).started)) return { kind: "skip" as const }
+        const store = try CellStore
+        const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
+        const request = Option.getOrUndefined(Schema.decodeUnknownOption(BuildInput)(detail))
+        const revision = event.type === "setPaused" ? meta.waitingSource : try currentSource(meta, config)
+        const version = request?.version ?? meta.activeVersion
+        const appId = applicationId(meta)
+        if (!appId || !revision || revision.ref !== "refs/heads/main" || revision.org !== cell.org || revision.project !== cell.project ||
+            revision.sha !== (request?.revision ?? meta.activeRef) || !version || (!accepted.unsigned && !meta.sealed)) {
+          throw { kind: "NotAnInput", issues: "Choose the current checked revision and supply the app identifier and signing key" } satisfies ToolError
+        }
+        meta.activeRef = revision.sha
+        meta.activeVersion = version
+        meta.waitingSource = event.type === "askToBuild" ? revision : undefined
+        if (event.type === "askToBuild") {
+          buildsVault.persistTarget(store, meta)
+          return { kind: "skip" as const }
+        }
+        meta.activeJobId = undefined
+        meta.lastState = accepted
+        meta.failure = undefined
+        buildsVault.persistTarget(store, meta)
+        const input: RunnerLaunch = { source: cellName(cell), started: accepted.started, revision, appId, version: meta.activeVersion, sealed: meta.sealed }
+        return { kind: "run" as const, input }
+      },
+      perform: (key, accepted, idem, { cell, input, currentState, lastAttempt }) => effect {
+        const launch = try orDie(Schema.decodeUnknownEffect(RunnerLaunch)(input))
+        const current = try orDie(decodeState(try currentState))
+        if (cell.kind !== "project" || launch.source !== cellName(cell) || current.started !== launch.started ||
+            (current.build !== "Building" && current.build !== "Signing")) return []
+        const providers = try BuildsProviders
+        const task = launch.job ? providers.getRunnerJob(accepted.platform, launch.job) : providers.submitRunnerJob({
+          target: accepted.platform, source: launch.revision,
+          clientReference: JSON.stringify({ source: launch.source, key }), appId: launch.appId,
+          version: launch.version, build: launch.started, unsigned: accepted.unsigned,
+          key: leaseSigningKey(vault, cell.org, accepted.platform, launch.sealed), idempotencyKey: idem,
         })
-        signature = signed.signature
-      }
-      const published = try providers.publishDesktopFeed({
-        bucket: meta.r2Bucket,
-        prefix: `${meta.org}/${meta.project}/${accepted.platform.toLowerCase()}`,
-        version: meta.latestBuildVersion ?? `1.0.${accepted.download}`,
-        platform: accepted.platform,
-        artifactName,
-        artifactBytes,
-        signature,
-        unsigned: accepted.unsigned,
-      })
-      meta.latestArtifactName = artifactName
-      meta.latestArtifactKey = published.artifactKey
-      meta.publishedDownloadUrl = published.downloadUrl
-      meta.publishedFeedUrl = published.feedUrl
-      return []
+        const result = task catch effect (err) => {
+          if (err.retryable && !lastAttempt) throw err
+          return { failure: err.message }
+        }
+        return { events: [], result }
+      },
+      complete: (key, input, result) => effect {
+        const launch = try orDie(Schema.decodeUnknownEffect(RunnerLaunch)(input))
+        const cell = parseCellName(launch.source)
+        const current = try readBuildsState(key)
+        if (cell?.kind !== "project" || current.started !== launch.started ||
+            (current.build !== "Building" && current.build !== "Signing")) return { kind: "stale" as const }
+        const store = try CellStore
+        const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
+        const job = Option.getOrUndefined(Schema.decodeUnknownOption(NativeJob)(result))
+        if (!job) {
+          meta.failure = failureOf(result) ?? "Missing build receipt."
+          buildsVault.persistTarget(store, meta)
+          return { kind: "accepted" as const, detail: undefined, events: [{ type: "failBuild" as const }] }
+        }
+        if (launch.job && launch.job !== meta.activeJobId) return { kind: "stale" as const }
+        meta.activeJobId = job.id
+        const events = jobEvents(meta, current, job)
+        buildsVault.persistTarget(store, meta)
+        const next = ["running", "queued", "signing"].includes(job.status)
+          ? { afterMs: 15000, input: { ...launch, job: job.id, sealed: undefined } } : undefined
+        return { kind: "accepted" as const, detail: undefined, events, next }
+      },
     },
-  },
+    {
+      name: "cancelRunner",
+      when: (_accepted, event) => event.type === "stopBuild",
+      prepare: ({ cell, key }) => effect {
+        if (cell.kind !== "project") return { kind: "skip" as const }
+        const store = try CellStore
+        const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
+        const id = meta.activeJobId
+        if (!id) return { kind: "skip" as const }
+        meta.activeJobId = undefined
+        buildsVault.persistTarget(store, meta)
+        return { kind: "run" as const, input: id }
+      },
+      perform: (_key, _accepted, _idem, { input }) => effect {
+        if (typeof input !== "string" || !input) return []
+        const providers = try BuildsProviders
+        providers.cancelRunnerJob(_accepted.platform, input) catch effect (err) => {
+          if (err.status === 404) return undefined
+          throw err
+        }
+        return []
+      },
+    },
+  ]
+}
+
+function reviewEvents(state: StoreTarget, receipt: NativeReceipt): Event[] {
+  const events: Event[] = []
+  if (receipt.status === "unconfirmed") return events
+  if (state.sending) events.push({ type: "submitForReview", track: state.requestedTrack, number: state.tracked })
+  if ((state.sending || state.submission === "Submitted") && receipt.status !== "submitted") events.push({ type: "beginStoreReview" })
+  if (receipt.status === "released") events.push({ type: "releaseInStore" })
+  if (receipt.status === "rejected") events.push({ type: "rejectInStore" })
+  return events
+}
+
+function rememberReceipt(meta: TargetMetadata, state: StoreTarget, receipt: NativeReceipt) {
+  const jobId = meta.submissionJob
+  const sha256 = meta.submissionDigest
+  if (!jobId || !sha256) return
+  const clientReference = JSON.stringify({ source: cellName({ kind: "project", org: meta.org, project: meta.project }), key: meta.key })
+  const build = state.sending ? state.tracked : state.sent
+  const track = state.sending ? state.requestedTrack : state.track
+  meta.activeSubmissionId = receipt.id
+  meta.receipts = [{ ...receipt, build, track, jobId, clientReference, sha256 }, ...(meta.receipts ?? []).filter((row) => row.id !== receipt.id)]
+  if (receipt.status !== "unconfirmed") meta.lastRejectionReason = receipt.status === "rejected" ? receipt.reason : undefined
+  meta.failure = undefined
+}
+
+function releaseJobs(vault?: SigningVault): ReadonlyArray<BuildsJob> {
+  return [
+    {
+      name: "submitStore",
+      when: (_accepted, event) => event.type === "requestSubmission",
+      prepare: ({ cell, key, accepted }) => effect {
+        if (cell.kind !== "project") throw { kind: "Rejected", event: "requestSubmission" } satisfies ToolError
+        const store = try CellStore
+        const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
+        const job = meta.candidate
+        const file = job && nativeArtifact(job, "store")
+        const appId = applicationId(meta)
+        if (!job || !file || !appId || !meta.latestBuildVersion || !meta.sealed) throw { kind: "Rejected", event: "requestSubmission" } satisfies ToolError
+        meta.submissionJob = job.id
+        meta.submissionDigest = file.sha256
+        meta.activeSubmissionId = undefined
+        meta.failure = undefined
+        meta.releaseTrack = accepted.requestedTrack
+        buildsVault.persistTarget(store, meta)
+        const input: ReleaseRequest = { source: cellName(cell), jobId: job.id, appId, file, version: meta.latestBuildVersion, sealed: meta.sealed }
+        return { kind: "run" as const, input }
+      },
+      perform: (key, accepted, idem, { cell, input, currentState }) => effect {
+        const request = try orDie(Schema.decodeUnknownEffect(ReleaseRequest)(input))
+        const current = try orDie(decodeState(try currentState))
+        if (cell.kind !== "project" || request.source !== cellName(cell) ||
+            current.submissions !== accepted.submissions + (current.sending ? 0 : 1) ||
+            (!current.sending && current.submission !== "Submitted" && current.submission !== "InReview")) return []
+        const providers = try BuildsProviders
+        if (request.sealed) {
+          const leased = leaseSigningKey(vault, cell.org, accepted.platform, request.sealed)
+          if (!leased) return { result: { absent: true, failure: "Signing key unavailable." }, events: [] }
+          const sent = providers.submitStore(request.jobId, {
+            name: request.file.name, sha256: request.file.sha256, version: request.version,
+            appId: request.appId, clientReference: JSON.stringify({ source: request.source, key }), track: accepted.requestedTrack,
+          }, leased, idem) catch () => undefined
+          if (sent) return { result: sent, events: [] }
+        }
+        const rows = providers.storeReceipts(accepted.platform, request.jobId) catch () => undefined
+        const found = rows?.find((row) => row.track === accepted.requestedTrack && row.sha256 === request.file.sha256 &&
+          row.idempotencyKey === idem && (!request.receipt || row.id === request.receipt))
+        if (found) return { result: found, events: [] }
+        if (rows && current.sending && !request.receipt && !rows.some((row) => row.idempotencyKey === idem)) {
+          return { result: { absent: true, failure: "The runner did not submit this package. Check the signing profile and try again." }, events: [] }
+        }
+        return { result: { failure: "Checking with the runner for a matching store receipt." }, events: [] }
+      },
+      complete: (key, input, result) => effect {
+        const request = try orDie(Schema.decodeUnknownEffect(ReleaseRequest)(input))
+        const cell = parseCellName(request.source)
+        const current = try readBuildsState(key)
+        if (cell?.kind !== "project" || (!current.sending && current.submission !== "Submitted" && current.submission !== "InReview")) return { kind: "stale" as const }
+        const store = try CellStore
+        const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
+        if (request.receipt !== meta.activeSubmissionId || request.jobId !== meta.submissionJob ||
+            request.file.sha256 !== meta.submissionDigest) return { kind: "stale" as const }
+        const receipt = Option.getOrUndefined(Schema.decodeUnknownOption(NativeReceipt)(result))
+        meta.failure = failureOf(result)
+        if (receipt) rememberReceipt(meta, current, receipt)
+        buildsVault.persistTarget(store, meta)
+        if (current.sending && Schema.is(NoSubmission)(result)) {
+          return { kind: "accepted" as const, detail: undefined, events: [{ type: "failSubmission" as const }] }
+        }
+        const events = receipt ? reviewEvents(current, receipt) : []
+        const next = receipt?.status === "released" || receipt?.status === "rejected" ? undefined
+          : { afterMs: 60000, input: { ...request, sealed: undefined, receipt: receipt?.id ?? request.receipt } }
+        return { kind: "accepted" as const, detail: undefined, applyAs: "Person" as const, events, next }
+      },
+    },
+    {
+      name: "publishDesktop",
+      when: (_accepted, event) => event.type === "sendDownload",
+      prepare: ({ cell, key }) => effect {
+        if (cell.kind !== "project") throw { kind: "Rejected", event: "sendDownload" } satisfies ToolError
+        const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
+        const job = meta.candidate
+        const file = job && nativeArtifact(job, "preview")
+        const appId = applicationId(meta)
+        if (!job || !file || !appId || !meta.latestBuildVersion) throw { kind: "Rejected", event: "sendDownload" } satisfies ToolError
+        const input: ReleaseRequest = { source: cellName(cell), jobId: job.id, appId, file, version: meta.latestBuildVersion }
+        return { kind: "run" as const, input }
+      },
+      perform: (_key, accepted, _idem, { cell, input, lastAttempt }) => effect {
+        if (cell.kind !== "project") return []
+        const request = try orDie(Schema.decodeUnknownEffect(ReleaseRequest)(input))
+        const providers = try BuildsProviders
+        const result = providers.publishDesktopFeed(request.jobId, {
+          prefix: cell.org + "/" + cell.project + "/" + accepted.platform.toLowerCase(),
+          version: request.version, platform: accepted.platform, file: request.file, unsigned: !accepted.trackedSigned,
+        }) catch effect (err) => {
+          if (err.retryable && !lastAttempt) throw err
+          return { failure: err.message }
+        }
+        return { events: [], result }
+      },
+      complete: (key, input, result) => effect {
+        const request = try orDie(Schema.decodeUnknownEffect(ReleaseRequest)(input))
+        const cell = parseCellName(request.source)
+        const current = try readBuildsState(key)
+        if (cell?.kind !== "project" || !current.publishing) return { kind: "stale" as const }
+        const store = try CellStore
+        const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
+        if (meta.candidate?.id !== request.jobId) return { kind: "stale" as const }
+        const published = Option.getOrUndefined(Schema.decodeUnknownOption(Published)(result))
+        meta.failure = failureOf(result)
+        if (published) {
+          meta.latestArtifactKey = published.artifactKey
+          meta.publishedDownloadUrl = published.downloadUrl
+          meta.publishedFeedUrl = published.feedUrl
+        }
+        buildsVault.persistTarget(store, meta)
+        if (!published) return { kind: "accepted" as const, detail: undefined, events: [{ type: "failDownload" as const }] }
+        return { kind: "accepted" as const, detail: undefined, applyAs: "Person" as const,
+          events: [{ type: "publishDownload" as const, listed: current.requestedListed, number: current.tracked }] }
+      },
+    },
+  ]
+}
+
+const deviceJobs: ReadonlyArray<BuildsJob> = [
   {
     name: "launchDevice",
     when: (_accepted, event) => event.type === "openDevice",
@@ -492,24 +649,14 @@ const buildsJobs: ReadonlyArray<Job<Event, StoreTarget, BuildsProviders>> = [
       const request = Schema.decodeUnknownOption(DeviceRequest)(input)
       const unavailable = [{ type: "deviceReady" as const, ready: false }]
       if (Option.isNone(request)) return unavailable
-      const { source, job, url } = request.value
+      const { source, job, artifact, url } = request.value
       const providers = try BuildsProviders
-      const live = (effect {
-        const artifactUrl = job === undefined ? undefined : try deviceArtifact(accepted.platform, job)
-        if (triedOn(accepted.platform) === "Browser" ? !url : !artifactUrl) return undefined
-        const session = try providers.openDeviceSession({
-          target: accepted.platform, idempotencyKey: idem, clientReference: JSON.stringify({ source, key }),
-          url, artifactUrl, idleTimeoutSeconds: idleLimit,
-        })
-        const verified = Schema.decodeUnknownOption(LiveDevice)(session)
-        if (Option.isNone(verified) || !verified.value.id.trim()) return undefined
-        if (verified.value.platform !== devicePlatformOf(accepted.platform) ||
-          (url ? verified.value.url !== url : verified.value.artifactUrl !== artifactUrl)) {
-          try providers.endDeviceSession(verified.value.id)
-          return undefined
-        }
-        return verified.value.id
-      }) catch effect (err) => {
+      const target = runnerTargetOf(accepted.platform)
+      if (triedOn(accepted.platform) === "Browser" ? !url : (!job || !artifact || !target)) return unavailable
+      const live = providers.openDeviceSession(accepted.platform, {
+        target, platform: devicePlatformOf(accepted.platform), clientReference: JSON.stringify({ source, key }),
+        url, jobId: job, artifactName: artifact?.name, artifactUrl: artifact?.url, sha256: artifact?.sha256, idleTimeoutSeconds: idleLimit,
+      }, idem) catch effect (err) => {
         if (err.retryable && !lastAttempt) throw err
         return undefined
       }
@@ -518,10 +665,12 @@ const buildsJobs: ReadonlyArray<Job<Event, StoreTarget, BuildsProviders>> = [
     complete: (key, input, result) => effect {
       const request = try orDie(Schema.decodeUnknownEffect(DeviceRequest)(input))
       const cell = parseCellName(request.source)
-      if (cell?.kind !== "project" || typeof result !== "string" || (try readBuildsState(key)).device !== "Starting") return { kind: "stale" as const }
+      const live = Option.getOrUndefined(Schema.decodeUnknownOption(NativeSession)(result))
+      if (cell?.kind !== "project" || !live || (try readBuildsState(key)).device !== "Starting") return { kind: "stale" as const }
       const store = try CellStore
       const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
-      meta.activeDeviceSessionId = result
+      meta.activeDeviceSessionId = live.id
+      meta.streamUrl = live.streamUrl
       meta.lastDeviceSeconds = undefined
       buildsVault.persistTarget(store, meta)
     },
@@ -541,7 +690,7 @@ const buildsJobs: ReadonlyArray<Job<Event, StoreTarget, BuildsProviders>> = [
     perform: (_key, accepted, _idem, { input, lastAttempt }) => effect {
       const close = try orDie(Schema.decodeUnknownEffect(DeviceClose)(input))
       const providers = try BuildsProviders
-      const ended = close.receipt ?? (close.id === "" ? undefined : (providers.endDeviceSession(close.id) catch effect (err) => {
+      const ended = close.receipt ?? (close.id === "" ? undefined : (providers.endDeviceSession(accepted.platform, close.id) catch effect (err) => {
         if (err.retryable && !lastAttempt) throw err
         return undefined
       }))
@@ -563,6 +712,7 @@ const buildsJobs: ReadonlyArray<Job<Event, StoreTarget, BuildsProviders>> = [
       const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
       if ((meta.activeDeviceSessionId ?? "") !== close.id) return { kind: "stale" as const }
       meta.activeDeviceSessionId = undefined
+      meta.streamUrl = undefined
       meta.lastDeviceSeconds = settled.confirmed ? settled.seconds : undefined
       if (settled.recordingUrl) meta.lastRecordingUrl = settled.recordingUrl
       buildsVault.persistTarget(store, meta)
@@ -572,351 +722,365 @@ const buildsJobs: ReadonlyArray<Job<Event, StoreTarget, BuildsProviders>> = [
   {
     name: "purgeExpired",
     when: (_accepted, event) => event.type === "expireUnreleasedBuild",
-    perform: (key, _accepted, idem) => effect {
-      const meta = targetMetaForJob(idem as string, key)
-      if (meta === undefined || meta.r2Bucket === undefined || meta.latestArtifactKey === undefined) return []
-      const providers = try BuildsProviders
-      providers.deleteR2Object(meta.r2Bucket, meta.latestArtifactKey) catch effect (err) => {
-        if (err.status === 404) return undefined
-        throw err
+    prepare: ({ cell, key, accepted }) => effect {
+      if (cell.kind === "project") {
+        const store = try CellStore
+        const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
+        if (meta.candidate?.build === accepted.tracked) {
+          const id = meta.candidate.id
+          meta.candidate = undefined
+          buildsVault.persistTarget(store, meta)
+          return { kind: "run" as const, input: id }
+        }
       }
-      meta.latestArtifactKey = undefined
+      return { kind: "skip" as const }
+    },
+    perform: (_key, accepted, _idem, { input }) => effect {
+      if (typeof input === "string") try (try BuildsProviders).expireRunnerJob(accepted.platform, input)
       return []
     },
   },
 ]
 
-const buildsTools = bindTools(
-  {
-    readTarget: toolReadTarget,
-    addTarget: toolAddTarget,
-    completeItem: toolCompleteItem,
-    addKey: toolAddKey,
-    shipUnsigned: toolShipUnsigned,
-    startBuild: toolStartBuild,
-    askToBuild: toolAskToBuild,
-    stopBuild: toolStopBuild,
-    submitForReview: toolSubmitForReview,
-    publishDownload: toolPublishDownload,
-    openDevice: toolOpenDevice,
-    endRun: toolEndDeviceRun,
-    inviteTester: toolInviteTester,
-    cancelTesterInvite: toolCancelTesterInvite,
-    removeTester: toolRemoveTester,
-  },
-  {
-    readTarget: OpenDeviceInput,
-    addTarget: AddTargetInput,
-    completeItem: TargetCoord,
-    addKey: AddKeyInput,
-    shipUnsigned: TargetCoord,
-    startBuild: TargetCoord,
-    askToBuild: TargetCoord,
-    stopBuild: TargetCoord,
-    submitForReview: SubmitForReviewInput,
-    publishDownload: PublishDownloadInput,
-    openDevice: OpenDeviceInput,
-    endRun: StopDeviceInput,
-    inviteTester: TesterInput,
-    cancelTesterInvite: TesterInput,
-    removeTester: TesterInput,
-  },
-  {
-    readTarget: {
-      at: cellOf,
-      run: (_acting, input) => effect {
-        const k = keyOf(input.key)
-        const state = try readBuildsState(k)
-        const store = try Effect.serviceOption(CellStore)
-        const meta = buildsVault.hydrateTarget(Option.isSome(store) ? store.value : undefined, input.org as OrgId, input.project as ProjectId, k)
-        const platform = state.added ? state.platform : input.target ?? state.platform
-        const metadata = buildsVault.view(input.org as OrgId, input.project as ProjectId, k)
-        const deviceAvailable = (try deviceSource(state, meta, platform)) !== undefined
-        return {
-          state,
-          platform,
-          runner: builtOn(platform),
-          deviceKind: triedOn(platform),
-          deviceAvailable,
-          releaseTracks: [...releaseTracks(platform)],
-          checklistTotal: itemsFor(platform),
-          orgItems: orgItemsFor(platform),
-          hasOrgKey: buildsVault.hasOrgKey(input.org as OrgId, platform),
-          metadata: state.keptRecordings > 0 ? metadata : { ...metadata, lastRecordingUrl: undefined },
-        }
+function buildTools(config?: NativeBuildConfig) {
+  const vault = config?.vault
+  return bindTools(
+    {
+      readTarget: toolReadTarget,
+      addTarget: toolAddTarget,
+      completeItem: toolCompleteItem,
+      addKey: toolAddKey,
+      shipUnsigned: toolShipUnsigned,
+      startBuild: toolStartBuild,
+      askToBuild: toolAskToBuild,
+      stopBuild: toolStopBuild,
+      submitForReview: toolSubmitForReview,
+      publishDownload: toolPublishDownload,
+      openDevice: toolOpenDevice,
+      endRun: toolEndDeviceRun,
+      inviteTester: toolInviteTester,
+      cancelTesterInvite: toolCancelTesterInvite,
+      removeTester: toolRemoveTester,
+    },
+    {
+      readTarget: OpenDeviceInput,
+      addTarget: AddTargetInput,
+      completeItem: TargetCoord,
+      addKey: AddKeyInput,
+      shipUnsigned: TargetCoord,
+      startBuild: BuildInput,
+      askToBuild: BuildInput,
+      stopBuild: TargetCoord,
+      submitForReview: SubmitForReviewInput,
+      publishDownload: PublishDownloadInput,
+      openDevice: OpenDeviceInput,
+      endRun: StopDeviceInput,
+      inviteTester: TesterInput,
+      cancelTesterInvite: TesterInput,
+      removeTester: TesterInput,
+    },
+    {
+      readTarget: {
+        at: cellOf,
+        run: (_acting, input) => effect {
+          const k = keyOf(input.key)
+          const state = try readBuildsState(k)
+          const store = try Effect.serviceOption(CellStore)
+          const meta = buildsVault.hydrateTarget(Option.isSome(store) ? store.value : undefined, input.org as OrgId, input.project as ProjectId, k)
+          const platform = state.added ? state.platform : input.target ?? state.platform
+          const metadata = buildsVault.view(input.org as OrgId, input.project as ProjectId, k)
+          const device = try deviceSource(state, meta, platform)
+          const deviceAvailable = device !== undefined
+          const candidate = retained(state) && meta.candidate?.build === state.tracked ? meta.candidate : undefined
+          const release = (purpose: "store" | "preview") => {
+            const file = candidate && nativeArtifact(candidate, purpose)
+            const appId = applicationId(meta)
+            if (!candidate || !file || !meta.latestBuildVersion || !appId) return undefined
+            return { appId, platform, build: candidate.build, version: meta.latestBuildVersion, revision: candidate.ref, sha256: file.sha256 }
+          }
+          return {
+            state,
+            platform,
+            runner: builtOn(platform),
+            deviceKind: triedOn(platform),
+            deviceAvailable,
+            revision: (try currentSource(meta, config))?.sha,
+            browserUrl: device?.url,
+            storeFile: release("store"),
+            previewFile: release("preview"),
+            releaseTracks: [...releaseTracks(platform)],
+            eligibleTracks: releaseTracks(platform).filter((track) => canRequestSubmission(state, track, state.tracked, "Person")),
+            canPublish: canSendDownload(state, true, state.tracked, "Person"),
+            checklistTotal: itemsFor(platform),
+            orgItems: orgItemsFor(platform),
+            hasOrgKey: Boolean(meta.sealed || buildsVault.hasOrgKey(input.org as OrgId, platform)),
+            metadata: state.keptRecordings > 0 ? metadata : { ...metadata, lastRecordingUrl: undefined },
+          }
+        },
+      },
+      addTarget: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const appId = input.packageName ?? input.bundleId
+          const valid = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/
+          if (!appId || !valid.test(appId) || (input.appStoreAppId && !valid.test(input.appStoreAppId))) {
+            throw { kind: "NotAnInput", issues: "Enter the app’s registered identifier." } satisfies ToolError
+          }
+          const meta = try targetMeta(input)
+          const sealed = buildsVault.encryptedKey(input.org as OrgId, input.target)
+          const held = leaseSigningKey(vault, meta.org, input.target, sealed) !== undefined
+          const stepped = try send(k, { type: "addTarget", target: input.target, held } satisfies Event, actorFrom(acting))
+          meta.sealed = held ? sealed : undefined
+          meta.platform = input.target
+          if (input.bundleId !== undefined) meta.bundleId = input.bundleId
+          if (input.appStoreAppId !== undefined) meta.appStoreAppId = input.appStoreAppId
+          if (input.packageName !== undefined) meta.packageName = input.packageName
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      completeItem: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const stepped = try send(k, { type: "completeItem" } satisfies Event, actorFrom(acting))
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      addKey: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const meta = try targetMeta(input)
+          if (meta.platform !== input.platform || (input.kind && input.kind !== defaultKeyKind(input.platform)) ||
+              !validCredential(vault, input.platform, Redacted.value(input.secret)) ||
+              ((input.platform === "Ios" || input.platform === "MacOs") && (!input.kid?.trim() || !input.iss?.trim())) ||
+              (input.platform === "Windows" && (!input.azureTenantId?.trim() || !input.azureClientId?.trim()))) {
+            throw { kind: "NotAnInput", issues: "The signing key must match this platform and include all identifiers." } satisfies ToolError
+          }
+          const sealed = sealSigningKey(vault, meta.org, {
+            platform: input.platform,
+            kind: input.kind ?? defaultKeyKind(input.platform),
+            secret: Redacted.value(input.secret),
+            kid: input.kid,
+            iss: input.iss,
+            azureTenantId: input.azureTenantId,
+            azureClientId: input.azureClientId,
+            updatedAt: Date.now(),
+          })
+          if (!sealed) throw { kind: "NotAnInput", issues: "The signing vault is unavailable." } satisfies ToolError
+          const stepped = try send(k, { type: "addKey" } satisfies Event, actorFrom(acting), sealed)
+          meta.sealed = sealed
+          buildsVault.storeOrgKey(meta.org, input.platform, sealed)
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      shipUnsigned: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const stepped = try send(k, { type: "shipUnsigned" } satisfies Event, actorFrom(acting))
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      startBuild: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const stepped = try send(k, { type: "startBuild" } satisfies Event, actorFrom(acting), input)
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      askToBuild: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const stepped = try send(k, { type: "askToBuild" } satisfies Event, actorFrom(acting), input)
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      stopBuild: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const stepped = try send(k, { type: "stopBuild" } satisfies Event, actorFrom(acting))
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      submitForReview: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const meta = try targetMeta(input)
+          if (!approval(meta, input)) throw { kind: "NotAnInput", issues: "Refresh and approve the current store file." } satisfies ToolError
+          const stepped = try send(k, { type: "requestSubmission", track: input.track, number: input.build } satisfies Event, actorFrom(acting))
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      publishDownload: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const meta = try targetMeta(input)
+          if (!input.listed || !approval(meta, input)) throw { kind: "NotAnInput", issues: "Refresh and approve the current installer." } satisfies ToolError
+          const stepped = try send(k, { type: "sendDownload", listed: input.listed, number: input.build } satisfies Event, actorFrom(acting))
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      openDevice: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const current = try readBuildsState(k)
+          const choices = { browser: "Web", ios: "Ios", android: "Android", desktop: "MacOs" } as const
+          const target = input.target ?? (current.added || !input.device ? current.platform : choices[input.device])
+          if (input.device && input.device !== devicePlatformOf(target)) throw { kind: "NotAnInput", issues: "Device does not match the target" } satisfies ToolError
+          const stepped = try send(k, { type: "openDevice", target } satisfies Event, actorFrom(acting))
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      endRun: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const store = try Effect.serviceOption(CellStore)
+          const meta = buildsVault.hydrateTarget(Option.getOrUndefined(store), input.org as OrgId, input.project as ProjectId, k)
+          if (!input.session || input.session !== meta.activeDeviceSessionId) throw { kind: "NotAnInput", issues: "Choose the active device session" } satisfies ToolError
+          const stepped = try send(k, { type: "endRun" } satisfies Event, actorFrom(acting))
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      inviteTester: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const stepped = try send(k, { type: "inviteTester" } satisfies Event, actorFrom(acting))
+          const meta = try targetMeta(input)
+          if (input.email !== undefined && !meta.invitedTesterEmails.includes(input.email)) meta.invitedTesterEmails.push(input.email)
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      cancelTesterInvite: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const stepped = try send(k, { type: "cancelTesterInvite" } satisfies Event, actorFrom(acting))
+          const meta = try targetMeta(input)
+          if (input.email !== undefined) {
+            const idx = meta.invitedTesterEmails.indexOf(input.email)
+            if (idx >= 0) meta.invitedTesterEmails.splice(idx, 1)
+          }
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
+      },
+      removeTester: {
+        at: cellOf,
+        run: (acting, input, send) => effect {
+          const k = keyOf(input.key)
+          const stepped = try send(k, { type: "removeTester" } satisfies Event, actorFrom(acting))
+          const meta = try targetMeta(input)
+          if (input.email !== undefined) {
+            const idx = meta.activeTesterEmails.indexOf(input.email)
+            if (idx >= 0) meta.activeTesterEmails.splice(idx, 1)
+          }
+          return try rememberState(input.org, input.project, k, stepped.after)
+        },
       },
     },
-    addTarget: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const held = input.held ?? buildsVault.hasOrgKey(input.org as OrgId, input.target)
-        const stepped = try send(k, { type: "addTarget", target: input.target, held } satisfies Event, actorFrom(acting))
-        const meta = buildsVault.target(input.org as OrgId, input.project as ProjectId, k)
-        meta.platform = input.target
-        if (input.bundleId !== undefined) meta.bundleId = input.bundleId
-        if (input.appStoreAppId !== undefined) meta.appStoreAppId = input.appStoreAppId
-        if (input.packageName !== undefined) meta.packageName = input.packageName
-        if (input.repo !== undefined) meta.repo = input.repo
-        if (input.ref !== undefined) meta.ref = input.ref
-        if (input.r2Bucket !== undefined) meta.r2Bucket = input.r2Bucket
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    completeItem: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const stepped = try send(k, { type: "completeItem" } satisfies Event, actorFrom(acting))
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    addKey: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const stepped = try send(k, { type: "addKey" } satisfies Event, actorFrom(acting))
-        buildsVault.storeOrgKey(input.org as OrgId, {
-          platform: input.platform,
-          kind: input.kind ?? defaultKeyKind(input.platform),
-          secret: Redacted.value(input.secret),
-          kid: input.kid,
-          iss: input.iss,
-          azureTenantId: input.azureTenantId,
-          azureClientId: input.azureClientId,
-          updatedAt: Date.now(),
-        })
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    shipUnsigned: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const stepped = try send(k, { type: "shipUnsigned" } satisfies Event, actorFrom(acting))
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    startBuild: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const stepped = try send(k, { type: "startBuild" } satisfies Event, actorFrom(acting))
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    askToBuild: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const stepped = try send(k, { type: "askToBuild" } satisfies Event, actorFrom(acting))
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    stopBuild: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const stepped = try send(k, { type: "stopBuild" } satisfies Event, actorFrom(acting))
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    submitForReview: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const meta = buildsVault.target(input.org as OrgId, input.project as ProjectId, k)
-        if (input.track !== undefined) {
-          const allowed = releaseTracks(meta.platform ?? "Ios")
-          if (!allowed.includes(input.track)) throw { kind: "NotAnInput", issues: `release track ${input.track} is not valid for ${meta.platform ?? "Ios"}` } satisfies ToolError
-          meta.releaseTrack = input.track as ReleaseTrack
-        }
-        if (input.versionString !== undefined) meta.latestBuildVersion = input.versionString
-        const stepped = try send(k, { type: "submitForReview" } satisfies Event, actorFrom(acting))
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    publishDownload: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const meta = buildsVault.target(input.org as OrgId, input.project as ProjectId, k)
-        if (input.version !== undefined) meta.latestBuildVersion = input.version
-        const stepped = try send(k, { type: "publishDownload", listed: input.listed } satisfies Event, actorFrom(acting))
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    openDevice: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const current = try readBuildsState(k)
-        const choices = { browser: "Web", ios: "Ios", android: "Android", desktop: "MacOs" } as const
-        const target = input.target ?? (current.added || !input.device ? current.platform : choices[input.device])
-        if (input.device && input.device !== devicePlatformOf(target)) throw { kind: "NotAnInput", issues: "Device does not match the target" } satisfies ToolError
-        const stepped = try send(k, { type: "openDevice", target } satisfies Event, actorFrom(acting))
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    endRun: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const store = try Effect.serviceOption(CellStore)
-        const meta = buildsVault.hydrateTarget(Option.getOrUndefined(store), input.org as OrgId, input.project as ProjectId, k)
-        if (!input.session || input.session !== meta.activeDeviceSessionId) throw { kind: "NotAnInput", issues: "Choose the active device session" } satisfies ToolError
-        const stepped = try send(k, { type: "endRun" } satisfies Event, actorFrom(acting))
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    inviteTester: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const stepped = try send(k, { type: "inviteTester" } satisfies Event, actorFrom(acting))
-        const meta = buildsVault.target(input.org as OrgId, input.project as ProjectId, k)
-        if (input.email !== undefined && !meta.invitedTesterEmails.includes(input.email)) meta.invitedTesterEmails.push(input.email)
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    cancelTesterInvite: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const stepped = try send(k, { type: "cancelTesterInvite" } satisfies Event, actorFrom(acting))
-        const meta = buildsVault.target(input.org as OrgId, input.project as ProjectId, k)
-        if (input.email !== undefined) {
-          const idx = meta.invitedTesterEmails.indexOf(input.email)
-          if (idx >= 0) meta.invitedTesterEmails.splice(idx, 1)
-        }
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-    removeTester: {
-      at: cellOf,
-      run: (acting, input, send) => effect {
-        const k = keyOf(input.key)
-        const stepped = try send(k, { type: "removeTester" } satisfies Event, actorFrom(acting))
-        const meta = buildsVault.target(input.org as OrgId, input.project as ProjectId, k)
-        if (input.email !== undefined) {
-          const idx = meta.activeTesterEmails.indexOf(input.email)
-          if (idx >= 0) meta.activeTesterEmails.splice(idx, 1)
-        }
-        return try rememberState(input.org, input.project, k, stepped.after)
-      },
-    },
-  },
-)
+  )
+}
 
-export const builds: AreaModule<"builds"> = defineArea({
-  name: "builds",
-  hosts: [
-    host(buildsMachine, {
-      cell: "project",
-      self: staffActor,
-      reads: () => "Build",
-      clock: clockStep,
-      jobs: buildsJobs,
-    }),
-  ],
-  tools: buildsTools,
-  emits: [
-    emit(
-      emitBuildsChargeBilling,
-      (accepted: StoreTarget, _before: unknown, detail: unknown) => {
-        const settled = Option.getOrUndefined(Schema.decodeUnknownOption(DeviceSettlement)(detail))
-        return settled?.confirmed && settled.seconds > 0
-          ? { seconds: settled.seconds, periods: settled.periods, platform: accepted.platform }
-          : undefined
-      },
-      (_msg, from) => ({
-        cell: { kind: "org", org: (from as Extract<CellRef, { kind: "project" }>).org },
-        key: "" as InstanceKey,
+export function buildsWithSource(config?: NativeBuildConfig): AreaModule<"builds"> {
+  return defineArea({
+    name: "builds",
+    hosts: [
+      host(buildsMachine, {
+        cell: "project",
+        self: staffActor,
+        reads: () => "Build",
+        clock: clockStep,
+        jobs: [...runnerJobs(config), ...releaseJobs(config?.vault), ...deviceJobs],
       }),
-    ),
-  ],
-  accepts: [
-    accept(
-      acceptIdentityStopBuilds,
-      IdentityStopMsg,
-      () => ({ event: { type: "stopBuild" as const } satisfies Event, detail: undefined }),
-      () => staffActor,
-    ),
-    accept(
-      acceptBillingPauseBuilds,
-      BillingPauseMsg,
-      (msg) => ({ event: { type: "setPaused" as const, paused: msg.paused } satisfies Event, detail: undefined }),
-      () => staffActor,
-    ),
-  ],
-  listens: [
-    {
-      type: "builds.appstore.review",
-      decode: AppStoreReviewOutside,
-      event: (o) => {
-        const hit = buildsVault.resolveExternal("appstore", o.submissionId)
-        if (hit !== undefined && o.reason !== undefined) {
-          buildsVault.target(hit.org, hit.project, hit.key).lastRejectionReason = o.reason
-        }
-        if (o.state === "IN_REVIEW") return [{ event: { type: "beginStoreReview" as const } satisfies Event, detail: undefined }]
-        if (o.state === "READY_FOR_SALE") return [{ event: { type: "releaseInStore" as const } satisfies Event, detail: undefined }]
-        if (o.state === "REJECTED") return [{ event: { type: "rejectInStore" as const } satisfies Event, detail: undefined }]
-        return []
+    ],
+    tools: buildTools(config),
+    emits: [
+      emit(
+        emitBuildsChargeBilling,
+        (accepted: StoreTarget, _before: unknown, detail: unknown) => {
+          const settled = Option.getOrUndefined(Schema.decodeUnknownOption(DeviceSettlement)(detail))
+          return settled?.confirmed && settled.seconds > 0
+            ? { seconds: settled.seconds, periods: settled.periods, platform: accepted.platform }
+            : undefined
+        },
+        (_msg, from) => ({
+          cell: { kind: "org", org: (from as Extract<CellRef, { kind: "project" }>).org },
+          key: "" as InstanceKey,
+        }),
+      ),
+    ],
+    accepts: [
+      accept(
+        acceptIdentityStopBuilds,
+        IdentityStopMsg,
+        () => ({ event: { type: "stopBuild" as const } satisfies Event, detail: undefined }),
+        () => staffActor,
+      ),
+      accept(
+        acceptBillingPauseBuilds,
+        BillingPauseMsg,
+        (msg) => ({ event: { type: "setPaused" as const, paused: msg.paused } satisfies Event, detail: undefined }),
+        () => staffActor,
+      ),
+    ],
+    listens: [
+      {
+        type: "builds.runners.job",
+        decode: RunnerJobOutside,
+        event: (o) => effect {
+          const cell = parseCellName(o.source)
+          if (cell?.kind !== "project") return []
+          const key = keyOf(o.key)
+          const store = try CellStore
+          const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
+          if (o.event === "release.updated" && o.release) {
+            const receipt = o.release
+            const state = try readBuildsState(key)
+            if (meta.submissionJob !== o.jobId || meta.submissionDigest !== receipt.sha256 ||
+                meta.activeSubmissionId !== receipt.id || (state.submission !== "Submitted" && state.submission !== "InReview")) return []
+            const events = reviewEvents(state, receipt)
+            if (!events.length) return []
+            rememberReceipt(meta, state, receipt)
+            buildsVault.persistTarget(store, meta)
+            return events.map((event) => ({ key, event, detail: undefined }))
+          }
+          if (!o.job || meta.activeJobId !== o.jobId || o.event !== "job." + o.job.status) return []
+          const events = jobEvents(meta, try readBuildsState(key), o.job)
+          if (events.length) buildsVault.persistTarget(store, meta)
+          return events.map((event) => ({ key, event, detail: undefined }))
+        },
+        sender: () => staffActor,
       },
-      sender: () => staffActor,
-    },
-    {
-      type: "builds.play.review",
-      decode: PlayReviewOutside,
-      event: (o) => {
-        const hit = buildsVault.resolveExternal("play", o.packageName)
-        if (hit !== undefined && o.message !== undefined) {
-          buildsVault.target(hit.org, hit.project, hit.key).lastRejectionReason = o.message
-        }
-        if (o.status === "inReview") return [{ event: { type: "beginStoreReview" as const } satisfies Event, detail: undefined }]
-        if (o.status === "released") return [{ event: { type: "releaseInStore" as const } satisfies Event, detail: undefined }]
-        if (o.status === "rejected") return [{ event: { type: "rejectInStore" as const } satisfies Event, detail: undefined }]
-        return []
+      {
+        type: "builds.devices.session",
+        decode: DeviceSessionOutside,
+        event: (o) => effect {
+          const cell = parseCellName(o.source)
+          if (cell?.kind !== "project") return []
+          const key = keyOf(o.key)
+          const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
+          if (meta.activeDeviceSessionId !== o.receipt.id || (try readBuildsState(key)).device !== "Live") return []
+          return [{ key, event: { type: "endRun" as const } satisfies Event, detail: o.receipt }]
+        },
+        sender: () => staffActor,
       },
-      sender: () => staffActor,
+    ],
+    webhooks: buildsWebhooks,
+    secrets: ["RUNNERS_API_TOKEN", "BUILDS_VAULT_KEY", "RUNNERS_WEBHOOK_SECRET", "DEVICES_WEBHOOK_SECRET"],
+    providers: (secrets, endpoints) => {
+      configureBuildsWebhookSecrets(secrets)
+      return buildsProvidersLayer(endpoints, secrets.RUNNERS_API_TOKEN ?? "", config)
     },
-    {
-      type: "builds.runners.job",
-      decode: RunnerJobOutside,
-      event: (o) => effect {
-        const cell = parseCellName(o.source)
-        if (cell?.kind !== "project") return []
-        const key = keyOf(o.key)
-        const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
-        if (meta.activeJobId !== o.jobId || o.event !== `job.${o.status}`) return []
-        const current = try readBuildsState(key)
-        if (current.started !== meta.lastState?.started || (current.build !== "Building" && current.build !== "Signing")) return []
-        if (o.event === "job.signing") return [{ key, event: { type: "beginSigning" as const } satisfies Event, detail: undefined }]
-        if (o.event === "job.succeeded") return [{ key, event: { type: "finishBuild" as const } satisfies Event, detail: undefined }]
-        if (o.event === "job.failed") return [{ key, event: { type: "failBuild" as const } satisfies Event, detail: undefined }]
-        if (o.event === "job.cancelled") return [{ key, event: { type: "stopBuild" as const } satisfies Event, detail: undefined }]
-        return []
-      },
-      sender: () => staffActor,
-    },
-    {
-      type: "builds.devices.session",
-      decode: DeviceSessionOutside,
-      event: (o) => effect {
-        const cell = parseCellName(o.source)
-        if (cell?.kind !== "project") return []
-        const key = keyOf(o.key)
-        const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
-        if (meta.activeDeviceSessionId !== o.receipt.id || (try readBuildsState(key)).device !== "Live") return []
-        return [{ key, event: { type: "endRun" as const } satisfies Event, detail: o.receipt }]
-      },
-      sender: () => staffActor,
-    },
-  ],
-  webhooks: buildsWebhooks,
-  secrets: ["APPSTORE_WEBHOOK_SECRET", "PLAY_WEBHOOK_SECRET", "RUNNERS_WEBHOOK_SECRET", "DEVICES_WEBHOOK_SECRET"],
-  providers: (secrets, endpoints) => {
-    configureBuildsWebhookSecrets(secrets)
-    return buildsProvidersLayer(endpoints)
-  },
-})
+  })
+}
+
+export const builds = buildsWithSource()

@@ -1,0 +1,223 @@
+// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Keep my work mine"
+import { type CellRef, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
+import { defaultFetch, isBrowserOffline, openBodyReader, parseJson, readCsrfCookie } from "./shell/browser.ts"
+
+export type ConnectionState = "connected" | "reconnecting" | "offline"
+
+export interface SseEvent {
+  readonly event: string
+  readonly data: string
+}
+
+export interface Forbidden {
+  readonly kind: "Forbidden"
+}
+
+export interface Visiting {
+  readonly link: string
+  readonly name: string
+}
+
+export interface Supporting {
+  readonly opening: string
+}
+
+export interface HttpOptions {
+  readonly visiting?: (Visiting | undefined)!!
+  readonly supporting?: (Supporting | undefined)!!
+  readonly baseUrl?: string
+  readonly fetch?: typeof globalThis.fetch
+  readonly initialBackoffMs?: number
+  readonly maxBackoffMs?: number
+}
+
+const connectionListeners = new Set<() => void>()
+let currentConnection: ConnectionState = "connected"
+
+export const connectionState = (): ConnectionState => currentConnection
+
+export function setConnectionState(next: ConnectionState) {
+  if (currentConnection === next) return
+  currentConnection = next
+  for (const listener of [...connectionListeners]) listener()
+}
+
+export function subscribeConnection(listener: () => void) {
+  connectionListeners.add(listener)
+  return () => {
+    connectionListeners.delete(listener)
+  }
+}
+
+const invalidationListeners = new Set<(area: string) => void>()
+
+export function invalidated(area: string) {
+  for (const listener of [...invalidationListeners]) listener(area)
+}
+
+export function subscribeInvalidation(listener: (area: string) => void) {
+  invalidationListeners.add(listener)
+  return () => {
+    invalidationListeners.delete(listener)
+  }
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+const toolErrorKinds: ReadonlyArray<string> = ["Rejected", "NotAnInput", "NotPermitted", "NoLease"]
+
+const isToolError = (value: unknown): value is ToolError => isRecord(value) && typeof value.kind === "string" && toolErrorKinds.includes(value.kind)
+
+const decodeReply = (raw: unknown, fullName: string, status: number): Reply => {
+  if (isRecord(raw) && raw.kind === "done" && typeof raw.seq === "number") return { kind: "done", value: raw.value, seq: raw.seq }
+  if (isRecord(raw) && raw.kind === "ack") return { kind: "ack" }
+  if (isRecord(raw) && raw.kind === "refused" && isToolError(raw.why)) return { kind: "refused", why: raw.why }
+  if (status === 401) return { kind: "refused", why: { kind: "NotPermitted", needs: "a session" } }
+  if (status === 403) return { kind: "refused", why: { kind: "NotPermitted", needs: "permission" } }
+  return { kind: "refused", why: { kind: "Rejected", event: fullName } }
+}
+
+const isFrame = (value: unknown): value is Frame => isRecord(value) && typeof value.seq === "number" && "state" in value
+
+function parseSseChunk(buffer: string): { readonly events: ReadonlyArray<SseEvent>; readonly rest: string } {
+  const blocks = buffer.replace(/\r\n/g, "\n").split("\n\n")
+  const rest = blocks.pop() ?? ""
+  const events: Array<SseEvent> = []
+  for (const block of blocks) {
+    let event = "message"
+    const lines: Array<string> = []
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) event = line.slice(6).trim()
+      else if (line.startsWith("data:")) lines.push(line.slice(5).trimStart())
+    }
+    if (lines.length > 0) events.push({ event, data: lines.join("\n") })
+  }
+  return { events, rest }
+}
+
+export function sseEvents(url: string, options: HttpOptions = {}, extra: Readonly<Record<string, string>> = {}): Stream.Stream<SseEvent, Forbidden> {
+  const fetcher = options.fetch ?? defaultFetch
+  const initialBackoffMs = options.initialBackoffMs ?? 250
+  const maxBackoffMs = options.maxBackoffMs ?? 8_000
+  const backoff = (attempt: number) => Duration.millis(Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6))))
+  return Stream.callback<SseEvent, Forbidden>((queue) => effect {
+    let closed = false
+    let controller: AbortController | undefined
+    const fiber = try Effect.forkDetach(effect {
+      let attempt = 0
+      while (!closed) {
+        controller = new AbortController()
+        const signal = controller.signal
+        const response = Effect.tryPromise({
+          try: () => fetcher(url, { method: "GET", credentials: "include", headers: { ...extra, accept: "text/event-stream" }, signal }),
+          catch: () => "network" as const,
+        }) catch () => "network" as const
+        if (closed) break
+        if (response !== "network" && (response.status === 401 || response.status === 403)) {
+          try Queue.fail(queue, { kind: "Forbidden" as const })
+          break
+        }
+        const reader = response === "network" || !response.ok ? undefined : Effect.try(() => openBodyReader(response)) catch () => undefined
+        if (reader === undefined) {
+          attempt += 1
+          setConnectionState(isBrowserOffline() ? "offline" : "reconnecting")
+          try Effect.sleep(backoff(attempt))
+          continue
+        }
+        attempt = 0
+        setConnectionState("connected")
+        const decoder = new TextDecoder()
+        let buffer = ""
+        let forbidden = false
+        while (!closed && !forbidden) {
+          const chunk = Effect.tryPromise({ try: () => reader.read(), catch: () => "dropped" as const }) catch () => "dropped" as const
+          if (chunk === "dropped" || chunk.done) break
+          buffer += decoder.decode(chunk.value, { stream: true })
+          const parsed = parseSseChunk(buffer)
+          buffer = parsed.rest
+          for (const item of parsed.events) {
+            if (item.event === "forbidden") forbidden = true
+            else try Queue.offer(queue, item)
+          }
+        }
+        Effect.tryPromise({ try: () => reader.cancel(), catch: () => undefined }) catch () => undefined
+        if (forbidden) {
+          try Queue.fail(queue, { kind: "Forbidden" as const })
+          break
+        }
+        if (closed) break
+        attempt += 1
+        setConnectionState("reconnecting")
+        try Effect.sleep(backoff(attempt))
+      }
+    })
+    try Effect.addFinalizer(() => effect {
+      closed = true
+      controller?.abort()
+      try Fiber.interrupt(fiber)
+    })
+  })
+}
+
+const frameOf = (item: SseEvent): Frame | undefined => {
+  if (item.event !== "frame") return undefined
+  const decoded = parseJson(item.data)
+  return isRecord(decoded) && isFrame(decoded.frame) ? decoded.frame : undefined
+}
+
+const visitorHeaders = (visiting: Visiting | undefined): Readonly<Record<string, string>> =>
+  visiting === undefined ? {} : { "x-review-link": visiting.link, ...(visiting.name === "" ? {} : { "x-reviewer-name": visiting.name }) }
+
+export const supportHeaders = (supporting: Supporting | undefined): Readonly<Record<string, string>> =>
+  supporting === undefined ? {} : { "x-vibecloud-support": "1", ...(supporting.opening === "" ? {} : { "x-vibecloud-opening": supporting.opening }) }
+
+const readsOnly = /^[a-z_]+_(read[A-Z]|download$)/
+
+export function httpTransport(options: HttpOptions = {}) {
+  const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
+  const fetcher = options.fetch ?? defaultFetch
+  const visiting = options.visiting ?? succeed(undefined)
+  const supporting = options.supporting ?? succeed(undefined)
+
+  return {
+    tool: (fullName: string, input: unknown, idem: IdemKey) => effect {
+      const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
+      const headers: Record<string, string> = { ...visitorHeaders(try visiting), ...supportHeaders(try supporting), "content-type": "application/json", "idempotency-key": idem, accept: "application/json" }
+      if (csrf !== undefined) headers["x-csrf-token"] = csrf
+      const response = try Effect.tryPromise({
+        try: () => fetcher(`${baseUrl}/api/v1/tools/${encodeURIComponent(fullName)}`, { method: "POST", credentials: "include", headers, body: JSON.stringify(input ?? {}) }),
+        catch: (): ToolError => ({ kind: "Rejected", event: fullName }),
+      })
+      const raw = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined
+      const reply = decodeReply(raw, fullName, response.status)
+      if (reply.kind === "done" && !readsOnly.test(fullName)) invalidated(fullName.split("_")[0] ?? fullName)
+      return reply
+    },
+    watch: (cell: CellRef, area: string, key: InstanceKey) => {
+      const sub = `${cellName(cell)}/${area}/${key}`
+      const events = Stream.unwrap(Effect.all([visiting, supporting]) |> Effect.map(%, ([visitor, support]) => sseEvents(`${baseUrl}/api/v1/watch?sub=${encodeURIComponent(sub)}`, options, { ...visitorHeaders(visitor), ...supportHeaders(support) })))
+      return Stream.filterMap(events, (item) => {
+        const frame = frameOf(item)
+        return frame === undefined ? Result.failVoid : Result.succeed(frame)
+      })
+    },
+  }
+}
+
+export const makeHttpTransport = (options: HttpOptions = {}) => Layer.succeed(Transport, httpTransport(options))
+
+export error Refused { reason: string }
+
+export const reasonOf = (why: ToolError): string => {
+  if (why.kind === "NotPermitted") return why.needs === "a session" ? "Sign in again to do that." : "You don't have permission to do that."
+  if (why.kind === "NotAnInput") return "That was not accepted. Check it and try again."
+  if (why.kind === "NoLease") return "That is busy right now. Try again in a moment."
+  return "That can't be done right now."
+}
+
+export effect function asked(fullName: string, input: unknown, idem?: IdemKey) {
+  const transport = try Transport
+  const reply = try Effect.mapError(transport.tool(fullName, input, idem ?? ids.make("IdemKey")), (why) => new Refused({ reason: reasonOf(why) }))
+  if (reply.kind === "refused") throw new Refused({ reason: reasonOf(reply.why) })
+  return reply.kind === "done" ? { value: reply.value, seq: reply.seq } : { value: undefined, seq: 0 }
+}

@@ -12,6 +12,13 @@ Why: [PRD, Projects and repositories](../product/prd.md#projects-and-repositorie
 > else, so that I am working on my app before I have thought about a
 > repository, a cache or a server.
 
+Before signing in, a visitor can see Chat, Plan, Design, Build and Publish in
+motion, see the trial and Builder prices, and explore The Feed, slop.cash and
+Sloperator. The examples identify their source revision and separate captured
+screens, stories, requirements and check results from live services. Opening
+one never creates a project, calls a paid agent or publishes anything. The
+home header has just the brand and the sign-in or workspace action.
+
 On screen, a prompt typed on the home page before sign-up is kept through
 sign-up and never asked for again: once the person has connected their
 agent, the project is made from it and opens in its chat, with the prompt as
@@ -68,7 +75,15 @@ pure val eval_witness_sometimesMadeFromKeptPrompt =
 
 ### A builder creates a project from a name, a prompt or an existing repository, and nothing else is asked
 
-An imported repository is checked as any push is. The project remembers
+A public GitHub import takes an owner and repository name or their HTTPS
+repository URL. Copy the repository into the project's own storage. Record
+the source URL, the default branch and the commit read back from that copy.
+Until the copy has a verified commit, show the import problem and next
+attempt instead of opening an empty workspace. A local Git import without
+a URL supplies its own first push. Once active, check an imported commit
+as any push is checked. Retries and restarts keep the importing builder's
+original membership. If that membership ended, rejoining cannot authorize
+the old check. Keep the membership reference private. The project remembers
 whether it was made from a prompt, and its PRD holds nothing yet.
 
 ```quint
@@ -305,13 +320,24 @@ a deleted project from the deleted projects listed on the projects page,
 which only they see, whether a person deleted it or VibeCloud did because its
 production stayed stopped for an empty wallet.
 
+In **Code → History**, members with clone access can read a pushed branch,
+the full revision IDs, the authors, dates and subjects, and compare an older
+commit with the current tip. A builder can undo a commit or restore that
+version in a [new review thread](../chat/). Undo reverses the chosen commit,
+keeping independent later edits. For a merge, it reverses the change against
+its first parent. Restore uses the entire selected tree. The comparison names
+the branch, the exact tip, the selected commit and the resulting tree. If the
+tip moved or Git cannot apply the inverse cleanly, compare again. Recovery
+leaves the original branch and every intervening commit intact. A later
+undo of the recovery commit redoes the change.
+
 ### A member can clone the repository from the moment it is set up until the project is purged
 
 Nobody else can: a member is anyone whose role may Clone in
 [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else),
 an Owner, an Admin, a Developer or a Billing member, and a Reviewer may not.
 Git over HTTPS proves who the person is with their VibeCloud sign-in, through
-the `vibecloud` CLI's git credential helper, which signs in by a device code
+the `slop` CLI's git credential helper, which signs in by a device code
 as an agent's computer does
 ([Handoff](../handoff/index.md#sign-in-from-a-terminal-shows-a-device-code-and-only-the-person-confirms-it)).
 No password or token is shown or typed. The credential works only while its
@@ -345,6 +371,41 @@ GitHub App can't reach tidewater/x. Add it on GitHub.", and one that already
 has history, saying "tidewater/x already has history. Choose an empty or new
 repository.", and the mirror stays off.
 
+The edge looks up the GitHub App grant for the organization, project and
+destination. Configure the GitHub App ID (`GITHUB_APP_ID`), its PKCS#8
+signing key (`GITHUB_APP_PRIVATE_KEY`) and a `GITHUB_INSTALLATIONS` JSON map
+from `organizationId/projectId/lowercaseOwner/lowercaseRepository` to the
+installation ID as a string in the control worker's secrets. Grant the
+installation write access to contents, pull requests and commit statuses.
+The control worker signs a new access request for each operation and limits
+the push credential to the named repository. It verifies the private
+repository with GitHub independently of
+the target supplied by a client. The first push must create the branches
+and tags in an empty private repository. Merge a first thread into main
+before enabling a mirror. Validate the request and reserve the destination
+and a SHA-256 digest of all branch and tag names and object IDs in the
+project cell before creating the repository or copying code. A competing
+destination waits for the pending setup. If confirmation is lost, retry
+the same destination. Accept an existing copy only when every remote ref
+matches that reservation. Confirm every ref before showing the mirror as
+enabled and open reviews for outstanding thread branches. Sync only the branch under check before running
+project code, with a non-forcing atomic push. Open a pull request for a
+changed thread against main when main exists and report check results on
+the revision. A missing grant, inaccessible repository or diverged history
+stops synchronization. Independent local checks still run.
+
+Subscribe the GitHub App to pull requests at `/hooks/github`, with
+`GITHUB_WEBHOOK_SECRET` shared by the App and the control worker. For a
+signed merge of a mirrored thread into main, verify the installation,
+unique project mapping and active mirror before accepting it into the
+control queue. At delivery recheck that binding and verify the private
+repository, thread head and current GitHub main. Ignore disconnected
+projects, including deliveries already in the queue. Advance local main only by fast-forward and schedule the same
+checks as a local push. Close the corresponding chat review only if it
+still points to the merged thread commit. A retry confirms the same commit without duplicating
+work. Redeliver a failed webhook after restoring access or resolving a
+divergence. A merge alone does not publish the app.
+
 ```quint
 type Surface = InVibeCloud | OnGitHub
 type Target = NewRepository | EmptyRepository | HasHistory | Unreachable
@@ -365,7 +426,18 @@ pure def alwaysMirrorNeedsRepository(p: Project): bool = p.mirrored implies hasR
 
 ### A builder can export an active project whenever they ask
 
-Nobody else can. Neither the mirror nor running work stands in its way.
+The default source archive includes every pushed branch and tag, the
+selected files and the checksum manifest. It uses the repository's clone
+operation and omits all hosted resources. This option remains available
+if an expected data snapshot cannot be verified. Only the Owner can
+request or download a complete project archive with production resources.
+Neither the mirror nor running work stands in the way.
+Offer the live commit by default and otherwise the newest pushed main, or
+the first pushed branch before main exists. Warn that the archive can
+contain production data. Remind the builder to push pending device edits.
+Gate the download again on the same person's current access, the active
+project, the signed artifact identifier, its expiration and the verified
+size and SHA-256 digest. Expire the link after ten minutes.
 
 ```quint
 pure def canExportProject(p: Project, by: Actor): bool = builds(by) and p.phase == Active
@@ -375,7 +447,13 @@ pure def exportProject(p: Project, by: Actor): Project =
 
 ### An export holds the repository, the data, the secrets' names, what needs another host and a deploy file, and leaves none of them out
 
-The repository comes with every branch. The data is a snapshot of
+The repository comes with every pushed branch and tag in a verified Git
+bundle, plus the selected source tree and a manifest with the commit,
+capture time, file sizes and SHA-256 digests. Mark unprovisioned resources
+explicitly. A static site with no managed data needs no dump. Never invent
+a dump for a provisioned resource. If an expected snapshot, repository or
+deployment file cannot be verified, identify what failed and withhold the
+download until a successful retry. The data is a snapshot of
 production taken when the export is made: each SQLite database as a SQL
 dump, each Postgres database as a `pg_dump` file, and each file store as its
 files under `data/`. The secrets come by name only, in `.env.example`, and
@@ -608,6 +686,11 @@ pure val emitProjectsStopPool: W::Wire = {
   name: "projectsStopPool", side: W::Emit, from: "projects",
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction", "restore", "restoreWithOrganization"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsImportChecks: W::Wire = {
+  name: "projectsImportChecks", side: W::Emit, from: "projects",
+  after: Set("provision"), to: "checks",
+  does: "arrive", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitProjectsStopChecks: W::Wire = {
   name: "projectsStopChecks", side: W::Emit, from: "projects",

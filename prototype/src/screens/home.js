@@ -22,10 +22,18 @@
   ];
 
   VC.css(`
-.public-body > .page.home { gap: clamp(2.25rem, 6vw, 3.5rem); padding-top: clamp(1.5rem, 6vw, 4.25rem); }
-.home-hero { width: 100%; max-width: 44rem; margin-inline: auto; display: flex; flex-direction: column; gap: 1.75rem; }
-.home-hero h1 { text-align: center; }
-.home-hero textarea { min-height: 6rem; font-size: 1rem; }
+.public-body > .page.home { max-width: 73.75rem; gap: clamp(3rem, 7vw, 6rem); padding-top: clamp(1.25rem, 3vw, 2.5rem); }
+.public-body:has(.home) { overflow-x: clip; }
+.home-hero { position: relative; isolation: isolate; }
+.home-hero slop-studio[view="orbit"] { position: absolute; inset: -2.5rem 0 0; pointer-events: none; z-index: -1; }
+slop-studio[view="showcase"] { position: relative; }
+.home-hero .composer { width: 100%; padding: 1rem; border-radius: calc(var(--radius) + 0.25rem); }
+.home-hero .composer-foot .btn { min-height: 2.75rem; font-weight: 700; }
+@media (min-width: 48rem) { .home-hero .composer { max-width: min(61%, 45rem); } }
+.home-hero { width: 100%; display: flex; flex-direction: column; gap: 2.25rem; }
+.home-hero h1 { font-size: clamp(2.5rem, 15vw, 7rem); line-height: 0.88; letter-spacing: -0.053em; font-weight: 800; text-transform: uppercase; }
+@media (min-width: 48rem) { .home-hero h1 { font-size: clamp(4rem, 8.78vw, 7.875rem); } }
+.home-hero textarea { min-height: 5rem; font-size: 1.125rem; }
 .home-agents { display: flex; flex-direction: column; align-items: center; gap: 0.625rem; }
 .home-agents-label { font-weight: 500; }
 .home-agent-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; width: 100%; }
@@ -99,11 +107,12 @@
     shell: "public", title: "", ownPrimary: true,
     render: (s) => `<div class="page home">
         <section class="home-hero">
-          <h1 class="display">What do you want to build?</h1>
-          ${ui.composer({ id: "home-prompt", model: "ui.prompt", attachments: "ui.promptAttachments", attachmentError: "ui.promptAttachmentError", label: "What do you want to build?", placeholder: "A booking page for my yoga studio with class passes", verb: "Start", submit: "home-start" })}
-          ${agentDeeplinks()}
+          <slop-studio view="orbit"></slop-studio><h1 class="display">What will<br>you <span class="tone-brand">build?</span></h1>
+          ${ui.composer({ id: "home-prompt", model: "ui.prompt", attachments: "ui.promptAttachments", attachmentError: "ui.promptAttachmentError", label: "What do you want to build?", placeholder: "Describe the app you want to build…", verb: "Start", submit: "home-start" })}
         </section>
         ${recentProjects(s)}
+        <slop-studio view="showcase"></slop-studio>
+        ${agentDeeplinks()}
       </div>`,
   });
 

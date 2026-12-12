@@ -1,4 +1,5 @@
 export { commands } from "./commands/index.ts";
+export { snapshotHost } from "./commands/snapshots.ts";
 export {
   defineCommand,
   defineLazyCommand,

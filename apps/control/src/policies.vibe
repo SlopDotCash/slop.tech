@@ -83,13 +83,14 @@ export function generationAdmission(cells: WorkCells): GenerationAdmission {
 }
 
 export function projectAdmission(cells: WorkCells): ProjectAdmission {
-  return ({ org, project }, operation, person, owner) => effect {
+  return ({ org, project }, operation, person, owner, localMerge) => effect {
     const result = try Effect.exit(effect {
       const frame = try cells.read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
       const state = parseProject(frame?.state)
       if (!state) return "unavailable" as const
       if (state.phase === "Provisioning") return "provisioning" as const
       if (state.phase !== "Active") return "inactive" as const
+      if (localMerge === "merge" && state.mirrored) return "mirrored" as const
       return try queuedWork(cells, org, project, operation, person, owner)
     })
     return Exit.isSuccess(result) ? result.value : "unavailable" as const

@@ -364,6 +364,7 @@
 
   let painted = null;
   VC.tick((s) => {
+    if (!s.me.signedIn) return;
     const b = s.billing;
     settle(s);
     const back = walletCheck(s);

@@ -1,0 +1,198 @@
+// spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"
+import { cellName, ids } from "@vc/kit"
+import { isPaid } from "../../gen/billing__prices.ts"
+import { type Access, accessTo, admits, type Can, enabled, type Event, initial, linkAccess, type Part, type Sender, type Sharing, shareOf, step } from "../../gen/review.ts"
+import { type AccountKept, frameEvent, isRecord, json, type Person, text } from "./accountTwin.ts"
+import type { Done } from "./designTwin.vibe"
+
+type Designed = (tool: string, input: Record<string, unknown>) => Done | undefined
+
+export interface ReportKept {
+  readonly entry: string
+  readonly org: string
+  readonly project: string
+  readonly part: Part
+  readonly why: string
+  readonly who: string
+  readonly at: number
+}
+
+export interface ShareKept {
+  sharing: Record<string, Sharing>
+  reports: Array<ReportKept>
+}
+
+interface Shared {
+  readonly org: string
+  readonly project: string
+  readonly name: string
+  readonly phase: string
+  readonly changedAt: number
+}
+
+export interface Visitor {
+  readonly link: string
+  readonly name: string
+  readonly project: Shared
+}
+
+export type Role = "Owner" | "Editor" | "Viewer"
+
+type Here = { readonly kind: "Person"; readonly person: string; readonly name: string } | { readonly kind: "Visitor"; readonly name: string }
+
+interface Kept extends AccountKept, ShareKept {
+  projects: Array<Shared>
+}
+
+interface Clock {
+  readonly now: () => number
+  readonly next: () => number
+  readonly save: () => void
+  readonly tell: (sub: string, text: string) => void
+}
+
+const parts: ReadonlyArray<Part> = ["Design", "AppPreview"]
+
+const tools: Readonly<Record<string, Event["type"]>> = {
+  review_choose: "choose",
+  review_invite: "invite",
+  review_inviteViewer: "inviteViewer",
+  review_uninvite: "uninvite",
+  review_uninviteViewer: "uninviteViewer",
+  review_report: "report",
+  review_takeDown: "takeDown",
+  review_putBack: "putBack",
+}
+
+const partOf = (value: unknown): Part => (value === "AppPreview" ? "AppPreview" : "Design")
+
+const canOf = (value: unknown): Can => (value === "CanEdit" ? "CanEdit" : "CanView")
+
+export const projectSub = (p: { readonly org: string; readonly project: string }, area: string, key: string) => `${cellName({ kind: "project", org: p.org as never, project: p.project as never })}/${area}/${key}`
+
+export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, someone: (email: string) => Person) {
+  const sharingOf = (project: string): Sharing => kept.sharing[project] ?? initial
+  const live = (p: Shared) => p.phase !== "Deleted"
+  const teamsOf = (who: Person) => kept.teams.filter((t) => t.phase === "Active" && (t.owners.includes(who.id) || t.members.includes(who.id))).map((t) => t.org)
+  const planOf = (who: Person) => kept.accounts[who.id]?.plan ?? "Free"
+
+  const granted = (who: Person, p: Shared): Access => accessTo(sharingOf(p.project), "Design", [who.id, ...teamsOf(who)], planOf(who))
+
+  const roleOf = (who: Person, p: Shared): Role | undefined => {
+    if (p.org === who.org) return "Owner"
+    if (!live(p)) return undefined
+    const access = granted(who, p)
+    return access === "Edits" ? "Editor" : access === "Views" ? "Viewer" : undefined
+  }
+
+  const visitorOf = (headers: Headers): Visitor | undefined => {
+    const link = headers.get("x-review-link") ?? ""
+    if (link === "") return undefined
+    const project = kept.projects.find((p) => live(p) && sharingOf(p.project).design.link === link && linkAccess(sharingOf(p.project), "Design", link) !== "Closed")
+    return project === undefined ? undefined : { link, name: (headers.get("x-reviewer-name") ?? "").trim().slice(0, 60), project }
+  }
+
+  const sharedRows = (who: Person) =>
+    kept.projects.flatMap((p) => {
+      if (p.org === who.org || !live(p)) return []
+      const sharing = sharingOf(p.project)
+      const mine = [who.id, ...teamsOf(who)]
+      const can: Can | undefined = sharing.design.editors.some((g) => mine.includes(g)) ? "CanEdit" : granted(who, p) === "Closed" ? undefined : "CanView"
+      const owner = kept.people.find((each) => each.org === p.org)
+      return can === undefined ? [] : [{ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, owner: owner?.name ?? "", access: can }]
+    })
+
+  const granteeRows = (p: Shared) =>
+    parts.flatMap((part) => {
+      const share = shareOf(sharingOf(p.project), part)
+      const row = (grantee: string, can: Can) => {
+        const team = kept.teams.find((t) => t.org === grantee)
+        if (team !== undefined) return { part, grantee, can, kind: "Team", name: team.name, members: team.owners.length + team.members.length }
+        const person = kept.people.find((each) => each.id === grantee)
+        const account = person !== undefined && kept.accounts[person.id] !== undefined
+        return { part, grantee, can, kind: "Person", name: account ? person.name : "", address: person?.email ?? "", account, needsPlan: can === "CanEdit" && !(person !== undefined && isPaid(planOf(person))) }
+      }
+      return [...share.editors.map((g) => row(g, "CanEdit")), ...share.viewers.map((g) => row(g, "CanView"))]
+    })
+
+  const tellShared = () => {
+    for (const each of kept.people) tell(`list:${each.id}:shared`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "shared", updatedAt: now() })}\n\n`)
+  }
+
+  const granteeOf = (input: Record<string, unknown>, who: Person): string | undefined => {
+    const email = text(input.email).trim().toLowerCase()
+    if (email !== "") return someone(email).id
+    const team = text(input.grantee)
+    return teamsOf(who).includes(team) ? team : undefined
+  }
+
+  const reviewTool = (tool: string, input: Record<string, unknown>, by: Sender, who: Person | undefined, p: Shared) => {
+    const type = tools[tool]
+    if (type === undefined) return tool === "review_readSharing" && by !== "Visitor" ? { value: sharingOf(p.project), seq: 0 } : undefined
+    const part = partOf(input.part)
+    const link = shareOf(sharingOf(p.project), part).link || `link_${ids.make("IdemKey").slice(-26)}`
+    const grantee = type === "invite" || type === "inviteViewer" ? (who === undefined ? undefined : granteeOf(input, who)) : text(input.grantee)
+    const event: Event | undefined =
+      type === "choose" ? { type, part, audience: input.audience === "Anyone" ? "Anyone" : input.audience === "Invited" ? "Invited" : "OnlyMe", link }
+      : type === "invite" ? (grantee === undefined ? undefined : { type, part, grantee, can: canOf(input.can), link })
+      : type === "inviteViewer" ? (grantee === undefined ? undefined : { type, part, grantee, link })
+      : type === "uninvite" || type === "uninviteViewer" ? { type, part, grantee: grantee ?? "" }
+      : type === "putBack" ? { type, part }
+      : { type, part, why: text(input.why).trim() }
+    const allowed: ReadonlyArray<Sender> = admits[type]
+    if (event === undefined || !allowed.includes(by) || !enabled(sharingOf(p.project), event, by)) return undefined
+    kept.sharing[p.project] = step(sharingOf(p.project), event, by)
+    if (event.type === "report") kept.reports.push({ entry: ids.make("IdemKey"), org: p.org, project: p.project, part, why: event.why, who: who === undefined ? "visitor" : `person:${who.id}`, at: now() })
+    save()
+    tellShared()
+    return { value: kept.sharing[p.project], seq: next() }
+  }
+
+  const present = new Map<string, Array<{ readonly key: symbol; readonly here: Here }>>()
+
+  const presenceFrame = (sub: string) => frameEvent(next(), (present.get(sub) ?? []).map((each) => each.here))
+
+  const arrive = (sub: string, here: Here) => {
+    const key = Symbol(here.name)
+    present.set(sub, [...(present.get(sub) ?? []), { key, here }])
+    tell(sub, presenceFrame(sub))
+    return {
+      first: presenceFrame(sub),
+      leave: () => {
+        present.set(sub, (present.get(sub) ?? []).filter((each) => each.key !== key))
+        tell(sub, presenceFrame(sub))
+      },
+    }
+  }
+
+  const hereOf = (who: Person | Visitor): Here => ("id" in who ? { kind: "Person", person: who.id, name: who.name } : { kind: "Visitor", name: who.name })
+
+  const lists = (url: URL, who: Person): Response | undefined => {
+    if (url.pathname === "/api/v1/lists/shared") return json({ kind: "shared", person: who.id, items: sharedRows(who).toSorted((a, b) => b.changedAt - a.changedAt), limit: 200, offset: 0 })
+    if (url.pathname !== "/api/v1/lists/grantees") return undefined
+    const p = kept.projects.find((each) => each.org === url.searchParams.get("org") && each.project === url.searchParams.get("project"))
+    const role = p === undefined ? undefined : roleOf(who, p)
+    if (p === undefined || role === undefined || role === "Viewer") return json({ error: "forbidden" }, 403)
+    return json({ kind: "grantees", items: granteeRows(p) })
+  }
+
+  const visitorTool = (tool: string, input: Record<string, unknown>, visitor: Visitor, designed: Designed): Done | undefined => {
+    const p = visitor.project
+    if (text(input.org) !== p.org || text(input.project) !== p.project) return undefined
+    if (tool === "review_report") return input.part === "Design" ? reviewTool(tool, input, "Visitor", undefined, p) : undefined
+    if (tool === "projects_readProject") return { value: { phase: p.phase }, seq: 0 }
+    if (tool !== "design_readDocument" && tool !== "design_readScreen" && tool !== "design_comment") return undefined
+    const done = designed(tool, input)
+    return done !== undefined && isRecord(done.value) && Array.isArray(done.value.comments) ? { ...done, value: { ...done.value, comments: done.value.comments.filter((c) => isRecord(c) && c.visitor === true) } } : done
+  }
+
+  const visitorReply = (name: string, body: unknown, visitor: Visitor, designed: Designed, changed: () => void) => {
+    if (name === "design_comment" && visitor.name === "") return json({ kind: "refused", why: { kind: "Rejected", event: name } }, 409)
+    const done = visitorTool(name, isRecord(body) ? body : {}, visitor, designed)
+    if (done === undefined) return json({ kind: "refused", why: { kind: "NotPermitted", needs: "permission" } }, 403)
+    if (name !== "design_readDocument" && name !== "design_readScreen") changed()
+    return json({ kind: "done", ...done })
+  }
+
+  return { roleOf, visitorOf, visitorReply, reviewTool, lists, arrive, hereOf, tellShared }
+}

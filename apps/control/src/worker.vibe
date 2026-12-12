@@ -1,9 +1,8 @@
 // spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
 import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer, stripeLivemode } from "@vc/billing"
-import { builderPerson } from "@vc/kit"
-import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, cellName, ids, parseCellName } from "@vc/kit"
+import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, parseCellName, publicGitHubRepo } from "@vc/kit"
 import { marginOf, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
@@ -12,6 +11,7 @@ import { Credentials, MisnamedNeeds, StaffAudit, acting, edgeViewer, mayStepUp, 
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, type ListSubscription } from "./lists.vibe"
+import { downloadArchive, mirroredProject, acceptGitHubMerge, sourceHistory, sourceTool } from "./source.vibe"
 import { WalletStatus, interactiveWork, wholeOrg } from "./policies.vibe"
 
 export service AuthService {
@@ -365,6 +365,28 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
   return { status: 200, reply: { kind: "done" as const, value, seq: reply.seq } }
 }
 
+effect function verifyPublicImport(url: string) {
+  const config = try Effect.serviceOption(ProviderInputs)
+  if (Option.isNone(config)) return "unavailable"
+  const { github, artifacts } = config.value.endpoints
+  const source = /^http:\/\/(?:localhost|127\.0\.0\.1):[0-9]+\/github$/.test(github)
+    ? github + "/git/" + url.slice("https://github.com/".length)
+    : artifacts === "https://api.cloudflare.com" ? url : undefined
+  if (!source) return "unavailable"
+  const readHead = effect {
+    const request = HttpClientRequest.setHeader(HttpClientRequest.get(`${source}.git/info/refs?service=git-upload-pack`), "user-agent", "git/slop.tech")
+    const response = try HttpClient.execute(request)
+    if (response.status === 401 || response.status === 404) return "missing"
+    if (response.status !== 200) return "unavailable"
+    const refs = new Uint8Array(try response.arrayBuffer)
+    return advertisedCommit(refs, "HEAD") ? "ready" : "missing"
+  }
+  return (readHead
+    |> Effect.provideService(%, FetchHttpClient.RequestInit, { redirect: "manual" })
+    |> Effect.provide(%, FetchHttpClient.layer)
+    |> Effect.timeout(%, "10 seconds")) catch () => "unavailable"
+}
+
 const FeeReceipt = Schema.Struct({ fee: Schema.Literals(["Quoted", "Accepted"]), feeCost: Schema.Int })
 
 effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown, evidence: Evidence, idem: IdemKey, url: URL) {
@@ -402,7 +424,33 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     return { status: 409, reply: refused({ kind: "NoLease" }) }
   }
   if (name === "identity_openSupportView") return try openSupportView(at.cell, who.value, raw, idem)
-  const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
+  if ((name === "chat_mergeThread" || name === "chat_mergeReady" || name === "chat_setAutoMerge") && (try mirroredProject(at.cell))) {
+    return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Merge the pull request on GitHub while this project is mirrored." }) }
+  }
+  if (name === "projects_exportProject" || name === "projects_startMirror") {
+    const handled = try Effect.result(sourceTool(name, raw, who.value, subjectOf(evidence), idem))
+    if (Result.isFailure(handled)) return { status: 409, reply: refused({ kind: "NotAnInput", issues: handled.failure }) }
+    const reply = handled.success
+    return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
+  }
+  const cells = try Cells
+  if (name === "projects_create" && isRecord(input.value) && typeof input.value.importRepo === "string") {
+    const source = publicGitHubRepo(input.value.importRepo)
+    if (!source || input.value.origin !== "Imported") {
+      return { status: 400, reply: refused({ kind: "NotAnInput", issues: "Enter a public GitHub repository URL or owner/repository." }) }
+    }
+    const current = try cells.read(at.cell, "projects", at.key, who.value)
+    if (!current?.seq) {
+      const access = try verifyPublicImport(source)
+      if (access !== "ready") return {
+        status: access === "missing" ? 400 : 503,
+        reply: refused({ kind: "NotAnInput", issues: access === "missing"
+          ? "Check that the GitHub repository is public and has at least one commit."
+          : "Could not reach GitHub. Try again in a moment." }),
+      }
+    }
+  }
+  const reply = try cells.command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
   if ((name === "identity_restore" || name === "identity_reinstate") && reply.kind === "done" && at.cell.kind === "org") {
     const auth = try Effect.serviceOption(AuthService)
     const project = Option.getOrUndefined(auth)?.projectRoster
@@ -683,6 +731,11 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
     return json({ error: "unsigned" }, 401)
   }
   const events = verified.success
+  if (vendor === "github" && events.some(event => event.type === "projects.github.pull_request")) {
+    const applied = try Effect.result(acceptGitHubMerge(bytes))
+    if (Result.isFailure(applied)) return json({ error: applied.failure }, 409)
+    return json({ accepted: applied.success ? 1 : 0 })
+  }
   const delivery = try promise(() => digest(vendor, bytes))
   for (const [index, event] of events.entries()) {
     const receipt = event.receipt === undefined ? undefined : `${vendor}/${event.receipt}`
@@ -710,6 +763,13 @@ effect function gitSmartRoute(edge: Edge, matched: ReadonlyArray<string>) {
   return try handleGitSmartHttp(edge.request, edge.url, evidence, subjectOf(evidence), rawOrg, rawProject, rest)
 }
 
+effect function sourceRoute(edge: Edge) {
+  const evidence = try signedIn(edge)
+  if (evidence === undefined) return unauthorized(edge.url)
+  if (edge.request.method === "GET") return try downloadArchive(edge.url, evidence, subjectOf(evidence))
+  return try sourceHistory(try body(edge), evidence, subjectOf(evidence))
+}
+
 effect function gitRepoTokenRoute(edge: Edge) {
   const evidence = try signedIn(edge)
   if (evidence === undefined) return unauthorized(edge.url)
@@ -727,6 +787,8 @@ export const routes: ReadonlyArray<Route> = [
   { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
   { method: "POST", under: "api", path: /^\/v1\/tools\/([^/]+)$/, answer: (edge, matched) => runTool(edge, matched) },
   { method: "GET", under: "api", path: /^\/v1\/lists\/([^/]+)$/, answer: (edge, matched) => listReadModel(edge, matched) },
+  { method: "GET", under: "api", path: /^\/v1\/git\/archive$/, answer: (edge) => sourceRoute(edge) },
+  { method: "POST", under: "api", path: /^\/v1\/git\/history$/, answer: (edge) => sourceRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/repo-token$/, answer: (edge) => gitRepoTokenRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/pushed$/, answer: (edge) => gitDirectPushedRoute(edge) },
   { method: "POST", under: "mcp", path: /^$/, answer: (edge) => mcp(edge) },

@@ -49,3 +49,4 @@ export type {
   ThreadTurnKind,
   ThreadTurnRole,
 } from "./scaffold.ts"
+export { archivePath, repositoryCommand } from "./repository.vibe"

@@ -1,13 +1,15 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { BuildOwnerSchema, CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
-import type { AreaModule, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, RevisionChecks, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
+import type { AreaModule, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
   acceptContainersReportRevisionChecks,
   acceptChatDiscardChecks,
   acceptChatHandInChecks,
   acceptIdentityStopChecks,
+  acceptProjectsImportChecks,
   acceptProjectsStopChecks,
+  canRepairSource,
   emitChecksFailSwarm,
   emitChecksBuildRevision,
   emitChecksFinalSwarm,
@@ -241,6 +243,45 @@ effect function recordLatestPointer(thread: string, runKey: InstanceKey) {
   )
 }
 
+const stageGuidance: Readonly<Record<Stage, string>> = {
+  Restore: "Dependencies could not be installed. Check the package versions and lockfile.",
+  Generate: "The plan could not generate the app model. Check the edited requirements and their references.",
+  Model: "The model is invalid. Check that every action has a defined state and rule.",
+  Simulate: "A simulated user journey broke a rule. Reproduce it and fix the transition that allowed it.",
+  Replay: "The app behaved differently from the plan. Replay the failing journey and compare the resulting states.",
+  Types: "Parts of the app disagree on the data they exchange. Check the changed fields and their callers.",
+  Proofs: "A rule could not be verified. Review the failing case and prove the rule still holds.",
+  Tests: "A test failed. Reproduce the failing scenario, fix the behavior and run it again.",
+  Exploration: "The browser could not complete a journey. Check the initial page, controls and navigation.",
+  Preview: "The site could not be built. Check the web build and verify its output includes index.html.",
+}
+
+const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
+  unsupportedToolchain: "This Vibestack version is unavailable on the build machine. Pin a supported release.",
+  staleLockfile: "The dependency list and lockfile disagree. Regenerate the lockfile with pnpm and include it in the revision.",
+  missingDependency: "An imported module is missing. Check the import path and declare the dependency in the workspace that uses it.",
+  network: "A network request was blocked during the build. Check the dependency source and use an approved service.",
+  timeout: "The check reached its time limit. Look for a stalled task or a test waiting for an unavailable service.",
+  invalidReport: "The verifier did not return a complete result. Check the Vibestack version and rerun verification.",
+  invalidArtifact: "The preview bundle is incomplete or belongs to a different revision. Rebuild from the current commit.",
+  incompatibleTypes: "A value does not match its expected type. Check changed fields where the app passes data between modules.",
+  unproved: "A proof obligation remains open. Fix the failing case or complete the proof before publishing.",
+  staleSpec: "The saved requirements changed. Review the revised rules and refresh the verified specification.",
+}
+
+function failureGuidance(stage: Stage, report?: RevisionChecks) {
+  const outcome = report?.outcome
+  const issue = outcome?.kind === "failed" && "issue" in outcome ? outcome.issue : undefined
+  const started = outcome?.kind === "failed" && outcome.failedSeconds > 0
+  const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes"
+  return {
+    diagnostic: issue ? issueGuidance[issue] : started
+      ? stageGuidance[stage]
+      : "The build machine could not complete the checks. Retry the build before changing the app.",
+    repairable: canRepairSource(stage, started, sourceFailure),
+  }
+}
+
 effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unknown) {
   const store = try CellStore
   const source = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
@@ -287,7 +328,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
         ...(stages[failedStage] ?? {}),
         cached: false,
         secs: outcome.failedSeconds,
-        ...(outcome.failedSeconds === 0 ? { log: "The build machine could not complete the checks. Push a new revision to try again." } : {}),
+        log: failureGuidance(failedStage, report.value).diagnostic,
       }
     }
   }
@@ -561,11 +602,16 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
   },
 }
 
-const openFailureJob = {
+const openFailureJob: Job<ChecksEvent, Run> = {
   name: "checks_open_failure",
   when: (accepted: Run, event: ChecksEvent) =>
     accepted.result === "Failed" && !accepted.opened && (event.type === "failStage" || event.type === "reportRevisionChecks"),
-  perform: () => Effect.succeed([{ type: "openInThread" as const }]),
+  prepare: ({ detail }) => Effect.succeed({
+    kind: "run" as const,
+    input: Option.getOrNull(Schema.decodeUnknownOption(RevisionChecksSchema)(detail)),
+  }),
+  perform: (_key, _run, _idem, { input }) => Effect.succeed({ events: [{ type: "openInThread" as const }], result: input }),
+  complete: (_key, _input, result) => Effect.succeed({ kind: "accepted" as const, detail: result }),
 }
 
 const collectLeasedChecks: Job<ChecksEvent, Run> = {
@@ -664,7 +710,7 @@ const checksEmits = [
     },
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, unknown, { readonly runKey: string; readonly threadId: ThreadId; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number }>(
+  emit<Run, unknown, { readonly runKey: string; readonly threadId: ThreadId; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number; readonly failedStage?: Stage; readonly diagnostic?: string; readonly repairable?: boolean }>(
     emitChecksResultChat,
     (after, _before, detail, key) => {
       if (after.trigger !== "Push" || (after.result !== "Passed" && !(after.result === "Failed" && after.opened))) return undefined
@@ -676,6 +722,10 @@ const checksEmits = [
         trigger: after.trigger,
         passed: after.result === "Passed",
         stage: upNext(after),
+        ...(after.result === "Failed" ? {
+          failedStage: upNext(after),
+          ...failureGuidance(upNext(after), Option.getOrUndefined(Schema.decodeUnknownOption(RevisionChecksSchema)(detail))),
+        } : {}),
         shows: after.shows,
         openedIn: after.openedIn,
         billed: after.billed,
@@ -788,6 +838,20 @@ effect function arriveRevision(source: typeof BuildRevision.Type, allowed?: (sou
   return [arrive]
 }
 
+const importedRevision = (allowed?: (source: SourceRevision) => boolean) => accept<ChecksEvent, unknown, SourceRevision | undefined, typeof BuildRevision.Type>(
+  acceptProjectsImportChecks,
+  BuildRevision,
+  (source, cause, key, target) => effect {
+    const from = cause.cell
+    if (target.kind !== "project" || target.org !== source.org || target.project !== source.project ||
+        from.kind !== "project" || cause.area !== "projects" || String(cause.key) !== from.project ||
+        from.org !== target.org || from.project !== target.project ||
+        key !== checksRunKey(source.ref, source.sha) || source.id !== pushId(source, source.ref, source.sha)) return []
+    return try arriveRevision(source, allowed)
+  },
+  () => checksSelf,
+)
+
 const revisionHandIn = (allowed: (source: SourceRevision) => boolean) => accept<ChecksEvent, unknown, SourceRevision | undefined, typeof ChatRevision.Type>(
   acceptChatHandInChecks,
   ChatRevision,
@@ -872,6 +936,7 @@ const announceThreadPush = emit<Run, unknown, { readonly thread: number; readonl
 )
 
 function checksArea(allowed?: (source: SourceRevision) => boolean): AreaModule<"checks"> {
+  const accepts = [...checksAccepts, importedRevision(allowed)]
   const managedHost = {
     ...checksHost,
     jobs: [collectLeasedChecks, openFailureJob],
@@ -881,7 +946,7 @@ function checksArea(allowed?: (source: SourceRevision) => boolean): AreaModule<"
     hosts: [allowed === undefined ? checksHost : managedHost],
     tools: readTool,
     emits: allowed === undefined ? checksEmits : [...checksEmits, announceThreadPush, announceNativeMainPush(allowed), requestLeasedRevision(allowed)],
-    accepts: allowed === undefined ? [...checksAccepts, standaloneHandIn] : [...checksAccepts, revisionHandIn(allowed), accept<ChecksEvent, unknown, RevisionChecks, RevisionChecks>(
+    accepts: allowed === undefined ? [...accepts, standaloneHandIn] : [...accepts, revisionHandIn(allowed), accept<ChecksEvent, unknown, RevisionChecks, RevisionChecks>(
       acceptContainersReportRevisionChecks,
       RevisionChecksSchema,
       (report) => {

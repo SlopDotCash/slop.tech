@@ -2,6 +2,7 @@
 import type { CellRef, OrgId, ProjectId } from "@vc/kit"
 import { cellName } from "@vc/kit"
 import { Cells } from "./cells.vibe"
+import { reconcileGitHub } from "./source.vibe"
 import { ListsService, type ListProjectionUpdate } from "./lists.vibe"
 
 export type SweepKind =
@@ -102,6 +103,7 @@ export effect function dispatchScheduled(
 }
 
 export type ControlQueuePayload =
+  | { readonly kind: "github_merge"; readonly delivery: unknown }
   | { readonly kind: "cron"; readonly sweep: SweepKind; readonly now: number; readonly targets?: ScheduledTargets }
   | { readonly kind: "list_projection"; readonly update: ListProjectionUpdate }
   | { readonly kind: "cell_event"; readonly cell: CellRef; readonly type: string; readonly body: unknown; readonly id: string }
@@ -121,7 +123,7 @@ export interface QueueDispatchSummary {
 function isControlPayload(value: unknown): value is ControlQueuePayload {
   if (typeof value !== "object" || value === null || !("kind" in value)) return false
   const kind = (value as { readonly kind?: unknown }).kind
-  return kind === "cron" || kind === "list_projection" || kind === "cell_event"
+  return kind === "github_merge" || kind === "cron" || kind === "list_projection" || kind === "cell_event"
 }
 
 error QueueStepFailed { cause: unknown }
@@ -141,6 +143,10 @@ export effect function dispatchQueue(
     }
     const payload = message.body
     const outcome = try Effect.result(effect {
+      if (payload.kind === "github_merge") {
+        try reconcileGitHub(payload.delivery)
+        return
+      }
       if (payload.kind === "cron") {
         try dispatchSweep(payload.sweep, payload.now, payload.targets)
         return

@@ -29,15 +29,32 @@ const sampleChat = {
       state: "review",
       harness: "Claude Code",
       where: "MacBook Air",
-      previewUrl: "t4.harbor.slop.example",
+      mode: "build",
+      buildState: {
+        phase: "checking",
+        currentStep: "Checking class pass checkout",
+        steps: [],
+        requirements: `## Class passes
+Members buy a ten-class pass for $120. The pass expires 90 days after activation.
+
+### Choose a pass
+Show the price, class count and expiry together. Choosing the pass opens checkout.
+
+### Sign the waiver
+Keep payment unavailable until the member accepts the current waiver. Remember the signed version and time.
+
+## Payment and activation
+### Activate a paid pass
+The payment service confirms the charge. Issue one pass per payment, even if confirmation arrives twice. A declined card returns to checkout with the waiver intact.
+
+### Check the balance
+A member sees their own classes and expiry. Staff can look up a pass at check-in. Record a redemption once and reject an expired or empty pass.
+
+## Remaining work
+Connect the payment provider and verify a duplicate confirmation against the membership service.`,
+      },
       diffFilename: "src/passes.ts",
       diff: "@@ -1,2 +1,3 @@\n export const passPrice = 120\n+export const classCount = 10\n+export const expiresDays = 90",
-      checkLog: "pnpm check: all green",
-      stages: [
-        { name: "Generate", state: "ok", secs: 2 },
-        { name: "Types", state: "ok", secs: 3 },
-        { name: "Tests", state: "ok", secs: 5 },
-      ],
       messages: [
         {
           id: "m1",
@@ -82,6 +99,8 @@ const scene: Readonly<Record<string, unknown>> = {
   "org:portlab/billing/": { spentCents: 1890, capCents: 5000, balanceCents: 0, month: "December", stop: { stopped: false, leftMinutes: 2472 } },
   "thread:tidewater/harbor/main/chat/": sampleChat,
   "thread:tidewater/harbor/t4/chat/": sampleChat,
+  "thread:tidewater/harbor/t5/chat/": sampleChat,
+  "thread:tidewater/harbor/t6/chat/": sampleChat,
 }
 
 const listed: Readonly<Record<string, unknown>> = {

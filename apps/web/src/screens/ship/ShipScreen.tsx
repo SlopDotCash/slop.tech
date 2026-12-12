@@ -6,10 +6,11 @@ import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
-import { to, type Where } from "../../shell/where.ts"
+import { href } from "../../routes.ts"
+import { studioThread, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
-import { emptyTarget, isTarget, shipOf, type ShipAct, targets, type TargetId } from "./frames.ts"
-import { DeviceSessions, NativeTarget } from "./NativeTarget.tsx"
+import { isTarget, shipOf, type ShipAct, targets, type TargetId } from "./frames.ts"
+import { DeviceSessions } from "./NativeTarget.tsx"
 import { PwaTarget, WebTarget } from "./WebTarget.tsx"
 
 export function ShipScreen({ where }: { readonly where: Where }) {
@@ -31,7 +32,8 @@ export function ShipScreen({ where }: { readonly where: Where }) {
       setBusy(false)
       if (outcome.kind === "failed" || outcome.value.kind === "refused") {
         const needsPasskey = outcome.kind === "ok" && outcome.value.kind === "refused" && outcome.value.why.kind === "NeedsBrowser"
-        toast({ title: needsPasskey ? "Approve with your passkey to continue" : "That did not go through", variant: needsPasskey ? "warning" : "danger" })
+        const message = outcome.kind === "ok" && outcome.value.kind === "refused" && outcome.value.why.kind === "NotAnInput" ? outcome.value.why.issues : "That did not go through"
+        toast({ title: needsPasskey ? "Approve with your passkey to continue" : message, variant: needsPasskey ? "warning" : "danger" })
         return false
       }
       toast({ title: message, variant: "success" })
@@ -44,23 +46,22 @@ export function ShipScreen({ where }: { readonly where: Where }) {
     if (target === "web") return projectId
       ? <WebTarget where={where} project={{ org: where.org, project: projectId }} web={frame?.web} act={act} canApprove={canApprove} canBuild={canBuild} />
       : <EmptyState title="Shipping is not set up for this project yet." />
+    if (target !== "pwa") return canBuild ? null : <EmptyState title="Build access is required to manage this platform." />
     if (live.kind === "waiting") return <EmptyState title="Loading shipping" />
     if (!frame) return <EmptyState title="Shipping is not set up for this project yet." />
-    if (target === "pwa") return <PwaTarget pwa={frame.pwa} act={act} canBuild={canBuild} />
-    const native = frame.targets.find((t) => t.id === target) ?? emptyTarget(target)
-    return <NativeTarget frame={native} name={name} act={act} canBuild={canBuild} canApprove={canApprove} />
+    return <PwaTarget pwa={frame.pwa} act={act} canBuild={canBuild} />
   }
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <Tabs className="gap-8" value={target} onValueChange={(next) => navigate(`${to.spine(where.org, projectId, "ship")}/${next}`)}>
+      <Tabs className="gap-8" value={target} onValueChange={(next) => navigate(href("/:org/:project/ship/:target?", { org: where.org, project: projectId, target: next }, { thread: studioThread(where), revision: where.route.query.get("revision") ?? undefined }))}>
         <TabsList aria-label="Destinations">
           {targets.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
         </TabsList>
         {targets.map(([id]) => (
           <TabsContent key={id} value={id} className="flex flex-col gap-8">
             {id === target ? body() : null}
-            {id === target && canBuild && projectId ? <DeviceSessions runtime={where.runtime} project={{ org: where.org, project: projectId }} target={target} act={act} /> : null}
+            {id === target && canBuild && projectId ? <DeviceSessions where={where} name={name} project={{ org: where.org, project: projectId }} target={target} act={act} /> : null}
           </TabsContent>
         ))}
       </Tabs>

@@ -139,7 +139,11 @@ export schema ProjectCellFrame {
   readonly running: number
   readonly waiting: number
   readonly mirrored: boolean
+  readonly githubRepo?: string
   readonly prompt?: string
+  readonly importRepo?: string
+  readonly importError?: string
+  readonly importRevision?: { readonly ref: string; readonly sha: string }
   readonly createdAt?: number
 }
 
@@ -174,6 +178,7 @@ export schema HostingPreviewRow {
   readonly scriptName?: string
   readonly sha?: string
   readonly previewUrl?: string
+  readonly lastGood?: { readonly sha: string; readonly previewUrl: string }
   readonly state: "Live" | "Lapsed" | "Building" | "Failed"
   readonly updatedAt?: number
 }
@@ -390,6 +395,8 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
   return {
     phase,
     currentStep: str(value.currentStep),
+    ...(value.listing !== undefined ? { listing: value.listing } : {}),
+    ...(typeof value.requirements === "string" ? { requirements: value.requirements } : {}),
     steps,
     ...(typeof value.containerId === "string" ? { containerId: value.containerId } : {}),
     ...(typeof value.sandboxId === "string" ? { sandboxId: value.sandboxId } : {}),
@@ -426,6 +433,9 @@ function walletCosts(raw: Record<string, unknown>, spent: number) {
 
 export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: ReadonlyArray<unknown>): unknown {
   if ("list" in watch || !isRecord(raw)) return raw
+  if (watch.area === "prd" && watch.key === "" && !Array.isArray(raw.sections)) {
+    return { sections: rows?.filter((row) => isRecord(row) && row.kind === "section") ?? [] }
+  }
   if (watch.area === "identity" && watch.schema === (OrgFrame as unknown)) {
     return {
       name: str(raw.name),
@@ -479,6 +489,10 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       }
     }
   }
+  if (watch.area === "projects" && watch.schema !== (ProjectCellFrame as unknown)) {
+    const meta = rows?.find((row) => isRecord(row) && row.kind === "project_meta")
+    return isRecord(meta) && typeof meta.githubRepo === "string" ? { ...raw, githubRepo: meta.githubRepo } : raw
+  }
   if (watch.area === "projects" && watch.schema === (ProjectCellFrame as unknown)) {
     const meta = rows?.find((row) => isRecord(row) && row.kind === "project_meta")
     const metaRec = isRecord(meta) ? meta : undefined
@@ -494,6 +508,11 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       running: num(raw.running),
       waiting: num(raw.waiting),
       mirrored: raw.mirrored === true,
+      ...(typeof metaRec?.importRepo === "string" ? { importRepo: metaRec.importRepo } : {}),
+      ...(typeof metaRec?.importError === "string" ? { importError: metaRec.importError } : {}),
+      ...(isRecord(metaRec?.importRevision) && typeof metaRec.importRevision.sha === "string" && typeof metaRec.importRevision.ref === "string"
+        ? { importRevision: { ref: metaRec.importRevision.ref, sha: metaRec.importRevision.sha } } : {}),
+      ...(typeof metaRec?.githubRepo === "string" ? { githubRepo: metaRec.githubRepo } : {}),
       ...(typeof metaRec?.prompt === "string" ? { prompt: metaRec.prompt } : {}),
       ...(typeof metaRec?.createdAt === "number" ? { createdAt: metaRec.createdAt } : {}),
     }
@@ -540,12 +559,17 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       if (typeof entry.thread !== "number" || !Number.isSafeInteger(entry.thread) || entry.thread < 1) return []
       const previewUrl = entry.state === "Live" && typeof entry.previewUrl === "string" && typeof entry.sha === "string" ? normalizePreviewUrl(entry.previewUrl, entry.sha) : undefined
       const state = entry.state === "Lapsed" || entry.state === "Building" ? entry.state : previewUrl ? "Live" : "Failed"
+      const previous = (entry.state === "Building" || entry.state === "Failed") && isRecord(entry.lastGood) ? entry.lastGood : undefined
+      const lastGood = previous && typeof previous.sha === "string" && typeof previous.previewUrl === "string" &&
+        previous.sha !== entry.sha && normalizePreviewUrl(previous.previewUrl, previous.sha)
+        ? { sha: previous.sha, previewUrl: previous.previewUrl } : undefined
       return [{
         thread: entry.thread,
         ...(typeof entry.threadId === "string" ? { threadId: entry.threadId } : {}),
         ...(typeof entry.scriptName === "string" ? { scriptName: entry.scriptName } : {}),
         ...(typeof entry.sha === "string" ? { sha: entry.sha } : {}),
         ...(previewUrl === undefined ? {} : { previewUrl }),
+        ...(lastGood ? { lastGood } : {}),
         state,
         ...(typeof entry.updatedAt === "number" ? { updatedAt: entry.updatedAt } : {}),
       }]

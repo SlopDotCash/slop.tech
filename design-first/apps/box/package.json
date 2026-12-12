@@ -1,0 +1,38 @@
+{
+  "name": "@vc/box",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "vc-box": "./bin/vc-box"
+  },
+  "scripts": {
+    "typecheck": "vibelang --noEmit -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "effect": "catalog:",
+    "vibelang-runtime": "catalog:",
+    "@vc/kit": "workspace:*",
+    "@vc/containers": "workspace:*",
+    "@vc/checks": "workspace:*",
+    "@vc/cache": "workspace:*",
+    "@effect/platform-node": "catalog:",
+    "vibelang": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@repo/cli": "workspace:*",
+    "@types/node": "catalog:",
+    "@vc/control": "workspace:*",
+    "@vc/harness": "workspace:*",
+    "@vc/identity": "workspace:*",
+    "@vc/models": "workspace:*",
+    "@vc/twins": "workspace:*",
+    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-0.3.5.tgz",
+    "vitest": "catalog:"
+  }
+}

@@ -6,11 +6,14 @@ import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
+import { nativeTarget } from "./native-target.ts"
 import { App } from "../src/App.tsx"
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
 import { makeHttpSession } from "../src/session.vibe"
 import { makeHttpTransport, setConnectionState } from "../src/transport.vibe"
+
+await import("../src/Workspace.tsx")
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
@@ -174,6 +177,9 @@ function makeServer(options: ServerOptions = {}) {
         },
       ],
     },
+    "project:tidewater/harbor/builds/android": { platform: "Android", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
+    "project:tidewater/harbor/builds/macos": { platform: "MacOs", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
+    "project:tidewater/harbor/builds/linux": { platform: "Linux", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/builds/ios": { added: true, platform: "Ios", device: "Live", idle: 480, keptRecordings: 1, paused: false },
     "project:tidewater/harbor/builds/windows": { added: true, platform: "Windows", device: "Live", idle: 10, keptRecordings: 1, paused: false },
     "person:mara/agents/": {
@@ -287,7 +293,7 @@ function makeServer(options: ServerOptions = {}) {
         const metadata = key === "windows"
           ? { org, project, key: "macos", activeDeviceSessionId: "mac-2", lastRecordingUrl: "https://r2.slop.example/rec-2.mp4" }
           : { org, project, key, activeDeviceSessionId: "sim-1", lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" }
-        return jsonResponse({ kind: "done", seq: 1, value: { state, platform: target, deviceAvailable: true, metadata } })
+        return jsonResponse({ kind: "done", seq: 1, value: { ...nativeTarget(key, target, state, metadata), deviceAvailable: true } })
       }
 
       if (tool === "hosting_readHosting") {
@@ -339,7 +345,7 @@ function makeServer(options: ServerOptions = {}) {
           },
         })
       }
-      if (tool === "prd_writeStory") return jsonResponse({ kind: "done", seq: 1, value: { thread: "t-prd" } })
+      if (tool === "prd_sendToAgent") return jsonResponse({ kind: "done", seq: 1, value: { thread: "t-prd" } })
       if (tool === "review_sendToAgent") return jsonResponse({ kind: "done", seq: 1, value: { thread: "t-rev" } })
       return jsonResponse({ kind: "done", seq: toolCalls.length, value: { ok: true } })
     }
@@ -423,7 +429,7 @@ const clickByText = (label: string) => {
   act(() => el.click())
 }
 
-it(`PRD screen edits sections, shows bidirectional links, drift badges, rule status counts, Quint viewer, and spawns a Write the story thread (spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds")`, async () => {
+it(`PRD screen edits sections, shows bidirectional links, drift badges, rule status counts, Quint viewer, and sends an existing story to its update thread (spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds")`, async () => {
   const page = mountApp("/tidewater/harbor/prd/deposits?story=s4")
   await page.shows("Deposits and refunds")
   await page.shows("PRD ahead")
@@ -444,8 +450,8 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_editPrd")))
   await page.shows("Saved Deposits and refunds")
 
-  clickByText("Write the story")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_writeStory")))
+  clickByText("Update story")
+  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_sendToAgent" && typeof c.input === "object" && c.input !== null && "id" in c.input && c.input.id === 4)))
   await page.close()
 })
 
@@ -491,7 +497,7 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await ended.close()
 })
 
-it(`Ship screen covers all 6 targets (Web, PWA, iOS, Android, macOS, Windows), domains, Railway quote, keys upload, and device sessions (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
+it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Linux), domains, Railway quote, keys upload, and device sessions (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
   const web = mountApp("/tidewater/harbor/ship/web")
   await web.shows("tenant.slop.tech")
   assert.strictEqual(document.querySelector<HTMLAnchorElement>('a[href*="/_slop/preview/"]')?.href, `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"b".repeat(40)}/`)
@@ -507,8 +513,9 @@ it(`Ship screen covers all 6 targets (Web, PWA, iOS, Android, macOS, Windows), d
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Deploy")))
 
   clickByText("Roll back")
-  await vi.waitFor(() => assert.isTrue(web.server.toolCalls.some((c) => c.tool === "hosting_rollBack")))
-  await web.shows("Rolled back to v11")
+  await vi.waitFor(() => assert.deepStrictEqual(web.server.toolCalls.find((c) => c.tool === "hosting_rollBack")?.input,
+    { org: "tidewater", project: "harbor", version: 11, current: 12 }))
+  await web.shows("Requested v11. Customer data stays unchanged.")
 
   clickByText("PWA")
   await web.shows("Not installable yet")
@@ -531,9 +538,13 @@ it(`Ship screen covers all 6 targets (Web, PWA, iOS, Android, macOS, Windows), d
   clickByText("Release download")
   await vi.waitFor(() => assert.isTrue(web.server.toolCalls.some((c) => c.tool === "builds_publishDownload")))
 
+  clickByText("Linux")
+  await web.shows("Submit to Snap Store")
+  await web.shows("Try on Linux")
+
   clickByText("Windows")
-  await web.shows("https://releases.slop.example/harbor/windows/latest.json")
   await web.shows("Could not verify this device session")
+  assert.isFalse(document.body.textContent.includes("https://releases.slop.example/harbor/windows/latest.json"))
   assert.isNull(document.querySelector('a[href="https://r2.slop.example/rec-2.mp4"]'))
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Stop"))
   await web.close()

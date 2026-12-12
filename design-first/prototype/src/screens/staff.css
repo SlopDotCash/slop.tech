@@ -1,0 +1,47 @@
+/* The staff console: its own bar over six places, outside the customer product. */
+.staff-mark { padding-left: 0.75rem; border-left: 1px solid var(--border); color: var(--muted-foreground); font-size: 0.8125rem; }
+.staff .view > .page { max-width: 60rem; gap: 1.5rem; }
+.staff-label { font-size: 0.8125rem; font-weight: 500; letter-spacing: 0; color: var(--muted-foreground); }
+.staff-none { padding: 2.5rem 1rem; text-align: center; }
+.staff-find .input { padding: 0.625rem 0.875rem; font-size: 1rem; }
+.staff-head { padding-top: 0.25rem; }
+.staff-trace { max-width: 26rem; }
+.staff-trace .clip { font-family: var(--mono); }
+
+.list > .staff-row { display: grid; align-items: center; gap: 0.75rem; }
+.staff-row.is-person { grid-template-columns: auto minmax(0, 1.5fr) minmax(0, 0.7fr) minmax(0, 1fr); }
+.staff-row.is-project { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.staff-row.is-trace { grid-template-columns: auto minmax(0, 1.6fr) minmax(0, 1fr) auto; }
+.staff-row.is-share, .staff-row.is-log { grid-template-columns: auto minmax(0, 1fr) auto; }
+.staff-row.is-failed { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 0.7fr); align-items: start; }
+.staff-row.is-failed > .dot { margin-top: 0.4rem; }
+.staff-row.is-down { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.staff-calls { display: flex; align-items: center; gap: 0.625rem; min-width: 0; }
+.staff-calls > .meter { flex: 1 1 auto; }
+.staff-app { min-width: 0; }
+
+.staff-why { max-width: 34rem; }
+.staff-why > .seg { align-self: flex-start; }
+.staff-pre { max-height: 20rem; overflow: auto; }
+.staff-log td { padding-block: 0.375rem; font-size: 0.8125rem; vertical-align: top; }
+.staff-log tr:first-child td { border-top: 0; }
+.staff-log td:first-child { width: 5.5rem; }
+.staff-log td:nth-child(2) { width: 8rem; }
+.staff-stages { display: grid; gap: 1rem; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+.staff-step > .dot { margin-top: 0.4rem; }
+.staff-bar { width: 7rem; }
+
+.staff-report { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 1rem; align-items: start; }
+.staff-quote { margin: 0; padding-left: 0.75rem; border-left: 2px solid var(--border); }
+.staff-add { max-width: 30rem; }
+.staff-names { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0 1.5rem; padding: 0.5rem 0.5rem 0.5rem 1rem; }
+
+@media (max-width: 40rem) {
+  .staff-wide, .staff-row .staff-calls, .staff-row .staff-side { display: none; }
+  .staff-row.is-person, .staff-row.is-trace, .staff-row.is-down { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .staff-row.is-project { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; }
+  .staff-row.is-failed { grid-template-columns: auto minmax(0, 1fr); }
+  .staff-row.is-failed > .staff-when { grid-column: 2; }
+  .staff-stages, .staff-report { grid-template-columns: minmax(0, 1fr); }
+  .staff-report > .thumb { max-width: 16rem; }
+}

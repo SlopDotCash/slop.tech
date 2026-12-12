@@ -1,0 +1,308 @@
+// spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/hosting/index.md, "Story: Open the preview"
+import { assert, it } from "@effect/vitest"
+import { defineArea, host, ids } from "@vc/kit"
+import type { CellRef, GenMachine, InstanceKey, OrgId } from "@vc/kit"
+import { twinNames } from "@vc/twins"
+import { bindWorker, fullTwinLayer, inStack } from "../src/index.ts"
+import { memberOf } from "./session.auth.vibe"
+
+module node {
+  import { createHmac, timingSafeEqual } from "node:crypto"
+  import type { StackExecutionContext } from "../src/index.ts"
+
+  /** @throws {never} */
+  export function hmacHex(secret: string, body: Uint8Array | string): string {
+    return createHmac("sha256", secret).update(body).digest("hex")
+  }
+
+  /** @throws {never} */
+  export function sameHex(a: string, b: string): boolean {
+    const left = Buffer.from(a)
+    const right = Buffer.from(b)
+    return left.length === right.length && timingSafeEqual(left, right)
+  }
+
+  /** @throws {never} */
+  export function verifyStripeHmac(secret: string, headers: Headers, body: Uint8Array): { readonly ok: boolean; readonly orgId?: string; readonly type?: string } {
+    const headerVal = headers.get("stripe-signature") ?? ""
+    const parts = Object.fromEntries(headerVal.split(",").map((p) => p.split("=") as [string, string]))
+    const ts = parts["t"] ?? ""
+    const v1 = parts["v1"] ?? ""
+    if (ts === "" || v1 === "") return { ok: false }
+    const expected = hmacHex(secret, `${ts}.${Buffer.from(body).toString("utf8")}`)
+    if (!sameHex(v1, expected)) return { ok: false }
+    try {
+      const parsed = JSON.parse(Buffer.from(body).toString("utf8")) as { readonly type?: string; readonly data?: { readonly object?: { readonly metadata?: { readonly orgId?: string } } } }
+      return { ok: true, orgId: parsed.data?.object?.metadata?.orgId, type: parsed.type ?? "unknown" }
+    } catch {
+      return { ok: false }
+    }
+  }
+
+  export interface DispatchProbe {
+    readonly worker: { readonly fetch: (request: Request, env: { readonly now: () => number }, ctx: StackExecutionContext) => Promise<Response> }
+    readonly metered: Array<{ readonly host: string; readonly status: number; readonly at: number }>
+  }
+
+  /** @throws {never} */
+  export function makeDispatchProbe(): DispatchProbe {
+    const metered: Array<{ readonly host: string; readonly status: number; readonly at: number }> = []
+    return {
+      metered,
+      worker: {
+        fetch: (request, env, ctx) => {
+          const host = request.headers.get("host") ?? ""
+          const at = env.now()
+          ctx.waitUntil(
+            Promise.resolve().then(() => {
+              metered.push({ host, status: 200, at })
+            }),
+          )
+          return Promise.resolve(
+            new Response(JSON.stringify({ host, at, path: new URL(request.url).pathname }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          )
+        },
+      },
+    }
+  }
+
+  /** @throws {never} */
+  export function makeControlProbe(): (request: Request, ctx: StackExecutionContext) => Promise<Response> {
+    return (request) => {
+      const path = new URL(request.url).pathname
+      if (path === "/api/v1/health") {
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, service: "control" }), { status: 200, headers: { "content-type": "application/json" } }))
+      }
+      return Promise.resolve(new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { "content-type": "application/json" } }))
+    }
+  }
+
+  /** @throws {never} */
+  export function makeCacheProbe(): (request: Request, ctx: StackExecutionContext) => Promise<Response> {
+    const blobs = new Map<string, Uint8Array>()
+    return async (request) => {
+      const key = new URL(request.url).pathname
+      if (request.method === "PUT") {
+        const bytes = new Uint8Array(await request.arrayBuffer())
+        blobs.set(key, bytes)
+        return new Response(JSON.stringify({ stored: bytes.byteLength }), { status: 201, headers: { "content-type": "application/json" } })
+      }
+      const found = blobs.get(key)
+      if (found === undefined) return new Response("miss", { status: 404 })
+      return new Response(Buffer.from(found), { status: 200, headers: { "content-type": "application/octet-stream" } })
+    }
+  }
+}
+import { makeCacheProbe, makeControlProbe, makeDispatchProbe, verifyStripeHmac } from node
+
+schema HookReceived { type: "HookReceived"; vendor: string; event: string }
+schema HookState { count: number; events: Array<string> }
+
+const hookMachine: GenMachine<HookState, HookReceived, unknown, HookState> = {
+  module: "hooks__inbox",
+  initial: { count: 0, events: [] },
+  apply: (current, ev) => Effect.succeed({ count: current.count + 1, events: [...current.events, `${ev.vendor}:${ev.event}`] }),
+  decodeEvent: Schema.decodeUnknownEffect(HookReceived),
+  decodeState: Schema.decodeUnknownEffect(HookState),
+}
+
+const selfActor = Effect.succeed("platform" as unknown)
+
+const hooksArea = defineArea({
+  name: "hooks",
+  hosts: [host(hookMachine, { cell: "org", self: selfActor, reads: () => "Build" })],
+  tools: [],
+  emits: [],
+  accepts: [],
+  listens: [
+    {
+      type: "vendor_hook",
+      decode: Schema.Struct({ vendor: Schema.String, event: Schema.String }),
+      event: (body) => [{ event: { type: "HookReceived" as const, vendor: body.vendor, event: body.event }, detail: undefined }],
+      sender: () => selfActor,
+    },
+  ],
+  webhooks: [
+    {
+      vendor: "stripe",
+      verify: (headers, body) => effect {
+        const checked = verifyStripeHmac("whsec_stripe_twin", headers, body)
+        if (!checked.ok || checked.orgId === undefined) throw { kind: "Unsigned" as const }
+        const target: CellRef = { kind: "org", org: checked.orgId as OrgId }
+        return [{ cell: target, type: "vendor_hook", body: { vendor: "stripe", event: checked.type ?? "customer.created" } }]
+      },
+    },
+  ],
+  secrets: [],
+  providers: () => Layer.empty,
+})
+
+effect function same(actual: unknown, expected: unknown) {
+  try Effect.try(() => assert.deepStrictEqual(actual, expected))
+}
+
+effect function readHookState(stack: Effect.Success<ReturnType<typeof inStack>>, org: OrgId) {
+  const runtime = try stack.cells.at({ kind: "org", org })
+  const frames = try (runtime.watch("hooks__inbox", "" as InstanceKey, memberOf(org)) |> Stream.take(%, 1) |> Stream.runCollect(%))
+  return (frames[0]?.state as HookState | undefined) ?? { count: 0, events: [] }
+}
+
+it.live(`Nothing is lost and nothing is taken twice: signed webhooks from twins deliver into inCells once and reject unsigned payloads (spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice")`, () => effect {
+  provide fullTwinLayer() {
+    const stack = try inStack([hooksArea], { namespace: "ns-hooks-1" })
+    const org = ids.make("OrgId")
+
+    const stripePi = try stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/payment_intents", {
+      method: "POST",
+      raw: `amount=1000&currency=usd&confirm=true&payment_method=pm_card_visa&metadata[orgId]=${encodeURIComponent(org)}`,
+      headers: { authorization: "Bearer sk_test_hooks", "content-type": "application/x-www-form-urlencoded" },
+    })
+
+    const unsigned = try stack.deliverWebhook("stripe", JSON.stringify({ type: "charge.succeeded", data: { object: { metadata: { orgId: org } } } }), {
+      "stripe-signature": "t=1,v1=deadbeef",
+    })
+    const unknownVendor = try stack.deliverWebhook("unknown-vendor", JSON.stringify({ orgId: org }))
+
+    const firstDelivery = stack.cells.webhookDeliveries().find((d) => d.vendor === "stripe" && d.status === 200)
+    const replayed = try stack.deliverWebhook("stripe", firstDelivery?.body ?? "", {
+      "stripe-signature": firstDelivery?.headers["stripe-signature"] ?? "",
+    })
+
+    const state = try readHookState(stack, org)
+    try stack.close()
+
+    try same(
+      {
+        stripeStatus: stripePi.status,
+        unsignedStatus: unsigned.status,
+        unknownStatus: unknownVendor.status,
+        replayStatus: replayed.status,
+        appliedCount: state.count,
+        events: state.events,
+      },
+      {
+        stripeStatus: 200,
+        unsignedStatus: 401,
+        unknownStatus: 404,
+        replayStatus: 200,
+        appliedCount: 2,
+        events: ["stripe:charge.succeeded", "stripe:payment_intent.succeeded"],
+      },
+    )
+  }
+})
+
+const paid = ["stripe:charge.succeeded", "stripe:payment_intent.succeeded"]
+
+effect function payIn(stack: Effect.Success<ReturnType<typeof inStack>>, org: OrgId) {
+  try stack.fetchTwin("stripe", "/v1/payment_intents", {
+    method: "POST",
+    raw: `amount=1000&currency=usd&confirm=true&payment_method=pm_card_visa&metadata[orgId]=${encodeURIComponent(org)}`,
+    headers: { authorization: "Bearer sk_test_hooks", "content-type": "application/x-www-form-urlencoded" },
+  })
+}
+
+it.live(`A message between cells is applied once: namespaces isolate virtual clocks, webhooks and resets across parallel stacks (spec/delivery/index.md, "Story: A message between cells is applied once")`, () => effect {
+  provide fullTwinLayer() {
+    const stackA = try inStack([hooksArea], { namespace: "ns-iso-a" })
+    const stackB = try inStack([hooksArea], { namespace: "ns-iso-b" })
+    const orgA = ids.make("OrgId")
+    const orgB = ids.make("OrgId")
+
+    const beforeB = try stackB.now
+    try stackA.advanceClock(24 * 60 * 60 * 1000)
+    const afterA = try stackA.now
+    const afterB = try stackB.now
+
+    try payIn(stackA, orgA)
+    const stateA = try readHookState(stackA, orgA)
+    const stateB = try readHookState(stackB, orgB)
+    const bDeliveriesBefore = stackB.cells.webhookDeliveries().length
+
+    try stackA.reset()
+    const resetClockA = try stackA.now
+    try payIn(stackA, orgA)
+    const afterResetStateA = try readHookState(stackA, orgA)
+
+    try stackA.close()
+    try stackB.close()
+
+    try same(
+      {
+        clockIsolated: afterA - afterB >= 23 * 60 * 60 * 1000 && Math.abs(afterB - beforeB) < 5_000,
+        resetMovedClockBack: Math.abs(resetClockA - afterB) < 5_000,
+        aHeard: stateA.events,
+        bHeard: stateB.events,
+        bDeliveries: bDeliveriesBefore,
+        aHeardAfterReset: afterResetStateA.events,
+      },
+      {
+        clockIsolated: true,
+        resetMovedClockBack: true,
+        aHeard: paid,
+        bHeard: [],
+        bDeliveries: 0,
+        aHeardAfterReset: [...paid, ...paid],
+      },
+    )
+  }
+})
+
+it.live(`Open the preview: multi-app stack wires Control, Dispatch, Cache Gateway and every twin with a shared clock and waitUntil flush (spec/hosting/index.md, "Story: Open the preview")`, () => effect {
+  provide fullTwinLayer() {
+    const dispatchProbe = makeDispatchProbe()
+    const clockHolder = { fn: () => Date.now() }
+    const stack = try inStack([hooksArea], {
+      namespace: "ns-multi-app",
+      control: makeControlProbe(),
+      dispatch: bindWorker(dispatchProbe.worker, () => ({ now: clockHolder.fn })),
+      cache: makeCacheProbe(),
+    })
+    clockHolder.fn = stack.clockNow
+
+    const health = try stack.fetchControl<{ readonly ok: boolean; readonly service: string }>("/api/v1/health")
+    const cachePut = try stack.fetchCache<{ readonly stored: number }>("/v8/artifacts/hash123", {
+      method: "PUT",
+      raw: "turbo-cache-artifact",
+    })
+    const cacheGet = try stack.fetchCache("/v8/artifacts/hash123")
+    const preview = try stack.fetchDispatch<{ readonly host: string; readonly at: number; readonly path: string }>("shop--preview.slop.tech", "/hello")
+    try stack.deliverAll()
+
+    const dayMs = 24 * 60 * 60 * 1000
+    try stack.advanceClock(dayMs)
+    const nextDay = try stack.fetchDispatch<{ readonly host: string; readonly at: number }>("shop.slop.tech", "/hello")
+    try stack.deliverAll()
+
+    const twinCount = Object.keys(stack.endpoints).length
+    const clockTwin = try stack.fetchTwin<{ readonly namespace: string }>("clock", "/now")
+    try stack.close()
+
+    try same(
+      {
+        health: [health.status, health.json.ok, health.json.service],
+        cache: [cachePut.status, cachePut.json.stored, cacheGet.status, cacheGet.text],
+        preview: [preview.status, preview.json.host, preview.json.path],
+        sharedClock: nextDay.json.at - preview.json.at >= dayMs && nextDay.json.at - preview.json.at < dayMs + 60_000,
+        metered: dispatchProbe.metered.map((m) => [m.host, m.status]),
+        twinCount,
+        clockNamespace: clockTwin.json.namespace,
+      },
+      {
+        health: [200, true, "control"],
+        cache: [201, 20, 200, "turbo-cache-artifact"],
+        preview: [200, "shop--preview.slop.tech", "/hello"],
+        sharedClock: true,
+        metered: [
+          ["shop--preview.slop.tech", 200],
+          ["shop.slop.tech", 200],
+        ],
+        twinCount: twinNames.length,
+        clockNamespace: "ns-multi-app",
+      },
+    )
+  }
+})

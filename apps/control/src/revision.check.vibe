@@ -1,10 +1,11 @@
 // spec/checks/index.md, "Story: Check every change"
-import { BoatProvider } from "@vc/containers"
-import { RevisionBuildFailed, revisionEnvironment, revisionSeconds } from "./revision.build.vibe"
+import { BoatProvider, type BoatCommandResult } from "@vc/containers"
+import type { RevisionIssue } from "@vc/kit"
+import { RevisionBuildFailed, prepareWorkspace, restoreDependencies, revisionEnvironment, revisionSeconds } from "./revision.build.vibe"
 
 const CheckReport = Schema.fromJsonString(Schema.Struct({
   ok: Schema.Boolean,
-  results: Schema.Array(Schema.Struct({ stage: Schema.String, ok: Schema.Boolean })),
+  results: Schema.Array(Schema.Struct({ stage: Schema.String, ok: Schema.Boolean, summary: Schema.optionalKey(Schema.String) })),
 }))
 
 const stages = [
@@ -19,25 +20,63 @@ const stages = [
 
 const verifier = "node /tmp/slop-verifier/node_modules/vibestack/dist/spec.js"
 
+const releases = {
+  "0.3.5": "8d3c59ed17df8034d257de78f762de6267e129df43a63ceffa2e0f84058e2c13",
+  "0.3.8": "5dd3ef07044fe69bf6a0f47d6a518d49f01a07431abb3eba39787d7ec6182593",
+  "0.4.3": "575cc522eac47e6aef66df0d3ca8584986ac441f060d4f5ae1444939913930d7",
+}
+const selectVerifier = `release=$(node --input-type=module <<'SLOP_RELEASE'
+import fs from "node:fs";
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+const pin = pkg.devDependencies?.vibestack ?? pkg.dependencies?.vibestack ??
+  (fs.existsSync("vibestack/VERSION") ? fs.readFileSync("vibestack/VERSION", "utf8").trim() : "0.3.5");
+const versions = ${JSON.stringify(Object.keys(releases))};
+const version = versions.find(v => pin === v || ["lalalune", "SlopDotCash"].some(owner =>
+  pin === "https://github.com/" + owner + "/vibestack/releases/download/v" + v + "/vibestack-" + v + ".tgz"));
+if (!version) throw new Error("Unsupported Vibestack release");
+process.stdout.write(version);
+SLOP_RELEASE
+)
+case "$release" in
+${Object.entries(releases).map(([version, digest]) => `  ${version}) digest=${digest} ;;`).join("\n")}
+  *) exit 1 ;;
+esac`
+
 const restoreCommand = [
   "(",
+  selectVerifier,
   "rm -rf -- /tmp/slop-verifier",
   "mkdir /tmp/slop-verifier",
   "cd /tmp/slop-verifier",
   'printf \'{"private":true}\' > package.json',
-  "curl --fail --silent --show-error --location --proto =https --proto-redir =https https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-0.3.5.tgz -o vibestack.tgz",
-  'printf "%s  vibestack.tgz\\n" 8d3c59ed17df8034d257de78f762de6267e129df43a63ceffa2e0f84058e2c13 | sha256sum --check --strict',
+  'curl --fail --silent --show-error --location --proto =https --proto-redir =https "https://github.com/lalalune/vibestack/releases/download/v$release/vibestack-$release.tgz" -o vibestack.tgz',
+  'printf "%s  vibestack.tgz\\n" "$digest" | sha256sum --check --strict',
   "pnpm add --ignore-scripts ./vibestack.tgz playwright@1.65.0",
   "node node_modules/playwright/cli.js install-deps chromium",
   ")",
-  "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile",
+  restoreDependencies,
   `${verifier} doctor --install`,
   "rm -rf -- .spec-cache",
 ].join("\n")
 
 export type CheckedRevision =
   | { readonly kind: "checked"; readonly seconds: ReadonlyArray<number> }
-  | { readonly kind: "failed"; readonly seconds: ReadonlyArray<number>; readonly failedSeconds: number }
+  | { readonly kind: "failed"; readonly seconds: ReadonlyArray<number>; readonly failedSeconds: number; readonly issue?: RevisionIssue }
+
+function failure(outcome: BoatCommandResult, seconds: ReadonlyArray<number>, failedSeconds: number, summary = ""): CheckedRevision {
+  const text = summary.slice(0, 2048) + "\n" + outcome.stderr.slice(-8192) + "\n" + outcome.stdout.slice(-8192)
+  let issue: RevisionIssue | undefined
+  if (outcome.timedOut) issue = "timeout"
+  else if (outcome.egressBlocked) issue = "network"
+  else if (/Unsupported Vibestack release/.test(text)) issue = "unsupportedToolchain"
+  else if (/ERR_PNPM_(OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|NO_LOCKFILE)/.test(text)) issue = "staleLockfile"
+  else if (/ERR_(?:PNPM_WORKSPACE_PKG_NOT_FOUND|MODULE_NOT_FOUND)|TS2307\b/.test(text)) issue = "missingDependency"
+  else if (/TS(?:2322|2345|2339)\b/.test(text)) issue = "incompatibleTypes"
+  else if (/unproved obligation|proof obligation failed|obligations? not proved|Dafny could not check/i.test(text)) issue = "unproved"
+  else if (/spec\/lock\.json.*(?:stale|changed)|would update.*spec\/lock\.json/i.test(text)) issue = "staleSpec"
+  else if (summary === "invalidReport") issue = "invalidReport"
+  return { kind: "failed", seconds, failedSeconds, ...(issue ? { issue } : {}) }
+}
 
 export effect function elapsedSeconds(started: bigint): number!! {
   const elapsed = (try Clock.monotonicTimeNanos) - started
@@ -55,10 +94,10 @@ effect function runCheck(sandboxId: string, command: string, timeoutSeconds: num
 
 export effect function checkRevisionInSandbox(sandboxId: string): CheckedRevision!RevisionBuildFailed!BoatProvider {
   const restore = try runCheck(sandboxId, restoreCommand, revisionSeconds.restore)
-  if (!restore.outcome.success || restore.outcome.exitCode !== 0) return { kind: "failed", seconds: [], failedSeconds: restore.seconds }
-  const generated = try runCheck(sandboxId, `${verifier} gen`, revisionSeconds.generate)
+  if (!restore.outcome.success || restore.outcome.exitCode !== 0) return failure(restore.outcome, [], restore.seconds)
+  const generated = try runCheck(sandboxId, `${verifier} gen\n${prepareWorkspace}`, revisionSeconds.generate)
   if (!generated.outcome.success || generated.outcome.exitCode !== 0) {
-    return { kind: "failed", seconds: [restore.seconds], failedSeconds: generated.seconds }
+    return failure(generated.outcome, [restore.seconds], generated.seconds)
   }
 
   const checked = try runCheck(sandboxId, `${verifier} check --frozen --json --timings`, revisionSeconds.verify)
@@ -71,23 +110,23 @@ export effect function checkRevisionInSandbox(sandboxId: string): CheckedRevisio
     const parsed = Number(duration)
     if (type !== undefined && Number.isFinite(parsed) && parsed >= 0) timings.set(type, Math.min(600, Math.max(1, Math.ceil(parsed))))
   }
-  if (Option.isNone(report)) return { kind: "failed", seconds, failedSeconds: checked.seconds }
+  if (Option.isNone(report)) return failure(checked.outcome, seconds, checked.seconds, "invalidReport")
   for (const stage of stages) {
     const rows = report.value.results.filter((result) => stage.labels.some((label) => label === result.stage))
     if (stage.timing === "replay" && rows.length > 0 && rows.every((result) => result.ok)) {
       const replay = try runCheck(sandboxId, `${verifier} conformance`, revisionSeconds.conformance)
-      if (!replay.outcome.success || replay.outcome.exitCode !== 0) return { kind: "failed", seconds, failedSeconds: replay.seconds }
+      if (!replay.outcome.success || replay.outcome.exitCode !== 0) return failure(replay.outcome, seconds, replay.seconds)
       seconds.push(replay.seconds)
       continue
     }
     const elapsed = timings.get(stage.timing)
-    if (elapsed === undefined || rows.length === 0 || rows.some((result) => !result.ok)) {
-      return { kind: "failed", seconds, failedSeconds: elapsed ?? checked.seconds }
-    }
+    const failed = rows.find((result) => !result.ok)
+    if (failed) return failure(checked.outcome, seconds, elapsed ?? checked.seconds, failed.summary)
+    if (elapsed === undefined || rows.length === 0) return failure(checked.outcome, seconds, checked.seconds, "invalidReport")
     seconds.push(elapsed)
   }
   if (!report.value.ok || !checked.outcome.success || checked.outcome.exitCode !== 0) {
-    return { kind: "failed", seconds, failedSeconds: checked.seconds }
+    return failure(checked.outcome, seconds, checked.seconds, report.value.results.find((row) => !row.ok)?.summary)
   }
   return { kind: "checked", seconds }
 }

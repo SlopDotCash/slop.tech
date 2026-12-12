@@ -1,6 +1,6 @@
 import { Context, Effect, Option, Schema } from "effect";
-import { ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, Clock, ProviderInputs } from "@vc/kit";
-import type { CellRef, Endpoints, OrgId, ProjectId } from "@vc/kit";
+import { Clock, ProviderInputs } from "@vc/kit";
+import type { CellRef, Endpoints, OrgId, ProjectId, SourceRevision } from "@vc/kit";
 import type { Target } from "../gen/projects.ts";
 
 const encoder = new TextEncoder();
@@ -10,6 +10,7 @@ export interface ArtifactsRepoInfo {
   readonly name: string;
   readonly cloneUrl: string;
   readonly defaultBranch: string;
+  readonly importRevision?: SourceRevision;
 }
 
 export interface MintedRepoToken {
@@ -25,17 +26,10 @@ export interface MirrorCheckResult {
   readonly refusalMessage?: string;
 }
 
-export interface ProjectExportBundle {
-  readonly projectKey: string;
-  readonly generatedAt: string;
-  readonly files: Readonly<Record<string, string>>;
-  readonly r2Key: string;
-}
-
 type ProjectRepository = Pick<Extract<CellRef, { readonly kind: "project" }>, "org" | "project">;
 
 export interface ProjectsProviderShape {
-  readonly createArtifactsRepo: (repo: ProjectRepository) => Effect.Effect<ArtifactsRepoInfo, { readonly retryable: boolean }>;
+  readonly createArtifactsRepo: (repo: ProjectRepository, importRepo?: string) => Effect.Effect<ArtifactsRepoInfo, { readonly retryable: boolean; readonly importError?: string }>;
   readonly deleteArtifactsRepo: (repo: ProjectRepository) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly mintRepoToken: (repo: ProjectRepository, scope: "read" | "write", ttlSeconds?: number) => Effect.Effect<MintedRepoToken, { readonly retryable: boolean }>;
   readonly ensureCacheNamespace: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
@@ -43,8 +37,6 @@ export interface ProjectsProviderShape {
   readonly prepareFirstContainer: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly checkGitHubMirrorTarget: (repoFullName: string) => Effect.Effect<MirrorCheckResult, { readonly retryable: boolean }>;
   readonly createPrivateGitHubRepo: (repoFullName: string) => Effect.Effect<{ readonly fullName: string; readonly private: boolean }, { readonly retryable: boolean }>;
-  readonly uploadExportArchive: (projectKey: string, secretNames?: ReadonlyArray<string>, otherHosts?: ReadonlyArray<string>) => Effect.Effect<ProjectExportBundle, { readonly retryable: boolean }>;
-  readonly deleteExportArchive: (projectKey: string) => Effect.Effect<void, { readonly retryable: boolean }>;
 }
 
 export class ProjectsProvider extends Context.Service<ProjectsProvider, ProjectsProviderShape>()("@vc/projects/ProjectsProvider") {}
@@ -95,68 +87,100 @@ export function mirrorRefusalMessage(repoFullName: string, target: Target): stri
   return undefined;
 }
 
-/** @throws {never} */
-export function sanitizeRepoName(projectKey: string): string {
-  const cleaned = projectKey.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[.-]+/, "").replace(/\.git$/i, "");
-  return cleaned === "" ? "project-repo" : cleaned.slice(0, 80);
-}
+const restoreObjects = `const RestoreFiles = Alchemy.Action("RestoreFiles", (input: { bucket: string; prefix: string; manifest: string }) => Effect.tryPromise(async () => {
+  const manifest = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+    files: Schema.Array(Schema.Struct({ path: Schema.String, sha256: Schema.String })),
+  })))(readFileSync("manifest.json", "utf8"))
+  const headers = { authorization: "Bearer " + process.env.CLOUDFLARE_API_TOKEN }
+  const api = "https://api.cloudflare.com/client/v4/accounts/" + process.env.CLOUDFLARE_ACCOUNT_ID + "/r2/buckets/" + input.bucket + "/objects/"
+  let count = 0
+  for (const file of manifest.files) {
+    if (!file.path.startsWith(input.prefix)) continue
+    const key = file.path.slice(input.prefix.length).split("/")
+    if (key.some(part => !part || part === "." || part === ".." || part.includes(String.fromCharCode(92)))) throw new Error("Unsafe object key")
+    const body = readFileSync(file.path)
+    const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
+    if (digest(body) !== file.sha256) throw new Error("Changed snapshot file " + file.path)
+    const url = api + key.map(encodeURIComponent).join("/")
+    const existing = await fetch(url, { headers, redirect: "error" })
+    if (existing.status === 404) {
+      const written = await fetch(url, { method: "PUT", body, headers, redirect: "error" })
+      if (!written.ok) throw new Error("Cannot upload " + file.path)
+    } else if (!existing.ok || digest(new Uint8Array(await existing.arrayBuffer())) !== file.sha256) {
+      throw new Error("Cannot safely restore " + file.path + " over an existing object.")
+    }
+    count++
+  }
+  return { count }
+}))
+const manifestDigest = createHash("sha256").update(readFileSync("manifest.json")).digest("hex")`;
 
 /** @throws {never} */
 export function buildProjectExportFiles(
   projectKey: string,
-  secretNames: ReadonlyArray<string> = ["DATABASE_URL", "SESSION_SECRET"],
-  otherHosts: ReadonlyArray<string> = ["postgres"],
+  secretNames: ReadonlyArray<string>,
+  otherHosts: ReadonlyArray<string>,
+  snapshots: ReadonlyArray<{ readonly sqlite: boolean; readonly postgres: boolean; readonly files: boolean; readonly service: boolean }> = [],
 ): Readonly<Record<string, string>> {
-  const envExample = secretNames.map((name) => `${name}=`).join("\n") + "\n";
-  const requiredList = secretNames.map((name) => JSON.stringify(name)).join(", ");
-  const alchemyRun = [
-    `import alchemy from "alchemy";`,
-    `import { Worker, D1Database, R2Bucket } from "alchemy/cloudflare";`,
-    ``,
-    `const requiredSecrets = [${requiredList}] as const;`,
-    `const missing = requiredSecrets.filter((name) => !process.env[name]);`,
-    `if (missing.length > 0) throw new Error(\`Missing required secrets from .env.example: \${missing.join(", ")}\`);`,
-    ``,
-    `const app = await alchemy(${JSON.stringify(projectKey)});`,
-    `const db = await D1Database("app-db", { name: ${JSON.stringify(`${projectKey}-db`)}, migrationsDir: "data" });`,
-    `const files = await R2Bucket("app-files", { name: ${JSON.stringify(`${projectKey}-files`)} });`,
-    `await Worker("app", { entrypoint: "src/index.ts", bindings: { DB: db, FILES: files } });`,
-    `await app.finalize();`,
-    ``,
-  ].join("\n");
-  const readme = [
-    `# ${projectKey} Export`,
-    ``,
-    `This archive was exported from slop.tech and contains your complete repository, data snapshots, secret names, and Cloudflare deploy configuration.`,
-    ``,
-    `## Contents`,
-    `- \`repo/refs.json\` — Git branches and commit references`,
-    `- \`data/sqlite.sql\` — SQLite production snapshot dump`,
-    `- \`data/r2-manifest.json\` — R2 file store object manifest`,
-    `- \`.env.example\` — Required secret names (values are never exported)`,
-    `- \`alchemy.run.ts\` — Standalone Cloudflare deploy script using your own credentials`,
-    ``,
-    `## Services needing another host`,
-    ...otherHosts.map((service) => `- \`${service}\`: bring your own host and set its connection secret in \`.env.example\`.`),
-    ``,
-  ].join("\n");
-  const sqlDump = [
-    `-- Production SQLite snapshot for ${projectKey}`,
-    `BEGIN TRANSACTION;`,
-    `CREATE TABLE IF NOT EXISTS _vc_export_meta (project TEXT PRIMARY KEY, exported_at TEXT NOT NULL);`,
-    `INSERT OR REPLACE INTO _vc_export_meta (project, exported_at) VALUES (${JSON.stringify(projectKey)}, 'snapshot');`,
-    `COMMIT;`,
-    ``,
-  ].join("\n");
-  const r2Manifest = JSON.stringify({ project: projectKey, files: [], prefix: `data/${projectKey}/` }, null, 2);
-  const repoRefs = JSON.stringify({ project: projectKey, defaultBranch: "main", branches: ["main"] }, null, 2);
+  const targets = snapshots.flatMap((item, i) => [
+    ...(item.postgres ? ["POSTGRES_URL_" + i] : []),
+    ...(item.service ? ["SERVICE_URL_" + i] : []),
+  ]);
+  const required = [...new Set([...secretNames, ...targets])].sort();
+  const hasFiles = snapshots.some((item) => item.files);
+  const restored = snapshots.flatMap(({ sqlite, files }, index) => [
+    ...(sqlite ? [
+      '  yield* Cloudflare.D1.Database("Database' + index + '", { importFiles: ["data/' + index + '/sqlite.sql"] }).pipe(Alchemy.RemovalPolicy.retain())',
+    ] : []),
+    ...(files ? [
+      '  const files' + index + ' = yield* Cloudflare.R2.Bucket("Files' + index + '", {}).pipe(Alchemy.RemovalPolicy.retain())',
+      '  yield* RestoreFiles("Upload' + index + '", { bucket: files' + index + '.bucketName, prefix: "data/' + index + '/files/", manifest: manifestDigest })',
+    ] : []),
+  ]);
   return {
-    "README.md": readme,
-    ".env.example": envExample,
-    "alchemy.run.ts": alchemyRun,
-    "data/sqlite.sql": sqlDump,
-    "data/r2-manifest.json": r2Manifest,
-    "repo/refs.json": repoRefs,
+    ".env.example": required.map((name) => name + "=\n").join(""),
+    ".gitignore": ".env\n.alchemy/\nnode_modules/\n",
+    "package.json": JSON.stringify({
+      private: true, type: "module", packageManager: "pnpm@10.24.0",
+      dependencies: { "@alchemy.run/cloudflare": "2.0.0-beta.85", alchemy: "2.0.0-beta.85", effect: "4.1.1" },
+      scripts: { deploy: "ALCHEMY_FAST_DISTILLED=1 alchemy deploy" },
+    }, null, 2),
+    "alchemy.run.ts": [
+      'import * as Cloudflare from "@alchemy.run/cloudflare"',
+      'import * as Alchemy from "alchemy"',
+      ...(hasFiles ? [
+        'import { Effect, Schema } from "effect"',
+        'import { existsSync, readFileSync } from "node:fs"',
+        'import { createHash } from "node:crypto"',
+        restoreObjects,
+      ] : ['import { Effect } from "effect"', 'import { existsSync } from "node:fs"']),
+      'const missing = ' + JSON.stringify(required) + '.filter(name => !process.env[name])',
+      'if (missing.length) throw new Error("Set these environment variables first " + missing.join(", "))',
+      'const outdir = existsSync("source/dist/index.html") ? "source/dist" : "source/apps/app/dist"',
+      'if (!existsSync(outdir + "/index.html")) throw new Error("Build the site under source/ before deploying.")',
+      'export default Alchemy.Stack(' + JSON.stringify(projectKey) + ', {providers: Cloudflare.providers(), state: Cloudflare.state()}, Effect.gen(function* () {',
+      ...restored,
+      '  const site = yield* Cloudflare.Website.StaticSite("App", {command: "test -d source", outdir, assets: {notFoundHandling: "single-page-application"}})',
+      '  return {url: site.url}',
+      '}))',
+    ].join("\n"),
+    "README.md": [
+      "# " + projectKey,
+      "Check manifest.json for the selected commit, captured resources, file sizes and SHA-256 checksums.",
+      "Run git clone repo/history.bundle restored to recover the Git history. Then run git -C restored switch --detach followed by the commit in manifest.json.",
+      "The source/ directory already contains that revision. Review it before running project code.",
+      "With Node 26 and pnpm 10.24.0, run pnpm install --frozen-lockfile in source/. Run pnpm gen if the project defines it, then pnpm build or pnpm all build for an app workspace.",
+      "This deployment serves the static client. Browser data stays on each device. Keep private data outside the web build. Connect any backend separately to its restored resources.",
+      ...snapshots.flatMap((item, i) => [
+        ...(item.sqlite ? ["Deploy imports data/" + i + "/sqlite.sql into a new D1 database. Keep this original dump unchanged."] : []),
+        ...(item.files ? ["Deploy restores data/" + i + "/files/ to a new private R2 bucket. An empty file store has no entries."] : []),
+        ...(item.postgres ? ["Restore data/" + i + "/postgres.dump into your new empty PostgreSQL database using pg_restore --no-owner --no-acl --exit-on-error. Set POSTGRES_URL_" + i + " to the new database address."] : []),
+        ...(item.service ? ["Build data/" + i + "/Dockerfile with the corresponding source as the build context on your own host. Set SERVICE_URL_" + i + " to the deployed address."] : []),
+      ]),
+      "Use your own Cloudflare account. In the archive root run pnpm install, set CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN and the names in .env.example in your environment, then run ALCHEMY_FAST_DISTILLED=1 pnpm exec alchemy state bootstrap --backend cloudflare and pnpm run deploy --stage production.",
+      "Keep credentials outside the repository and client code. Review any project-specific deployment files in source/ separately.",
+      ...otherHosts.map((service) => "Provide your own host for " + service + "."),
+    ].join("\n\n"),
   };
 }
 
@@ -289,106 +313,22 @@ function parseJsonSafe(text: string): Record<string, unknown> {
   }
 }
 
-type ProjectOperations = Omit<ProjectsProviderShape, "ensureCacheNamespace" | "preparePreviewEnvironment" | "prepareFirstContainer">;
+export type RepositoryOperations = Pick<ProjectsProviderShape, "createArtifactsRepo" | "deleteArtifactsRepo" | "mintRepoToken">;
+type ProjectOperations = Omit<ProjectsProviderShape, keyof RepositoryOperations | "ensureCacheNamespace" | "preparePreviewEnvironment" | "prepareFirstContainer">;
 
 /** @throws {never} */
-export function projectOperations(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, hosted: boolean): ProjectOperations {
-  const artifactsBase = trimSlash(endpoints.artifacts);
+export function projectOperations(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): ProjectOperations {
   const githubBase = trimSlash(endpoints.github);
-  const r2Base = trimSlash(endpoints.r2);
-  const accountId = secrets.CF_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef";
-  const artifactsNs = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud";
-  const artifactsToken = secrets.ARTIFACTS_TOKEN ?? "";
   const githubToken = secrets.GITHUB_INSTALLATION_TOKEN ?? "";
-  const exportBucket = secrets.EXPORT_BUCKET ?? "vc-exports";
 
-  const artifactsHeaders: Record<string, string> = {
-    "content-type": "application/json",
-    ...(artifactsToken !== "" ? { authorization: `Bearer ${artifactsToken}` } : {}),
-  };
   const githubHeaders: Record<string, string> = {
     "content-type": "application/json",
     accept: "application/vnd.github+json",
+    "user-agent": "VibeCloud",
     ...(githubToken !== "" ? { authorization: `Bearer ${githubToken}` } : {}),
   };
 
-  const artifactsAccount = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(accountId)}/artifacts/namespaces`;
-  const artifactsNamespace = `${artifactsAccount}/${encodeURIComponent(artifactsNs)}`;
-  const repoEndpoint = (name: string) => `${artifactsNamespace}/repos/${encodeURIComponent(name)}`;
-  const providerFailure = (error: unknown) => ({
-    retryable: typeof error === "object" && error !== null && "retryable" in error ? error.retryable === true : true,
-  });
-  const artRequest = (url: string, method: string, body?: unknown, signal?: AbortSignal) => globalThis.fetch(url, {
-    method,
-    signal,
-    redirect: "manual",
-    headers: artifactsHeaders,
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  function requireSuccess(response: Response) {
-    if (!response.ok) throw Object.assign(new Error(`artifacts request failed (${response.status})`), {
-      retryable: response.status >= 500 || response.status === 429,
-    });
-  }
-
   return {
-    createArtifactsRepo: (repo) =>
-      Effect.tryPromise({
-        try: async (signal) => {
-          const name = artifactsRepoName(repo);
-          if (hosted && !(artifactsBase && secrets.CF_ACCOUNT_ID && secrets.ARTIFACTS_NAMESPACE && artifactsToken)) {
-            throw new Error("Artifacts configuration is incomplete");
-          }
-          if (artifactsBase === "") {
-            return { id: `local-${name}`, name, cloneUrl: "", defaultBranch: "main" };
-          }
-          const create = () => artRequest(`${artifactsNamespace}/repos`, "POST", { name, default_branch: "main" }, signal);
-          let response = await create();
-          if (response.status === 404) {
-            const namespace = await artRequest(artifactsAccount, "POST", { namespace: artifactsNs }, signal);
-            if (namespace.status !== 409) requireSuccess(namespace);
-            response = await create();
-          }
-          if (response.status === 409) response = await artRequest(repoEndpoint(name), "GET", undefined, signal);
-          requireSuccess(response);
-          const { result } = Schema.decodeUnknownSync(ArtifactsRepoReply)(await response.json());
-          const remote = new URL(result.remote);
-          const api = new URL(artifactsBase);
-          const origin = api.hostname === "api.cloudflare.com" ? `https://${accountId.toLowerCase()}.artifacts.cloudflare.net` : api.origin;
-          if (result.name !== name || result.default_branch !== "main" || remote.origin !== origin || remote.username || remote.password || remote.search || remote.hash) {
-            throw new Error("Artifacts returned an invalid project repository");
-          }
-          return { id: result.id, name, cloneUrl: result.remote, defaultBranch: result.default_branch };
-        },
-        catch: providerFailure,
-      }),
-
-    deleteArtifactsRepo: (repo) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (artifactsBase === "") return;
-          const response = await artRequest(repoEndpoint(artifactsRepoName(repo)), "DELETE");
-          if (response.status !== 404) requireSuccess(response);
-        },
-        catch: providerFailure,
-      }),
-
-    mintRepoToken: (repo, scope, ttlSeconds = 3600) =>
-      Effect.tryPromise({
-        try: async () => {
-          const response = await artRequest(`${artifactsNamespace}/tokens`, "POST", {
-            repo: artifactsRepoName(repo), scope, ttl: ttlSeconds,
-          });
-          requireSuccess(response);
-          const { result } = Schema.decodeUnknownSync(ArtifactsTokenReply)(await response.json());
-          if (result.scope !== scope || !Number.isFinite(Date.parse(result.expires_at))) {
-            throw new Error("artifacts returned an invalid repository token");
-          }
-          return { id: result.id, plaintext: result.plaintext, scope, expiresAt: result.expires_at };
-        },
-        catch: providerFailure,
-      }),
-
     checkGitHubMirrorTarget: (repoFullName) =>
       Effect.tryPromise({
         try: async () => {
@@ -399,6 +339,7 @@ export function projectOperations(secrets: Readonly<Record<string, string>>, end
           const repoRes = await globalThis.fetch(`${githubBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
             method: "GET",
             headers: githubHeaders,
+            redirect: "manual",
           });
           if (repoRes.status === 401 || repoRes.status === 403) {
             return { target: "Unreachable" as Target, repo: repoFullName, refusalMessage: mirrorRefusalMessage(repoFullName, "Unreachable") };
@@ -409,15 +350,18 @@ export function projectOperations(secrets: Readonly<Record<string, string>>, end
           if (!repoRes.ok) {
             throw Object.assign(new Error(`github check repo failed (${repoRes.status})`), { retryable: repoRes.status >= 500 || repoRes.status === 429 });
           }
+          const metadata = Schema.decodeUnknownOption(Schema.Struct({ full_name: Schema.String, private: Schema.Literal(true) }))(await repoRes.json());
+          if (Option.isNone(metadata) || metadata.value.full_name.toLowerCase() !== repoFullName.toLowerCase()) {
+            return { target: "Unreachable" as Target, repo: repoFullName };
+          }
           const branchesRes = await globalThis.fetch(
             `${githubBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`,
-            { method: "GET", headers: githubHeaders },
+            { method: "GET", headers: githubHeaders, redirect: "manual" },
           );
-          if (!branchesRes.ok) {
-            return { target: "EmptyRepository" as Target, repo: repoFullName };
-          }
+          if (!branchesRes.ok) return { target: "Unreachable" as Target, repo: repoFullName };
           const branches: unknown = await branchesRes.json();
-          if (Array.isArray(branches) && branches.length > 0) {
+          if (!Array.isArray(branches)) return { target: "Unreachable" as Target, repo: repoFullName };
+          if (branches.length > 0) {
             return { target: "HasHistory" as Target, repo: repoFullName, refusalMessage: mirrorRefusalMessage(repoFullName, "HasHistory") };
           }
           return { target: "EmptyRepository" as Target, repo: repoFullName };
@@ -435,6 +379,7 @@ export function projectOperations(secrets: Readonly<Record<string, string>>, end
           const orgRes = await globalThis.fetch(`${githubBase}/orgs/${encodeURIComponent(owner)}/repos`, {
             method: "POST",
             headers: githubHeaders,
+            redirect: "manual",
             body: JSON.stringify({ name, private: true, auto_init: false }),
           });
           const res =
@@ -442,6 +387,7 @@ export function projectOperations(secrets: Readonly<Record<string, string>>, end
               ? await globalThis.fetch(`${githubBase}/user/repos`, {
                   method: "POST",
                   headers: githubHeaders,
+                  redirect: "manual",
                   body: JSON.stringify({ name, private: true, auto_init: false }),
                 })
               : orgRes;
@@ -450,48 +396,14 @@ export function projectOperations(secrets: Readonly<Record<string, string>>, end
           }
           const data = parseJsonSafe(await res.text());
           return {
-            fullName: str(data.full_name, repoFullName),
-            private: data.private !== false,
+            fullName: str(data.full_name),
+            private: data.private === true,
           };
         },
         catch: (error) => {
           const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
           return { retryable };
         },
-      }),
-
-    uploadExportArchive: (projectKey, secretNames, otherHosts) =>
-      Effect.tryPromise({
-        try: async () => {
-          const files = buildProjectExportFiles(projectKey, secretNames, otherHosts);
-          const generatedAt = new Date().toISOString();
-          const r2Key = `exports/${sanitizeRepoName(projectKey)}/export.json`;
-          const bundle: ProjectExportBundle = { projectKey, generatedAt, files, r2Key };
-          if (r2Base === "") return bundle;
-          const response = await globalThis.fetch(`${r2Base}/${exportBucket}/${r2Key}`, {
-            method: "PUT",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(bundle),
-          });
-          if (!response.ok && response.status !== 404) {
-            throw Object.assign(new Error(`export upload failed (${response.status})`), { retryable: response.status >= 500 || response.status === 429 });
-          }
-          return bundle;
-        },
-        catch: (error) => {
-          const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-          return { retryable };
-        },
-      }),
-
-    deleteExportArchive: (projectKey) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (r2Base === "") return;
-          const r2Key = `exports/${sanitizeRepoName(projectKey)}/export.json`;
-          await globalThis.fetch(`${r2Base}/${exportBucket}/${r2Key}`, { method: "DELETE" });
-        },
-        catch: () => ({ retryable: true }),
       }),
   };
 }

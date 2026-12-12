@@ -1,8 +1,9 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
-import { checksRunKey, ids, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { checksRunKey, ids, ListingSchema, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type PromptAttachment, toAttachmentInput } from "../../attachments.ts"
 import {
+  type CellWatch,
   ChecksCellFrame,
   type CheckStageRow,
   ContainerCellFrame,
@@ -55,6 +56,8 @@ export const BuildStepSchema = Schema.Struct({
 })
 
 export const BuildStateSchema = Schema.Struct({
+  requirements: Schema.optional(Schema.String),
+  listing: Schema.optional(ListingSchema),
   phase: Schema.Literals(["idle", "provisioning", "container", "writing", "checking", "previewing", "ready", "waiting", "failed", "done"]),
   currentStep: Schema.String,
   steps: Schema.Array(BuildStepSchema),
@@ -143,7 +146,17 @@ export const ChatFrameSchema = Schema.Struct({
   threads: Schema.Array(ThreadSchema),
 })
 
+export function remainingWork(requirements?: string) {
+  const open = requirements?.split(/^## /m).find((section) => /^Remaining work[ \t]*\r?\n/i.test(section))
+  const body = open?.split("\n").slice(1).join("\n").trim()
+  return body && !/^(?:[-*] )?(?:none|nothing outstanding|n\/a)\.?$/i.test(body) ? body : undefined
+}
+
 export type Thread = Schema.Schema.Type<typeof ThreadSchema>
+
+export const planReady = (thread: Thread): boolean =>
+  thread.mode === "plan" && thread.state === "waiting" && thread.need === "Question" &&
+  !thread.paused && !thread.error && thread.buildState?.phase === "waiting" && Boolean(thread.buildState.requirements?.trim())
 export type ChatMessage = Schema.Schema.Type<typeof MessageSchema>
 export type ChatFrame = Schema.Schema.Type<typeof ChatFrameSchema>
 export type DiffFile = Schema.Schema.Type<typeof DiffFileSchema>
@@ -163,6 +176,19 @@ export const projectStateOf = (org: OrgId, project: ProjectId): Watch<ProjectCel
     ? { schema: ProjectCellFrame, cell: { kind: "project", org, project }, area: "projects", key: project as unknown as InstanceKey }
     : undefined
 
+export const canShowImport = (active: Thread | undefined, selectedThread: string | undefined) =>
+  selectedThread === undefined && (!active || (active.state === "unstarted" && !active.buildState?.sha))
+
+export function revisionSource(active: Thread | undefined, selectedThread: string | undefined, project: ProjectCellFrame | undefined) {
+  if (active?.merged && active.buildState?.sha) return { sha: active.buildState.sha, ref: "refs/heads/main" }
+  return canShowImport(active, selectedThread) ? project?.importRevision : undefined
+}
+
+export const revisionChecks = (org: OrgId, project: ProjectId, source: ProjectCellFrame["importRevision"]): CellWatch<ChecksCellFrame> | undefined =>
+  source && Schema.is(SourceRevisionSchema.fields.sha)(source.sha) && Schema.is(SourceRevisionSchema.fields.ref)(source.ref)
+    ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: checksRunKey(source.ref, source.sha) }
+    : undefined
+
 export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, active: Thread): Watch<ChecksCellFrame> | undefined => {
   const build = active.buildState
   if (active.id !== thread || active.state === "unstarted" || active.state === "working" || !build || !Schema.is(SourceRevisionSchema.fields.sha)(build.sha)) return undefined
@@ -171,9 +197,14 @@ export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, activ
   return build.runKey === key ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key } : undefined
 }
 
-export const currentChecks = (active: Thread, checks: ChecksCellFrame | undefined) =>
-  checks?.trigger === "Push" && checks.thread === active.id && checks.runKey !== undefined && checks.runKey === active.buildState?.runKey
+export function currentChecks(active: Thread | undefined, checks: ChecksCellFrame | undefined, source: ProjectCellFrame["importRevision"]) {
+  if (source) {
+    const trigger = source.ref === "refs/heads/main" ? "Merge" : "Push"
+    return checks?.trigger === trigger && checks.sha === source.sha && checks.runKey === checksRunKey(source.ref, source.sha) ? checks : undefined
+  }
+  return active && checks?.trigger === "Push" && checks.thread === active.id && checks.runKey !== undefined && checks.runKey === active.buildState?.runKey
     && checks.sha === active.buildState.sha ? checks : undefined
+}
 
 export const hostingOf = (org: OrgId, project: ProjectId): Watch<HostingCellFrame> => ({
   schema: HostingCellFrame,
@@ -276,22 +307,34 @@ export const buildSendInput = (
 
 export type ResolvedPreview =
   | { readonly state: "Live"; readonly url: string; readonly displayUrl: string }
-  | { readonly state: "Building" | "Lapsed" | "Failed" | "None"; readonly url?: never; readonly displayUrl?: never }
+  | { readonly state: "Lapsed" | "None"; readonly url?: never; readonly displayUrl?: never; readonly previous?: never }
+  | {
+      readonly state: "Building" | "Failed" | "Stopped"
+      readonly url?: never
+      readonly displayUrl?: never
+      readonly previous?: { readonly url: string; readonly sha: string }
+    }
 
 export const resolvePreview = (
   active: Thread,
   checks: ChecksCellFrame | undefined,
   hosting: HostingCellFrame | undefined,
 ): ResolvedPreview => {
-  if (active.checksFailed || (active.buildState?.phase === "failed" && !active.buildState.mergeError) || checks?.result === "Failed") return { state: "Failed" }
-  if (active.state === "working" || checks?.result === "Running") return { state: "Building" }
-  if (active.state !== "review" || !active.checksPassed || active.paused || active.stopped || active.merged || active.error
-    || hosting?.paused || hosting?.stopped || checks?.result !== "Passed" || !checks.sha) return { state: "None" }
+  if (active.paused || active.merged || hosting?.paused || hosting?.stopped) return { state: "None" }
   const thread = threadNumberOf(active.id)
   const entries = hosting?.previews.filter((p) => p.thread === thread)
-  const current = entries?.length === 1 ? entries[0] : undefined
-  if (!current || current.threadId !== active.id || checks.sha !== current.sha) return { state: "None" }
-  if (current.state !== "Live") return { state: current.state }
+  const current = entries?.length === 1 && entries[0]?.threadId === active.id ? entries[0] : undefined
+  const prior = current?.sha && (current.state === "Building" || current.state === "Failed") &&
+    (!active.buildState?.sha || active.buildState.sha === current.sha) ? current.lastGood : undefined
+  const previousUrl = prior && normalizePreviewUrl(prior.previewUrl, prior.sha, window.location.hostname)
+  const previous = prior && previousUrl ? { url: previousUrl, sha: prior.sha } : undefined
+  if (active.stopped || checks?.result === "Cancelled") return { state: "Stopped", previous }
+  if (active.checksFailed || (active.buildState?.phase === "failed" && !active.buildState.mergeError) || checks?.result === "Failed") return { state: "Failed", previous }
+  if (active.state === "working" || checks?.result === "Running") return { state: "Building", previous }
+  if (active.state !== "review" || !active.checksPassed || active.error || checks?.result !== "Passed" ||
+    !checks.sha || !current || checks.sha !== current.sha) return { state: "None" }
+  if (current.state === "Lapsed") return { state: "Lapsed" }
+  if (current.state !== "Live") return { state: current.state, previous }
   const url = normalizePreviewUrl(current.previewUrl, checks.sha, window.location.hostname)
   return url ? { state: "Live", url, displayUrl: new URL(url).host } : { state: "Failed" }
 }
@@ -369,7 +412,9 @@ export const deriveBuildSteps = (
   checks: ResolvedChecks,
   preview: ResolvedPreview,
 ): ReadonlyArray<BuildStep> => {
-  const provisionDone = projectState?.phase === "Active" || (projectState?.provisioned ?? 0) >= 4
+  const codeDone = active.state === "review" || active.state === "done" || checks.result !== "Idle" || resolveDiffFiles(active).length > 0
+  const containerDone = containerState?.phase === "Ready" || containerState?.phase === "Busy" || codeDone || Boolean(active.sandboxId)
+  const provisionDone = containerDone || projectState?.phase === "Active" || (projectState?.provisioned ?? 0) >= 4
   const provisionStep: BuildStep = {
     id: "provision",
     label: "Provision workspace",
@@ -378,7 +423,6 @@ export const deriveBuildSteps = (
   }
 
   const containerRunning = containerState?.phase === "Provisioning" || containerState?.phase === "Cold"
-  const containerDone = containerState?.phase === "Ready" || containerState?.phase === "Busy" || active.state === "review" || active.state === "done" || Boolean(active.sandboxId)
   const containerStep: BuildStep = {
     id: "container",
     label: "Start container",
@@ -387,7 +431,6 @@ export const deriveBuildSteps = (
   }
 
   const codeFailed = Boolean(active.error) || active.need === "Retry"
-  const codeDone = active.state === "review" || active.state === "done" || checks.result !== "Idle" || resolveDiffFiles(active).length > 0
   const codeStep: BuildStep = {
     id: "code",
     label: "Write code",

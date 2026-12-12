@@ -38,7 +38,7 @@ under it, how often it was steered and how often its checks failed, whether
 the person stopped its agent, whether its agent was already put back once,
 whether its checks passed, whether its checks failed while it waits for a
 place (on screen, Checks failed), whether the project's composer is in Plan
-or Build (Build at first), whether the project allows auto-merge, whether
+or Build (initially Build, with Plan selected when starting from the home prompt), whether the project allows auto-merge, whether
 the project is paused, whether the project has a free place under
 its parallel limit (it has at first), whether the project is mirrored to
 GitHub (not at first), whether its merge conflicted with main (on screen,
@@ -224,12 +224,29 @@ pure def steer(t: Thread, by: Actor): Thread =
 
 ### A thread is handed in for review only when nothing it started is still running
 
+A new thread reads the project on main, or the repository's default branch
+if main does not yet exist. A plan records the commit it read. An imported
+project outside the editor's supported format stops before generation.
+
 Only its agent hands it in, so a working thread whose agent was stopped is
 not handed in. The agent leaves with it. The push identifies the organization, project,
 thread branch and full Git commit. Checks must report on that same revision.
 A push starts checks. A preview becomes available only after those checks
 pass and Hosting confirms the preview for that revision. Results for an
 earlier revision cannot unlock the current preview.
+
+In Changes, a builder can search the current diff by file path or patch
+text. Clearing the search shows every changed file. In Preview, switching
+between desktop, tablet and mobile widths keeps the same verified app
+running. On narrow screens the tablet preview scrolls within the panel.
+
+**Undo this change** compares the completed thread commit against its
+current branch, or main after merging. A builder reviews the inverse before
+opening a new thread. Undo and Restore from [History](../projects/) follow
+the same hand-in path. Git recomputes the reviewed tree against the expected
+tip before creating the new branch. The thread runs the usual checks and
+shows a preview for the new commit. It leaves conversations, approvals,
+production, databases and secrets alone.
 
 ```quint
 pure def canHandIn(t: Thread, by: Actor): bool =
@@ -482,6 +499,27 @@ pure val eval_witness_canAnswer =
   (("chatStartThread", ProjectChat), ("ask", Question, Agent), ("answer", Person))
 ```
 
+### Approving a plan builds the reviewed wording in one answer
+
+A person editing a proposed plan sends the wording they opened. If another
+answer changed it, keep their draft and show the latest plan for review.
+Approving the plan checks that same wording and starts Build in one command.
+Only the person can approve, while the current plan is waiting for review
+with no draft or incoming attachments. A refusal leaves the mode, messages
+and attachments alone.
+
+```quint
+pure def mayApprovePlan(t: Thread, by: Actor, reviewed: bool, ready: bool, incoming: bool): bool =
+  reviewed and ready and not(incoming) and t.draftAttachments == 0 and
+  t.mode == Plan and t.need == Question and canAnswer(t, by)
+
+pure def lawPlanApprovalStartsOnlyTheReviewedBuild(t: Thread, by: Actor, reviewed: bool, ready: bool, incoming: bool): bool =
+  mayApprovePlan(t, by, reviewed, ready, incoming) implies
+    (by == Person and reviewed and ready and not(incoming) and t.draftAttachments == 0 and
+      t.stage == Waiting and not(t.paused) and canAnswer(setMode(t, Build, by), by) and
+      answer(setMode(t, Build, by), by).mode == Build and answer(setMode(t, Build, by), by).stage == Working)
+```
+
 ### A waiting thread leaves waiting only by the person's answer or by being closed
 
 The person closes it, or VibeCloud does when the organization is suspended
@@ -571,7 +609,16 @@ pure def alwaysChecksAreOfHandedInWork(t: Thread): bool = t.checksPassed implies
 
 ### Failing checks send a thread back to work, and an agent starts on it
 
-Nobody has to act. The thread goes back to work, as a fresh start that may
+A failed check on the submitted revision returns a short diagnosis to the
+conversation. For a [source failure](../checks/index.md#only-failures-in-editable-source-can-trigger-a-repair),
+the coordinator repairs the changed files and resubmits them through the
+same checks. Other failures leave the diagnosis in the thread and wait
+for direction without spending a repair attempt or calling the model.
+After three unsuccessful repairs in a row the coordinator asks for
+direction before using more credit. A new user instruction starts a new
+attempt. A superseded result cannot start work on a newer revision.
+
+Each failed check sends the thread back to work, as a fresh start that may
 again be put back once, as soon as its project has a free place under its
 parallel limit; until then it stays ready for review, marked Checks failed,
 as a task of a goal does
@@ -584,6 +631,24 @@ pure def stepFailingChecksPutAnAgentToWork(before: Thread, after: Thread): bool 
       (if (before.room) (after.stage == Working and after.agents == 1)
        else (after.stage == Review and after.checksFailed)))) and
   ((before.checksFailed and after.stage == Working) implies after.agents == 1)
+```
+
+### An automatic repair uses the builder who submitted the failed revision and stops after three attempts
+
+Keep the submitter with the revision the agent handed in, including across a
+restart or a wait for a free place. A result never supplies a replacement
+identity. Before generating or pushing a repair, check the submitter still
+has builder access and the project can run. Missing or revoked access leaves
+the thread waiting for a builder. Each new instruction starts a fresh budget.
+
+```quint
+pure val automaticRepairLimit = 3
+
+pure def mayAttemptRepair(attempt: int, hasSubmitter: bool): bool =
+  hasSubmitter and attempt > 0 and attempt <= automaticRepairLimit
+
+pure def lawAutomaticRepairsAreBoundedAndAttributed(attempt: int, hasSubmitter: bool): bool =
+  mayAttemptRepair(attempt, hasSubmitter) iff (hasSubmitter and 1 <= attempt and attempt <= 3)
 ```
 
 ### A thread marked Checks failed stays ready for review until its project has a free place, then goes back to work

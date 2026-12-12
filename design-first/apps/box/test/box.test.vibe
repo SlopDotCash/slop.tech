@@ -1,0 +1,776 @@
+// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/models/index.md, "Story: Record every model call"; spec/builds/index.md, "Story: Create the app"
+import { assert, it } from "@effect/vitest"
+import { cellName, ids } from "@vc/kit"
+import type { CellRef, ContainerId, InstanceKey } from "@vc/kit"
+import { commands, runCli } from "@repo/cli"
+import { areas, d1FromBridge, d1ListsStore, memoryPermitStore, mintStaffToken, productionCredentials, policiesFor, projectedNow, serveLocal, twinClock } from "@vc/control"
+import { mintRunToken } from "@vc/containers"
+import { fullTwinLayer, inCells, memorySql, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
+import { initial as orgInitial } from "@vc/identity"
+import { CallRecords, makeCallRecords } from "@vc/models"
+import { DEFAULT_NAMESPACE, Twins } from "@vc/twins"
+import { memberOf } from "./session.auth.vibe"
+
+import {
+  configFromEnv,
+  defaultWorkspaceDir,
+  runBoxDaemon,
+  PACKAGE_SOURCES,
+} from "../src/index.ts"
+import {
+  cleanupDir,
+  closeDaemonEffect,
+  emitHeartbeatEffect,
+  httpJson,
+  httpNdjson,
+  makeSymlink,
+  makeTempDir,
+  mintTokenEffect,
+  nodeBinary,
+  startCacheGatewayEffect,
+  startControlSinkEffect,
+  boxPath,
+  cloneBranch,
+  notServingYet,
+  pushMain,
+  startDaemonEffect,
+  utf8ToBase64,
+} from "./helpers.ts"
+
+const startSeconds = `spec/containers/index.md, "Story: Start working in seconds"`
+const cleanUp = `spec/containers/index.md, "Story: Clean up after me"`
+const checkChange = `spec/checks/index.md, "Story: Check every change"`
+const neverInstall = `spec/cache/index.md, "Story: Never install twice"`
+const keepCacheMine = `spec/cache/index.md, "Story: Keep my cache mine"`
+const runGoal = `spec/swarm/index.md, "Story: Give a goal and let it run"`
+const recordCalls = `spec/models/index.md, "Story: Record every model call"`
+const createApp = `spec/builds/index.md, "Story: Create the app"`
+
+it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token auth, expiry, scope enforcement, and scoped Effect lifecycle (${startSeconds})`, () =>
+  effect {
+    const workspaceDir = makeTempDir("vc-box-auth-ws-")
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const container = ids.make("ContainerId")
+    const lease = ids.make("LeaseId")
+    const signingSecret = "test-signing-material-alpha"
+    let nowMs = 1_750_000_000_000
+
+    const cfg = configFromEnv({
+      VC_ORG_ID: org,
+      VC_PROJECT_ID: project,
+      VC_CONTAINER_ID: container,
+      VC_BOX_SIGNING_MATERIAL: signingSecret,
+      VC_WORKSPACE_DIR: workspaceDir,
+    })
+    assert.strictEqual(cfg.org, org)
+
+    try ensuring(effect {
+      const daemon = try startDaemonEffect({
+        ...cfg,
+        clock: () => nowMs,
+      })
+      try ensuring(effect {
+        const health = try httpJson(`${daemon.url}/health`)
+        assert.strictEqual(health.status, 200)
+        assert.strictEqual(health.body.ok, true)
+        assert.strictEqual(health.body.container, container)
+
+        const unauth = try httpJson(`${daemon.url}/heartbeat`, { method: "POST" })
+        assert.strictEqual(unauth.status, 401)
+        assert.strictEqual(unauth.body.error, "missing_run_token")
+
+        const badSig = try httpJson(`${daemon.url}/heartbeat`, {
+          method: "POST",
+          token: "vc_run_notvalid.badsig",
+        })
+        assert.strictEqual(badSig.status, 401)
+        assert.strictEqual(badSig.body.error, "invalid_run_token")
+
+        const wrongOrgToken = try mintTokenEffect(
+          { org: ids.make("OrgId"), project, container, lease, trusted: true, exp: nowMs + 60_000 },
+          signingSecret,
+        )
+        const forbidden = try httpJson(`${daemon.url}/heartbeat`, {
+          method: "POST",
+          token: wrongOrgToken,
+        })
+        assert.strictEqual(forbidden.status, 403)
+        assert.strictEqual(forbidden.body.error, "run_token_scope_mismatch")
+
+        const validToken = try mintTokenEffect(
+          { org, project, container, lease, trusted: true, exp: nowMs + 60_000 },
+          signingSecret,
+        )
+        assert.isTrue(validToken.startsWith("vc_run_"))
+
+        const okHb = try httpJson(`${daemon.url}/heartbeat`, {
+          method: "POST",
+          token: validToken,
+        })
+        assert.strictEqual(okHb.status, 200)
+        assert.strictEqual(okHb.body.ok, true)
+
+        nowMs += 60_001
+        const expired = try httpJson(`${daemon.url}/heartbeat`, {
+          method: "POST",
+          token: validToken,
+        })
+        assert.strictEqual(expired.status, 401)
+        assert.strictEqual(expired.body.error, "run_token_expired")
+      }, closeDaemonEffect(daemon))
+
+      const scopedHealth = try Effect.scoped(
+        effect {
+          const handle = try runBoxDaemon({ ...cfg, clock: () => nowMs })
+          return try httpJson(`${handle.url}/health`)
+        },
+      )
+      assert.strictEqual(scopedHealth.status, 200)
+      assert.strictEqual(scopedHealth.body.ok, true)
+    }, Effect.sync(() => {
+      cleanupDir(workspaceDir)
+    }))
+  })
+
+it.live(`Clean up after me: streaming NDJSON exec (stdout, stderr, exit code, cwd jail) and live heartbeat delivery to Control (${cleanUp})`, () =>
+  effect {
+    const workspaceDir = makeTempDir("vc-box-exec-ws-")
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const container = ids.make("ContainerId")
+    const lease = ids.make("LeaseId")
+    const signingSecret = "test-signing-material-exec"
+    const nowMs = 1_750_000_000_000
+
+    try ensuring(effect {
+      const controlSink = try startControlSinkEffect()
+      try ensuring(effect {
+        const daemon = try startDaemonEffect({
+          org,
+          project,
+          container,
+          runTokenSecret: signingSecret,
+          workspaceDir,
+          controlUrl: controlSink.url,
+          clock: () => nowMs,
+        })
+        try ensuring(effect {
+          const token = try mintTokenEffect(
+            { org, project, container, lease, trusted: true, exp: nowMs + 60_000 },
+            signingSecret,
+          )
+
+          const okExec = try httpNdjson(`${daemon.url}/exec`, {
+            token,
+            body: {
+              cmd: [nodeBinary(), "-e", "console.log('hello-stdout'); console.error('hello-stderr')"],
+            },
+          })
+          assert.strictEqual(okExec.status, 200)
+          assert.strictEqual(okExec.frames[0]?.type, "started")
+          const stdoutText = okExec.frames
+            .filter((f) => f.type === "stdout")
+            .map((f) => (f.type === "stdout" ? f.data : ""))
+            .join("")
+          const stderrText = okExec.frames
+            .filter((f) => f.type === "stderr")
+            .map((f) => (f.type === "stderr" ? f.data : ""))
+            .join("")
+          const exitFrame = okExec.frames[okExec.frames.length - 1]
+          assert.include(stdoutText, "hello-stdout")
+          assert.include(stderrText, "hello-stderr")
+          assert.strictEqual(exitFrame?.type, "exit")
+          if (exitFrame?.type === "exit") {
+            assert.strictEqual(exitFrame.exitCode, 0)
+            assert.strictEqual(exitFrame.success, true)
+          }
+
+          const failExec = try httpNdjson(`${daemon.url}/exec`, {
+            token,
+            body: {
+              cmd: [nodeBinary(), "-e", "process.exit(42)"],
+            },
+          })
+          const failExit = failExec.frames[failExec.frames.length - 1]
+          assert.strictEqual(failExit?.type, "exit")
+          if (failExit?.type === "exit") {
+            assert.strictEqual(failExit.exitCode, 42)
+            assert.strictEqual(failExit.success, false)
+          }
+
+          const escapedExec = try httpNdjson(`${daemon.url}/exec`, {
+            token,
+            body: {
+              cmd: [nodeBinary(), "-e", "console.log('nope')"],
+              cwd: "../../etc",
+            },
+          })
+          const escapedStderr = escapedExec.frames
+            .filter((f) => f.type === "stderr")
+            .map((f) => (f.type === "stderr" ? f.data : ""))
+            .join("")
+          assert.include(escapedStderr, "must stay inside workspace")
+
+          const hb1 = try emitHeartbeatEffect(daemon)
+          assert.strictEqual(hb1.seq, 1)
+          assert.strictEqual(hb1.controlDelivered, true)
+          assert.strictEqual(hb1.controlStatus, 200)
+          const hb2 = try httpJson(`${daemon.url}/heartbeat`, { method: "POST", token })
+          assert.strictEqual(hb2.status, 200)
+          assert.strictEqual(controlSink.received.length, 2)
+          assert.strictEqual(controlSink.received[0]?.body.container, container)
+          assert.isTrue(controlSink.received[0]?.authorization.startsWith("Bearer vc_run_"))
+
+        }, closeDaemonEffect(daemon))
+      }, controlSink.close())
+    }, Effect.sync(() => {
+      cleanupDir(workspaceDir)
+    }))
+  })
+
+it.live(`Clean up after me: a machine's outbound egress reaches only package sources and the gateway proxy, blocks every other host with an explicit stderr refusal + audit log, and shuts down cleanly (${cleanUp})`, () =>
+  effect {
+    const workspaceDir = makeTempDir("vc-box-egress-ws-")
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const container = ids.make("ContainerId")
+    const lease = ids.make("LeaseId")
+    const signingSecret = "test-signing-material-egress"
+    const nowMs = 1_750_000_000_000
+
+    assert.isTrue(PACKAGE_SOURCES.includes("registry.npmjs.org"))
+    assert.isFalse(PACKAGE_SOURCES.includes("github.com"))
+    assert.isFalse(PACKAGE_SOURCES.includes("api.anthropic.com"))
+
+    try ensuring(effect {
+      const daemon = try startDaemonEffect({
+        org,
+        project,
+        container,
+        runTokenSecret: signingSecret,
+        workspaceDir,
+        controlUrl: "https://gateway.slop.test",
+        clock: () => nowMs,
+      })
+      try ensuring(effect {
+        const token = try mintTokenEffect(
+          { org, project, container, lease, trusted: false, exp: nowMs + 60_000 },
+          signingSecret,
+        )
+
+        const allowedNpm = try httpJson(`${daemon.url}/egress/check`, {
+          method: "POST",
+          token,
+          body: { url: "https://registry.npmjs.org/effect" },
+        })
+        assert.strictEqual(allowedNpm.status, 200)
+        assert.strictEqual(allowedNpm.body.allowed, true)
+
+        const allowedGateway = try httpJson(`${daemon.url}/egress/check`, {
+          method: "POST",
+          token,
+          body: { url: "https://gateway.slop.test/v1/gateway/chat/completions" },
+        })
+        assert.strictEqual(allowedGateway.body.allowed, true)
+
+        const blockedVendor = try httpJson(`${daemon.url}/egress/check`, {
+          method: "POST",
+          token,
+          body: { url: "https://api.anthropic.com/v1/messages" },
+        })
+        assert.strictEqual(blockedVendor.status, 403)
+        assert.strictEqual(blockedVendor.body.allowed, false)
+
+        const blockedEvil = try httpJson(`${daemon.url}/egress/check`, {
+          method: "POST",
+          token,
+          body: { host: "exfil.untrusted.example" },
+        })
+        assert.strictEqual(blockedEvil.status, 403)
+        assert.strictEqual(blockedEvil.body.allowed, false)
+        assert.include(String(blockedEvil.body.stderrLine ?? ""), "[box-egress] blocked outbound connection to exfil.untrusted.example")
+
+        const blockedExec = try httpNdjson(`${daemon.url}/exec`, {
+          token,
+          body: {
+            cmd: ["curl", "-s", "https://mining.pool.invalid/work"],
+          },
+        })
+        const stderr = blockedExec.frames
+          .filter((f) => f.type === "stderr")
+          .map((f) => (f.type === "stderr" ? f.data : ""))
+          .join("")
+        const exitFrame = blockedExec.frames[blockedExec.frames.length - 1]
+        assert.include(stderr, "[box-egress] blocked outbound connection to mining.pool.invalid")
+        assert.strictEqual(exitFrame?.type, "exit")
+        if (exitFrame?.type === "exit") {
+          assert.strictEqual(exitFrame.exitCode, 7)
+          assert.strictEqual(exitFrame.egressBlocked, true)
+          assert.strictEqual(exitFrame.blockedHost, "mining.pool.invalid")
+        }
+
+        const logsRes = try httpJson(`${daemon.url}/egress/logs`, { method: "GET", token })
+        assert.strictEqual(logsRes.status, 200)
+        assert.strictEqual(logsRes.body.gateway, "https://gateway.slop.test")
+        const entries = logsRes.body.logs as ReadonlyArray<{ readonly host: string; readonly allowed: boolean }>
+        assert.isAtLeast(entries.length, 3)
+        assert.isTrue(entries.some((e) => e.host === "mining.pool.invalid" && !e.allowed))
+        assert.isTrue(daemon.egressLogs().some((e) => e.host === "exfil.untrusted.example" && !e.allowed))
+
+        const shutdown = try httpJson(`${daemon.url}/shutdown`, { method: "POST", token })
+        assert.strictEqual(shutdown.status, 200)
+        assert.strictEqual(shutdown.body.shuttingDown, true)
+      }, closeDaemonEffect(daemon))
+    }, Effect.sync(() => {
+      cleanupDir(workspaceDir)
+    }))
+  })
+
+it.live(`Check every change & Never install twice: real checks.run and cache save/restore round-trip with SHA-256 verification (${checkChange}; ${neverInstall}; ${keepCacheMine})`, () =>
+  effect {
+    const workspaceDir = makeTempDir("vc-box-prog-ws-")
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const container = ids.make("ContainerId")
+    const lease = ids.make("LeaseId")
+    const signingSecret = "test-signing-material-programs"
+    const nowMs = 1_750_000_000_000
+
+    try ensuring(effect {
+      const cacheGw = try startCacheGatewayEffect()
+      try ensuring(effect {
+        const daemon = try startDaemonEffect({
+          org,
+          project,
+          container,
+          runTokenSecret: signingSecret,
+          workspaceDir,
+          cacheUrl: cacheGw.url,
+          clock: () => nowMs,
+        })
+        try ensuring(effect {
+          const token = try mintTokenEffect(
+            { org, project, container, lease, trusted: true, exp: nowMs + 60_000 },
+            signingSecret,
+          )
+
+          const checkRes = try httpJson(`${daemon.url}/checks/run`, {
+            method: "POST",
+            token,
+            body: { version: 3 },
+          })
+          assert.strictEqual(checkRes.status, 200)
+          assert.strictEqual(checkRes.body.status, "passed")
+          assert.strictEqual(checkRes.body.version, 3)
+
+          const missRes = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST",
+            token,
+            body: { kind: "BuildOutput", hash: "abc123" },
+          })
+          assert.strictEqual(missRes.status, 200)
+          assert.strictEqual(missRes.body.hit, false)
+
+          const payloadText = "compiled-artifact-v1"
+          const payloadBase64 = utf8ToBase64(payloadText)
+          const saveRes = try httpJson(`${daemon.url}/cache/save`, {
+            method: "POST",
+            token,
+            body: { kind: "BuildOutput", hash: "abc123", payloadBase64 },
+          })
+          assert.strictEqual(saveRes.status, 200)
+          assert.strictEqual(saveRes.body.hit, true)
+          assert.strictEqual(typeof saveRes.body.sha256, "string")
+
+          const hitRes = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST",
+            token,
+            body: { kind: "BuildOutput", hash: "abc123", requireTrusted: true },
+          })
+          assert.strictEqual(hitRes.status, 200)
+          assert.strictEqual(hitRes.body.hit, true)
+          assert.strictEqual(hitRes.body.trusted, true)
+          assert.strictEqual(hitRes.body.payloadBase64, payloadBase64)
+
+          cacheGw.setCorruptNextGet(true)
+          const corruptRes = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST",
+            token,
+            body: { kind: "BuildOutput", hash: "abc123" },
+          })
+          assert.strictEqual(corruptRes.status, 502)
+          assert.include(String(corruptRes.body.error ?? ""), "digest mismatch")
+
+          const fallbackRes = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST",
+            token,
+            body: {},
+          })
+          assert.strictEqual(fallbackRes.status, 200)
+          assert.strictEqual(fallbackRes.body.delegated, "programs.cache")
+        }, closeDaemonEffect(daemon))
+      }, cacheGw.close())
+    }, Effect.sync(() => {
+      cleanupDir(workspaceDir)
+    }))
+  })
+
+it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant override, loopback/metadata trial egress, symlink escape, dangerous env, runaway output and oversized body (${keepCacheMine}; ${cleanUp})`, () =>
+  effect {
+    const workspaceDir = makeTempDir("vc-box-hard-ws-")
+    const outsideDir = makeTempDir("vc-box-hard-out-")
+    const org = ids.make("OrgId")
+    const otherOrg = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const container = ids.make("ContainerId")
+    const lease = ids.make("LeaseId")
+    const signingSecret = "test-signing-material-hardened"
+    const nowMs = 1_750_000_000_000
+
+    assert.isFalse(PACKAGE_SOURCES.includes("127.0.0.1"))
+    assert.isFalse(PACKAGE_SOURCES.includes("localhost"))
+    makeSymlink(outsideDir, `${workspaceDir}/escape-link`)
+
+    try ensuring(effect {
+      const cacheGw = try startCacheGatewayEffect()
+      try ensuring(effect {
+        const daemon = try startDaemonEffect({
+          org,
+          project,
+          container,
+          runTokenSecret: signingSecret,
+          workspaceDir,
+          cacheUrl: cacheGw.url,
+          maxBodyBytes: 1024,
+          clock: () => nowMs,
+        })
+        try ensuring(effect {
+          const token = try mintTokenEffect(
+            { org, project, container, lease, trusted: true, exp: nowMs + 60_000 },
+            signingSecret,
+          )
+
+          const ssrf = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST",
+            token,
+            body: { baseUrl: "http://169.254.169.254/latest/meta-data", hash: "abc" },
+          })
+          assert.strictEqual(ssrf.status, 403)
+          assert.strictEqual(ssrf.body.error, "cache_base_url_override_forbidden")
+
+          const crossOrg = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST",
+            token,
+            body: { namespace: otherOrg, hash: "abc" },
+          })
+          assert.strictEqual(crossOrg.status, 403)
+          assert.strictEqual(crossOrg.body.error, "cache_namespace_forbidden")
+
+          const savePublic = try httpJson(`${daemon.url}/cache/save`, {
+            method: "POST",
+            token,
+            body: { namespace: "public", hash: "abc", payloadBase64: utf8ToBase64("x") },
+          })
+          assert.strictEqual(savePublic.status, 403)
+          assert.strictEqual(savePublic.body.error, "cache_namespace_forbidden")
+
+          const restorePublic = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST",
+            token,
+            body: { namespace: "public", hash: "missing" },
+          })
+          assert.strictEqual(restorePublic.status, 200)
+          assert.strictEqual(restorePublic.body.hit, false)
+
+          const loopbackBlocked = try httpJson(`${daemon.url}/egress/check`, {
+            method: "POST",
+            token,
+            body: { host: "127.0.0.1" },
+          })
+          assert.strictEqual(loopbackBlocked.status, 403)
+
+          const metaBlocked = try httpNdjson(`${daemon.url}/exec`, {
+            token,
+            body: { cmd: [nodeBinary(), "-e", "console.log('169.254.169.254')"] },
+          })
+          const metaExit = metaBlocked.frames[metaBlocked.frames.length - 1]
+          assert.strictEqual(metaExit?.type, "exit")
+          if (metaExit?.type === "exit") {
+            assert.strictEqual(metaExit.egressBlocked, true)
+            assert.strictEqual(metaExit.blockedHost, "169.254.169.254")
+          }
+
+          const symlinkEscape = try httpNdjson(`${daemon.url}/exec`, {
+            token,
+            body: { cmd: [nodeBinary(), "-e", "console.log('escaped')"], cwd: "escape-link" },
+          })
+          const symlinkStderr = symlinkEscape.frames
+            .filter((f) => f.type === "stderr")
+            .map((f) => (f.type === "stderr" ? f.data : ""))
+            .join("")
+          assert.include(symlinkStderr, "must stay inside workspace")
+
+          const envCheck = try httpNdjson(`${daemon.url}/exec`, {
+            token,
+            body: {
+              cmd: [nodeBinary(), "-e", "console.log(JSON.stringify({ safe: process.env.SAFE_APP_VAR ?? null, preload: process.env.LD_PRELOAD ?? null, opts: process.env.NODE_OPTIONS ?? null }))"],
+              env: {
+                SAFE_APP_VAR: "ok",
+                LD_PRELOAD: "/tmp/evil.so",
+                NODE_OPTIONS: "--require=/tmp/evil.js",
+              },
+            },
+          })
+          const envOut = envCheck.frames
+            .filter((f) => f.type === "stdout")
+            .map((f) => (f.type === "stdout" ? f.data : ""))
+            .join("")
+          const parsedEnv = try Effect.try(() => JSON.parse(envOut) as { safe: string | null; preload: string | null; opts: string | null })
+          assert.strictEqual(parsedEnv.safe, "ok")
+          assert.strictEqual(parsedEnv.preload, null)
+          assert.strictEqual(parsedEnv.opts, null)
+
+          const cappedExec = try httpNdjson(`${daemon.url}/exec`, {
+            token,
+            body: {
+              cmd: [nodeBinary(), "-e", "process.stdout.write('A'.repeat(4096))"],
+              maxOutputBytes: 512,
+            },
+          })
+          const cappedExit = cappedExec.frames[cappedExec.frames.length - 1]
+          assert.strictEqual(cappedExit?.type, "exit")
+          if (cappedExit?.type === "exit") {
+            assert.strictEqual(cappedExit.outputTruncated, true)
+            assert.strictEqual(cappedExit.success, false)
+          }
+
+          const tooLarge = try httpJson(`${daemon.url}/egress/check`, {
+            method: "POST",
+            token,
+            body: { host: "a".repeat(2048) },
+          })
+          assert.strictEqual(tooLarge.status, 413)
+          assert.strictEqual(tooLarge.body.error, "payload_too_large")
+
+        }, closeDaemonEffect(daemon))
+      }, cacheGw.close())
+    }, Effect.sync(() => {
+      cleanupDir(workspaceDir)
+      cleanupDir(outsideDir)
+    }))
+  })
+
+const repoRoot = new URL("../../../", import.meta.url).pathname
+
+const fixtureBrief = "Add hello.txt saying hello, show it, and check the work."
+
+const fixtureReplies = [
+  { kind: "tool_use", name: "read_file", input: { path: "hello.txt" } },
+  { kind: "tool_use", name: "write_file", input: { path: "hello.txt", content: "hello\n" } },
+  { kind: "tool_use", name: "run", input: { command: ["cat", "hello.txt"] } },
+  { kind: "tool_use", name: "check", input: {} },
+  { kind: "text", text: "hello.txt says hello." },
+  { kind: "tool_use", name: "check", input: {} },
+  { kind: "text", text: "The work is pushed now." },
+  { kind: "tool_use", name: "write_file", input: { path: "hello.txt", content: "hello\n" } },
+  { kind: "tool_use", name: "check", input: {} },
+  { kind: "text", text: "The checks pass now." },
+]
+
+interface Seen { readonly phase: string; readonly tasks: Readonly<Record<string, { readonly stage: string; readonly repairs: number; readonly container: ContainerId }>> }
+
+interface Frame { readonly type: string; readonly cmd?: ReadonlyArray<string>; readonly at?: string; readonly exitCode?: number | null }
+
+effect function cli(argv: ReadonlyArray<string>) {
+  const out: Array<string> = []
+  try promise(() => runCli({ argv, commands, rootDir: repoRoot, cwd: repoRoot, io: { writeOut: (text) => { out.push(text) }, writeErr: () => undefined } }))
+  return Effect.try(() => JSON.parse(out.join("")) as { readonly data?: { readonly calls?: ReadonlyArray<Record<string, unknown>> } }) catch () => ({ data: undefined })
+}
+
+it.live(`Create app plans one step and a helper builds it: its refused push is handed in by a helper started again, and checks that fail once are repaired on a branch that main, pushed meanwhile, is merged into, with the conflicting file named in what the helper is asked (${createApp}; ${runGoal}; ${recordCalls})`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const { endpoints } = try Twins
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const staff = ids.make("PersonId")
+      const person = ids.make("PersonId")
+      const goal = "build-1"
+      const authSecret = "box-journey-run-secret"
+      const staffSecret = "box-journey-staff-secret"
+      const accountId = "00000000000000000000000000000001"
+      const artifactsToken = "cf_twin_token"
+      const boatKey = { authorization: "Bearer boat_twin_box_key" }
+      const dir = scratchDir()
+      const orgRef: CellRef = { kind: "org", org }
+      const projectRef: CellRef = { kind: "project", org, project }
+      const dbOf = (ref: CellRef) => openDatabase(`${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`)
+      const serving: { handler: (request: Request) => Promise<Response> } = { handler: notServingYet }
+      const control = try promise(() => startWorkerHttpServer((request) => serving.handler(request)))
+      const secrets = {
+        AUTH_SECRET: authSecret,
+        VC_ORIGIN: control.url,
+        BOAT_API_KEY: "boat_twin_box_key",
+        GATEWAY_BUILD_KEY: "inf_twin_build",
+        CALLS_BUCKET: "vc-calls",
+        R2_CACHE_BUCKET: "vibecloud-cache",
+        R2_API_TOKEN: "",
+        ARTIFACTS_API_TOKEN: artifactsToken,
+        CLOUDFLARE_ACCOUNT_ID: accountId,
+        ARTIFACTS_NAMESPACE: "vibecloud",
+        TWIN_NAMESPACE: DEFAULT_NAMESPACE,
+      }
+      const pushLimit = (maxPushBytes: number) => promise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes } }))
+      try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls" } }))
+      try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vibecloud-cache" } }))
+      try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: fixtureReplies } }))
+      try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxPath() } } }))
+      const artifacts = { authorization: `Bearer ${artifactsToken}` }
+      try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`, { headers: artifacts, body: { namespace: "vibecloud" } }))
+      const repo = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos`, { headers: artifacts, body: { name: `${org}--${project}` } }))
+      try pushLimit(1)
+
+      const lists = d1ListsStore(d1FromBridge(memorySql()))
+      const cells = try inCells(areas, { policy: policiesFor("20"), secrets, projector: projectedNow(lists), dir })
+      const clock = twinClock(endpoints.clock)
+      const settling = try Semaphore.make(1)
+      const settle = Semaphore.withPermit(settling, cells.settle())
+      serving.handler = try serveLocal(areas, {
+        at: cells.at,
+        settle,
+        clock,
+        credentials: productionCredentials({ auth: () => Promise.reject(new Error("no sign-in in this journey")), clock, secret: authSecret, staffSecret }),
+        lists,
+        staffAudit: { open: () => Effect.void, opened: () => Effect.succeed(undefined) },
+        providerInputs: { secrets, endpoints },
+        git: { apiUrl: endpoints.artifacts, accountId, namespace: "vibecloud", token: artifactsToken, permits: memoryPermitStore(), clock },
+      })
+      try cells.at(orgRef)
+      const orgDb = dbOf(orgRef)
+      orgDb.run("insert into machine (area, key, state, seq) values ('identity', '', ?, 1)", JSON.stringify(orgInitial))
+      orgDb.close()
+
+      const seen = effect {
+        const db = dbOf(projectRef)
+        const [row] = db.rows<{ readonly state: string }>("select state from machine where area = 'swarm' and key = ?", goal)
+        db.close()
+        return Effect.try(() => JSON.parse(row?.state ?? "") as Seen) catch () => undefined
+      }
+      const taskSandboxes = effect {
+        const listed = try promise(() => sendHttp("GET", `${endpoints.boat}/sandboxes?label=role%3Dtask&label=project%3D${project}`, { headers: boatKey }))
+        return (listed.json as { readonly sandboxes?: ReadonlyArray<{ readonly labels?: Readonly<Record<string, string>> }> }).sandboxes ?? []
+      }
+      const helperLogs = effect {
+        provide makeCallRecords(secrets, endpoints) {
+          const records = try CallRecords
+          const task = { org, project, trace: goal, task: 0 }
+          const runs = try records.helperRuns(task)
+          return try Effect.forEach(runs, (run) => effect {
+            const exec = (try records.getHelper({ ...task, ...run }, "exec")) ?? "[]"
+            const egress = (try records.getHelper({ ...task, ...run }, "egress")) ?? "[]"
+            return { attempt: run.attempt, exec, frames: try Effect.try(() => JSON.parse(exec) as ReadonlyArray<Frame>), egress: try Effect.try(() => JSON.parse(egress) as ReadonlyArray<{ readonly host: string; readonly allowed: boolean }>) }
+          })
+        }
+      }
+
+      const projectRt = try cells.at(projectRef)
+      const editor = memberOf(org, person)
+      const tool = (name: string, input: Readonly<Record<string, unknown>>) => effect {
+        const reply = try projectRt.command({ kind: "tool", tool: name, acting: editor, input: { org, project, ...input }, idem: ids.make("IdemKey") })
+        return reply.kind === "done" ? reply.value : undefined
+      }
+      const wire = (name: string, msg: unknown) =>
+        projectRt.command({ kind: "signal", signal: { id: `sig:${name}`, from: projectRef, to: projectRef, key: "builds" as InstanceKey, body: { kind: "wire", wire: name, msg }, cause: { cell: projectRef, area: "test", key: "" as InstanceKey, seq: 1 } } })
+      try tool("design_saveStory", { story: { title: "Say hello", purpose: "As a visitor I want to be greeted so that I feel welcome", steps: [{ text: "See hello", links: [] }] } })
+      const document = (try tool("design_download", {})) as { readonly doc: { readonly stories: ReadonlyArray<{ readonly id: number }> } } | undefined
+      const story = document?.doc.stories[0]?.id ?? 0
+      const planReply = { kind: "tool_use", name: "plan_app", input: { steps: [{ story, needs: [], brief: fixtureBrief, rules: [{ text: "hello.txt says hello", quint: "pure def alwaysHello(s: State): bool = true", proves: false }] }] } }
+      try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: [planReply, ...fixtureReplies] } }))
+      try wire("namesNameBuilds", { org, project, name: "tables" })
+      try tool("builds_create", {})
+      try wire("billingDecideBuilds", { build: 1, granted: true, refusal: "NoReason", who: person })
+      let stage: "refusing" | "starting again" | "repairing" = "refusing"
+      let finished: Seen | undefined = undefined
+      for (let round = 0; round < 1200 && finished === undefined; round++) {
+        try settle
+        const now = try seen
+        if (now !== undefined && now.phase !== "Draft" && now.phase !== "Running") finished = now
+        else if (stage === "refusing" && (try helperLogs).length > 0) {
+          try pushLimit(64 * 1024 * 1024)
+          stage = "starting again"
+        } else if (stage === "starting again") {
+          const startedAgain = try Semaphore.withPermit(settling, effect {
+            try cells.advance(60_000)
+            const again = (try taskSandboxes).some((sandbox) => sandbox.labels?.launches === "2")
+            if (again) try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/fail`, { body: { route: "/commands", status: 500 } }))
+            return again
+          })
+          if (startedAgain) {
+            const minted = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos/${org}--${project}/tokens`, { headers: artifacts, body: { scope: "write", ttl: 3600 } }))
+            const writeToken = (minted.json as { readonly result: { readonly plaintext: string } }).result.plaintext
+            try pushMain((repo.json as { readonly result: { readonly remote: string } }).result.remote, writeToken, { "hello.txt": "hi\n", "main.txt": "main\n" }, "Main moved on")
+            stage = "repairing"
+          }
+        }
+        if (finished === undefined) try sleep("250 millis")
+      }
+      try settle
+      const left = (try taskSandboxes).length
+
+      const task = finished?.tasks["0"]
+      const at = try clock.now
+      const runToken = try promise(() => mintRunToken({ org, project, container: task?.container ?? ids.make("ContainerId"), lease: ids.make("LeaseId"), trusted: false, exp: at + 60_000 }, authSecret))
+      const branch = try cloneBranch(`${control.url}/git/${org}/${project}.git`, runToken, `task/${goal}/0`)
+
+      const projectDb = dbOf(projectRef)
+      const events = projectDb.rows<{ readonly event: string }>("select event from log where area = 'swarm' order by rowid")
+      const reported = try Effect.try(() => events
+        .map((row) => JSON.parse(row.event) as { readonly type: string; readonly activity?: string })
+        .filter((event) => event.type === "report")
+        .map((event) => event.activity))
+      projectDb.close()
+
+      const staffToken = try promise(() => mintStaffToken({ person: staff, exp: at + 60_000 }, staffSecret))
+      const listed = try cli(["calls", "list", "--trace", goal, "--reason", "follow a build", "--url", control.url, "--token", staffToken, "--json"])
+      const twinSaw = try promise(() => sendHttp("GET", `${endpoints.llm}/__twin/usage`))
+      const asks = effect {
+        const db = dbOf(projectRef)
+        const rows = db.rows<{ readonly key: string; readonly state: string }>("select key, state from machine where area = 'models'")
+        db.close()
+        const ours = try Effect.try(() => rows.filter((row) => (JSON.parse(row.state) as { readonly trace: string }).trace === goal))
+        provide makeCallRecords(secrets, endpoints) {
+          const records = try CallRecords
+          return try Effect.forEach(ours, (row) => effect {
+            const place = { org, project, call: row.key }
+            const attempts = try records.storedAttempts(place)
+            return try Effect.forEach(attempts, (attempt) => effect { return (try records.getWhole({ ...place, attempt }, "request")) ?? "" })
+          })
+        }
+      }
+      const merging = (try asks).flat().filter((body) => body.includes("conflicts in hello.txt"))
+      const logs = (try helperLogs).toSorted((a, b) => (a.frames[0]?.at ?? "").localeCompare(b.frames[0]?.at ?? ""))
+      try promise(() => control.close())
+      cleanupDir(defaultWorkspaceDir(task?.container ?? ""))
+
+      const ended = logs.map((log) => [log.attempt, log.frames.findLast((frame) => frame.type === "exit")?.exitCode === 0])
+      const pushes = logs.flatMap((log) => log.frames.flatMap((frame) => frame.type === "started" && frame.cmd?.includes("push") === true ? [frame.cmd.filter((arg) => !arg.startsWith("user.")).join(" ")] : []))
+      const ran = logs.flatMap((log) => log.frames.flatMap((frame) => frame.type === "started" ? [(frame.cmd ?? []).join(" ")] : []))
+      const calls = listed.data?.calls ?? []
+      try Effect.try(() => {
+        assert.deepStrictEqual([finished?.phase, task?.stage, task?.repairs, left], ["Done", "Merged", 1, 0])
+        assert.deepStrictEqual(reported, ["Reading", "Writing", "Commanding", "Testing", "Testing", "Writing", "Testing"])
+        assert.deepStrictEqual([branch.files, branch.subjects.toSorted(), branch.merges], [["hello.txt", "main.txt"], ["Main moved on", `Task 0 of ${goal}`, `Task 0 of ${goal}`, `Task 0 of ${goal}`], [`Task 0 of ${goal}`]])
+        assert.deepStrictEqual([merging.length, merging.every((body) => body.includes(fixtureBrief) && body.includes("Resolve those conflicts."))], [3, true])
+        assert.deepStrictEqual(
+          [calls.length, [...new Set(calls.map((call) => [call.trace, call.size, call.phase].join(" ")))].toSorted(), (twinSaw.json as { readonly totals: { readonly requests: number } }).totals.requests],
+          [fixtureReplies.length + 1, [`${goal} Large Answered`, `${goal} Medium Answered`], fixtureReplies.length + 1],
+        )
+        assert.deepStrictEqual(ended, [[0, false], [0, true], [1, true]])
+        assert.deepStrictEqual(pushes, Array.from({ length: 3 }, () => `git -c -c push -q ${control.url}/git/${org}/${project}.git HEAD:refs/heads/task/${goal}/0`))
+        assert.includeMembers(ran, ["cat hello.txt", "pnpm check"])
+        assert.deepStrictEqual([...new Set(logs.flatMap((log) => log.egress.map((entry) => `${entry.host} ${entry.allowed}`)))], [`${new URL(control.url).hostname} true`])
+        assert.isFalse(logs.some((log) => log.exec.includes("vc_run_")))
+      })
+    }
+  }, 600_000)

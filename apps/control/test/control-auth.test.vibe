@@ -617,7 +617,11 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       const rejoined = await Effect.runPromise(builds.reserve({ ...job, owner: { ...job.owner, tenure: renewedTenure } }))
       const fresh = await createBox(rejoined)
       await Effect.runPromise(builds.attach(rejoined, fresh))
-      const afterRestart = activeBuilds(mem.db, provider)
+      const git = {
+        apiUrl: endpoints.artifacts, accountId: buildKeys.CF_ACCOUNT_ID, namespace: buildKeys.ARTIFACTS_NAMESPACE,
+        token: buildKeys.ARTIFACTS_TOKEN, permits: d1PermitStore(mem.db), clock,
+      }
+      const afterRestart = activeBuilds(mem.db, provider, git)
       loseDeleteReceipt = true
       assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(afterRestart.drain(organizationId)))))
       await Effect.runPromise(afterRestart.drain())
@@ -678,11 +682,37 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       if (!published.pushed) throw new Error(published.message)
       assert.notStrictEqual(published.sandboxId, other.id)
       assert.isUndefined(await Effect.runPromise(boat.getSandbox(published.sandboxId)))
+      const replayed = await Effect.runPromise(Effect.provide(ChatProviders,
+        makeChatProviders(buildKeys, endpoints, activeBuilds(mem.db, provider, git))))
+      const first = { ...write, owner: rejoined.owner }
+      const snapshot = await Effect.runPromise(replayed.readWorkspace({ ...first, threadSha: published.sha }))
+      if (snapshot.kind !== "ready") throw new Error("Expected to read the published planner after editor cleanup")
+      assert.deepStrictEqual([snapshot.sha, snapshot.files["src/App.tsx"]], [published.sha, first.files[0]?.content])
+      assert.deepStrictEqual(await Effect.runPromise(replayed.executeWorkspace(first)), published)
+      assert.isFalse((await Effect.runPromise(replayed.executeWorkspace({ ...first, commitMessage: "Another operation" }))).pushed)
+      assert.isFalse((await Effect.runPromise(replayed.executeWorkspace({ ...first, baseSha: null }))).pushed)
+      assert.isFalse((await Effect.runPromise(replayed.executeWorkspace({
+        ...first, context: { format: "slop.tech/1", requirements: "A weekly planner" },
+      }))).pushed)
+      const merge = {
+        org: first.org, project, thread, branch: first.branch, owner: rejoined.owner, operationId: ids.make("IdemKey"),
+        canPublish: Effect.succeed(true), sha: published.sha,
+      }
+      const merged = await Effect.runPromise(chat.mergeBranch(merge))
+      assert.isTrue(merged.merged)
+      assert.deepStrictEqual(await Effect.runPromise(replayed.mergeBranch(merge)), merged)
+      const edited = await Effect.runPromise(replayed.executeWorkspace({
+        ...first, operationId: ids.make("IdemKey"), commitMessage: "Improve planner",
+        files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Weekly planner</main> }" }],
+      }))
+      assert.isTrue(edited.pushed)
+      assert.isFalse((await Effect.runPromise(replayed.executeWorkspace(first))).pushed)
       assert.deepStrictEqual(await seats(), twoBuilders)
       assert.strictEqual((await role("admin")).status, 200)
       assert.strictEqual((await getTeam(`get-invitation?id=${builderInvite.invitationId}`, colleagueCookie)).status, 200)
       assert.strictEqual((await post("remove-member", { organizationId, memberIdOrEmail: joined.id }, cookie, integrated)).status, 200)
       assert.isUndefined(await Effect.runPromise(boat.getSandbox(fresh.id)))
+      assert.isFalse((await Effect.runPromise(replayed.mergeBranch(merge))).merged)
       assert.strictEqual((await Effect.runPromise(boat.getSandbox(other.id)))?.id, other.id)
       assert.strictEqual((await post("accept-invitation", builderInvite, colleagueCookie)).status, 409)
       assert.strictEqual((await recover()).status, 200)
@@ -2185,6 +2215,19 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       body: JSON.stringify({ org: createdOrg, project: projectId, origin: "Prompted", name: "Simple Todo", prompt: "a simple todo app" }),
     }))
     try cells.deliverAll()
+    const listProjects = () => promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, { headers: { cookie } }))
+    const projectStatus = effect {
+      const { items } = try Schema.decodeUnknownEffect(Schema.Struct({
+        items: Schema.Array(Schema.Struct({ project_id: Schema.String, status: Schema.String })),
+      }))((try listProjects()).body)
+      return items.find((item) => item.project_id === projectId)?.status
+    }
+    let provisioned = try projectStatus
+    for (let attempt = 0; attempt < 3 && provisioned === "Provisioning"; attempt += 1) {
+      try cells.advance(60_000)
+      provisioned = try projectStatus
+    }
+    try Effect.try(() => assert.strictEqual(provisioned, "Active"))
     try promise(() => twinJson(`${endpoints.llm}/__twin/script`, {
       method: "POST",
       body: JSON.stringify({ reply: { kind: "text", text: JSON.stringify({
@@ -2211,7 +2254,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
 
     const threadsWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/threads?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
     const runningWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
-    const projectsWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, { headers: { cookie } }))
+    const projectsWhileWorking = try listProjects()
     const activityList = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
     const now = try clock.now
     const staff = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp: now + 60_000 }, staffSecret))
@@ -2239,7 +2282,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     try cells.deliverAll()
     const threadsAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/threads?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
     const runningAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
-    const projectsAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, { headers: { cookie } }))
+    const projectsAfterMerge = try listProjects()
 
     try cells.close()
     try Effect.try(() => mem.close())

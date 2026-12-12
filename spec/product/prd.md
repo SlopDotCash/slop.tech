@@ -31,7 +31,7 @@ on the web and Codex cloud run one vendor's agent and host nothing.
 | Any agent: Claude, Codex, Antigravity, Grok Build and Muse, on the user's own subscription or key, through the vendor's own harness | [Agents](#agents-and-subscriptions), [Vendor terms](#vendor-terms) |
 | Every change specified and simulated, and proved where a proof exists, before it ships, as vibestack already does, with a PRD a client can read | [PRD and specs](#prd-and-specs), [Checks](#checks) |
 | Parallel by default: a goal becomes a swarm, each task in its own container, and the user can see every agent and command that is running | [Goals and swarm](#goals-and-swarm), [Chat](#chat) |
-| Web, installable web app, iOS, Android, macOS and Windows from one project | [App builds and stores](#app-builds-and-stores) |
+| Web, installable web app, iOS, Android, macOS, Windows and Linux from one project | [App builds and stores](#app-builds-and-stores) |
 | One bill in dollars that shows what each provider charged and what VibeCloud added | Show provider price, markup and any hourly rounding separately in dollars. No credits. |
 | Nothing left running: every resource has an owner, a last use and an end | [Cleanup](#cleanup) |
 | Leaving is one click | `git clone` always works, and an export deploys to the user's own Cloudflare account. |
@@ -90,17 +90,18 @@ flowchart LR
   S --> B
 ```
 
-A project has four places, always in this order:
+A project keeps the selected thread across five places in this order.
 
 | Place | Shows | Prototype |
 |---|---|---|
 | Chat | The conversation, its threads, each thread's changes and checks | `#chat` |
-| PRD | Sections, each with the stories, rules and Quint that carry it out | `#prd` |
-| Design | The prototype, its versions, client comments | `#design`, `#review` |
-| Ship | Web hosting and each store or desktop target, including trying it on a device | `#ship` |
+| Plan | Full PRD with linked sections, user stories, service behavior, rules and their verification status | `#prd` |
+| Design | The checked prototype, a chat for changes, versions and client comments | `#design`, `#review` |
+| Build | The revision, change summary, test results, repairs and preview link | `#build` |
+| Publish | Release review, web hosting, domains, sharing metadata, stores and devices | `#ship` |
 
 Always in view: the **Meter** (this month's spend against the cap, in the
-desktop rail and the phone top bar, for a role that sees usage), **N running** (what is running now, in
+project header or organization navigation, for a role that sees usage), **N running** (what is running now, in
 every project's top bar while anything runs) and the **bell** (Waiting on you).
 
 An action shows its button busy until the server answers; a failure keeps the
@@ -134,7 +135,7 @@ prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 | # | Journey | Steps | Requirements |
 |---|---|---|---|
 | 1 | **First app from my agent** | Run one command in Claude Code → sign in by device code → say what to build → the agent creates the project; its first thread writes the PRD and first spec → preview link in the terminal | [Connect](#connect-your-agent), [Projects](#projects-and-repositories), [PRD and specs](#prd-and-specs) |
-| 2 | **First app in the browser** | Type a prompt on the home page → sign up, the prompt is kept → connect your agent → the project is made from the prompt and the plan becomes threads → merge → preview | [Projects](#projects-and-repositories), [PRD and specs](#prd-and-specs), [Chat](#chat), [Agents](#agents-and-subscriptions) |
+| 2 | **First app in the browser** | Type a prompt on the home page → sign up, the prompt is kept → review and refine the plan → approve the build → inspect the preview → check results → merge → approve publication | [Projects](#projects-and-repositories), [PRD and specs](#prd-and-specs), [Chat](#chat), [Agents](#agents-and-subscriptions) |
 | 3 | **Start local, continue in the cloud** | Close the laptop mid-task → the thread offers "Continue in the cloud" → work moves as a branch and a note → resume from the browser or phone | [Handoff](#start-local-continue-in-the-cloud) |
 | 4 | **Client review** | Share the prototype → the client opens the link, pins a comment and gives a name → the builder sends the comment to an agent → the client sees what changed and approves | [Review](#prototype-and-client-review) |
 | 5 | **A limit hits** | The 5-hour window fills → the next thread opens on another vendor's agent, or on an API key under its monthly limit, or waits for the reset; a second account of the same vendor asks first | [Agents](#agents-and-subscriptions) |
@@ -157,13 +158,18 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   repository, cache namespace, preview environment and first container are
   provisioned without a question. A project can also start from an existing
   repository, pushed from the CLI ([`vibecloud push`](#connect-your-agent))
-  or imported through the GitHub App; the checks run on it as on any push. A
+  or imported from a public GitHub repository. Checks run on the copied revision. A
   prompt typed on the home page before sign-up (together with any attached
   images, HTML, PDFs, Markdown, or plain text files) is kept through sign-up
-  and never asked for again; once the person has connected their agent, the
-  first project is made from it. A project made from a prompt starts with a
-  PRD that holds the prompt and a first story with its rules, written by its
-  first thread.
+  and never asked for again. Starting in the browser requires no desktop agent.
+  The first thread drafts the PRD. A person can ask for changes or edit the
+  section text, then approve the plan to begin building. Design changes
+  carry the current requirements into the next revision. A draft never counts
+  as proof. The Build view reads the results for the exact submitted revision.
+- Before sign-in, the homepage presents a single brief with file attachments,
+  a five-stage walkthrough, catalog prices and three read-only examples.
+  Each example identifies its source and separates the captured application
+  from its build evidence. No visitor can mutate the original project.
 - The repository is managed and hidden. Every thread that changes code works on its own branch.
   A change is reviewed in VibeCloud, inside its thread: files, diff, checks,
   preview, merge.
@@ -180,7 +186,8 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   "The GitHub App can't reach tidewater/x. Add it on GitHub." Once mirrored,
   pull requests there are the review surface and VibeCloud reports as a
   check.
-- Export produces the repository; a production snapshot of every database
+- Builders can export the source and all pushed Git history. The Owner's
+  complete export adds a production snapshot of every database
   (SQL dump) and file store (archive); the secrets by name only
   (`.env.example`), since their values are never shown again; and an
   `alchemy.run.ts` that creates those resources in the user's own Cloudflare
@@ -227,6 +234,8 @@ Spec: [chat](../chat/). Prototype: `#chat`.
   refused without losing the draft; accepted attachments are recorded on the
   thread's turn and passed to the coordinator and agent.
 - A thread ready for review shows its summary, diff size, checks and preview.
+  The notification bell opens the checked revision in Build. An older
+  notification identifies when the build has changed.
   Merging it is the user's call unless the project is set to merge when checks
   pass, in project settings. Several ready threads whose checks passed can be
   merged in one action, one after another.
@@ -264,8 +273,20 @@ Stories: [Give a goal and let it run](../swarm/index.md#story-give-a-goal-and-le
 
 Spec: [prd](../prd/). Prototype: `#prd` (`#specs` opens it).
 
-- The PRD is edited in place. Each section links to the stories that
-  implement it, and each story links back.
+- Plan opens on the full PRD. Selecting a section focuses its text, linked
+  stories and checks. Stories describe visible screens and components, data
+  changes, permissions, background work, failure states and recovery.
+  Follow a story into Design or Build to see it beside the active work.
+  The return link opens the same section in Plan. Proposed behavior remains
+  distinct from the evidence for a checked specification.
+- A person can describe a change in Chat or edit a section in place. An
+  unfinished edit blocks approval. If another person changes the document
+  first, the editor keeps their draft. A plan drafted against an older main
+  revision needs a fresh review before a build can proceed. Approving the
+  plan submits the reviewed wording and starts the build in one operation.
+- A generated plan identifies remaining work. Only linked spec stories have
+  rule results. A successful build alone says nothing about an unimplemented
+  requirement. Each linked story points back to its section.
 - A link is **in step** when both ends were reconciled together. Editing the
   PRD marks the link **PRD ahead**, shown as "Story out of date"; a spec change
   marks it **spec ahead**, shown as "PRD out of date".
@@ -358,7 +379,17 @@ Stories: [Never install twice](../cache/index.md#story-never-install-twice),
 
 ### Checks
 
-Spec: [checks](../checks/). Prototype: `#chat` (a thread's checks).
+Spec: [checks](../checks/). Prototype: `#build`.
+
+- Build shows which revision ran, what changed, what passed, and what needs
+  attention. A failed thread check starts up to three automatic repairs
+  per instruction. A repeated failure asks the person for direction.
+  Remaining requirements stay visible through release review.
+- The built-in editor works on React views and sharing metadata in Slop
+  starter projects. Imported repositories use Git for code changes. Their
+  source and checks remain tied to the imported revision. The example
+  workspaces distinguish local packaging, tested service behavior and
+  hosted delivery.
 
 - Every push to a thread's branch is checked: set up, generate, model,
   simulate, replay, types, proofs, tests, click-through, deploy preview.
@@ -394,6 +425,10 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   idle; sleeping does not change the fee.
 - Every thread has a preview at its own address. A preview expires 7 days
   after its last deploy.
+- Publish reviews the checked revision on main. The preview and release
+  have separate checks. The person can inspect the page title, search
+  description and social image and request a change in Chat. A follow-up
+  edit uses the merged project files and requires new checks.
 - Production takes only a version whose checks passed, and only with an
   approval from someone allowed to give it.
 - Production can be rolled back to any earlier version in one step. The
@@ -428,8 +463,9 @@ Spec: [builds](../builds/). Prototype: `#ship`.
 | Installable web app | manifest and service worker | same build | nothing | the same URL |
 | iOS | Capacitor | Mac runner | Apple Developer membership, App Store Connect API key, first app record, privacy answers | TestFlight, then the App Store |
 | Android | Capacitor | Linux container | Play Console account, Play API access, first app record | Play testing, then Google Play |
-| macOS | Tauri | Mac runner | Developer ID certificate | a notarized .dmg at a download link, and an update feed |
-| Windows | Tauri | Windows runner | a signing identity, or ship unsigned | an .exe installer at a download link, and an update feed |
+| macOS | Tauri | Mac runner | Developer ID certificate | notarized DMG, update feed or Mac App Store |
+| Windows | Tauri | Windows runner | a signing identity, or ship unsigned | MSI, update feed or Microsoft Store |
+| Linux | Tauri | Linux runner | registered snap name and Snap Store credentials | AppImage, update feed, Snap candidate or stable |
 
 - Adding a target shows a checklist of what only the user can do, each item
   with the one link that does it. A store build cannot start until its
@@ -442,19 +478,11 @@ Spec: [builds](../builds/). Prototype: `#ship`.
   account, Play API access and the Developer ID or Windows signing identity
   are held by the organization and reused by every project; only the app
   record and the privacy answers are per app.
-- A store build is uploaded to a test track on success, and submitting it
-  for review needs the user's approval every time. The store's approval
-  releases it on the track chosen at submission with no second approval; a
-  rejection shows on the target as Rejected with the store's reason and as a
-  message in the thread that submitted it, in Waiting on you, and a new build
-  can be submitted. A desktop build becomes the public download when a
-  builder releases it, after their own passkey while their approval setting
-  lists desktop releases (the default); installed apps update from the feed. The Mac App Store and the Microsoft Store come after the first
-  release.
-- Agents test on devices they do not own: an iOS Simulator, an Android
-  emulator, a browser, a desktop. A session is billed by the second, ends
-  when its run ends or after 10 idle minutes, and is shown on its target in
-  Ship, with its recording.
+- The builder chooses a test or public channel and approves the exact
+  signed build with a passkey. A store submission and a direct desktop
+  download have separate approvals. Each shows its own status and receipt.
+- A preview opens the installed app on a dedicated test device. A session
+  streams frames for up to ten minutes. The builder can end it early.
 
 Stories: [Build for every screen](../builds/index.md#story-build-for-every-screen),
 [Reach the store](../builds/index.md#story-reach-the-store),
@@ -1078,6 +1106,230 @@ prototype may already show it.
 | Export the activity record | [identity](../identity/) | 4 |
 | Closing a dormant account after notice and refunding its paid balance | [billing](../billing/), [identity](../identity/) | 4 |
 
+### Recovery, export and native releases
+
+The default slop.tech Studio uses the Slop.cash-inspired **Chat → Plan →
+Design → Build → Publish** flow. The root workspace owns that experience
+and is the only application the repository deploys to slop.tech.
+The [design-first workspace](../../design-first/spec/product/prd.md)
+keeps the complete Design, Stories and App experience and its own data model.
+Each workspace reads its own lockfile, checks its own specification and
+uses a separate Alchemy stack. From the repository root, run
+`pnpm --dir design-first install --frozen-lockfile` once, then
+`pnpm --dir design-first check` or `pnpm --dir design-first dev`.
+
+The same project can have a newer design, a tested preview and older
+releases. Show which version each action affects, who made the change and
+when. Every build, export and release names its source. Keep the data
+snapshot time separate.
+
+These controls extend Studio journeys 6, 10 and 12 and
+[design-first journeys 5, 10, 11 and 14](../../design-first/spec/product/prd.md#journeys).
+First verify recovery and export on a real project. Then test a signed
+build on each platform before offering its public release action.
+
+#### Project controls
+
+| Intent | Studio (default) | Design-first workspace |
+|---|---|---|
+| Fix work in progress | **Chat → Undo this change** for one change, **Project settings → Code → History** for a whole revision | **Undo** and **Redo** in the top bar for Design and Stories together. **Project menu → Version history** to inspect and restore older work. |
+| Recover the live website | **Publish → Web** lists every version previously live | **App → Published versions** switches to a retained release. The previous release also has a shortcut. |
+| Take the project elsewhere | **Project settings → Code** for clone, sync and export | **Project menu → Download a copy** for design and stories. **App → Download app code** in Advanced mode for a built app. |
+| Reach a store | **Publish** alongside Web | Offer **App → Publish to stores** after the first working preview. Keep **Publish** as the one-press web action. |
+
+Keep Git and signing details out of the ordinary workspace. Show the owner
+any cost and required account setup first. Reserve full exports with
+customer data and store submissions for the project owner.
+Editors keep design downloads and web publishing.
+
+#### How do I undo a design or story edit in the design-first workspace?
+
+Keep the shared history. Each successful change, even one that edits
+several screens and stories, makes one version. **Undo** (⌘/Ctrl+Z) and
+**Redo** (add Shift) are free, even with no calls left. Name the editor
+whose change will be undone. Apply Undo, Redo or Restore only if both
+the displayed version and the intended target still match at write time.
+Someone can edit and undo back to the same screen while changing what
+Redo would bring back. On a mismatch refresh history and ask again.
+A new edit clears Redo but keeps the old versions.
+**Restore this version** adds a version that Undo can reverse.
+
+If Undo returns to the design already built, there is nothing to rebuild.
+Otherwise **Update app** creates a new preview. Neither restoring the design
+nor going back on the web changes installed apps or customer records.
+
+#### Which change do I want back in Studio?
+
+Save each completed edit or agent change as a checkpoint on its thread.
+In [Chat](../chat/), group the commits from one change into one action.
+Keep project files, design, requirements and specs together. For example,
+if a coupon field broke checkout and someone fixed time zones afterwards,
+**Undo this change** on the coupon field keeps the time zone fix.
+
+| Action | Effect |
+|---|---|
+| **Undo this change** in a thread | Show which lines would change in the current files. Apply the reversal as a new commit. Undoing that commit redoes the change. |
+| **Project settings → Code → History → Compare → Restore as a new change** | Show everything that would change, including later work. Start a review thread with the selected version's files. Keep the intervening history. |
+| **Publish → Web → Roll back** | Switch traffic to the exact previously live release. Keep serving the current version if the requested artifact is missing. Show success only after the host confirms the selected release. |
+| **Restore database** | Static deployments have no managed database. Block restoring or swapping copies without a provider that can verify a snapshot. |
+
+[Projects](../projects/) applies source changes only for builders. For
+merged work, start from current main in a new thread. If the branch moved
+since comparison or the inverse conflicts, show the new diff or conflict
+before writing. Run checks and refresh the preview through the ordinary
+review path, including a pull request when mirrored. Reconcile requirements
+against the revision that thread read. Keep [client verdicts](../review/)
+with the version reviewed. A source change never publishes or rewinds
+conversations, payments, data or credentials.
+
+Retain each live release's code and assets independently of the build
+cache. Verify rollback after cache eviction and verify that a missing
+release leaves the current one live.
+
+#### What can I take with me?
+
+In Studio, a builder uses **Project settings → Code** to clone,
+mirror a repository to GitHub or export it. Select a revision in History.
+The default is the verified live revision, falling back to main when the
+project has never shipped. **Export source** contains a Git bundle of all
+pushed branches and tags, a source checkout and a manifest of sizes and
+SHA-256 checksums. The Owner can choose **Export complete project** for
+deployment files, an environment variable template with names only and
+any managed production data. If the live revision, a required snapshot or
+a service definition cannot be verified, only the source archive remains
+available. Static sites report unprovisioned storage. Each expiring link
+requires the original member's authorized session.
+Secrets already committed by a project author remain part of Git history.
+
+For hosted Studio, the deployment workflow reads `SLOP_CONTROL_CONFIG`
+from the selected environment. It is a JSON object whose values are strings.
+Encode each map (`GITHUB_INSTALLATIONS`, `SNAPSHOT_BINDINGS` and multi-host
+`RUNNERS_URL`) as JSON text inside the matching string. Keep the existing
+authentication and service entries when adding these settings.
+
+For private GitHub mirrors, configure Control with `GITHUB_APP_ID`, a PKCS#8
+`GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET`. Set
+`GITHUB_INSTALLATIONS` to a JSON map from
+`<orgId>/<projectId>/<lowercaseOwner>/<lowercaseRepo>` to the authorized
+installation ID as a string. Configure the GitHub App to deliver pull
+request events to `/hooks/github`. A merge must match that installation,
+the live project and the private repository. Pull a verified fast-forward
+into main and leave divergent work for review. If setup loses the response
+after copying files, retry the same repository. Control compares every
+branch and tag with the reserved copy before it accepts the mirror.
+Resolve unexpected differences before choosing a different destination.
+
+#### Production snapshot setup
+
+A static site needs no snapshot host. For a project with managed data,
+run one private read-only snapshot host per project. Keep provider
+credentials, database paths and files out of Control requests, application
+repositories and export metadata. Provision one immutable resource ID per
+hosting instance. Register that ID only after verifying the provider
+account, project and exact production resources. Rebind both ends when
+replacing a resource. Control checks for missing databases and services
+before authorizing a complete export. A second live application needs
+its own deployment export.
+
+1. On the Linux or macOS machine with read-only production access, install
+   Node 26, SQLite CLI 3.45 or newer for SQLite, and matching PostgreSQL
+   client tools for Postgres. Set up a dedicated read-only PostgreSQL
+   service with `PGSERVICEFILE` and `PGPASSFILE`. Use verified TLS for
+   remote connections. Keep passwords out of command arguments.
+2. In a private, writable directory, create a mode 0600 JSON file with
+   `org`, `project` and a `resources` array. Each resource has a hosting
+   `key` (empty string for the primary application) and an opaque `id`.
+   Specify the resources actually in use. `postgres` is the service name,
+   `sqlite` the database file, `service` the deployed Dockerfile, and
+   `files` a dedicated, immutable snapshot directory of customer files.
+   Use absolute, resolved paths without symlinks or hard links. Keep the
+   configuration, databases and credentials outside the file store.
+3. Check the inventory with `pnpm cli snapshots --config /path/to/config.json --json`.
+   Set a unique random `SNAPSHOT_SECRET` of at least 32 characters. Run
+   `pnpm cli snapshots --config /path/to/config.json --serve --port 8198`.
+   Expose only `POST /v1/snapshot` over private HTTPS to the export
+   sandbox. Keep the adjacent nonce database across restarts.
+4. Set Control's private `SNAPSHOT_BINDINGS` secret to a JSON map keyed by
+   `<orgId>/<projectId>`. Each value holds `origin` (the HTTPS origin),
+   `secret` (the same signing key) and the matching `resources` array with
+   `key` and `id` plus four required booleans for `sqlite`, `postgres`,
+   `service` and `files`. The host requires the exact set and rejects expired
+   or reused signatures. The sandbox checks the nonce, resource IDs,
+   snapshot times and each file digest before it offers the archive.
+
+Snapshot contents are limited to 20 MiB and the compressed archive to
+32 MiB. Download links last ten minutes. Keep the downloaded data private.
+Use the archive's deployment guide for D1 and R2. The exported stack keeps
+restored storage private and separate from the static client. Restore
+Postgres and services on dedicated hosts and connect the backend there.
+Test the copy before deleting or switching any running service.
+
+#### Export from the design-first workspace
+
+In the design-first workspace, download the design and stories before the first build.
+The owner can also obtain the project archive with retained app files
+and source. Older previews without a source snapshot need a fresh build.
+The static provider has no customer database. Browser storage and data
+kept by outside services need their own backup.
+
+#### Where can I test and publish?
+
+Choose the platform and destination. Studio [Builds](../builds/) pins
+the checked main commit when the build starts. In the design-first workspace select the
+tested app preview and identify its design version. If the design has moved
+on, show which changes need **Update app** first.
+
+Package the checked client assets with [Capacitor on mobile and Tauri on
+desktop](./research/builds-ci-repos.md#1-decision-table). Keep the backend
+hosted. **Preview** runs on the matching OS against test data. The runner shows refreshed
+device frames. Use a test distribution for hands-on testing. A browser
+resize checks layout only. A simulator build and a store package can
+share source while having different binaries. Give testers a link or
+installation instructions for the distribution build on real hardware.
+In both products keep a compatible API available to supported installed
+versions across web deployments and rollbacks. If an older release lacks
+an API those clients use, keep that API running when switching the site.
+
+| Platform | Preview and test | Store route under the publisher's account | Separate direct download |
+|---|---|---|---|
+| iOS | [Simulator](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices) on a Mac, then [TestFlight](https://developer.apple.com/testflight/) | Signed device build through App Store Connect → App Store | — |
+| Android | [Emulator](https://developer.android.com/studio/run/emulator) with an APK, then Play closed testing on the beta track | Upload a signed app bundle to [Play Console](https://support.google.com/googleplay/android-developer/answer/9859348) → Google Play production | — |
+| Windows | Install in a clean Windows VM, then a [package flight](https://learn.microsoft.com/en-us/windows/apps/publish/package-flights) when available | [MSIX through Partner Center](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/upload-app-packages) → Microsoft Store | Signed installer |
+| macOS | Isolated Mac session and signed DMG | Sandboxed build through App Store Connect → [Mac App Store](https://developer.apple.com/macos/distribution/) | Developer ID signed and notarized DMG |
+| Linux | Linux desktop, then a Snap candidate channel | Register the name and [publish a snap](https://snapcraft.io/docs/releasing-your-app/) → Snap Store stable | [AppImage](https://v2.tauri.app/distribute/) |
+
+Start Linux with Snap and AppImage. [Flathub's submission policy](https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy)
+rules out AI-assisted manifests and automated submission pull requests.
+
+**Your part** names missing accounts, app identifiers, signing setup,
+permissions, privacy answers, screenshots and listing details. Check
+[Apple's minimum functionality and app generation rules](https://developer.apple.com/app-store/review/guidelines/#minimum-functionality)
+early. For generated Apple apps the content provider submits under its
+own account. Link directly to setup or review steps the publisher must
+complete. Keep signing and upload credentials confined to their own steps.
+
+Studio requires a builder's passkey for each store submission. In the
+design-first workspace the owner confirms it. Show the publisher, app, source version,
+build number, destination and audience. At submission, recheck permission
+and match all of these and the package checksum to the approval. If any
+differ, send nothing and ask again. If the store already has the package,
+promote that build by its store ID. After an interrupted submission,
+check its status before retrying.
+
+Keep test, public and direct releases independent. A beta can become public
+with a fresh approval for the same build. A public Snap candidate
+channel, for example, needs an explicit choice to share. A newer build
+cannot replace the one under review. Track submission, review and actual
+availability separately using the store's receipt. On rejection keep the
+live build, show the reason and require fresh approval to resubmit.
+
+**Recovery drill.** Start review of build 18, finish build 19 and verify
+that approval of 18 cannot release 19. For a bad release, pause distribution
+where supported. [Google Play can halt an eligible rollout](https://support.google.com/googleplay/android-developer/answer/16285429)
+without downgrading existing installs. [Apple requires a new version](https://developer.apple.com/help/app-store-connect/update-your-app/create-a-new-version/).
+Restore the known-good code, check compatibility with current data and
+APIs, then test and submit a higher version through the same approval path.
+
 ## Measures
 
 - Time from first prompt to first preview: under 5 minutes.
@@ -1086,3 +1338,133 @@ prototype may already show it.
 - Share of changes that ship with every rule proved: above 95%.
 - Spend left running by idle resources: under 2% of a bill.
 - Gross margin after card fees: above 10%.
+
+## Native packaging and release operations
+
+Use a dedicated runner per OS. Each runner accepts only the configured
+organization, project, application ID and target. Before enrollment, test
+the publisher's own shell with its normal signing tools. Keep the shell
+outside the repository and the results directory. Only checked client
+assets go into its fresh `dist` directory. An exported project cannot
+choose a build command or supply its own signing shell.
+
+1. Prepare a private JSON file with `origin` (the runner's HTTPS origin),
+   an absolute, private `directory` for SQLite and artifacts, and a
+   `profiles` array. Each entry needs `org`, `project`, `appId`, `target`,
+   `template` (absolute shell directory), and a `device` to open previews.
+   The `signing` map holds per-profile credentials and tool settings.
+   Protect the file with the runner account's permissions and keep it out
+   of source control. See [Preview device setup](#preview-device-setup).
+2. Inspect the profile mapping with `pnpm cli native --config host.json --json`.
+   Use `--verify` to list missing shell files, programs and device settings
+   without building. A clean report still needs a signed installation test
+   and confirmation of store access.
+   Start with `pnpm cli native --config host.json --serve --port 8197`.
+   Use a private `RUNNERS_API_TOKEN` of at least 32 characters on both
+   sides. Put the loopback listener behind TLS. Route the authenticated
+   `/v1/` API only to Control and the trusted publisher integration.
+   Keep `/preview/` URLs private, short lived and out of access logs.
+3. Bind `RUNNERS_URL` in Control to a JSON object mapping `macos`,
+   `windows` and `linux` to those HTTPS origins. A single origin also works
+   for an installation with one host. Use one writer per results directory.
+   Store credentials, API tokens and build output never belong in the
+   checked client bundle.
+
+| Profile | Publisher setup and local tools | Files produced |
+|---|---|---|
+| `ios` on Mac | Installed Capacitor project using `dist`, Swift Package Manager, the App Xcode scheme, provisioning and `ExportOptions.plist`. Fastlane uses `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY`, plus `TESTFLIGHT_GROUP` and `RELEASE_NOTES` for external testers. | Simulator app ZIP and App Store IPA |
+| `android` on Linux | Installed Capacitor project, Android SDK, JDK, Gradle wrapper, signed release configuration, `bundletool` and Fastlane with `PLAY_SERVICE_ACCOUNT_JSON`. | Debug APK and signed release AAB |
+| `macos` on Mac | Tauri shell with Developer ID, notarization and stapling. Configure `src-tauri/tauri.store.conf.json` for App Store signing, `INSTALLER_IDENTITY` for productbuild and the App Store Connect credentials above. | DMG and Mac App Store PKG |
+| `windows` on Windows | Tauri with a signing command, Windows SDK SignTool and MakeAppx. Supply `store.map` with the product manifest and release files, set `product` to the Partner Center product ID and authenticate `msstore` on this host. | MSI and Microsoft Store MSIX |
+| `linux` on Linux | Tauri with AppImage dependencies, Snapcraft recipe for this app, `unsquashfs` and `SNAPCRAFT_STORE_CREDENTIALS`. Use the registered snap name for `appId`. | AppImage and Snap |
+
+Install desktop dependencies and the Tauri CLI on the runner. Configure
+the updater key for `cargo tauri signer sign` using `TAURI_PRIVATE_KEY` or
+`TAURI_PRIVATE_KEY_PATH` and `TAURI_PRIVATE_KEY_PASSWORD`. The shell reads
+`APP_ID`, `BUILD_NUMBER` and `APP_VERSION` for platform packaging. Check
+the application ID, version, entitlements, signing identity and installation
+on a clean test machine before enrolling a shell. Android verifies the
+release manifest and JAR signature. Signed desktop downloads also require
+a separate update signature. Keep the account's store listing, privacy
+disclosures, pricing, countries and review details current.
+
+### Release confirmation and recovery
+
+After publisher approval the runner verifies the stored bytes and records
+the attempt before contacting the store. A successful upload means
+**Submitted**. The publisher integration must reconcile the provider's
+response before reporting review, rejection or availability. An interrupted
+upload stays **Unconfirmed**. Look up its receipt in the job's submissions
+and compare it with the actual publisher account before making another
+attempt. Never infer acceptance from elapsed time.
+
+The trusted publisher integration posts a verified status to
+`/v1/release-status` with runner authentication and the original receipt ID.
+The JSON body contains `type` equal to `release.updated`, `job` with `id`
+and `clientReference`, and `release` with `id`, package `sha256`, `status`
+(`in_review`, `released` or `rejected`), and optional `reason` and HTTPS
+`url`. For a Snap candidate whose upload response was lost, supply the
+verified Snap Store `revision` as a decimal string. Promotion uses this
+exact revision. Once recorded, it cannot change.
+Use a distinct `RUNNERS_WEBHOOK_SECRET` of at least 32 characters.
+Set `x-runners-signature` to `t=<Unix seconds>,v1=<hex HMAC-SHA256>`
+over the timestamp, a dot and the exact JSON body. The timestamp must be
+within five minutes. The runner saves the state for polling and forwards
+the signed update to `RUNNERS_WEBHOOK_URL` if configured. Retry failed
+delivery with the same receipt. Terminal outcomes cannot be reversed.
+An operator can also use `pnpm cli native --config host.json --reconcile
+receipt.json --json` on the running host. Use the same JSON body and
+secrets. Compare the actual publisher record, build and destination before
+recording its state. This command authenticates and records that observation.
+It does not query the store or submit a package.
+
+A new approval after rejection needs a new request ID. To replace an app
+already installed, build a higher version from the restored source and
+repeat verification and review.
+
+For Studio also configure the private artifact bucket, `BUILDS_VAULT_KEY` (64 hexadecimal characters)
+and the public `VC_ORIGIN` for desktop downloads. Point the runner's
+`RUNNERS_WEBHOOK_URL` at Control's `/hooks/runners` and share the signing
+secret for that hook. The feed lists the signed installer bytes. A native
+client must support the installer format it consumes. A DMG signature
+alone cannot install an in-app update that requires a Tauri app archive.
+Vault credentials are
+scoped to an organization and platform. Build the checked main revision
+again if its client assets predate retention.
+
+## Preview device setup
+
+Use a dedicated packaging host and test accounts with no personal data.
+Give each native profile a `device` value from the table. Keep the VM images
+free of signing keys, host mounts and production access. Without a device,
+the package can still be downloaded. Preview links show a new image every
+second until the session ends or the ten-minute maximum expires. Keep the
+link private. Anyone holding it can see the test device until it expires.
+
+| Target | Example `device` | One-time setup |
+|---|---|---|
+| iOS | The simulator UDID | Install Xcode, its command-line tools and the iOS runtime. In Xcode create a simulator named `vc-preview-ios`, stop it and copy its UDID from `xcrun simctl list devices available`. Leave the template shut down. Each preview boots and deletes a clone. |
+| Android | `system-images;android-35;google_apis;x86_64` | Use a dedicated Linux host with KVM and `setpriv` from util-linux. Set `ANDROID_HOME` and add its `cmdline-tools/latest/bin`, `emulator` and `platform-tools` to `PATH`. Install the matching image with `sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"`. Leave ports 5554 and 5555 free. The runner uses [avdmanager](https://developer.android.com/tools/avdmanager) to create a fresh virtual device for each preview and deletes it on close. The APK must expose `.MainActivity`. |
+| macOS | `tart:vc-preview-mac` | On an Apple silicon Mac with macOS 14 or newer, install [Tart](https://tart.run/), create the `vc-preview-mac` guest from a macOS 14 or newer image, enable automatic login for a test user and install Tart Guest Agent. Grant the agent Screen Recording inside the guest. Leave this template stopped. The runner attaches the DMG read-only, opens its app and reads images from the disposable guest. |
+| Windows | `vbox:vc-preview-windows` | Create the VirtualBox guest below with Windows, PowerShell, Task Scheduler and WebView2. Its interactive test account must be able to register a task. Use an MSI with a single application executable. |
+| Linux | `vbox:vc-preview-linux` | Create the VirtualBox guest below with the matching CPU architecture, an X11 desktop on `:0`, `/home/preview/.Xauthority` and the WebKitGTK libraries required by the AppImage. |
+
+For Windows or Linux, install [VirtualBox 7.2](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/vboxmanage.html)
+and put `VBoxManage` on the runner's PATH. Create a VM named after the portion
+following `vbox:`. Install matching Guest Additions, create a local user named
+`preview` with automatic login and turn off shared folders, clipboard sharing
+and drag and drop. Shut the guest down. In the runner's private `directory`,
+write that user's password as a single line in `<VM name>.password`, readable
+only by the runner account. The runner clones the VM, launches it headlessly
+and deletes the clone on close.
+
+To use a dedicated desktop farm instead, set `device` to `adapter:vc-preview-ci`
+and put a trusted `preview` executable (`preview.exe` on Windows) in the profile's
+template. The runner passes `launch`, `capture` or `close` followed by the
+target OS, app ID, device name and verified package path. Have `capture` write
+only PNG bytes to standard output. Run the app exclusively on the named
+test device. Return a nonzero status if an operation fails.
+
+Check configuration with `pnpm cli native --config /absolute/path/to/host.json --json`.
+In the app, build the checked revision, open the device preview and end the
+session. Confirm the browser link expires and the disposable guest is gone.

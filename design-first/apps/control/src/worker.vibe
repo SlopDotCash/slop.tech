@@ -1,0 +1,453 @@
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
+import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, OrgId, Reply, ReservedSlug, ToolError } from "@vc/kit"
+import { ProviderInputs, Reason, answeredOutside, cellName, ids, parseCellName, spaceOf, unwiredEndpoints } from "@vc/kit"
+import { mayReadRecord } from "@vc/models"
+import { makeWebRequest } from "./auth.platform.ts"
+import { Cells, sure } from "./cells.vibe"
+import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSupport, supportOpens, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
+import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
+import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
+import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
+import { nativeDelivery } from "./native.vibe"
+import { previewTicket } from "./preview.auth.vibe"
+import { ListsService, authorizeListRead, handleGetList, holdDeletion, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
+
+export service AuthService {
+  readonly handle: (request: globalThis.Request) => Promise<globalThis.Response>
+}
+
+type Request = HttpServerRequest.HttpServerRequest
+type Webhook = AreaModule<string>["webhooks"][number]
+type AnyHost = AreaModule<string>["hosts"][number]
+type Answer = HttpServerResponse.HttpServerResponse!!(Cells | Credentials | Clock | Scope.Scope)
+
+interface Edge {
+  readonly tools: ReadonlyArray<BoundTool>
+  readonly hooks: ReadonlyMap<string, Webhook>
+  readonly hosts: ReadonlyArray<AnyHost>
+  readonly request: Request
+  readonly url: URL
+}
+
+interface Route {
+  readonly method: string
+  readonly under: ReservedSlug
+  readonly path: RegExp
+  readonly answer: (edge: Edge, matched: ReadonlyArray<string>) => Answer
+}
+
+interface CellSubscription {
+  readonly tag: "cell"
+  readonly sub: string
+  readonly cell: CellRef
+  readonly area: string
+  readonly key: InstanceKey
+}
+
+type WatchSubscription = CellSubscription | ({ readonly tag: "list" } & ListSubscription)
+
+export error SharedVendor { vendors: string }
+
+const mostSubscriptions = 32
+
+const statusOf = (why: ToolError): number => match (why) {
+  when { kind: "NotAnInput" }: 400;
+  when { kind: "NotPermitted" }: 403;
+  when { kind: "Rejected" }: 409;
+  when { kind: "NoLease" }: 409;
+}
+
+const refused = (why: ToolError): Reply => ({ kind: "refused", why })
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
+
+const unauthorized = () => json({ error: "unauthorized" }, 401)
+
+const gitUnauthorized = () =>
+  HttpServerResponse.text("sign in with a slop.tech token\n", { status: 401, headers: { "www-authenticate": 'Basic realm="slop.tech"' } })
+
+const subjectOf = (evidence: Evidence): string => match (evidence) {
+  when { kind: "session", let person }: person;
+  when { kind: "access", let person }: person;
+  when { kind: "review", let link }: link;
+  when { kind: "runToken", let lease }: lease;
+  when { kind: "delivered", let service }: service;
+}
+
+const offeredTo = (tools: ReadonlyArray<BoundTool>, evidence: Evidence) => tools.filter((tool) => offers(evidence, tool))
+
+effect function inputSchema(tool: BoundTool) {
+  const document = try sure(() => Schema.toJsonSchemaDocument(tool.input))
+  const named = typeof document.schema.$ref === "string" ? /^#\/\$defs\/(.+)$/.exec(document.schema.$ref)?.[1] : undefined
+  const top = named === undefined ? document.schema : document.definitions[named] ?? document.schema
+  return { type: "object", ...top, $defs: document.definitions }
+}
+
+effect function manifest(tools: ReadonlyArray<BoundTool>) {
+  const entries = []
+  for (const tool of tools) {
+    entries.push({
+      name: tool.instance.fullName,
+      description: tool.instance.as.join(" "),
+      needs: tool.instance.needs,
+      surfaces: tool.instance.surfaces,
+      inputSchema: try inputSchema(tool),
+    })
+  }
+  return entries
+}
+
+const sharingTools: ReadonlySet<string> = new Set(["review_invite", "review_inviteViewer"])
+
+function unaddressed(name: string, raw: unknown) {
+  if (typeof raw !== "object" || raw === null) return { raw, email: undefined }
+  const email = addressOf(raw)
+  if (name === "identity_invite") return { raw: { ...raw, ...(email === undefined ? {} : { email }), key: undefined }, email }
+  if (sharingTools.has(name) && email !== undefined) return { raw: { ...raw, grantee: email }, email }
+  return { raw, email: undefined }
+}
+
+effect function addressed(raw: object, email: string, org: OrgId | undefined, by: Acting) {
+  const invites = try Effect.serviceOption(Invites)
+  const person = by.principal.kind === "person" ? by.principal.person : undefined
+  if (org === undefined || person === undefined || Option.isNone(invites) || !(try invitesInto(org, person))) return undefined
+  return { ...raw, key: try invites.value.personFor(email) }
+}
+
+effect function granted(raw: object, email: string | undefined, by: Acting) {
+  const invites = try Effect.serviceOption(Invites)
+  if (email !== undefined) return Option.isNone(invites) ? undefined : { ...raw, grantee: try invites.value.personFor(email) }
+  const team = ids.parse("OrgId", "grantee" in raw ? raw.grantee : undefined)
+  const person = by.principal.kind === "person" ? by.principal.person : undefined
+  return team !== undefined && person !== undefined && (try belongsTo(team, person)) ? raw : undefined
+}
+
+effect function addressedInput(name: string, raw: unknown, email: string | undefined, org: OrgId | undefined, by: Acting) {
+  if (typeof raw !== "object" || raw === null) return raw
+  if (name === "identity_invite" && email !== undefined) return try addressed(raw, email, org, by)
+  if (sharingTools.has(name)) return try granted(raw, email, by)
+  return raw
+}
+
+const refusedHere = (event: string) => ({ status: 409, reply: refused({ kind: "Rejected", event }) })
+
+effect function madeWhereTaken(name: string, input: unknown, evidence: Evidence) {
+  if (name !== "identity_makeSpace" || typeof input !== "object" || input === null || !("space" in input) || input.space !== "Team") return false
+  const org = ids.parse("OrgId", "org" in input ? input.org : undefined)
+  if (org !== undefined && evidence.kind === "session" && org === spaceOf(evidence.person)) return false
+  return org === undefined || (try ownSpaceTaken(org))
+}
+
+effect function invited(raw: unknown, email: string | undefined, origin: string, idem: IdemKey) {
+  const invites = try Effect.serviceOption(Invites)
+  const space = ids.parse("OrgId", typeof raw === "object" && raw !== null && "org" in raw ? raw.org : undefined)
+  const project = ids.parse("ProjectId", typeof raw === "object" && raw !== null && "project" in raw ? raw.project : undefined)
+  if (Option.isNone(invites) || email === undefined || space === undefined) return
+  try (invites.value.mail({ email, org: space, origin, idem, ...(project === undefined ? {} : { project }) })
+    |> Effect.catchCause(%, (cause) => Effect.logWarning("an invite was recorded and its mail was not sent") |> Effect.annotateLogs(%, { org: space, cause: Cause.pretty(cause) })))
+}
+
+const takedownTools: ReadonlySet<string> = new Set(["hosting_takeDown", "review_takeDown"])
+
+effect function toldWhy(input: unknown, origin: string, idem: IdemKey) {
+  const invites = try Effect.serviceOption(Invites)
+  const notice = Schema.decodeUnknownOption(TakedownNotice)(input)
+  if (Option.isNone(invites) || Option.isNone(notice)) return
+  try (invites.value.mailTakedown({ notice: notice.value, origin, idem })
+    |> Effect.catchCause(%, (cause) => Effect.logWarning("a takedown was recorded and its mail to the owner was not sent") |> Effect.annotateLogs(%, { org: notice.value.org, project: notice.value.project, cause: Cause.pretty(cause) })))
+}
+
+effect function call(tools: ReadonlyArray<BoundTool>, name: string, asked: unknown, evidence: Evidence, idem: IdemKey, origin: string) {
+  const tool = tools.find((t) => t.instance.fullName === name)
+  if (tool === undefined) return { status: 404, reply: refused({ kind: "NotAnInput", issues: `no tool named ${name}` }) }
+  const asking = unaddressed(name, asked)
+  const input = try Effect.option(Schema.decodeUnknownEffect(tool.input as Schema.Codec<unknown>)(asking.raw))
+  if (Option.isNone(input)) return { status: 400, reply: refused({ kind: "NotAnInput", issues: `not an input of ${name}` }) }
+  const at = try sure(() => tool.handler.at(input.value))
+  const mode = tool.instance.does.tag === "Reads" ? "read" : "write"
+  const whose = tool.handler.whose === undefined ? at.cell : try sure(() => tool.handler.whose?.(input.value) ?? at.cell)
+  const who = try Effect.option(acting(evidence, whose, mode, name, tool.instance.as.includes("Staff")))
+  const needs = tool.instance.needs
+  if (Option.isNone(who) || !permits(who.value, needs, mode)) return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
+  if (name === "identity_deleteAccount" && evidence.kind === "session" && (try keptByATeam(evidence.person))) return refusedHere("deleteAccount")
+  if (try madeWhereTaken(name, input.value, evidence)) return refusedHere("makeSpace")
+  if (name === "identity_invite" && asking.email === undefined) return { status: 400, reply: refused({ kind: "NotAnInput", issues: "an invite names the address it goes to" }) }
+  const raw = try addressedInput(name, asking.raw, asking.email, orgOf(at.cell), who.value)
+  if (raw === undefined) return refusedHere(name === "identity_invite" ? "invite" : "share")
+  const inputs = Option.getOrElse(try Effect.serviceOption(ProviderInputs), () => ({ secrets: {}, endpoints: unwiredEndpoints }))
+  const reply = try (answeredOutside(tool, raw, try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })) |> Effect.provideService(%, ProviderInputs, inputs))
+  if (reply.kind === "done" && asking.email !== undefined) try invited(raw, asking.email, origin, idem)
+  if (reply.kind === "done" && takedownTools.has(name)) try toldWhy(raw, origin, idem)
+  return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
+}
+
+effect function signedIn(edge: Edge) {
+  return try (try Credentials).evidence(edge.request)
+}
+
+effect function body(edge: Edge) {
+  return edge.request.json catch () => undefined
+}
+
+effect function health() {
+  return json({ ok: true })
+}
+
+effect function listTools(edge: Edge) {
+  return json({ tools: try manifest(edge.tools.filter((tool) => tool.instance.surfaces.length > 0)) })
+}
+
+effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
+  const evidence = try signedIn(edge)
+  if (evidence === undefined) return unauthorized()
+  const header = edge.request.headers["idempotency-key"] ?? try sure(() => ids.make("IdemKey"))
+  const name = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
+  const called = try call(offeredTo(edge.tools, evidence), name, try body(edge), evidence, `api/${subjectOf(evidence)}/${header}` as IdemKey, edge.url.origin)
+  return json(called.reply, called.status)
+}
+
+effect function forwardAuth(edge: Edge) {
+  const authSvc = try Effect.serviceOption(AuthService)
+  if (Option.isNone(authSvc)) return json({ error: "authentication service is not configured" }, 503)
+  const method = edge.request.method
+  const hasBody = method !== "GET" && method !== "HEAD"
+  const rawBody = hasBody ? new Uint8Array(edge.request.arrayBuffer catch () => new ArrayBuffer(0)) : undefined
+  const webReq = makeWebRequest(edge.url.toString(), method, webHeaders(edge.request.headers), rawBody)
+  const webRes = try promise(() => authSvc.value.handle(webReq))
+  return HttpServerResponse.fromWeb(webRes)
+}
+
+function subscriptionOf(sub: string): WatchSubscription | undefined {
+  const listSub = parseListSubscription(sub)
+  if (listSub !== undefined) return { tag: "list", ...listSub }
+  const parts = sub.split("/")
+  for (let at = 1; at < parts.length - 1; at++) {
+    const name = parts.slice(0, at).join("/")
+    const cell = parseCellName(name)
+    const area = parts[at] ?? ""
+    if (cell !== undefined && cellName(cell) === name && area !== "") {
+      return { tag: "cell", sub, cell, area, key: parts.slice(at + 1).join("/") as InstanceKey }
+    }
+  }
+  return undefined
+}
+
+const sse = (event: string, data: unknown) => sure(() => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+
+const refusedWatch = (sub: string) => Stream.fromEffect(sse("forbidden", { sub }))
+
+effect function watcher(edge: Edge, evidence: Evidence, { cell, area, key }: CellSubscription) {
+  const host = edge.hosts.find((h) => h.cell === cell.kind && h.module === area)
+  if (host !== undefined && readByReasonOnly(evidence, (viewer) => host.reads(key, viewer))) return undefined
+  const who = try Effect.option(acting(evidence, cell, "read", area))
+  if (Option.isNone(who)) return undefined
+  if (host !== undefined && !permits(who.value, host.reads(key, who.value), "read")) return undefined
+  return who.value
+}
+
+effect function stillWatching(edge: Edge, subscription: CellSubscription) {
+  const evidence = try signedIn(edge)
+  return evidence !== undefined && (try watcher(edge, evidence, subscription)) !== undefined
+}
+
+effect function watch(edge: Edge) {
+  const evidence = try signedIn(edge)
+  if (evidence === undefined) return unauthorized()
+  const asked = [...new Set(edge.url.searchParams.getAll("sub"))]
+  const subscriptions = asked.flatMap((sub) => subscriptionOf(sub) ?? [])
+  if (asked.length === 0 || asked.length > mostSubscriptions || subscriptions.length < asked.length) {
+    return json({ error: `watch needs 1 to ${mostSubscriptions} sub=<cell>/<area>/<key> or sub=list:<org>:<kind>` }, 400)
+  }
+  const cells = try Cells
+  const listsSvc = try Effect.serviceOption(ListsService)
+  const context = try Effect.context<Cells | Credentials>()
+  const streams: Array<Stream.Stream<string>> = []
+  let allowed = 0
+  for (const subscription of subscriptions) {
+    if (subscription.tag === "list") {
+      const subOrg = subscription.scope === "platform" ? undefined : ids.parse("OrgId", subscription.scope)
+      const subPerson = subscription.scope === "platform" ? undefined : ids.parse("PersonId", subscription.scope)
+      const listAllowed = Option.isSome(listsSvc)
+        && (try authorizeListRead(evidence, subscription.kind, subOrg, subPerson))
+      if (!listAllowed) {
+        streams.push(refusedWatch(subscription.sub))
+        continue
+      }
+      allowed += 1
+      streams.push(
+        listsSvc.value.store.subscribe(subscription.scope, subscription.kind).pipe(
+          Stream.mapEffect((event) => sse("list_invalidated", { sub: subscription.sub, ...event })),
+        ),
+      )
+      continue
+    }
+    const { sub, cell, area, key } = subscription
+    const who = try watcher(edge, evidence, subscription)
+    if (who === undefined) {
+      streams.push(refusedWatch(sub))
+      continue
+    }
+    allowed += 1
+    streams.push(cells.watch(cell, area, key, who).pipe(
+      Stream.mapEffect((frame) => effect {
+        if (!(try Effect.provideContext(stillWatching(edge, subscription), context))) throw { kind: "Forbidden" as const }
+        return try sse("frame", { sub, frame })
+      }),
+      Stream.catch(() => refusedWatch(sub)),
+    ))
+  }
+  if (allowed === 0) return json({ error: "forbidden" }, 403)
+  const events = Stream.mergeAll(streams, { concurrency: "unbounded" }).pipe(Stream.encodeText)
+  return HttpServerResponse.stream(events, { contentType: "text/event-stream", headers: { "cache-control": "no-cache" } })
+}
+
+effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
+  const vendor = matched[1] ?? ""
+  const owner = edge.hooks.get(vendor)
+  if (owner === undefined) return json({ error: `no webhook for ${vendor}` }, 404)
+  const bytes = new Uint8Array(edge.request.arrayBuffer catch () => new ArrayBuffer(0))
+  const events = owner.verify(webHeaders(edge.request.headers), bytes) catch () => undefined
+  if (events === undefined) return json({ error: "unsigned" }, 401)
+  const delivery = try promise(() => digest(vendor, bytes))
+  let held = 0
+  let unkept = 0
+  for (const [index, event] of events.entries()) {
+    const waiting = try deletionHeld(event)
+    if (waiting !== undefined) {
+      if (try holdDeletion({ person: waiting, cell: event.cell, type: event.type, body: event.body })) held += 1
+      else unkept += 1
+      continue
+    }
+    try (try Cells).command(event.cell, { kind: "outside", type: event.type, body: event.body, id: `${delivery}/${index}` })
+  }
+  const accepted = events.length - held - unkept
+  if (unkept > 0) return json({ accepted, held, unkept }, 503)
+  return held === 0 ? json({ accepted }) : json({ accepted, held }, 202)
+}
+
+effect function deletionHeld(event: { readonly type: string; readonly body: unknown }) {
+  const body: { readonly action?: unknown; readonly person?: unknown } = typeof event.body === "object" && event.body !== null ? event.body : {}
+  const person = ids.parse("PersonId", body.person)
+  return event.type === "apple.s2s" && body.action === "account-delete" && person !== undefined && (try keptByATeam(person)) ? person : undefined
+}
+
+effect function listReadModel(edge: Edge, matched: ReadonlyArray<string>) {
+  const evidence = try signedIn(edge)
+  if (evidence === undefined) return unauthorized()
+  const kind = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
+  return try handleGetList(edge.url, evidence, kind)
+}
+
+const SupportAsked = Schema.Struct({ org: Schema.String, seen: Schema.Literals(supportSeen), why: Reason })
+
+effect function openSupportRoute(edge: Edge) {
+  const evidence = try signedIn(edge)
+  if (evidence === undefined) return unauthorized()
+  if (evidence.kind !== "access") return json({ error: "only staff open the support view" }, 403)
+  const asked = Schema.decodeUnknownOption(SupportAsked)(try body(edge))
+  const org = Option.isSome(asked) ? ids.parse("OrgId", asked.value.org) : undefined
+  const why = Option.isSome(asked) ? asked.value.why.trim() : ""
+  if (Option.isNone(asked) || org === undefined || !mayReadRecord("Staff", why)) return json({ error: "name the space (org), what is opened (seen: Account, Project or Record) and why, in at most 500 characters" }, 400)
+  if (!(try supportOpens(org))) return json({ error: "that space was purged, so there is nothing to open" }, 404)
+  const opening = try sure(() => ids.make("Opening"))
+  try openSupport(evidence.person, org, asked.value.seen, why, opening)
+  return json({ opening })
+}
+
+effect function gitSmartRoute(edge: Edge, matched: ReadonlyArray<string>) {
+  const evidence = try signedIn(edge)
+  if (evidence === undefined) return gitUnauthorized()
+  const rawOrg = matched[1] ?? ""
+  const rawProject = matched[2] ?? ""
+  const rest = matched[3] ?? ""
+  return try handleGitSmartHttp(edge.request, edge.url, evidence, subjectOf(evidence), rawOrg, rawProject, rest)
+}
+
+effect function gitRepoTokenRoute(edge: Edge) {
+  const evidence = try signedIn(edge)
+  if (evidence === undefined) return unauthorized()
+  return try handleGitRepoToken(edge.request, evidence, subjectOf(evidence))
+}
+
+effect function gitDirectPushedRoute(edge: Edge) {
+  const evidence = try signedIn(edge)
+  if (evidence === undefined) return unauthorized()
+  return try handleGitDirectPushed(edge.request, evidence, subjectOf(evidence))
+}
+
+export const routes: ReadonlyArray<Route> = [
+  { method: "POST", under: "api", path: /^\/v1\/native$/, answer: (edge) => effect {
+    const evidence = try signedIn(edge)
+    if (evidence?.kind !== "session") return unauthorized()
+    if (!edge.request.headers["content-type"]?.startsWith("application/json") || !edge.request.headers["idempotency-key"]) return json({ error: "Invalid native request" }, 400)
+    return try nativeDelivery(evidence, try body(edge), edge.request.headers["idempotency-key"])
+  } },
+  { method: "GET", under: "api", path: /^\/v1\/health$/, answer: () => health() },
+  { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
+  { method: "POST", under: "api", path: /^\/v1\/tools\/([^/]+)$/, answer: (edge, matched) => runTool(edge, matched) },
+  { method: "GET", under: "api", path: /^\/v1\/lists\/([^/]+)$/, answer: (edge, matched) => listReadModel(edge, matched) },
+  { method: "POST", under: "api", path: /^\/v1\/gateway\/chat\/completions$/, answer: (edge) => proxyCompletion(edge.request) },
+  { method: "POST", under: "api", path: /^\/v1\/gateway\/helper-log$/, answer: (edge) => keepHelperLog(edge.request) },
+  { method: "GET", under: "api", path: /^\/v1\/calls\/([^/]+)$/, answer: (edge, matched) => readCall(edge.request, matched[1] ?? "") },
+  { method: "POST", under: "api", path: /^\/v1\/support\/openings$/, answer: (edge) => openSupportRoute(edge) },
+  { method: "POST", under: "api", path: /^\/v1\/git\/repo-token$/, answer: (edge) => gitRepoTokenRoute(edge) },
+  { method: "POST", under: "api", path: /^\/v1\/git\/pushed$/, answer: (edge) => gitDirectPushedRoute(edge) },
+  { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },
+  { method: "GET", under: "api", path: /^\/v1\/preview-ticket$/, answer: (edge) => previewTicket(edge.request, edge.url) },
+  { method: "*", under: "auth", path: /^(?:\/.*)?$/, answer: (edge) => forwardAuth(edge) },
+  { method: "GET", under: "git", path: /^\/([^/]+)\/([^/]+)\.git(\/.*)$/, answer: (edge, matched) => gitSmartRoute(edge, matched) },
+  { method: "POST", under: "git", path: /^\/([^/]+)\/([^/]+)\.git(\/.*)$/, answer: (edge, matched) => gitSmartRoute(edge, matched) },
+  { method: "POST", under: "hooks", path: /^\/([^/]+)$/, answer: (edge, matched) => hook(edge, matched) },
+]
+
+export effect function edge(areas: ReadonlyArray<AreaModule<string>>) {
+  const tools = areas.flatMap((area) => area.tools)
+  const misnamed = misnamedNeeds(tools)
+  if (misnamed.length > 0) {
+    throw new MisnamedNeeds({ tools: `a tool must need a permission of identity's table or ${JSON.stringify(needsNothing)}: ${misnamed.join("; ")}` })
+  }
+  const shared = sharedVendors(areas)
+  if (shared.length > 0) {
+    throw new SharedVendor({ vendors: `each vendor's webhooks must belong to one area: ${shared.join("; ")}` })
+  }
+  return served(tools, new Map(areas.flatMap((area) => area.webhooks.map((h) => [h.vendor, h] as const))), areas.flatMap((area) => area.hosts))
+}
+
+function sharedVendors(areas: ReadonlyArray<AreaModule<string>>): ReadonlyArray<string> {
+  const owners = new Map<string, Array<string>>()
+  for (const area of areas) {
+    for (const h of area.webhooks) owners.set(h.vendor, [...(owners.get(h.vendor) ?? []), area.name])
+  }
+  return [...owners].filter(([, names]) => names.length > 1).map(([vendor, names]) => `${vendor} is claimed by ${names.join(", ")}`)
+}
+
+const safeMethods: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"])
+
+const signInReturn = /^\/auth\/callback\/[^/]+$/
+
+effect function fromElsewhere(request: Request, url: URL) {
+  const origin = request.headers.origin
+  if (safeMethods.has(request.method) || origin === undefined || signInReturn.test(url.pathname)) return false
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  const configured = Option.isNone(inputs) ? undefined : absoluteUrl(inputs.value.secrets.VC_ORIGIN ?? "")?.origin
+  return origin !== url.origin && origin !== configured
+}
+
+function served(tools: ReadonlyArray<BoundTool>, hooks: ReadonlyMap<string, Webhook>, hosts: ReadonlyArray<AnyHost>) {
+  return effect {
+    const request = try HttpServerRequest.HttpServerRequest
+    const url = absoluteUrl(request.originalUrl) ?? Option.getOrUndefined(HttpServerRequest.toURL(request))
+    if (url === undefined) return json({ error: "not a URL" }, 400)
+    if (try fromElsewhere(request, url)) return json({ error: "cross_origin", detail: "slop.tech accepts changes only from its own pages" }, 403)
+    const allowed: Array<string> = []
+    const [, first, rest = ""] = /^\/([^/]*)(\/.*)?$/.exec(url.pathname) ?? []
+    for (const route of routes) {
+      const matched = route.under === first ? route.path.exec(rest) : null
+      if (matched === null) continue
+      if (route.method === "*" || route.method === request.method) return try route.answer({ tools, hooks, hosts, request, url }, matched)
+      allowed.push(route.method)
+    }
+    if (allowed.length > 0) return json({ error: "method not allowed" }, 405, { allow: allowed.join(", ") })
+    return json({ error: "not found" }, 404)
+  }
+}

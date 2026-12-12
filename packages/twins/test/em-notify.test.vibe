@@ -227,7 +227,7 @@ effect function req(
 
 const notifyTwins = startTwins(["clock", "telegram", "webpush"])
 
-it.live("Answer from anywhere: the telegram twin enforces Bot API auth, webhooks, inline keyboards, inbound updates, clock-aware rate limits and blocked chats (spec/approvals/index.md, \"Story: Answer from anywhere\")", effect () => {
+it.effect("Answer from anywhere: the telegram twin enforces Bot API auth, webhooks, inline keyboards, inbound updates, clock-aware rate limits and blocked chats (spec/approvals/index.md, \"Story: Answer from anywhere\")", effect () => {
   provide notifyTwins {
     const { endpoints } = try Twins
     const root = originOf(endpoints.telegram)

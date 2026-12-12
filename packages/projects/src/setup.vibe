@@ -1,6 +1,7 @@
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 import type { Endpoints } from "@vc/kit"
-import { ProjectsProvider, projectOperations } from "./providers.ts"
+import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, publicGitHubRepo, pushId, SourceRevisionSchema } from "@vc/kit"
+import { ProjectsProvider, projectOperations, type RepositoryOperations } from "./providers.ts"
 
 const cacheHealth = Schema.is(Schema.Struct({ ok: Schema.Literal(true), service: Schema.Literal("cache-gateway") }))
 const namespaceAccess = Schema.is(Schema.Struct({ success: Schema.Literal(true), result: Schema.Array(Schema.Unknown) }))
@@ -11,6 +12,91 @@ const canStart = Schema.is(Schema.Struct({
 
 function local(url: string) {
   return url === "" || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(url)
+}
+
+function repositoryOperations(secrets: Readonly<Record<string, string>>, endpoint: string, hosted: boolean): RepositoryOperations {
+  const account = secrets.CF_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef"
+  const namespace = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud"
+  const token = secrets.ARTIFACTS_TOKEN ?? ""
+  const namespaces = `${endpoint.replace(/\/+$/, "")}/client/v4/accounts/${encodeURIComponent(account)}/artifacts/namespaces`
+  const base = `${namespaces}/${encodeURIComponent(namespace)}`
+  const retry = { retryable: true }
+  const conflict = { retryable: false, importError: "The project repository does not match this GitHub import." }
+  const inaccessible = { retryable: false, importError: "Check that the GitHub repository is public and has at least one commit." }
+
+  effect function request(url: string, method: "GET" | "POST" | "DELETE", body?: unknown, bearer = token) {
+    const req = method === "POST" ? HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
+      : method === "DELETE" ? HttpClientRequest.delete(url) : HttpClientRequest.get(url)
+    const authorized = bearer === "" ? req : HttpClientRequest.setHeader(req, "authorization", `Bearer ${bearer}`)
+    return (HttpClient.execute(authorized)
+      |> Effect.provideService(%, FetchHttpClient.RequestInit, { redirect: "manual" })) catch effect () => { throw retry }
+  }
+
+  effect function mint(name: string, scope: "read" | "write", ttl: number) {
+    const response = try request(`${base}/tokens`, "POST", { repo: name, scope, ttl })
+    if (response.status < 200 || response.status >= 300) throw { retryable: response.status >= 500 || response.status === 429 }
+    const body = response.json catch effect () => { throw retry }
+    const parsed = Schema.decodeUnknownOption(ArtifactsTokenReply)(body)
+    if (Option.isNone(parsed)) throw retry
+    const { result } = parsed.value
+    if (result.scope !== scope || !Number.isFinite(Date.parse(result.expires_at))) throw retry
+    return { id: result.id, plaintext: result.plaintext, scope, expiresAt: result.expires_at }
+  }
+
+  return {
+    createArtifactsRepo: (repo, importRepo) => Effect.provide(effect {
+      const name = artifactsRepoName(repo)
+      if (hosted && !(endpoint && secrets.CF_ACCOUNT_ID && secrets.ARTIFACTS_NAMESPACE && token)) throw retry
+      if (importRepo !== undefined && (endpoint === "" || publicGitHubRepo(importRepo) !== importRepo)) throw inaccessible
+      if (endpoint === "") return { id: `local-${name}`, name, cloneUrl: "", defaultBranch: "main" }
+      const destination = `${base}/repos/${encodeURIComponent(name)}`
+      const create = () => importRepo === undefined
+        ? request(`${base}/repos`, "POST", { name, default_branch: "main" })
+        : request(`${destination}/import`, "POST", { url: importRepo, read_only: false })
+      let response = try create()
+      if (response.status === 404) {
+        const made = try request(namespaces, "POST", { namespace })
+        if (made.status !== 409 && (made.status < 200 || made.status >= 300)) throw retry
+        response = try create()
+      }
+      const existing = response.status === 409
+      if (existing) response = try request(destination, "GET")
+      if (response.status === 413) throw { retryable: false, importError: "This repository exceeds the storage limit." }
+      if (response.status === 400 || response.status === 422 || (!existing && response.status === 404)) throw inaccessible
+      if (response.status < 200 || response.status >= 300) throw retry
+      const body = response.json catch effect () => { throw retry }
+      const reply = Schema.decodeUnknownOption(ArtifactsRepoReply)(body)
+      if (Option.isNone(reply)) throw retry
+      const { result } = reply.value
+      const remote = Effect.try(() => new URL(result.remote)) catch () => undefined
+      const api = Effect.try(() => new URL(endpoint)) catch () => undefined
+      if (!remote || !api) throw retry
+      const origin = api.hostname === "api.cloudflare.com" ? `https://${account.toLowerCase()}.artifacts.cloudflare.net` : api.origin
+      if (result.name !== name || remote.origin !== origin || remote.username || remote.password || remote.search || remote.hash || result.read_only) throw conflict
+      const info = { id: result.id, name, cloneUrl: result.remote, defaultBranch: result.default_branch }
+      if (importRepo === undefined) {
+        if (result.default_branch !== "main" || result.source) throw conflict
+        return info
+      }
+      if (!remote.pathname.endsWith(`/${namespace}/${name}.git`)) throw conflict
+      if ((existing || result.source) && publicGitHubRepo(result.source ?? "")?.toLowerCase() !== importRepo.toLowerCase()) throw conflict
+      const ref = `refs/heads/${result.default_branch}`
+      if (!Schema.is(SourceRevisionSchema.fields.ref)(ref)) throw conflict
+      const read = try mint(name, "read", 300)
+      const refs = try request(`${remote.href}/info/refs?service=git-upload-pack`, "GET", undefined, read.plaintext)
+      if (refs.status !== 200) throw retry
+      const advertisement = refs.arrayBuffer catch effect () => { throw retry }
+      const sha = advertisedCommit(new Uint8Array(advertisement), ref)
+      if (!sha) throw inaccessible
+      return { ...info, importRevision: { id: pushId(repo, ref, sha), org: repo.org, project: repo.project, ref, sha } }
+    }, FetchHttpClient.layer),
+    mintRepoToken: (repo, scope, ttl = 3600) => Effect.provide(mint(artifactsRepoName(repo), scope, ttl), FetchHttpClient.layer),
+    deleteArtifactsRepo: (repo) => Effect.provide(effect {
+      if (endpoint === "") return
+      const response = try request(`${base}/repos/${encodeURIComponent(artifactsRepoName(repo))}`, "DELETE")
+      if (response.status !== 404 && (response.status < 200 || response.status >= 300)) throw { retryable: response.status >= 500 || response.status === 429 }
+    }, FetchHttpClient.layer),
+  }
 }
 
 export function makeProjectsProviderLayer(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
@@ -42,7 +128,8 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
   }
 
   return Layer.succeed(ProjectsProvider, {
-    ...projectOperations(secrets, endpoints, hosted),
+    ...projectOperations(secrets, endpoints),
+    ...repositoryOperations(secrets, endpoints.artifacts, hosted),
     ensureCacheNamespace: () => check(cache, "/health", cacheHealth),
     preparePreviewEnvironment: () => check(endpoints.cloudflare, scripts, namespaceAccess, account && namespace && token),
     prepareFirstContainer: () => check(endpoints.boat, "/limits", canStart, configured("BOAT_API_KEY")),

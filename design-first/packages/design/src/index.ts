@@ -1,0 +1,6 @@
+// spec/design/index.md, "Story: Change the design and its stories together"
+export { acceptRejection, acceptSeed, acceptTurn, design, designKey } from "./design.vibe"
+export type { DocumentView, Download, HistoryEntry, ScreenView, ShownElement, Version, VersionView } from "./design.vibe"
+export { RejectionMessage, SeedMessage, changeOf, pageOf, turnEvent } from "./change.vibe"
+export { DesignChange, TurnMessage, describe, stamp, without, withWords, wordsOf } from "@vc/kit"
+export type { DesignDetail } from "./change.vibe"

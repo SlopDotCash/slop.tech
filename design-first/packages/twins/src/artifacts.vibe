@@ -1,0 +1,844 @@
+import type { Controls, Twin } from "./twin.vibe"
+import { apiTokens, identifier } from "./cloudflare.vibe"
+import { type Json, bearer, bodyJson, deliver, discard, header, hmacHex, iso, origin, query, randomToken, refusals, reply, run, sameText, scratchDir, segments, utf8, lifetimeOf } from "./boat.vibe"
+
+module node {
+  import { spawn, spawnSync } from "node:child_process"
+  import { chmodSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs"
+  import { join } from "node:path"
+  import { NodeHttpServerRequest } from "@effect/platform-node"
+  import type { HttpServerRequest } from "effect/http/HttpServerRequest"
+
+  export interface StreamedCgi {
+    readonly status: number
+    readonly headers: Readonly<Record<string, string>>
+    readonly stream: ReadableStream<Uint8Array>
+    readonly flushHeaders: () => void
+    readonly done: Promise<{ readonly status: number; readonly bytes: number }>
+  }
+
+  /** @throws {never} */
+  export function dirSizeBytes(dir: string): number {
+    let total = 0
+    const walk = (current: string) => {
+      let entries: ReadonlyArray<string>
+      try {
+        entries = readdirSync(current)
+      } catch {
+        return
+      }
+      for (const name of entries) {
+        const full = join(current, name)
+        try {
+          const st = statSync(full)
+          if (st.isDirectory()) walk(full)
+          else total += st.size
+        } catch {
+          continue
+        }
+      }
+    }
+    walk(dir)
+    return total
+  }
+
+  /** @throws {never} */
+  export function installPreReceiveHook(repoDir: string): void {
+    const hookDir = join(repoDir, "hooks")
+    const hookPath = join(hookDir, "pre-receive")
+    const script = [
+      "#!/bin/sh",
+      "max_file=\"${ARTIFACTS_MAX_FILE_BYTES:-0}\"",
+      "max_repo=\"${ARTIFACTS_MAX_REPO_BYTES:-0}\"",
+      "zero=\"0000000000000000000000000000000000000000\"",
+      "while read -r old new ref; do",
+      "  if [ \"$new\" = \"$zero\" ]; then continue; fi",
+      "  if [ \"$max_file\" -gt 0 ] 2>/dev/null; then",
+      "    if [ \"$old\" = \"$zero\" ]; then",
+      "      revs=\"$new --not --all\"",
+      "    else",
+      "      revs=\"$old..$new\"",
+      "    fi",
+      "    too_big=$(git rev-list --objects $revs 2>/dev/null | git cat-file --batch-check='%(objecttype) %(objectsize) %(rest)' 2>/dev/null | awk -v lim=\"$max_file\" '$1 == \"blob\" && $2 > lim { print $2 \" \" $3; exit }')",
+      "    if [ -n \"$too_big\" ]; then",
+      "      echo \"error: file exceeds max file size limit ($max_file bytes): $too_big\" >&2",
+      "      exit 1",
+      "    fi",
+      "  fi",
+      "done",
+      "if [ \"$max_repo\" -gt 0 ] 2>/dev/null; then",
+      "  kb=$(du -sk . 2>/dev/null | awk '{print $1}')",
+      "  bytes=$(( ${kb:-0} * 1024 ))",
+      "  if [ \"$bytes\" -gt \"$max_repo\" ]; then",
+      "    echo \"error: repository exceeds max size limit ($max_repo bytes)\" >&2",
+      "    exit 1",
+      "  fi",
+      "fi",
+      "exit 0",
+      "",
+    ].join("\n")
+    try {
+      mkdirSync(hookDir, { recursive: true })
+      writeFileSync(hookPath, script, "utf8")
+      chmodSync(hookPath, 0o755)
+    } catch {
+      void 0
+    }
+  }
+
+  /** @throws {never} */
+  export function readRefs(repoDir: string): string {
+    const res = spawnSync("git", ["-C", repoDir, "for-each-ref", "--format=%(refname) %(objectname)"], { encoding: "utf8" })
+    return (res.stdout ?? "").trim()
+  }
+
+  /** @throws {never} */
+  export function parseRefMap(raw: string): ReadonlyMap<string, string> {
+    const out = new Map<string, string>()
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim()
+      if (trimmed === "") continue
+      const sp = trimmed.indexOf(" ")
+      if (sp > 0) out.set(trimmed.slice(0, sp), trimmed.slice(sp + 1))
+    }
+    return out
+  }
+
+  function parseCgiHead(head: Buffer): { readonly status: number; readonly headers: Record<string, string> } {
+    const text = head.toString("utf8")
+    const headers: Record<string, string> = {}
+    let status = 200
+    for (const line of text.split(/\r?\n/)) {
+      const colon = line.indexOf(":")
+      if (colon < 0) continue
+      const name = line.slice(0, colon).trim().toLowerCase()
+      const value = line.slice(colon + 1).trim()
+      if (name === "status") status = Number(value.split(" ")[0]) || 200
+      else headers[name] = value
+    }
+    return { status, headers }
+  }
+
+  function findHeaderSplit(buf: Buffer): { readonly end: number; readonly sepLen: number } | undefined {
+    const crlf = buf.indexOf("\r\n\r\n")
+    const lf = buf.indexOf("\n\n")
+    if (crlf >= 0 && (lf < 0 || crlf < lf)) return { end: crlf, sepLen: 4 }
+    if (lf >= 0) return { end: lf, sepLen: 2 }
+    return undefined
+  }
+
+  export function streamGitCgi(options: {
+    readonly request: HttpServerRequest
+    readonly env: Readonly<Record<string, string>>
+    readonly maxPushBytes?: number
+    readonly hold?: Promise<void>
+    readonly onHeadersFlushed?: () => void
+  }): Promise<StreamedCgi> {
+    const incoming = NodeHttpServerRequest.toIncomingMessage(options.request)
+    const serverResponse = NodeHttpServerRequest.toServerResponse(options.request)
+    const cgi = spawn("git", ["http-backend"], {
+      env: { ...process.env, ...options.env },
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+    let bytes = 0
+    let tooLarge = false
+    let resolvedHead = false
+    let doneResolved = false
+    let resolveHead: (value: StreamedCgi) => void = () => undefined
+    const headPromise = new Promise<StreamedCgi>((resolve) => { resolveHead = resolve })
+    let resolveDone: (value: { readonly status: number; readonly bytes: number }) => void = () => undefined
+    const done = new Promise<{ readonly status: number; readonly bytes: number }>((resolve) => { resolveDone = resolve })
+
+    const finishDone = (status: number) => {
+      if (doneResolved) return
+      doneResolved = true
+      resolveDone({ status, bytes })
+    }
+
+    const emitOnce = (status: number, headers: Readonly<Record<string, string>>, body: Uint8Array, flush: () => void) => {
+      if (resolvedHead) return
+      resolvedHead = true
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (body.byteLength > 0) controller.enqueue(body)
+          controller.close()
+        },
+      })
+      resolveHead({ status, headers, stream, flushHeaders: flush, done })
+    }
+
+    cgi.stdin.on("error", () => incoming.resume())
+    incoming.on("error", () => cgi.kill())
+    if (options.env.REQUEST_METHOD === "GET" || options.env.REQUEST_METHOD === "HEAD" || incoming.readableEnded) {
+      cgi.stdin.end()
+    } else {
+      incoming.pipe(cgi.stdin)
+      incoming.on("data", (chunk: Buffer) => {
+        bytes += chunk.length
+        if (options.maxPushBytes !== undefined && bytes > options.maxPushBytes && !tooLarge) {
+          tooLarge = true
+          cgi.kill("SIGKILL")
+          incoming.resume()
+          finishDone(413)
+          emitOnce(413, { "content-type": "text/plain" }, new TextEncoder().encode("Push exceeds configured max push size limit\n"), () => undefined)
+        }
+      })
+      incoming.on("close", () => {
+        if (!incoming.complete) cgi.kill()
+      })
+    }
+
+    const flushResponse = () => {
+      try {
+        if ("flushHeaders" in serverResponse) serverResponse.flushHeaders()
+      } catch {
+        void 0
+      }
+    }
+
+    if (options.hold !== undefined) {
+      const holdPromise = options.hold
+      const chunks: Array<Buffer> = []
+      cgi.stdout.on("data", (chunk: Buffer) => chunks.push(chunk))
+      cgi.on("close", () => {
+        if (tooLarge) return
+        const full = Buffer.concat(chunks)
+        const split = findHeaderSplit(full)
+        const parsed = split === undefined ? { status: 200, headers: {} as Record<string, string> } : parseCgiHead(full.subarray(0, split.end))
+        const body = split === undefined ? new Uint8Array(full) : new Uint8Array(full.subarray(split.end + split.sepLen))
+        finishDone(parsed.status)
+        holdPromise.then(() => {
+          emitOnce(parsed.status, parsed.headers, body, () => {
+            flushResponse()
+            options.onHeadersFlushed?.()
+          })
+        }, () => {
+          emitOnce(parsed.status, parsed.headers, body, () => undefined)
+        })
+      })
+      return headPromise
+    }
+
+    let headBuf = Buffer.alloc(0)
+    let started = false
+    let finalStatus = 200
+    let closed = false
+    const pendingChunks: Array<Uint8Array> = []
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined
+
+    const pushChunk = (chunk: Uint8Array) => {
+      if (chunk.byteLength === 0) return
+      if (streamController !== undefined) {
+        try { streamController.enqueue(chunk) } catch { void 0 }
+      } else {
+        pendingChunks.push(chunk)
+      }
+    }
+
+    const closeStream = () => {
+      if (closed) return
+      closed = true
+      if (streamController !== undefined) {
+        try { streamController.close() } catch { void 0 }
+      }
+    }
+
+    const flushAndNotify = () => {
+      flushResponse()
+      options.onHeadersFlushed?.()
+    }
+
+    cgi.stdout.on("data", (chunk: Buffer) => {
+      if (tooLarge) return
+      if (started) {
+        pushChunk(new Uint8Array(chunk))
+        return
+      }
+      headBuf = Buffer.concat([headBuf, chunk])
+      const split = findHeaderSplit(headBuf)
+      if (split === undefined) return
+      started = true
+      const parsed = parseCgiHead(headBuf.subarray(0, split.end))
+      finalStatus = parsed.status
+      const remainder = new Uint8Array(headBuf.subarray(split.end + split.sepLen))
+      if (remainder.byteLength > 0) pendingChunks.push(remainder)
+      if (!resolvedHead) {
+        resolvedHead = true
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller
+            for (const queued of pendingChunks.splice(0)) controller.enqueue(queued)
+            if (closed) controller.close()
+          },
+          cancel() {
+            streamController = undefined
+            cgi.kill()
+          },
+        })
+        resolveHead({ status: parsed.status, headers: parsed.headers, stream, flushHeaders: flushAndNotify, done })
+      }
+    })
+
+    cgi.on("close", () => {
+      if (!incoming.complete) incoming.resume()
+      if (tooLarge) return
+      if (!started) {
+        finishDone(200)
+        emitOnce(200, {}, new Uint8Array(headBuf), flushAndNotify)
+        return
+      }
+      finishDone(finalStatus)
+      closeStream()
+    })
+
+    cgi.on("error", () => {
+      if (!incoming.complete) incoming.resume()
+      if (tooLarge) return
+      finishDone(500)
+      if (!resolvedHead) emitOnce(500, { "content-type": "text/plain" }, new TextEncoder().encode("git http-backend failed\n"), () => undefined)
+      else closeStream()
+    })
+
+    return headPromise
+  }
+
+  export interface Barrier {
+    readonly promise: Promise<void>
+    readonly resolve: () => void
+  }
+
+  /** @throws {never} */
+  export function makeBarrier(): Barrier {
+    const deferred = Promise.withResolvers<void>()
+    return { promise: deferred.promise, resolve: () => deferred.resolve() }
+  }
+
+  /** @throws {never} */
+  export function releaseBarrier(barrier: Barrier | undefined): void {
+    barrier?.resolve()
+  }
+}
+import { dirSizeBytes, installPreReceiveHook, makeBarrier, parseRefMap, readRefs, releaseBarrier, streamGitCgi } from node
+import type { Barrier } from node
+
+export const artifactsWebhookSecret = "whsec_artifacts_twin"
+
+interface Namespace {
+  readonly account: string
+  readonly name: string
+  readonly jurisdiction: string | null
+  readonly createdAt: number
+}
+
+interface Repo {
+  readonly id: string
+  readonly account: string
+  readonly namespace: string
+  readonly name: string
+  readonly description: string | null
+  readonly defaultBranch: string
+  readonly readOnly: boolean
+  readonly source: string | null
+  readonly createdAt: number
+  updatedAt: number
+  lastPushAt: number | undefined
+}
+
+interface Token {
+  readonly id: string
+  readonly secret: string
+  readonly account: string
+  readonly namespace: string
+  readonly repo: string
+  readonly scope: "read" | "write"
+  readonly createdAt: number
+  readonly expiresAt: number
+  revoked: boolean
+}
+
+interface GitCall {
+  readonly method: string
+  readonly path: string
+  readonly bytes: number
+  readonly status: number
+}
+
+interface RestCall {
+  readonly method: string
+  readonly path: string
+}
+
+interface WebhookEvent {
+  readonly id: string
+  readonly type: string
+  readonly created_at: string
+  readonly account_id: string
+  readonly namespace: string
+  readonly repository: Json
+  readonly data: Json
+}
+
+const repoName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+
+function importable(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === "https:") return true
+    return parsed.protocol === "http:" && (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]")
+  } catch {
+    return false
+  }
+}
+
+function envelope(result: unknown, status = 200, extra: Json = {}) {
+  return reply({ result, success: true, errors: [], messages: [], ...extra }, status)
+}
+
+function artFail(status: number, code: number, message: string, headers: Readonly<Record<string, string>> = {}) {
+  return reply({ result: null, success: false, errors: [{ code, message }], messages: [] }, status, headers)
+}
+
+function remoteOf(base: string, repo: Repo) {
+  return `${base}/artifacts/git/${repo.account}/${repo.namespace}/${repo.name}.git`
+}
+
+function repoView(base: string, repo: Repo) {
+  return {
+    id: repo.id, name: repo.name, description: repo.description, default_branch: repo.defaultBranch,
+    created_at: iso(repo.createdAt), updated_at: iso(repo.updatedAt), last_push_at: repo.lastPushAt === undefined ? null : iso(repo.lastPushAt),
+    source: repo.source, read_only: repo.readOnly, remote: remoteOf(base, repo),
+  }
+}
+
+effect function runGit(args: ReadonlyArray<string>, options: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>>; readonly input?: Uint8Array } = {}) {
+  return try promise(() => run("git", args, options))
+}
+
+effect function makeArtifactsWorld(controls: Controls) {
+  const root = try scratchDir("artifacts")
+  const namespaces = new Map<string, Namespace>()
+  const repos = new Map<string, Repo>()
+  const tokens = new Map<string, Token>()
+  const gitCalls: Array<GitCall> = []
+  const restCalls: Array<RestCall> = []
+  const emittedEvents: Array<WebhookEvent> = []
+  const counters = { writes: 0, reads: 0, tokenOps: 0 }
+  const limits = { maxPushBytes: 64 * 1024 * 1024, maxFileBytes: 32 * 1024 * 1024, maxRepoBytes: 1024 * 1024 * 1024 }
+  const hooks: { held: Barrier | undefined; activeHolds: Array<Barrier>; pendingAnswering: Barrier | undefined; lastAnswering: Barrier | undefined; throttledFor: number | undefined; webhookOverride: string | undefined } = {
+    held: undefined, activeHolds: [], pendingAnswering: undefined, lastAnswering: undefined, throttledFor: undefined, webhookOverride: undefined,
+  }
+  const refused = try refusals()
+  const apiKeys = try apiTokens()
+  return { controls, root, namespaces, repos, tokens, gitCalls, restCalls, emittedEvents, counters, limits, hooks, refused, apiKeys }
+}
+
+type ArtifactsWorld = Effect.Success<ReturnType<typeof makeArtifactsWorld>>
+
+function gitDirOf(world: ArtifactsWorld, id: string) {
+  return `${world.root}/${id}.git`
+}
+
+effect function emitArtifactsEvent(world: ArtifactsWorld, type: "repo.pushed" | "repo.created" | "repo.forked" | "repo.deleted" | "repo.imported", repo: Repo, data: Json) {
+  const now = try world.controls.now
+  const event: WebhookEvent = {
+    id: `evt_${randomToken(12)}`, type, created_at: iso(now), account_id: repo.account, namespace: repo.namespace,
+    repository: { id: repo.id, name: repo.name, default_branch: repo.defaultBranch }, data,
+  }
+  world.emittedEvents.push(event)
+  const url = world.hooks.webhookOverride ?? (try world.controls.webhookUrl("artifacts"))
+  if (url === undefined) return
+  const body = JSON.stringify(event)
+  const ts = Math.floor(now / 1000)
+  const sig = hmacHex(artifactsWebhookSecret, `${ts}.${body}`)
+  try deliver(url, body, { "x-artifacts-event": type, "x-artifacts-delivery": event.id, "x-artifacts-signature": `t=${ts},v1=${sig}` })
+}
+
+effect function mintToken(world: ArtifactsWorld, repo: Repo, scope: "read" | "write", ttl: number) {
+  const now = try world.controls.now
+  const expires = Math.floor(now / 1000) + ttl
+  const token: Token = { id: `tok_${randomToken(10)}`, secret: `art_v1_${randomToken(20)}`, account: repo.account, namespace: repo.namespace, repo: repo.name, scope, createdAt: now, expiresAt: expires * 1000, revoked: false }
+  world.tokens.set(token.id, token)
+  world.counters.tokenOps += 1
+  return { token, plaintext: `${token.secret}?expires=${expires}` }
+}
+
+effect function registerRepo(world: ArtifactsWorld, base: string, repo: Repo) {
+  world.repos.set(`${repo.account}/${repo.namespace}/${repo.name}`, repo)
+  installPreReceiveHook(gitDirOf(world, repo.id))
+  const minted = try mintToken(world, repo, "write", 86_400)
+  return { ...repoView(base, repo), token: minted.plaintext }
+}
+
+effect function createRepo(world: ArtifactsWorld, request: HttpServerRequest.HttpServerRequest, account: string, ns: string, base: string) {
+  const input = try bodyJson(request)
+  const name = input.name
+  if (typeof name !== "string") return try artFail(400, 10100, "name is required")
+  if (!repoName.test(name) || name.endsWith(".git")) return try artFail(400, 10101, `Invalid repository name: ${name}`)
+  if (world.repos.has(`${account}/${ns}/${name}`)) return try artFail(409, 10201, `A repository named ${name} already exists in ${ns}`)
+  const branch = typeof input.default_branch === "string" ? input.default_branch : "main"
+  const id = `repo_${randomToken(10)}`
+  const ran = try runGit(["init", "--bare", "--quiet", `--initial-branch=${branch}`, "--", gitDirOf(world, id)])
+  if (ran.code !== 0) return try artFail(500, 10400, ran.stderr)
+  try runGit(["--git-dir", gitDirOf(world, id), "config", "http.receivepack", "true"])
+  const now = try world.controls.now
+  const repo: Repo = { id, account, namespace: ns, name, description: typeof input.description === "string" ? input.description : null, defaultBranch: branch, readOnly: input.read_only === true, source: null, createdAt: now, updatedAt: now, lastPushAt: undefined }
+  world.counters.writes += 1
+  const result = try registerRepo(world, base, repo)
+  try emitArtifactsEvent(world, "repo.created", repo, { default_branch: repo.defaultBranch })
+  return try envelope(result)
+}
+
+effect function copyRepo(world: ArtifactsWorld, request: HttpServerRequest.HttpServerRequest, account: string, ns: string, from: string, base: string, label: "fork" | "import") {
+  const input = try bodyJson(request)
+  const name = label === "fork" ? input.name : from
+  const forked = label === "fork" ? world.repos.get(`${account}/${ns}/${from}`) : undefined
+  const url = label === "fork" ? forked === undefined ? "" : gitDirOf(world, forked.id) : input.url
+  if (typeof name !== "string" || typeof url !== "string") return try artFail(400, 10100, label === "fork" ? "name is required" : "url is required")
+  if (label === "import" && !importable(url)) return try artFail(400, 10104, "url must be an https:// git remote")
+  if (!repoName.test(name)) return try artFail(400, 10101, `Invalid repository name: ${name}`)
+  if (world.repos.has(`${account}/${ns}/${name}`)) return try artFail(409, 10201, `A repository named ${name} already exists in ${ns}`)
+  const source = forked
+  if (label === "fork" && source === undefined) return try artFail(404, 10200, `Repository ${from} not found`)
+  const options = [
+    ...(label === "fork" && input.default_branch_only === true ? ["--single-branch"] : []),
+    ...(typeof input.branch === "string" ? ["--branch", input.branch] : []),
+    ...(typeof input.depth === "number" ? ["--depth", String(input.depth)] : []),
+  ]
+  const protocols = label === "import" ? ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.http.allow=always"] : []
+  const id = `repo_${randomToken(10)}`
+  const cloned = try runGit([...protocols, "clone", "--bare", "--quiet", ...options, "--", url, gitDirOf(world, id)], { env: { GIT_TERMINAL_PROMPT: "0" } })
+  if (cloned.code !== 0) return try artFail(label === "import" ? 400 : 500, label === "import" ? 10104 : 10400, cloned.stderr.trim())
+  try runGit(["--git-dir", gitDirOf(world, id), "config", "http.receivepack", "true"])
+  const head = utf8((try runGit(["--git-dir", gitDirOf(world, id), "symbolic-ref", "--short", "HEAD"])).stdout).trim()
+  const objects = Number(utf8((try runGit(["--git-dir", gitDirOf(world, id), "rev-list", "--all", "--objects", "--count"])).stdout).trim()) || 0
+  const now = try world.controls.now
+  const repo: Repo = { id, account, namespace: ns, name, description: typeof input.description === "string" ? input.description : source?.description ?? null, defaultBranch: head || "main", readOnly: input.read_only === true, source: label === "fork" ? `${ns}/${from}` : url, createdAt: now, updatedAt: now, lastPushAt: undefined }
+  world.counters.writes += 1
+  const result = try registerRepo(world, base, repo)
+  try emitArtifactsEvent(world, label === "fork" ? "repo.forked" : "repo.imported", repo, label === "fork" ? { source: repo.source, objects } : { source: repo.source })
+  return try envelope(label === "fork" ? { ...result, objects } : result)
+}
+
+effect function repoContent(world: ArtifactsWorld, request: HttpServerRequest.HttpServerRequest, repo: Repo, rest: ReadonlyArray<string>) {
+  const dir = gitDirOf(world, repo.id)
+  const params = query(request)
+  const [kind = "", ...more] = rest
+  world.counters.reads += 1
+  if (kind === "log") {
+    const limit = Math.min(500, Number(params.get("limit") ?? "50") || 50)
+    const offset = Number(params.get("offset") ?? "0") || 0
+    const ref = params.get("ref") ?? repo.defaultBranch
+    if (ref.startsWith("-")) return try envelope([])
+    const logged = try runGit(["--git-dir", dir, "log", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1e", `--max-count=${limit}`, `--skip=${offset}`, "--end-of-options", ref, "--"])
+    if (logged.code !== 0) return try envelope([])
+    const commits = utf8(logged.stdout).split("\x1e").map((entry) => entry.trim()).filter((entry) => entry !== "").map((entry) => {
+      const [sha = "", parents = "", an = "", ae = "", ad = "", cn = "", ce = "", cd = "", message = ""] = entry.split("\x1f")
+      return { sha, parents: parents === "" ? [] : parents.split(" "), author: { name: an, email: ae, date: ad }, committer: { name: cn, email: ce, date: cd }, message }
+    })
+    return try envelope(commits)
+  }
+  const spec = kind === "file" ? `${params.get("ref") ?? repo.defaultBranch}:${params.get("path") ?? ""}` : kind === "raw" ? `${more[0] ?? ""}:${more.slice(1).join("/")}` : kind === "blob" ? more[0] ?? "" : undefined
+  if (spec === undefined) return try artFail(404, 10200, `No route ${kind}`)
+  if (spec.startsWith("-")) return try artFail(404, 10200, "File not found")
+  const shown = try runGit(["--git-dir", dir, "cat-file", "blob", "--end-of-options", spec])
+  if (shown.code !== 0) return try artFail(404, 10200, "File not found")
+  const type = kind === "raw" && /\.(json)$/.test(spec) ? "application/json" : kind === "raw" && /\.(md|txt|ts|tsx|js|vibe|qnt)$/.test(spec) ? "text/plain; charset=utf-8" : "application/octet-stream"
+  return HttpServerResponse.uint8Array(shown.stdout, { contentType: type })
+}
+
+effect function artifactsRest(world: ArtifactsWorld, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>, path: string, base: string) {
+  world.restCalls.push({ method: request.method.toUpperCase(), path: path.split("?")[0] })
+  if (world.hooks.throttledFor !== undefined) {
+    return try artFail(429, 971, "Please wait and consider throttling your request speed", { "retry-after": String(world.hooks.throttledFor) })
+  }
+  const [, , , account = "", , section = "", ns = "", kind = "", name = "", ...more] = parts
+  if (bearer(request) === undefined) return try artFail(401, 10000, "Authentication error")
+  if (!identifier.test(account)) return try artFail(400, 7003, `Could not route to /client/v4/accounts/${account}, perhaps your object identifier is invalid?`)
+  const grant = world.apiKeys.grantOf(request)
+  if (grant === undefined || !world.apiKeys.allows(grant.accounts, account)) return try artFail(403, 10000, "Authentication error")
+  const refusal = try world.refused.take(parts.join("/"))
+  if (refusal !== undefined) return try artFail(refusal.status, refusal.status === 429 ? 971 : 10400, refusal.status === 429 ? "Please wait and consider throttling your request speed" : "Refused by /artifacts/__twin/fail", refusal.status === 429 ? { "retry-after": "60" } : {})
+  if (section !== "namespaces") return try artFail(404, 10200, "Not found")
+  const method = request.method
+  const now = try world.controls.now
+  const inAccount = (n: string) => `${account}/${n}`
+  if (!world.namespaces.has(inAccount("default"))) world.namespaces.set(inAccount("default"), { account, name: "default", jurisdiction: null, createdAt: now })
+  if (ns === "" && method === "POST") {
+    const input = try bodyJson(request)
+    if (typeof input.namespace !== "string" || !repoName.test(input.namespace)) return try artFail(400, 10100, "namespace is required")
+    if (world.namespaces.has(inAccount(input.namespace))) return try artFail(409, 10201, `Namespace ${input.namespace} already exists`)
+    const madeNs: Namespace = { account, name: input.namespace, jurisdiction: input.jurisdiction === "eu" || input.jurisdiction === "us" ? input.jurisdiction : null, createdAt: now }
+    world.namespaces.set(inAccount(madeNs.name), madeNs)
+    return try envelope({ name: madeNs.name, jurisdiction: madeNs.jurisdiction, created_at: iso(madeNs.createdAt) })
+  }
+  if (ns === "" && method === "GET") {
+    world.counters.reads += 1
+    return try envelope([...world.namespaces.values()].filter((n) => n.account === account).map((n) => ({ name: n.name, jurisdiction: n.jurisdiction, created_at: iso(n.createdAt) })))
+  }
+  const space = world.namespaces.get(inAccount(ns))
+  if (space === undefined) return try artFail(404, 10200, `Namespace ${ns} not found`)
+  const inSpace = (repo: string) => `${account}/${ns}/${repo}`
+  if (kind === "" && method === "GET") {
+    world.counters.reads += 1
+    return try envelope({ name: space.name, jurisdiction: space.jurisdiction, created_at: iso(space.createdAt) })
+  }
+  if (kind === "" && method === "DELETE") {
+    if ([...world.repos.values()].some((r) => r.account === account && r.namespace === ns)) return try artFail(409, 10100, "Namespace still has repositories")
+    world.namespaces.delete(inAccount(ns))
+    return HttpServerResponse.empty({ status: 204 })
+  }
+  if (kind === "tokens" && name === "" && method === "POST") {
+    const input = try bodyJson(request)
+    const repo = typeof input.repo === "string" ? world.repos.get(inSpace(input.repo)) : undefined
+    if (repo === undefined) return try artFail(404, 10200, "Repository not found")
+    const ttl = input.ttl === undefined ? 86_400 : input.ttl
+    if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 60 || ttl > 31_536_000) return try artFail(400, 10103, "ttl must be between 60 and 31536000 seconds")
+    const scope = input.scope === "read" ? "read" : "write"
+    const minted = try mintToken(world, repo, scope, ttl)
+    return try envelope({ id: minted.token.id, plaintext: minted.plaintext, scope, expires_at: iso(minted.token.expiresAt) })
+  }
+  if (kind === "tokens" && method === "DELETE") {
+    const token = world.tokens.get(name)
+    if (token === undefined || token.account !== account || token.namespace !== ns) return try artFail(404, 10200, "Token not found")
+    token.revoked = true
+    world.counters.tokenOps += 1
+    return try envelope({ id: token.id })
+  }
+  if (kind !== "repos") return try artFail(404, 10200, "Not found")
+  if (name === "" && method === "POST") return try createRepo(world, request, account, ns, base)
+  if (name === "" && method === "GET") {
+    world.counters.reads += 1
+    const params = query(request)
+    const search = params.get("search") ?? ""
+    const limit = Math.min(200, Number(params.get("limit") ?? "50") || 50)
+    const found = [...world.repos.values()].filter((r) => r.account === account && r.namespace === ns && r.name.includes(search)).sort((a, b) => b.createdAt - a.createdAt).slice(0, limit)
+    return try envelope(found.map((r) => repoView(base, r)), 200, { result_info: { count: found.length, cursor: null } })
+  }
+  if (name !== "" && more.length === 0 && method === "POST") return try artFail(405, 10100, "Method not allowed")
+  if (more[0] === "import" && method === "POST") return try copyRepo(world, request, account, ns, name, base, "import")
+  const repo = world.repos.get(inSpace(name))
+  if (repo === undefined) return try artFail(404, 10200, `Repository ${name} not found`)
+  if (more.length === 0 && method === "GET") {
+    world.counters.reads += 1
+    return try envelope(repoView(base, repo))
+  }
+  if (more.length === 0 && method === "DELETE") {
+    world.repos.delete(inSpace(name))
+    for (const token of world.tokens.values()) if (token.account === account && token.namespace === ns && token.repo === name) token.revoked = true
+    discard(gitDirOf(world, repo.id))
+    world.counters.writes += 1
+    try emitArtifactsEvent(world, "repo.deleted", repo, {})
+    return try envelope({ id: repo.id }, 202)
+  }
+  if (more[0] === "fork" && method === "POST") return try copyRepo(world, request, account, ns, name, base, "fork")
+  if (more[0] === "tokens" && method === "POST") {
+    const input = try bodyJson(request)
+    const ttl = input.ttl === undefined ? 86_400 : input.ttl
+    if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 60 || ttl > 31_536_000) return try artFail(400, 10103, "ttl must be between 60 and 31536000 seconds")
+    const scope = input.scope === "read" ? "read" : "write"
+    const minted = try mintToken(world, repo, scope, ttl)
+    const expiresIso = iso(minted.token.expiresAt)
+    return try envelope({ id: minted.token.id, plaintext: minted.plaintext, scope, expires_at: expiresIso, expiresAt: expiresIso })
+  }
+  if (more[0] === "tokens" && method === "GET") {
+    world.counters.reads += 1
+    const params = query(request)
+    const state = params.get("state") ?? "active"
+    const all = [...world.tokens.values()].filter((t) => t.account === account && t.namespace === ns && t.repo === name).map((t) => ({ id: t.id, scope: t.scope, state: t.revoked ? "revoked" : t.expiresAt <= now ? "expired" : "active", created_at: iso(t.createdAt), expires_at: iso(t.expiresAt) }))
+    const chosen = state === "all" ? all : all.filter((t) => t.state === state)
+    return try envelope(chosen, 200, { result_info: { page: 1, per_page: 30, count: chosen.length, total_count: chosen.length } })
+  }
+  if (method === "GET") return try repoContent(world, request, repo, more)
+  return try artFail(404, 10200, "Not found")
+}
+
+effect function serveGit(world: ArtifactsWorld, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>, path: string) {
+  const [, account = "", ns = "", file = "", ...more] = parts
+  const name = file.replace(/\.git$/, "")
+  const repo = world.repos.get(`${account}/${ns}/${name}`)
+  if (repo === undefined) return HttpServerResponse.text("Repository not found", { status: 404 })
+  const params = query(request)
+  const service = more[0] === "info" ? params.get("service") ?? "" : more[0] ?? ""
+  const writes = service === "git-receive-pack"
+  const receiving = writes && request.method === "POST"
+  const presented = bearer(request)?.split(/(?:\?|%3f)/i)[0]
+  const now = try world.controls.now
+  const token = presented === undefined ? undefined : [...world.tokens.values()].find((t) => sameText(t.secret, presented))
+  const valid = token !== undefined && !token.revoked && token.expiresAt > now && token.account === account && token.namespace === ns && token.repo === name
+  const challenge = { "www-authenticate": 'Basic realm="Cloudflare Artifacts"' }
+  if (!valid) return HttpServerResponse.text("Authentication required", { status: 401, headers: challenge })
+  if (writes && (token.scope !== "write" || repo.readOnly)) return HttpServerResponse.text("This token cannot push to this repository", { status: 403 })
+  const cleanPath = path.split("?")[0]
+  if (receiving) {
+    const declared = Number(header(request, "content-length") ?? "0")
+    if (Number.isFinite(declared) && declared > world.limits.maxPushBytes) {
+      world.gitCalls.push({ method: request.method.toUpperCase(), path: cleanPath, bytes: declared, status: 413 })
+      return HttpServerResponse.text("Push exceeds configured max push size limit\n", { status: 413 })
+    }
+    if (dirSizeBytes(gitDirOf(world, repo.id)) >= world.limits.maxRepoBytes) {
+      world.gitCalls.push({ method: request.method.toUpperCase(), path: cleanPath, bytes: 0, status: 413 })
+      return HttpServerResponse.text("Repository exceeds configured max size limit\n", { status: 413 })
+    }
+  }
+  const beforeRefs = receiving ? parseRefMap(readRefs(gitDirOf(world, repo.id))) : undefined
+  const holdBarrier = receiving ? world.hooks.held : undefined
+  if (receiving && holdBarrier !== undefined) {
+    world.hooks.held = undefined
+    world.hooks.activeHolds.push(holdBarrier)
+  }
+  const hold = holdBarrier?.promise
+  const answering = receiving ? world.hooks.pendingAnswering : undefined
+  if (receiving && answering !== undefined) world.hooks.pendingAnswering = undefined
+
+  const streamed = try promise(() => streamGitCgi({
+    request,
+    env: {
+      GIT_PROJECT_ROOT: world.root, GIT_HTTP_EXPORT_ALL: "1", REQUEST_METHOD: request.method, PATH_INFO: `/${repo.id}.git/${more.join("/")}`,
+      QUERY_STRING: params.toString(), CONTENT_TYPE: header(request, "content-type") ?? "", REMOTE_USER: token.id, REMOTE_ADDR: "127.0.0.1",
+      GIT_PROTOCOL: writes ? "" : header(request, "git-protocol") ?? "", HTTP_CONTENT_ENCODING: header(request, "content-encoding") ?? "",
+      ARTIFACTS_MAX_FILE_BYTES: String(world.limits.maxFileBytes), ARTIFACTS_MAX_REPO_BYTES: String(world.limits.maxRepoBytes),
+    },
+    maxPushBytes: receiving ? world.limits.maxPushBytes : undefined,
+    hold,
+    onHeadersFlushed: answering === undefined ? undefined : () => answering.resolve(),
+  }))
+
+  try Effect.forkDetach(effect {
+    const finished = try promise(() => streamed.done)
+    world.gitCalls.push({ method: request.method.toUpperCase(), path: cleanPath, bytes: finished.bytes, status: finished.status })
+    if (receiving && finished.status === 200) {
+      const afterRefs = parseRefMap(readRefs(gitDirOf(world, repo.id)))
+      const changed: Array<{ readonly ref: string; readonly before: string; readonly after: string }> = []
+      const zero = "0".repeat(40)
+      for (const [ref, sha] of afterRefs) {
+        const prev = beforeRefs?.get(ref) ?? zero
+        if (prev !== sha) changed.push({ ref, before: prev, after: sha })
+      }
+      if (beforeRefs !== undefined) {
+        for (const [ref, prev] of beforeRefs) {
+          if (!afterRefs.has(ref)) changed.push({ ref, before: prev, after: zero })
+        }
+      }
+      if (changed.length > 0) {
+        const pushedAt = try world.controls.now
+        repo.lastPushAt = pushedAt
+        repo.updatedAt = pushedAt
+        world.counters.writes += 1
+        try emitArtifactsEvent(world, "repo.pushed", repo, { refs: changed })
+      }
+    } else if (!receiving) {
+      world.counters.reads += 1
+    }
+  })
+
+  return HttpServerResponse.stream(
+    Stream.fromReadableStream({
+      evaluate: () => {
+        streamed.flushHeaders()
+        return streamed.stream
+      },
+      onError: (error) => error,
+    }),
+    { status: streamed.status, headers: streamed.headers, contentType: streamed.headers["content-type"] },
+  )
+}
+
+effect function artifactsControl(world: ArtifactsWorld, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>) {
+  const action = parts[0] ?? ""
+  if (action === "fail") return try reply(try world.refused.add(request))
+  if (action === "tokens" && request.method === "POST") return try reply(try world.apiKeys.add(request))
+  if (action === "throttle" && request.method === "POST") {
+    const input = try bodyJson(request)
+    world.hooks.throttledFor = typeof input.retryAfterSeconds === "number" ? input.retryAfterSeconds : undefined
+    return try reply({ throttledFor: world.hooks.throttledFor ?? null })
+  }
+  if (action === "hold-receive-pack" && request.method === "POST") {
+    world.hooks.held = makeBarrier()
+    return try reply({ held: true })
+  }
+  if (action === "release-receive-pack" && request.method === "POST") {
+    const current = world.hooks.held
+    world.hooks.held = undefined
+    releaseBarrier(current)
+    for (const active of world.hooks.activeHolds.splice(0)) releaseBarrier(active)
+    return try reply({ released: true })
+  }
+  if (action === "answered-receive-pack") {
+    if (request.method === "POST") {
+      const barrier = makeBarrier()
+      world.hooks.pendingAnswering = barrier
+      world.hooks.lastAnswering = barrier
+      return try reply({ armed: true })
+    }
+    if (request.method === "GET") {
+      const barrier = world.hooks.lastAnswering
+      if (barrier !== undefined) try promise(() => barrier.promise)
+      return try reply({ answered: true })
+    }
+  }
+  if (action === "refs" && request.method === "GET") {
+    const params = query(request)
+    const account = params.get("account") ?? ""
+    const ns = params.get("namespace") ?? "default"
+    const name = params.get("repo") ?? ""
+    const repo = world.repos.get(`${account}/${ns}/${name}`)
+    if (repo === undefined) return try artFail(404, 10200, "Repository not found")
+    return try reply({ refs: readRefs(gitDirOf(world, repo.id)) })
+  }
+  if (action === "calls") {
+    if (request.method === "DELETE") {
+      world.gitCalls.length = 0
+      world.restCalls.length = 0
+      return try reply({ cleared: true })
+    }
+    return try reply({ git: [...world.gitCalls], rest: [...world.restCalls] })
+  }
+  if (action === "limits") {
+    if (request.method === "POST") {
+      const input = try bodyJson(request)
+      if (typeof input.maxPushBytes === "number" && input.maxPushBytes > 0) world.limits.maxPushBytes = input.maxPushBytes
+      if (typeof input.maxFileBytes === "number" && input.maxFileBytes > 0) world.limits.maxFileBytes = input.maxFileBytes
+      if (typeof input.maxRepoBytes === "number" && input.maxRepoBytes > 0) world.limits.maxRepoBytes = input.maxRepoBytes
+    }
+    return try reply({ ...world.limits })
+  }
+  if (action === "usage" && request.method === "GET") {
+    return try reply({ ...world.counters, storageBytes: dirSizeBytes(world.root), repoCount: world.repos.size })
+  }
+  if (action === "events" && request.method === "GET") return try reply([...world.emittedEvents])
+  if (action === "webhook" && request.method === "POST") {
+    const input = try bodyJson(request)
+    world.hooks.webhookOverride = typeof input.url === "string" && input.url !== "" ? input.url : undefined
+    return try reply({ url: world.hooks.webhookOverride ?? null })
+  }
+  return try artFail(404, 10200, `No artifacts twin control ${action}`)
+}
+
+export const artifacts: Twin = {
+  name: "artifacts",
+  start: (controls: Controls) => effect {
+    const lifetime = try lifetimeOf(`artifacts:${controls.namespace}`)
+    return try Scope.provide(artifactsRunning(controls), lifetime)
+  },
+}
+
+effect function artifactsRunning(controls: Controls) {
+  const world = try makeArtifactsWorld(controls)
+  return {
+    answer: (request: HttpServerRequest.HttpServerRequest, path: string) => effect {
+      const parts = segments(path)
+      if (parts[0] === "__twin" || parts[0] === "__control") return try artifactsControl(world, request, parts.slice(1))
+      if (parts[0] === "git") return try serveGit(world, request, parts, path)
+      if (parts[0] === "client" && parts[1] === "v4" && parts[2] === "accounts" && parts[4] === "artifacts") return try artifactsRest(world, request, parts, path, origin(request))
+      return try artFail(404, 10200, `No route ${request.method} ${path}`)
+    },
+    control: (request: HttpServerRequest.HttpServerRequest, action: string) => artifactsControl(world, request, segments(action)),
+    snapshot: () => effect {
+      return {
+        namespace: world.controls.namespace, namespaces: world.namespaces.size, repos: world.repos.size,
+        tokens: world.tokens.size, counters: { ...world.counters }, storageBytes: dirSizeBytes(world.root),
+        limits: { ...world.limits }, events: world.emittedEvents.length,
+      }
+    },
+  }
+}

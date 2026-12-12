@@ -1,0 +1,57 @@
+{
+  "origin": "journey \"Story: Design by chatting\" / \"An applied turn uses its calls and names exactly one version\"",
+  "seed": 1,
+  "trace": [
+    [
+      "chat",
+      {
+        "type": "send",
+        "who": "person_1",
+        "text": "Add a booking screen",
+        "modelSize": "Large",
+        "cause": "StoryUpdate",
+        "story": 2,
+        "comments": [
+          3,
+          4
+        ],
+        "scope": [
+          1
+        ],
+        "by": "Person"
+      }
+    ],
+    [
+      "chat",
+      {
+        "type": "decide",
+        "turn": 1,
+        "granted": false,
+        "refusal": "OutOfCalls",
+        "by": "Billing"
+      }
+    ],
+    [
+      "chat",
+      {
+        "type": "send",
+        "who": "person_1",
+        "text": "",
+        "modelSize": "Large",
+        "cause": "StoryUpdate",
+        "story": 2,
+        "comments": [],
+        "scope": [],
+        "by": "Person"
+      }
+    ],
+    [
+      "chat",
+      {
+        "type": "stop",
+        "turn": 2,
+        "by": "Person"
+      }
+    ]
+  ]
+}

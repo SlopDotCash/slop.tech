@@ -1,0 +1,1440 @@
+import type { Controls, Twin } from "./twin.vibe"
+
+module node {
+  import { spawn } from "node:child_process"
+  import { createHash, createHmac, generateKeyPairSync, randomBytes, sign as signWith, timingSafeEqual } from "node:crypto"
+  import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+  import { homedir, tmpdir } from "node:os"
+  import { dirname, join, resolve, sep } from "node:path"
+
+  export interface Ran {
+    readonly code: number
+    readonly stdout: Uint8Array
+    readonly stderr: string
+  }
+
+  export function run(command: string, args: ReadonlyArray<string>, options: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>>; readonly input?: Uint8Array } = {}): Promise<Ran> {
+    return new Promise((resolve) => {
+      const child = spawn(command, [...args], { cwd: options.cwd, env: { ...process.env, ...options.env }, stdio: ["pipe", "pipe", "pipe"] })
+      const out: Array<Buffer> = []
+      const err: Array<Buffer> = []
+      child.stdout.on("data", (chunk: Buffer) => out.push(chunk))
+      child.stderr.on("data", (chunk: Buffer) => err.push(chunk))
+      child.on("error", (error) => resolve({ code: 127, stdout: new Uint8Array(), stderr: String(error) }))
+      child.on("close", (code) => resolve({ code: code ?? 1, stdout: new Uint8Array(Buffer.concat(out)), stderr: Buffer.concat(err).toString("utf8") }))
+      child.stdin.on("error", () => undefined)
+      child.stdin.end(options.input === undefined ? undefined : Buffer.from(options.input))
+    })
+  }
+
+  /** @throws {never} */
+  function alive(pid: number): boolean {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (error) {
+      return (error as { readonly code?: string }).code === "EPERM"
+    }
+  }
+
+  let swept = false
+
+  /** @throws {never} */
+  function sweepOrphans(): void {
+    if (swept) return
+    swept = true
+    try {
+      for (const name of readdirSync(tmpdir())) {
+        const owner = /^vc-twin-(\d+)-/.exec(name)?.[1]
+        if (owner !== undefined && Number(owner) !== process.pid && !alive(Number(owner))) rmSync(join(tmpdir(), name), { recursive: true, force: true })
+      }
+    } catch {
+      return
+    }
+  }
+
+  /** @throws {never} */
+  export function inside(dir: string, path: string): string | undefined {
+    const root = resolve(dir)
+    const at = resolve(root, path.replace(/^\/+/, ""))
+    return at === root || at.startsWith(`${root}${sep}`) ? at : undefined
+  }
+
+  export function scratch(prefix: string): string {
+    sweepOrphans()
+    return mkdtempSync(join(tmpdir(), `vc-twin-${process.pid}-${prefix}-`))
+  }
+
+  /** @throws {never} */
+  export function discard(dir: string): void {
+    rmSync(dir, { recursive: true, force: true })
+  }
+
+  export function writeTree(root: string, files: Readonly<Record<string, string | Uint8Array>>): void {
+    for (const [path, content] of Object.entries(files)) {
+      const file = resolve(root, path)
+      if (!file.startsWith(resolve(root) + sep)) throw new Error(`${path} is outside ${root}`)
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, content)
+    }
+  }
+
+  /** @throws {never} */
+  export function utf8(bytes: Uint8Array): string {
+    return Buffer.from(bytes).toString("utf8")
+  }
+
+  /** @throws {never} */
+  export function base64(bytes: Uint8Array | string): string {
+    return Buffer.from(bytes).toString("base64")
+  }
+
+  /** @throws {never} */
+  export function fromBase64(text: string): Uint8Array {
+    return new Uint8Array(Buffer.from(text, "base64"))
+  }
+
+  /** @throws {never} */
+  export function base64url(bytes: Uint8Array | string): string {
+    return Buffer.from(bytes).toString("base64url")
+  }
+
+  /** @throws {never} */
+  export function hmacHex(secret: string, text: string | Uint8Array): string {
+    return createHmac("sha256", secret).update(text).digest("hex")
+  }
+
+  /** @throws {never} */
+  export function sha256Hex(text: string | Uint8Array): string {
+    return createHash("sha256").update(text).digest("hex")
+  }
+
+  /** @throws {never} */
+  export function sha256Base64url(text: string): string {
+    return createHash("sha256").update(text).digest("base64url")
+  }
+
+  /** @throws {never} */
+  export function sameText(a: string, b: string): boolean {
+    const left = Buffer.from(a)
+    const right = Buffer.from(b)
+    return left.length === right.length && timingSafeEqual(left, right)
+  }
+
+  /** @throws {never} */
+  export function randomToken(bytes: number): string {
+    return randomBytes(bytes).toString("hex")
+  }
+
+  /** @throws {never} */
+  export function randomFrom(alphabet: string, length: number): string {
+    return [...randomBytes(length)].map((byte) => alphabet[byte % alphabet.length]).join("")
+  }
+
+  export interface SigningKey {
+    readonly kid: string
+    readonly jwk: Readonly<Record<string, string>>
+    readonly sign: (claims: Readonly<Record<string, unknown>>) => string
+  }
+
+  /** @throws {never} */
+  export function signingKey(kid: string): SigningKey {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+    const exported = publicKey.export({ format: "jwk" })
+    const jwk = { kty: String(exported.kty), n: String(exported.n), e: String(exported.e), kid, alg: "RS256", use: "sig" }
+    return {
+      kid,
+      jwk,
+      sign: (claims) => {
+        const head = Buffer.from(JSON.stringify({ alg: "RS256", kid, typ: "JWT" })).toString("base64url")
+        const body = Buffer.from(JSON.stringify(claims)).toString("base64url")
+        const signature = signWith("RSA-SHA256", Buffer.from(`${head}.${body}`), privateKey).toString("base64url")
+        return `${head}.${body}.${signature}`
+      },
+    }
+  }
+
+  export interface FormPart {
+    readonly name: string
+    readonly filename: string | undefined
+    readonly type: string
+    readonly bytes: Uint8Array
+  }
+
+  export async function formParts(body: ArrayBuffer, contentType: string): Promise<ReadonlyArray<FormPart>> {
+    const form = await new Response(body, { headers: { "content-type": contentType } }).formData()
+    const parts: Array<FormPart> = []
+    for (const [name, value] of form.entries()) {
+      if (typeof value === "string") parts.push({ name, filename: undefined, type: "text/plain", bytes: new Uint8Array(Buffer.from(value)) })
+      else parts.push({ name, filename: value.name, type: value.type, bytes: new Uint8Array(await value.arrayBuffer()) })
+    }
+    return parts
+  }
+
+  export interface Posted {
+    readonly status: number
+    readonly headers: Readonly<Record<string, string>>
+    readonly body: string
+  }
+
+  export async function send(url: string, init: { readonly method: string; readonly headers: Readonly<Record<string, string>>; readonly body?: string }): Promise<Posted> {
+    const response = await fetch(url, { method: init.method, headers: init.headers, body: init.body })
+    return { status: response.status, headers: Object.fromEntries(response.headers.entries()), body: await response.text() }
+  }
+
+  /** @throws {never} */
+  export function segments(path: string): ReadonlyArray<string> {
+    return path.split("?")[0].split("/").filter((part) => part !== "").map((part) => {
+      try {
+        return decodeURIComponent(part)
+      } catch {
+        return part
+      }
+    })
+  }
+
+  /** @throws {never} */
+  export function parseJson(text: string): unknown {
+    try {
+      return JSON.parse(text)
+    } catch {
+      return undefined
+    }
+  }
+
+  export interface Finished {
+    readonly exitCode: number | null
+    readonly stdout: string
+    readonly stderr: string
+    readonly timedOut: boolean
+    readonly signal: string | null
+  }
+
+  export interface Command {
+    readonly command: string
+    readonly cwd: string
+    readonly env: Readonly<Record<string, string>>
+    readonly stdin: string | undefined
+    readonly timeoutSeconds: number
+    readonly jobs: Set<number>
+  }
+
+  /** @throws {never} */
+  function signalGroup(group: number, signal: NodeJS.Signals | 0): boolean {
+    try {
+      process.kill(-group, signal)
+      return true
+    } catch (error) {
+      return (error as { readonly code?: string }).code === "EPERM"
+    }
+  }
+
+  /** @throws {never} */
+  export function pruneJobs(jobs: Set<number>): void {
+    for (const group of jobs) if (!signalGroup(group, 0)) jobs.delete(group)
+  }
+
+  function owned(command: Command, child: ReturnType<typeof spawn>) {
+    const group = child.pid
+    if (group === undefined) return
+    command.jobs.add(group)
+    child.on("exit", () => {
+      if (!signalGroup(group, 0)) command.jobs.delete(group)
+    })
+  }
+
+  const imageTools = {
+    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    COREPACK_HOME: process.env.COREPACK_HOME ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "node", "corepack"),
+  }
+
+  /** @throws {never} */
+  function sandboxEnv(command: Command): Record<string, string> {
+    return { ...imageTools, LANG: "C.UTF-8", ...command.env }
+  }
+
+  function start(command: Command) {
+    const child = spawn("sh", ["-c", command.command], {
+      cwd: command.cwd,
+      env: sandboxEnv(command),
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: true,
+    })
+    owned(command, child)
+    child.stdin.on("error", () => undefined)
+    child.stdin.end(command.stdin)
+    return child
+  }
+
+  export interface Launched {
+    readonly done: Promise<Finished>
+    readonly expire: () => void
+    readonly kill: () => void
+  }
+
+  interface Watched {
+    timedOut: boolean
+    closed: boolean
+  }
+
+  function launched(child: ReturnType<typeof spawn>, watched: Watched, done: Promise<Finished>): Launched {
+    const group = child.pid ?? 0
+    return {
+      done,
+      expire: () => {
+        if (watched.closed) return
+        watched.timedOut = true
+        signalGroup(group, "SIGTERM")
+      },
+      kill: () => {
+        if (!watched.closed) signalGroup(group, "SIGKILL")
+      },
+    }
+  }
+
+  /** @throws {never} */
+  export function expire(launched: Launched): void {
+    launched.expire()
+  }
+
+  /** @throws {never} */
+  export function kill(launched: Launched): void {
+    launched.kill()
+  }
+
+  /** @throws {never} */
+  export function endJobs(jobs: Set<number>): void {
+    for (const group of jobs) signalGroup(group, "SIGKILL")
+    jobs.clear()
+  }
+
+  export function finished(command: Command): Launched {
+    const child = start(command)
+    const watched: Watched = { timedOut: false, closed: false }
+    const done = new Promise<Finished>((resolve) => {
+      let stdout = ""
+      let stderr = ""
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk })
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk })
+      child.on("error", (error) => {
+        watched.closed = true
+        resolve({ exitCode: 127, stdout, stderr: `${stderr}${String(error)}`, timedOut: false, signal: null })
+      })
+      child.on("close", (code, signal) => {
+        watched.closed = true
+        resolve({ exitCode: watched.timedOut ? null : code, stdout, stderr, timedOut: watched.timedOut, signal: watched.timedOut ? signal ?? "SIGTERM" : signal })
+      })
+    })
+    return launched(child, watched, done)
+  }
+
+  export interface Streamed {
+    readonly stream: ReadableStream<Uint8Array>
+    readonly launched: Launched
+  }
+
+  export function frames(command: Command, commandId: string): Streamed {
+    const encoder = new TextEncoder()
+    const line = (frame: Readonly<Record<string, unknown>>) => encoder.encode(`${JSON.stringify(frame)}\n`)
+    const child = start(command)
+    const watched: Watched = { timedOut: false, closed: false }
+    const ended: { resolve: (value: Finished) => void } = { resolve: () => undefined }
+    const done = new Promise<Finished>((resolve) => { ended.resolve = resolve })
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(line({ type: "started", commandId }))
+        child.stdout.setEncoding("utf8").on("data", (data: string) => controller.enqueue(line({ type: "stdout", data })))
+        child.stderr.setEncoding("utf8").on("data", (data: string) => controller.enqueue(line({ type: "stderr", data })))
+        child.on("error", (error) => {
+          watched.closed = true
+          controller.enqueue(line({ type: "error", error: "spawn_failed", message: String(error), retryable: true }))
+          controller.close()
+          ended.resolve({ exitCode: 127, stdout: "", stderr: String(error), timedOut: false, signal: null })
+        })
+        child.on("close", (code, signal) => {
+          watched.closed = true
+          const exitCode = watched.timedOut ? null : code
+          controller.enqueue(line({ type: "exit", exitCode, success: exitCode === 0, timedOut: watched.timedOut }))
+          controller.close()
+          ended.resolve({ exitCode, stdout: "", stderr: "", timedOut: watched.timedOut, signal })
+        })
+      },
+    })
+    return { stream, launched: launched(child, watched, done) }
+  }
+
+  export function detached(command: Command): number {
+    const child = spawn("sh", ["-c", command.command], { cwd: command.cwd, env: sandboxEnv(command), detached: true, stdio: "ignore" })
+    owned(command, child)
+    child.unref()
+    return child.pid ?? 0
+  }
+
+  export interface Proxied {
+    readonly status: number
+    readonly type: string
+    readonly body: Uint8Array
+  }
+
+  export async function proxy(url: string, method: string, type: string | undefined, body: Uint8Array | undefined): Promise<Proxied> {
+    const response = await fetch(url, { method, headers: type === undefined ? {} : { "content-type": type }, body: method === "GET" || method === "HEAD" ? undefined : body })
+    return { status: response.status, type: response.headers.get("content-type") ?? "application/octet-stream", body: new Uint8Array(await response.arrayBuffer()) }
+  }
+}
+import { base64, base64url, discard, formParts, fromBase64, hmacHex, inside, parseJson, randomFrom, randomToken, run, sameText, scratch, segments, send, sha256Base64url, sha256Hex, signingKey, utf8, writeTree } from node
+import type { FormPart, Posted, Ran, SigningKey } from node
+export { base64, base64url, discard, formParts, fromBase64, hmacHex, parseJson, randomFrom, randomToken, run, sameText, scratch, segments, send, sha256Base64url, sha256Hex, signingKey, utf8, writeTree }
+export type { FormPart, Posted, Ran, SigningKey }
+import { detached, endJobs, expire, finished, frames, kill, proxy, pruneJobs } from node
+import type { Command, Launched } from node
+
+export type Json = Readonly<Record<string, unknown>>
+
+export interface Refusal {
+  readonly route: string
+  readonly times: number
+  readonly status: number
+  readonly code?: string
+  readonly named?: string
+}
+
+schema RefuseNext { route: string; times?: number; status: number; code?: string; named?: string }
+
+export interface Refusals {
+  readonly add: (request: HttpServerRequest.HttpServerRequest) => Refusal!unknown
+  readonly take: (path: string, fits?: (refusal: Refusal) => boolean) => (Refusal | undefined)!!
+}
+
+export effect function refusals() {
+  const queued = try Ref.make<ReadonlyArray<Refusal>>([])
+  const refusals: Refusals = {
+    add: (request) => effect {
+      const asked = try Schema.decodeUnknownEffect(RefuseNext)(try bodyJson(request))
+      const refusal = { ...asked, times: asked.times ?? 1 }
+      try Ref.update(queued, (all) => [...all, refusal])
+      return refusal
+    },
+    take: (path, fits = () => true) => effect {
+      const all = try Ref.get(queued)
+      const index = all.findIndex((r) => r.times > 0 && path.includes(r.route) && fits(r))
+      if (index < 0) return undefined
+      try Ref.set(queued, all.map((r, i) => i === index ? { ...r, times: r.times - 1 } : r))
+      return all[index]
+    },
+  }
+  return refusals
+}
+
+export effect function scratchDir(prefix: string) {
+  return try acquireRelease(Effect.orDie(Effect.try(() => scratch(prefix))), (dir) => sync(() => discard(dir)))
+}
+
+export function reply(body: unknown, status = 200, headers: Readonly<Record<string, string>> = {}) {
+  return HttpServerResponse.json(body, { status, headers })
+}
+
+export effect function bodyText(request: HttpServerRequest.HttpServerRequest) {
+  return request.text catch () => ""
+}
+
+export effect function bodyJson(request: HttpServerRequest.HttpServerRequest) {
+  const text = try bodyText(request)
+  const parsed = text === "" ? {} : parseJson(text)
+  return (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : {}) as Json
+}
+
+export effect function bodyBytes(request: HttpServerRequest.HttpServerRequest) {
+  const buffer = request.arrayBuffer catch () => new ArrayBuffer(0)
+  return new Uint8Array(buffer)
+}
+
+export function header(request: HttpServerRequest.HttpServerRequest, name: string): string | undefined {
+  return request.headers[name.toLowerCase()]
+}
+
+export function origin(request: HttpServerRequest.HttpServerRequest): string {
+  return `http://${header(request, "host") ?? "127.0.0.1"}`
+}
+
+export function query(request: HttpServerRequest.HttpServerRequest): URLSearchParams {
+  const at = request.url.indexOf("?")
+  return new URLSearchParams(at < 0 ? "" : request.url.slice(at + 1))
+}
+
+export function bearer(request: HttpServerRequest.HttpServerRequest): string | undefined {
+  const value = header(request, "authorization") ?? ""
+  if (value.toLowerCase().startsWith("bearer ")) return value.slice(7).trim()
+  if (value.toLowerCase().startsWith("basic ")) {
+    const decoded = utf8(fromBase64(value.slice(6).trim()))
+    const colon = decoded.indexOf(":")
+    return colon < 0 ? undefined : decoded.slice(colon + 1)
+  }
+  return undefined
+}
+
+export function escapeHtml(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&#39;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+}
+
+export function iso(ms: number): string {
+  return new Date(ms).toISOString()
+}
+
+export effect function deliver(url: string | undefined, body: string, headers: Readonly<Record<string, string>>) {
+  if (url === undefined) return { delivered: false, status: 0 }
+  const posted = tryPromise(() => send(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body })) catch () => ({ status: 0, headers: {}, body: "" })
+  return { delivered: posted.status >= 200 && posted.status < 300, status: posted.status }
+}
+
+interface Lives {
+  readonly root: Scope.Scope
+  readonly current: Map<string, Scope.Closeable>
+}
+
+const lives = new WeakMap<object, Lives>()
+
+export effect function lifetimeOf(twin: string, namespace?: string) {
+  const ambient = try Effect.serviceOption(Scope.Scope)
+  if (Option.isSome(ambient)) {
+    return try Scope.fork(ambient.value)
+  }
+  const scopeKey = namespace === undefined ? twin : `${twin}:${namespace}`
+  const server = try Effect.serviceOption(HttpServer.HttpServer)
+  const key = Option.getOrUndefined(server)
+  const known = key === undefined ? undefined : lives.get(key)
+  const life: Lives = known ?? { root: try Scope.make(), current: new Map() }
+  if (key !== undefined && known === undefined) lives.set(key, life)
+  const previous = life.current.get(scopeKey)
+  if (previous !== undefined) try Scope.close(previous, Exit.void)
+  const next = try Scope.fork(life.root)
+  life.current.set(scopeKey, next)
+  return next
+}
+
+
+export const boatWebhookSecret = "whsec_boat_twin"
+
+const sizes = {
+  small: { vcpu: 2, memoryGB: 4, billingMultiplier: 0.5 },
+  default: { vcpu: 4, memoryGB: 8, billingMultiplier: 1 },
+  large: { vcpu: 8, memoryGB: 16, billingMultiplier: 2 },
+  xlarge: { vcpu: 16, memoryGB: 32, billingMultiplier: 50 / 9 },
+} as const
+type Size = keyof typeof sizes
+const secondsPerDollar = 100_000
+const idAlphabet = "23456789abcdefghjkmnpqrstuvwxyz"
+
+type State = "provisioning" | "ready" | "archiving" | "archived" | "error"
+type NetworkMode = "allowlist" | "denylist" | "open"
+
+interface NetworkPolicy {
+  readonly mode: NetworkMode
+  readonly allow: ReadonlyArray<string>
+  readonly deny: ReadonlyArray<string>
+  readonly inbound: "open" | "boat-only"
+  readonly source: "default" | "custom"
+  readonly updatedAt: number | undefined
+}
+
+interface EgressLogEntry {
+  readonly at: string
+  readonly sandboxId: string
+  readonly commandId: string | null
+  readonly host: string
+  readonly allowed: boolean
+  readonly mode: NetworkMode
+  readonly reason: string
+}
+
+interface WebhookDelivery {
+  readonly at: string
+  readonly type: string
+  readonly sandboxId: string
+  readonly deliveryId: string
+  readonly target: string | null
+  readonly delivered: boolean
+  readonly status: number
+}
+
+interface Interval {
+  readonly from: number
+  readonly to: number | undefined
+  readonly multiplier: number
+}
+
+interface Sandbox {
+  readonly id: string
+  name: string
+  state: State
+  type: Size
+  labels: Readonly<Record<string, string>>
+  env: Readonly<Record<string, string>>
+  noEnv: boolean
+  network: NetworkPolicy
+  readonly forkedFrom: string | undefined
+  ttlSeconds: number | null
+  archiveAfter: number | undefined
+  stoppedAt: number | undefined
+  stopId: string | undefined
+  readonly createdAt: number
+  updatedAt: number
+  readonly environment: string
+  readonly dir: string
+  intervals: ReadonlyArray<Interval>
+  hydratedAt: number | undefined
+  deleted: boolean
+  readonly jobs: Set<number>
+  readonly hosted: Map<number, "public" | "private">
+  readonly egressLogs: Array<EgressLogEntry>
+}
+
+interface Saved {
+  readonly name: string
+  readonly sourceSandboxId: string
+  readonly dir: string
+  readonly type: Size
+  readonly createdAt: number
+}
+
+interface Remembered {
+  readonly body: string
+  readonly status: number
+  readonly answer: unknown
+}
+
+schema SandboxEvent { type: "sandbox.ready" | "sandbox.hydrated" | "sandbox.error" | "sandbox.archived" | "sandbox.degraded" | "sandbox.recovered"; sandboxId: string; reason?: string }
+schema Plan { startsPerDay?: number; maxActive?: number; accountEnv?: Record<string, string> }
+
+const defaultNetworkPolicy: NetworkPolicy = {
+  mode: "open",
+  allow: [],
+  deny: [],
+  inbound: "open",
+  source: "default",
+  updatedAt: undefined,
+}
+
+function normalizeHosts(raw: unknown): ReadonlyArray<string> {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0]?.split(":")[0] ?? "")
+    .filter((item) => item !== "")
+}
+
+function parseNetworkPolicy(raw: unknown, now: number): { readonly ok: true; readonly policy: NetworkPolicy } | { readonly ok: false; readonly message: string } {
+  if (raw === undefined) return { ok: true, policy: defaultNetworkPolicy }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, message: "network must be an object" }
+  const rec = raw as Json
+  const mode = rec.mode === undefined ? "open" : rec.mode
+  if (mode !== "open" && mode !== "allowlist" && mode !== "denylist") {
+    return { ok: false, message: "network.mode must be one of open, allowlist, denylist" }
+  }
+  const inbound = rec.inbound === "boat-only" ? "boat-only" : "open"
+  return {
+    ok: true,
+    policy: {
+      mode,
+      allow: normalizeHosts(rec.allow),
+      deny: normalizeHosts(rec.deny),
+      inbound,
+      source: "custom",
+      updatedAt: now,
+    },
+  }
+}
+
+function matchesHostPattern(pattern: string, host: string): boolean {
+  const p = pattern.toLowerCase()
+  const h = host.toLowerCase()
+  if (p === "*" || p === h) return true
+  if (p.startsWith("*.")) {
+    const suffix = p.slice(2)
+    return h === suffix || h.endsWith(`.${suffix}`)
+  }
+  return false
+}
+
+function isLoopbackHost(host: string): boolean {
+  const lower = host.toLowerCase()
+  return lower === "127.0.0.1" || lower === "localhost" || lower === "::1" || lower === "[::1]"
+}
+
+function extractCommandHosts(command: string, explicitTargets: unknown): ReadonlyArray<string> {
+  const hosts = new Set<string>()
+  for (const h of normalizeHosts(explicitTargets)) hosts.add(h)
+  const urlRe = /https?:\/\/([A-Za-z0-9._-]+|\[::1\])(?::\d+)?/gi
+  for (const match of command.matchAll(urlRe)) {
+    const host = (match[1] ?? "").toLowerCase()
+    if (host !== "") hosts.add(host)
+  }
+  const ncRe = /\b(?:nc|ncat|telnet)\s+(?:-[a-zA-Z0-9]+\s+)*([A-Za-z0-9.-]+\.[A-Za-z]{2,})(?:\s+\d+)?/gi
+  for (const match of command.matchAll(ncRe)) {
+    const host = (match[1] ?? "").toLowerCase()
+    if (host !== "") hosts.add(host)
+  }
+  return [...hosts]
+}
+
+function evaluateEgress(policy: NetworkPolicy, host: string): { readonly allowed: boolean; readonly reason: string } {
+  const normalized = host.trim().toLowerCase()
+  if (policy.mode === "open") return { allowed: true, reason: "network_mode_open" }
+  if (policy.mode === "denylist") {
+    const matched = policy.deny.find((p) => matchesHostPattern(p, normalized))
+    if (matched !== undefined) return { allowed: false, reason: `egress_blocked: host "${normalized}" matched denylist rule "${matched}"` }
+    return { allowed: true, reason: "not_in_denylist" }
+  }
+  if (isLoopbackHost(normalized)) return { allowed: true, reason: "loopback_allowed" }
+  const matched = policy.allow.find((p) => matchesHostPattern(p, normalized))
+  if (matched !== undefined) return { allowed: true, reason: `matched_allowlist:${matched}` }
+  const listed = policy.allow.length > 0 ? policy.allow.join(", ") : "<empty>"
+  return { allowed: false, reason: `egress_blocked: host "${normalized}" is not in allowlist [${listed}]` }
+}
+
+function savedView(entry: Saved, now: number) {
+  return {
+    name: entry.name,
+    status: "ready",
+    sourceSandboxId: entry.sourceSandboxId,
+    type: entry.type,
+    createdAt: iso(entry.createdAt),
+    ageDays: Math.max(0, Math.floor((now - entry.createdAt) / 86_400_000)),
+    dailyCostDollars: 0.056,
+  }
+}
+
+function isSize(value: unknown): value is Size {
+  return typeof value === "string" && value in sizes
+}
+
+function ttlOf(value: unknown, fallback: number | null): number | null {
+  if (value === null) return null
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 2_592_000 ? value : fallback
+}
+
+function strings(value: unknown): Readonly<Record<string, string>> {
+  if (typeof value !== "object" || value === null) return {}
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+}
+
+function running(sandbox: Sandbox): boolean {
+  return sandbox.state === "provisioning" || sandbox.state === "ready"
+}
+
+function view(sandbox: Sandbox, base: string) {
+  const size = sizes[sandbox.type]
+  const at = (ms: number | undefined) => ms === undefined ? null : iso(ms)
+  return {
+    id: sandbox.id,
+    name: sandbox.name,
+    state: sandbox.state,
+    error: null,
+    dataExpiredAt: null,
+    stoppedAt: at(sandbox.stoppedAt),
+    labels: sandbox.labels,
+    health: "ok",
+    healthReason: null,
+    degradedSince: null,
+    hydrated: sandbox.hydratedAt !== undefined,
+    hydratedAt: at(sandbox.hydratedAt),
+    hydration: null,
+    type: sandbox.type,
+    vcpu: size.vcpu,
+    memoryGB: size.memoryGB,
+    billingMultiplier: size.billingMultiplier,
+    machineProvider: "baremetal",
+    url: `${base}/boat/__twin/hosted/${sandbox.id}`,
+    ip: running(sandbox) ? "127.0.0.1" : null,
+    sshEndpoint: null,
+    createdAt: iso(sandbox.createdAt),
+    updatedAt: iso(sandbox.updatedAt),
+    archiveAfter: at(sandbox.archiveAfter),
+    ttlSeconds: sandbox.ttlSeconds,
+    desktopAvailable: false,
+    desktopUrl: null,
+    snapshots: true,
+    monitoring: true,
+    network: {
+      mode: sandbox.network.mode,
+      allow: [...sandbox.network.allow],
+      ...(sandbox.network.deny.length > 0 ? { deny: [...sandbox.network.deny] } : {}),
+      status: sandbox.network.mode === "open" ? "none" : "active",
+      inbound: sandbox.network.inbound,
+      source: sandbox.network.source,
+      updatedAt: at(sandbox.network.updatedAt),
+    },
+    noEnv: sandbox.noEnv,
+    ...(sandbox.forkedFrom !== undefined ? { forkedFrom: sandbox.forkedFrom } : {}),
+    snapshotAvailable: sandbox.stoppedAt !== undefined,
+    snapshotCompletedAt: at(sandbox.stoppedAt),
+    snapshotVerifiedAt: at(sandbox.stoppedAt),
+    team: null,
+    createdBy: null,
+    createdById: null,
+    access: "owner",
+    holdsCreatorLogins: false,
+    visibility: null,
+    wipePendingUntilRestart: false,
+    subdomain: null,
+    lastSnapshotAttemptAt: at(sandbox.stoppedAt),
+    lastSnapshotStatus: sandbox.stoppedAt === undefined ? null : "completed",
+    lastReboot: null,
+    setupStatus: null,
+    setupError: null,
+    environment: sandbox.environment,
+    environmentVersion: 1,
+    stop: sandbox.stopId === undefined ? null : { id: sandbox.stopId, status: sandbox.state === "archived" ? "completed" : "pending", requestedAt: at(sandbox.stoppedAt), lastAttemptAt: at(sandbox.stoppedAt), error: null, endedAt: sandbox.state === "archived" ? at(sandbox.stoppedAt) : null, forced: false },
+  }
+}
+
+function secondsOf(sandbox: Sandbox, since: number, until: number): number {
+  let seconds = 0
+  for (const interval of sandbox.intervals) {
+    const from = Math.max(interval.from, since)
+    const to = Math.min(interval.to ?? until, until)
+    if (to > from) seconds += ((to - from) / 1000) * interval.multiplier
+  }
+  return Math.round(seconds)
+}
+
+function instantOf(value: string | null, fallback: number): number {
+  if (value === null || value === "") return fallback
+  const seconds = Number(value)
+  if (Number.isFinite(seconds)) return seconds * 1000
+  const parsed = Date.parse(value)
+  return Number.isNaN(parsed) ? fallback : parsed
+}
+
+effect function bounded(launched: Launched, seconds: number) {
+  const inTime = try Effect.timeoutOption(promise(() => launched.done), `${seconds} seconds`)
+  if (Option.isSome(inTime)) return
+  expire(launched)
+  const afterTerm = try Effect.timeoutOption(promise(() => launched.done), "2 seconds")
+  if (Option.isNone(afterTerm)) kill(launched)
+}
+
+const listParams = new Set(["org", "limit", "cursor", "sort", "state", "name", "namePrefix", "stoppedBefore", "dataExpired", "label", "include"])
+
+effect function boatWorld(controls: Controls) {
+  const lifetime = try Scope.Scope
+  const sandboxes = new Map<string, Sandbox>()
+  const saved = new Map<string, Saved>()
+  const remembered = new Map<string, Remembered>()
+  const starts: Array<number> = []
+  const plan: { startsPerDay: number; maxActive: number; accountEnv: Readonly<Record<string, string>> } = {
+    startsPerDay: 200,
+    maxActive: 100,
+    accountEnv: {},
+  }
+  const hook = { url: undefined as string | undefined }
+  const webhookDeliveries: Array<WebhookDelivery> = []
+  const egressLogs: Array<EgressLogEntry> = []
+  const refused = try refusals()
+
+  function fail(status: number, code: string, message: string, headers: Readonly<Record<string, string>> = {}, details?: Json) {
+    const error = details === undefined ? { code, message, status } : { code, message, status, details }
+    return reply({ ok: false, type: "sandbox.error", status, code, message, requestId: `req_${randomToken(8)}`, error }, status, headers)
+  }
+
+  effect function emit(type: string, sandbox: Sandbox, data: Json) {
+    const target = hook.url ?? (try controls.webhookUrl("boat"))
+    const delivery = `evt_${randomToken(12)}`
+    const now = try controls.now
+    const timestamp = String(Math.floor(now / 1000))
+    const body = JSON.stringify({ id: delivery, type, createdAt: iso(now), data: { sandbox: { id: sandbox.id, name: sandbox.name }, ...data } })
+    const sent = try deliver(target, body, {
+      "x-ascii-event": type,
+      "x-ascii-delivery": delivery,
+      "x-ascii-timestamp": timestamp,
+      "x-ascii-signature": `v1=${hmacHex(boatWebhookSecret, `${delivery}.${timestamp}.${body}`)}`,
+      "x-ascii-attempt": "1",
+    })
+    webhookDeliveries.push({
+      at: iso(now),
+      type,
+      sandboxId: sandbox.id,
+      deliveryId: delivery,
+      target: target ?? null,
+      delivered: sent.delivered,
+      status: sent.status,
+    })
+    return sent
+  }
+
+  effect function become(sandbox: Sandbox, state: State, at?: number) {
+    const previousState = sandbox.state
+    const now = at ?? (try controls.now)
+    sandbox.state = state
+    sandbox.updatedAt = now
+    if (state === "ready") {
+      sandbox.hydratedAt = now
+      return try emit("sandbox.ready", sandbox, { previousState, state })
+    }
+    if (state === "archived") {
+      endJobs(sandbox.jobs)
+      sandbox.hosted.clear()
+      sandbox.stoppedAt = now
+      sandbox.archiveAfter = undefined
+      sandbox.intervals = sandbox.intervals.map((i) => i.to === undefined ? { ...i, to: Math.max(i.from, now) } : i)
+      return try emit("sandbox.archived", sandbox, { previousState, state })
+    }
+    return { delivered: false, status: 0 }
+  }
+
+  effect function sweep() {
+    const now = try controls.now
+    for (const sandbox of sandboxes.values()) {
+      if (!sandbox.deleted && running(sandbox) && sandbox.archiveAfter !== undefined && sandbox.archiveAfter <= now) {
+        sandbox.stopId = `stop_${randomToken(8)}`
+        try become(sandbox, "archived", sandbox.archiveAfter)
+      }
+    }
+  }
+
+  try fork.in(lifetime) effect {
+    while (true) {
+      try sleep("50 millis")
+      try sweep()
+      for (const sandbox of sandboxes.values()) pruneJobs(sandbox.jobs)
+    }
+  }
+
+  try addFinalizer(() => sync(() => {
+    for (const sandbox of sandboxes.values()) {
+      endJobs(sandbox.jobs)
+      discard(sandbox.dir)
+    }
+    for (const copy of saved.values()) discard(copy.dir)
+  }))
+
+  effect function readyLater(sandbox: Sandbox) {
+    try fork.in(lifetime) effect {
+      try sleep("10 millis")
+      if (sandbox.state === "provisioning") try become(sandbox, "ready")
+    }
+  }
+
+  effect function startAllowed() {
+    const now = try controls.now
+    while (starts.length > 0 && starts[0] <= now - 86_400_000) starts.shift()
+    const active = [...sandboxes.values()].filter((s) => !s.deleted && running(s)).length
+    const policy = `"ip";q=600;w=60, "starts-day";q=${plan.startsPerDay};w=86400`
+    if (starts.length >= plan.startsPerDay) {
+      const retry = Math.max(1, Math.ceil((starts[0] + 86_400_000 - now) / 1000))
+      return try fail(429, "rate_limited", `Start limit reached: ${plan.startsPerDay} starts per day`, { "retry-after": String(retry), "ratelimit-policy": policy, "ratelimit": `"starts-day";r=0;t=${retry}` }, { window: "starts-day", limit: plan.startsPerDay, startLimitsWithWallet: null })
+    }
+    if (active >= plan.maxActive) return try fail(429, "limit_reached", `Concurrent sandbox limit reached: ${plan.maxActive}`, { "retry-after": "30" }, { limit: plan.maxActive })
+    starts.push(now)
+    return undefined
+  }
+
+  effect function vendorRefusal(path: string, name = "") {
+    const refusal = try refused.take(path, (r) => r.named === undefined || name.startsWith(r.named))
+    if (refusal === undefined) return undefined
+    const code = refusal.code ?? (refusal.status === 429 ? "rate_limited" : refusal.status === 503 ? "service_unavailable" : refusal.status === 402 ? "billing_required" : "internal_error")
+    return try fail(refusal.status, code, `refused by /boat/__twin/fail`, refusal.status === 429 ? { "retry-after": "60" } : {})
+  }
+  function list(request: HttpServerRequest.HttpServerRequest, base: string) {
+    const params = query(request)
+    const unknown = [...params.keys()].find((name) => !listParams.has(name))
+    if (unknown !== undefined) return fail(400, "invalid_query", `Unknown query parameter: ${unknown}`, {}, { parameter: unknown })
+    const states = params.get("state")?.split(",")
+    const labels = params.getAll("label").map((label) => label.split("="))
+    const limit = Math.min(200, Math.max(1, Number(params.get("limit") ?? "100") || 100))
+    const offset = Number(params.get("cursor") ?? "0") || 0
+    const order = params.get("sort") === "asc" ? 1 : -1
+    const matching = [...sandboxes.values()]
+      .filter((s) => !s.deleted)
+      .filter((s) => states === undefined || states.includes(s.state))
+      .filter((s) => params.get("name") === null || s.name === params.get("name"))
+      .filter((s) => s.name.startsWith(params.get("namePrefix") ?? ""))
+      .filter((s) => labels.every(([k, v]) => s.labels[k] === v))
+      .sort((a, b) => (a.createdAt - b.createdAt) * order)
+    const page = matching.slice(offset, offset + limit)
+    const hasMore = offset + limit < matching.length
+    return reply({ ok: true, type: "sandbox.list", sandboxes: page.map((s) => view(s, base)), pageInfo: { nextCursor: hasMore ? String(offset + limit) : null, hasMore, limit } })
+  }
+
+  return { lifetime, sandboxes, saved, remembered, starts, plan, hook, webhookDeliveries, egressLogs, refused, fail, emit, become, sweep, readyLater, startAllowed, vendorRefusal, list }
+}
+
+export const boat: Twin = {
+  name: "boat",
+  start: (controls: Controls) => effect {
+    const lifetime = try lifetimeOf("boat", controls.namespace)
+    return try Scope.provide(boatRunning(controls), lifetime)
+  },
+}
+
+type BoatWorld = Effect.Success<ReturnType<typeof boatWorld>>
+
+function recordEgress(world: BoatWorld, sandbox: Sandbox, host: string, commandId: string | null, now: number): EgressLogEntry {
+  const verdict = evaluateEgress(sandbox.network, host)
+  const entry: EgressLogEntry = {
+    at: iso(now),
+    sandboxId: sandbox.id,
+    commandId,
+    host: host.trim().toLowerCase(),
+    allowed: verdict.allowed,
+    mode: sandbox.network.mode,
+    reason: verdict.reason,
+  }
+  sandbox.egressLogs.push(entry)
+  world.egressLogs.push(entry)
+  return entry
+}
+
+function effectiveEnv(world: BoatWorld, sandbox: Sandbox, extra: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+  const baseEnv: Record<string, string> = sandbox.noEnv
+    ? { ...sandbox.env, ...extra }
+    : { ...world.plan.accountEnv, ...sandbox.env, ...extra }
+  if (sandbox.noEnv) {
+    for (const k of Object.keys(world.plan.accountEnv)) delete baseEnv[k]
+    delete baseEnv["BOAT_API_KEY"]
+    delete baseEnv["VC_ACCOUNT_SECRET"]
+    baseEnv["BOAT_NO_ENV"] = "1"
+  }
+  baseEnv["HOME"] = sandbox.dir
+  baseEnv["BOAT_SANDBOX_ID"] = sandbox.id
+  return baseEnv
+}
+
+function boatLifecycleOps(controls: Controls, world: BoatWorld) {
+  const { lifetime, sandboxes, saved, remembered, fail, become, readyLater, startAllowed, vendorRefusal } = world
+
+  effect function create(request: HttpServerRequest.HttpServerRequest, base: string) {
+    const input = try bodyJson(request)
+    const key = header(request, "idempotency-key")
+    const body = JSON.stringify(input)
+    if (key !== undefined) {
+      const seen = remembered.get(key)
+      if (seen !== undefined && seen.body !== body) return try fail(409, "idempotency_key_reused", "This Idempotency-Key was used with a different body")
+      if (seen !== undefined) return try reply(seen.answer, seen.status)
+    }
+    const type = input.type === undefined ? "default" : input.type
+    if (!isSize(type)) return try fail(400, "invalid_request", `type must be one of ${Object.keys(sizes).join(", ")}`)
+    const now = try controls.now
+    const parsedNetwork = parseNetworkPolicy(input.network, now)
+    if (!parsedNetwork.ok) return try fail(400, "invalid_network_policy", parsedNetwork.message)
+    const from = typeof input.from === "string" ? saved.get(input.from) : undefined
+    if (typeof input.from === "string" && from === undefined) return try fail(404, "snapshot_not_found", `No saved snapshot named ${input.from}`)
+    const refusal = try vendorRefusal("/sandboxes", typeof input.name === "string" ? input.name : "")
+    if (refusal !== undefined) return refusal
+    const capped = try startAllowed()
+    if (capped !== undefined) return capped
+    const ttlSeconds = ttlOf(input.ttlSeconds, 3600)
+    const noEnv = input.noEnv === true
+    const dir = try Effect.try(() => scratch("boat"))
+    if (from !== undefined) try promise(() => run("cp", ["-R", `${from.dir}/.`, dir]))
+    const sandbox: Sandbox = {
+      id: `bx_${randomFrom(idAlphabet, 8)}`,
+      name: typeof input.name === "string" ? input.name.slice(0, 120) : `Sandbox ${iso(now).slice(0, 16).replace("T", " ")}`,
+      state: "provisioning",
+      type,
+      labels: strings(input.labels),
+      env: noEnv ? {} : strings(input.env),
+      noEnv,
+      network: parsedNetwork.policy,
+      forkedFrom: undefined,
+      ttlSeconds,
+      archiveAfter: ttlSeconds === null ? undefined : now + ttlSeconds * 1000,
+      stoppedAt: undefined,
+      stopId: undefined,
+      createdAt: now,
+      updatedAt: now,
+      environment: typeof input.environment === "string" ? input.environment : "base",
+      dir,
+      intervals: [{ from: now, to: undefined, multiplier: sizes[type].billingMultiplier }],
+      hydratedAt: undefined,
+      deleted: false,
+      jobs: new Set(),
+      hosted: new Map(),
+      egressLogs: [],
+    }
+    sandboxes.set(sandbox.id, sandbox)
+    const answer = { ok: true, type: "sandbox.created", status: "provisioning", ttlSeconds, sandbox: view(sandbox, base) }
+    if (key !== undefined) remembered.set(key, { body, status: 202, answer })
+    try readyLater(sandbox)
+    return try reply(answer, 202)
+  }
+
+  effect function forkSandbox(request: HttpServerRequest.HttpServerRequest, source: Sandbox, base: string) {
+    if (source.state === "archiving") return try fail(409, "sandbox_stopping", "A stop holds the source sandbox; retry shortly", { "retry-after": "5" })
+    const input = try bodyJson(request)
+    const key = header(request, "idempotency-key")
+    const idemKey = key === undefined ? undefined : `fork:${source.id}:${key}`
+    const body = JSON.stringify(input)
+    if (idemKey !== undefined) {
+      const seen = remembered.get(idemKey)
+      if (seen !== undefined && seen.body !== body) return try fail(409, "idempotency_key_reused", "This Idempotency-Key was used with a different body")
+      if (seen !== undefined) return try reply(seen.answer, seen.status)
+    }
+    const type = input.type === undefined ? source.type : input.type
+    if (!isSize(type)) return try fail(400, "invalid_request", `type must be one of ${Object.keys(sizes).join(", ")}`)
+    const now = try controls.now
+    const parsedNetwork = input.network === undefined ? { ok: true as const, policy: source.network } : parseNetworkPolicy(input.network, now)
+    if (!parsedNetwork.ok) return try fail(400, "invalid_network_policy", parsedNetwork.message)
+    const refusal = try vendorRefusal(`/sandboxes/${source.id}/fork`)
+    if (refusal !== undefined) return refusal
+    const capped = try startAllowed()
+    if (capped !== undefined) return capped
+    const ttlSeconds = input.ttlSeconds === undefined ? source.ttlSeconds : ttlOf(input.ttlSeconds, source.ttlSeconds)
+    const noEnv = typeof input.noEnv === "boolean" ? input.noEnv : source.noEnv
+    const dir = try Effect.try(() => scratch("boat"))
+    try promise(() => run("cp", ["-R", `${source.dir}/.`, dir]))
+    const forked: Sandbox = {
+      id: `bx_${randomFrom(idAlphabet, 8)}`,
+      name: typeof input.name === "string" ? input.name.slice(0, 120) : `${source.name}-fork`,
+      state: "provisioning",
+      type,
+      labels: "labels" in input ? strings(input.labels) : { ...source.labels },
+      env: noEnv ? {} : "env" in input ? strings(input.env) : { ...source.env },
+      noEnv,
+      network: parsedNetwork.policy,
+      forkedFrom: source.id,
+      ttlSeconds,
+      archiveAfter: ttlSeconds === null ? undefined : now + ttlSeconds * 1000,
+      stoppedAt: undefined,
+      stopId: undefined,
+      createdAt: now,
+      updatedAt: now,
+      environment: typeof input.environment === "string" ? input.environment : source.environment,
+      dir,
+      intervals: [{ from: now, to: undefined, multiplier: sizes[type].billingMultiplier }],
+      hydratedAt: undefined,
+      deleted: false,
+      jobs: new Set(),
+      hosted: new Map(),
+      egressLogs: [],
+    }
+    sandboxes.set(forked.id, forked)
+    const answer = { ok: true, type: "sandbox.created", status: "provisioning", forkedFrom: source.id, ttlSeconds, sandbox: view(forked, base) }
+    if (idemKey !== undefined) remembered.set(idemKey, { body, status: 202, answer })
+    try readyLater(forked)
+    return try reply(answer, 202)
+  }
+
+  effect function extend(request: HttpServerRequest.HttpServerRequest, sandbox: Sandbox, base: string) {
+    if (!running(sandbox)) return try fail(409, "sandbox_not_running", `Cannot extend sandbox in state ${sandbox.state}`)
+    const input = try bodyJson(request)
+    const rawTtl = "ttlSeconds" in input ? input.ttlSeconds : "extendSeconds" in input ? input.extendSeconds : "seconds" in input ? input.seconds : undefined
+    if (rawTtl !== undefined && rawTtl !== null && (typeof rawTtl !== "number" || !Number.isInteger(rawTtl) || rawTtl < 1 || rawTtl > 2_592_000)) {
+      return try fail(400, "invalid_request", "ttlSeconds must be null or an integer between 1 and 2592000")
+    }
+    const now = try controls.now
+    if (rawTtl !== undefined) sandbox.ttlSeconds = rawTtl as number | null
+    sandbox.archiveAfter = sandbox.ttlSeconds === null ? undefined : now + sandbox.ttlSeconds * 1000
+    sandbox.updatedAt = now
+    return try reply({ ok: true, type: "sandbox.extended", id: sandbox.id, ttlSeconds: sandbox.ttlSeconds, archiveAfter: sandbox.archiveAfter === undefined ? null : iso(sandbox.archiveAfter), sandbox: view(sandbox, base) })
+  }
+
+  effect function stop(sandbox: Sandbox, base: string) {
+    if (sandbox.state === "archived") return try reply({ ok: true, type: "sandbox.archived", id: sandbox.id, status: "archived", sandbox: view(sandbox, base), forced: false, operation: view(sandbox, base).stop, statusUrl: `/sandboxes/${sandbox.id}/stop` })
+    if (sandbox.stopId === undefined || sandbox.state !== "archiving") sandbox.stopId = `stop_${randomToken(8)}`
+    sandbox.state = "archiving"
+    sandbox.stoppedAt = try controls.now
+    const answer = { ok: true, type: "sandbox.archiving", id: sandbox.id, status: "archiving", sandbox: view(sandbox, base), forced: false, operation: view(sandbox, base).stop, statusUrl: `/sandboxes/${sandbox.id}/stop` }
+    try fork.in(lifetime) effect {
+      try sleep("10 millis")
+      if (sandbox.state === "archiving") try become(sandbox, "archived")
+    }
+    return try reply(answer, 202)
+  }
+
+  effect function resume(request: HttpServerRequest.HttpServerRequest, sandbox: Sandbox, base: string) {
+    const input = try bodyJson(request)
+    if (sandbox.state === "archiving") return try fail(409, "sandbox_stopping", "A stop holds the machine; retry shortly", { "retry-after": "5" })
+    if (sandbox.state === "archived") {
+      if (input.type !== undefined && !isSize(input.type)) return try fail(400, "invalid_request", "unknown type")
+      const refusal = try vendorRefusal(`/sandboxes/${sandbox.id}/resume`)
+      if (refusal !== undefined) return refusal
+      const capped = try startAllowed()
+      if (capped !== undefined) return capped
+      const now = try controls.now
+      if (isSize(input.type)) sandbox.type = input.type
+      if (input.env !== undefined) sandbox.env = strings(input.env)
+      sandbox.ttlSeconds = input.ttlSeconds === undefined ? sandbox.ttlSeconds : ttlOf(input.ttlSeconds, sandbox.ttlSeconds)
+      sandbox.archiveAfter = sandbox.ttlSeconds === null ? undefined : now + sandbox.ttlSeconds * 1000
+      sandbox.intervals = [...sandbox.intervals, { from: now, to: undefined, multiplier: sizes[sandbox.type].billingMultiplier }]
+      sandbox.state = "provisioning"
+      sandbox.updatedAt = now
+      try readyLater(sandbox)
+    }
+    return try reply({ ok: true, type: "sandbox.resuming", id: sandbox.id, status: "resuming", sandbox: view(sandbox, base) }, 202)
+  }
+
+  effect function update(request: HttpServerRequest.HttpServerRequest, sandbox: Sandbox, base: string) {
+    const input = try bodyJson(request)
+    const now = try controls.now
+    if (typeof input.name === "string") {
+      if (input.name === "") return try fail(400, "invalid_request", "name must not be empty")
+      sandbox.name = input.name.slice(0, 120)
+    }
+    if ("labels" in input) sandbox.labels = strings(input.labels)
+    if ("ttlSeconds" in input) {
+      sandbox.ttlSeconds = ttlOf(input.ttlSeconds, sandbox.ttlSeconds)
+      sandbox.archiveAfter = sandbox.ttlSeconds === null || !running(sandbox) ? undefined : now + sandbox.ttlSeconds * 1000
+    }
+    if ("network" in input) {
+      const parsedNetwork = parseNetworkPolicy(input.network, now)
+      if (!parsedNetwork.ok) return try fail(400, "invalid_network_policy", parsedNetwork.message)
+      sandbox.network = parsedNetwork.policy
+    }
+    if (typeof input.noEnv === "boolean") {
+      sandbox.noEnv = input.noEnv
+      if (sandbox.noEnv) sandbox.env = {}
+    }
+    sandbox.updatedAt = now
+    return try reply({ ok: true, type: "sandbox.info", sandbox: view(sandbox, base) })
+  }
+
+  effect function remove(request: HttpServerRequest.HttpServerRequest, sandbox: Sandbox) {
+    if (header(request, "x-ascii-confirm-delete") !== sandbox.id) return try fail(409, "confirmation_required", "X-Ascii-Confirm-Delete must equal the sandbox id")
+    const now = try controls.now
+    if (running(sandbox)) try become(sandbox, "archived")
+    endJobs(sandbox.jobs)
+    sandbox.hosted.clear()
+    sandbox.deleted = true
+    discard(sandbox.dir)
+    return try reply({ ok: true, type: "sandbox.deleting", operation: { id: `bdop_${randomToken(16)}`, kind: "sandbox", targetId: sandbox.id, reason: "explicit", status: "completed", stage: "completed", expectedBy: null, attemptCount: 1, requestedAt: iso(now), completedAt: iso(now) } }, 202)
+  }
+
+  return { create, forkSandbox, extend, stop, resume, update, remove }
+}
+
+function boatExecOps(controls: Controls, world: BoatWorld) {
+  const { lifetime, sandboxes, saved, fail, vendorRefusal } = world
+
+  effect function usage(request: HttpServerRequest.HttpServerRequest, sandbox: Sandbox) {
+    const now = try controls.now
+    const params = query(request)
+    const since = instantOf(params.get("since"), sandbox.createdAt)
+    const until = instantOf(params.get("until"), now)
+    if (until < since) return try fail(400, "invalid_query", "until is before since")
+    const seconds = secondsOf(sandbox, since, until)
+    return try reply({
+      ok: true, type: "sandbox.usage", sandboxId: sandbox.id, sandboxType: sandbox.type, billingMultiplier: sizes[sandbox.type].billingMultiplier,
+      since: iso(since), until: iso(until), seconds, dollars: Math.round((seconds / secondsPerDollar) * 1e6) / 1e6, secondsPerDollar, running: running(sandbox),
+    })
+  }
+
+  effect function command(request: HttpServerRequest.HttpServerRequest, sandbox: Sandbox) {
+    const input = try bodyJson(request)
+    if (typeof input.command !== "string") return try fail(400, "invalid_request", "command is required")
+    const timeoutSeconds = input.timeoutSeconds === undefined ? 30 : input.timeoutSeconds
+    if (typeof timeoutSeconds !== "number" || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 600) return try fail(400, "invalid_timeout", "timeoutSeconds must be 1 to 600")
+    if (sandbox.state === "provisioning") return try fail(409, "boat_starting", "The sandbox is still starting", { "retry-after": "2" }, { retryable: true })
+    if (sandbox.state !== "ready") return try fail(409, "sandbox_not_ready", `The sandbox is ${sandbox.state}`)
+    const refusal = try vendorRefusal(`/sandboxes/${sandbox.id}/commands`, sandbox.name)
+    if (refusal !== undefined) return refusal
+    const commandId = `cmd_${randomToken(8)}`
+    const cwd = typeof input.cwd === "string" ? inside(sandbox.dir, input.cwd) : sandbox.dir
+    if (cwd === undefined) return try fail(400, "invalid_cwd", "cwd must stay inside the sandbox")
+    const now = try controls.now
+    const startedAt = iso(now)
+    for (const host of extractCommandHosts(input.command, input.egressTargets)) {
+      const decision = recordEgress(world, sandbox, host, commandId, now)
+      if (!decision.allowed) {
+        const message = `[boat-egress] blocked outbound connection to ${decision.host}: ${decision.reason}\n`
+        if (input.stream === true) {
+          const payload = [
+            JSON.stringify({ type: "started", commandId }),
+            JSON.stringify({ type: "stderr", data: message }),
+            JSON.stringify({ type: "exit", exitCode: 7, success: false, timedOut: false, egressBlocked: true, blockedHost: decision.host, refusalReason: decision.reason }),
+          ].join("\n") + "\n"
+          return HttpServerResponse.text(payload, { status: 200, contentType: "application/x-ndjson" })
+        }
+        return try reply({
+          ok: true, type: "command.finished", success: false, exitCode: 7, stdout: "", stderr: message, timedOut: false,
+          commandId, signal: null, oomKilled: false, stdoutTruncated: false, stderrTruncated: false,
+          egressBlocked: true, blockedHost: decision.host, refusalReason: decision.reason, cwd, startedAt, finishedAt: iso(try controls.now),
+        })
+      }
+    }
+    const spec: Command = { command: input.command, cwd, env: effectiveEnv(world, sandbox, strings(input.env)), stdin: typeof input.stdin === "string" ? input.stdin : undefined, timeoutSeconds, jobs: sandbox.jobs }
+    if (input.detached === true) {
+      const pid = try Effect.try(() => detached(spec))
+      return try reply({ ok: true, type: "command.started", success: true, processId: pid, pid, command: input.command, startedAt, commandId, cwd })
+    }
+    if (input.stream === true) {
+      const streamed = try Effect.try(() => frames(spec, commandId))
+      try fork.in(lifetime) effect { try bounded(streamed.launched, timeoutSeconds) }
+      return HttpServerResponse.stream(Stream.fromReadableStream({ evaluate: () => streamed.stream, onError: (error) => error }), { contentType: "application/x-ndjson" })
+    }
+    const launched = try Effect.try(() => finished(spec))
+    try fork.in(lifetime) effect { try bounded(launched, timeoutSeconds) }
+    const done = try promise(() => launched.done)
+    return try reply({
+      ok: true, type: "command.finished", success: done.exitCode === 0, exitCode: done.exitCode, stdout: done.stdout, stderr: done.stderr, timedOut: done.timedOut,
+      commandId, signal: done.signal, oomKilled: false, stdoutTruncated: false, stderrTruncated: false, cwd, startedAt, finishedAt: iso(try controls.now),
+    })
+  }
+
+  effect function egressCheck(request: HttpServerRequest.HttpServerRequest, sandbox: Sandbox) {
+    const input = try bodyJson(request)
+    const rawHost = typeof input.host === "string" ? input.host : typeof input.url === "string" ? input.url : undefined
+    if (rawHost === undefined || rawHost.trim() === "") return try fail(400, "invalid_request", "host or url is required")
+    const normalized = rawHost.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0]?.split(":")[0] ?? ""
+    if (normalized === "") return try fail(400, "invalid_request", "host must not be empty")
+    const decision = recordEgress(world, sandbox, normalized, null, try controls.now)
+    if (!decision.allowed) return try reply({ ok: false, allowed: false, code: "egress_blocked", host: decision.host, mode: decision.mode, reason: decision.reason }, 403)
+    return try reply({ ok: true, allowed: true, host: decision.host, mode: decision.mode, reason: decision.reason })
+  }
+
+  effect function host(request: HttpServerRequest.HttpServerRequest, sandbox: Sandbox, base: string) {
+    const input = try bodyJson(request)
+    const port = input.port
+    if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) return try fail(400, "invalid_request", "port must be 1 to 65535")
+    const access = input.public === true ? "public" : "private"
+    sandbox.hosted.set(port, access)
+    return try reply({ ok: true, type: "port.hosted", success: true, port, url: `${base}/boat/__twin/hosted/${sandbox.id}/${port}/`, isProtected: access === "private", access, localhost: input.localhost === true })
+  }
+
+  effect function snapshot(request: HttpServerRequest.HttpServerRequest) {
+    const input = try bodyJson(request)
+    const name = input.name
+    const sandbox = typeof input.sandboxId === "string" ? sandboxes.get(input.sandboxId) : undefined
+    if (sandbox === undefined || sandbox.deleted) return try fail(404, "not_found", "No such sandbox")
+    if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name) || ["latest", "tree", "pull", "rm", "save", "current", "self", "new"].includes(name)) return try fail(400, "invalid_request", "invalid snapshot name")
+    const dir = try Effect.try(() => scratch("boat-snapshot"))
+    try promise(() => run("cp", ["-R", `${sandbox.dir}/.`, dir]))
+    const previous = saved.get(name)
+    if (previous !== undefined) discard(previous.dir)
+    const now = try controls.now
+    saved.set(name, { name, sourceSandboxId: sandbox.id, dir, type: sandbox.type, createdAt: now })
+    return try reply({ ok: true, type: "snapshot.saved.saving", status: "saving", snapshot: { name, status: "saving", sourceSandboxId: sandbox.id, type: sandbox.type, createdAt: iso(now) } }, 202)
+  }
+
+  effect function listSavedSnapshots(request: HttpServerRequest.HttpServerRequest) {
+    const now = try controls.now
+    const params = query(request)
+    const prefix = params.get("prefix") ?? ""
+    const olderThanRaw = params.get("olderThanDays")
+    const olderThanDays = olderThanRaw === null ? undefined : Number(olderThanRaw)
+    const items = [...saved.values()]
+      .filter((entry) => entry.name.startsWith(prefix))
+      .map((entry) => savedView(entry, now))
+      .filter((entry) => olderThanDays === undefined || !Number.isFinite(olderThanDays) || entry.ageDays >= olderThanDays)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    return try reply({ ok: true, type: "snapshot.saved.list", snapshots: items, count: items.length })
+  }
+
+  effect function getSavedSnapshot(name: string) {
+    const found = saved.get(name)
+    if (found === undefined) return try fail(404, "snapshot_not_found", `No saved snapshot named ${name}`)
+    return try reply({ ok: true, type: "snapshot.saved.info", snapshot: savedView(found, try controls.now) })
+  }
+
+  effect function deleteSavedSnapshot(name: string) {
+    const found = saved.get(name)
+    if (found === undefined) return try fail(404, "snapshot_not_found", `No saved snapshot named ${name}`)
+    saved.delete(name)
+    discard(found.dir)
+    return try reply({ ok: true, type: "snapshot.saved.deleted", name, deleted: true })
+  }
+
+  return { usage, command, egressCheck, host, snapshot, listSavedSnapshots, getSavedSnapshot, deleteSavedSnapshot }
+}
+
+effect function boatRunning(controls: Controls) {
+  const world = try boatWorld(controls)
+  const { sandboxes, saved, plan, hook, webhookDeliveries, egressLogs, refused, fail, emit, become, sweep, list } = world
+  const lifeOps = boatLifecycleOps(controls, world)
+  const execOps = boatExecOps(controls, world)
+
+  effect function hosted(request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>) {
+    const [, , id = "", port = "", ...rest] = parts
+    const sandbox = sandboxes.get(id)
+    const access = sandbox?.hosted.get(Number(port))
+    if (sandbox === undefined || sandbox.deleted || sandbox.state !== "ready" || access === undefined) return try fail(404, "not_found", "No running sandbox hosts this port")
+    if (access === "private" && !(bearer(request) ?? "").startsWith("boat_")) return try fail(401, "unauthorized", "This port is private: send the API key as a bearer token")
+    const at = request.url.indexOf("?")
+    const search = at < 0 ? "" : request.url.slice(at)
+    const body = new Uint8Array(request.arrayBuffer catch () => new ArrayBuffer(0))
+    const answered = (tryPromise(() => proxy(`http://127.0.0.1:${port}/${rest.join("/")}${search}`, request.method, header(request, "content-type"), body)) catch () => ({ status: 502, type: "text/plain", body: new TextEncoder().encode("nothing listens on that port") }))
+    return HttpServerResponse.uint8Array(answered.body, { status: answered.status, contentType: answered.type })
+  }
+
+  effect function control(request: HttpServerRequest.HttpServerRequest, name: string) {
+    if (name === "fail") return try reply(try refused.add(request))
+    if (name === "script") {
+      const input = try Schema.decodeUnknownEffect(Plan)(try bodyJson(request))
+      if (input.startsPerDay !== undefined) plan.startsPerDay = input.startsPerDay
+      if (input.maxActive !== undefined) plan.maxActive = input.maxActive
+      if (input.accountEnv !== undefined) plan.accountEnv = { ...input.accountEnv }
+      return try reply(plan)
+    }
+    if (name === "webhooks" && request.method === "GET") return try reply({ ok: true, namespace: controls.namespace, deliveries: webhookDeliveries })
+    if (name === "egress-logs" && request.method === "GET") return try reply({ ok: true, namespace: controls.namespace, logs: egressLogs })
+    if (name === "webhook") {
+      const input = try bodyJson(request)
+      if (typeof input.url === "string") hook.url = input.url
+      if (input.type === undefined) return try reply({ url: hook.url ?? (try controls.webhookUrl("boat")) ?? null })
+      const event = try Schema.decodeUnknownEffect(SandboxEvent)(input)
+      const sandbox = sandboxes.get(event.sandboxId)
+      if (sandbox === undefined) return try fail(404, "not_found", "No such sandbox")
+      if (event.type === "sandbox.archived" && running(sandbox)) return try reply(try become(sandbox, "archived"))
+      if (event.type === "sandbox.ready" && sandbox.state === "provisioning") return try reply(try become(sandbox, "ready"))
+      if (event.type === "sandbox.error") {
+        const previousState = sandbox.state
+        sandbox.state = "error"
+        return try reply(try emit(event.type, sandbox, { previousState, state: "error" }))
+      }
+      return try reply(try emit(event.type, sandbox, event.type === "sandbox.hydrated" ? {} : { state: sandbox.state, reason: event.reason ?? null }))
+    }
+    return try fail(404, "not_found", `no boat twin control ${name}`)
+  }
+
+  effect function answer(request: HttpServerRequest.HttpServerRequest, path: string) {
+    const base = origin(request)
+    const parts = segments(path)
+    if (parts[0] === "__twin" && parts[1] === "hosted") return try hosted(request, parts)
+    if (parts[0] === "__twin") return try control(request, parts[1] ?? "")
+    const token = bearer(request)
+    if (token === undefined || !token.startsWith("boat_")) return try fail(401, "unauthorized", "Missing or invalid bearer token", {}, { error: "Missing or invalid bearer token" })
+    try sweep()
+    const method = request.method
+    if (parts[0] === "saved-snapshots") {
+      if (parts.length === 1 && method === "POST") return try execOps.snapshot(request)
+      if (parts.length === 1 && method === "GET") return try execOps.listSavedSnapshots(request)
+      if (parts.length === 2 && method === "GET") return try execOps.getSavedSnapshot(parts[1] ?? "")
+      if (parts.length === 2 && method === "DELETE") return try execOps.deleteSavedSnapshot(parts[1] ?? "")
+      return try fail(404, "not_found", `No route ${method} ${path}`)
+    }
+    if (parts[0] !== "sandboxes") return try fail(404, "not_found", `No route ${method} ${path}`)
+    if (parts.length === 1 && method === "POST") return try lifeOps.create(request, base)
+    if (parts.length === 1 && method === "GET") return try list(request, base)
+    const sandbox = sandboxes.get(parts[1] ?? "")
+    if (sandbox === undefined || sandbox.deleted) return try fail(404, "not_found", `No sandbox ${parts[1] ?? ""}`)
+    const route = `${method} ${parts.slice(2).join("/")}`
+    if (route === "GET ") return try reply({ ok: true, type: "sandbox.info", sandbox: view(sandbox, base) })
+    if (route === "PATCH ") return try lifeOps.update(request, sandbox, base)
+    if (route === "DELETE ") return try lifeOps.remove(request, sandbox)
+    if (route === "POST stop") return try lifeOps.stop(sandbox, base)
+    if (route === "POST resume") return try lifeOps.resume(request, sandbox, base)
+    if (route === "POST fork") return try lifeOps.forkSandbox(request, sandbox, base)
+    if (route === "POST extend") return try lifeOps.extend(request, sandbox, base)
+    if (route === "GET usage") return try execOps.usage(request, sandbox)
+    if (route === "POST commands") return try execOps.command(request, sandbox)
+    if (route === "POST host") return try execOps.host(request, sandbox, base)
+    if (route === "POST egress-check") return try execOps.egressCheck(request, sandbox)
+    if (route === "GET egress-logs") return try reply({ ok: true, sandboxId: sandbox.id, logs: sandbox.egressLogs })
+    return try fail(404, "not_found", `No route ${method} ${path}`)
+  }
+
+  effect function stateSnapshot() {
+    const now = try controls.now
+    return {
+      namespace: controls.namespace,
+      sandboxes: [...sandboxes.values()].filter((s) => !s.deleted).map((s) => ({
+        id: s.id, name: s.name, state: s.state, type: s.type, noEnv: s.noEnv, networkMode: s.network.mode, forkedFrom: s.forkedFrom ?? null,
+      })),
+      savedSnapshots: [...saved.values()].map((s) => savedView(s, now)),
+      plan: { startsPerDay: plan.startsPerDay, maxActive: plan.maxActive },
+      egressLogCount: egressLogs.length,
+      webhookDeliveryCount: webhookDeliveries.length,
+    }
+  }
+
+  return { answer, control, snapshot: stateSnapshot }
+}

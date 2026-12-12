@@ -1,12 +1,12 @@
-import { CellStore, accept, bindTools, defineArea, emit, host, ids, shown, wholeState } from "@vc/kit"
-import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, ThreadId, ToolError } from "@vc/kit"
+// spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"
+import { BuildOwnerSchema, CellStore, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, publicGitHubRepo, shown, wholeState } from "@vc/kit"
+import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, SourceRevision, ThreadId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
 import { makeProjectsProviderLayer } from "./setup.vibe"
 import {
   ProjectsProvider,
   type ProjectsProviderShape,
-  mirrorRefusalMessage,
   verifyArtifactsWebhook,
   verifyGitHubWebhook,
 } from "./providers.ts"
@@ -71,10 +71,17 @@ schema RenameProjectInput {
   newName: string
 }
 
+const snapshotDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+const MirrorReservation = Schema.fromJsonString(Schema.Struct({
+  repo: Schema.NonEmptyString, snapshot: snapshotDigest, ticket: Schema.NonEmptyString,
+}))
+
 const StartMirrorInput = Schema.Struct({
   org: Schema.String,
   project: Schema.String,
-  target: gen.Schemas.Target,
+  target: Schema.optional(gen.Schemas.Target),
+  snapshot: Schema.optional(snapshotDigest),
+  ticket: Schema.optional(Schema.NonEmptyString),
   repo: Schema.optional(Schema.String),
 })
 
@@ -107,20 +114,30 @@ schema PurgeCronPayload {
   days?: number
 }
 
-schema StoredProjectMeta {
-  name: string
-  prompt?: string
-  createdAt: number
-  retryAt?: number
-}
+const StoredProjectMeta = Schema.Struct({
+  name: Schema.String,
+  prompt: Schema.optional(Schema.String),
+  createdAt: Schema.Number,
+  retryAt: Schema.optional(Schema.Number),
+  importRepo: Schema.optional(Schema.NonEmptyString),
+  importOwner: Schema.optional(BuildOwnerSchema),
+  githubRepo: Schema.optional(Schema.NonEmptyString),
+  importRevision: Schema.optional(SourceRevisionSchema),
+  importError: Schema.optional(Schema.String),
+})
 
 const StoredProjectMetaJson = Schema.fromJsonString(StoredProjectMeta)
 
-type ProjectDetail = {
-  readonly name?: string
-  readonly prompt?: string
-  readonly createdAt?: number
-} | undefined
+type ProjectDetail = Partial<typeof StoredProjectMeta.Type> | undefined
+
+effect function projectMeta(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>(
+    "select body from row where area = 'projects' and kind = 'meta' and id = ?",
+    key,
+  )
+  return row === undefined ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(StoredProjectMetaJson)(row.body))
+}
 
 const baseProjectsLens = wholeState<Project, Project>(gen.decodeState, gen.initial)
 
@@ -130,20 +147,14 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
     try baseProjectsLens.write(key, accepted, undefined)
     if (detail === undefined && accepted.name === "") return
     const store = try CellStore
-    const [existingRow] = store.rows<{ readonly body: string }>(
-      "select body from row where area = 'projects' and kind = 'meta' and id = ?",
-      key,
-    )
-    const existing = existingRow === undefined
-      ? undefined
-      : Option.getOrUndefined(Schema.decodeUnknownOption(StoredProjectMetaJson)(existingRow.body))
-    const nextName = accepted.name !== "" ? accepted.name : (detail?.name ?? existing?.name ?? "")
-    const nextPrompt = detail?.prompt ?? existing?.prompt
-    const nextCreatedAt = existing?.createdAt ?? detail?.createdAt ?? Date.now()
+    const existing = try projectMeta(key)
     const body = {
-      name: nextName,
-      ...(nextPrompt !== undefined ? { prompt: nextPrompt } : {}),
-      createdAt: nextCreatedAt,
+      ...existing,
+      ...detail,
+      name: accepted.name !== "" ? accepted.name : (detail?.name ?? existing?.name ?? ""),
+      createdAt: existing?.createdAt ?? detail?.createdAt ?? Date.now(),
+      importOwner: accepted.phase === "Provisioning" ? detail?.importOwner ?? existing?.importOwner : undefined,
+      githubRepo: accepted.mirrored ? detail?.githubRepo ?? existing?.githubRepo : undefined,
     }
     store.run(
       "insert into row (area, kind, id, body) values ('projects', 'meta', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
@@ -152,22 +163,15 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
     )
   },
   rows: (key: InstanceKey) => effect {
-    const store = try CellStore
-    const [row] = store.rows<{ readonly body: string }>(
-      "select body from row where area = 'projects' and kind = 'meta' and id = ?",
-      key,
-    )
-    const meta = row === undefined
-      ? undefined
-      : Option.getOrUndefined(Schema.decodeUnknownOption(StoredProjectMetaJson)(row.body))
+    const meta = try projectMeta(key)
     const state = try baseProjectsLens.load(key)
     if (meta === undefined && state.name === "" && state.phase === "Absent") return []
+    const { importOwner: _importOwner, ...visible } = meta ?? { importOwner: undefined }
     return [{
       kind: "project_meta" as const,
+      ...visible,
       name: state.name !== "" ? state.name : (meta?.name ?? ""),
-      ...(meta?.prompt !== undefined ? { prompt: meta.prompt } : {}),
       createdAt: meta?.createdAt ?? 0,
-      ...(meta?.retryAt !== undefined ? { retryAt: meta.retryAt } : {}),
     }]
   },
 }
@@ -185,58 +189,75 @@ function projectClock(state: Project, _last: Instant, _now: Instant, ticks: Time
 
 const setupDelaySeconds = [5, 10, 20, 40, 80, 160, 300, 3600, 7200, 14400, 28800, 57600]
 
+schema ImportAttempt { importRepo: string; attempt: number }
+
 function provision(
   name: string,
   part: number,
-  run: (provider: ProjectsProviderShape, cell: Extract<CellRef, { kind: "project" }>) => unknown!{ readonly retryable: boolean },
+  run: (provider: ProjectsProviderShape, cell: Extract<CellRef, { kind: "project" }>, importRepo?: string) => (SourceRevision | void)!{ readonly retryable: boolean; readonly importError?: string },
 ): Job<Event, Project, ProjectsProvider> {
   return {
     name,
     when: (accepted, event) => event.type === (part === 0 ? "create" : "provision") && accepted.phase === "Provisioning" && accepted.provisioned === part,
-    perform: (_key, _accepted, _idem, { cell }) => effect {
+    prepare: ({ event, detail }) => effect {
+      const input = event.type === "create" && Schema.is(StoredProjectMeta)(detail) && detail.importRepo
+        ? { importRepo: detail.importRepo, attempt: 0 } : undefined
+      return { kind: "run" as const, input }
+    },
+    perform: (_key, _accepted, _idem, { cell, input }) => effect {
       if (cell.kind !== "project") throw { retryable: false }
       const provider = try ProjectsProvider
-      const ready = (run(provider, cell) |> Effect.timeout(%, "10 seconds") |> Effect.as(%, true)) catch () => false
-      return { events: [], result: ready }
+      const source = Schema.is(ImportAttempt)(input) ? input.importRepo : undefined
+      const result = (run(provider, cell, source)
+        |> Effect.timeout(%, source ? "120 seconds" : "10 seconds")
+        |> Effect.map(%, (revision) => revision ?? true))
+        catch (error) => "importError" in error && error.importError ? error.importError : false
+      return { events: [], result }
     },
-    complete: (key, input, ready, now) => effect {
+    complete: (key, input, result, now) => effect {
       const current = try baseProjectsLens.load(key)
       if (current.phase !== "Provisioning" || current.provisioned !== part) return { kind: "stale" as const }
-      if (ready === true) return { kind: "accepted" as const, detail: {}, events: [{ type: "provision" as const }] }
-      const attempt = typeof input === "number" ? input : 0
+      const source = Schema.is(ImportAttempt)(input) ? input : undefined
+      if (source ? Schema.is(SourceRevisionSchema)(result) : result === true) {
+        const meta = try projectMeta(key)
+        const importRevision = Schema.is(SourceRevisionSchema)(result) ? result : meta?.importRevision
+        return {
+          kind: "accepted" as const,
+          detail: { importRevision, importOwner: meta?.importOwner, retryAt: undefined, importError: undefined },
+          events: [{ type: "provision" as const }],
+        }
+      }
+      const attempt = source?.attempt ?? (typeof input === "number" ? input : 0)
       const afterMs = (setupDelaySeconds[attempt] ?? DAY_MS / 1000) * 1000
+      const importError = source ? (typeof result === "string" ? result : "Could not verify the copied repository. Retrying automatically.") : null
       const store = try CellStore
       store.run(
-        "update row set body = json_set(body, '$.retryAt', ?) where area = 'projects' and kind = 'meta' and id = ?",
-        now + afterMs, key,
+        "update row set body = json_patch(body, ?) where area = 'projects' and kind = 'meta' and id = ?",
+        JSON.stringify({ retryAt: now + afterMs, importError }), key,
       )
-      return { kind: "accepted" as const, detail: undefined, next: { afterMs, input: Math.min(attempt + 1, setupDelaySeconds.length) } }
+      const nextAttempt = Math.min(attempt + 1, setupDelaySeconds.length)
+      return {
+        kind: "accepted" as const,
+        detail: undefined,
+        next: { afterMs, input: source ? { ...source, attempt: nextAttempt } : nextAttempt },
+      }
     },
   }
 }
 
 const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider>> = [
-  provision("provision_step_1_repo", 0, (provider, cell) => provider.createArtifactsRepo(cell)),
+  provision("provision_step_1_repo", 0, (provider, cell, source) =>
+    provider.createArtifactsRepo(cell, source) |> Effect.map(%, (repo) => repo.importRevision)),
   provision("provision_step_2_cache", 1, (provider, cell) => provider.ensureCacheNamespace(cell.project)),
   provision("provision_step_3_preview", 2, (provider, cell) => provider.preparePreviewEnvironment(cell.project)),
   provision("provision_step_4_container", 3, (provider, cell) => provider.prepareFirstContainer(cell.project)),
   {
-    name: "export_project_archive",
-    when: (_accepted, event) => event.type === "exportProject",
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.uploadExportArchive(key as string)
-      return []
-    },
-  },
-  {
     name: "purge_project_resources",
     when: (_accepted, event) => event.type === "purge",
-    perform: (key, _accepted, _idem, { cell }) => effect {
+    perform: (_key, _accepted, _idem, { cell }) => effect {
       if (cell.kind !== "project") throw { retryable: false }
       const provider = try ProjectsProvider
       try provider.deleteArtifactsRepo(cell)
-      try provider.deleteExportArchive(key as string)
       return []
     },
   },
@@ -261,7 +282,7 @@ const projectTools = bindTools(
     cloneRepository: ProjectRefInput,
     startMirror: StartMirrorInput,
     stopMirror: ProjectRefInput,
-    exportProject: ProjectRefInput,
+    exportProject: Schema.Struct({ org: Schema.String, project: Schema.String, selected: Schema.optional(SourceRevisionSchema.fields.sha), scope: Schema.optional(Schema.Literals(["source", "complete"])) }),
     remove: RemoveProjectInput,
     restore: ProjectRefInput,
   },
@@ -280,7 +301,12 @@ const projectTools = bindTools(
       run: (acting, input, send) => effect {
         const actor = requireBuilder(acting)
         if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
+        const importRepo = input.importRepo === undefined ? undefined : publicGitHubRepo(input.importRepo)
+        if (input.importRepo !== undefined && (!importRepo || input.origin !== "Imported")) {
+          throw { kind: "NotAnInput", issues: "Enter a public GitHub repository URL or owner/repository." } satisfies ToolError
+        }
         const detail: ProjectDetail = {
+          ...(importRepo ? { importRepo, importOwner: acting.owner } : {}),
           name: input.name?.trim() ?? "",
           ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
           createdAt: Date.now(),
@@ -309,14 +335,37 @@ const projectTools = bindTools(
     },
     startMirror: {
       at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
-      run: (acting, input, send) => effect {
+      run: (acting, input, send, read) => effect {
         const actor = requireBuilder(acting)
         if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
-        if (!gen.takesMirror(input.target)) {
-          const reason = mirrorRefusalMessage(input.repo ?? input.project, input.target)
-          void reason
+        if (!input.target) throw { kind: "NotAnInput", issues: "GitHub access was not verified." } satisfies ToolError
+        const key = input.project as InstanceKey
+        const storage = try Effect.serviceOption(CellStore)
+        if (Option.isNone(storage)) throw { kind: "Rejected", event: "startMirror" } satisfies ToolError
+        const store = storage.value
+        const [row] = store.rows<{ readonly body: string }>(
+          "select body from row where area = 'projects' and kind = 'mirror_setup' and id = ?", key)
+        const prior = row ? Option.getOrUndefined(Schema.decodeUnknownOption(MirrorReservation)(row.body)) : undefined
+        if (row && !prior) throw { kind: "Rejected", event: "startMirror" } satisfies ToolError
+        if (prior && prior.repo !== input.repo) throw {
+          kind: "NotAnInput", issues: "Finish connecting " + prior.repo + " before switching repositories.",
+        } satisfies ToolError
+        if (input.snapshot) {
+          const current = gen.parseState((try read).state)
+          if (input.target === "HasHistory" && !prior) throw {
+            kind: "NotAnInput", issues: input.repo + " already has history. Choose an empty or new repository.",
+          } satisfies ToolError
+          if (!input.repo || !current || !gen.canStartMirror(current, prior && input.target === "HasHistory" ? "EmptyRepository" : input.target, actor)) {
+            throw { kind: "Rejected", event: "startMirror" } satisfies ToolError
+          }
+          if (prior && (prior.snapshot === input.snapshot || input.target === "HasHistory")) return { ...prior, resumed: true }
+          const claim = { repo: input.repo, snapshot: input.snapshot, ticket: ids.make("IdemKey") }
+          store.run("insert into row (area, kind, id, body) values ('projects', 'mirror_setup', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", key, JSON.stringify(claim))
+          return { ...claim, resumed: false }
         }
-        const stepped = try send(input.project as InstanceKey, { type: "startMirror", target: input.target } satisfies Event, actor)
+        if (prior?.ticket !== input.ticket) throw { kind: "Rejected", event: "startMirror" } satisfies ToolError
+        const stepped = try send(key, { type: "startMirror", target: input.target } satisfies Event, actor, { githubRepo: input.repo })
+        if (prior) store.run("delete from row where area = 'projects' and kind = 'mirror_setup' and id = ?", key)
         return stepped.after
       },
     },
@@ -392,6 +441,12 @@ export const projects = defineArea({
       gen.emitProjectsStopPool.instance,
       (accepted: Project) => ({ stopped: accepted.phase === "Deleted" }),
       (_msg, from) => sameProjectTarget(from, (from.kind === "project" ? from.project : "") as InstanceKey),
+    ),
+    emit(
+      gen.emitProjectsImportChecks.instance,
+      (accepted: Project, _before: unknown, detail: ProjectDetail) => accepted.phase === "Active" && detail?.importRevision
+        ? { ...detail.importRevision, owner: detail.importOwner } : undefined,
+      (source: SourceRevision, from) => sameProjectTarget(from, checksRunKey(source.ref, source.sha)),
     ),
     emit(
       gen.emitProjectsStopChecks.instance,
@@ -532,9 +587,10 @@ export const projects = defineArea({
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_ACCOUNT_ID",
     "CLOUDFLARE_DISPATCH_NAMESPACE",
-    "GITHUB_INSTALLATION_TOKEN",
+    "GITHUB_INSTALLATIONS",
+    "GITHUB_APP_ID",
+    "GITHUB_APP_PRIVATE_KEY",
     "GITHUB_WEBHOOK_SECRET",
-    "EXPORT_BUCKET",
     "CACHE_GATEWAY_URL",
     "VC_ORIGIN",
     "BOAT_API_KEY",

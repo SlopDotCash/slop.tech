@@ -1,0 +1,25 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": [
+      "es2024",
+      "dom"
+    ],
+    "types": [
+      "node",
+      "@cloudflare/workers-types"
+    ],
+    "tsBuildInfoFile": "../.cache/tsbuildinfo/deploy.tsbuildinfo",
+    "allowArbitraryExtensions": true,
+    "rootDirs": [
+      "..",
+      "../.vibe/declarations",
+      "../../../packages/kit",
+      "../../../packages/kit/.vibe/declarations"
+    ]
+  },
+  "include": [
+    "./**/*.ts",
+    "../../../alchemy.run.ts"
+  ]
+}

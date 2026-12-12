@@ -1,0 +1,293 @@
+// spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
+import { ids, type InstanceKey, type PersonId, RecordRow, spaceOf, Transport } from "@vc/kit"
+import { Schemas as BillingSchemas, toolCancelPlan, toolOpenPortal, toolReadAccount, toolStartCheckout } from "../gen/billing.effect.vibe"
+import { toolDownload } from "../gen/design.effect.vibe"
+import type { PaidPlan } from "../gen/billing__prices.ts"
+import {
+  Schemas as IdentitySchemas,
+  toolAcceptInvite,
+  toolCancelInvite,
+  toolChangeRole,
+  toolCloseOrganization,
+  toolDeleteAccount,
+  toolInvite,
+  toolLeave,
+  toolMakeSpace,
+  toolRemoveMember,
+  toolRenameOrganization,
+  toolSetAdvanced,
+} from "../gen/identity.effect.vibe"
+import { canForgetAdvanced, canKnowAdvanced, checkoutFor, Machine, type Membership, pausedSaid } from "../gen/web.effect.vibe"
+import { cardsOf, listed, type ProjectCard, read } from "./lists.vibe"
+import { signOut, viewer } from "./session.vibe"
+import { browserRedirect } from "./shell/browser.ts"
+import { asked, reasonOf, Refused } from "./transport.vibe"
+
+export service Away {
+  go(url: string): void!!
+}
+
+export function awayLayer(redirect?: (url: string) => void) {
+  const leave = redirect ?? browserRedirect
+  return Layer.succeed(Away, {
+    effect go(url: string) {
+      Effect.try(() => leave(url)) catch () => undefined
+    },
+  })
+}
+
+const AccountShape = Schema.Struct({ account: BillingSchemas.Account, calls: Schema.Number, allowance: Schema.Number })
+
+export type AccountView = typeof AccountShape.Type
+
+const billingFrames = (person: PersonId) =>
+  Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "person", person }, "billing", "" as InstanceKey))))
+
+const readAccount = (person: PersonId) => read(toolReadAccount.instance.fullName, { person }, AccountShape)
+
+export const accountOf = (person: PersonId) => billingFrames(person) |> Stream.mapEffect(%, () => readAccount(person))
+
+const notOpened = new Refused({ reason: "Stripe's page did not open. Try again." })
+
+const stripeOpensWithin = Duration.seconds(30)
+
+export effect function leaveFor(person: PersonId, url: (view: AccountView) => string) {
+  const away = try Away
+  const found = try Effect.mapError(accountOf(person) |> Stream.map(%, url) |> Stream.filter(%, (each) => each !== "") |> Stream.runHead(%) |> Effect.timeoutOption(%, stripeOpensWithin), () => notOpened)
+  if (Option.isNone(found) || Option.isNone(found.value)) throw notOpened
+  try away.go(found.value.value)
+}
+
+export effect function choosePlan(person: PersonId, plan: PaidPlan) {
+  try asked(toolStartCheckout.instance.fullName, { person, plan })
+  try leaveFor(person, (view) => checkoutFor(view.account, plan))
+}
+
+export effect function openPortal(person: PersonId) {
+  try asked(toolOpenPortal.instance.fullName, { person })
+  try leaveFor(person, (view) => view.account.portal)
+}
+
+export effect function cancelPlan(person: PersonId) {
+  try asked(toolCancelPlan.instance.fullName, { person })
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+const itemsOf = (payload: unknown): ReadonlyArray<unknown> => (isRecord(payload) && Array.isArray(payload.items) ? payload.items : Array.isArray(payload) ? payload : [])
+
+const decodeRole = Schema.decodeUnknownOption(IdentitySchemas.Role)
+
+const roleOf = (value: unknown) => Option.getOrUndefined(decodeRole(value))
+
+const decodePhase = Schema.decodeUnknownOption(IdentitySchemas.Phase)
+
+const membershipOf = (item: unknown): ReadonlyArray<Membership> => {
+  if (!isRecord(item) || typeof item.org !== "string") return []
+  const watched = roleOf(item.watched)
+  const phase = Option.getOrUndefined(decodePhase(item.phase))
+  return watched === undefined || phase === undefined ? [] : [{ org: item.org, team: item.space === "Team", name: typeof item.name === "string" ? item.name : "", watched, phase }]
+}
+
+const teamChanges = ["identity"]
+
+export const spacesOf = (person: PersonId) =>
+  listed("/api/v1/lists/spaces", { sub: `list:${person}:spaces`, areas: teamChanges }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(membershipOf))
+
+export interface Member {
+  readonly key: string
+  readonly name: string
+  readonly email: string
+  readonly watched: NonNullable<ReturnType<typeof roleOf>>
+}
+
+const memberOf = (item: unknown): ReadonlyArray<Member> => {
+  if (!isRecord(item) || typeof item.key !== "string" || typeof item.email !== "string") return []
+  const watched = roleOf(item.watched)
+  return watched === undefined ? [] : [{ key: item.key, email: item.email, name: typeof item.name === "string" && item.name !== "" ? item.name : item.email, watched }]
+}
+
+export const membersOf = (org: string) =>
+  listed(`/api/v1/lists/members?org=${encodeURIComponent(org)}&limit=200`, { sub: `list:${org}:members`, areas: teamChanges }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(memberOf))
+
+export effect function makeTeam(name: string) {
+  const org = ids.make("OrgId")
+  try asked(toolMakeSpace.instance.fullName, { org, space: "Team", name })
+  return org
+}
+
+export effect function renameTeam(org: string, me: PersonId, name: string) {
+  try asked(toolRenameOrganization.instance.fullName, { org, key: me, name })
+}
+
+export effect function deleteTeam(org: string, me: PersonId) {
+  try asked(toolCloseOrganization.instance.fullName, { org, key: me })
+}
+
+export effect function addToTeam(org: string, email: string) {
+  try asked(toolInvite.instance.fullName, { org, email })
+}
+
+export effect function removeFromTeam(org: string, key: string) {
+  try asked(toolRemoveMember.instance.fullName, { org, key })
+}
+
+export effect function cancelInvite(org: string, key: string) {
+  try asked(toolCancelInvite.instance.fullName, { org, key })
+}
+
+export effect function makeOwner(org: string, key: string) {
+  try asked(toolChangeRole.instance.fullName, { org, key, role: "Owner" })
+}
+
+export effect function leaveTeam(org: string, me: PersonId) {
+  try asked(toolLeave.instance.fullName, { org, key: me })
+}
+
+export effect function joinTeam(org: string, me: PersonId) {
+  try asked(toolAcceptInvite.instance.fullName, { org, key: me })
+}
+
+const advancedIn = (state: unknown): boolean => isRecord(state) && state.advanced === true
+
+const forgetAdvanced = effect {
+  const machine = try Machine
+  const now = try machine.get()
+  if (canForgetAdvanced(now)) try Effect.orDie(machine.send({ type: "forgetAdvanced" }))
+}
+
+const ownSpaceFrames = (person: PersonId) =>
+  Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "org", org: spaceOf(person) }, "identity", (person as string) as InstanceKey))))
+
+const isOrg = Schema.is(IdentitySchemas.Org)
+
+export const pausedFor = (person: PersonId) =>
+  ownSpaceFrames(person) |> Stream.map(%, (frame) => isOrg(frame.state) ? pausedSaid(frame.state) : "")
+
+const learnAdvanced = (person: PersonId) =>
+  ownSpaceFrames(person)
+    |> Stream.mapEffect(%, (frame) => effect {
+      const on = advancedIn(frame.state)
+      const machine = try Machine
+      const now = try machine.get()
+      if (canKnowAdvanced(now, on)) try Effect.orDie(machine.send({ type: "knowAdvanced", on }))
+      return on
+    })
+    |> Stream.tapError(%, () => forgetAdvanced)
+
+export const advancedGate = viewer
+  |> Stream.map(%, (who) => who?.id)
+  |> Stream.changes(%)
+  |> Stream.switchMap(%, (person) => Stream.concat(Stream.fromEffectDrain(forgetAdvanced), person === undefined ? Stream.empty : learnAdvanced(person)))
+
+export effect function setAdvanced(person: PersonId, on: boolean) {
+  try asked(toolSetAdvanced.instance.fullName, { org: spaceOf(person), key: person, on })
+}
+
+const stillAnOwner = "Your account is still here. You are the last owner of a team with other people in it: make one of them an owner in People, or delete the team, first."
+
+export effect function deleteAccount(person: PersonId) {
+  const transport = try Transport
+  const reply = try Effect.mapError(transport.tool(toolDeleteAccount.instance.fullName, { org: spaceOf(person), key: person }, ids.make("IdemKey")), (why) => new Refused({ reason: reasonOf(why) }))
+  if (reply.kind === "refused") throw new Refused({ reason: reply.why.kind === "Rejected" ? stillAnOwner : reasonOf(reply.why) })
+  try signOut()
+}
+
+export interface Device {
+  readonly token: string
+  readonly name: string
+  readonly here: boolean
+  readonly seen: number
+}
+
+const browsers: ReadonlyArray<readonly [RegExp, string]> = [[/Edg\//, "Edge"], [/Firefox\//, "Firefox"], [/Chrome\//, "Chrome"], [/Safari\//, "Safari"]]
+const systems: ReadonlyArray<readonly [RegExp, string]> = [[/iPhone|iPad/, "iPhone"], [/Android/, "Android"], [/Mac OS X|Macintosh/, "Mac"], [/Windows/, "Windows"], [/Linux/, "Linux"]]
+
+export const deviceName = (agent: string): string => {
+  const browser = browsers.find(([pattern]) => pattern.test(agent))?.[1]
+  const system = systems.find(([pattern]) => pattern.test(agent))?.[1]
+  return browser && system ? `${browser} on ${system}` : browser ?? system ?? "A browser"
+}
+
+const timeOf = (value: unknown): number => (typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) || 0 : 0)
+
+const deviceOf = (here: string) => (item: unknown): ReadonlyArray<Device> =>
+  isRecord(item) && typeof item.token === "string"
+    ? [{ token: item.token, name: deviceName(typeof item.userAgent === "string" ? item.userAgent : ""), here: item.token === here, seen: timeOf(item.updatedAt) }]
+    : []
+
+export const devicesOf = (here: string) => listed("/auth/list-sessions", { areas: ["sessions"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(deviceOf(here)))
+
+export interface StaffRead {
+  readonly entry: string
+  readonly said: string
+  readonly why: string
+  readonly at: number
+}
+
+const StaffEntry = RecordRow.mapFields(({ entry, area, what, about, at }) => ({ entry, area, what, about, at }))
+
+const decodeStaffEntry = Schema.decodeUnknownOption(StaffEntry)
+
+const staffDid: Readonly<Record<string, string>> = {
+  openedAccount: "slop.tech support looked at your account",
+  openedProject: "slop.tech support looked at one of your projects",
+  openedRecord: "slop.tech support opened a record of yours",
+  read: "slop.tech support opened a record of yours",
+  openSupportView: "slop.tech support looked at your account",
+  suspend: "slop.tech support paused your account",
+  reinstate: "slop.tech support lifted the pause on your account",
+}
+
+const staffReadOf = (item: unknown): ReadonlyArray<StaffRead> => {
+  const row = decodeStaffEntry(item)
+  if (Option.isNone(row) || row.value.area !== "Staff") return []
+  const { entry, what, about, at } = row.value
+  return [{ entry, said: staffDid[what] ?? "slop.tech support opened your account", why: what.startsWith("opened") || what === "read" ? about : "", at }]
+}
+
+const staffPage = 200
+
+const staffReadsAt = (org: string, offset: number) => `/api/v1/lists/record?org=${encodeURIComponent(org)}&area=Staff&limit=${staffPage}&offset=${offset}`
+
+effect function everyStaffRead(org: string, first: ReadonlyArray<unknown>) {
+  const all = [...first]
+  let page = first
+  while (page.length === staffPage) {
+    const next = try (listed(staffReadsAt(org, all.length), { areas: [] }) |> Stream.runHead(%))
+    page = Option.isSome(next) ? itemsOf(next.value) : []
+    all.push(...page)
+  }
+  return [...new Map(all.flatMap(staffReadOf).map((read) => [read.entry, read])).values()]
+}
+
+export const staffReadsOf = (person: PersonId) =>
+  listed(staffReadsAt(spaceOf(person), 0), { sub: `list:${spaceOf(person)}:record`, areas: [] }) |> Stream.mapEffect(%, (payload) => everyStaffRead(spaceOf(person), itemsOf(payload)))
+
+const minePage = 200
+
+effect function everyProject() {
+  const all: Array<ProjectCard> = []
+  while (true) {
+    const next = try (listed(`/api/v1/lists/mine?limit=${minePage}&offset=${all.length}`, { areas: [] }) |> Stream.runHead(%))
+    const page = Option.isSome(next) ? cardsOf(next.value) : []
+    all.push(...page)
+    if (page.length < minePage) return all
+  }
+}
+
+export effect function copyOf(person: PersonId, email: string) {
+  const own = (try everyProject()).filter((card) => card.org === spaceOf(person) && card.phase === "Active")
+  const loaded = try Effect.forEach(own, (card) => read(toolDownload.instance.fullName, { org: card.org, project: card.project }, Schema.Unknown) |> Effect.option(%) |> Effect.map(%, (design) => ({ name: card.name, design })))
+  const projects = loaded.flatMap((each) => (Option.isSome(each.design) ? [{ name: each.name, design: each.design.value }] : []))
+  return { copy: { person: email, projects }, missed: loaded.filter((each) => Option.isNone(each.design)).map((each) => each.name) }
+}
+
+export interface Passkey {
+  readonly id: string
+  readonly added: number
+}
+
+const passkeyOf = (item: unknown): ReadonlyArray<Passkey> => (isRecord(item) && typeof item.id === "string" ? [{ id: item.id, added: timeOf(item.createdAt) }] : [])
+
+export const passkeysOf = () => listed("/auth/passkey/list-user-passkeys", { areas: ["passkeys"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(passkeyOf))

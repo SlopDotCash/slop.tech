@@ -1,0 +1,49 @@
+// spec/system/index.md, "Story: Work runs only while the team may work"
+import type { InstanceKey, Policies } from "@vc/kit"
+import { parseState as orgOf } from "../gen/identity.effect.vibe"
+import { mayWork, quantum } from "../gen/system.effect.vibe"
+
+export const wholeOrg = "" as InstanceKey
+
+export function teamMayWork(state: unknown): boolean {
+  const org = orgOf(state)
+  return org !== undefined && mayWork(org)
+}
+
+const secondMs = 1000
+const minuteMs = 60 * secondMs
+const hourMs = 60 * minuteMs
+const dayMs = 24 * hourMs
+
+export const boatPlans = Schema.Literals(["20", "100", "500", "2000"])
+export type BoatPlan = typeof boatPlans.Type
+
+const startsPerPlan: Readonly<Record<BoatPlan, { readonly minute: number; readonly hour: number; readonly day: number }>> = {
+  "20": { minute: 12, hour: 60, day: 200 },
+  "100": { minute: 30, hour: 210, day: 840 },
+  "500": { minute: 65, hour: 420, day: 1_680 },
+  "2000": { minute: 90, hour: 600, day: 2_400 },
+}
+
+export function policiesFor(plan: BoatPlan): Policies {
+  const starts = startsPerPlan[plan]
+  return {
+    lease: {
+      quantumMs: quantum * minuteMs,
+      renewAtFraction: 1 / 2,
+      mayWork: (read) => effect {
+        return teamMayWork(try read("identity", wholeOrg))
+      },
+    },
+    permits: {
+      buckets: {
+        boatStart: [
+          { limit: starts.minute, windowMs: minuteMs },
+          { limit: starts.hour, windowMs: hourMs },
+          { limit: starts.day, windowMs: dayMs },
+        ],
+        cloudflare: [{ limit: 1_200, windowMs: 5 * minuteMs }],
+      },
+    },
+  }
+}

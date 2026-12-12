@@ -1,0 +1,14 @@
+import type { Twin } from "./twin.vibe"
+
+export const clock: Twin = {
+  name: "clock",
+  start: (controls) => succeed({
+    answer: (request, path) => effect {
+      if (request.method === "GET" && path === "/now") return try HttpServerResponse.json({ now: try controls.now, namespace: controls.namespace })
+      return try HttpServerResponse.json({ error: "the clock twin answers GET /clock/now" }, { status: 404 })
+    },
+    snapshot: () => effect {
+      return { now: try controls.now, namespace: controls.namespace }
+    },
+  }),
+}

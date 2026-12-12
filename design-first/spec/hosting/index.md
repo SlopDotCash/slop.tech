@@ -1,0 +1,532 @@
+# Hosting
+
+One project's app where people reach it: the preview, which is the newest
+version of the app that passed its checks, and the published app, which is
+the version the person published. Versions are numbered in the order their
+checks passed, from 1, and 0 means none. The app's name, unique across
+slop.tech, is kept on the platform in [Names](./names.md), and a domain of
+the person's own in [Domains](./domains.md).
+Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-domains).
+
+The preview answers at `<name>--preview.slop.tech` and the published app at
+`<name>.slop.tech`. A built app keeps its storage and its users' sign-in in
+its own SQLite Durable Objects; nothing here offers a database, a
+long-running service or a secret to set.
+
+## Story: Open the preview
+
+> As a person making an app, I want every finished build to appear at my
+> preview address, and only the people I chose to be able to open it, so
+> that I can try it and show it before it is public.
+
+### An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down
+
+The app keeps a list of published versions. It also knows the run whose checks made its newest preview, and the
+newest version uploaded to answer at the preview address. What staff took
+down is kept as the reason they gave, and nothing while it is up.
+
+Who is asking is what they are to the project, its owner, someone who can
+edit or someone who can view, and what that may do is the permission table
+of [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else).
+Checks deliver a passed run as the Owner. The sharing of the App preview
+part is Review's, Billing pauses the published app, Staff take a preview or
+a published app down, Projects withdraws both while the project is
+deleted and takes them away for good when it is purged, and Domains tells
+the app whenever its domain moves.
+
+```quint
+import identity as I from "../identity"
+type Sender = Owner | Editor | Viewer | Outsider | Staff | Review | Billing | Projects | Domains
+type Audience = Invited | Anyone
+type Part = ThePreview | ThePublished
+type App = {
+  preview: int, passed: str, live: int, published: int, previous: int, released: List[int], online: bool,
+  audience: Audience, epoch: int,
+  paused: bool, previewDown: str, publishedDown: str, withdrawn: bool, gone: bool
+}
+
+pure val initial: App = {
+  preview: 0, passed: "", live: 0, published: 0, previous: 0, released: List(), online: false,
+  audience: Invited, epoch: 0,
+  paused: false, previewDown: "", publishedDown: "", withdrawn: false, gone: false
+}
+
+pure def roleOf(by: Sender): I::Role =
+  if (by == Owner) I::Owner else if (by == Editor) I::Editor else if (by == Viewer) I::Viewer
+  else if (by == Staff) I::Staff else I::Outsider
+pure def mayBuild(by: Sender): bool = by == Owner or by == Editor
+```
+
+### Only a sender whose role may build publishes, as the permission table says
+
+```quint
+pure def lawMayBuildIsIdentitys(by: Sender): bool = mayBuild(by) iff I::may(roleOf(by), I::Build)
+```
+
+### Every version that passed its checks becomes the preview
+
+A build's checks passing on main make the next version, and the preview
+moves to it at once, naming the run that passed. The version is the app that
+run built from main; hosting keeps its own copy of each version, so the
+preview, the published app and going back each put up exactly what was
+built. Checks that pass on main
+outside a build name no run, and the preview keeps naming the last build's
+run, so a build whose version is overtaken before it goes live still hears
+that it did. A preview staff took down stays down while new versions arrive.
+
+```quint
+pure def canPassMainChecks(a: App, runKey: str, by: Sender): bool = by == Owner
+pure def passMainChecks(a: App, runKey: str, by: Sender): App =
+  { ...a, preview: a.preview + 1, passed: if (runKey == "") a.passed else runKey }
+
+pure val runKeyValues = Set("", "build-1/main-0")
+
+pure def stepOnlyAPassMovesThePreview(before: App, via: str, after: App): bool =
+  (after.preview != before.preview) implies (via == "passMainChecks" and after.preview == before.preview + 1)
+```
+
+### A version goes live at the preview address once it is uploaded, and only a version that passed its checks
+
+The build whose run made the preview hears that it went live only then.
+
+```quint
+pure def canGoLive(a: App, upTo: int, by: Sender): bool = by == Owner and upTo >= 1 and upTo <= a.preview
+pure def goLive(a: App, upTo: int, by: Sender): App = { ...a, live: if (upTo > a.live) upTo else a.live }
+
+pure def alwaysOnlyAPassedVersionGoesLive(a: App): bool = 0 <= a.live and a.live <= a.preview
+
+pure val upToValues = Set(0, 1, 2)
+
+pure def sometimesLive(a: App): bool = a.live >= 1
+
+pure val eval_witness_sometimesLive = (("passMainChecks", "build-1/main-0", Owner), ("goLive", 1, Owner))
+```
+
+### The preview answers only while it has a version, its project is not deleted, and staff have not taken it down
+
+```quint
+pure def previewAnswers(a: App): bool = a.preview > 0 and a.previewDown == "" and not(a.withdrawn)
+```
+
+### Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link
+
+Each change of who may open the project's parts reaches hosting with a newer
+epoch, so a change delivered late or twice is refused, and a pass to the
+preview made under an older epoch is no longer good. A pass made under a
+newer epoch than the preview address has heard of yet is good: slop.tech
+made it from the newer choice. Someone invited is
+decided by [Review](../review/index.md); this machine only says whether an
+invitation is needed.
+
+A visitor of a preview that needs an invitation is sent to slop.tech, which
+signs them in once and, if they are the owner or invited, sends them back
+with a pass. The pass names the preview's address, the person and the epoch,
+is good for one minute, and works once, only in the browser that was sent
+for it, and two pages sent at once each come back with their own. The
+preview address turns it into a pass of its own while the epoch holds.
+Opening a page checks with slop.tech again once that pass is ten minutes
+old, so someone whose access ends without a new epoch, by leaving or losing
+a team that was invited, cannot open a page of the preview after ten
+minutes. Only opening a page is ever sent to slop.tech: a page already open
+keeps its requests and form posts answered for twelve hours, and after that,
+or once the epoch moved, is asked to reload. While the preview is open to anyone, slop.tech gives a
+pass that names no one, without asking anyone to sign in. Anyone else sees
+a plain page saying the preview is private. The app never sees the pass, slop.tech's own sign-in, or a cookie
+it could set for slop.tech as a whole.
+
+```quint
+pure val epochValues = Set(1, 2, 3)
+
+pure def canSetAudience(a: App, audience: Audience, epoch: int, by: Sender): bool =
+  by == Review and epoch > a.epoch
+pure def setAudience(a: App, audience: Audience, epoch: int, by: Sender): App =
+  { ...a, audience: audience, epoch: epoch }
+
+pure def mayOpenPreview(a: App, invited: bool): bool =
+  previewAnswers(a) and (a.audience == Anyone or invited)
+pure def passStillGood(a: App, epoch: int): bool = epoch >= a.epoch
+
+pure def stepTheAudienceMovesOnlyForward(before: App, via: str, after: App): bool =
+  after.epoch >= before.epoch and
+  ((after.audience != before.audience or after.epoch != before.epoch) implies (via == "setAudience" and after.epoch > before.epoch))
+```
+
+### A preview opens for anyone with the link
+
+```quint
+pure def sometimesAnyoneMayOpenThePreview(a: App): bool = mayOpenPreview(a, false)
+
+pure val eval_witness_sometimesAnyoneMayOpenThePreview =
+  (("passMainChecks", "build-1/main-0", Owner), ("setAudience", Anyone, 1, Review))
+```
+
+## Story: Publish and go back
+
+> As a person making an app, I want to publish the preview in one press and
+> go back to the version before in one press, so that I can put my app out
+> without fear.
+
+### Publish makes the preview the published app, in one press, by someone who may build
+
+It needs no second person and uses no calls. The version that was
+published before is kept to go back to, unless it is the one being
+published again. A published app staff took down cannot be published again
+by its maker, and a preview staff took down is not published while it is
+down.
+
+```quint
+pure def canPublish(a: App, by: Sender): bool =
+  mayBuild(by) and a.preview > 0 and a.publishedDown == "" and a.previewDown == "" and (a.preview != a.published or not(a.online))
+pure def publish(a: App, by: Sender): App = {
+  ...a, published: a.preview, online: true,
+  released: if (a.released.includes(a.preview)) a.released else a.released.append(a.preview),
+  previous: if (a.published > 0 and a.published != a.preview) a.published else a.previous
+}
+```
+
+### The published app answers while it is online, its project is not deleted, and neither billing nor staff took it down
+
+```quint
+pure def publishedAnswers(a: App): bool =
+  a.published > 0 and a.online and not(a.paused) and a.publishedDown == "" and not(a.withdrawn)
+```
+
+### The published app is behind whenever the preview is newer
+
+The dot beside Publish shows exactly then.
+
+```quint
+pure def behind(a: App): bool = a.published < a.preview
+```
+
+### Only a version that passed its checks is ever published, the version kept to go back to is older than it, and the published app is up only with a version
+
+```quint
+pure def alwaysOnlyCheckedVersionsArePublished(a: App): bool =
+  0 <= a.published and a.published <= a.preview and
+  0 <= a.previous and a.previous <= a.preview and
+  (a.previous > 0 implies a.previous < a.published) and
+  (a.online implies a.published > 0) and a.epoch >= 0
+```
+
+### Go back makes the version published before live again, in one press
+
+It changes the app, not what the app's users have saved: their data stays
+as it is. Go back is a one-step shortcut. The published versions list
+can also restore a different release, including the one just left. It is not offered for a published app staff took down.
+
+```quint
+pure def mayGoBack(a: App): bool = a.previous > 0 and a.publishedDown == ""
+
+pure def canGoBack(a: App, by: Sender): bool = mayBuild(by) and mayGoBack(a)
+pure def goBack(a: App, by: Sender): App = { ...a, published: a.previous, previous: 0, online: true }
+
+pure def stepGoingBackRestoresThePreviousVersion(before: App, via: str, after: App): bool =
+  via == "goBack" implies (after.published == before.previous and after.online and after.previous == 0)
+```
+
+### A builder can restore any published release while the site is up and the version they saw is still current
+
+The site switches to that release's saved files. A restore leaves the design,
+stories, source, preview and customer data alone. A takedown still applies.
+A builder can export the checked source of a retained release or the
+uploaded preview. Only the owner can request the project archive with
+built files. The current static host provisions no customer database,
+which it reports to the owner. Exports never include data held in browsers
+or external services, platform credentials or signing keys. Purge deletes
+the saved files.
+
+```quint
+pure def availableVersion(a: App, version: int): bool =
+  not(a.withdrawn) and version > 0 and
+  (a.live == version or a.released.includes(version)) and
+  (a.previewDown == "" or version != a.preview) and
+  (a.publishedDown == "" or version != a.published)
+
+pure def mayExportVersion(a: App, version: int, by: Sender): bool =
+  mayBuild(by) and availableVersion(a, version)
+
+pure def canRestoreRelease(a: App, version: int, expected: int, by: Sender): bool =
+  mayBuild(by) and publishedAnswers(a) and a.published == expected and a.published != version and
+  a.released.includes(version) and version <= a.preview and availableVersion(a, version)
+
+pure def restoreRelease(a: App, version: int, expected: int, by: Sender): App =
+  { ...a, published: version, previous: if (version > a.published) a.published else 0 }
+
+pure val versionValues = Set(0, 1, 2, 3)
+pure val expectedValues = Set(0, 1, 2, 3)
+
+pure def stepOnlyPublishAddsARelease(before: App, via: str, after: App): bool =
+  if (via == "publish") after.released == (if (before.released.includes(before.preview)) before.released else before.released.append(before.preview))
+  else after.released == before.released
+
+pure def stepRestoreOnlySelectsARelease(before: App, via: str, after: App): bool =
+  via == "restoreRelease" implies (before.released.includes(after.published) and
+    after.preview == before.preview and after.live == before.live and publishedAnswers(after))
+```
+
+### Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back
+
+The preview stays. The toast's Undo, and publishing again later, are
+Republish: the version that was stopped answers again. While that version is
+also a preview staff took down, it is not published again. Hosting stops
+publishing for the person when it cannot put up the version they published,
+went back to or published again, because that version was never kept or
+the upload is refused for about four minutes, so the App tab never shows a
+version as published that does not answer; publishing again tries once
+more.
+
+```quint
+pure def canStopPublishing(a: App, by: Sender): bool = mayBuild(by) and a.online and a.publishedDown == ""
+pure def stopPublishing(a: App, by: Sender): App = { ...a, online: false }
+
+pure def canRepublish(a: App, by: Sender): bool =
+  mayBuild(by) and a.published > 0 and not(a.online) and a.publishedDown == "" and
+  not(a.previewDown != "" and a.published == a.preview)
+pure def republish(a: App, by: Sender): App = { ...a, online: true }
+
+pure def stepRepublishingBringsBackTheSameVersion(before: App, via: str, after: App): bool =
+  via == "republish" implies (after.published == before.published and after.online)
+```
+
+### Only a person who may build changes what is published
+
+Nothing billing, review, checks or staff send changes the published
+version or whether it is online.
+
+```quint
+pure def stepOnlyABuilderPublishes(before: App, via: str, after: App): bool =
+  (after.published != before.published or after.online != before.online or after.previous != before.previous) implies
+    (via == "publish" or via == "goBack" or via == "restoreRelease" or via == "stopPublishing" or via == "republish")
+```
+
+### A version is published, a newer one replaces it, and the person goes back
+
+```quint
+pure def sometimesWentBack(a: App): bool = a.online and a.published > 0 and a.published < a.preview and a.previous == 0
+
+pure val eval_witness_sometimesWentBack = (
+  ("passMainChecks", "build-1/main-0", Owner), ("publish", Owner), ("passMainChecks", "build-1/main-0", Owner), ("publish", Editor),
+  ("goBack", Editor)
+)
+```
+
+### A published app is stopped and keeps its version
+
+```quint
+pure def sometimesStopped(a: App): bool = a.published > 0 and not(a.online)
+```
+
+## Story: Keep the app up
+
+> As a person with a published app, I want it to keep running when my calls
+> run out, and to know why when it does not, so that my users are not let
+> down by something I did not choose.
+
+### Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan
+
+Running out of calls pauses nothing.
+
+```quint
+pure def canPausePublished(a: App, by: Sender): bool = by == Billing and not(a.paused)
+pure def pausePublished(a: App, by: Sender): App = { ...a, paused: true }
+
+pure def canResumePublished(a: App, by: Sender): bool = by == Billing and a.paused
+pure def resumePublished(a: App, by: Sender): App = { ...a, paused: false }
+
+pure def stepOnlyBillingPauses(before: App, via: str, after: App): bool =
+  after.paused != before.paused implies (via == "pausePublished" or via == "resumePublished")
+
+pure def sometimesPaused(a: App): bool = a.paused and a.published > 0
+```
+
+### Deleting the project withdraws its preview and published app at once, and restoring it brings them back as they were
+
+Nothing else changes: the versions, what is published and whether it is
+online stay as they were, so a restore brings the app back at the same
+addresses.
+
+```quint
+pure def canWithdraw(a: App, by: Sender): bool = by == Projects and not(a.withdrawn)
+pure def withdraw(a: App, by: Sender): App = { ...a, withdrawn: true }
+
+pure def canBringBack(a: App, by: Sender): bool = by == Projects and a.withdrawn and not(a.gone)
+pure def bringBack(a: App, by: Sender): App = { ...a, withdrawn: false }
+
+pure def alwaysAWithdrawnAppAnswersNothing(a: App): bool =
+  a.withdrawn implies (not(previewAnswers(a)) and not(publishedAnswers(a)))
+
+pure def stepOnlyProjectsWithdraws(before: App, via: str, after: App): bool =
+  after.withdrawn != before.withdrawn implies (via == "withdraw" or via == "bringBack")
+
+pure def sometimesWithdrawnWhilePublished(a: App): bool = a.withdrawn and a.online
+```
+
+### Purging the project takes its preview and published app away for good
+
+Both stop for good and their addresses go: what ran them is deleted, and
+nothing brings them back.
+
+```quint
+pure def canForget(a: App, by: Sender): bool = by == Projects and a.withdrawn and not(a.gone)
+pure def forget(a: App, by: Sender): App = { ...a, gone: true }
+
+pure def alwaysAGoneAppStaysWithdrawn(a: App): bool = a.gone implies a.withdrawn
+
+pure def stepAGoneAppNeverComesBack(before: App, after: App): bool = before.gone implies after.gone
+
+pure def sometimesGone(a: App): bool = a.gone
+
+pure val eval_witness_sometimesGone = (("withdraw", Projects), ("forget", Projects))
+```
+
+### Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back
+
+The owner is told why by email and on the App tab, and cannot put it back. A published
+app taken down shows the takedown as its one status. A preview taken down
+here answers nobody, its owner included; the staff console sends this for a
+reported preview, and Review's takedown of the App preview part only for a
+reported shared link to it, which still opens for its owner. The reason is
+at most 500 characters.
+
+```quint
+pure def isDown(a: App, part: Part): bool = (if (part == ThePreview) a.previewDown else a.publishedDown) != ""
+pure def withDown(part: Part, why: str, a: App): App =
+  if (part == ThePreview) { ...a, previewDown: why } else { ...a, publishedDown: why }
+
+pure val whyValues = Set("it copies a shop", "")
+
+pure def canTakeDown(a: App, part: Part, why: str, by: Sender): bool = by == Staff and why != "" and not(isDown(a, part))
+pure def takeDown(a: App, part: Part, why: str, by: Sender): App = withDown(part, why, a)
+
+pure def canReinstate(a: App, part: Part, by: Sender): bool = by == Staff and isDown(a, part)
+pure def reinstate(a: App, part: Part, by: Sender): App = withDown(part, "", a)
+
+pure def stepOnlyStaffTakeDown(before: App, via: str, after: App): bool =
+  (after.previewDown != before.previewDown or after.publishedDown != before.publishedDown) implies
+    (via == "takeDown" or via == "reinstate")
+
+pure def sometimesTakenDown(a: App): bool = a.publishedDown != "" and a.published > 0
+```
+
+### Domains tells the app each time its domain moves, and hearing it changes nothing of the app
+
+A domain lives with every other domain, not with its app, so whoever has
+the app open hears through the app that its domain was connected, found,
+bought, registered, needs attention or was let go, and sees where it stands
+now without reloading.
+
+```quint
+pure def canHearDomain(a: App, by: Sender): bool = by == Domains
+pure def hearDomain(a: App, by: Sender): App = a
+
+pure def stepHearingADomainChangesNothing(before: App, via: str, after: App): bool =
+  via == "hearDomain" implies after == before
+```
+
+## Story: Wire and tool bindings for hosting
+
+> As the control plane, I want hosting's cross-area wires and tools declared
+> beside its machine, so that checks, publishing, billing's pauses and the
+> project's record are checked against the spec.
+
+### Hosting declares its cross-area wires and tools
+
+```quint
+import wire as W from "../kinds/wire"
+import tool as T from "../kinds/tool"
+
+pure val acceptChecksPassMainHosting: W::Wire = {
+  name: "checksPassMainHosting", side: W::Accept, from: "checks",
+  after: Set("runStage", "reuseStage"), to: "hosting",
+  does: "passMainChecks", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val emitHostingReadyBuilds: W::Wire = {
+  name: "hostingReadyBuilds", side: W::Emit, from: "hosting",
+  after: Set("goLive"), to: "builds",
+  does: "ready", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
+pure val emitHostingPromoteProjects: W::Wire = {
+  name: "hostingPromoteProjects", side: W::Emit, from: "hosting",
+  after: Set("publish"), to: "projects",
+  does: "deploy", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val acceptProjectsWithdrawHosting: W::Wire = {
+  name: "projectsWithdrawHosting", side: W::Accept, from: "projects",
+  after: Set("remove", "removeWithOrganization"),
+  to: "hosting", does: "withdraw", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val acceptProjectsForgetHosting: W::Wire = {
+  name: "projectsForgetHosting", side: W::Accept, from: "projects",
+  after: Set("purge"),
+  to: "hosting", does: "forget", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val acceptProjectsBringBackHosting: W::Wire = {
+  name: "projectsBringBackHosting", side: W::Accept, from: "projects",
+  after: Set("restore"),
+  to: "hosting", does: "bringBack", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val acceptReviewAudienceHosting: W::Wire = {
+  name: "reviewAudienceHosting", side: W::Accept, from: "review",
+  after: Set("choose", "invite", "inviteViewer", "uninvite", "uninviteViewer", "takeDown", "putBack"),
+  to: "hosting", does: "setAudience", as: "Review", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBillingPauseHosting: W::Wire = {
+  name: "billingPauseHosting", side: W::Accept, from: "billing",
+  after: Set("pauseApp"), to: "hosting", does: "pausePublished", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBillingResumeHosting: W::Wire = {
+  name: "billingResumeHosting", side: W::Accept, from: "billing",
+  after: Set("resumeApp"), to: "hosting", does: "resumePublished", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptDomainsMovedHosting: W::Wire = {
+  name: "domainsMovedHosting", side: W::Accept, from: "hosting__domains",
+  after: Set("connect", "seeRecord", "findProblem", "disconnect", "letGo", "buy", "priced", "unavailable", "paid", "unpaid", "registered", "failRegistration", "use", "setRenews", "remind", "renew", "renewAgain", "quoted", "notQuoted", "movedOut", "renewed", "failRenewal", "expire"),
+  to: "hosting", does: "hearDomain", as: "Domains", onRefused: W::Drop, machine: reflected
+}
+
+pure val toolReadHosting: T::Tool = {
+  name: "readHosting", fullName: "hosting_readHosting", does: T::Reads, as: Set(),
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolPublish: T::Tool = {
+  name: "publish", fullName: "hosting_publish", does: T::Sends("publish"),
+  as: Set("Owner", "Editor"), needs: "Build",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolGoBack: T::Tool = {
+  name: "goBack", fullName: "hosting_goBack", does: T::Sends("goBack"),
+  as: Set("Owner", "Editor"), needs: "Build",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolRestoreRelease: T::Tool = {
+  name: "restoreRelease", fullName: "hosting_restoreRelease", does: T::Sends("restoreRelease"),
+  as: Set("Owner", "Editor"), needs: "Build",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolDownloadSource: T::Tool = {
+  name: "downloadSource", fullName: "hosting_downloadSource", does: T::Reads,
+  as: Set(), needs: "Build", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolStopPublishing: T::Tool = {
+  name: "stopPublishing", fullName: "hosting_stopPublishing", does: T::Sends("stopPublishing"),
+  as: Set("Owner", "Editor"), needs: "Build",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolRepublish: T::Tool = {
+  name: "republish", fullName: "hosting_republish", does: T::Sends("republish"),
+  as: Set("Owner", "Editor"), needs: "Build",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolTakeDown: T::Tool = {
+  name: "takeDown", fullName: "hosting_takeDown", does: T::Sends("takeDown"),
+  as: Set("Staff"), needs: "Nothing",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolReinstate: T::Tool = {
+  name: "reinstate", fullName: "hosting_reinstate", does: T::Sends("reinstate"),
+  as: Set("Staff"), needs: "Nothing",
+  surfaces: Set(T::Web), machine: reflected
+}
+```

@@ -77,7 +77,10 @@ pure val fair_arrive = "weak"
 ### The leased container reports results for the revision it actually checked
 
 The report belongs to one accepted push. Restoring dependencies and verifying
-the project happen on that commit. The final stage also needs the built
+the project happen on that commit. Public GitHub submodules are checked out
+at the commit recorded in the parent repository without its credentials.
+When the workspace includes Eliza and declares its generation step, that
+step runs before the app dependencies build. The final stage also needs the built
 artifact uploaded. A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent
 stage results advance the run in order. If provisioning fails before any
@@ -200,6 +203,24 @@ pure def carries(s: Stage): Evidence =
 pure def alwaysOpenedWithWhatItsStageFound(r: Run): bool =
   if (r.opened) r.shows == carries(upNext(r)) and r.openedIn == placeFor(r.trigger)
   else r.shows == NoEvidence and r.openedIn == NotOpened
+```
+
+### Only failures in editable source can trigger a repair
+
+A failed type check, test, browser journey or preview build can send the
+agent back to the source. The check must have run. A missing import, a
+type mismatch or an ordinary failure of that stage qualifies. A reported
+problem with the build machine, network, time limit, report, artifact or
+locked project files only returns a diagnosis.
+
+```quint
+pure def canRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =
+  started and sourceFailure and (s == Types or s == Tests or s == Exploration or s == Preview)
+
+pure def lawRepairRequiresSourceFailure(s: Stage, started: bool, sourceFailure: bool): bool =
+  canRepairSource(s, started, sourceFailure) implies
+    (started and sourceFailure and s != Restore and s != Generate and s != Model and
+      s != Simulate and s != Replay and s != Proofs)
 ```
 
 ### A run finds each rule broken, held on traces or held by proof, and a rule it did not reach keeps its last finished state
@@ -605,6 +626,11 @@ pure val acceptBillingPauseChecks: W::Wire = {
   name: "billingPauseChecks", side: W::Accept, from: "billing",
   after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
+}
+pure val acceptProjectsImportChecks: W::Wire = {
+  name: "projectsImportChecks", side: W::Accept, from: "projects",
+  after: Set("provision"), to: "checks",
+  does: "arrive", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopChecks: W::Wire = {
   name: "projectsStopChecks", side: W::Accept, from: "projects",

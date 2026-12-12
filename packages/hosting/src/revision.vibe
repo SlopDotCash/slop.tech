@@ -37,6 +37,12 @@ const contentTypes = new Map([
   ["woff2", "font/woff2"],
   ["wasm", "application/wasm"],
   ["txt", "text/plain"],
+  ["md", "text/markdown"],
+  ["webmanifest", "application/manifest+json"],
+  ["avif", "image/avif"],
+  ["gif", "image/gif"],
+  ["mp4", "video/mp4"],
+  ["webm", "video/webm"],
 ])
 
 function assetType(path: string): string {
@@ -46,7 +52,8 @@ function assetType(path: string): string {
 async function upload(config: DispatchConfig, build: BuiltRevision): Promise<UploadedRevision> {
   const { revision, assets } = build
   const sorted = [...assets].sort((a, b) => a.path.localeCompare(b.path, "en"))
-  const hashes = await Promise.all(sorted.map(async (file) => [file.path, assetType(file.path), await sha256Hex(file.content)]))
+  const hashes: Array<[string, string, string]> = []
+  for (const file of sorted) hashes.push([file.path, assetType(file.path), await sha256Hex(file.content)])
   const content = `export default { async fetch(request, env) {
     const response = await env.ASSETS.fetch(request);
     const result = new Response(response.body, response);

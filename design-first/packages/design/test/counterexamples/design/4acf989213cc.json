@@ -1,0 +1,119 @@
+{
+  "origin": "journey \"Story: Undo, redo and restore\" / \"Undo shows the version the shown one was made from, and Redo brings back the one undone last\"",
+  "seed": 1,
+  "trace": [
+    [
+      "design",
+      {
+        "type": "applyTurn",
+        "turn": 2,
+        "change": {
+          "doc": {
+            "screens": [
+              {
+                "id": -1,
+                "name": "Home",
+                "page": "p1"
+              }
+            ],
+            "elements": [
+              {
+                "id": -2,
+                "screen": -1,
+                "inside": []
+              },
+              {
+                "id": -3,
+                "screen": -1,
+                "inside": [
+                  -2
+                ]
+              }
+            ],
+            "stories": [
+              {
+                "id": -4,
+                "title": "Book a table",
+                "purpose": "As a diner I want a table so that I can eat",
+                "behind": false,
+                "steps": [
+                  {
+                    "id": -5,
+                    "text": "Choose a time",
+                    "links": [
+                      -3
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "removed": [],
+          "fresh": 5,
+          "comments": [
+            1
+          ],
+          "base": 0
+        },
+        "by": "Chat"
+      }
+    ],
+    [
+      "design",
+      {
+        "type": "restore",
+        "revision": 0,
+        "doc": {
+          "screens": [
+            {
+              "id": 1,
+              "name": "Home",
+              "page": "p1"
+            }
+          ],
+          "elements": [
+            {
+              "id": 2,
+              "screen": 1,
+              "inside": []
+            },
+            {
+              "id": 3,
+              "screen": 1,
+              "inside": [
+                2
+              ]
+            }
+          ],
+          "stories": [
+            {
+              "id": 4,
+              "title": "Book a table",
+              "purpose": "As a diner I want a table so that I can eat",
+              "behind": false,
+              "steps": [
+                {
+                  "id": 5,
+                  "text": "Choose a time",
+                  "links": [
+                    3
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "by": "Person"
+      }
+    ],
+    [
+      "design",
+      {
+        "type": "editText",
+        "element": 2,
+        "page": "p1",
+        "by": "Person"
+      }
+    ]
+  ]
+}

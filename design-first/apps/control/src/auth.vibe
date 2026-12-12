@@ -1,0 +1,459 @@
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
+import { betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from "better-auth"
+import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
+import { getMigrations } from "better-auth/db/migration"
+import { genericOAuth, magicLink, type GenericOAuthConfig } from "better-auth/plugins"
+import { passkey } from "@better-auth/passkey"
+import { ids } from "@vc/kit"
+import type { ClockShape, Endpoints, PersonId } from "@vc/kit"
+
+export interface EmailDeliveryConfig {
+  readonly endpoint: string
+  readonly accountId: string
+  readonly token: string
+  readonly from: string
+}
+
+export interface TransactionalMail {
+  readonly to: string | ReadonlyArray<string>
+  readonly subject: string
+  readonly text: string
+  readonly html?: string
+  readonly idempotencyKey?: string
+}
+
+export interface EmailSendOutcome {
+  readonly id: string
+  readonly status: string
+  readonly delivered: ReadonlyArray<string>
+}
+
+export interface TurnstileConfig {
+  readonly endpoint: string
+  readonly secret: string
+}
+
+export interface TurnstileOutcome {
+  readonly success: boolean
+  readonly errorCodes: ReadonlyArray<string>
+  readonly hostname?: string
+}
+
+export interface AuthD1Statement {
+  readonly bind: (...values: ReadonlyArray<unknown>) => AuthD1Statement
+  readonly first: <T = Record<string, unknown>>(colName?: string) => Promise<T | null>
+  readonly run: () => Promise<unknown>
+}
+
+export interface AuthD1Database {
+  readonly prepare: (query: string) => AuthD1Statement
+}
+
+function isAuthD1(value: unknown): value is AuthD1Database {
+  return typeof value === "object" && value !== null
+    && "prepare" in value && typeof (value as { readonly prepare?: unknown }).prepare === "function"
+}
+
+export interface SocialOAuthSecrets {
+  readonly googleClientId?: string
+  readonly googleClientSecret?: string
+  readonly appleClientId?: string
+  readonly appleClientSecret?: string
+}
+
+export interface EmailRateLimitConfig {
+  readonly windowMs: number
+  readonly max: number
+}
+
+export interface AuthSetup {
+  readonly database: BetterAuthOptions["database"]
+  readonly origin: string
+  readonly secret: string
+  readonly clock: ClockShape
+  readonly sendMagicLink?: (mail: { readonly email: string; readonly url: string }) => Promise<void>
+  readonly endpoints?: Partial<Endpoints>
+  readonly secrets?: Readonly<Record<string, string>>
+  readonly emailRateLimit?: EmailRateLimitConfig
+  readonly turnstile?: TurnstileConfig
+  readonly social?: SocialOAuthSecrets
+  readonly welcome?: (person: PersonId) => Promise<void>
+  readonly invitees?: Invitees
+}
+
+export interface Invitees {
+  readonly personFor: (email: string) => Promise<PersonId>
+  readonly held: (person: PersonId) => Promise<boolean>
+  readonly reserved: (email: string) => Promise<PersonId | undefined>
+  readonly claimed: (email: string) => Promise<void>
+}
+
+export async function ensureInviteeTable(db: AuthD1Database) {
+  await db.prepare("CREATE TABLE IF NOT EXISTS invited_people (email TEXT PRIMARY KEY, person TEXT NOT NULL)").run()
+}
+
+export function d1Invitees(db: AuthD1Database): Invitees {
+  let ready: Promise<void> | undefined = undefined
+  const init = () => (ready ??= ensureInviteeTable(db))
+  const reserved = async (email: string) => {
+    await init()
+    const row = await db.prepare("SELECT person FROM invited_people WHERE email = ?").bind(email).first<{ readonly person: string }>()
+    return row === null ? undefined : (row.person as PersonId)
+  }
+  const accountOf = async (email: string) =>
+    (await db.prepare('SELECT id FROM "user" WHERE email = ?').bind(email).first<{ readonly id: string }>())?.id as PersonId | undefined
+  const claimed = async (email: string) => {
+    await init()
+    await db.prepare("DELETE FROM invited_people WHERE email = ?").bind(email).run()
+  }
+  return {
+    personFor: async (email) => {
+      const account = await accountOf(email)
+      if (account !== undefined) return account
+      await init()
+      await db.prepare("INSERT OR IGNORE INTO invited_people (email, person) VALUES (?, ?)").bind(email, ids.make("PersonId")).run()
+      const madeMeanwhile = await accountOf(email)
+      if (madeMeanwhile !== undefined) {
+        await claimed(email)
+        return madeMeanwhile
+      }
+      const held = await reserved(email)
+      if (held === undefined) throw new Error(`no person is held for an invited address`)
+      return held
+    },
+    held: async (person) => {
+      await init()
+      const row = await db.prepare('SELECT 1 AS held FROM "user" WHERE id = ? UNION ALL SELECT 1 AS held FROM invited_people WHERE person = ? LIMIT 1').bind(person, person).first()
+      return row !== null
+    },
+    reserved,
+    claimed,
+  }
+}
+
+function invitedAccounts(invitees: Invitees | undefined): NonNullable<BetterAuthOptions["databaseHooks"]>["user"] {
+  if (invitees === undefined) return undefined
+  return {
+    create: {
+      before: async (user) => {
+        const person = await invitees.reserved(user.email.toLowerCase())
+        return person === undefined ? undefined : { data: { ...user, id: person } }
+      },
+      after: async (user) => invitees.claimed(user.email.toLowerCase()),
+    },
+  }
+}
+
+export error AuthMisconfigured { cause: unknown }
+
+export const sessionCookiePrefix = "__Host-slop"
+
+export const authPaths = {
+  base: "/auth",
+} as const
+
+effect function postJson(url: string, body: unknown, headers: Record<string, string>) {
+  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
+  for (const [k, v] of Object.entries(headers)) req = HttpClientRequest.setHeader(req, k, v)
+  const response = try HttpClient.execute(req)
+  const parsed = response.json catch () => undefined
+  return { status: response.status, body: parsed }
+}
+
+export async function sendTransactionalEmail(config: EmailDeliveryConfig, mail: TransactionalMail): Promise<EmailSendOutcome> {
+  const base = config.endpoint.replace(/\/+$/, "")
+  const url = `${base}/client/v4/accounts/${encodeURIComponent(config.accountId)}/email/send`
+  const headers: Record<string, string> = { authorization: `Bearer ${config.token}` }
+  if (mail.idempotencyKey !== undefined) headers["idempotency-key"] = mail.idempotencyKey
+  const payload = {
+    from: config.from,
+    to: Array.isArray(mail.to) ? mail.to : [mail.to],
+    subject: mail.subject,
+    text: mail.text,
+    ...(mail.html !== undefined ? { html: mail.html } : {}),
+  }
+  const reply = await Effect.runPromise(Effect.provide(postJson(url, payload, headers), FetchHttpClient.layer))
+  const parsed = reply.body as {
+    readonly success?: boolean
+    readonly result?: EmailSendOutcome
+    readonly errors?: ReadonlyArray<{ readonly message?: string }>
+  } | undefined
+  if (reply.status < 200 || reply.status >= 300 || parsed?.success !== true || parsed.result === undefined) {
+    const reason = parsed?.errors?.[0]?.message ?? `HTTP ${reply.status}`
+    throw new Error(`transactional email delivery failed: ${reason}`)
+  }
+  return parsed.result
+}
+
+export async function verifyTurnstile(config: TurnstileConfig, token: string, remoteip?: string): Promise<TurnstileOutcome> {
+  const base = config.endpoint.replace(/\/+$/, "")
+  const payload = { secret: config.secret, response: token, ...(remoteip !== undefined ? { remoteip } : {}) }
+  const reply = await Effect.runPromise(
+    Effect.provide(postJson(`${base}/turnstile/v0/siteverify`, payload, {}), FetchHttpClient.layer).pipe(
+      Effect.catch(() => succeed({ status: 500, body: undefined })),
+    ),
+  )
+  const parsed = reply.body as {
+    readonly success?: boolean
+    readonly "error-codes"?: ReadonlyArray<string>
+    readonly hostname?: string
+  } | undefined
+  if (reply.status < 200 || reply.status >= 300 || parsed === undefined) {
+    return { success: false, errorCodes: ["internal-error"] }
+  }
+  return {
+    success: parsed.success === true,
+    errorCodes: parsed["error-codes"] ?? [],
+    hostname: parsed.hostname,
+  }
+}
+
+export function emailConfigFrom(endpoints?: Partial<Endpoints>, secrets?: Readonly<Record<string, string>>): EmailDeliveryConfig | undefined {
+  const endpoint = endpoints?.email ?? ""
+  if (endpoint === "") return undefined
+  const token = secrets?.CF_EMAIL_TOKEN ?? secrets?.CF_API_TOKEN ?? secrets?.EMAIL_API_TOKEN ?? ""
+  const accountId = secrets?.CF_ACCOUNT_ID ?? "00000000000000000000000000000001"
+  const from = secrets?.EMAIL_FROM ?? "slop.tech <auth@slop.tech>"
+  if (token === "") return undefined
+  return { endpoint, accountId, token, from }
+}
+
+export function turnstileConfigFrom(endpoints?: Partial<Endpoints>, secrets?: Readonly<Record<string, string>>): TurnstileConfig | undefined {
+  const endpoint = endpoints?.turnstile ?? ""
+  const secret = secrets?.TURNSTILE_SECRET ?? ""
+  if (endpoint === "" || secret === "") return undefined
+  return { endpoint, secret }
+}
+
+function socialSecretsFrom(secrets?: Readonly<Record<string, string>>, override?: SocialOAuthSecrets): SocialOAuthSecrets {
+  return {
+    googleClientId: override?.googleClientId ?? secrets?.GOOGLE_CLIENT_ID,
+    googleClientSecret: override?.googleClientSecret ?? secrets?.GOOGLE_CLIENT_SECRET,
+    appleClientId: override?.appleClientId ?? secrets?.APPLE_CLIENT_ID,
+    appleClientSecret: override?.appleClientSecret ?? secrets?.APPLE_CLIENT_SECRET,
+  }
+}
+
+function magicLinkSenderOf(setup: AuthSetup): (mail: { readonly email: string; readonly url: string }) => Promise<void> {
+  if (setup.sendMagicLink !== undefined) return setup.sendMagicLink
+  const emailCfg = emailConfigFrom(setup.endpoints, setup.secrets)
+  if (emailCfg !== undefined) {
+    return async ({ email, url }) => {
+      await sendTransactionalEmail(emailCfg, {
+        to: email,
+        subject: "Sign in to slop.tech",
+        text: `Use this one-time link to sign in to slop.tech:\n\n${url}\n`,
+        html: `<p>Use this one-time link to sign in to slop.tech:</p><p><a href="${url}">Sign in to slop.tech</a></p>`,
+      })
+    }
+  }
+  return () => Promise.reject(new APIError("INTERNAL_SERVER_ERROR", { message: "transactional email endpoint is not configured" }))
+}
+
+const passkeyFreshMs = 5 * 60 * 1000
+const passkeySignIn = "/passkey/verify-authentication"
+const passkeyChanges: ReadonlySet<string> = new Set(["/passkey/generate-register-options", "/passkey/verify-registration", "/passkey/delete-passkey"])
+
+function presentedAt(session: object) {
+  return "passkeyAt" in session && typeof session.passkeyAt === "number" ? session.passkeyAt : undefined
+}
+
+function passkeysNeedAPasskey(clock: ClockShape) {
+  const now = () => Effect.runPromise(clock.now)
+  return {
+    id: "passkeys-need-a-passkey",
+    schema: { session: { fields: { passkeyAt: { type: "number", required: false, input: false } } } },
+    init: () => ({
+      options: {
+        databaseHooks: {
+          session: { create: { before: async (session, context) => (context?.path === passkeySignIn ? { data: { ...session, passkeyAt: await now() } } : undefined) } },
+        },
+      },
+    }),
+    hooks: {
+      before: [{
+        matcher: (context) => passkeyChanges.has(context.path ?? ""),
+        handler: createAuthMiddleware(async (context) => {
+          const signedIn = await getSessionFromCtx(context)
+          if (signedIn === null) return
+          const held = await context.context.adapter.count({ model: "passkey", where: [{ field: "userId", value: signedIn.user.id }] })
+          const at = presentedAt(signedIn.session)
+          if (held === 0 || (at !== undefined && (await now()) - at <= passkeyFreshMs)) return
+          throw new APIError("FORBIDDEN", { message: "adding or removing a passkey needs a passkey you already have, presented in the last five minutes" })
+        }),
+      }],
+    },
+  } satisfies BetterAuthPlugin
+}
+
+const turnstileProtected: ReadonlySet<string> = new Set(["/sign-in/magic-link", "/sign-up/email"])
+
+function turnstileGuard(config: TurnstileConfig) {
+  return {
+    id: "turnstile-guard",
+    hooks: {
+      before: [{
+        matcher: (context) => turnstileProtected.has(context.path ?? ""),
+        handler: createAuthMiddleware(async (context) => {
+          const body = (typeof context.body === "object" && context.body !== null ? context.body : {}) as Record<string, unknown>
+          const fromHeader = context.headers?.get("cf-turnstile-response") ?? undefined
+          const fromBody = typeof body.turnstileToken === "string"
+            ? body.turnstileToken
+            : typeof body.cfTurnstileResponse === "string"
+              ? body.cfTurnstileResponse
+              : undefined
+          const token = fromHeader ?? fromBody
+          if (token === undefined || token === "") {
+            throw new APIError("FORBIDDEN", { message: "human verification failed: missing Turnstile token" })
+          }
+          const remoteip = context.headers?.get("cf-connecting-ip") ?? undefined
+          const verdict = await verifyTurnstile(config, token, remoteip)
+          if (!verdict.success) {
+            throw new APIError("FORBIDDEN", { message: `human verification failed: ${verdict.errorCodes.join(", ") || "invalid-input-response"}` })
+          }
+        }),
+      }],
+    },
+  } satisfies BetterAuthPlugin
+}
+
+const defaultEmailRateLimit: EmailRateLimitConfig = { windowMs: 10 * 60 * 1000, max: 10 }
+
+function magicLinkEmailRateLimit(clock: ClockShape, limit: EmailRateLimitConfig) {
+  const hits = new Map<string, Array<number>>()
+  return {
+    id: "magic-link-email-rate-limit",
+    hooks: {
+      before: [{
+        matcher: (context) => context.path === "/sign-in/magic-link",
+        handler: createAuthMiddleware(async (context) => {
+          const body = (typeof context.body === "object" && context.body !== null ? context.body : {}) as Record<string, unknown>
+          const rawEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
+          if (rawEmail === "") return
+          const now = await Effect.runPromise(clock.now)
+          const cutoff = now - limit.windowMs
+          const recent = (hits.get(rawEmail) ?? []).filter((at) => at > cutoff)
+          if (recent.length >= limit.max) {
+            hits.set(rawEmail, recent)
+            throw new APIError("TOO_MANY_REQUESTS", { message: "too many sign-in links requested for this email address; wait a few minutes before trying again" })
+          }
+          recent.push(now)
+          hits.set(rawEmail, recent)
+        }),
+      }],
+    },
+  } satisfies BetterAuthPlugin
+}
+
+function buildGenericOAuthConfigs(oauthBase: string, social: SocialOAuthSecrets): Array<GenericOAuthConfig> {
+  const base = oauthBase.replace(/\/+$/, "")
+  const configs: Array<GenericOAuthConfig> = []
+  if (social.googleClientId && social.googleClientSecret) {
+    configs.push({
+      providerId: "google",
+      clientId: social.googleClientId,
+      clientSecret: social.googleClientSecret,
+      discoveryUrl: `${base}/google/.well-known/openid-configuration`,
+      authorizationUrl: `${base}/google/o/oauth2/v2/auth`,
+      tokenUrl: `${base}/google/token`,
+      userInfoUrl: `${base}/google/v1/userinfo`,
+      scopes: ["openid", "profile", "email"],
+      pkce: true,
+    })
+  }
+  if (social.appleClientId && social.appleClientSecret) {
+    configs.push({
+      providerId: "apple",
+      clientId: social.appleClientId,
+      clientSecret: social.appleClientSecret,
+      discoveryUrl: `${base}/apple/.well-known/openid-configuration`,
+      authorizationUrl: `${base}/apple/auth/authorize`,
+      tokenUrl: `${base}/apple/auth/token`,
+      scopes: ["openid", "name", "email"],
+      pkce: true,
+    })
+  }
+  return configs
+}
+
+function nativeSocialProviders(social: SocialOAuthSecrets): BetterAuthOptions["socialProviders"] {
+  const providers: NonNullable<BetterAuthOptions["socialProviders"]> = {}
+  if (social.googleClientId && social.googleClientSecret) {
+    providers.google = { clientId: social.googleClientId, clientSecret: social.googleClientSecret }
+  }
+  if (social.appleClientId && social.appleClientSecret) {
+    providers.apple = { clientId: social.appleClientId, clientSecret: social.appleClientSecret }
+  }
+  return Object.keys(providers).length > 0 ? providers : undefined
+}
+
+const minuteS = 60
+
+export const signInLimits = {
+  "/sign-in/magic-link": { window: 10 * minuteS, max: 5 },
+} as const
+
+function options(setup: AuthSetup, invitees: Invitees | undefined) {
+  const sendMagicLink = magicLinkSenderOf(setup)
+  const turnstileCfg = setup.turnstile ?? turnstileConfigFrom(setup.endpoints, setup.secrets)
+  const social = socialSecretsFrom(setup.secrets, setup.social)
+  const oauthEndpoint = setup.endpoints?.oauth ?? ""
+  const genericConfigs = oauthEndpoint !== "" ? buildGenericOAuthConfigs(oauthEndpoint, social) : []
+  const extraPlugins: Array<BetterAuthPlugin> = []
+  if (turnstileCfg !== undefined) extraPlugins.push(turnstileGuard(turnstileCfg))
+  extraPlugins.push(magicLinkEmailRateLimit(setup.clock, setup.emailRateLimit ?? defaultEmailRateLimit))
+  if (genericConfigs.length > 0) extraPlugins.push(genericOAuth({ config: genericConfigs }))
+  const nativeSocial = oauthEndpoint === "" ? nativeSocialProviders(social) : undefined
+
+  return {
+    appName: "slop.tech",
+    baseURL: setup.origin,
+    basePath: authPaths.base,
+    secret: setup.secret,
+    database: setup.database,
+    trustedOrigins: [setup.origin],
+    rateLimit: { enabled: true, storage: "database", customRules: signInLimits },
+    advanced: {
+      useSecureCookies: false,
+      cookiePrefix: sessionCookiePrefix,
+      defaultCookieAttributes: { secure: true, path: "/", sameSite: "lax", httpOnly: true },
+      ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
+      database: { generateId: ({ model }) => ids.make(model === "user" ? "PersonId" : model) },
+    },
+    databaseHooks: {
+      user: invitedAccounts(invitees),
+      session: { create: { after: async (session) => setup.welcome?.(session.userId as PersonId) } },
+    },
+    ...(nativeSocial !== undefined ? { socialProviders: nativeSocial } : {}),
+    plugins: [
+      passkey({ rpID: new URL(setup.origin).hostname, rpName: "slop.tech", origin: setup.origin }),
+      passkeysNeedAPasskey(setup.clock),
+      magicLink({ storeToken: "hashed", sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
+      ...extraPlugins,
+    ],
+  } satisfies BetterAuthOptions
+}
+
+export effect function makeAuth(setup: AuthSetup) {
+  const invitees = setup.invitees ?? (isAuthD1(setup.database) ? d1Invitees(setup.database) : undefined)
+  return try Effect.try({
+    try: () => betterAuth(options(setup, invitees)),
+    catch: (cause) => new AuthMisconfigured({ cause }),
+  })
+}
+
+export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
+  const migrations = await getMigrations(auth.options)
+  await migrations.runMigrations()
+  if (db === undefined) return
+  await ensureInviteeTable(db)
+  await db.prepare("DROP TABLE IF EXISTS passkey_step_ups").run()
+}
+
+export type Auth = Effect.Success<ReturnType<typeof makeAuth>>
+
+export async function forgetPerson(auth: Auth, person: string) {
+  const context = await auth.$context
+  await context.adapter.deleteMany({ model: "passkey", where: [{ field: "userId", value: person }] })
+  await context.internalAdapter.deleteUser(person)
+}

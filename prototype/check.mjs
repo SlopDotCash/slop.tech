@@ -9,11 +9,11 @@ const flag = (name) => args.includes(name);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
 const from = option("--from", root);
 const out = option("--out", join(from, ".shots"));
-const ROUTES = ["home", "pricing", "signin", "start", "connect", "projects", "chat", "prd", "design", "review", "ship", "settings", "agents", "usage", "team", "prefs", "admin", "settings/delete"];
+const ROUTES = ["home", "pricing", "signin", "start", "connect", "projects", "chat", "prd", "prd/booking", "design", "build", "review", "ship", "settings", "agents", "usage", "team", "prefs", "admin", "settings/delete"];
 const ALIASES = { specs: "prd", runs: "chat", containers: "settings/machines", cache: "settings/machines", repo: "settings/code" };
 const named = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--out" && args[i - 1] !== "--from");
 const routes = named.length ? named : ROUTES;
-const sizes = flag("--phone") ? [["phone", 400, 800]] : flag("--desktop") ? [["desktop", 1360, 850]] : [["desktop", 1360, 850], ["phone", 400, 800]];
+const sizes = flag("--phone") ? [["phone", 400, 800]] : flag("--desktop") ? [["desktop", 1360, 850]] : [["desktop", 1360, 850], ["tablet", 820, 1024], ["phone", 400, 800]];
 const themes = flag("--dark") ? ["dark"] : flag("--both") ? ["light", "dark"] : ["light"];
 
 mkdirSync(out, { recursive: true });

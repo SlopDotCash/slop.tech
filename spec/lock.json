@@ -1267,7 +1267,7 @@
         "56771275086a"
       ],
       "Story: Talk to one chat per project / A thread is not started, working, waiting on me, ready for review or done": [
-        "a7472f0ad1c3",
+        "8f369178fbbe",
         "4d2fa0d50da3"
       ],
       "Story: Talk to one chat per project / Only the person switches the composer between Plan and Build": [
@@ -1422,7 +1422,7 @@
         "08a75e89b8d0"
       ],
       "Story: Decide what waits on me / Failing checks send a thread back to work, and an agent starts on it": [
-        "c6a38997de9c",
+        "7cac21fa53e0",
         "9aa3c5a2554e",
         "39d527e405bc"
       ],
@@ -1550,7 +1550,7 @@
         "5262a0f7eafb"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "22d5739e38f6",
+        "750c059f94d1",
         "7cf76abaeaed",
         "803c5123d5f9"
       ],
@@ -1707,7 +1707,7 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "859efaf31999",
-        "e13296882dcb",
+        "7f8d26ddf693",
         "678a048cc563"
       ]
     },
@@ -2834,7 +2834,7 @@
         "b5f60a17fc9b"
       ],
       "## Story: Edit the PRD and keep the specs in step": [
-        "0542f5c7a117"
+        "39b730868968"
       ],
       "Story: Edit the PRD and keep the specs in step / A section links to each story that implements it, and each link remembers the versions at which its two ends last agreed": [
         "0e0148187008",
@@ -2964,7 +2964,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "b97b011fd97c"
+        "a5a10b58701d"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
@@ -2977,7 +2977,7 @@
         "9baa2856be02"
       ],
       "Story: Start a project from a prompt / A builder creates a project from a name, a prompt or an existing repository, and nothing else is asked": [
-        "a7c268495408",
+        "e699232d602e",
         "b98dab6700d9",
         "9baa2856be02"
       ],
@@ -3119,7 +3119,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "92b5598414a4",
+        "6516c15fcf9f",
         "678a048cc563"
       ]
     },

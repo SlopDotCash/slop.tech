@@ -1,0 +1,77 @@
+// spec/web/index.md, "A prompt typed on Home is kept until it makes a project or the person lets it go"; spec/web/index.md, "The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import { decodeState, initial, Machine, machineOver } from "../gen/web.effect.vibe"
+import type { Web } from "../gen/web.effect.vibe"
+import { awayLayer } from "./account.vibe"
+import { chatViews } from "./chat.vibe"
+import { designViews } from "./design.vibe"
+import { makeHttpLists } from "./lists.vibe"
+import { nativeTransport } from "./native.vibe"
+import { type HttpSessionOptions, makeHttpSession } from "./session.vibe"
+import { Transport } from "@vc/kit"
+import { linkVisited, supportHere } from "./location.ts"
+import { type HttpOptions, httpTransport } from "./transport.vibe"
+
+const machineKey = "slop.web"
+
+schema Kept {
+  readonly kept: string
+  readonly making: string
+  readonly switched?: boolean
+  readonly visitor?: string
+}
+
+const keptOf = Schema.decodeUnknownOption(Schema.fromJsonString(Kept))
+
+export const workspaceMachine = Layer.effect(Machine, effect {
+  const store = try KeyValueStore.KeyValueStore
+  let tab: Web = initial
+  const load = () => effect {
+    const raw = store.get(machineKey) catch () => undefined
+    const kept = raw === undefined ? undefined : Option.getOrUndefined(keptOf(raw))
+    const merged = kept === undefined ? { ...tab, kept: "", making: "" } : { ...tab, kept: kept.kept, making: kept.making, switched: tab.switched || (kept.switched ?? false), visitor: tab.visitor === "" ? (kept.visitor ?? "") : tab.visitor }
+    const decoded = decodeState(merged) catch () => tab
+    return decoded
+  }
+  const keep = (next: Web) => effect {
+    tab = next
+    try orDie(store.set(machineKey, JSON.stringify({ kept: next.kept, making: next.making, switched: next.switched, ...(next.visitor === "" ? {} : { visitor: next.visitor }) })))
+  }
+  return try machineOver(load, keep)
+})
+
+export const toWorkspace = (input: unknown) => Machine.use((machine) => machine.receive(input))
+export const workspaceNow = Machine.use((machine) => machine.get())
+
+export type AppOptions = HttpOptions & Pick<HttpSessionOptions, "getAssertion" | "makeCredential"> & { readonly storage: () => Storage; readonly redirect?: (url: string) => void }
+
+const visitingTransport = (options: HttpOptions) => Layer.effect(Transport, effect {
+  const machine = try Machine
+  const visiting = effect {
+    const link = try sync(linkVisited)
+    const web = try machine.get()
+    return link === undefined ? undefined : { link, name: web.visitor }
+  }
+  return httpTransport({ ...options, visiting, supporting: sync(supportHere) })
+})
+
+export function appLayer(options: AppOptions) {
+  const machine = Layer.provide(workspaceMachine, KeyValueStore.layerStorage(options.storage))
+  return Layer.mergeAll(
+    makeHttpSession(options),
+    nativeTransport(options),
+    awayLayer(options.redirect),
+    makeHttpLists({ ...options, supporting: sync(supportHere) }),
+    designViews,
+    chatViews,
+    Layer.provideMerge(visitingTransport(options), machine),
+  )
+}
+
+export function appRuntime(options: AppOptions) {
+  return ManagedRuntime.make(appLayer(options))
+}
+
+export type AppRuntime = ReturnType<typeof appRuntime>
+
+export type AppServices = Layer.Success<ReturnType<typeof appLayer>>

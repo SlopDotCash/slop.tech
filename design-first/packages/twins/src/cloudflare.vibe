@@ -1,0 +1,1384 @@
+import type { Controls, Twin } from "./twin.vibe"
+import { type FormPart, type Json, base64, bearer, bodyBytes, bodyJson, discard, formParts, fromBase64, header, iso, parseJson, query, randomToken, refusals, reply, scratchDir, segments, sha256Hex, utf8, writeTree, lifetimeOf } from "./boat.vibe"
+
+module node {
+  import { spawn } from "node:child_process"
+  import { realpathSync } from "node:fs"
+  import { createRequire } from "node:module"
+  import { join } from "node:path"
+  import { createServer, connect } from "node:net"
+
+  export interface Workerd {
+    readonly binary: string
+    readonly newestDate: string
+  }
+
+  export function workerd(): Workerd {
+    const workspace = createRequire(join(process.cwd(), "workspace.js"))
+    const toolchain = createRequire(realpathSync(workspace.resolve("@alchemy.run/cloudflare/package.json")))
+    const runtime = createRequire(realpathSync(toolchain.resolve("@alchemy.run/cloudflare-runtime/package.json")))
+    const found = runtime("workerd") as { readonly default: string; readonly compatibilityDate: string }
+    return { binary: found.default, newestDate: found.compatibilityDate }
+  }
+
+  export function freePort(): Promise<number> {
+    return new Promise((resolve) => {
+      const server = createServer()
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address()
+        const port = typeof address === "object" && address !== null ? address.port : 0
+        server.close(() => resolve(port))
+      })
+    })
+  }
+
+  export function answers(port: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const socket = connect(port, "127.0.0.1")
+      socket.once("connect", () => {
+        socket.destroy()
+        resolve(true)
+      })
+      socket.once("error", () => resolve(false))
+    })
+  }
+
+  export interface Runtime {
+    readonly port: number
+    readonly state: { log: string; exited: boolean }
+    readonly kill: () => void
+  }
+
+  const watchdog = `"$0" "$@" & w=$!; trap 'kill -9 $w 2>/dev/null' EXIT; while kill -0 $w 2>/dev/null && kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; kill -9 $w 2>/dev/null; wait $w`
+
+  /** @throws {never} */
+  export function serve(binary: string, dir: string, port: number): Runtime {
+    const child = spawn("sh", ["-c", watchdog, binary, "serve", "config.capnp", "--experimental"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"], detached: true })
+    const state = { log: "", exited: false }
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { state.log += chunk })
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { state.log += chunk })
+    child.on("exit", () => { state.exited = true })
+    child.on("error", (error) => {
+      state.log += String(error)
+      state.exited = true
+    })
+    const kill = () => {
+      if (child.pid === undefined || state.exited) return
+      try {
+        process.kill(-child.pid, "SIGKILL")
+      } catch {
+        child.kill("SIGKILL")
+      }
+    }
+    return { port, state, kill }
+  }
+
+  /** @throws {never} */
+  export function unstarted(log: string): Runtime {
+    return { port: 0, state: { log, exited: true }, kill: () => {} }
+  }
+
+  /** @throws {never} */
+  export function halt(runtime: Runtime | undefined): void {
+    runtime?.kill()
+  }
+
+  export interface Forwarded {
+    readonly status: number
+    readonly headers: ReadonlyArray<readonly [string, string]>
+    readonly body: Uint8Array
+  }
+
+  export async function forward(url: string, method: string, headers: Readonly<Record<string, string>>, body: Uint8Array): Promise<Forwarded> {
+    const response = await fetch(url, { method, headers, body: method === "GET" || method === "HEAD" ? undefined : body, redirect: "manual" })
+    return { status: response.status, headers: [...response.headers.entries()].filter(([name]) => name !== "content-encoding" && name !== "content-length" && name !== "transfer-encoding"), body: new Uint8Array(await response.arrayBuffer()) }
+  }
+
+  /** @throws {never} */
+  export function extractExportedClasses(code: string): ReadonlyArray<string> {
+    const found = new Set<string>()
+    for (const match of code.matchAll(/export\s+(?:default\s+)?class\s+(\w+)/g)) {
+      if (match[1] !== undefined) found.add(match[1])
+    }
+    for (const match of code.matchAll(/export\s*\{([^}]+)\}/g)) {
+      const inner = match[1] ?? ""
+      for (const piece of inner.split(",")) {
+        const trimmed = piece.trim()
+        if (trimmed === "") continue
+        const parts = trimmed.split(/\s+as\s+/)
+        const exported = (parts[1] ?? parts[0] ?? "").trim()
+        if (/^\w+$/.test(exported)) found.add(exported)
+      }
+    }
+    return [...found]
+  }
+}
+import { answers, extractExportedClasses, forward, freePort, halt, serve, unstarted, workerd } from node
+import type { Runtime, Workerd } from node
+
+const workerName = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/
+export const identifier = /^[A-Za-z0-9_-]{1,64}$/
+const dnsTypes = new Set(["A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA", "PTR", "HTTPS", "SVCB"])
+
+export const cloudflareRateLimit = { requests: 1200, windowMs: 5 * 60 * 1000 } as const
+
+interface Module {
+  readonly name: string
+  readonly type: string
+  readonly bytes: Uint8Array
+}
+
+interface Asset {
+  readonly hash: string
+  readonly size: number
+}
+
+interface Stored {
+  readonly bytes: Uint8Array
+  readonly type: string
+}
+
+interface ScriptVersion {
+  readonly id: string
+  readonly number: number
+  readonly modules: ReadonlyArray<Module>
+  readonly main: string
+  readonly compatibilityDate: string
+  readonly compatibilityFlags: ReadonlyArray<string>
+  readonly bindings: ReadonlyArray<Json>
+  readonly keyValueClasses: ReadonlyArray<string>
+  readonly assets: Readonly<Record<string, Asset>>
+  readonly assetConfig: Json
+  readonly tags: ReadonlyArray<string>
+  readonly etag: string
+  readonly exportedClasses: ReadonlyArray<string>
+  readonly migratedClasses: ReadonlyArray<string>
+  readonly migrationTag: string | undefined
+  readonly createdOn: number
+  readonly message: string | null
+}
+
+interface Deployment {
+  readonly id: string
+  readonly strategy: "percentage"
+  readonly versions: ReadonlyArray<{ readonly version_id: string; readonly percentage: number }>
+  readonly createdOn: number
+  readonly annotations: Json
+}
+
+interface Script {
+  readonly account: string
+  readonly namespace: string
+  readonly name: string
+  readonly durableDir: string
+  modules: ReadonlyArray<Module>
+  main: string
+  compatibilityDate: string
+  compatibilityFlags: ReadonlyArray<string>
+  bindings: ReadonlyArray<Json>
+  keyValueClasses: ReadonlyArray<string>
+  assets: Readonly<Record<string, Asset>>
+  assetConfig: Json
+  tags: ReadonlyArray<string>
+  etag: string
+  exportedClasses: ReadonlyArray<string>
+  migratedClasses: ReadonlyArray<string>
+  migrationTag: string | undefined
+  readonly secrets: Map<string, string>
+  readonly versions: Array<ScriptVersion>
+  readonly deployments: Array<Deployment>
+  activeVersionId: string
+  readonly createdOn: number
+  modifiedOn: number
+  runtime: Runtime | undefined
+  ready: Deferred.Deferred<Runtime> | undefined
+}
+
+interface Session {
+  readonly account: string
+  readonly scriptName: string
+  readonly manifest: Readonly<Record<string, Asset>>
+  readonly pending: Set<string>
+}
+
+interface Completion {
+  readonly account: string
+  readonly scriptName: string
+  readonly manifest: Readonly<Record<string, Asset>>
+}
+
+interface Hostname {
+  readonly id: string
+  readonly zone: string
+  readonly hostname: string
+  readonly createdAt: number
+  readonly ssl: Json
+  customOrigin: string | null
+  metadata: Json
+  active: boolean
+  moved: boolean
+}
+
+interface Zone {
+  readonly id: string
+  readonly name: string
+  readonly account: string
+  readonly status: string
+  readonly createdOn: number
+  readonly customMetadata: boolean
+}
+
+interface DnsRecord {
+  readonly id: string
+  readonly zone: string
+  type: string
+  name: string
+  content: string
+  ttl: number
+  proxied: boolean
+  comment: string | null
+  readonly createdOn: number
+  modifiedOn: number
+}
+
+interface HyperdriveConfig {
+  readonly id: string
+  readonly account: string
+  name: string
+  origin: Json
+  caching: Json
+  readonly createdOn: number
+  modifiedOn: number
+}
+
+interface KvEntry {
+  readonly value: Uint8Array
+  readonly contentType: string
+  readonly expiration: number | null
+  readonly metadata: Json | null
+}
+
+interface KvNamespace {
+  readonly id: string
+  readonly account: string
+  readonly title: string
+  readonly createdOn: number
+  readonly entries: Map<string, KvEntry>
+}
+
+interface D1Bookmark {
+  readonly bookmark: string
+  readonly timestamp: number
+  readonly sql: string
+}
+
+interface D1Database {
+  readonly uuid: string
+  readonly account: string
+  readonly name: string
+  readonly createdAt: number
+  sql: string
+  currentBookmark: string
+  readonly bookmarks: Array<D1Bookmark>
+}
+
+interface Invocation {
+  readonly account: string
+  readonly namespace: string
+  readonly script: string
+  readonly at: number
+  readonly status: number
+  readonly wallMs: number
+}
+
+interface DoMetric {
+  readonly account: string
+  readonly script: string
+  readonly namespace: string
+  readonly date: string
+  readonly requests: number
+  readonly durationUs: number
+  readonly storageBytes: number
+  readonly rowsRead: number
+  readonly rowsWritten: number
+}
+
+interface R2Metric {
+  readonly account: string
+  readonly bucket: string
+  readonly date: string
+  readonly classAOps: number
+  readonly classBOps: number
+  readonly objectCount: number
+  readonly payloadBytes: number
+  readonly metadataBytes: number
+}
+
+interface LogMetric {
+  readonly account: string
+  readonly date: string
+  readonly events: number
+  readonly bytes: number
+}
+
+interface ApiCall {
+  readonly method: string
+  readonly path: string
+  readonly status: number
+}
+
+const moduleKinds: Readonly<Record<string, string>> = {
+  "application/javascript+module": "esModule",
+  "text/javascript+module": "esModule",
+  "application/javascript": "commonJsModule",
+  "text/javascript": "commonJsModule",
+  "text/plain": "text",
+  "application/octet-stream": "data",
+  "application/wasm": "wasm",
+  "application/json": "json",
+}
+
+const capnp = (value: string) => JSON.stringify(value)
+
+function kindOf(module: Module): string {
+  return moduleKinds[module.type.split(";")[0].trim()] ?? (/\.(m?js)$/.test(module.name) ? "esModule" : "data")
+}
+
+function keyValueClassesOf(migrations: unknown, previous: ReadonlyArray<string>): ReadonlyArray<string> {
+  if (typeof migrations !== "object" || migrations === null) return previous
+  const record = migrations as Json
+  const steps = Array.isArray(record.steps) ? record.steps as ReadonlyArray<Json> : [record]
+  const set = new Set(previous)
+  for (const step of steps) {
+    if (Array.isArray(step.new_classes)) for (const name of step.new_classes) set.add(String(name))
+    if (Array.isArray(step.deleted_classes)) for (const name of step.deleted_classes) set.delete(String(name))
+  }
+  return [...set]
+}
+
+function redactOrigin(origin: Json): Json {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(origin)) if (k !== "password") out[k] = v
+  return out
+}
+
+function configOf(script: Script, port: number, newest: string): string {
+  const classes = [...new Set(script.bindings.filter((b) => b.type === "durable_object_namespace" && (b.script_name === undefined || b.script_name === script.name)).map((b) => String(b.class_name)))]
+  const emitted = new Set<string>()
+  const bindings: Array<string> = []
+  for (const [secretName, secretValue] of script.secrets) {
+    emitted.add(secretName)
+    bindings.push(`(name = ${capnp(secretName)}, text = ${capnp(secretValue)})`)
+  }
+  for (const b of script.bindings) {
+    const rawName = String(b.name)
+    if (emitted.has(rawName)) continue
+    const name = capnp(rawName)
+    if (b.type === "plain_text" || b.type === "secret_text") bindings.push(`(name = ${name}, text = ${capnp(String(b.text ?? ""))})`)
+    else if (b.type === "json") bindings.push(`(name = ${name}, json = ${capnp(JSON.stringify(b.json ?? null))})`)
+    else if (b.type === "durable_object_namespace" && classes.includes(String(b.class_name))) bindings.push(`(name = ${name}, durableObjectNamespace = (className = ${capnp(String(b.class_name))}))`)
+  }
+  const modules = [script.main, ...script.modules.map((m) => m.name).filter((n) => n !== script.main)].map((name) => {
+    const module = script.modules.find((m) => m.name === name)
+    return module === undefined ? "" : `(name = ${capnp(name)}, ${kindOf(module)} = embed ${capnp(`modules/${name}`)})`
+  }).filter((line) => line !== "")
+  const date = script.compatibilityDate > newest ? newest : script.compatibilityDate
+  return [
+    `using Workerd = import "/workerd/workerd.capnp";`,
+    `const config :Workerd.Config = (`,
+    `  services = [ (name = "main", worker = .main), (name = "durable", disk = (path = ${capnp(script.durableDir)}, writable = true)) ],`,
+    `  sockets = [ (name = "http", address = ${capnp(`127.0.0.1:${port}`)}, http = (), service = "main") ],`,
+    `);`,
+    `const main :Workerd.Worker = (`,
+    `  modules = [ ${modules.join(", ")} ],`,
+    `  compatibilityDate = ${capnp(date)},`,
+    `  compatibilityFlags = [ ${script.compatibilityFlags.map(capnp).join(", ")} ],`,
+    `  bindings = [ ${bindings.join(", ")} ],`,
+    `  durableObjectNamespaces = [ ${classes.map((c) => `(className = ${capnp(c)}, uniqueKey = ${capnp(`${script.account}-${script.namespace}-${script.name}-${c}`)}, enableSql = ${script.keyValueClasses.includes(c) ? "false" : "true"})`).join(", ")} ],`,
+    `  durableObjectStorage = (localDisk = "durable"),`,
+    `);`,
+    ``,
+  ].join("\n")
+}
+
+function assetPath(script: Script, path: string): string | undefined {
+  const clean = path.split("?")[0]
+  const candidates = clean.endsWith("/") ? [`${clean}index.html`] : [clean, `${clean}.html`, `${clean}/index.html`]
+  const found = candidates.find((c) => script.assets[c] !== undefined)
+  if (found !== undefined) return found
+  if (script.assetConfig.not_found_handling === "single-page-application" && script.assets["/index.html"] !== undefined) return "/index.html"
+  if (script.assetConfig.not_found_handling === "404-page" && script.assets["/404.html"] !== undefined) return "/404.html"
+  return undefined
+}
+
+const graphqlDatasets = [
+  "workersInvocationsAdaptive",
+  "durableObjectsInvocationsAdaptiveGroups",
+  "durableObjectsStorageGroups",
+  "durableObjectsPeriodicGroups",
+  "r2OperationsAdaptiveGroups",
+  "r2StorageAdaptiveGroups",
+  "logsReceivedAdaptiveGroups",
+  "workersObservabilityTelemetryGroups",
+] as const
+
+effect function graphql(
+  request: HttpServerRequest.HttpServerRequest,
+  invocations: ReadonlyArray<Invocation>,
+  doMetrics: ReadonlyArray<DoMetric>,
+  r2Metrics: ReadonlyArray<R2Metric>,
+  logMetrics: ReadonlyArray<LogMetric>,
+  may: (account: string) => boolean,
+) {
+  const input = try bodyJson(request)
+  const text = typeof input.query === "string" ? input.query : ""
+  if (!graphqlDatasets.some((name) => text.includes(name))) return try reply({ data: null, errors: [{ message: "the cloudflare twin answers workers, durable objects, r2 and logs analytics datasets only", path: null, extensions: { code: "unsupported" } }] })
+  const variables = (input.variables ?? {}) as Json
+  const filter = (variables.filter ?? {}) as Json
+  const inline = (field: string) => text.match(new RegExp(`${field}\\s*:\\s*"([^"]+)"`))?.[1]
+  const accountVariable = text.match(/accountTag\s*:\s*\$(\w+)/)?.[1]
+  const account = accountVariable === undefined ? inline("accountTag") : typeof variables[accountVariable] === "string" ? variables[accountVariable] as string : undefined
+  if (account === undefined) return try reply({ data: null, errors: [{ message: "accounts needs a filter on accountTag", path: ["viewer", "accounts"], extensions: { code: "invalid_filter" } }] })
+  if (!may(account)) return try reply({ data: null, errors: [{ message: "not authorized for that account", path: ["viewer", "accounts"], extensions: { code: "authz", timestamp: new Date().toISOString() } }] })
+  const scriptName = typeof filter.scriptName === "string" ? filter.scriptName : inline("scriptName")
+  const dispatch = typeof filter.dispatchNamespaceName === "string" ? filter.dispatchNamespaceName : inline("dispatchNamespaceName")
+  const bucketName = typeof filter.bucketName === "string" ? filter.bucketName : inline("bucketName")
+  const from = Date.parse(String(filter.datetime_geq ?? inline("datetime_geq") ?? "1970-01-01T00:00:00Z"))
+  const to = Date.parse(String(filter.datetime_leq ?? filter.datetime_lt ?? inline("datetime_leq") ?? "2999-01-01T00:00:00Z"))
+  const accountResult: Record<string, unknown> = {}
+
+  if (text.includes("workersInvocationsAdaptive")) {
+    const chosen = invocations.filter((i) => i.account === account && (scriptName === undefined || i.script === scriptName) && (dispatch === undefined || i.namespace === dispatch) && i.at >= from && i.at <= to)
+    const groups = new Map<string, Array<Invocation>>()
+    for (const i of chosen) groups.set(`${i.namespace}/${i.script}`, [...(groups.get(`${i.namespace}/${i.script}`) ?? []), i])
+    accountResult.workersInvocationsAdaptive = [...groups.values()].map((group) => {
+      const walls = group.map((i) => i.wallMs * 1000).sort((a, b) => a - b)
+      const at = (q: number) => walls[Math.min(walls.length - 1, Math.floor(q * walls.length))] ?? 0
+      return {
+        dimensions: { scriptName: group[0].script, dispatchNamespaceName: group[0].namespace, date: iso(group[0].at).slice(0, 10) },
+        sum: { requests: group.length, errors: group.filter((i) => i.status >= 500).length, subrequests: 0, duration: walls.reduce((a, b) => a + b, 0) / 1e6, wallTime: walls.reduce((a, b) => a + b, 0) },
+        quantiles: { cpuTimeP50: at(0.5), cpuTimeP99: at(0.99), wallTimeP50: at(0.5), wallTimeP99: at(0.99) },
+      }
+    })
+  }
+  const doRows = doMetrics.filter((m) => m.account === account && (scriptName === undefined || m.script === scriptName) && (dispatch === undefined || m.namespace === dispatch))
+  if (text.includes("durableObjectsInvocationsAdaptiveGroups")) accountResult.durableObjectsInvocationsAdaptiveGroups = doRows.map((m) => ({ dimensions: { scriptName: m.script, dispatchNamespaceName: m.namespace, date: m.date }, sum: { requests: m.requests, duration: m.durationUs, rowsRead: m.rowsRead, rowsWritten: m.rowsWritten } }))
+  if (text.includes("durableObjectsStorageGroups")) accountResult.durableObjectsStorageGroups = doRows.map((m) => ({ dimensions: { scriptName: m.script, date: m.date }, max: { storedBytes: m.storageBytes }, sum: { rowsRead: m.rowsRead, rowsWritten: m.rowsWritten } }))
+  if (text.includes("durableObjectsPeriodicGroups")) accountResult.durableObjectsPeriodicGroups = doRows.map((m) => ({ dimensions: { scriptName: m.script, date: m.date }, sum: { activeTime: m.durationUs, rowsRead: m.rowsRead, rowsWritten: m.rowsWritten, storedBytes: m.storageBytes } }))
+  const r2Rows = r2Metrics.filter((m) => m.account === account && (bucketName === undefined || m.bucket === bucketName))
+  if (text.includes("r2OperationsAdaptiveGroups")) accountResult.r2OperationsAdaptiveGroups = r2Rows.map((m) => ({ dimensions: { bucketName: m.bucket, date: m.date }, sum: { requests: m.classAOps + m.classBOps, classAOps: m.classAOps, classBOps: m.classBOps } }))
+  if (text.includes("r2StorageAdaptiveGroups")) accountResult.r2StorageAdaptiveGroups = r2Rows.map((m) => ({ dimensions: { bucketName: m.bucket, date: m.date }, max: { objectCount: m.objectCount, payloadSize: m.payloadBytes, metadataSize: m.metadataBytes } }))
+  const logsRows = logMetrics.filter((m) => m.account === account)
+  if (text.includes("logsReceivedAdaptiveGroups")) accountResult.logsReceivedAdaptiveGroups = logsRows.map((m) => ({ dimensions: { date: m.date }, sum: { events: m.events, bytes: m.bytes, gigabytes: Math.round((m.bytes / 1_000_000_000) * 1e6) / 1e6 } }))
+  if (text.includes("workersObservabilityTelemetryGroups")) accountResult.workersObservabilityTelemetryGroups = logsRows.map((m) => ({ dimensions: { date: m.date }, sum: { count: m.events, bytes: m.bytes, gigabytes: Math.round((m.bytes / 1_000_000_000) * 1e6) / 1e6 } }))
+  return try reply({ data: { viewer: { accounts: [accountResult] } }, errors: null })
+}
+
+export const cloudflareTwinToken = "cf_twin_token"
+
+export interface Grant {
+  readonly accounts: ReadonlyArray<string> | "*"
+  readonly zones: ReadonlyArray<string> | "*"
+}
+
+schema TokenGrant { token: string; accounts?: Array<string>; zones?: Array<string> }
+
+export effect function apiTokens() {
+  const known = new Map<string, Grant>([[cloudflareTwinToken, { accounts: "*", zones: "*" }]])
+  effect function add(request: HttpServerRequest.HttpServerRequest) {
+    const input = try Schema.decodeUnknownEffect(TokenGrant)(try bodyJson(request))
+    const grant: Grant = { accounts: input.accounts ?? "*", zones: input.zones ?? "*" }
+    known.set(input.token, grant)
+    return { token: input.token, ...grant }
+  }
+  function grantOf(request: HttpServerRequest.HttpServerRequest): Grant | undefined {
+    const presented = bearer(request) ?? header(request, "x-auth-key")
+    return presented === undefined ? undefined : known.get(presented)
+  }
+  function allows(list: ReadonlyArray<string> | "*", id: string): boolean {
+    return list === "*" || list.includes(id)
+  }
+  return { add, grantOf, allows }
+}
+
+effect function cloudflareWorld(controls: Controls) {
+  const root = try scratchDir("cloudflare")
+  const namespaces = new Map<string, { readonly id: string; readonly createdAt: number }>()
+  const scripts = new Map<string, Script>()
+  const sessions = new Map<string, Session>()
+  const completions = new Map<string, Completion>()
+  const stored = new Map<string, Stored>()
+  const hostnames = new Map<string, Hostname>()
+  const zones = new Map<string, Zone>()
+  const dnsRecords = new Map<string, DnsRecord>()
+  const hyperdrives = new Map<string, HyperdriveConfig>()
+  const kvNamespaces = new Map<string, KvNamespace>()
+  const d1Databases = new Map<string, D1Database>()
+  const d1Dumps = new Map<string, { readonly filename: string; readonly sql: string }>()
+  const invocations: Array<Invocation> = []
+  const doMetrics: Array<DoMetric> = []
+  const r2Metrics: Array<R2Metric> = []
+  const logMetrics: Array<LogMetric> = []
+  const apiCalls: Array<ApiCall> = []
+  const calls = new Map<string, Array<number>>()
+  const settings = { hostnameActivationMs: 60_000, maxHyperdriveConfigs: 100, requireAssetsBinding: false, strictMigrations: false }
+  const refused = try refusals()
+  const tokens = try apiTokens()
+  try addFinalizer(() => sync(() => {
+    for (const script of scripts.values()) halt(script.runtime)
+  }))
+
+  function ok(result: unknown, status = 200, extra: Json = {}) {
+    return reply({ success: true, errors: [], messages: [], result, ...extra }, status)
+  }
+
+  function fail(status: number, code: number, message: string, headers: Readonly<Record<string, string>> = {}) {
+    return reply({ success: false, errors: [{ code, message }], messages: [], result: null }, status, headers)
+  }
+
+  effect function limited(token: string) {
+    const now = try controls.now
+    const made = calls.get(token) ?? []
+    calls.set(token, made)
+    while (made.length > 0 && made[0] <= now - cloudflareRateLimit.windowMs) made.shift()
+    if (made.length >= cloudflareRateLimit.requests) {
+      const retry = Math.max(1, Math.ceil((made[0] + cloudflareRateLimit.windowMs - now) / 1000))
+      return try fail(429, 971, "Please wait and consider throttling your request speed", { "retry-after": String(retry) })
+    }
+    made.push(now)
+    return undefined
+  }
+
+  function key(account: string, namespace: string, name: string) {
+    return `${account}/${namespace}/${name}`
+  }
+
+  function scriptView(script: Script) {
+    return {
+      id: script.name, tag: sha256Hex(key(script.account, script.namespace, script.name)).slice(0, 32), etag: script.etag, handlers: ["fetch"], compatibility_date: script.compatibilityDate,
+      compatibility_flags: script.compatibilityFlags, usage_model: "standard", has_assets: Object.keys(script.assets).length > 0, has_modules: true,
+      created_on: iso(script.createdOn), modified_on: iso(script.modifiedOn), startup_time_ms: 1, tags: script.tags, placement_mode: null,
+      ...(script.migrationTag !== undefined ? { migration_tag: script.migrationTag } : {}),
+    }
+  }
+
+  function versionView(v: ScriptVersion) {
+    return {
+      id: v.id, number: v.number,
+      metadata: { author_id: "twin", author_email: "twin@slop.test", source: "api", created_on: iso(v.createdOn), modified_on: iso(v.createdOn), hasPreview: false, ...(v.message !== null ? { message: v.message } : {}) },
+      resources: { script: { etag: v.etag, handlers: ["fetch"], last_deployed_from: "api" }, script_runtime: { usage_model: "standard" }, bindings: v.bindings.map((b) => b.type === "secret_text" ? { name: b.name, type: "secret_text" } : b) },
+      startup_time_ms: 1, created_on: iso(v.createdOn),
+    }
+  }
+
+  function deploymentView(d: Deployment) {
+    return { id: d.id, source: "api", strategy: d.strategy, versions: d.versions, created_on: iso(d.createdOn), annotations: d.annotations }
+  }
+
+  function stop(script: Script | undefined) {
+    if (script === undefined) return
+    halt(script.runtime)
+    script.runtime = undefined
+    script.ready = undefined
+  }
+
+  return { controls, root, namespaces, scripts, sessions, completions, stored, hostnames, zones, dnsRecords, hyperdrives, kvNamespaces, d1Databases, d1Dumps, invocations, doMetrics, r2Metrics, logMetrics, apiCalls, settings, refused, tokens, ok, fail, limited, key, scriptView, versionView, deploymentView, stop }
+}
+
+type CfWorld = Effect.Success<ReturnType<typeof cloudflareWorld>>
+
+effect function cfUpload(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, namespace: string, name: string) {
+  const type = header(request, "content-type") ?? ""
+  if (!workerName.test(name)) return try w.fail(400, 10021, `Invalid Worker name: ${name}`)
+  if (!type.startsWith("multipart/form-data")) return try w.fail(400, 10021, "Uploads must be multipart/form-data with a metadata part")
+  const body = try bodyBytes(request)
+  const parts = (tryPromise(() => formParts(body.buffer as ArrayBuffer, type)) catch () => [] as ReadonlyArray<FormPart>)
+  const metaPart = parts.find((p) => p.name === "metadata")
+  const meta = metaPart === undefined ? undefined : parseJson(utf8(metaPart.bytes))
+  if (typeof meta !== "object" || meta === null) return try w.fail(400, 10021, "Missing metadata part")
+  const metadata = meta as Json
+  const modules = parts.filter((p) => p.name !== "metadata").map((p) => ({ name: p.filename ?? p.name, type: p.type, bytes: p.bytes }))
+  const main = typeof metadata.main_module === "string" ? metadata.main_module : typeof metadata.body_part === "string" ? metadata.body_part : undefined
+  const previous = w.scripts.get(w.key(account, namespace, name))
+  const assetsInput = (metadata.assets ?? {}) as Json
+  const completion = typeof assetsInput.jwt === "string" ? w.completions.get(assetsInput.jwt) : undefined
+  if (typeof assetsInput.jwt === "string" && (completion === undefined || completion.account !== account)) return try w.fail(400, 10237, "Invalid or expired assets completion token")
+  if (completion !== undefined && completion.scriptName !== "" && completion.scriptName !== name) return try w.fail(400, 10021, "assets.jwt is not a completion token for this script")
+  const assets = completion?.manifest ?? (metadata.keep_assets === true ? previous?.assets ?? {} : {})
+  if (main === undefined && Object.keys(assets).length === 0) return try w.fail(400, 10021, "metadata.main_module is required")
+  if (main !== undefined && !modules.some((m) => m.name === main)) return try w.fail(400, 10021, `No such module "${main}"`)
+  if (modules.some((m) => m.name.startsWith("/") || m.name.split("/").includes(".."))) return try w.fail(400, 10021, "Module names are relative paths without ..")
+
+  const rawBindings = Array.isArray(metadata.bindings) ? metadata.bindings as ReadonlyArray<Json> : []
+  const assetConfig = (assetsInput.config ?? previous?.assetConfig ?? {}) as Json
+  const needsAssetsBinding = w.settings.requireAssetsBinding || assetConfig.not_found_handling !== undefined || assetConfig.run_worker_first !== undefined
+  if (completion !== undefined && needsAssetsBinding && rawBindings.every((b) => b.type !== "assets")) {
+    return try w.fail(400, 10021, "assets uploaded without an assets binding")
+  }
+
+  const exportedClasses = [...new Set(modules.filter((m) => kindOf(m) === "esModule" || kindOf(m) === "commonJsModule").flatMap((m) => extractExportedClasses(utf8(m.bytes))))]
+  const migrations = typeof metadata.migrations === "object" && metadata.migrations !== null ? metadata.migrations as Json : undefined
+  let migrated = [...(previous?.migratedClasses ?? [])]
+  let nextMigrationTag = previous?.migrationTag
+  if (migrations !== undefined) {
+    const oldTag = typeof migrations.old_tag === "string" ? migrations.old_tag : undefined
+    if (oldTag !== previous?.migrationTag) {
+      return try w.fail(400, 10079, `Migration tag precondition failed; current tag is ${previous?.migrationTag ?? "unset"}, old_tag is ${oldTag ?? "unset"}`)
+    }
+    const steps = Array.isArray(migrations.steps) ? migrations.steps as ReadonlyArray<Json> : [migrations]
+    for (const step of steps) {
+      const created = [...(Array.isArray(step.new_sqlite_classes) ? step.new_sqlite_classes.map(String) : []), ...(Array.isArray(step.new_classes) ? step.new_classes.map(String) : [])]
+      const again = created.find((className) => migrated.includes(className))
+      if (again !== undefined) return try w.fail(400, 10074, `Cannot create Durable Object class ${again}: it already exists`)
+      const deleted = Array.isArray(step.deleted_classes) ? step.deleted_classes.map(String) : []
+      if (Array.isArray(step.renamed_classes)) {
+        for (const pair of step.renamed_classes as ReadonlyArray<Json>) {
+          const from = typeof pair.from === "string" ? pair.from : ""
+          const to = typeof pair.to === "string" ? pair.to : ""
+          if (from !== "" && to !== "") migrated = migrated.map((c) => c === from ? to : c)
+        }
+      }
+      migrated = [...migrated.filter((className) => !deleted.includes(className)), ...created]
+    }
+    if (typeof migrations.new_tag === "string") nextMigrationTag = migrations.new_tag
+  }
+
+  const localDoBindings = rawBindings.filter((b) => b.type === "durable_object_namespace" && (b.script_name === undefined || b.script_name === name))
+  for (const binding of localDoBindings) {
+    const className = String(binding.class_name ?? "")
+    if (!exportedClasses.includes(className)) return try w.fail(400, 10074, `Durable Object class ${className} is not exported`)
+    if ((migrations !== undefined || previous?.migrationTag !== undefined || w.settings.strictMigrations) && !migrated.includes(className)) {
+      return try w.fail(400, 10074, `Durable Object class ${className} is not exported and migrated`)
+    }
+  }
+
+  const now = try w.controls.now
+  w.stop(previous)
+  const unsupported = rawBindings.filter((b) => !["plain_text", "secret_text", "json", "durable_object_namespace", "assets", "kv_namespace", "d1", "hyperdrive", "r2_bucket"].includes(String(b.type)))
+  const etag = sha256Hex(modules.map((m) => `${m.name}:${sha256Hex(m.bytes)}`).join(","))
+  const compatDate = typeof metadata.compatibility_date === "string" ? metadata.compatibility_date : "2026-01-01"
+  const compatFlags = Array.isArray(metadata.compatibility_flags) ? metadata.compatibility_flags.map(String) : []
+  const tags = Array.isArray(metadata.tags) ? metadata.tags.map(String) : []
+  const kvClasses = keyValueClassesOf(metadata.migrations, previous?.keyValueClasses ?? [])
+  const secrets = previous?.secrets ?? new Map<string, string>()
+  for (const b of rawBindings) if (b.type === "secret_text" && typeof b.name === "string" && typeof b.text === "string") secrets.set(b.name, b.text)
+  const versions = previous?.versions ?? []
+  const deployments = previous?.deployments ?? []
+  const versionId = `ver_${randomToken(12)}`
+  versions.push({
+    id: versionId, number: versions.length + 1, modules, main: main ?? "", compatibilityDate: compatDate, compatibilityFlags: compatFlags,
+    bindings: rawBindings, keyValueClasses: kvClasses, assets, assetConfig, tags, etag, exportedClasses, migratedClasses: migrated,
+    migrationTag: nextMigrationTag, createdOn: now, message: typeof metadata.message === "string" ? metadata.message : null,
+  })
+  deployments.push({
+    id: `dep_${randomToken(12)}`, strategy: "percentage", versions: [{ version_id: versionId, percentage: 100 }],
+    createdOn: now, annotations: (typeof metadata.annotations === "object" && metadata.annotations !== null ? metadata.annotations : {}) as Json,
+  })
+  const durableDir = previous?.durableDir ?? `${w.root}/durable/${sha256Hex(w.key(account, namespace, name)).slice(0, 16)}`
+  const script: Script = {
+    account, namespace, name, durableDir, modules, main: main ?? "", compatibilityDate: compatDate, compatibilityFlags: compatFlags,
+    bindings: rawBindings, keyValueClasses: kvClasses, assets, assetConfig, tags, etag, exportedClasses, migratedClasses: migrated,
+    migrationTag: nextMigrationTag, secrets, versions, deployments, activeVersionId: versionId, createdOn: previous?.createdOn ?? now, modifiedOn: now, runtime: undefined, ready: undefined,
+  }
+  w.scripts.set(w.key(account, namespace, name), script)
+  return try w.ok(w.scriptView(script), 200, { messages: unsupported.map((b) => ({ code: 10000, message: `binding ${String(b.name)} of type ${String(b.type)} is accepted but not run by the cloudflare twin` })) })
+}
+
+effect function cfUploadSession(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, scriptName: string) {
+  const input = try bodyJson(request)
+  const manifest = (input.manifest ?? {}) as Readonly<Record<string, Asset>>
+  const entries = Object.entries(manifest)
+  if (entries.some(([path, a]) => !path.startsWith("/") || typeof a.hash !== "string" || !/^[0-9a-f]{32}$/.test(a.hash) || typeof a.size !== "number")) return try w.fail(400, 10021, "manifest entries need a path starting with /, a 32-hex-character hash and a size")
+  const missing = [...new Set(entries.map(([, a]) => a.hash).filter((h) => !w.stored.has(`${account}/${h}`)))]
+  const jwt = `twin.${randomToken(24)}`
+  if (missing.length === 0) {
+    w.completions.set(jwt, { account, scriptName, manifest })
+    return try w.ok({ jwt, buckets: [] })
+  }
+  w.sessions.set(jwt, { account, scriptName, manifest, pending: new Set(missing) })
+  return try w.ok({ jwt, buckets: [missing] })
+}
+
+effect function cfUploadAssets(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string) {
+  const session = w.sessions.get(bearer(request) ?? "")
+  if (session === undefined || session.account !== account) return try w.fail(401, 10000, "Authentication error: the upload token is unknown or expired")
+  const type = header(request, "content-type") ?? ""
+  const body = try bodyBytes(request)
+  const parts = (tryPromise(() => formParts(body.buffer as ArrayBuffer, type)) catch () => [] as ReadonlyArray<FormPart>)
+  const encoded = query(request).get("base64") === "true"
+  for (const part of parts) {
+    if (!session.pending.has(part.name)) continue
+    w.stored.set(`${account}/${part.name}`, { bytes: encoded ? fromBase64(utf8(part.bytes)) : part.bytes, type: part.type === "application/null" ? "" : part.type })
+    session.pending.delete(part.name)
+  }
+  if (session.pending.size > 0) return try w.ok({ jwt: null }, 202)
+  const jwt = `twin.${randomToken(24)}`
+  w.completions.set(jwt, { account, scriptName: session.scriptName, manifest: session.manifest })
+  w.sessions.delete(bearer(request) ?? "")
+  return try w.ok({ jwt }, 201)
+}
+
+effect function hostnameViewOf(w: CfWorld, entry: Hostname) {
+  const now = try w.controls.now
+  if (!entry.active && !entry.moved && now >= entry.createdAt + w.settings.hostnameActivationMs) entry.active = true
+  const status = entry.active ? "active" : entry.moved ? "moved" : "pending"
+  return {
+    id: entry.id, hostname: entry.hostname, ssl: { ...entry.ssl, status: entry.active ? "active" : "pending_validation" }, status, custom_metadata: entry.metadata,
+    custom_origin_server: entry.customOrigin, created_at: iso(entry.createdAt),
+    ownership_verification: { type: "txt", name: `_cf-custom-hostname.${entry.hostname}`, value: entry.id },
+    ownership_verification_http: { http_url: `http://${entry.hostname}/.well-known/cf-custom-hostname-challenge/${entry.id}`, http_body: entry.id },
+    ...(entry.active ? {} : { verification_errors: ["custom hostname does not CNAME to this zone."] }),
+  }
+}
+
+const customMetadataRefused = "Custom metadata is a paid add-on that is not enabled for this zone."
+
+effect function cfCustomHostnames(w: CfWorld, request: HttpServerRequest.HttpServerRequest, zone: string, id: string | undefined) {
+  const method = request.method
+  const metadataAllowed = w.zones.get(zone)?.customMetadata === true
+  if (id === undefined && method === "POST") {
+    const input = try bodyJson(request)
+    if (input.custom_metadata !== undefined && !metadataAllowed) return try w.fail(403, 1450, customMetadataRefused)
+    if (typeof input.hostname !== "string" || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(input.hostname)) return try w.fail(400, 1411, "Invalid custom hostname")
+    if ([...w.hostnames.values()].some((h) => h.zone === zone && h.hostname === input.hostname)) return try w.fail(409, 1406, "Duplicate custom hostname found.")
+    const ssl = (input.ssl ?? {}) as Json
+    const entry: Hostname = { id: randomToken(16), zone, hostname: input.hostname.toLowerCase(), createdAt: try w.controls.now, ssl: { id: randomToken(16), type: ssl.type ?? "dv", method: ssl.method ?? "http", settings: ssl.settings ?? {}, bundle_method: "ubiquitous", wildcard: false, certificate_authority: "google" }, customOrigin: typeof input.custom_origin_server === "string" ? input.custom_origin_server : null, metadata: (input.custom_metadata ?? {}) as Json, active: false, moved: false }
+    w.hostnames.set(entry.id, entry)
+    return try w.ok(try hostnameViewOf(w, entry))
+  }
+  if (id === undefined && method === "GET") {
+    const wanted = query(request).get("hostname")
+    const found = [...w.hostnames.values()].filter((h) => h.zone === zone && (wanted === null || h.hostname === wanted))
+    const views = []
+    for (const h of found) views.push(try hostnameViewOf(w, h))
+    return try w.ok(views, 200, { result_info: { page: 1, per_page: 50, count: views.length, total_count: views.length } })
+  }
+  const entry = id === undefined ? undefined : w.hostnames.get(id)
+  if (entry === undefined || entry.zone !== zone) return try w.fail(404, 1436, "The custom hostname was not found.")
+  if (method === "GET") return try w.ok(try hostnameViewOf(w, entry))
+  if (method === "PATCH") {
+    const input = try bodyJson(request)
+    if (input.custom_metadata !== undefined && !metadataAllowed) return try w.fail(403, 1450, customMetadataRefused)
+    if (input.custom_metadata !== undefined) entry.metadata = input.custom_metadata as Json
+    if (typeof input.custom_origin_server === "string") entry.customOrigin = input.custom_origin_server
+    return try w.ok(try hostnameViewOf(w, entry))
+  }
+  if (method === "DELETE") {
+    w.hostnames.delete(entry.id)
+    return try w.ok({ id: entry.id })
+  }
+  return try w.fail(405, 10000, "Method not allowed")
+}
+
+function dnsRecordView(record: DnsRecord) {
+  return {
+    id: record.id, zone_id: record.zone, type: record.type, name: record.name, content: record.content,
+    ttl: record.ttl, proxied: record.proxied, proxiable: ["A", "AAAA", "CNAME"].includes(record.type),
+    comment: record.comment, created_on: iso(record.createdOn), modified_on: iso(record.modifiedOn),
+  }
+}
+
+effect function cfDnsRecords(w: CfWorld, request: HttpServerRequest.HttpServerRequest, zone: string, id: string | undefined) {
+  const method = request.method
+  const now = try w.controls.now
+  if (id === undefined && method === "GET") {
+    const params = query(request)
+    const filterType = params.get("type")?.toUpperCase()
+    const filterName = params.get("name")?.toLowerCase()
+    const filterContent = params.get("content")
+    const found = [...w.dnsRecords.values()].filter((r) =>
+      r.zone === zone && (filterType === undefined || r.type === filterType) && (filterName === undefined || r.name.toLowerCase() === filterName) && (filterContent === null || r.content === filterContent),
+    )
+    return try w.ok(found.map(dnsRecordView), 200, { result_info: { page: 1, per_page: 50, count: found.length, total_count: found.length } })
+  }
+  if (id === undefined && method === "POST") {
+    const input = try bodyJson(request)
+    const recordType = typeof input.type === "string" ? input.type.toUpperCase() : ""
+    const recordName = typeof input.name === "string" ? input.name.trim() : ""
+    const recordContent = typeof input.content === "string" ? input.content : ""
+    if (!dnsTypes.has(recordType) || recordName === "" || recordContent === "") return try w.fail(400, 1004, "DNS Validation Error: type, name, and content are required")
+    if ([...w.dnsRecords.values()].some((r) => r.zone === zone && r.type === recordType && r.name.toLowerCase() === recordName.toLowerCase() && r.content === recordContent)) return try w.fail(400, 81057, "Record already exists.")
+    const created: DnsRecord = {
+      id: randomToken(16), zone, type: recordType, name: recordName, content: recordContent,
+      ttl: typeof input.ttl === "number" ? input.ttl : 1, proxied: input.proxied === true,
+      comment: typeof input.comment === "string" ? input.comment : null, createdOn: now, modifiedOn: now,
+    }
+    w.dnsRecords.set(created.id, created)
+    return try w.ok(dnsRecordView(created))
+  }
+  const existing = id === undefined ? undefined : w.dnsRecords.get(id)
+  if (existing === undefined || existing.zone !== zone) return try w.fail(404, 81044, "Record does not exist.")
+  if (method === "GET") return try w.ok(dnsRecordView(existing))
+  if (method === "PATCH" || method === "PUT") {
+    const input = try bodyJson(request)
+    if (typeof input.type === "string" && dnsTypes.has(input.type.toUpperCase())) existing.type = input.type.toUpperCase()
+    if (typeof input.name === "string" && input.name.trim() !== "") existing.name = input.name.trim()
+    if (typeof input.content === "string" && input.content !== "") existing.content = input.content
+    if (typeof input.ttl === "number") existing.ttl = input.ttl
+    if (typeof input.proxied === "boolean") existing.proxied = input.proxied
+    if (typeof input.comment === "string" || input.comment === null) existing.comment = input.comment as string | null
+    existing.modifiedOn = now
+    return try w.ok(dnsRecordView(existing))
+  }
+  if (method === "DELETE") {
+    w.dnsRecords.delete(existing.id)
+    return try w.ok({ id: existing.id })
+  }
+  return try w.fail(405, 10000, "Method not allowed")
+}
+
+function zoneView(zone: Zone) {
+  return { id: zone.id, name: zone.name, status: zone.status, account: { id: zone.account }, created_on: iso(zone.createdOn), modified_on: iso(zone.createdOn) }
+}
+
+effect function cfZones(w: CfWorld, request: HttpServerRequest.HttpServerRequest, grant: Grant, id: string | undefined) {
+  const now = try w.controls.now
+  if (id === undefined && request.method === "GET") {
+    const params = query(request)
+    const filterName = params.get("name")?.toLowerCase()
+    const filterAccount = params.get("account.id")
+    const found = [...w.zones.values()].filter((z) =>
+      (w.tokens.allows(grant.zones, z.id) || w.tokens.allows(grant.accounts, z.account)) &&
+      (filterName === undefined || z.name.toLowerCase() === filterName) &&
+      (filterAccount === null || z.account === filterAccount),
+    )
+    return try w.ok(found.map(zoneView), 200, { result_info: { page: 1, per_page: 50, count: found.length, total_count: found.length } })
+  }
+  if (id === undefined && request.method === "POST") {
+    const input = try bodyJson(request)
+    const name = typeof input.name === "string" ? input.name.trim().toLowerCase() : ""
+    const accountObj = typeof input.account === "object" && input.account !== null ? input.account as Json : {}
+    const account = typeof accountObj.id === "string" ? accountObj.id : ""
+    if (name === "" || !identifier.test(account)) return try w.fail(400, 1068, "name and account.id are required")
+    if (!w.tokens.allows(grant.accounts, account)) return try w.fail(403, 10000, "Authentication error")
+    if ([...w.zones.values()].some((z) => z.name === name)) return try w.fail(400, 1061, `${name} already exists`)
+    const zone: Zone = { id: randomToken(16), name, account, status: "active", createdOn: now, customMetadata: false }
+    w.zones.set(zone.id, zone)
+    return try w.ok(zoneView(zone))
+  }
+  const existing = id === undefined ? undefined : w.zones.get(id)
+  if (existing === undefined) return try w.fail(404, 7003, "Zone not found")
+  if (request.method === "GET") return try w.ok(zoneView(existing))
+  if (request.method === "DELETE") {
+    w.zones.delete(existing.id)
+    return try w.ok({ id: existing.id })
+  }
+  return try w.fail(405, 10000, "Method not allowed")
+}
+
+function hyperdriveView(cfg: HyperdriveConfig) {
+  return { id: cfg.id, name: cfg.name, origin: redactOrigin(cfg.origin), caching: cfg.caching, created_on: iso(cfg.createdOn), modified_on: iso(cfg.modifiedOn) }
+}
+
+effect function cfHyperdrive(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, id: string | undefined) {
+  const method = request.method
+  const now = try w.controls.now
+  if (id === undefined && method === "GET") {
+    const list = [...w.hyperdrives.values()].filter((h) => h.account === account).map(hyperdriveView)
+    return try w.ok(list, 200, { result_info: { page: 1, per_page: 50, count: list.length, total_count: list.length } })
+  }
+  if (id === undefined && method === "POST") {
+    const input = try bodyJson(request)
+    if (typeof input.name !== "string" || input.name.trim() === "" || typeof input.origin !== "object" || input.origin === null || Array.isArray(input.origin)) return try w.fail(400, 10001, "name and origin are required")
+    const count = [...w.hyperdrives.values()].filter((h) => h.account === account).length
+    if (count >= w.settings.maxHyperdriveConfigs) return try w.fail(400, 2016, `Maximum number of Hyperdrive configurations (${w.settings.maxHyperdriveConfigs}) reached for this account`)
+    const cfg: HyperdriveConfig = {
+      id: randomToken(16), account, name: input.name.trim(), origin: input.origin as Json,
+      caching: (typeof input.caching === "object" && input.caching !== null ? input.caching : { disabled: false }) as Json,
+      createdOn: now, modifiedOn: now,
+    }
+    w.hyperdrives.set(cfg.id, cfg)
+    return try w.ok(hyperdriveView(cfg))
+  }
+  const existing = id === undefined ? undefined : w.hyperdrives.get(id)
+  if (existing === undefined || existing.account !== account) return try w.fail(404, 2001, "Hyperdrive configuration not found")
+  if (method === "GET") return try w.ok(hyperdriveView(existing))
+  if (method === "PUT") {
+    const input = try bodyJson(request)
+    if (typeof input.name !== "string" || input.name.trim() === "" || typeof input.origin !== "object" || input.origin === null) return try w.fail(400, 10001, "name and origin are required")
+    existing.name = input.name.trim()
+    existing.origin = input.origin as Json
+    existing.caching = (typeof input.caching === "object" && input.caching !== null ? input.caching : { disabled: false }) as Json
+    existing.modifiedOn = now
+    return try w.ok(hyperdriveView(existing))
+  }
+  if (method === "PATCH") {
+    const input = try bodyJson(request)
+    if (typeof input.name === "string" && input.name.trim() !== "") existing.name = input.name.trim()
+    if (typeof input.origin === "object" && input.origin !== null && !Array.isArray(input.origin)) existing.origin = { ...existing.origin, ...(input.origin as Json) }
+    if (typeof input.caching === "object" && input.caching !== null && !Array.isArray(input.caching)) existing.caching = { ...existing.caching, ...(input.caching as Json) }
+    existing.modifiedOn = now
+    return try w.ok(hyperdriveView(existing))
+  }
+  if (method === "DELETE") {
+    w.hyperdrives.delete(existing.id)
+    return try w.ok({})
+  }
+  return try w.fail(405, 10000, "Method not allowed")
+}
+
+effect function cfKv(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, rest: ReadonlyArray<string>) {
+  const [nsId, sub, ...tail] = rest
+  const now = try w.controls.now
+  if (nsId === undefined && request.method === "GET") {
+    const list = [...w.kvNamespaces.values()].filter((ns) => ns.account === account).map((ns) => ({ id: ns.id, title: ns.title, supports_url_encoding: true }))
+    return try w.ok(list, 200, { result_info: { page: 1, per_page: 50, count: list.length, total_count: list.length } })
+  }
+  if (nsId === undefined && request.method === "POST") {
+    const input = try bodyJson(request)
+    if (typeof input.title !== "string" || input.title.trim() === "") return try w.fail(400, 10012, "title is required")
+    const title = input.title.trim()
+    if ([...w.kvNamespaces.values()].some((ns) => ns.account === account && ns.title === title)) return try w.fail(400, 10014, "a namespace with this account ID and title already exists")
+    const ns: KvNamespace = { id: randomToken(16), account, title, createdOn: now, entries: new Map() }
+    w.kvNamespaces.set(ns.id, ns)
+    return try w.ok({ id: ns.id, title: ns.title, supports_url_encoding: true })
+  }
+  const existing = nsId === undefined ? undefined : w.kvNamespaces.get(nsId)
+  if (existing === undefined || existing.account !== account) return try w.fail(404, 10013, "namespace not found")
+  if (sub === undefined) {
+    if (request.method === "GET") return try w.ok({ id: existing.id, title: existing.title, supports_url_encoding: true })
+    if (request.method === "DELETE") {
+      w.kvNamespaces.delete(existing.id)
+      return try w.ok(null)
+    }
+    return try w.fail(405, 10000, "Method not allowed")
+  }
+  if (sub === "keys" && request.method === "GET") {
+    const prefix = query(request).get("prefix") ?? ""
+    const nowSec = Math.floor(now / 1000)
+    const keys = []
+    for (const [k, entry] of existing.entries) {
+      if (entry.expiration !== null && entry.expiration <= nowSec) {
+        existing.entries.delete(k)
+        continue
+      }
+      if (k.startsWith(prefix)) keys.push({ name: k, ...(entry.expiration !== null ? { expiration: entry.expiration } : {}), ...(entry.metadata !== null ? { metadata: entry.metadata } : {}) })
+    }
+    return try w.ok(keys, 200, { result_info: { count: keys.length, cursor: "" } })
+  }
+  if (sub === "values" && tail.length > 0) {
+    const entryKey = tail.join("/")
+    const nowSec = Math.floor(now / 1000)
+    if (request.method === "PUT") {
+      const params = query(request)
+      const ttl = params.get("expiration_ttl")
+      const exp = params.get("expiration")
+      const expiration = exp !== null && Number.isFinite(Number(exp)) ? Number(exp) : ttl !== null && Number.isFinite(Number(ttl)) ? nowSec + Number(ttl) : null
+      existing.entries.set(entryKey, { value: try bodyBytes(request), contentType: header(request, "content-type") ?? "application/octet-stream", expiration, metadata: null })
+      return try w.ok({})
+    }
+    const found = existing.entries.get(entryKey)
+    if (found === undefined || (found.expiration !== null && found.expiration <= nowSec)) {
+      existing.entries.delete(entryKey)
+      return try w.fail(404, 10009, "key not found")
+    }
+    if (request.method === "GET") return HttpServerResponse.uint8Array(found.value, { status: 200, contentType: found.contentType })
+    if (request.method === "DELETE") {
+      existing.entries.delete(entryKey)
+      return try w.ok({})
+    }
+  }
+  return try w.fail(404, 7003, "Could not route to the requested resource")
+}
+
+function d1View(db: D1Database) {
+  return { uuid: db.uuid, name: db.name, version: "production", num_tables: (db.sql.match(/CREATE TABLE/gi) ?? []).length, file_size: new TextEncoder().encode(db.sql).byteLength, created_at: iso(db.createdAt) }
+}
+
+effect function cfD1(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, rest: ReadonlyArray<string>) {
+  const [dbId, sub, sub2] = rest
+  const now = try w.controls.now
+  if (dbId === undefined && request.method === "GET") {
+    const list = [...w.d1Databases.values()].filter((db) => db.account === account).map(d1View)
+    return try w.ok(list, 200, { result_info: { page: 1, per_page: 50, count: list.length, total_count: list.length } })
+  }
+  if (dbId === undefined && request.method === "POST") {
+    const input = try bodyJson(request)
+    if (typeof input.name !== "string" || input.name.trim() === "") return try w.fail(400, 7400, "name is required")
+    const name = input.name.trim()
+    if ([...w.d1Databases.values()].some((db) => db.account === account && db.name === name)) return try w.fail(400, 7502, `D1 database ${name} already exists`)
+    const uuid = randomToken(16)
+    const initialBookmark = `00000001-${randomToken(8)}`
+    const sql = `-- D1 export for ${name}\n`
+    const db: D1Database = { uuid, account, name, createdAt: now, sql, currentBookmark: initialBookmark, bookmarks: [{ bookmark: initialBookmark, timestamp: now, sql }] }
+    w.d1Databases.set(uuid, db)
+    return try w.ok(d1View(db))
+  }
+  const db = dbId === undefined ? undefined : w.d1Databases.get(dbId)
+  if (db === undefined || db.account !== account) return try w.fail(404, 7404, "D1 database not found")
+  if (sub === undefined) {
+    if (request.method === "GET") return try w.ok(d1View(db))
+    if (request.method === "DELETE") {
+      w.d1Databases.delete(db.uuid)
+      return try w.ok({})
+    }
+    return try w.fail(405, 10000, "Method not allowed")
+  }
+  if (sub === "export" && request.method === "POST") {
+    const dumpId = randomToken(12)
+    const filename = `${db.name}-${dumpId}.sql`
+    w.d1Dumps.set(dumpId, { filename, sql: db.sql })
+    const host = header(request, "host") ?? "127.0.0.1"
+    return try w.ok({ at_bookmark: db.currentBookmark, status: "complete", success: true, type: "export", result: { filename, signed_url: `http://${host}/cloudflare/__control/d1-dump/${dumpId}` } })
+  }
+  if (sub === "time_travel" && sub2 === "bookmark" && request.method === "GET") {
+    const tsParam = query(request).get("timestamp")
+    if (tsParam !== null) {
+      const target = Date.parse(tsParam)
+      if (!Number.isFinite(target)) return try w.fail(400, 7400, "Invalid timestamp")
+      const matching = [...db.bookmarks].reverse().find((b) => b.timestamp <= target) ?? db.bookmarks[0]
+      return try w.ok({ bookmark: matching?.bookmark ?? db.currentBookmark })
+    }
+    return try w.ok({ bookmark: db.currentBookmark })
+  }
+  if (sub === "time_travel" && sub2 === "restore" && request.method === "POST") {
+    const params = query(request)
+    const requested = params.get("bookmark")
+    const tsParam = params.get("timestamp")
+    const previousBookmark = db.currentBookmark
+    let target: D1Bookmark | undefined
+    if (requested !== null) {
+      target = db.bookmarks.find((b) => b.bookmark === requested)
+      if (target === undefined) return try w.fail(400, 7400, `Unknown bookmark ${requested}`)
+    } else if (tsParam !== null) {
+      const ts = Date.parse(tsParam)
+      if (!Number.isFinite(ts)) return try w.fail(400, 7400, "Invalid timestamp")
+      target = [...db.bookmarks].reverse().find((b) => b.timestamp <= ts) ?? db.bookmarks[0]
+    } else {
+      return try w.fail(400, 7400, "bookmark or timestamp query parameter is required")
+    }
+    if (target !== undefined) {
+      db.sql = target.sql
+      const restoredBookmark = `0000${String(db.bookmarks.length + 1).padStart(4, "0")}-${randomToken(8)}`
+      db.currentBookmark = restoredBookmark
+      db.bookmarks.push({ bookmark: restoredBookmark, timestamp: now, sql: target.sql })
+    }
+    return try w.ok({ bookmark: db.currentBookmark, previous_bookmark: previousBookmark, message: `Restored database ${db.name}` })
+  }
+  return try w.fail(404, 7003, "Could not route to the requested resource")
+}
+
+effect function cfNamespaces(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, name: string | undefined) {
+  const now = try w.controls.now
+  const inAccount = (n: string) => `${account}/${n}`
+  const view = (n: string) => ({ namespace_id: w.namespaces.get(inAccount(n))?.id, namespace_name: n, created_on: iso(w.namespaces.get(inAccount(n))?.createdAt ?? now), modified_on: iso(w.namespaces.get(inAccount(n))?.createdAt ?? now), script_count: [...w.scripts.values()].filter((s) => s.account === account && s.namespace === n).length, trusted_workers: false })
+  if (name === undefined && request.method === "POST") {
+    const input = try bodyJson(request)
+    if (typeof input.name !== "string" || !workerName.test(input.name)) return try w.fail(400, 10021, "name is required: letters, digits, _ and -")
+    if (w.namespaces.has(inAccount(input.name))) return try w.fail(409, 100119, "A dispatch namespace with this name already exists")
+    w.namespaces.set(inAccount(input.name), { id: randomToken(16), createdAt: now })
+    return try w.ok(view(input.name))
+  }
+  if (name === undefined) return try w.ok([...w.namespaces.keys()].filter((k) => k.startsWith(`${account}/`)).map((k) => view(k.slice(account.length + 1))))
+  if (!w.namespaces.has(inAccount(name))) return try w.fail(404, 100119, "Dispatch namespace not found")
+  if (request.method === "DELETE") {
+    for (const [k, s] of w.scripts) if (s.account === account && s.namespace === name) {
+      w.stop(s)
+      discard(s.durableDir)
+      w.scripts.delete(k)
+    }
+    w.namespaces.delete(inAccount(name))
+    return try w.ok(null)
+  }
+  return try w.ok(view(name))
+}
+
+effect function cfSecrets(w: CfWorld, request: HttpServerRequest.HttpServerRequest, script: Script, secretName: string | undefined) {
+  if (secretName === undefined && request.method === "GET") return try w.ok([...script.secrets.keys()].sort().map((n) => ({ name: n, type: "secret_text" })))
+  if (secretName === undefined && request.method === "PUT") {
+    const raw = try bodyJson(request)
+    if (typeof raw.name !== "string" || raw.name.trim() === "" || typeof raw.text !== "string") return try w.fail(400, 10021, "Secret name and text are required")
+    const cleaned = raw.name.trim()
+    script.secrets.set(cleaned, raw.text)
+    script.modifiedOn = try w.controls.now
+    w.stop(script)
+    return try w.ok({ name: cleaned, type: "secret_text" })
+  }
+  if (secretName !== undefined && request.method === "DELETE") {
+    if (!script.secrets.has(secretName)) return try w.fail(404, 10007, `Secret ${secretName} not found`)
+    script.secrets.delete(secretName)
+    script.modifiedOn = try w.controls.now
+    w.stop(script)
+    return try w.ok(null)
+  }
+  return try w.fail(405, 10000, "Method not allowed")
+}
+
+effect function cfDeployments(w: CfWorld, request: HttpServerRequest.HttpServerRequest, script: Script) {
+  if (request.method === "GET") return try w.ok({ deployments: [...script.deployments].reverse().map(w.deploymentView) })
+  if (request.method !== "POST") return try w.fail(405, 10000, "Method not allowed")
+  const input = try bodyJson(request)
+  const rawVersions = Array.isArray(input.versions) ? input.versions as ReadonlyArray<Json> : []
+  if (rawVersions.length === 0) return try w.fail(400, 10021, "versions array is required")
+  const parsed: Array<{ readonly version_id: string; readonly percentage: number }> = []
+  let total = 0
+  for (const entry of rawVersions) {
+    const versionId = typeof entry.version_id === "string" ? entry.version_id : ""
+    const percentage = typeof entry.percentage === "number" ? entry.percentage : -1
+    if (versionId === "" || percentage < 0 || percentage > 100) return try w.fail(400, 10021, "Each version entry needs version_id and percentage 0..100")
+    if (!script.versions.some((v) => v.id === versionId)) return try w.fail(404, 10007, `Version ${versionId} not found`)
+    total += percentage
+    parsed.push({ version_id: versionId, percentage })
+  }
+  if (total !== 100) return try w.fail(400, 10021, "Deployment version percentages must sum to 100")
+  const chosenRef = [...parsed].sort((a, b) => b.percentage - a.percentage)[0]
+  const target = script.versions.find((v) => v.id === chosenRef.version_id)
+  if (target === undefined) return try w.fail(404, 10007, "Target version not found")
+  const now = try w.controls.now
+  w.stop(script)
+  script.modules = target.modules
+  script.main = target.main
+  script.compatibilityDate = target.compatibilityDate
+  script.compatibilityFlags = target.compatibilityFlags
+  script.bindings = target.bindings
+  script.keyValueClasses = target.keyValueClasses
+  script.assets = target.assets
+  script.assetConfig = target.assetConfig
+  script.tags = target.tags
+  script.etag = target.etag
+  script.exportedClasses = target.exportedClasses
+  script.migratedClasses = target.migratedClasses
+  script.migrationTag = target.migrationTag
+  script.activeVersionId = target.id
+  script.modifiedOn = now
+  const dep: Deployment = { id: `dep_${randomToken(12)}`, strategy: "percentage", versions: parsed, createdOn: now, annotations: (typeof input.annotations === "object" && input.annotations !== null ? input.annotations : {}) as Json }
+  script.deployments.push(dep)
+  return try w.ok(w.deploymentView(dep))
+}
+
+effect function cfScripts(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, namespace: string, name: string, rest: ReadonlyArray<string>) {
+  if (namespace !== "" && !w.namespaces.has(`${account}/${namespace}`)) return try w.fail(404, 100119, "Dispatch namespace not found")
+  if (rest[0] === "assets-upload-session" && request.method === "POST") return try cfUploadSession(w, request, account, name)
+  if (rest.length === 0 && request.method === "PUT") return try cfUpload(w, request, account, namespace, name)
+  const script = w.scripts.get(w.key(account, namespace, name))
+  if (script === undefined) return try w.fail(404, 10007, "This Worker does not exist on your account.")
+  if (rest[0] === "secrets") return try cfSecrets(w, request, script, rest[1])
+  if (rest[0] === "versions") {
+    if (request.method !== "GET") return try w.fail(405, 10000, "Method not allowed")
+    if (rest[1] === undefined) return try w.ok({ items: [...script.versions].reverse().map(w.versionView) })
+    const found = script.versions.find((v) => v.id === rest[1])
+    return found === undefined ? try w.fail(404, 10007, `Version ${rest[1]} not found`) : try w.ok(w.versionView(found))
+  }
+  if (rest[0] === "deployments") return try cfDeployments(w, request, script)
+  if (rest.length > 0) return try w.fail(404, 10007, `No route for ${rest.join("/")}`)
+  if (request.method === "DELETE") {
+    w.stop(script)
+    discard(script.durableDir)
+    w.scripts.delete(w.key(account, namespace, name))
+    return try w.ok(null)
+  }
+  return try w.ok({ ...(namespace !== "" ? { dispatch_namespace: namespace } : {}), script: w.scriptView(script), created_on: iso(script.createdOn), modified_on: iso(script.modifiedOn) })
+}
+
+effect function cfBoot(w: CfWorld, script: Script) {
+  const dir = `${w.root}/${randomToken(8)}`
+  const port = try promise(() => freePort())
+  const files = (runner: Workerd) => ({ "config.capnp": configOf(script, port, runner.newestDate), ...Object.fromEntries(script.modules.map((m) => [`modules/${m.name}`, m.bytes])) })
+  const prepared = (Effect.try(() => { const runner: Workerd = workerd(); writeTree(script.durableDir, { ".keep": "" }); writeTree(dir, files(runner)); return runner }) catch (error) => `workerd could not be prepared for ${script.name}: ${String(error.cause)}`)
+  if (typeof prepared === "string") return unstarted(prepared)
+  const runtime = serve(prepared.binary, dir, port)
+  script.runtime = runtime
+  for (let attempt = 0; attempt < 300 && !runtime.state.exited; attempt++) {
+    if (try promise(() => answers(port))) return runtime
+    try sleep("50 millis")
+  }
+  return runtime
+}
+
+effect function cfStarted(w: CfWorld, script: Script) {
+  const pending = script.ready
+  if (pending !== undefined) {
+    const settled = Deferred.isDoneUnsafe(pending)
+    const runtime = try Deferred.await(pending)
+    if (!settled || !runtime.state.exited) return runtime
+    const restarted = script.ready
+    if (restarted !== undefined && restarted !== pending) return try Deferred.await(restarted)
+  }
+  const ready = Deferred.makeUnsafe<Runtime>()
+  script.ready = ready
+  try Deferred.into(Effect.uninterruptible(cfBoot(w, script)), ready)
+  return try Deferred.await(ready)
+}
+
+effect function cfServed(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, namespace: string, name: string, rest: ReadonlyArray<string>) {
+  const script = w.scripts.get(w.key(account, namespace === "_" ? "" : namespace, name))
+  if (script === undefined) return HttpServerResponse.text("Worker not found", { status: 404 })
+  const begun = try Clock.currentTimeMillis
+  const at = request.url.indexOf("?")
+  const path = `/${rest.join("/")}${at < 0 ? "" : request.url.slice(at)}`
+  const asset = request.method === "GET" || request.method === "HEAD" ? assetPath(script, `/${rest.join("/")}`) : undefined
+  const record = effect (status: number) => {
+    w.invocations.push({ account: script.account, namespace: script.namespace, script: script.name, at: try w.controls.now, status, wallMs: (try Clock.currentTimeMillis) - begun })
+  }
+  if (asset !== undefined || script.main === "") {
+    const content = asset === undefined ? undefined : w.stored.get(`${script.account}/${script.assets[asset].hash}`)
+    if (content === undefined) return HttpServerResponse.text("Not Found", { status: 404 })
+    return HttpServerResponse.uint8Array(content.bytes, { status: asset === "/404.html" && !path.startsWith("/404") ? 404 : 200, contentType: content.type || "application/octet-stream" })
+  }
+  const runtime = try cfStarted(w, script)
+  if (runtime.state.exited) {
+    try record(500)
+    return HttpServerResponse.text(`workerd could not run ${script.name}:\n${runtime.state.log}`, { status: 500 })
+  }
+  const headers = Object.fromEntries(Object.entries(request.headers).filter(([k]) => k !== "host" && k !== "connection" && k !== "content-length"))
+  const body = try bodyBytes(request)
+  const host = header(request, "x-forwarded-host") ?? `${script.name}.twin.workers.dev`
+  const answered = (tryPromise(() => forward(`http://127.0.0.1:${runtime.port}${path}`, request.method, { ...headers, "x-forwarded-host": host }, body)) catch () => ({ status: 502, headers: [] as ReadonlyArray<readonly [string, string]>, body: new TextEncoder().encode(runtime.state.log) }))
+  try record(answered.status)
+  return HttpServerResponse.uint8Array(answered.body, { status: answered.status, headers: Object.fromEntries(answered.headers) })
+}
+
+effect function cfControl(w: CfWorld, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>) {
+  const name = parts[0] ?? ""
+  if (name === "fail") return try reply(try w.refused.add(request))
+  if (name === "tokens" && request.method === "POST") return try reply(try w.tokens.add(request))
+  if (name === "serve") return try cfServed(w, request, parts[1] ?? "", parts[2] ?? "_", parts[3] ?? "", parts.slice(4))
+  if (name === "scripts") {
+    return try reply([...w.scripts.values()].map((s) => ({
+      account: s.account, namespace: s.namespace, name: s.name,
+      serve: `/cloudflare/__twin/serve/${s.account}/${s.namespace || "_"}/${s.name}/`,
+      assets: Object.keys(s.assets).length, port: s.runtime === undefined || s.runtime.state.exited ? null : s.runtime.port,
+      migrationTag: s.migrationTag, classes: s.exportedClasses,
+    })))
+  }
+  if (name === "script" && request.method === "GET") {
+    const params = query(request)
+    const found = w.scripts.get(w.key(params.get("account") ?? "", params.get("namespace") ?? "", params.get("name") ?? ""))
+    if (found === undefined) return try w.fail(404, 10007, "Worker not found")
+    const assetsMap: Record<string, string> = {}
+    for (const [file, meta] of Object.entries(found.assets)) {
+      const blob = w.stored.get(`${found.account}/${meta.hash}`)
+      if (blob !== undefined) assetsMap[file] = base64(blob.bytes)
+    }
+    return try reply({ account: found.account, namespace: found.namespace, script: found.name, etag: found.etag, classes: found.exportedClasses, migratedClasses: found.migratedClasses, migrationTag: found.migrationTag, bindings: found.bindings, tags: found.tags, assets: assetsMap, activeVersionId: found.activeVersionId })
+  }
+  if (name === "script" && request.method === "POST") {
+    const input = try bodyJson(request)
+    if (typeof input.hostnameActivationMs === "number") w.settings.hostnameActivationMs = input.hostnameActivationMs
+    if (typeof input.maxHyperdriveConfigs === "number") w.settings.maxHyperdriveConfigs = input.maxHyperdriveConfigs
+    if (typeof input.requireAssetsBinding === "boolean") w.settings.requireAssetsBinding = input.requireAssetsBinding
+    if (typeof input.strictMigrations === "boolean") w.settings.strictMigrations = input.strictMigrations
+    if (typeof input.activateHostname === "string") for (const h of w.hostnames.values()) if (h.hostname === input.activateHostname) h.active = true
+    if (typeof input.moveHostname === "string") for (const h of w.hostnames.values()) if (h.hostname === input.moveHostname) Object.assign(h, { active: false, moved: true })
+    return try reply({ ...w.settings })
+  }
+  if (name === "calls") {
+    if (request.method === "DELETE") {
+      w.apiCalls.length = 0
+      return try reply({ cleared: true })
+    }
+    return try reply([...w.apiCalls])
+  }
+  if (name === "zones" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const zoneName = typeof input.name === "string" ? input.name.toLowerCase() : ""
+    const account = typeof input.account === "string" ? input.account : ""
+    const id = typeof input.id === "string" && input.id !== "" ? input.id : randomToken(16)
+    if (zoneName === "" || account === "") return try w.fail(400, 1068, "name and account are required")
+    const zone: Zone = { id, name: zoneName, account, status: "active", createdOn: try w.controls.now, customMetadata: input.customMetadata === true }
+    w.zones.set(id, zone)
+    return try reply(zoneView(zone))
+  }
+  if (name === "metrics" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const today = iso(try w.controls.now).slice(0, 10)
+    if (Array.isArray(input.durableObjects)) {
+      for (const item of input.durableObjects as ReadonlyArray<Json>) {
+        w.doMetrics.push({ account: String(item.account ?? ""), script: String(item.script ?? ""), namespace: String(item.namespace ?? ""), date: typeof item.date === "string" ? item.date : today, requests: Number(item.requests ?? 0), durationUs: Number(item.durationUs ?? 0), storageBytes: Number(item.storageBytes ?? 0), rowsRead: Number(item.rowsRead ?? 0), rowsWritten: Number(item.rowsWritten ?? 0) })
+      }
+    }
+    if (Array.isArray(input.r2)) {
+      for (const item of input.r2 as ReadonlyArray<Json>) {
+        w.r2Metrics.push({ account: String(item.account ?? ""), bucket: String(item.bucket ?? ""), date: typeof item.date === "string" ? item.date : today, classAOps: Number(item.classAOps ?? 0), classBOps: Number(item.classBOps ?? 0), objectCount: Number(item.objectCount ?? 0), payloadBytes: Number(item.payloadBytes ?? 0), metadataBytes: Number(item.metadataBytes ?? 0) })
+      }
+    }
+    if (Array.isArray(input.logs)) {
+      for (const item of input.logs as ReadonlyArray<Json>) {
+        w.logMetrics.push({ account: String(item.account ?? ""), date: typeof item.date === "string" ? item.date : today, events: Number(item.events ?? 0), bytes: Number(item.bytes ?? 0) })
+      }
+    }
+    return try reply({ durableObjects: w.doMetrics.length, r2: w.r2Metrics.length, logs: w.logMetrics.length })
+  }
+  if (name === "d1" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const db = typeof input.uuid === "string" ? w.d1Databases.get(input.uuid) : undefined
+    if (db === undefined) return try w.fail(404, 7404, "D1 database not found")
+    if (typeof input.sql === "string") {
+      const now = try w.controls.now
+      db.sql = input.sql
+      const bm = `0000${String(db.bookmarks.length + 1).padStart(4, "0")}-${randomToken(8)}`
+      db.currentBookmark = bm
+      db.bookmarks.push({ bookmark: bm, timestamp: now, sql: input.sql })
+    }
+    return try reply({ uuid: db.uuid, bookmark: db.currentBookmark })
+  }
+  if (name === "d1-dump" && parts[1] !== undefined && request.method === "GET") {
+    const dump = w.d1Dumps.get(parts[1])
+    if (dump === undefined) return HttpServerResponse.text("Dump not found", { status: 404 })
+    return HttpServerResponse.text(dump.sql, { status: 200, contentType: "application/sql", headers: { "content-disposition": `attachment; filename="${dump.filename}"` } })
+  }
+  return try w.fail(404, 10000, `no cloudflare twin control ${name}`)
+}
+
+effect function cfDispatchApi(w: CfWorld, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>) {
+  const [, , scope = "", id = "", section = "", ...rest] = parts
+  if ((scope === "accounts" || (scope === "zones" && id !== "")) && !identifier.test(id)) return try w.fail(400, 7003, `Could not route to /client/v4/${scope}/${id}, perhaps your object identifier is invalid?`)
+  const isUpload = scope === "accounts" && section === "workers" && rest[0] === "assets" && rest[1] === "upload"
+  if (isUpload) return try cfUploadAssets(w, request, id)
+  if (header(request, "authorization") === undefined && header(request, "x-auth-key") === undefined) return try w.fail(400, 9106, "Missing X-Auth-Key, X-Auth-Email or Authorization headers")
+  const grant = w.tokens.grantOf(request)
+  if (grant === undefined) return try w.fail(403, 10000, "Authentication error")
+  if (scope === "accounts" && !w.tokens.allows(grant.accounts, id)) return try w.fail(403, 10000, "Authentication error")
+  if (scope === "zones" && id !== "" && !w.tokens.allows(grant.zones, id)) return try w.fail(403, 10000, "Authentication error")
+  const capped = try w.limited(bearer(request) ?? header(request, "x-auth-key") ?? "")
+  if (capped !== undefined) return capped
+  const refusal = try w.refused.take(parts.join("/"))
+  if (refusal !== undefined) return try w.fail(refusal.status, refusal.status === 429 ? 971 : 10013, refusal.status === 429 ? "Please wait and consider throttling your request speed" : "Refused by /cloudflare/__twin/fail", refusal.status === 429 ? { "retry-after": "60" } : {})
+  if (scope === "graphql") return try graphql(request, w.invocations, w.doMetrics, w.r2Metrics, w.logMetrics, (account) => w.tokens.allows(grant.accounts, account))
+  if (scope === "zones" && section === "") return try cfZones(w, request, grant, id === "" ? undefined : id)
+  if (scope === "zones" && section === "custom_hostnames") return try cfCustomHostnames(w, request, id, rest[0])
+  if (scope === "zones" && section === "dns_records") return try cfDnsRecords(w, request, id, rest[0])
+  if (scope === "accounts" && section === "hyperdrive" && rest[0] === "configs") return try cfHyperdrive(w, request, id, rest[1])
+  if (scope === "accounts" && section === "storage" && rest[0] === "kv" && rest[1] === "namespaces") return try cfKv(w, request, id, rest.slice(2))
+  if (scope === "accounts" && section === "d1" && rest[0] === "database") return try cfD1(w, request, id, rest.slice(1))
+  if (scope !== "accounts" || section !== "workers") return try w.fail(404, 7003, "Could not route to the requested resource")
+  if (rest[0] === "dispatch" && rest[1] === "namespaces") {
+    if (rest[3] === "scripts" && rest[4] !== undefined) return try cfScripts(w, request, id, rest[2] ?? "", rest[4], rest.slice(5))
+    return try cfNamespaces(w, request, id, rest[2])
+  }
+  if (rest[0] === "scripts" && rest[1] !== undefined) return try cfScripts(w, request, id, "", rest[1], rest.slice(2))
+  return try w.fail(404, 7003, "Could not route to the requested resource")
+}
+
+export const cloudflare: Twin = {
+  name: "cloudflare",
+  start: (controls: Controls) => effect {
+    const lifetime = try lifetimeOf(`cloudflare:${controls.namespace}`)
+    return try Scope.provide(cloudflareRunning(controls), lifetime)
+  },
+}
+
+effect function cloudflareRunning(controls: Controls) {
+  const w = try cloudflareWorld(controls)
+  return {
+    answer: (request: HttpServerRequest.HttpServerRequest, path: string) => effect {
+      const parts = segments(path)
+      if (parts[0] === "__twin" || parts[0] === "__control") return try cfControl(w, request, parts.slice(1))
+      if (parts[0] === "client" && parts[1] === "v4") {
+        const response = try cfDispatchApi(w, request, parts)
+        w.apiCalls.push({ method: request.method.toUpperCase(), path: path.split("?")[0], status: response.status })
+        return response
+      }
+      return try w.fail(404, 7003, "Could not route to the requested resource")
+    },
+    control: (request: HttpServerRequest.HttpServerRequest, action: string) => cfControl(w, request, segments(action)),
+    snapshot: () => effect {
+      return {
+        namespace: w.controls.namespace, dispatchNamespaces: w.namespaces.size, scripts: w.scripts.size,
+        hostnames: w.hostnames.size, zones: w.zones.size, dnsRecords: w.dnsRecords.size,
+        hyperdrives: w.hyperdrives.size, kvNamespaces: w.kvNamespaces.size, d1Databases: w.d1Databases.size,
+        invocations: w.invocations.length,
+      }
+    },
+  }
+}

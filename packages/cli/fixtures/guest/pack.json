@@ -1,0 +1,51 @@
+{
+  "operator": {
+    "sha": "16c339553a2d28d6144f56dde97de640fefb1b55",
+    "files": 38,
+    "bytes": 2291814,
+    "digest": "c26f2c30a73f1108b93694c87d0a653db69e8f95317e9b456fbe76bffcadd1f9",
+    "pack": "accepted",
+    "revision": "cbda82f6e19ee54cb3f8989c135f8db7dfe12f68",
+    "builder": "apps/control/src/revision.build.vibe",
+    "command": "88d318977cfb433e3a8b57c97ce988ff43ddd12125f99cab1aac409b7a50da4d",
+    "packedBytes": 2294394,
+    "clients": {
+      "app": "7d0eb98ce6132c1e4c1684d557f28a764226593328c1961c2419de077e7a664d",
+      "components": "782392bcc83cc2173b62e7864a998cb63307a825501b21f04568632664ed3e3d",
+      "prototype": "0d08d4499b456d8ab778528bf74585857bebd7c930f898f54f69be54881ee08c"
+    }
+  },
+  "cash": {
+    "sha": "82d95fe18063eeafbf064b59a46af3834d916fdd",
+    "files": 111,
+    "bytes": 4275885,
+    "digest": "b8f0c77fd4f8b9a50d37524fdd35e07514cc89477b52e53fe498b40a982fb3e7",
+    "pack": "accepted",
+    "revision": "cbda82f6e19ee54cb3f8989c135f8db7dfe12f68",
+    "builder": "apps/control/src/revision.build.vibe",
+    "command": "546939de1130ed7b0a605836a089a51d0790270ee973c93f951928dd6ff24756",
+    "packedBytes": 4283570,
+    "clients": {
+      "app": "e314ae14f24bdc42e805d7e1dc85a10f32338179643528e77682b53ac5cd855f",
+      "components": "446c591f64a242603275477a67acc090474f00b12162a59a66fba6bf770bc7d6",
+      "prototype": "7e7309454d4bd7571a4d66287a2c0951a1f68f4e4e39931ff9bad6babc23d1df",
+      "states": "1e261549a83a41b2081e1939fc5d15eba84e1d65a5b623558f860663208e6656"
+    }
+  },
+  "feed": {
+    "sha": "7fcb18b688339a5e0e2eeebb70990a3d19cda33a",
+    "files": 675,
+    "bytes": 37029465,
+    "digest": "40d94fa8aee8c75af7c9207a1042d99df2c9078bcd77c9466d9330293706ccd2",
+    "pack": "accepted",
+    "revision": "cbda82f6e19ee54cb3f8989c135f8db7dfe12f68",
+    "builder": "apps/control/src/revision.build.vibe",
+    "command": "88d318977cfb433e3a8b57c97ce988ff43ddd12125f99cab1aac409b7a50da4d",
+    "packedBytes": 37069007,
+    "clients": {
+      "app": "1d9d4de35dae891640f984704b2aac05196af359aa5ce275a538ec429b86be4c",
+      "components": "6ada44288463cb427182548de228d94dc698fce711eafc29ea4c8a25399da898",
+      "prototype": "f50ed3a8cebb4241173aa11e1858d72c01443af9b2eeaeae9350117cb67484d1"
+    }
+  }
+}

@@ -1,0 +1,50 @@
+// spec/identity/index.md, "Story: Work as a team"
+import type { AreaModule, CellRef, CellRuntime, ClockShape, ProviderInputsShape } from "@vc/kit"
+import { Clock, ProviderInputs } from "@vc/kit"
+import { Cells, firstFrame } from "./cells.vibe"
+import { Credentials, Invites, Shares, StaffAudit } from "./edge.auth.vibe"
+import { GitEdge, type GitEdgeConfig } from "./git.vibe"
+import { ListsService, type ListsStore } from "./lists.vibe"
+import { AuthService, edge } from "./worker.vibe"
+
+export interface Local {
+  readonly at: (ref: CellRef) => CellRuntime!!
+  readonly settle: void!!
+  readonly clock: ClockShape
+  readonly credentials: Credentials.Shape
+  readonly auth?: AuthService.Shape
+  readonly lists?: ListsStore
+  readonly git?: GitEdgeConfig
+  readonly shares?: Shares.Shape
+  readonly staffAudit?: StaffAudit.Shape
+  readonly invites?: Invites.Shape
+  readonly providerInputs?: ProviderInputsShape
+}
+
+export function localCells(local: Local): Cells.Shape {
+  return {
+    command: (ref, command) => effect {
+      const reply = try (try local.at(ref)).command(command)
+      try local.settle
+      return reply
+    },
+    read: (ref, area, key, viewer) => effect {
+      return try firstFrame((try local.at(ref)).watch(area, key, viewer))
+    },
+    watch: (ref, area, key, viewer) => Stream.unwrap(Effect.map(local.at(ref), (runtime) => runtime.watch(area, key, viewer))),
+  }
+}
+
+export effect function serveLocal(areas: ReadonlyArray<AreaModule<string>>, local: Local) {
+  const app = try edge(areas)
+  let context = Context.make(Cells, localCells(local))
+    .pipe(Context.add(Credentials, local.credentials), Context.add(Clock, local.clock))
+  if (local.auth !== undefined) context = Context.add(context, AuthService, local.auth)
+  if (local.lists !== undefined) context = Context.add(context, ListsService, { store: local.lists })
+  if (local.git !== undefined) context = Context.add(context, GitEdge, { config: local.git })
+  if (local.shares !== undefined) context = Context.add(context, Shares, local.shares)
+  if (local.staffAudit !== undefined) context = Context.add(context, StaffAudit, local.staffAudit)
+  if (local.invites !== undefined) context = Context.add(context, Invites, local.invites)
+  if (local.providerInputs !== undefined) context = Context.add(context, ProviderInputs, local.providerInputs)
+  return HttpEffect.toWebHandlerWith<Cells | Credentials | Clock, Cells | Credentials | Clock | HttpServerRequest.HttpServerRequest | Scope.Scope>(context)(app)
+}

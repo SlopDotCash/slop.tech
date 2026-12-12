@@ -1,0 +1,49 @@
+/* Home, Pricing, Sign in, Privacy. */
+
+/* Home: the prompt, then three things it could make. */
+.public-body > .page.home { gap: clamp(2.25rem, 6vw, 3.5rem); padding-top: clamp(1.5rem, 6vw, 4.25rem); }
+.home-hero { width: 100%; max-width: 44rem; margin-inline: auto; display: flex; flex-direction: column; gap: 1.75rem; }
+.home-hero h1 { text-align: center; }
+.home-hero textarea { min-height: 6rem; font-size: 1rem; }
+.home-examples { width: 100%; max-width: 52rem; margin-inline: auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; }
+.home-example { display: flex; flex-direction: column; gap: 0.625rem; width: 100%; cursor: pointer; color: var(--muted-foreground); border-radius: var(--radius); }
+.home-example > .thumb { border: 1px solid var(--border); transition: border-color var(--fast), transform var(--base); }
+.home-example:hover { color: var(--foreground); }
+.home-example:hover > .thumb { border-color: var(--input); transform: translateY(-2px); }
+@media (max-width: 40rem) {
+  .home-examples { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+  .home-example { flex-direction: row; align-items: center; gap: 0.875rem; }
+  .home-example > .thumb { width: 7.5rem; flex: none; }
+  .home-example:hover > .thumb { transform: none; }
+}
+
+/* Pricing: what a call buys on the plan picked, beside what never uses one. */
+.public-body > .page.pricing { gap: 2.5rem; padding-top: clamp(0.5rem, 3vw, 2rem); }
+.price-cols { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 2.5rem; align-items: start; }
+.price-list { margin-inline: -1rem; margin-bottom: -1rem; border-top: 1px solid var(--border); }
+.price-list > li { align-items: center; padding-block: 0.75rem; }
+.price-n { display: flex; flex-direction: column; align-items: flex-end; flex: none; text-align: right; }
+.price-never { gap: 0.625rem; padding-top: 0.5rem; }
+.price-answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap: 1.75rem 2.5rem; margin: 0; padding-top: 2.5rem; border-top: 1px solid var(--border); }
+.price-answers dt { font-weight: 600; }
+@media (max-width: 52rem) { .price-cols { grid-template-columns: minmax(0, 1fr); } }
+
+/* Privacy: a reading page. */
+.public-body > .page.privacy { gap: 2rem; padding-top: clamp(0.5rem, 3vw, 2rem); }
+.privacy p { font-size: 0.9375rem; line-height: 1.6; }
+.privacy-hops { display: flex; gap: 1.5rem; }
+.privacy-hops > li { position: relative; flex: 1 1 auto; display: flex; flex-direction: column; gap: 0.125rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); min-width: 0; overflow-wrap: anywhere; }
+.privacy-hops > li + li::before { content: ""; position: absolute; left: -1.0625rem; top: 50%; width: 0.4375rem; height: 0.4375rem; border-top: 1.5px solid var(--input); border-right: 1.5px solid var(--input); transform: translateY(-50%) rotate(45deg); }
+@media (max-width: 40rem) {
+  .privacy-hops { flex-direction: column; }
+  .privacy-hops > li + li::before { left: 50%; top: -1.0625rem; transform: translateX(-50%) rotate(135deg); }
+}
+
+/* Sign in: one narrow column. */
+.public-body > .page.signin { max-width: 23rem; gap: 1.5rem; padding-top: clamp(1rem, 7vh, 4.5rem); }
+.signin .btn.lg { width: 100%; }
+.signin-head { gap: 0.625rem; }
+.signin-head > .thumb { border: 1px solid var(--border); margin-bottom: 0.5rem; }
+.signin-kept { margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; color: var(--muted-foreground); }
+.signin-badge { display: inline-flex; align-items: center; justify-content: center; width: 2.75rem; height: 2.75rem; border-radius: 50%; background: var(--accent); }
+.signin .list > button { padding-block: 0.75rem; }

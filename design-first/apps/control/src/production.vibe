@@ -1,0 +1,74 @@
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"
+import type { AreaModule } from "@vc/kit"
+import { makeJsonWebResponse } from "./auth.platform.ts"
+import { AuthMisconfigured, ensureAuthSchema, forgetPerson, makeAuth, type Auth } from "./auth.vibe"
+import { d1Invites, d1Shares, d1StaffAudit, productionCredentials } from "./credentials.auth.vibe"
+import { controlWorker, type AuthWorkerBundle, type AuthWorkerDeps } from "./durable.vibe"
+import { nobody } from "./edge.auth.vibe"
+import type { AuthService } from "./worker.vibe"
+
+function staffAllowlistFrom(raw: string | undefined): ReadonlySet<string> {
+  if (raw === undefined || raw.trim() === "") return new Set()
+  return new Set(raw.split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry !== ""))
+}
+
+export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
+  const shares = d1Shares(deps.db)
+  const staffAudit = d1StaffAudit(deps.db)
+  const authSecret = deps.secrets.AUTH_SECRET?.trim() ?? ""
+  const staffSecret = deps.secrets.STAFF_SECRET?.trim() ?? ""
+  let origin = deps.secrets.VC_ORIGIN ?? "http://localhost:8787"
+  let authPromise: Promise<Auth> | undefined = undefined
+
+  const getAuth = (seenOrigin?: string) => {
+    if (authSecret === "") {
+      return Promise.reject(new AuthMisconfigured({ cause: "AUTH_SECRET is required" }))
+    }
+    if (seenOrigin !== undefined && seenOrigin !== "" && authPromise === undefined) origin = seenOrigin
+    if (authPromise !== undefined) return authPromise
+    authPromise = Effect.runPromise(
+      makeAuth({
+        database: deps.db as never,
+        origin,
+        secret: authSecret,
+        clock: deps.clock,
+        endpoints: deps.endpoints,
+        secrets: deps.secrets,
+        welcome: deps.welcome,
+      }),
+    ).then(async (instance) => {
+      await ensureAuthSchema(instance, deps.db)
+      return instance
+    }).catch((err: unknown) => {
+      authPromise = undefined
+      return Promise.reject(err)
+    })
+    return authPromise
+  }
+
+  const auth: AuthService.Shape = {
+    handle: async (request) => {
+      if (authSecret === "") {
+        return makeJsonWebResponse({ error: "authentication is not configured: AUTH_SECRET is required" }, 503)
+      }
+      const reqUrl = new URL(request.url)
+      const instance = await getAuth(`${reqUrl.protocol}//${reqUrl.host}`)
+      return instance.handler(request)
+    },
+  }
+
+  const credentials = productionCredentials({
+    auth: () => getAuth(),
+    clock: deps.clock,
+    secret: authSecret,
+    staffSecret,
+    staffAllowlist: staffAllowlistFrom(deps.secrets.STAFF_ALLOWLIST),
+  })
+
+  const invites = d1Invites(deps.db, deps.endpoints, deps.secrets)
+  return { auth, credentials, shares, staffAudit, invites, forget: async (person) => forgetPerson(await getAuth(), person) }
+}
+
+export function productionControlWorker(areas: ReadonlyArray<AreaModule<string>>) {
+  return controlWorker(areas, nobody, productionAuthBundle)
+}

@@ -1,0 +1,25 @@
+// spec/projects/index.md, "Story: Start a project from a prompt"
+import { defaultFetch } from "../../shell/browser.ts"
+import { client, unpack } from "./frame.ts"
+import { library, type Project } from "./library.ts"
+
+export type Preview = "app" | "components" | "prototype" | "states"
+
+effect function pack(project: Project, kind: Preview | "workspace") {
+  const failed = "Unable to open this example."
+  const response = try Effect.tryPromise({try: () => defaultFetch("/guest/" + project + "/" + kind + ".pack", { credentials: "omit" }), catch: () => failed})
+  if (!response.ok || !response.body) throw failed
+  const body = response.body
+  const value: unknown = try Effect.tryPromise({try: () => unpack(body), catch: () => failed})
+  return value
+}
+
+export effect function loadWorkspace(project: Project) {
+  const value = try pack(project, "workspace")
+  return try Effect.try({try: () => library(value, project), catch: () => "The plan and preview could not be matched."})
+}
+
+export effect function loadClient(project: Project, kind: Preview) {
+  const value = try pack(project, kind)
+  return try Effect.try({try: () => Schema.decodeUnknownSync(client)(value), catch: () => "Preview data not recognized."})
+}

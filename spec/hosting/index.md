@@ -197,6 +197,20 @@ pure def stepADeployLeavesOtherThreadsAlone(before: App, via: str, after: App): 
     before.threads.every(t => checkedOf(t, after) == checkedOf(t, before) implies previewOf(t, after) == previewOf(t, before))
 ```
 
+### A new push keeps the previous checked preview and its expiry
+
+While the next build runs, or if it fails or stops, a builder can still
+open the last working preview of the same thread. It keeps its original
+expiry and access checks. The previous preview identifies its own commit
+and gives no approval to merge or release the new one.
+
+```quint
+pure def stepPushKeepsCheckedPreview(before: App, via: str, after: App): bool =
+  via == "push" implies
+    after.previews == before.previews and
+    before.threads.every(t => checkedOf(t, after) == checkedOf(t, before))
+```
+
 ### A live preview opens only for a signed-in member whose role holds Preview
 
 A preview address is not public. It opens for a person signed in to the
@@ -260,22 +274,35 @@ pure val eval_witness_sometimesTwoPreviewsLive = (
 > and that an Owner or Admin approved, so that nothing reaches my users by
 > accident.
 
-A request for production is for one branch's checked version: a thread's,
-or main's. Each thread and main can have one request open, so requests for
+In the general branch model a production request names the checked version
+of one thread or main. Each thread and main can have one request open, so requests for
 several threads can wait at once, and each is approved, declined or
 deployed on its own. A newer pass on a thread closes only that thread's
 request ([above](#a-pass-closes-only-the-request-for-the-branch-that-passed)),
 so one thread can ship while another's newer push is being checked.
 
-Slop serves a static production release at `org-<id>--prj-<id>.slop.tech`.
+Studio publishes static apps only from checked main. Review a thread's
+preview in Design before merging it. After the merge, Build checks main.
+An imported project may already have a checked main without a thread.
+Publish identifies the version and commit being reviewed. It links to a
+live signed preview only for that commit, and shows search and sharing
+details only from a matching merged build. If no matching preview or
+details are available, Publish says so. An invalid or outdated thread or
+revision link never selects a different build for approval.
+
+An Owner or Admin approves that exact main revision with a passkey.
+Publishing installs its checked artifact without merging a thread. A new
+candidate needs its own approval. Slop serves the static production
+release at `org-<id>--prj-<id>.slop.tech`.
 The public route identifies the organization, project, checked commit and
 immutable Worker. Dispatch serves only the matching release, strips credentials
 and isolates scripts from the Slop session. The wildcard excludes staging,
 both cache services and both dedicated tenant hosts. Staging can publish
 its configured test release only to its own dedicated tenant host.
 
-A thread's checked version can go to production before the thread is
-merged. The deploy then merges it, and the request and its approval say so
+The general branch model also allows a thread's checked version to go to
+production before the thread is merged. In that case the deploy merges it,
+and the request and its approval say so
 ("Merge and deploy …"): an approved deploy is the person's merge
 ([Chat](../chat/index.md#the-person-merges-a-thread-that-is-ready-for-review-the-project-chat-only-with-auto-merge-on-and-checks-passed)).
 A thread's own version is offered only while the person could merge it
@@ -838,13 +865,19 @@ However many releases ago, and whether its number is lower or higher: a
 rollback can itself be undone. Not while production is stopped for an empty
 wallet. Every checked version stays as it is, and main too. A request
 for a version no newer than the one restored closes, because production
-would not move forward by it.
+would not move forward by it. For a managed release the request queues
+the switch without changing production. Retain the checked artifact for
+each published version. Only a confirmed switch to that exact artifact
+applies the rollback. A missing release leaves the current site live.
 
 ```quint
 pure val versionValues = Set(1, 2, 3)
 
 pure def canRollBack(a: App, version: int, by: Role): bool =
   mayApprove(by) and a.shipped.includes(version) and version != a.production and not(a.stopped)
+pure def canQueueRollBack(a: App, version: int, by: Role): bool =
+  canRollBack(a, version, by)
+pure def queueRollBack(a: App, version: int, by: Role): App = a
 pure def rollBack(a: App, version: int, by: Role): App =
   val back = { ...a, production: version, rollbacks: a.rollbacks + 1, recorded: a.recorded + 1 }
   { ...back, requests: openRequests(back) }
@@ -862,7 +895,7 @@ pure def sometimesRollbackUndone(a: App): bool =
 pure val eval_witness_sometimesRollbackUndone = (
   ("push", 1, Developer), ("passChecks", 1, Developer), ("setReady", 1, true, Developer), ("requestApproval", 1, Developer), ("approve", 1, Owner), ("promote", 1, Owner),
   ("push", 2, Developer), ("passChecks", 2, Developer), ("setReady", 2, true, Developer), ("requestApproval", 2, Developer), ("approve", 2, Admin), ("promote", 2, Admin),
-  ("rollBack", 1, Owner), ("rollBack", 2, Admin)
+  ("queueRollBack", 1, Owner), ("rollBack", 1, Owner), ("rollBack", 2, Admin)
 )
 ```
 

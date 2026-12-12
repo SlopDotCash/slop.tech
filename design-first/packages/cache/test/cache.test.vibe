@@ -1,0 +1,249 @@
+// spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses"; spec/cache/index.md, "Story: Wire and tool bindings for cache"
+import { assert, it } from "@effect/vitest"
+import { ids } from "@vc/kit"
+import type { CellRef, InstanceKey } from "@vc/kit"
+import { fullTwinLayer, inCells, sendHttp } from "@vc/harness"
+import { box, cache, CacheR2, createBoxCache, makeCacheR2Layer } from "../src/index.ts"
+import type { Entry } from "../gen/cache.effect.vibe"
+import { driver as cacheDriver } from "./drivers/cache.ts"
+import { memberActing, platformActing, runActing, staffActing } from "./helpers.auth.ts"
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const neverInstallTwice = `spec/cache/index.md, "Story: Never install twice"`
+const keepMine = `spec/cache/index.md, "Story: Keep my cache mine"`
+const forgetUnused = `spec/cache/index.md, "Story: Forget what nobody uses"`
+const wireAndTool = `spec/cache/index.md, "Story: Wire and tool bindings for cache"`
+
+effect function readEntry(
+  cells: Effect.Success<ReturnType<typeof inCells>>,
+  ref: CellRef,
+  key: string,
+) {
+  const runtime = try cells.at(ref)
+  const frames = try (runtime.watch("cache", key as InstanceKey, staffActing()) |> Stream.take(%, 1) |> Stream.runCollect(%))
+  return frames[0]!.state as Entry
+}
+
+it.live(`Never install twice & Keep my cache mine: stores org-private and public-shared entries, isolates outsiders, verifies trusted proof results, and rejects hash mismatches (${neverInstallTwice}; ${keepMine}; ${wireAndTool})`, () =>
+  effect {
+    const cells = try inCells([cache], { schedule: "manual", namespace: `cache-iso-${ids.make("IdemKey")}` })
+    try ensuring(effect {
+      const org = ids.make("OrgId")
+      const otherOrg = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const container = ids.make("ContainerId")
+      const orgRef: CellRef = { kind: "cache", scope: org }
+      const publicRef: CellRef = { kind: "cache", scope: "public" }
+
+      const run = runActing(org, project, container, false)
+      const trustedRun = runActing(org, project, container, true)
+      const outsider = runActing(otherOrg, project, container, false)
+      const billingMember = memberActing(org, "Viewer")
+
+      const readReply = try cells.transport(run).tool("cache_readCache", { scope: org, key: "build-1" }, ids.make("IdemKey"))
+      try Effect.try(() => assert.strictEqual(readReply.kind, "done"))
+
+      const badHash = cells.transport(run).tool(
+        "cache_store",
+        { scope: org, key: "bad-hash", kind: "BuildOutput", recorded: 1, digest: 2, gb: 1 },
+        ids.make("IdemKey"),
+      ) |> Effect.map(%, () => "ok") catch (err) => err.kind
+      try Effect.try(() => assert.strictEqual(badHash, "Rejected"))
+
+      const billingStore = cells.transport(billingMember).tool(
+        "cache_store",
+        { scope: org, key: "build-1", kind: "BuildOutput", recorded: 1, digest: 1, gb: 2 },
+        ids.make("IdemKey"),
+      ) |> Effect.map(%, () => "ok") catch (err) => err.kind
+      try Effect.try(() => assert.strictEqual(billingStore, "NotPermitted"))
+
+      const stored = try cells.transport(run).tool(
+        "cache_store",
+        { scope: org, key: "build-1", kind: "BuildOutput", recorded: 1, digest: 1, gb: 2 },
+        ids.make("IdemKey"),
+      )
+      try Effect.try(() => assert.strictEqual(stored.kind, "done"))
+      const afterStore = try readEntry(cells, orgRef, "build-1")
+      try Effect.try(() => {
+        assert.strictEqual(afterStore.phase, "Cached")
+        assert.strictEqual(afterStore.writes, 1)
+        assert.strictEqual(afterStore.gb, 2)
+      })
+
+      const hit = try cells.transport(run).tool("cache_hit", { scope: org, key: "build-1" }, ids.make("IdemKey"))
+      try Effect.try(() => assert.strictEqual(hit.kind, "done"))
+      const afterHit = try readEntry(cells, orgRef, "build-1")
+      try Effect.try(() => assert.strictEqual(afterHit.hits, 1))
+
+      const outsiderRead = cells.transport(outsider).tool("cache_hit", { scope: org, key: "build-1" }, ids.make("IdemKey"))
+        |> Effect.map(%, () => "ok") catch (err) => err.kind
+      try Effect.try(() => assert.strictEqual(outsiderRead, "Rejected"))
+
+      try cells.transport(run).tool(
+        "cache_store",
+        { scope: org, key: "proof-untrusted", kind: "ProofResults", recorded: 1, digest: 1, gb: 1 },
+        ids.make("IdemKey"),
+      )
+      const untrustedProofHit = cells.transport(trustedRun).tool(
+        "cache_hitTrusted",
+        { scope: org, key: "proof-untrusted" },
+        ids.make("IdemKey"),
+      ) |> Effect.map(%, () => "ok") catch (err) => err.kind
+      try Effect.try(() => assert.strictEqual(untrustedProofHit, "Rejected"))
+
+      try cells.transport(trustedRun).tool(
+        "cache_store",
+        { scope: org, key: "proof-trusted", kind: "ProofResults", recorded: 1, digest: 1, gb: 1 },
+        ids.make("IdemKey"),
+      )
+      const trustedProofHit = try cells.transport(trustedRun).tool(
+        "cache_hitTrusted",
+        { scope: org, key: "proof-trusted" },
+        ids.make("IdemKey"),
+      )
+      try Effect.try(() => assert.strictEqual(trustedProofHit.kind, "done"))
+      const afterTrustedHit = try readEntry(cells, orgRef, "proof-trusted")
+      try Effect.try(() => assert.strictEqual(afterTrustedHit.relied, 1))
+
+      try cells.transport(platformActing()).tool(
+        "cache_store",
+        { scope: "public", key: "toolchain-node26", kind: "Toolchains", recorded: 1, digest: 1, gb: 2 },
+        ids.make("IdemKey"),
+      )
+      const lent = try cells.transport(outsider).tool("cache_hit", { scope: "public", key: "toolchain-node26" }, ids.make("IdemKey"))
+      try Effect.try(() => assert.strictEqual(lent.kind, "done"))
+      const sharedState = try readEntry(cells, publicRef, "toolchain-node26")
+      try Effect.try(() => {
+        assert.strictEqual(sharedState.lent, 1)
+        assert.strictEqual(sharedState.writer, "Platform")
+      })
+    }, cells.close())
+  } |> Effect.provide(%, fullTwinLayer(["r2", "clock"])),
+)
+
+it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, accepts checksStoreCache wire, and removes blobs from R2 twin (${forgetUnused}; ${wireAndTool})`, () =>
+  effect {
+    const namespace = `cache-ttl-${ids.make("IdemKey")}`
+    const cells = try inCells([cache], { schedule: "manual", namespace, secrets: { CACHE_BUCKET: "vc-cache" } })
+    try ensuring(effect {
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const container = ids.make("ContainerId")
+      const orgRef: CellRef = { kind: "cache", scope: org }
+      const run = runActing(org, project, container, false)
+
+      const createBucketRes = try Effect.tryPromise(() =>
+        sendHttp("POST", `${cells.endpoints.r2}/__control/buckets`, {
+          body: { name: "vc-cache", account: "acc_cache" },
+        }),
+      )
+      try Effect.try(() => assert.strictEqual(createBucketRes.status, 200))
+
+      const r2Layer = try Effect.try(() => makeCacheR2Layer({ CACHE_BUCKET: "vc-cache" }, cells.endpoints))
+      const payload = try Effect.try(() => new TextEncoder().encode("compiled-artifact-bytes"))
+      const uploaded = try (CacheR2.use((r2) => r2.put({
+        namespace: org,
+        kind: "BuildOutput",
+        hash: "build-ttl",
+        bytes: payload,
+        writer: "TrustedRun",
+      })) |> Effect.provide(%, r2Layer))
+      try Effect.try(() => assert.strictEqual(uploaded.sizeBytes, payload.byteLength))
+
+      const fetched = try (CacheR2.use((r2) => r2.get(org, "BuildOutput", "build-ttl", uploaded.sha256)) |> Effect.provide(%, r2Layer))
+      try Effect.try(() => {
+        assert.isDefined(fetched)
+        assert.strictEqual(fetched!.sha256, uploaded.sha256)
+        assert.strictEqual(fetched!.trusted, true)
+      })
+
+      try cells.transport(run).tool(
+        "cache_store",
+        { scope: org, key: uploaded.key, kind: "BuildOutput", recorded: 1, digest: 1, gb: 4 },
+        ids.make("IdemKey"),
+      )
+
+      try cells.advance(14 * DAY_MS)
+      try cells.settle()
+      const expired = try readEntry(cells, orgRef, uploaded.key)
+      try Effect.try(() => {
+        assert.strictEqual(expired.phase, "Expired")
+        assert.strictEqual(expired.unused, 14)
+      })
+
+      const runtime = try cells.at(orgRef)
+      const wireReply = try runtime.command({
+        kind: "signal",
+        signal: {
+          id: `checks:wire:${ids.make("IdemKey")}`,
+          from: { kind: "project", org, project },
+          to: orgRef,
+          key: "proof-from-checks" as InstanceKey,
+          body: {
+            kind: "wire",
+            wire: "checksStoreCache",
+            msg: { kind: "ProofResults", recorded: 1, digest: 1, gb: 2 },
+          },
+          cause: { cell: { kind: "project", org, project }, area: "checks", key: "" as InstanceKey, seq: 1 },
+        },
+      })
+      try Effect.try(() => assert.strictEqual(wireReply.kind, "ack"))
+      const fromChecks = try readEntry(cells, orgRef, "proof-from-checks")
+      try Effect.try(() => {
+        assert.strictEqual(fromChecks.phase, "Cached")
+        assert.strictEqual(fromChecks.writer, "TrustedRun")
+        assert.strictEqual(fromChecks.kind, "ProofResults")
+      })
+
+      try cells.advance(15 * DAY_MS)
+      const midProof = try readEntry(cells, orgRef, "proof-from-checks")
+      try Effect.try(() => assert.strictEqual(midProof.phase, "Cached"))
+      try cells.advance(15 * DAY_MS)
+      const lateProof = try readEntry(cells, orgRef, "proof-from-checks")
+      try Effect.try(() => assert.strictEqual(lateProof.phase, "Expired"))
+    }, cells.close())
+  } |> Effect.provide(%, fullTwinLayer(["r2", "clock"])),
+)
+
+it.effect(`Never install twice: box.restore and box.save run cleanly without throwing not implemented and verify driver conformance (${neverInstallTwice})`, () =>
+  effect {
+    try box.restore
+    try box.save
+
+    let restoredBytes: Uint8Array | undefined
+    const client = try Effect.try(() => createBoxCache({
+      baseUrl: "http://127.0.0.1:1",
+      namespace: "org_demo",
+      kind: "BuildOutput",
+      hash: "missing",
+      onRestored: (bytes) => {
+        restoredBytes = bytes
+      },
+    }))
+    const err = client.restore |> Effect.map(%, () => "ok") catch () => "failed"
+    try Effect.try(() => {
+      assert.strictEqual(err, "failed")
+      assert.isUndefined(restoredBytes)
+    })
+
+    try Effect.tryPromise(() => Promise.resolve(cacheDriver.reset()))
+    const s1 = try Effect.tryPromise(() => Promise.resolve(cacheDriver.dispatch("k1", { type: "store", kind: "BuildOutput", recorded: 1, digest: 1, gb: 2 }, "Run")))
+    const s2 = try Effect.tryPromise(() => Promise.resolve(cacheDriver.dispatch("k1", { type: "hit" }, "Run")))
+    const s3 = try Effect.tryPromise(() => Promise.resolve(cacheDriver.dispatch("k1", { type: "hitTrusted" }, "TrustedRun")))
+    const s4 = try Effect.tryPromise(() => Promise.resolve(cacheDriver.dispatch("k1", { type: "elapse", days: 14 }, "Sweeper")))
+    const s5 = try Effect.tryPromise(() => Promise.resolve(cacheDriver.dispatch("k1", { type: "expire" }, "Sweeper")))
+    const observed = try Effect.tryPromise(() => Promise.resolve(cacheDriver.observe("k1")))
+    const bogus = try Effect.tryPromise(() => Promise.resolve(cacheDriver.receive!("k1", { type: "bogus" }, "Run")))
+    try Effect.try(() => {
+      assert.strictEqual(s1, "accepted")
+      assert.strictEqual(s2, "accepted")
+      assert.strictEqual(s3, "accepted")
+      assert.strictEqual(s4, "accepted")
+      assert.strictEqual(s5, "accepted")
+      assert.strictEqual(observed.phase, "Expired")
+      assert.strictEqual(observed.hits, 2)
+      assert.strictEqual(observed.relied, 1)
+      assert.strictEqual(bogus, "refused")
+    })
+  },
+)

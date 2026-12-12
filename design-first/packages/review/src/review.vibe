@@ -1,0 +1,235 @@
+// spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Story: Wire and tool bindings for sharing"
+import { CellStore, Clock, Projector, Reason, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
+import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ReportRow, SharesRow, ToolError } from "@vc/kit"
+import * as Review from "../gen/review.effect.vibe"
+import type { Event, Part, Sender, Share, Sharing } from "../gen/review.effect.vibe"
+
+const parts: ReadonlyArray<Part> = ["Design", "AppPreview"]
+
+export function sharesRow(org: string, project: string, seq: number, sharing: Sharing): SharesRow {
+  return {
+    kind: "shares",
+    op: "project",
+    orgId: org,
+    projectId: project,
+    seq,
+    parts: parts.map((part) => {
+      const share: Share = Review.shareOf(sharing, part)
+      return {
+        part,
+        audience: share.audience,
+        link: share.link,
+        takenDown: share.takenDown,
+        grants: [
+          ...share.editors.map((grantee) => ({ grantee, can: "CanEdit" as const })),
+          ...share.viewers.map((grantee) => ({ grantee, can: "CanView" as const })),
+        ],
+      }
+    }),
+  }
+}
+
+interface Accepted {
+  readonly state: Sharing
+  readonly event: Event
+}
+
+const reviewMachine: GenMachine<Sharing, Event, Sender, Accepted> = {
+  module: "review",
+  initial: Review.initial,
+  apply: (current, event, by) =>
+    Review.apply(current, event, by as never)
+      |> Effect.map(%, (state) => ({ state, event }))
+      |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
+  decodeEvent: Review.decodeEvent,
+  decodeState: Review.decodeState,
+}
+
+export function sharingKey(project: string): InstanceKey {
+  return project as InstanceKey
+}
+
+effect function kept(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'review' and key = ?", key)
+  if (row === undefined) return undefined
+  const raw = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
+  const state = Review.decodeState(raw) catch () => undefined
+  return state === undefined ? undefined : { state, seq: row.seq }
+}
+
+const sharesJob: Job<Event, Accepted, CellStore | Projector> = {
+  name: "review_shares",
+  when: () => true,
+  perform: (key, _accepted, _idem, cell) => effect {
+    const now = try kept(key)
+    if (cell.kind !== "project" || now === undefined) return []
+    try (try Projector).project(sharesRow(cell.org, cell.project, now.seq, now.state))
+    return []
+  },
+}
+
+const reportsJob: Job<Event, Accepted, Clock | Projector> = {
+  name: "review_reports",
+  when: (_accepted, event) => event.type === "report",
+  perform: (_key, accepted, idem, cell, who) => effect {
+    const event = accepted.event
+    if (cell.kind !== "project" || event.type !== "report") return []
+    const at = try (try Clock).now
+    try (try Projector).project({ kind: "reports", op: "add", entry: idem, orgId: cell.org, projectId: cell.project, part: event.part, why: event.why, who, at } satisfies ReportRow)
+    return []
+  },
+}
+
+const keptWhole = wholeState<Sharing, Sharing>(Review.decodeState, Review.initial)
+
+const sharingLens: Lens<Sharing, Accepted, void> = {
+  load: keptWhole.load,
+  write: (key, accepted, detail) => keptWhole.write(key, accepted.state, detail),
+}
+
+const reviewHost = host<Sharing, Event, Sender, Accepted, void, CellStore | Clock | Projector>(reviewMachine, {
+  cell: "project",
+  lens: sharingLens,
+  self: Effect.succeed("Staff" as Sender),
+  reads: () => "Build",
+  jobs: [sharesJob, reportsJob],
+})
+
+function senderOf(acting: Acting): Sender | undefined {
+  if (acting.principal.kind === "reviewer") return "Visitor"
+  return match (acting.role) {
+    when "Owner": "Owner";
+    when "Editor": "Editor";
+    when "Viewer": "Viewer";
+    when "Staff": "Staff";
+    default: undefined;
+  }
+}
+
+const notPermitted = (needs: string): ToolError => ({ kind: "NotPermitted", needs })
+
+schema ProjectAt {
+  org: string
+  project: string
+}
+
+const PartAt = Schema.Struct({ org: Schema.String, project: Schema.String, part: Review.Schemas.Part })
+
+const ChooseInput = Schema.Struct({ ...PartAt.fields, audience: Review.Schemas.Audience })
+
+const GranteeAt = Schema.Struct({ ...PartAt.fields, grantee: Schema.String })
+
+const InviteInput = Schema.Struct({ ...GranteeAt.fields, can: Review.Schemas.Can })
+
+const WhyInput = Schema.Struct({ ...PartAt.fields, why: Reason })
+
+function sharingAt(input: { readonly org: string; readonly project: string }) {
+  const cell: CellRef = { kind: "project", org: input.org as OrgId, project: input.project as ProjectId }
+  return { cell, key: sharingKey(input.project) }
+}
+
+const madeLink = () => ids.make("Link") as string
+
+type SendIn = (key: InstanceKey, event: unknown, by: unknown) => { readonly before: unknown; readonly after: unknown }!ToolError
+
+effect function step(send: SendIn, acting: Acting, input: { readonly project: string }, event: Event, needs: string) {
+  const by = senderOf(acting)
+  if (by === undefined) throw notPermitted(needs)
+  const { after } = try send(sharingKey(input.project), event, by)
+  return (after as Accepted).state
+}
+
+effect function readSharing(key: InstanceKey) {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return Review.initial
+  const now = try (kept(key) |> Effect.provideService(%, CellStore, store.value))
+  return now?.state ?? Review.initial
+}
+
+const reviewTools = bindTools(
+  {
+    readSharing: Review.toolReadSharing.instance,
+    choose: Review.toolChooseAudience.instance,
+    invite: Review.toolInvite.instance,
+    inviteViewer: Review.toolInviteViewer.instance,
+    uninvite: Review.toolUninvite.instance,
+    uninviteViewer: Review.toolUninviteViewer.instance,
+    report: Review.toolReport.instance,
+    takeDown: Review.toolTakeDown.instance,
+    putBack: Review.toolPutBack.instance,
+  },
+  {
+    readSharing: ProjectAt,
+    choose: ChooseInput,
+    invite: InviteInput,
+    inviteViewer: GranteeAt,
+    uninvite: GranteeAt,
+    uninviteViewer: GranteeAt,
+    report: WhyInput,
+    takeDown: WhyInput,
+    putBack: PartAt,
+  },
+  {
+    readSharing: {
+      at: sharingAt,
+      run: (_acting, input) => readSharing(sharingKey(input.project)),
+    },
+    choose: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "choose", part: input.part, audience: input.audience, link: madeLink() }, "ManageMembers"),
+    },
+    invite: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "invite", part: input.part, grantee: input.grantee, can: input.can, link: madeLink() }, "Build"),
+    },
+    inviteViewer: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "inviteViewer", part: input.part, grantee: input.grantee, link: madeLink() }, "Build"),
+    },
+    uninvite: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "uninvite", part: input.part, grantee: input.grantee }, "Build"),
+    },
+    uninviteViewer: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "uninviteViewer", part: input.part, grantee: input.grantee }, "Build"),
+    },
+    report: {
+      at: sharingAt,
+      run: (acting, input, send) => effect {
+        if (!(acting.opens ?? []).includes(input.part)) throw notPermitted("Comment")
+        try step(send, acting, input, { type: "report", part: input.part, why: input.why.trim() }, "Comment")
+        return { reported: true }
+      },
+    },
+    takeDown: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "takeDown", part: input.part, why: input.why.trim() }, "Nothing"),
+    },
+    putBack: {
+      at: sharingAt,
+      run: (acting, input, send) => step(send, acting, input, { type: "putBack", part: input.part }, "Nothing"),
+    },
+  },
+)
+
+const reviewEmits = [
+  emit<Accepted, void, { readonly anyone: boolean; readonly epoch: number }>(
+    Review.emitReviewAudienceHosting.instance,
+    (accepted, _before, _detail, _key, _from, seq) => ({ anyone: Review.previewOpensToAnyone(accepted.state), epoch: seq }),
+    (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
+  ),
+]
+
+export const review = defineArea({
+  name: "review",
+  hosts: [reviewHost],
+  tools: reviewTools,
+  emits: reviewEmits,
+  accepts: [],
+  listens: [],
+  webhooks: [],
+  secrets: [],
+  providers: () => Layer.empty,
+})

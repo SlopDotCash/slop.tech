@@ -1,0 +1,26 @@
+{
+  "name": "@vc/twins",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "vibelang --noEmit -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "effect": "catalog:",
+    "vibelang-runtime": "catalog:",
+    "@vc/kit": "workspace:*",
+    "@effect/platform-node": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vibelang": "catalog:",
+    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-0.3.5.tgz",
+    "vitest": "catalog:"
+  }
+}

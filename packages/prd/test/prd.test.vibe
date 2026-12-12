@@ -4,7 +4,7 @@ import { builderPerson, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Reply, Signal } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { PrdProviders, makePrdProviders, prdWithAdmission, sectionSnapshotOf } from "../src/index.ts"
+import { prd, sectionSnapshotOf } from "../src/index.ts"
 import type { SectionSnapshot } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
 
@@ -40,8 +40,8 @@ function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, 
   }
 }
 
-it.live(`Edit the PRD and keep the specs in step: drift badges, sendToAgent LLM job, catchUpStory wire, catchUpPrd, and rule verification aggregation (${storyEdit}; ${storyLinks}; ${storyRules}; ${storyWires})`, () => effect {
-  provide startTwins(["clock", "llm", "artifacts"]) {
+it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat handoff, catchUpStory wire, catchUpPrd, and rule verification aggregation (${storyEdit}; ${storyLinks}; ${storyRules}; ${storyWires})`, () => effect {
+  provide startTwins(["clock", "llm"]) {
     const { endpoints } = try Twins
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
@@ -49,45 +49,62 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, sendToAgent LLM 
     const key = section as InstanceKey
     const acting = memberOf(org)
     const person = builderPerson(acting)
-    const prd = prdWithAdmission((_cell, requester) => requester && requester === person
-      ? Effect.succeed(undefined) : Effect.fail({ retryable: false }))
-    const cells = try inCells([prd], { schedule: "manual", secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token" } })
+    const cells = try inCells([prd], { schedule: "manual", secrets: { LLM_API_KEY: "sk-ant-twin" } })
     const transport = cells.transport(acting)
     const base = { org, project, section }
     const projectCell: CellRef = { kind: "project", org, project }
-    const threadCell: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
 
     const written = try done<SectionSnapshot>(try transport.tool("prd_writeStory", { ...base, id: 1 }, ids.make("IdemKey")), "writeStory")
     try same(written.standings[0]?.standing, "InStep")
     try done<SectionSnapshot>(try transport.tool("prd_writeStory", { ...base, id: 2 }, ids.make("IdemKey")), "write second story")
 
-    const editedPrd = try done<SectionSnapshot>(try transport.tool("prd_editPrd", base, ids.make("IdemKey")), "editPrd")
+    const projectView = try cells.at(projectCell)
+    const opened = try Deferred.make<void>()
+    const plan = fork (projectView.watch("prd", "" as InstanceKey, acting)
+      |> Stream.tap(%, () => Deferred.succeed(opened, undefined))
+      |> Stream.take(%, 2)
+      |> Stream.runCollect(%))
+    try Deferred.await(opened)
+    const body = "A buyer can review the order before paying."
+    const expectedVersion = written.state.prdVersion
+    const editedPrd = try done<SectionSnapshot>(try transport.tool("prd_editPrd", { ...base, expectedVersion, body, title: "Checkout" }, ids.make("IdemKey")), "editPrd")
     try same(editedPrd.standings[0]?.standing, "PrdAhead")
+    const frames = try Fiber.join(plan)
+    try same(frames[1]?.rows, [{
+      kind: "section", id: section, title: "Checkout", body, version: editedPrd.state.prdVersion,
+      stories: [1, 2].map((id) => ({ spec: section, story: String(id), title: `Story ${id}`, drift: "prd", rules: [] })),
+    }])
+    try cells.crash(projectCell)
+    const stale = transport.tool("prd_editPrd", { ...base, expectedVersion, body: "Overwrite from a stale tab" }, ids.make("IdemKey")) catch (why) => why
+    try same(stale.kind, "NotAnInput")
+    const reopened = try done<SectionSnapshot>(try transport.tool("prd_readPrd", base, ids.make("IdemKey")), "read after restart")
+    try same([reopened.body, reopened.title, reopened.state.prdVersion], [body, "Checkout", editedPrd.state.prdVersion])
 
-    try done<SectionSnapshot>(try transport.tool("prd_sendToAgent", { ...base, id: 1 }, ids.make("IdemKey")), "sendToAgent")
+    const sent = try done<SectionSnapshot>(try transport.tool("prd_sendToAgent", { ...base, id: 1 }, ids.make("IdemKey")), "sendToAgent")
+    const thread = ids.parse("ThreadId", sent.thread)
+    if (!thread) throw new UnexpectedReply({ label: "Missing linked thread" })
+    const threadCell: CellRef = { kind: "thread", org, project, thread }
+    const version = editedPrd.state.prdVersion
+    const handoffs = () => cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "prdSendChat" ? [body.msg] : [])
+    try same(handoffs(), [{ thread, section, storyId: 1, version, person, prompt: `Update story 1 for “Checkout” to match this PRD section.\n\n${body}` }])
     try cells.deliverAll()
-    const thread = ids.make("ThreadId")
-    try done<SectionSnapshot>(try transport.tool("prd_sendToAgent", { ...base, id: 2, thread, person: ids.make("PersonId") }, ids.make("IdemKey")), "send second story")
-    const messages = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "prdSendChat" ? [body.msg] : [])
-    try same(messages, [{ thread, section, storyId: 2, person }])
+    const second = ids.make("ThreadId")
+    try done<SectionSnapshot>(try transport.tool("prd_sendToAgent", { ...base, id: 2, thread: second, person: ids.make("PersonId") }, ids.make("IdemKey")), "send second story")
+    try same(handoffs(), [{ thread: second, section, storyId: 2, version, person, prompt: `Update story 2 for “Checkout” to match this PRD section.\n\n${body}` }])
     try cells.deliverAll()
 
     const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
-    const recorded = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(llmLog.json)
-    try same(recorded.messages.map((message) => message.prompt), [1, 2].map((id) => `Reconcile PRD section ${section} with story ${id}`))
-
-    provide makePrdProviders(cells.secrets, endpoints) {
-      const providers = try PrdProviders
-      const scripted = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, {
-        body: { reply: { kind: "text", text: "   " } },
-      }))
-      try same(scripted.status, 200)
-      const draft = providers.draftStory(section, 1) catch () => undefined
-      try same(draft, undefined)
-    }
+    const recorded = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(llmLog.json)
+    try same(recorded.messages, [])
 
     const rt = try cells.at(projectCell)
-    try rt.command({ kind: "signal", signal: wireSignal(threadCell, projectCell, key, "chatMergePrd", { section, id: 1 }, 1) })
+    try rt.command({ kind: "signal", signal: wireSignal({ ...threadCell, thread: ids.make("ThreadId") }, projectCell, key, "chatMergePrd", { section, id: 1, version }, 1) })
+    const unrelated = try done<SectionSnapshot>(try transport.tool("prd_readPrd", base, ids.make("IdemKey")), "read after unrelated merge")
+    try same(unrelated.standings[0]?.standing, "PrdAhead")
+    try rt.command({ kind: "signal", signal: wireSignal(threadCell, projectCell, key, "chatMergePrd", { section, id: 1, version: version + 1 }, 2) })
+    const mismatched = try done<SectionSnapshot>(try transport.tool("prd_readPrd", base, ids.make("IdemKey")), "read after merge for a different version")
+    try same(mismatched.standings, unrelated.standings)
+    try rt.command({ kind: "signal", signal: wireSignal(threadCell, projectCell, key, "chatMergePrd", { section, id: 1, version }, 3) })
 
     const recSnap = try done<SectionSnapshot>(try transport.tool("prd_readPrd", base, ids.make("IdemKey")), "readPrd after wire")
     try same(recSnap.standings[0]?.standing, "InStep")
@@ -97,6 +114,21 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, sendToAgent LLM 
 
     const caughtUp = try done<SectionSnapshot>(try transport.tool("prd_catchUpPrd", { ...base, id: 1 }, ids.make("IdemKey")), "catchUpPrd")
     try same(caughtUp.standings[0]?.standing, "InStep")
+
+    const reused = transport.tool("prd_sendToAgent", { ...base, id: 2, thread: second }, ids.make("IdemKey")) catch (error) => error
+    try same(reused.kind, "NotAnInput")
+    const afterReuse = try done<SectionSnapshot>(try transport.tool("prd_readPrd", base, ids.make("IdemKey")), "read after refused duplicate thread")
+    try same(afterReuse.standings[1]?.readAt, version)
+    try done(try transport.tool("prd_removeSection", base, ids.make("IdemKey")), "removeSection")
+    const removed = try (rt.watch("prd", "" as InstanceKey, acting) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    try same(removed[0]?.rows, [])
+    const restored = try done<SectionSnapshot>(try transport.tool("prd_writeSection", { ...base, body: "New ordering flow" }, ids.make("IdemKey")), "writeSection")
+    try same([restored.body, restored.standings[0]?.standing], ["New ordering flow", "PrdAhead"])
+
+    const previous = { ...threadCell, thread: second }
+    try rt.command({ kind: "signal", signal: wireSignal(previous, projectCell, key, "chatMergePrd", { section, id: 2, version }, 4) })
+    const afterRestore = try done<SectionSnapshot>(try transport.tool("prd_readPrd", base, ids.make("IdemKey")), "a removed handoff cannot affect a replacement section")
+    try same(afterRestore.standings, restored.standings)
 
     const agg = sectionSnapshotOf(recSnap.state, [
       { rule: { edits: 1, checkedAt: 1, found: "HeldByProof" }, checking: false },

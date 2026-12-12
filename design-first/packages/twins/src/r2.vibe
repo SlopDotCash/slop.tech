@@ -1,0 +1,408 @@
+import type { Controls, Twin } from "./twin.vibe"
+import { apiTokens, identifier } from "./cloudflare.vibe"
+import { bodyBytes, bodyJson, header, hmacHex, iso, origin, query, randomToken, reply, segments, sha256Hex } from "./boat.vibe"
+
+interface StoredObject {
+  readonly key: string
+  readonly bytes: Uint8Array
+  readonly contentType: string
+  readonly etag: string
+  readonly lastModified: number
+  readonly customMetadata: Readonly<Record<string, string>>
+}
+
+interface Bucket {
+  readonly name: string
+  readonly account: string
+  readonly location: string
+  readonly storageClass: string
+  readonly creationDate: number
+  readonly objects: Map<string, StoredObject>
+}
+
+interface TempCredential {
+  readonly accessKeyId: string
+  readonly secretAccessKey: string
+  readonly sessionToken: string
+  readonly account: string
+  readonly bucket: string
+  readonly permission: "admin-read-write" | "admin-read-only" | "object-read-write" | "object-read-only"
+  readonly objects: ReadonlyArray<string> | undefined
+  readonly prefixes: ReadonlyArray<string> | undefined
+  readonly createdAt: number
+  readonly expiresAt: number
+}
+
+const bucketNamePattern = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
+const validPermissions = new Set(["admin-read-write", "admin-read-only", "object-read-write", "object-read-only"])
+const twinSigningKey = "r2_twin_secret_key"
+
+function escapeXml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;")
+}
+
+function s3Error(status: number, code: string, message: string, resource: string) {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${escapeXml(code)}</Code><Message>${escapeXml(message)}</Message><Resource>${escapeXml(resource)}</Resource></Error>`
+  return HttpServerResponse.text(xml, { status, contentType: "application/xml" })
+}
+
+function parseAmzDate(raw: string): number | undefined {
+  const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(raw)
+  if (match === null) return undefined
+  const parsed = Date.parse(`${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}Z`)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function formatAmzDate(ms: number): string {
+  return new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")
+}
+
+function parseRange(raw: string, total: number): { readonly start: number; readonly end: number } | undefined {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(raw.trim())
+  if (match === null) return undefined
+  const [, startStr = "", endStr = ""] = match
+  if (startStr === "" && endStr === "") return undefined
+  if (startStr === "") {
+    const suffix = Number(endStr)
+    if (!Number.isInteger(suffix) || suffix <= 0) return undefined
+    return { start: Math.max(0, total - suffix), end: total - 1 }
+  }
+  const start = Number(startStr)
+  const end = endStr === "" ? total - 1 : Math.min(total - 1, Number(endStr))
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= total || end < start) return undefined
+  return { start, end }
+}
+
+function accessKeyFromAuth(authHeader: string | undefined): string | undefined {
+  if (authHeader === undefined) return undefined
+  const match = /Credential=([^/,\s]+)/.exec(authHeader)
+  return match?.[1]
+}
+
+function r2Ok(result: unknown, status = 200) {
+  return reply({ success: true, errors: [], messages: [], result }, status)
+}
+
+function r2Fail(status: number, code: number, message: string) {
+  return reply({ success: false, errors: [{ code, message }], messages: [], result: null }, status)
+}
+
+function bucketView(bucket: Bucket) {
+  return {
+    name: bucket.name,
+    creation_date: iso(bucket.creationDate),
+    location: bucket.location,
+    storage_class: bucket.storageClass,
+  }
+}
+
+effect function makeR2World(controls: Controls) {
+  const buckets = new Map<string, Bucket>()
+  const tempCreds = new Map<string, TempCredential>()
+  const tokens = try apiTokens()
+  const counters = { classAOps: 0, classBOps: 0 }
+  const settings = { requireAuth: false }
+  return { controls, buckets, tempCreds, tokens, counters, settings }
+}
+
+type R2World = Effect.Success<ReturnType<typeof makeR2World>>
+
+function findBucket(world: R2World, name: string, account?: string): Bucket | undefined {
+  if (account !== undefined) return world.buckets.get(`${account}/${name}`)
+  for (const bucket of world.buckets.values()) if (bucket.name === name) return bucket
+  return undefined
+}
+
+function totalObjectStats(world: R2World) {
+  let objects = 0
+  let totalBytes = 0
+  for (const bucket of world.buckets.values()) {
+    for (const obj of bucket.objects.values()) {
+      objects += 1
+      totalBytes += obj.bytes.byteLength
+    }
+  }
+  return { objects, totalBytes }
+}
+
+function checkCredScope(cred: TempCredential, bucketName: string, objectKey: string, method: string, now: number, presentedToken: string | undefined, resource: string) {
+  if (now > cred.expiresAt) return s3Error(403, "ExpiredToken", "The provided temporary credentials have expired.", resource)
+  if (presentedToken !== undefined && presentedToken !== cred.sessionToken) return s3Error(403, "InvalidToken", "The provided security token is invalid.", resource)
+  if (cred.bucket !== bucketName) return s3Error(403, "AccessDenied", "Credentials are not valid for this bucket.", resource)
+  const isWrite = method === "PUT" || method === "DELETE" || method === "POST"
+  if (isWrite && (cred.permission === "admin-read-only" || cred.permission === "object-read-only")) {
+    return s3Error(403, "AccessDenied", "Temporary credentials are read-only.", resource)
+  }
+  if (objectKey !== "") {
+    const hasObjectRule = cred.objects !== undefined && cred.objects.length > 0
+    const hasPrefixRule = cred.prefixes !== undefined && cred.prefixes.length > 0
+    if (hasObjectRule || hasPrefixRule) {
+      const allowedByObject = hasObjectRule && cred.objects!.includes(objectKey)
+      const allowedByPrefix = hasPrefixRule && cred.prefixes!.some((p) => objectKey.startsWith(p))
+      if (!allowedByObject && !allowedByPrefix) return s3Error(403, "AccessDenied", "Credentials do not allow access to this object key.", resource)
+    }
+  }
+  return undefined
+}
+
+effect function validateS3Auth(world: R2World, request: HttpServerRequest.HttpServerRequest, bucketName: string, objectKey: string, resource: string) {
+  const params = query(request)
+  const now = try world.controls.now
+  const amzDate = params.get("X-Amz-Date") ?? params.get("x-amz-date")
+  const amzExpires = params.get("X-Amz-Expires") ?? params.get("x-amz-expires")
+  const amzCred = params.get("X-Amz-Credential") ?? params.get("x-amz-credential")
+  const amzSig = params.get("X-Amz-Signature") ?? params.get("x-amz-signature")
+  const amzToken = params.get("X-Amz-Security-Token") ?? params.get("x-amz-security-token") ?? header(request, "x-amz-security-token")
+  const v2Expires = params.get("Expires")
+  const isPresigned = amzDate !== null || amzExpires !== null || amzSig !== null || v2Expires !== null
+
+  if (isPresigned) {
+    if (amzSig !== null && (amzSig.trim() === "" || amzSig === "invalid")) {
+      return s3Error(403, "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided.", resource)
+    }
+    if (amzDate !== null || amzExpires !== null) {
+      if (amzDate === null || amzExpires === null) {
+        return s3Error(403, "AccessDenied", "Presigned URL requires both X-Amz-Date and X-Amz-Expires.", resource)
+      }
+      const signedAt = parseAmzDate(amzDate)
+      const expiresSec = Number(amzExpires)
+      if (signedAt === undefined || !Number.isFinite(expiresSec) || expiresSec < 0 || expiresSec > 604_800) {
+        return s3Error(403, "AuthorizationQueryParametersError", "Invalid X-Amz-Date or X-Amz-Expires value.", resource)
+      }
+      if (now > signedAt + expiresSec * 1000) return s3Error(403, "AccessDenied", "Request has expired", resource)
+    } else if (v2Expires !== null) {
+      const expSec = Number(v2Expires)
+      if (!Number.isFinite(expSec) || now > expSec * 1000) return s3Error(403, "AccessDenied", "Request has expired", resource)
+    }
+    if (amzCred !== null) {
+      const accessKey = amzCred.split("/")[0] ?? ""
+      if (accessKey.startsWith("r2tmp_")) {
+        const cred = world.tempCreds.get(accessKey)
+        if (cred === undefined) return s3Error(403, "InvalidAccessKeyId", "The temporary access key does not exist.", resource)
+        return checkCredScope(cred, bucketName, objectKey, request.method, now, amzToken ?? undefined, resource)
+      }
+    }
+    return undefined
+  }
+
+  const authHeader = header(request, "authorization")
+  const accessKey = accessKeyFromAuth(authHeader)
+  if (accessKey !== undefined && accessKey.startsWith("r2tmp_")) {
+    const cred = world.tempCreds.get(accessKey)
+    if (cred === undefined) return s3Error(403, "InvalidAccessKeyId", "The temporary access key does not exist.", resource)
+    return checkCredScope(cred, bucketName, objectKey, request.method, now, amzToken ?? undefined, resource)
+  }
+
+  if (world.settings.requireAuth && authHeader === undefined) return s3Error(403, "AccessDenied", "Access Denied", resource)
+  return undefined
+}
+
+effect function r2Rest(world: R2World, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>) {
+  const [, , scope = "", account = "", section = "", resource = "", name = ""] = parts
+  if (scope !== "accounts" || !identifier.test(account)) return try r2Fail(400, 7003, `Could not route to /client/v4/${scope}/${account}, perhaps your object identifier is invalid?`)
+  if (header(request, "authorization") === undefined && header(request, "x-auth-key") === undefined) return try r2Fail(400, 9106, "Missing X-Auth-Key, X-Auth-Email or Authorization headers")
+  const grant = world.tokens.grantOf(request)
+  if (grant === undefined || !world.tokens.allows(grant.accounts, account)) return try r2Fail(403, 10000, "Authentication error")
+  if (section !== "r2") return try r2Fail(404, 7003, "Could not route to the requested resource")
+  const now = try world.controls.now
+
+  if (resource === "buckets") {
+    if (name === "" && request.method === "GET") {
+      const list = [...world.buckets.values()].filter((b) => b.account === account).map(bucketView)
+      return try r2Ok({ buckets: list })
+    }
+    if (name === "" && request.method === "POST") {
+      const input = try bodyJson(request)
+      const bucketName = typeof input.name === "string" ? input.name.trim() : ""
+      if (!bucketNamePattern.test(bucketName)) return try r2Fail(400, 10005, "Invalid bucket name: lowercase letters, digits and hyphens (3-63 chars)")
+      if (world.buckets.has(`${account}/${bucketName}`)) return try r2Fail(409, 10004, "The bucket you tried to create already exists")
+      const bucket: Bucket = {
+        name: bucketName, account,
+        location: typeof input.locationHint === "string" && input.locationHint !== "" ? input.locationHint : "wnam",
+        storageClass: typeof input.storageClass === "string" && input.storageClass !== "" ? input.storageClass : "Standard",
+        creationDate: now, objects: new Map(),
+      }
+      world.buckets.set(`${account}/${bucketName}`, bucket)
+      return try r2Ok(bucketView(bucket))
+    }
+    const existing = world.buckets.get(`${account}/${name}`)
+    if (existing === undefined) return try r2Fail(404, 10006, "The specified bucket does not exist")
+    if (request.method === "GET") return try r2Ok(bucketView(existing))
+    if (request.method === "DELETE") {
+      if (existing.objects.size > 0) return try r2Fail(409, 10008, "The bucket you tried to delete is not empty")
+      world.buckets.delete(`${account}/${name}`)
+      return try r2Ok({})
+    }
+    return try r2Fail(405, 10000, "Method not allowed")
+  }
+
+  if (resource === "temp-access-credentials" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const bucketName = typeof input.bucket === "string" ? input.bucket : ""
+    const permission = typeof input.permission === "string" ? input.permission : ""
+    const ttlSeconds = typeof input.ttlSeconds === "number" ? input.ttlSeconds : -1
+    if (!world.buckets.has(`${account}/${bucketName}`)) return try r2Fail(404, 10006, "The specified bucket does not exist")
+    if (!validPermissions.has(permission)) return try r2Fail(400, 10001, "permission must be admin-read-write, admin-read-only, object-read-write, or object-read-only")
+    if (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 86_400) return try r2Fail(400, 10001, "ttlSeconds must be an integer between 1 and 86400")
+    const cred: TempCredential = {
+      accessKeyId: `r2tmp_${randomToken(12)}`,
+      secretAccessKey: randomToken(32),
+      sessionToken: `r2tok_${randomToken(24)}`,
+      account,
+      bucket: bucketName,
+      permission: permission as TempCredential["permission"],
+      objects: Array.isArray(input.objects) ? input.objects.map(String) : undefined,
+      prefixes: Array.isArray(input.prefixes) ? input.prefixes.map(String) : undefined,
+      createdAt: now,
+      expiresAt: now + ttlSeconds * 1000,
+    }
+    world.tempCreds.set(cred.accessKeyId, cred)
+    return try r2Ok({ accessKeyId: cred.accessKeyId, secretAccessKey: cred.secretAccessKey, sessionToken: cred.sessionToken })
+  }
+
+  return try r2Fail(404, 7003, "Could not route to the requested resource")
+}
+
+effect function r2S3(world: R2World, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>, path: string) {
+  const [bucketName = "", ...keyParts] = parts
+  const objectKey = keyParts.join("/")
+  const resource = path.split("?")[0]
+  if (bucketName === "") return s3Error(404, "NoSuchBucket", "The specified bucket does not exist.", resource)
+  const denied = try validateS3Auth(world, request, bucketName, objectKey, resource)
+  if (denied !== undefined) return denied
+  const bucket = findBucket(world, bucketName)
+  if (bucket === undefined) return s3Error(404, "NoSuchBucket", "The specified bucket does not exist.", resource)
+  const now = try world.controls.now
+
+  if (objectKey === "") {
+    if (request.method === "GET") {
+      world.counters.classAOps += 1
+      const params = query(request)
+      const prefix = params.get("prefix") ?? ""
+      const maxKeys = Math.min(1000, Number(params.get("max-keys") ?? "1000") || 1000)
+      const matched = [...bucket.objects.values()].filter((o) => o.key.startsWith(prefix)).sort((a, b) => a.key.localeCompare(b.key)).slice(0, maxKeys)
+      const contents = matched.map((o) => `<Contents><Key>${escapeXml(o.key)}</Key><LastModified>${iso(o.lastModified)}</LastModified><ETag>${escapeXml(o.etag)}</ETag><Size>${o.bytes.byteLength}</Size><StorageClass>STANDARD</StorageClass></Contents>`).join("")
+      const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${escapeXml(bucket.name)}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${matched.length}</KeyCount><MaxKeys>${maxKeys}</MaxKeys><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`
+      return HttpServerResponse.text(xml, { status: 200, contentType: "application/xml" })
+    }
+    if (request.method === "HEAD") {
+      world.counters.classBOps += 1
+      return HttpServerResponse.empty({ status: 200 })
+    }
+    return s3Error(405, "MethodNotAllowed", "The specified method is not allowed against this resource.", resource)
+  }
+
+  if (request.method === "PUT") {
+    world.counters.classAOps += 1
+    const bytes = try bodyBytes(request)
+    const contentType = header(request, "content-type") ?? "application/octet-stream"
+    const customMetadata: Record<string, string> = {}
+    for (const [k, v] of Object.entries(request.headers)) {
+      const lower = k.toLowerCase()
+      if (lower.startsWith("x-amz-meta-") && typeof v === "string") customMetadata[lower] = v
+    }
+    const etag = `"${sha256Hex(bytes).slice(0, 32)}"`
+    bucket.objects.set(objectKey, { key: objectKey, bytes, contentType, etag, lastModified: now, customMetadata })
+    return HttpServerResponse.empty({ status: 200, headers: { etag } })
+  }
+
+  if (request.method === "DELETE") {
+    world.counters.classAOps += 1
+    bucket.objects.delete(objectKey)
+    return HttpServerResponse.empty({ status: 204 })
+  }
+
+  const found = bucket.objects.get(objectKey)
+  if (found === undefined) return s3Error(404, "NoSuchKey", "The specified key does not exist.", resource)
+  const baseHeaders: Record<string, string> = { etag: found.etag, "last-modified": new Date(found.lastModified).toUTCString(), "accept-ranges": "bytes", ...found.customMetadata }
+
+  if (request.method === "HEAD") {
+    world.counters.classBOps += 1
+    return HttpServerResponse.empty({ status: 200, headers: { ...baseHeaders, "content-type": found.contentType, "content-length": String(found.bytes.byteLength) } })
+  }
+
+  if (request.method === "GET") {
+    world.counters.classBOps += 1
+    if (header(request, "if-none-match") === found.etag) return HttpServerResponse.empty({ status: 304, headers: baseHeaders })
+    const rangeHeader = header(request, "range")
+    if (rangeHeader !== undefined) {
+      const range = parseRange(rangeHeader, found.bytes.byteLength)
+      if (range === undefined) return s3Error(416, "InvalidRange", "The requested range is not satisfiable.", resource)
+      const slice = found.bytes.subarray(range.start, range.end + 1)
+      return HttpServerResponse.uint8Array(slice, { status: 206, contentType: found.contentType, headers: { ...baseHeaders, "content-range": `bytes ${range.start}-${range.end}/${found.bytes.byteLength}`, "content-length": String(slice.byteLength) } })
+    }
+    return HttpServerResponse.uint8Array(found.bytes, { status: 200, contentType: found.contentType, headers: { ...baseHeaders, "content-length": String(found.bytes.byteLength) } })
+  }
+
+  return s3Error(405, "MethodNotAllowed", "The specified method is not allowed against this resource.", resource)
+}
+
+effect function r2Control(world: R2World, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>) {
+  const action = parts[0] ?? ""
+  const now = try world.controls.now
+  if (action === "tokens" && request.method === "POST") return try reply(try world.tokens.add(request))
+  if (action === "config" && request.method === "POST") {
+    const input = try bodyJson(request)
+    if (typeof input.requireAuth === "boolean") world.settings.requireAuth = input.requireAuth
+    return try reply({ ...world.settings })
+  }
+  if (action === "buckets" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const account = typeof input.account === "string" && input.account !== "" ? input.account : "acc_default"
+    const name = typeof input.name === "string" ? input.name.trim() : ""
+    if (!bucketNamePattern.test(name)) return try r2Fail(400, 10005, "Invalid bucket name")
+    const bucket: Bucket = { name, account, location: "wnam", storageClass: "Standard", creationDate: now, objects: new Map() }
+    world.buckets.set(`${account}/${name}`, bucket)
+    return try reply(bucketView(bucket))
+  }
+  if (action === "presign" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const bucket = typeof input.bucket === "string" ? input.bucket : ""
+    const key = typeof input.key === "string" ? input.key.replace(/^\/+/, "") : ""
+    const method = typeof input.method === "string" ? input.method.toUpperCase() : "GET"
+    const expiresInSeconds = typeof input.expiresInSeconds === "number" ? input.expiresInSeconds : 300
+    const accessKeyId = typeof input.accessKeyId === "string" ? input.accessKeyId : "r2_twin_key"
+    const cred = world.tempCreds.get(accessKeyId)
+    const secret = cred?.secretAccessKey ?? twinSigningKey
+    const amzDate = formatAmzDate(now)
+    const dateStamp = amzDate.slice(0, 8)
+    const credential = `${accessKeyId}/${dateStamp}/auto/s3/aws4_request`
+    const params = new URLSearchParams({
+      "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+      "X-Amz-Credential": credential,
+      "X-Amz-Date": amzDate,
+      "X-Amz-Expires": String(expiresInSeconds),
+      "X-Amz-SignedHeaders": "host",
+      ...(cred !== undefined ? { "X-Amz-Security-Token": cred.sessionToken } : {}),
+    })
+    const signature = hmacHex(secret, `${method}\n/${bucket}/${key}\n${params.toString()}`)
+    params.set("X-Amz-Signature", signature)
+    const url = `${origin(request)}/r2/${bucket}/${key}?${params.toString()}`
+    return try reply({ url, method, bucket, key, expiresAt: iso(now + expiresInSeconds * 1000) })
+  }
+  if (action === "usage" && request.method === "GET") {
+    const stats = totalObjectStats(world)
+    return try reply({ ...world.counters, buckets: world.buckets.size, ...stats })
+  }
+  return try r2Fail(404, 7003, `No r2 twin control ${action}`)
+}
+
+export const r2: Twin = {
+  name: "r2",
+  start: (controls: Controls) => effect {
+    const world = try makeR2World(controls)
+    return {
+      answer: (request, path) => effect {
+        const parts = segments(path)
+        if (parts[0] === "__twin" || parts[0] === "__control") return try r2Control(world, request, parts.slice(1))
+        if (parts[0] === "client" && parts[1] === "v4") return try r2Rest(world, request, parts)
+        return try r2S3(world, request, parts, path)
+      },
+      control: (request, action) => r2Control(world, request, segments(action)),
+      snapshot: () => effect {
+        const stats = totalObjectStats(world)
+        return { namespace: world.controls.namespace, buckets: world.buckets.size, objects: stats.objects, totalBytes: stats.totalBytes, tempCredentials: world.tempCreds.size, counters: { ...world.counters } }
+      },
+    }
+  },
+}

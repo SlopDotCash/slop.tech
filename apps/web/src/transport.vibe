@@ -1,5 +1,5 @@
 // spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { type AskId, type CellRef, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
+import { SourceResult, type SourceRequest, type OrgId, type ProjectId, type AskId, type CellRef, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
 import { browserRedirect, defaultFetch, isBrowserOffline, openBodyReader, readCsrfCookie } from "./shell/browser.ts"
 
 export type ConnectionState = "connected" | "reconnecting" | "offline"
@@ -16,6 +16,7 @@ export interface HttpTransportOptions {
 
 type ToolApproval = { readonly kind: "redirect" } | { readonly kind: "inline" } | { readonly kind: "approved"; readonly ask: AskId }
 
+const HttpApi = Context.Reference<HttpTransportOptions>("web/HttpApi", { defaultValue: () => ({}) })
 const Approval = Context.Reference<ToolApproval>("web/ToolApproval", { defaultValue: () => ({ kind: "redirect" }) })
 
 const connectionListeners = new Set<() => void>()
@@ -108,7 +109,7 @@ export function makeHttpTransport(options: HttpTransportOptions = {}) {
   const maxAttempts = options.maxAttempts ?? Number.POSITIVE_INFINITY
   const onStepUp = options.onStepUp ?? browserRedirect
 
-  return Layer.succeed(Transport, {
+  return Layer.merge(Layer.succeed(HttpApi, options), Layer.succeed(Transport, {
     tool: (fullName: string, input: unknown, idem: IdemKey) => effect {
       const approval = try Approval
       const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
@@ -252,7 +253,25 @@ export function makeHttpTransport(options: HttpTransportOptions = {}) {
         )
       })
     },
+  }))
+}
+
+export effect function readSource(org: OrgId, project: ProjectId, request: SourceRequest) {
+  const { baseUrl, fetch: fetcher = defaultFetch } = try HttpApi
+  const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
+  const issue = "Could not read the project history. Retry when Git is available."
+  const response = try Effect.tryPromise({
+    try: () => fetcher((baseUrl ?? "").replace(/\/+$/, "") + "/api/v1/git/history", {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json", ...(csrf ? { "x-csrf-token": csrf } : {}) },
+      body: JSON.stringify({ org, project, ...request }),
+    }),
+    catch: () => issue,
   })
+  const payload = try Effect.tryPromise({ try: (): Promise<unknown> => response.json(), catch: () => issue })
+  if (!response.ok) throw isRecord(payload) && typeof payload.error === "string" ? payload.error : issue
+  return Schema.decodeUnknownEffect(SourceResult)(payload) catch effect () => { throw issue }
 }
 
 export const httpTransport = makeHttpTransport()

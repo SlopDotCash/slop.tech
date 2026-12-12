@@ -3,7 +3,6 @@ import { Clock, ProviderInputs, parseCellName, type AreaModule, type CellRef } f
 import { verifySignedWebhook } from "./crypto.ts";
 import {
   BUILDS_WEBHOOK_SECRET_ENV,
-  buildsVault,
   getBuildsWebhookSecret,
   validSecretValue,
   type BuildsWebhookVendor,
@@ -28,12 +27,6 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-function resolveCell(vendor: string, externalId: string | undefined): CellRef | undefined {
-  if (externalId === undefined) return undefined;
-  const hit = buildsVault.resolveExternal(vendor, externalId);
-  return hit === undefined ? undefined : { kind: "project", org: hit.org, project: hit.project };
-}
-
 function providerTarget(reference: unknown) {
   if (typeof reference !== "string") return undefined;
   const locator = parseJson(new TextEncoder().encode(reference));
@@ -47,7 +40,7 @@ function makeWebhook(
   vendor: BuildsWebhookVendor,
   sigHeaderName: string,
   eventType: string,
-  extract: (payload: Record<string, unknown>) => { readonly externalId?: string; readonly cell?: CellRef; readonly body: unknown } | undefined,
+  extract: (payload: Record<string, unknown>) => { readonly cell: CellRef; readonly body: unknown } | undefined,
 ): WebhookDef {
   return {
     vendor,
@@ -71,42 +64,12 @@ function makeWebhook(
         if (payload === undefined) return yield* Effect.fail({ kind: "Unsigned" as const });
         const extracted = extract(payload);
         if (extracted === undefined) return [];
-        const cell = extracted.cell ?? resolveCell(vendor, extracted.externalId);
-        if (cell === undefined) return [];
-        return [{ cell, type: eventType, body: extracted.body }];
+        return [{ cell: extracted.cell, type: eventType, body: extracted.body }];
       }),
   };
 }
 
 export const buildsWebhooks: ReadonlyArray<WebhookDef> = [
-  makeWebhook("appstore", "x-appstore-signature", "builds.appstore.review", (payload) => {
-    const data = asRecord(payload.data);
-    const state = asString(data?.state);
-    const submissionId = asString(data?.submissionId);
-    if (state === undefined || submissionId === undefined) return undefined;
-    return {
-      externalId: submissionId,
-      body: {
-        submissionId,
-        state,
-        ...(asString(data?.reason) === undefined ? {} : { reason: asString(data?.reason) }),
-      },
-    };
-  }),
-  makeWebhook("play", "x-play-signature", "builds.play.review", (payload) => {
-    const data = asRecord(payload.data);
-    const status = asString(data?.status);
-    const packageName = asString(data?.packageName);
-    if (status === undefined || packageName === undefined) return undefined;
-    return {
-      externalId: packageName,
-      body: {
-        packageName,
-        status,
-        ...(asString(data?.message) === undefined ? {} : { message: asString(data?.message) }),
-      },
-    };
-  }),
   makeWebhook("runners", "x-runners-signature", "builds.runners.job", (payload) => {
     const type = asString(payload.type);
     const job = asRecord(payload.job);
@@ -119,6 +82,8 @@ export const buildsWebhooks: ReadonlyArray<WebhookDef> = [
         source: target.source,
         key: target.key,
         jobId,
+        job: type === "release.updated" ? undefined : job,
+        release: payload.release,
         event: type,
         status: asString(job?.status) ?? "",
       },

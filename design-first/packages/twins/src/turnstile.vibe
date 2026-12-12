@@ -1,0 +1,275 @@
+import type { Controls, Twin } from "./twin.vibe"
+import { bodyJson, bodyText, header, iso, parseJson, randomToken, reply, segments } from "./boat.vibe"
+
+export const turnstileTwinSecret = "ts_secret_twin"
+
+export const turnstileTestSecrets = {
+  alwaysPass: "1x0000000000000000000000000000000AA",
+  alwaysFail: "2x0000000000000000000000000000000AA",
+  alreadySpent: "3x0000000000000000000000000000000AA",
+} as const
+
+export const turnstileTestTokens = {
+  pass: "XXXX.DUMMY.TOKEN.XXXX",
+  fail: "XXXX.DUMMY.FAIL.XXXX",
+  spent: "XXXX.DUMMY.SPENT.XXXX",
+} as const
+
+interface SecretEntry {
+  readonly secret: string
+  readonly behavior: "pass" | "fail" | "spent"
+  readonly hostnames: ReadonlyArray<string> | undefined
+  readonly defaultHostname: string
+  readonly testingKey?: boolean
+}
+
+interface MintedToken {
+  readonly token: string
+  readonly hostname: string
+  readonly action: string
+  readonly cdata: string
+  readonly pass: boolean
+  readonly issuedAt: number
+  readonly expiresAt: number
+}
+
+interface VerifyPayload {
+  readonly secret: string | undefined
+  readonly response: string | undefined
+  readonly remoteip: string | undefined
+  readonly idempotency_key: string | undefined
+}
+
+interface VerificationRecord {
+  readonly at: string
+  readonly success: boolean
+  readonly hostname: string | undefined
+  readonly errorCodes: ReadonlyArray<string>
+  readonly remoteip: string | undefined
+}
+
+function parseVerifyPayload(raw: string, contentType: string): VerifyPayload {
+  const lower = contentType.toLowerCase()
+  if (lower.includes("application/x-www-form-urlencoded")) {
+    const params = new URLSearchParams(raw)
+    return {
+      secret: params.get("secret") ?? undefined,
+      response: params.get("response") ?? undefined,
+      remoteip: params.get("remoteip") ?? undefined,
+      idempotency_key: params.get("idempotency_key") ?? undefined,
+    }
+  }
+  const parsed = parseJson(raw)
+  if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+    const rec = parsed as Readonly<Record<string, unknown>>
+    return {
+      secret: typeof rec.secret === "string" ? rec.secret : undefined,
+      response: typeof rec.response === "string" ? rec.response : undefined,
+      remoteip: typeof rec.remoteip === "string" ? rec.remoteip : undefined,
+      idempotency_key: typeof rec.idempotency_key === "string" ? rec.idempotency_key : undefined,
+    }
+  }
+  return { secret: undefined, response: undefined, remoteip: undefined, idempotency_key: undefined }
+}
+
+export const turnstile: Twin = {
+  name: "turnstile",
+  start: (controls: Controls) => effect {
+    const secrets = new Map<string, SecretEntry>([
+      [turnstileTwinSecret, { secret: turnstileTwinSecret, behavior: "pass", hostnames: undefined, defaultHostname: "vibecloud.test" }],
+      [turnstileTestSecrets.alwaysPass, { secret: turnstileTestSecrets.alwaysPass, behavior: "pass", hostnames: undefined, defaultHostname: "example.com", testingKey: true }],
+      [turnstileTestSecrets.alwaysFail, { secret: turnstileTestSecrets.alwaysFail, behavior: "fail", hostnames: undefined, defaultHostname: "example.com", testingKey: true }],
+      [turnstileTestSecrets.alreadySpent, { secret: turnstileTestSecrets.alreadySpent, behavior: "spent", hostnames: undefined, defaultHostname: "example.com", testingKey: true }],
+    ])
+    const minted = new Map<string, MintedToken>()
+    const spent = new Set<string>()
+    const idempotent = new Map<string, Readonly<Record<string, unknown>>>()
+    const verifications: Array<VerificationRecord> = []
+
+    function record(now: number, body: Readonly<Record<string, unknown>>, remoteip: string | undefined) {
+      const codes = Array.isArray(body["error-codes"]) ? (body["error-codes"] as ReadonlyArray<string>) : []
+      verifications.push({
+        at: iso(now),
+        success: body.success === true,
+        hostname: typeof body.hostname === "string" ? body.hostname : undefined,
+        errorCodes: codes,
+        remoteip,
+      })
+      return body
+    }
+
+    effect function siteverify(request: HttpServerRequest.HttpServerRequest) {
+      if (request.method !== "POST") {
+        return try reply({ success: false, "error-codes": ["bad-request"] }, 405)
+      }
+      const now = try controls.now
+      const raw = try bodyText(request)
+      const contentType = header(request, "content-type") ?? ""
+      const payload = parseVerifyPayload(raw, contentType)
+
+      if (payload.secret === undefined || payload.secret.trim() === "") {
+        return try reply(record(now, { success: false, "error-codes": ["missing-input-secret"], messages: [] }, payload.remoteip), 400)
+      }
+      if (payload.response === undefined || payload.response.trim() === "") {
+        return try reply(record(now, { success: false, "error-codes": ["missing-input-response"], messages: [] }, payload.remoteip), 400)
+      }
+
+      const secretEntry = secrets.get(payload.secret)
+      if (secretEntry === undefined) {
+        return try reply(record(now, { success: false, "error-codes": ["invalid-input-secret"], messages: [] }, payload.remoteip))
+      }
+
+      const idemKey = payload.idempotency_key !== undefined && payload.idempotency_key !== ""
+        ? `${payload.secret}\0${payload.response}\0${payload.idempotency_key}`
+        : undefined
+      if (idemKey !== undefined) {
+        const cached = idempotent.get(idemKey)
+        if (cached !== undefined) return try reply(cached)
+      }
+
+      const testMeta = secretEntry.testingKey === true ? { metadata: { result_with_testing_key: true } } : {}
+
+      const finish = (body: Readonly<Record<string, unknown>>) => {
+        if (idemKey !== undefined) idempotent.set(idemKey, body)
+        return reply(record(now, body, payload.remoteip))
+      }
+
+      if (secretEntry.behavior === "fail") {
+        return try finish({ success: false, "error-codes": ["invalid-input-response"], messages: [], ...testMeta })
+      }
+      if (secretEntry.behavior === "spent" || payload.response === turnstileTestTokens.spent) {
+        return try finish({ success: false, "error-codes": ["timeout-or-duplicate"], messages: [], ...testMeta })
+      }
+      if (payload.response === turnstileTestTokens.fail) {
+        return try finish({ success: false, "error-codes": ["invalid-input-response"], messages: [], ...testMeta })
+      }
+      if (spent.has(payload.response)) {
+        return try finish({ success: false, "error-codes": ["timeout-or-duplicate"], messages: [], ...testMeta })
+      }
+
+      const issued = minted.get(payload.response)
+      if (issued !== undefined) {
+        if (now > issued.expiresAt) {
+          spent.add(payload.response)
+          return try finish({ success: false, "error-codes": ["timeout-or-duplicate"] })
+        }
+        if (!issued.pass) {
+          spent.add(payload.response)
+          return try finish({ success: false, "error-codes": ["invalid-input-response"] })
+        }
+        if (secretEntry.hostnames !== undefined && !secretEntry.hostnames.includes(issued.hostname)) {
+          spent.add(payload.response)
+          return try finish({
+            success: false,
+            hostname: issued.hostname,
+            "error-codes": ["invalid-input-response"],
+            messages: [`hostname ${issued.hostname} is not allowed for this secret`],
+          })
+        }
+        spent.add(payload.response)
+        return try finish({
+          success: true,
+          challenge_ts: iso(issued.issuedAt),
+          hostname: issued.hostname,
+          "error-codes": [],
+          action: issued.action,
+          cdata: issued.cdata,
+        })
+      }
+
+      if (payload.response === turnstileTestTokens.pass) {
+        const hostname = secretEntry.defaultHostname
+        if (secretEntry.hostnames !== undefined && !secretEntry.hostnames.includes(hostname)) {
+          spent.add(payload.response)
+          return try finish({
+            success: false,
+            hostname,
+            "error-codes": ["invalid-input-response"],
+            messages: [`hostname ${hostname} is not allowed for this secret`],
+          })
+        }
+        spent.add(payload.response)
+        if (secretEntry.testingKey === true) {
+          return try finish({
+            success: true,
+            challenge_ts: iso(now),
+            hostname,
+            "error-codes": [],
+            ...testMeta,
+          })
+        }
+        return try finish({
+          success: true,
+          challenge_ts: iso(now),
+          hostname,
+          "error-codes": [],
+          action: "",
+          cdata: "",
+        })
+      }
+
+      return try finish({ success: false, "error-codes": ["invalid-input-response"] })
+    }
+
+    effect function handleControl(request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>) {
+      const action = parts[0] ?? ""
+      const now = try controls.now
+      if (action === "secrets" && request.method === "POST") {
+        const input = try bodyJson(request)
+        const secret = typeof input.secret === "string" ? input.secret.trim() : ""
+        if (secret === "") return try reply({ ok: false, error: "secret is required" }, 400)
+        const behavior = input.behavior === "fail" || input.behavior === "spent" ? input.behavior : "pass"
+        const hostnames = Array.isArray(input.hostnames)
+          ? input.hostnames.map(String)
+          : typeof input.hostname === "string" && input.hostname !== ""
+            ? [input.hostname]
+            : undefined
+        const defaultHostname = hostnames?.[0] ?? (typeof input.defaultHostname === "string" ? input.defaultHostname : "vibecloud.test")
+        secrets.set(secret, { secret, behavior, hostnames, defaultHostname })
+        return try reply({ ok: true, secret, behavior, hostnames: hostnames ?? null, defaultHostname })
+      }
+      if (action === "tokens" && request.method === "POST") {
+        const input = try bodyJson(request)
+        const token = typeof input.token === "string" && input.token !== "" ? input.token : `0.${randomToken(24)}`
+        const hostname = typeof input.hostname === "string" && input.hostname !== "" ? input.hostname : "vibecloud.test"
+        const tokenAction = typeof input.action === "string" ? input.action : ""
+        const cdata = typeof input.cdata === "string" ? input.cdata : ""
+        const ttlSeconds = typeof input.ttlSeconds === "number" && input.ttlSeconds > 0 ? input.ttlSeconds : 300
+        const pass = input.pass !== false
+        const entry: MintedToken = { token, hostname, action: tokenAction, cdata, pass, issuedAt: now, expiresAt: now + ttlSeconds * 1000 }
+        minted.set(token, entry)
+        spent.delete(token)
+        return try reply({ ok: true, token, hostname, expiresAt: iso(entry.expiresAt), pass })
+      }
+      if (action === "verifications" && request.method === "GET") {
+        return try reply({ ok: true, verifications: [...verifications] })
+      }
+      return try reply({ ok: false, error: `No turnstile twin control ${action}` }, 404)
+    }
+
+    effect function answer(request: HttpServerRequest.HttpServerRequest, path: string) {
+      const parts = segments(path)
+      if (parts[0] === "__twin" || parts[0] === "__control") return try handleControl(request, parts.slice(1))
+      if ((parts[0] === "turnstile" && parts[1] === "v0" && parts[2] === "siteverify") || (parts[0] === "v0" && parts[1] === "siteverify")) {
+        return try siteverify(request)
+      }
+      return try reply({ success: false, "error-codes": ["bad-request"] }, 404)
+    }
+
+    effect function control(request: HttpServerRequest.HttpServerRequest, action: string) {
+      return try handleControl(request, segments(action))
+    }
+
+    effect function snapshot() {
+      return {
+        namespace: controls.namespace,
+        secrets: secrets.size,
+        mintedTokens: minted.size,
+        spentTokens: spent.size,
+        verifications: verifications.length,
+      }
+    }
+
+    return { answer, control, snapshot }
+  },
+}

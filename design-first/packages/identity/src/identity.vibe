@@ -1,0 +1,657 @@
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"
+import {
+  accept,
+  bindTools,
+  CellStore,
+  Clock,
+  defineArea,
+  emit,
+  everyInstance,
+  everyProject,
+  host,
+  lifted,
+  Projector,
+  ProviderInputs,
+  Reason,
+  recordRow,
+  type Acting,
+  type CellRef,
+  type ContainerId,
+  type GenMachine,
+  type Instant,
+  type InstanceKey,
+  type Job,
+  type Listener,
+  type OrgId,
+  type PersonId,
+  type ProjectId,
+  type SpaceRow,
+  type ToolError,
+  type ToolInstance,
+  ids,
+  ownerOfSpace,
+  spaceOf,
+} from "@vc/kit"
+import type { Sender } from "../gen/_machine.ts"
+import {
+  Schemas,
+  apply,
+  decodeEvent,
+  decodeState,
+  acceptIdentityTeamClosed,
+  belongs,
+  changesTheSpace,
+  emitIdentityClosedBilling,
+  emitIdentityTeamClosed,
+  emitIdentityStopChecks,
+  emitIdentityStopContainers,
+  emitIdentityStopPool,
+  emitIdentitySuspendSwarm,
+  initial,
+  inviteLifeDays,
+  linkLifeMinutes,
+  may,
+  openWhileSuspended,
+  retentionDays,
+  toolAcceptInvite,
+  toolAddPasskey,
+  toolCancelInvite,
+  toolChangeRole,
+  toolCloseOrganization,
+  toolDeleteAccount,
+  toolExportRecord,
+  toolInvite,
+  toolLeave,
+  toolMakeSpace,
+  toolOpenSupportView,
+  toolReadOrg,
+  toolReinstate,
+  toolRemoveMember,
+  toolRemovePasskey,
+  toolRenameOrganization,
+  toolRestoreOrganization,
+  toolSendLink,
+  toolSetAdvanced,
+  toolSignIn,
+  toolSignInByLink,
+  toolSignOut,
+  toolSignOutOthers,
+  toolSuspend,
+  type Door,
+  type Event,
+  type Org,
+  type Permission,
+  type Role,
+} from "../gen/identity.effect.vibe"
+import { verifyAppleS2sJwt } from "./codec.ts"
+import { IdentityProviders, identityProvidersLayer } from "./providers.vibe"
+import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
+
+const minuteMs = 60 * 1000
+const dayMs = 24 * 60 * 60 * 1000
+const defaultKey = "" as InstanceKey
+
+export const identityMachine: GenMachine<Org, Event, Sender<Role>, Org> = {
+  module: "identity",
+  initial,
+  apply: (current, event, by) =>
+    apply(current, event, by as never).pipe(
+      Effect.mapError(() => ({ kind: "Rejected" as const })),
+    ),
+  decodeEvent,
+  decodeState,
+}
+
+function identityReads(key: InstanceKey, viewer: Acting): string {
+  if (viewer.role === "Staff") return "Nothing"
+  if (viewer.principal.kind === "person" && (viewer.principal.person as unknown as string) === key) return "Nothing"
+  return "ReadRecord"
+}
+
+function identityClock(state: Org, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
+  const events: Array<Event> = []
+  let next: Instant | undefined = undefined
+  const pushNext = (at: Instant) => {
+    if (next === undefined || at < next) next = at
+  }
+  const elapsedMin = Math.floor((now - last) / minuteMs)
+  const elapsedDays = Math.floor((now - last) / dayMs)
+
+  if (state.linkSent && state.linkMinutes < linkLifeMinutes) {
+    if (elapsedMin >= 1) {
+      const add = Math.min(elapsedMin, linkLifeMinutes - state.linkMinutes)
+      events.push({ type: "ageLink", minutes: add })
+      if (state.linkMinutes + add < linkLifeMinutes) pushNext((now + minuteMs) as Instant)
+    } else {
+      pushNext((last + minuteMs) as Instant)
+    }
+  }
+
+  if (state.watched === "Invited") {
+    if (elapsedDays >= 1) {
+      const add = Math.min(elapsedDays, Math.max(0, inviteLifeDays - state.inviteDays))
+      if (add > 0) events.push({ type: "ageInvite", days: add })
+      if (state.inviteDays + add >= inviteLifeDays) events.push({ type: "expireInvite" })
+      else pushNext((now + dayMs) as Instant)
+    } else {
+      pushNext((last + dayMs) as Instant)
+    }
+  }
+
+  if (state.phase === "Deleted") {
+    if (elapsedDays >= 1) {
+      const add = Math.min(elapsedDays, Math.max(0, retentionDays - state.daysDeleted))
+      if (add > 0) events.push({ type: "elapse", days: add })
+      if (state.daysDeleted + add >= retentionDays) events.push({ type: "purge" })
+      else pushNext((now + dayMs) as Instant)
+    } else {
+      pushNext((last + dayMs) as Instant)
+    }
+  }
+
+  return next === undefined ? { events } : { events, next }
+}
+
+const recordedAs: Readonly<Partial<Record<Event["type"], "People" | "Team" | "Staff">>> = {
+  admit: "People",
+  invite: "People",
+  acceptInvite: "People",
+  cancelInvite: "People",
+  changeRole: "People",
+  remove: "People",
+  leave: "People",
+  dismiss: "People",
+  deleteAccount: "People",
+  renameOrganization: "Team",
+  sendDormancyNotice: "Team",
+  suspend: "Staff",
+  reinstate: "Staff",
+  openSupportView: "Staff",
+}
+
+const placeChanges: ReadonlySet<Event["type"]> = new Set([
+  "makeSpace", "invite", "acceptInvite", "cancelInvite", "expireInvite", "changeRole", "remove", "leave",
+  "closeWithTeam", "deleteAccount", "suspend", "reinstate",
+])
+
+const teamChanges: ReadonlySet<Event["type"]> = new Set(["makeSpace", "renameOrganization", "closeOrganization", "closeDormant", "restore", "purge"])
+
+const teamUses: ReadonlySet<Event["type"]> = new Set([
+  "admit", "invite", "acceptInvite", "cancelInvite", "changeRole", "remove", "leave", "dismiss", "renameOrganization", "exportRecord",
+])
+
+interface Kept { readonly state: unknown; readonly seq: number }
+
+effect function stateRow(key: string): Kept!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return { state: undefined, seq: 0 }
+  const [row] = store.value.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'identity' and key = ?", key)
+  if (row === undefined) return { state: undefined, seq: 0 }
+  const state = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
+  return { state, seq: row.seq }
+}
+
+effect function placeNow(key: InstanceKey, accepted: Org) {
+  const own = try stateRow(key)
+  const shared = try stateRow("~shared")
+  const merged = { ...initial, ...accepted, ...(typeof own.state === "object" ? own.state : {}), ...(typeof shared.state === "object" ? shared.state : {}) }
+  const place = decodeState(merged) catch () => accepted
+  return { place, seq: own.seq + shared.seq }
+}
+
+effect function peopleIn(): ReadonlyArray<PersonId>!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return []
+  return store.value.rows<{ readonly key: string }>("select distinct key from machine where area = 'identity'")
+    .flatMap((row) => ids.parse("PersonId", row.key) ?? [])
+}
+
+effect function nowMs(): number!! {
+  const clock = try Effect.serviceOption(Clock)
+  return Option.isSome(clock) ? (try clock.value.now) : Date.now()
+}
+
+effect function projected(row: unknown): void!{ readonly retryable: boolean }!Projector {
+  try (try Projector).project(row)
+}
+
+effect function placeOf(person: PersonId, org: OrgId, accepted: Org) {
+  const { place, seq } = try placeNow(person as unknown as InstanceKey, accepted)
+  try projected({
+    kind: "spaces", op: "upsert", personId: person, orgId: org, space: place.space, name: place.name, watched: place.watched,
+    phase: place.phase, suspended: place.suspended, accountDeleted: place.accountDeleted, seq,
+  } satisfies SpaceRow)
+}
+
+const placeJob: Job<Event, Org, Projector | CellStore> = {
+  name: "identity_place",
+  when: (_accepted, event) => placeChanges.has(event.type),
+  perform: (key, accepted, _idem, cell) => effect {
+    const person = ids.parse("PersonId", key)
+    if (cell.kind === "org" && person !== undefined) try placeOf(person, cell.org, accepted)
+    return []
+  },
+}
+
+const teamJob: Job<Event, Org, Projector | CellStore> = {
+  name: "identity_team",
+  when: (_accepted, event) => teamChanges.has(event.type),
+  perform: (_key, accepted, _idem, cell) => effect {
+    if (cell.kind !== "org") return []
+    for (const person of try peopleIn()) try placeOf(person, cell.org, accepted)
+    return []
+  },
+}
+
+const recordJobs: ReadonlyArray<Job<Event, Org, Projector>> = Object.entries(recordedAs).map(([type, area]) => ({
+  name: `identity_record_${type}`,
+  when: (_accepted: Org, event: Event) => event.type === type,
+  perform: (key: InstanceKey, _accepted: Org, idem: string, cell: CellRef, who: string) => effect {
+    if (cell.kind !== "org" || area === undefined) return [] as ReadonlyArray<Event>
+    const at = try nowMs()
+    try projected(recordRow({ orgId: cell.org, entry: idem, area, who, what: type, about: key, at }))
+    return [] as ReadonlyArray<Event>
+  },
+}))
+
+const usedJob: Job<Event, Org, never> = {
+  name: "identity_used",
+  when: (accepted, event) => teamUses.has(event.type) && accepted.space === "Team" && (accepted.dormantDays > 0 || accepted.dormancyNoticed),
+  perform: () => succeed([{ type: "clearDormancy" as const }]),
+}
+
+const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders | Projector | CellStore>> = [
+  placeJob,
+  teamJob,
+  usedJob,
+  ...recordJobs,
+  {
+    name: "sendMagicLink",
+    when: (_accepted, event) => event.type === "sendLink",
+    perform: (key, _accepted, idem) => effect {
+      const providers = try IdentityProviders
+      try (providers.sendEmail({
+        to: key.includes("@") ? key : `${key}@slop.tech`,
+        subject: "Sign in to slop.tech",
+        text: "Your one-time slop.tech sign-in link expires in 15 minutes.",
+        idempotencyKey: idem,
+      }) |> Effect.mapError(%, (err) => ({ retryable: err.retryable })))
+      return []
+    },
+  },
+]
+
+type Team = Pick<Org,
+  "space" | "name" | "maker" | "owners" | "members" | "phase" | "suspended" | "pausedFor" | "recorded" | "recordExports"
+  | "dormantDays" | "dormancyNoticed" | "noticeDays" | "closedDormant">
+
+function teamOf(o: Org): Team {
+  return {
+    space: o.space, name: o.name, maker: o.maker, owners: o.owners, members: o.members, phase: o.phase, suspended: o.suspended, pausedFor: o.pausedFor,
+    recorded: o.recorded, recordExports: o.recordExports,
+    dormantDays: o.dormantDays, dormancyNoticed: o.dormancyNoticed, noticeDays: o.noticeDays, closedDormant: o.closedDormant,
+  }
+}
+
+const sharedByTheTeam = lifted<Org, Team, Org, Org>({
+  view: (team, own) => ({ ...own, ...team }),
+  split: (o) => ({ shared: teamOf(o), own: o }),
+  decodeShared: (raw) => decodeState({ ...initial, ...(raw as object) }) |> Effect.map(%, teamOf),
+  decodeOwn: decodeState,
+  initial,
+})
+
+export const identityHost = host(identityMachine, {
+  cell: "org",
+  lens: sharedByTheTeam,
+  self: succeed(staffSender()),
+  reads: identityReads,
+  clock: identityClock,
+  jobs: identityJobs,
+})
+
+schema OrgKeyInput {
+  readonly org: string
+  readonly key?: string
+}
+
+const SignInInput = Schema.Struct({
+  org: Schema.String,
+  key: Schema.optional(Schema.String),
+  door: Schemas.Door,
+})
+
+schema InviteInput {
+  readonly org: string
+  readonly email: string
+  readonly key?: string
+}
+
+const MakeSpaceInput = Schema.Struct({
+  org: Schema.String,
+  space: Schemas.Space,
+  name: Schema.optional(Schema.String),
+})
+
+schema RenameInput {
+  readonly org: string
+  readonly key?: string
+  readonly name: string
+}
+
+const AccountFields = Schema.Struct({ person: Schema.String, reason: Schema.optionalKey(Reason) })
+type AccountInput = typeof AccountFields.Type
+
+schema AdvancedInput {
+  readonly org: string
+  readonly key?: string
+  readonly on: boolean
+}
+
+const RoleChangeInput = Schema.Struct({
+  org: Schema.String,
+  key: Schema.optional(Schema.String),
+  role: Schemas.Role,
+})
+
+schema CloseOrgInput {
+  readonly org: string
+  readonly key?: string
+  readonly reason?: string
+}
+
+const keyOf = (key: string | undefined): InstanceKey => (key && key !== "" ? key : defaultKey) as InstanceKey
+const orgCell = (org: string, key?: string) => ({ cell: { kind: "org", org: org as OrgId } as CellRef, key: keyOf(key) })
+
+type Send = (key: InstanceKey, event: Event, by: Sender<Role>) => { readonly before: unknown; readonly after: unknown }!ToolError
+
+const selfOnly: ReadonlySet<string> = new Set([
+  "signIn", "sendLink", "signInByLink", "signOut", "signOutOthers", "addPasskey", "removePasskey", "setAdvanced",
+  "acceptInvite", "leave", "deleteAccount",
+])
+
+function roleNameOf(acting: Acting): string {
+  return acting.principal.kind === "staff" || acting.role === "Staff" ? "Staff" : acting.role ?? "Outsider"
+}
+
+effect function admitted(tool: ToolInstance, acting: Acting, key: InstanceKey, event: Event): Sender<Role>!ToolError {
+  const refused: ToolError = { kind: "NotPermitted", needs: tool.needs }
+  if (!tool.as.includes(roleNameOf(acting))) throw refused
+  if (selfOnly.has(tool.name) && !(acting.principal.kind === "person" && (acting.principal.person as string) === (key as string))) throw refused
+  if (acting.suspended === true && changesTheSpace(event.type)) throw refused
+  return roleOfActing(acting)
+}
+
+function sending<I extends { readonly org: string; readonly key?: string }>(tool: ToolInstance, event: (input: I) => Event) {
+  return {
+    at: (input: I) => orgCell(input.org, input.key),
+    run: (acting: Acting, input: I, send: Send) => effect {
+      const key = keyOf(input.key)
+      const asked = event(input)
+      const by = try admitted(tool, acting, key, asked)
+      return (try send(key, asked, by)).after
+    },
+  }
+}
+
+effect function spaceMade(acting: Acting, input: { readonly org: string; readonly space: "Own" | "Team" }) {
+  const org = ids.parse("OrgId", input.org)
+  if (acting.principal.kind !== "person" || org === undefined) throw { kind: "NotAnInput" as const, issues: "a space is made by a signed-in person, for an org id" }
+  const own = spaceOf(acting.principal.person)
+  if ((input.space === "Own") !== (org === own)) throw { kind: "NotAnInput" as const, issues: "a person's own space has the org id of their account, and a team has another" }
+  return acting.principal.person as unknown as InstanceKey
+}
+
+function ofAnAccount(tool: ToolInstance, eventOf: (input: AccountInput) => Event) {
+  return {
+    at: (input: AccountInput) => orgCell(spaceOf(input.person as PersonId), input.person),
+    run: (acting: Acting, input: AccountInput, send: Send) => effect {
+      const person = ids.parse("PersonId", input.person)
+      if (person === undefined) throw { kind: "NotAnInput" as const, issues: "an account is named by its person id" }
+      const key = person as unknown as InstanceKey
+      const event = eventOf(input)
+      const by = try admitted(tool, acting, key, event)
+      return (try send(key, event, by)).after
+    },
+  }
+}
+
+const identityTools = bindTools(
+  {
+    readOrg: toolReadOrg.instance,
+    signIn: toolSignIn.instance,
+    sendLink: toolSendLink.instance,
+    signInByLink: toolSignInByLink.instance,
+    signOut: toolSignOut.instance,
+    signOutOthers: toolSignOutOthers.instance,
+    addPasskey: toolAddPasskey.instance,
+    removePasskey: toolRemovePasskey.instance,
+    setAdvanced: toolSetAdvanced.instance,
+    makeSpace: toolMakeSpace.instance,
+    invite: toolInvite.instance,
+    acceptInvite: toolAcceptInvite.instance,
+    cancelInvite: toolCancelInvite.instance,
+    changeRole: toolChangeRole.instance,
+    remove: toolRemoveMember.instance,
+    leave: toolLeave.instance,
+    renameOrganization: toolRenameOrganization.instance,
+    closeOrganization: toolCloseOrganization.instance,
+    restore: toolRestoreOrganization.instance,
+    deleteAccount: toolDeleteAccount.instance,
+    exportRecord: toolExportRecord.instance,
+    suspend: toolSuspend.instance,
+    reinstate: toolReinstate.instance,
+    openSupportView: toolOpenSupportView.instance,
+  },
+  {
+    readOrg: OrgKeyInput,
+    signIn: SignInInput,
+    sendLink: OrgKeyInput,
+    signInByLink: OrgKeyInput,
+    signOut: OrgKeyInput,
+    signOutOthers: OrgKeyInput,
+    addPasskey: OrgKeyInput,
+    removePasskey: OrgKeyInput,
+    setAdvanced: AdvancedInput,
+    makeSpace: MakeSpaceInput,
+    invite: InviteInput,
+    acceptInvite: OrgKeyInput,
+    cancelInvite: OrgKeyInput,
+    changeRole: RoleChangeInput,
+    remove: OrgKeyInput,
+    leave: OrgKeyInput,
+    renameOrganization: RenameInput,
+    closeOrganization: CloseOrgInput,
+    restore: OrgKeyInput,
+    deleteAccount: OrgKeyInput,
+    exportRecord: OrgKeyInput,
+    suspend: AccountFields,
+    reinstate: AccountFields,
+    openSupportView: OrgKeyInput,
+  },
+  {
+    readOrg: { at: (i) => orgCell(i.org, i.key), run: () => succeed({ ok: true }) },
+    signIn: sending(toolSignIn.instance, (i: typeof SignInInput.Type) => ({ type: "signIn", door: i.door })),
+    sendLink: sending(toolSendLink.instance, () => ({ type: "sendLink" })),
+    signInByLink: sending(toolSignInByLink.instance, () => ({ type: "signInByLink" })),
+    signOut: sending(toolSignOut.instance, () => ({ type: "signOut" })),
+    signOutOthers: sending(toolSignOutOthers.instance, () => ({ type: "signOutOthers" })),
+    addPasskey: sending(toolAddPasskey.instance, () => ({ type: "addPasskey" })),
+    removePasskey: sending(toolRemovePasskey.instance, () => ({ type: "removePasskey" })),
+    setAdvanced: sending(toolSetAdvanced.instance, (i: AdvancedInput) => ({ type: "setAdvanced", on: i.on })),
+    makeSpace: {
+      at: (i) => ({ cell: { kind: "org", org: i.org as OrgId } as CellRef, key: defaultKey }),
+      run: (acting, i, send) => effect {
+        const key = try spaceMade(acting, i)
+        const asked: Event = { type: "makeSpace", space: i.space, name: (i.name ?? "").trim() }
+        const by = try admitted(toolMakeSpace.instance, acting, key, asked)
+        return (try send(key, asked, by)).after
+      },
+    },
+    invite: {
+      at: (i) => orgCell(i.org, i.key),
+      run: (acting, i, send) => effect {
+        if (i.key === undefined || ids.parse("PersonId", i.key) === undefined) throw { kind: "NotAnInput" as const, issues: "an invite names the address it goes to, and the edge finds whose it is" }
+        const key = keyOf(i.key)
+        const asked: Event = { type: "invite", forMe: true }
+        const by = try admitted(toolInvite.instance, acting, key, asked)
+        return (try send(key, asked, by)).after
+      },
+    },
+    acceptInvite: sending(toolAcceptInvite.instance, () => ({ type: "acceptInvite" })),
+    cancelInvite: sending(toolCancelInvite.instance, () => ({ type: "cancelInvite" })),
+    changeRole: sending(toolChangeRole.instance, (i: typeof RoleChangeInput.Type) => ({ type: "changeRole", role: i.role })),
+    remove: sending(toolRemoveMember.instance, () => ({ type: "remove" })),
+    leave: sending(toolLeave.instance, () => ({ type: "leave" })),
+    renameOrganization: sending(toolRenameOrganization.instance, (i: RenameInput) => ({ type: "renameOrganization", name: i.name.trim() })),
+    closeOrganization: sending(toolCloseOrganization.instance, () => ({ type: "closeOrganization" })),
+    restore: sending(toolRestoreOrganization.instance, () => ({ type: "restore" })),
+    deleteAccount: sending(toolDeleteAccount.instance, () => ({ type: "deleteAccount" })),
+    exportRecord: sending(toolExportRecord.instance, () => ({ type: "exportRecord" })),
+    suspend: ofAnAccount(toolSuspend.instance, (input) => ({ type: "suspend", pausedFor: (input.reason ?? "").trim() })),
+    reinstate: ofAnAccount(toolReinstate.instance, () => ({ type: "reinstate" })),
+    openSupportView: sending(toolOpenSupportView.instance, () => ({ type: "openSupportView" })),
+  },
+)
+
+const eachProject = everyProject as string as InstanceKey
+
+function spaceIn(from: CellRef): OrgId {
+  return from.kind === "org" ? from.org : ("" as OrgId)
+}
+
+function ownProjects(from: CellRef, key: InstanceKey) {
+  return { cell: { kind: "project", org: spaceIn(from), project: everyProject } as CellRef, key }
+}
+
+function ownContainers(from: CellRef) {
+  return { cell: { kind: "container", org: spaceIn(from), project: everyProject, container: everyProject as string as ContainerId } as CellRef, key: eachProject }
+}
+
+function isStopped(state: Org): boolean {
+  return state.suspended || state.phase !== "Active"
+}
+
+const identityEmits = [
+  emit(emitIdentityTeamClosed.instance, () => ({}), (_msg, from) => ({ cell: from, key: everyInstance })),
+  emit(
+    emitIdentityStopContainers.instance,
+    (after: Org) => ({ stopped: isStopped(after), halted: isStopped(after) }),
+    (_msg, from) => ownContainers(from),
+  ),
+  emit(
+    emitIdentityStopPool.instance,
+    (after: Org) => ({ stopped: isStopped(after) }),
+    (_msg, from) => ownProjects(from, eachProject),
+  ),
+  emit(
+    emitIdentitySuspendSwarm.instance,
+    (after: Org) => ({ on: after.suspended }),
+    (_msg, from) => ownProjects(from, everyInstance),
+  ),
+  emit(
+    emitIdentityStopChecks.instance,
+    () => ({}),
+    (_msg, from) => ownProjects(from, everyInstance),
+  ),
+  emit(
+    emitIdentityClosedBilling.instance,
+    (_after: Org, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => {
+      const person = ids.parse("PersonId", key)
+      return person === undefined || from.kind !== "org" || from.org !== spaceOf(person) ? undefined : { person }
+    },
+    (msg) => ({ cell: { kind: "person", person: msg.person } as CellRef, key: "" as InstanceKey }),
+  ),
+]
+
+schema CronPurgeMsg { readonly days?: number }
+schema AppleS2sEventMsg { readonly action: string; readonly person: string }
+schema AccountClosedMsg { readonly person: string }
+schema TeamWide {}
+
+const cronPurgeListener: Listener<Event, Sender<Role>, undefined, CronPurgeMsg> = {
+  type: "cron.purge_30d",
+  decode: CronPurgeMsg,
+  event: (o) => [
+    { event: { type: "elapse" as const, days: o.days ?? 1 }, detail: undefined },
+    { event: { type: "purge" as const }, detail: undefined },
+    { event: { type: "ageDormant" as const, days: o.days ?? 1 }, detail: undefined },
+    { event: { type: "sendDormancyNotice" as const }, detail: undefined },
+    { event: { type: "closeDormant" as const }, detail: undefined },
+  ],
+  sender: () => succeed(staffSender()),
+}
+
+const appleS2sListener: Listener<Event, Sender<Role>, undefined, AppleS2sEventMsg> = {
+  type: "apple.s2s",
+  decode: AppleS2sEventMsg,
+  event: (o) => [{
+    event: o.action === "account-delete" ? { type: "deleteAccount" as const } : { type: "signOut" as const },
+    detail: undefined,
+    key: o.person as InstanceKey,
+  }],
+  sender: () => succeed(ownerSender()),
+}
+
+const accountClosedListener: Listener<Event, Sender<Role>, undefined, AccountClosedMsg> = {
+  type: "identity.accountClosed",
+  decode: AccountClosedMsg,
+  event: (o) => [{ event: { type: "deleteAccount" as const }, detail: undefined, key: o.person as InstanceKey }],
+  sender: () => succeed(ownerSender()),
+}
+
+const identityListens = [cronPurgeListener, appleS2sListener, accountClosedListener]
+
+const identityAccepts = [
+  accept(acceptIdentityTeamClosed.instance, TeamWide, () => ({ event: { type: "closeWithTeam" as const }, detail: undefined }), () => succeed(ownerSender())),
+]
+
+const appleS2sWebhook = {
+  vendor: "apple-s2s",
+  verify: (headers: Headers, body: Uint8Array) => effect {
+    const inputs = try Effect.serviceOption(ProviderInputs)
+    if (Option.isNone(inputs)) throw { kind: "Unsigned" as const }
+    const clockOpt = try Effect.serviceOption(Clock)
+    const nowMs = Option.isSome(clockOpt) ? (try clockOpt.value.now) : Date.now()
+    const verified = try Effect.promise(() =>
+      verifyAppleS2sJwt(headers, body, inputs.value.endpoints, inputs.value.secrets, nowMs),
+    )
+    if (verified === null) throw { kind: "Unsigned" as const }
+    return [{
+      cell: { kind: "org", org: verified.org } as CellRef,
+      type: "apple.s2s",
+      body: { action: verified.action, person: ownerOfSpace(verified.org) },
+    }]
+  },
+}
+
+export const identity = defineArea({
+  name: "identity",
+  hosts: [identityHost],
+  tools: identityTools,
+  emits: identityEmits,
+  accepts: identityAccepts,
+  listens: identityListens,
+  webhooks: [appleS2sWebhook],
+  secrets: ["CF_ACCOUNT_ID", "CF_EMAIL_TOKEN", "CF_API_TOKEN", "EMAIL_FROM", "TURNSTILE_SECRET"],
+  providers: (secrets, endpoints) => identityProvidersLayer(secrets, endpoints),
+})
+
+export {
+  IdentityProviders,
+  Schemas,
+  belongs,
+  identityProvidersLayer,
+  initial,
+  inviteLifeDays,
+  linkLifeMinutes,
+  may,
+  openWhileSuspended,
+  retentionDays,
+  type Door,
+  type Event,
+  type Org,
+  type Permission,
+  type Role,
+}
+export type { PersonId, ProjectId }

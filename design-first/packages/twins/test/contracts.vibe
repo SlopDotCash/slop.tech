@@ -1,0 +1,576 @@
+import { cloudflareTwinToken } from "../src/cloudflare.vibe"
+import { type TwinName, Twins, startTwins } from "../src/index.ts"
+
+module node {
+  import { Duration, Effect } from "effect"
+  import { spawn } from "node:child_process"
+  import { createHash, randomBytes } from "node:crypto"
+  import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+  import { tmpdir } from "node:os"
+  import { join } from "node:path"
+  import {
+    assertNoSecrets,
+    diffShapes as emulateDiffShapes,
+    extractShape,
+    normalizeContentType,
+    redactHeaders,
+    redactPayload,
+    redactUrl,
+    saveCapture,
+    verifyEmulatorParity,
+    type CapturedExchange,
+    type DiffShapesOptions,
+    type ParityVerificationResult,
+    type ShapeNode,
+  } from "vibestack/emulate"
+
+  export type { CapturedExchange, DiffShapesOptions, ParityVerificationResult, ShapeNode }
+
+  export type Environment = Readonly<Record<string, string | undefined>>
+
+  export interface Real {
+    readonly baseUrl: string
+    readonly key: string
+    readonly account?: string
+    readonly zone?: string
+  }
+
+  export interface Part {
+    readonly name: string
+    readonly content: string
+    readonly type: string
+    readonly filename?: string
+  }
+
+  export interface Ask {
+    readonly method: string
+    readonly path: string
+    readonly key?: string | false
+    readonly form?: Readonly<Record<string, string>>
+    readonly json?: unknown
+    readonly parts?: ReadonlyArray<Part>
+    readonly headers?: Readonly<Record<string, string>>
+  }
+
+  export interface Answer {
+    readonly status: number
+    readonly headers: Readonly<Record<string, string>>
+    readonly text: string
+    readonly json: any
+    readonly unreached?: true
+  }
+
+  export interface ExchangeRequestMeta {
+    readonly method: string
+    readonly url: string
+    readonly headers: Readonly<Record<string, string>>
+    readonly body?: unknown
+  }
+
+  export interface Exchange {
+    readonly label: string
+    readonly status: number
+    readonly body: unknown
+    readonly contentType?: string
+    readonly responseHeaders?: Readonly<Record<string, string>>
+    readonly request?: ExchangeRequestMeta
+    readonly unreached?: true
+  }
+
+  export interface Walk {
+    readonly target: Real
+    readonly unique: string
+    readonly ask: (label: string, request: Ask) => Promise<Answer>
+    readonly until: (label: string, request: Ask, done: (answer: Answer) => boolean, seconds: number) => Promise<Answer>
+    readonly note: (label: string, status: number, body: unknown) => void
+    readonly cleanup: (request: Ask) => void
+    readonly git: (cwd: string, args: ReadonlyArray<string>, token?: string) => Promise<{ readonly code: number; readonly out: string; readonly err: string }>
+    readonly workdir: () => string
+  }
+
+  export interface Contract {
+    readonly realBase: string
+    readonly credentials: (environment: Environment) => Real | string | undefined
+    readonly twinTarget: (twinBase: string) => Real
+    readonly authorize: (key: string) => Readonly<Record<string, string>>
+    readonly realUrl?: (baseUrl: string, path: string) => string
+    readonly journey: (walk: Walk) => Promise<void>
+  }
+
+  const bearer = (key: string) => ({ authorization: `Bearer ${key}` })
+  const unknownKey = "twinverifyunknowntoken0000000000000000000"
+
+  function cloudflareCredentials(environment: Environment, realBase: string): Real | undefined {
+    const key = environment.CLOUDFLARE_API_TOKEN
+    const account = environment.CLOUDFLARE_ACCOUNT_ID
+    return key && account ? { baseUrl: realBase, key, account, zone: environment.CLOUDFLARE_ZONE_ID || undefined } : undefined
+  }
+
+  /** @throws {never} */
+  function assetHash(content: string, extension: string): string {
+    return createHash("sha256").update(Buffer.from(content).toString("base64") + extension).digest("hex").slice(0, 32)
+  }
+
+  const helloWorker = `
+import { DurableObject } from "cloudflare:workers"
+export class Counter extends DurableObject {
+  fetch() { return new Response("1") }
+}
+export default { fetch(request, env) { return new Response(env.GREETING) } }
+`
+
+  const oauthHosts: ReadonlyArray<readonly [string, string]> = [
+    ["/google/.well-known/", "https://accounts.google.com/.well-known/"],
+    ["/google/oauth2/", "https://www.googleapis.com/oauth2/"],
+    ["/google/token", "https://oauth2.googleapis.com/token"],
+    ["/google/device/code", "https://oauth2.googleapis.com/device/code"],
+    ["/google/revoke", "https://oauth2.googleapis.com/revoke"],
+    ["/google/v1/userinfo", "https://openidconnect.googleapis.com/v1/userinfo"],
+    ["/apple/", "https://appleid.apple.com/"],
+  ]
+
+  export const contracts: Readonly<Partial<Record<string, Contract>>> = {
+    stripe: {
+      realBase: "https://api.stripe.com",
+      credentials: (environment) => {
+        const key = environment.STRIPE_SECRET_KEY
+        if (!key) return undefined
+        return key.startsWith("sk_test_") || key.startsWith("rk_test_") ? { baseUrl: "https://api.stripe.com", key } : "STRIPE_SECRET_KEY is not a test-mode key; twin verify only talks to Stripe test mode"
+      },
+      twinTarget: (twinBase) => ({ baseUrl: twinBase, key: "sk_test_twin_verify" }),
+      authorize: bearer,
+      journey: async (walk) => {
+        await walk.ask("refuse a request without a key", { method: "GET", path: "/v1/customers", key: false })
+        const person = await walk.ask("create a customer", { method: "POST", path: "/v1/customers", form: { email: `twin-verify+${walk.unique}@example.com`, "metadata[source]": "twin verify" } })
+        const customer = String(person.json?.id)
+        walk.cleanup({ method: "DELETE", path: `/v1/customers/${customer}` })
+        await walk.ask("retrieve the customer", { method: "GET", path: `/v1/customers/${customer}` })
+        const session = await walk.ask("create a Checkout session that saves the card", {
+          method: "POST", path: "/v1/checkout/sessions",
+          form: {
+            mode: "payment", customer, success_url: "https://example.com/paid?session={CHECKOUT_SESSION_ID}", cancel_url: "https://example.com/cancelled",
+            "line_items[0][price_data][currency]": "usd", "line_items[0][price_data][unit_amount]": "2000", "line_items[0][price_data][product_data][name]": "Credit", "line_items[0][quantity]": "1",
+            "payment_intent_data[setup_future_usage]": "off_session", "metadata[source]": "twin verify",
+          },
+        })
+        await walk.ask("retrieve the Checkout session", { method: "GET", path: `/v1/checkout/sessions/${String(session.json?.id)}` })
+        const attached = await walk.ask("attach a test card to the customer", { method: "POST", path: "/v1/payment_methods/pm_card_visa/attach", form: { customer } })
+        const card = String(attached.json?.id)
+        await walk.ask("list the customer's cards", { method: "GET", path: `/v1/customers/${customer}/payment_methods?type=card` })
+        const charge = { amount: "500", currency: "usd", customer, off_session: "true", confirm: "true", "payment_method_types[0]": "card" }
+        await walk.ask("refuse an off-session charge without a payment method", { method: "POST", path: "/v1/payment_intents", form: charge })
+        const charged = await walk.ask("charge the saved card off-session", { method: "POST", path: "/v1/payment_intents", form: { ...charge, payment_method: card } })
+        const intent = String(charged.json?.id)
+        await walk.ask("retrieve the PaymentIntent", { method: "GET", path: `/v1/payment_intents/${intent}` })
+        await walk.ask("decline a card with insufficient funds", { method: "POST", path: "/v1/payment_intents", form: { amount: "500", currency: "usd", confirm: "true", payment_method: "pm_card_visa_chargeDeclinedInsufficientFunds", "payment_method_types[0]": "card" } })
+        await walk.ask("refund part of the charge", { method: "POST", path: "/v1/refunds", form: { payment_intent: intent, amount: "200" } })
+        await walk.ask("refuse a refund larger than what is left", { method: "POST", path: "/v1/refunds", form: { payment_intent: intent, amount: "400" } })
+        await walk.ask("delete the customer", { method: "DELETE", path: `/v1/customers/${customer}` })
+      },
+    },
+    boat: {
+      realBase: "https://boat.dev/api/v1",
+      credentials: (environment) => environment.BOAT_API_KEY ? { baseUrl: environment.BOAT_API_URL || "https://boat.dev/api/v1", key: environment.BOAT_API_KEY } : undefined,
+      twinTarget: (twinBase) => ({ baseUrl: twinBase, key: "boat_twin_verify" }),
+      authorize: bearer,
+      journey: async (walk) => {
+        await walk.ask("refuse a request without a key", { method: "GET", path: "/sandboxes", key: false })
+        const name = `twin-verify-${walk.unique}`
+        const created = await walk.ask("create a sandbox", { method: "POST", path: "/sandboxes", json: { type: "small", name, ttlSeconds: 900, labels: { source: "twin-verify" } }, headers: { "idempotency-key": name } })
+        const id = String(created.json?.sandbox?.id)
+        walk.cleanup({ method: "DELETE", path: `/sandboxes/${id}`, headers: { "x-ascii-confirm-delete": id } })
+        await walk.until("wait until it is ready", { method: "GET", path: `/sandboxes/${id}` }, (a) => a.json?.sandbox?.state === "ready" || a.json?.sandbox?.state === "error", 240)
+        await walk.ask("run a command", { method: "POST", path: `/sandboxes/${id}/commands`, json: { command: "echo hello && echo oops >&2 && exit 3" } })
+        await walk.ask("stream a command", { method: "POST", path: `/sandboxes/${id}/commands`, json: { command: "printf one; printf two >&2", stream: true } })
+        await walk.ask("read its usage", { method: "GET", path: `/sandboxes/${id}/usage` })
+        await walk.ask("list sandboxes by name", { method: "GET", path: `/sandboxes?name=${encodeURIComponent(name)}` })
+        await walk.ask("stop it", { method: "POST", path: `/sandboxes/${id}/stop` })
+        await walk.until("wait until it is archived", { method: "GET", path: `/sandboxes/${id}` }, (a) => a.json?.sandbox?.state === "archived" || a.json?.sandbox?.state === "error", 240)
+        await walk.ask("refuse a delete without confirmation", { method: "DELETE", path: `/sandboxes/${id}` })
+        await walk.ask("delete it", { method: "DELETE", path: `/sandboxes/${id}`, headers: { "x-ascii-confirm-delete": id } })
+        await walk.ask("find it gone", { method: "GET", path: `/sandboxes/${id}` })
+      },
+    },
+    artifacts: {
+      realBase: "https://api.cloudflare.com",
+      credentials: (environment) => cloudflareCredentials(environment, "https://api.cloudflare.com"),
+      twinTarget: (twinBase) => ({ baseUrl: twinBase, key: "", account: "acc_twin_verify" }),
+      authorize: bearer,
+      journey: async (walk) => {
+        const api = "/client/v4/accounts/{account}/artifacts/namespaces"
+        await walk.ask("refuse a request without a token", { method: "GET", path: api, key: false })
+        await walk.ask("refuse an unknown token", { method: "GET", path: api, key: unknownKey })
+        const space = `twin-verify-${walk.unique}`
+        await walk.ask("create a namespace", { method: "POST", path: api, json: { namespace: space } })
+        walk.cleanup({ method: "DELETE", path: `${api}/${space}` })
+        const created = await walk.ask("create a repository", { method: "POST", path: `${api}/${space}/repos`, json: { name: "app", description: "twin verify" } })
+        walk.cleanup({ method: "DELETE", path: `${api}/${space}/repos/app` })
+        const read = await walk.ask("mint a read token", { method: "POST", path: `${api}/${space}/tokens`, json: { repo: "app", scope: "read", ttl: 3600 } })
+        const remote = String(created.json?.result?.remote)
+        const work = walk.workdir()
+        const cloned = await walk.git(work, ["clone", "--quiet", remote, "app"], String(created.json?.result?.token))
+        walk.note("clone it with the repository's token", cloned.code, {})
+        const app = join(work, "app")
+        writeFileSync(join(app, "README.md"), "# twin verify\n")
+        await walk.git(app, ["add", "README.md"])
+        await walk.git(app, ["commit", "--quiet", "-m", "Verify the twin"])
+        const refused = await walk.git(app, ["push", "--quiet", "origin", "HEAD:refs/heads/main"], String(read.json?.result?.plaintext))
+        walk.note("refuse a push with a read token", refused.code === 0 ? 0 : 1, {})
+        const pushed = await walk.git(app, ["push", "--quiet", "origin", "HEAD:refs/heads/main"], String(created.json?.result?.token))
+        walk.note("push with the repository's token", pushed.code, {})
+        await walk.ask("read the log", { method: "GET", path: `${api}/${space}/repos/app/log?limit=5` })
+        await walk.ask("read a file", { method: "GET", path: `${api}/${space}/repos/app/file?ref=main&path=README.md` })
+        await walk.ask("delete the repository", { method: "DELETE", path: `${api}/${space}/repos/app` })
+        await walk.ask("delete the namespace", { method: "DELETE", path: `${api}/${space}` })
+      },
+    },
+    cloudflare: {
+      realBase: "https://api.cloudflare.com",
+      credentials: (environment) => cloudflareCredentials(environment, "https://api.cloudflare.com"),
+      twinTarget: (twinBase) => ({ baseUrl: twinBase, key: "", account: "acc_twin_verify", zone: "zone_twin_verify" }),
+      authorize: bearer,
+      journey: async (walk) => {
+        const workers = "/client/v4/accounts/{account}/workers"
+        await walk.ask("refuse a request without a token", { method: "GET", path: `${workers}/dispatch/namespaces`, key: false })
+        await walk.ask("refuse an unknown token", { method: "GET", path: `${workers}/dispatch/namespaces`, key: unknownKey })
+        const space = `twin-verify-${walk.unique}`
+        await walk.ask("create a dispatch namespace", { method: "POST", path: `${workers}/dispatch/namespaces`, json: { name: space } })
+        walk.cleanup({ method: "DELETE", path: `${workers}/dispatch/namespaces/${space}` })
+        const index = `<!doctype html><title>twin verify ${walk.unique}</title>`
+        const hash = assetHash(index, "html")
+        const session = await walk.ask("open an assets upload session", { method: "POST", path: `${workers}/dispatch/namespaces/${space}/scripts/hello/assets-upload-session`, json: { manifest: { "/index.html": { hash, size: index.length } } } })
+        const uploaded = await walk.ask("upload the assets", { method: "POST", path: `${workers}/assets/upload?base64=true`, key: String(session.json?.result?.jwt), parts: [{ name: hash, content: Buffer.from(index).toString("base64"), type: "text/html" }] })
+        const metadata = {
+          main_module: "worker.js", compatibility_date: "2026-11-01", tags: ["twin-verify"],
+          bindings: [{ type: "plain_text", name: "GREETING", text: "hello" }, { type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }],
+          migrations: { new_tag: "v1", new_sqlite_classes: ["Counter"] },
+          assets: { jwt: uploaded.json?.result?.jwt ?? session.json?.result?.jwt, config: { html_handling: "auto-trailing-slash" } },
+        }
+        await walk.ask("upload a Worker with assets and a Durable Object", { method: "PUT", path: `${workers}/dispatch/namespaces/${space}/scripts/hello`, parts: [{ name: "metadata", content: JSON.stringify(metadata), type: "application/json" }, { name: "worker.js", content: helloWorker, type: "application/javascript+module", filename: "worker.js" }] })
+        await walk.ask("read the Worker", { method: "GET", path: `${workers}/dispatch/namespaces/${space}/scripts/hello` })
+        await walk.ask("list dispatch namespaces", { method: "GET", path: `${workers}/dispatch/namespaces` })
+        const day = (offset: number) => new Date(Date.now() + offset).toISOString().replace(/\.\d+Z$/, "Z")
+        await walk.ask("read invocation usage", {
+          method: "POST", path: "/client/v4/graphql",
+          json: {
+            query: "query Usage($account: string!, $filter: AccountWorkersInvocationsAdaptiveFilter_InputObject) { viewer { accounts(filter: { accountTag: $account }) { workersInvocationsAdaptive(limit: 100, filter: $filter) { dimensions { scriptName dispatchNamespaceName date } sum { requests errors subrequests duration wallTime } quantiles { cpuTimeP50 cpuTimeP99 wallTimeP50 wallTimeP99 } } } } }",
+            variables: { account: walk.target.account, filter: { datetime_geq: day(-86_400_000), datetime_leq: day(0) } },
+          },
+        })
+        if (walk.target.zone !== undefined) await walk.ask("list custom hostnames", { method: "GET", path: "/client/v4/zones/{zone}/custom_hostnames" })
+        await walk.ask("delete the Worker", { method: "DELETE", path: `${workers}/dispatch/namespaces/${space}/scripts/hello` })
+        await walk.ask("delete the dispatch namespace", { method: "DELETE", path: `${workers}/dispatch/namespaces/${space}` })
+      },
+    },
+    oauth: {
+      realBase: "",
+      realUrl: (baseUrl, path) => {
+        if (baseUrl !== "") return `${baseUrl}${path}`
+        const host = oauthHosts.find(([prefix]) => path.startsWith(prefix))
+        return host === undefined ? path : `${host[1]}${path.slice(host[0].length)}`
+      },
+      credentials: (environment) => environment.GOOGLE_CLIENT_ID ? { baseUrl: "", key: environment.GOOGLE_CLIENT_ID } : undefined,
+      twinTarget: (twinBase) => ({ baseUrl: twinBase, key: "vc-web" }),
+      authorize: () => ({}),
+      journey: async (walk) => {
+        await walk.ask("Google discovery", { method: "GET", path: "/google/.well-known/openid-configuration", key: false })
+        await walk.ask("Google signing keys", { method: "GET", path: "/google/oauth2/v3/certs", key: false })
+        await walk.ask("Google refuses an unknown code", { method: "POST", path: "/google/token", key: false, form: { grant_type: "authorization_code", code: "4/0Atwin-verify-unknown", client_id: walk.target.key, redirect_uri: "https://vibecloud.test/auth/callback" } })
+        await walk.ask("Google refuses an unknown access token", { method: "GET", path: "/google/v1/userinfo", key: false, headers: { authorization: "Bearer ya29.twin-verify-unknown" } })
+        await walk.ask("Apple discovery", { method: "GET", path: "/apple/.well-known/openid-configuration", key: false })
+        await walk.ask("Apple signing keys", { method: "GET", path: "/apple/auth/keys", key: false })
+        await walk.ask("Google refuses device codes for a web client", { method: "POST", path: "/google/device/code", key: false, form: { client_id: walk.target.key, scope: "openid email" } })
+        await walk.ask("Google refuses to revoke an unknown token", { method: "POST", path: "/google/revoke", key: false, form: { token: "ya29.twin-verify-unknown" } })
+        await walk.ask("Apple refuses a revoke without client credentials", { method: "POST", path: "/apple/auth/revoke", key: false, form: { token: "twin-verify-unknown" } })
+      },
+    },
+  }
+
+  function fill(path: string, target: Real): string {
+    return path.replace(/\{(account|zone)\}/g, (whole, name: "account" | "zone") => encodeURIComponent(target[name] ?? whole))
+  }
+
+  /** @throws {never} */
+  function bodyOf(text: string, type: string): unknown {
+    if (type.includes("ndjson")) {
+      const frames: Record<string, unknown> = {}
+      for (const line of text.split("\n")) {
+        try {
+          const frame = JSON.parse(line) as { readonly type?: string }
+          frames[String(frame.type)] ??= frame
+        } catch {
+          continue
+        }
+      }
+      return { frames }
+    }
+    try {
+      return JSON.parse(text)
+    } catch {
+      return text.slice(0, 200)
+    }
+  }
+
+  function runGit(cwd: string, args: ReadonlyArray<string>, token: string | undefined): Promise<{ readonly code: number; readonly out: string; readonly err: string }> {
+    const auth = token === undefined ? [] : ["-c", `http.extraHeader=Authorization: Bearer ${token}`]
+    return new Promise((resolve) => {
+      const child = spawn("git", ["-c", "user.name=twin verify", "-c", "user.email=twin-verify@example.com", "-c", "init.defaultBranch=main", ...auth, ...args], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, stdio: ["ignore", "pipe", "pipe"] })
+      const out: Array<Buffer> = []
+      const err: Array<Buffer> = []
+      child.stdout.on("data", (chunk: Buffer) => out.push(chunk))
+      child.stderr.on("data", (chunk: Buffer) => err.push(chunk))
+      child.on("error", (error) => resolve({ code: 127, out: "", err: String(error) }))
+      child.on("close", (code) => resolve({ code: code ?? 1, out: Buffer.concat(out).toString("utf8").trim(), err: Buffer.concat(err).toString("utf8") }))
+    })
+  }
+
+  export async function walk(contract: Contract, target: Real): Promise<ReadonlyArray<Exchange>> {
+    const exchanges: Array<Exchange> = []
+    const cleanups: Array<Ask> = []
+    const dirs: Array<string> = []
+    const url = (path: string) => contract.realUrl === undefined ? `${target.baseUrl}${fill(path, target)}` : contract.realUrl(target.baseUrl, fill(path, target))
+    const send = async (request: Ask): Promise<Answer> => {
+      const key = request.key === false ? undefined : request.key ?? target.key
+      const form = request.form === undefined ? undefined : new URLSearchParams(request.form).toString()
+      const json = request.json === undefined ? undefined : JSON.stringify(request.json)
+      let body: string | FormData | undefined = form ?? json
+      if (request.parts !== undefined) {
+        const data = new FormData()
+        for (const part of request.parts) data.append(part.name, new Blob([part.content], { type: part.type }), part.filename ?? part.name)
+        body = data
+      }
+      const type = form !== undefined ? { "content-type": "application/x-www-form-urlencoded" } : json !== undefined ? { "content-type": "application/json" } : {}
+      try {
+        const response = await fetch(url(request.path), { method: request.method, headers: { accept: "application/json", "user-agent": "vibecloud-twin-verify", ...(key === undefined ? {} : contract.authorize(key)), ...type, ...request.headers }, body, redirect: "manual", signal: AbortSignal.timeout(60_000) })
+        const text = await response.text()
+        const headers = Object.fromEntries(response.headers.entries())
+        return { status: response.status, headers, text, json: bodyOf(text, headers["content-type"] ?? "") }
+      } catch (error) {
+        return { status: 0, headers: {}, text: String(error), json: undefined, unreached: true }
+      }
+    }
+    const requestMetaOf = (request: Ask): ExchangeRequestMeta => {
+      const key = request.key === false ? undefined : request.key ?? target.key
+      const rawHeaders: Record<string, string> = {
+        accept: "application/json",
+        "user-agent": "vibecloud-twin-verify",
+        ...(key === undefined ? {} : contract.authorize(key)),
+        ...(request.form !== undefined ? { "content-type": "application/x-www-form-urlencoded" } : request.json !== undefined ? { "content-type": "application/json" } : {}),
+        ...request.headers,
+      }
+      const rawBody = request.form !== undefined ? request.form : request.json
+      return {
+        method: request.method.toUpperCase(),
+        url: redactUrl(url(request.path)),
+        headers: redactHeaders(rawHeaders),
+        ...(rawBody === undefined ? {} : { body: redactPayload(rawBody) }),
+      }
+    }
+    const exchangeOf = (label: string, request: Ask, answer: Answer): Exchange =>
+      answer.unreached
+        ? { label, status: 0, body: answer.text, request: requestMetaOf(request), unreached: true }
+        : {
+            label,
+            status: answer.status,
+            body: answer.json ?? answer.text,
+            contentType: normalizeContentType(answer.headers["content-type"] ?? "application/json"),
+            responseHeaders: redactHeaders(answer.headers),
+            request: requestMetaOf(request),
+          }
+    const pause = (ms: number) => Effect.runPromise(Effect.sleep(Duration.millis(ms)))
+    const tools: Walk = {
+      target,
+      unique: randomBytes(4).toString("hex"),
+      ask: async (label, request) => {
+        const answer = await send(request)
+        exchanges.push(exchangeOf(label, request, answer))
+        return answer
+      },
+      until: async (label, request, done, seconds) => {
+        const deadline = Date.now() + seconds * 1000
+        let answer = await send(request)
+        while (!done(answer) && !answer.unreached && Date.now() < deadline) {
+          await pause(500)
+          answer = await send(request)
+        }
+        exchanges.push(exchangeOf(label, request, answer))
+        return answer
+      },
+      note: (label, status, body) => { exchanges.push({ label, status, body }) },
+      cleanup: (request) => { cleanups.push(request) },
+      git: (cwd, args, token) => runGit(cwd, args, token),
+      workdir: () => {
+        const dir = mkdtempSync(join(tmpdir(), "vc-twin-verify-"))
+        dirs.push(dir)
+        return dir
+      },
+    }
+    try {
+      await contract.journey(tools)
+    } catch (error) {
+      exchanges.push({ label: "the journey stopped", status: 0, body: String(error), unreached: true })
+    } finally {
+      for (const request of cleanups.reverse()) await send(request)
+      for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+    }
+    return exchanges
+  }
+
+  /** @throws {never} */
+  export function shapeOf(value: unknown): ShapeNode {
+    return extractShape(value)
+  }
+
+  /** @throws {never} */
+  export function diffShapes(real: unknown, twin: unknown, options?: DiffShapesOptions): ReadonlyArray<string> {
+    return emulateDiffShapes(real, twin, options).issues.map((issue) => `${issue.path}: ${issue.message}`)
+  }
+
+  function stepSlug(label: string, index: number): string {
+    const clean = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
+    return `${String(index + 1).padStart(2, "0")}-${clean || "step"}`
+  }
+
+  export function toCapturedExchange(exchange: Exchange): CapturedExchange {
+    const req = exchange.request ?? { method: "GET", url: "https://example.invalid/", headers: {} }
+    const contentType = normalizeContentType(exchange.contentType ?? "application/json")
+    const redactedRequestHeaders = redactHeaders(req.headers)
+    const redactedResponseHeaders = redactHeaders(exchange.responseHeaders ?? {})
+    const redactedReqBody = req.body === undefined ? undefined : redactPayload(req.body)
+    const redactedResBody = redactPayload(exchange.body)
+    const capture: CapturedExchange = {
+      version: 1,
+      capturedAt: new Date().toISOString(),
+      request: {
+        method: req.method.toUpperCase(),
+        url: redactUrl(req.url),
+        headers: redactedRequestHeaders,
+        ...(redactedReqBody === undefined ? {} : { body: redactedReqBody }),
+      },
+      response: {
+        status: exchange.status,
+        contentType,
+        headers: redactedResponseHeaders,
+        body: redactedResBody,
+      },
+      shape: {
+        status: exchange.status,
+        contentType,
+        body: extractShape(redactedResBody),
+      },
+    }
+    assertNoSecrets(capture)
+    return capture
+  }
+
+  export function writeRedactedCaptures(rootDir: string, service: string, exchanges: ReadonlyArray<Exchange>): ReadonlyArray<string> {
+    const written: Array<string> = []
+    exchanges.forEach((exchange, index) => {
+      if (exchange.unreached || exchange.request === undefined) return
+      const capture = toCapturedExchange(exchange)
+      const filePath = join(rootDir, "emulators", "captures", service, `${stepSlug(exchange.label, index)}.json`)
+      saveCapture(filePath, capture)
+      written.push(filePath)
+    })
+    return written
+  }
+
+  export async function replayCapturedExchange(
+    capture: CapturedExchange,
+    emulatorOrigin: string,
+    options: { readonly path?: string; readonly headers?: Readonly<Record<string, string>>; readonly diffOptions?: DiffShapesOptions } = {},
+  ): Promise<ParityVerificationResult> {
+    assertNoSecrets(capture)
+    const parsedUrl = new URL(capture.request.url)
+    const targetPath = options.path ?? `${parsedUrl.pathname}${parsedUrl.search}`
+    return verifyEmulatorParity({
+      realCapture: capture,
+      emulatorOrigin,
+      path: targetPath,
+      method: capture.request.method,
+      headers: options.headers ?? capture.request.headers,
+      body: capture.request.body,
+      diffOptions: options.diffOptions,
+    })
+  }
+
+  export interface Step {
+    readonly label: string
+    readonly twin: number
+    readonly real: number | undefined
+  }
+
+  export interface Verdict {
+    readonly agrees: boolean
+    readonly diffs: ReadonlyArray<string>
+    readonly steps: ReadonlyArray<Step>
+  }
+
+  /** @throws {never} */
+  export function compare(twin: ReadonlyArray<Exchange>, real: ReadonlyArray<Exchange>): Verdict {
+    const diffs: Array<string> = []
+    const steps: Array<Step> = []
+    for (let i = 0; i < Math.max(twin.length, real.length); i++) {
+      const t = twin[i]
+      const r = real[i]
+      steps.push({ label: t?.label ?? r?.label ?? "", twin: t?.status ?? 0, real: r?.status })
+      if (t === undefined || r === undefined || t.label !== r.label) {
+        diffs.push(`step ${i + 1}: the twin walked "${t?.label ?? "nothing"}", the real service "${r?.label ?? "nothing"}"`)
+        continue
+      }
+      if (t.unreached || r.unreached) {
+        diffs.push(t.unreached ? `${t.label}: could not reach the twin (${String(t.body)})` : `${r.label}: could not reach the real service (${String(r.body)})`)
+        continue
+      }
+      if (t.status !== r.status) diffs.push(`${t.label}: status real ${r.status}, twin ${t.status}`)
+      diffs.push(...diffShapes(shapeOf(r.body), shapeOf(t.body)).map((diff) => `${t.label} ${diff}`))
+    }
+    return { agrees: diffs.length === 0, diffs, steps }
+  }
+
+  /** @throws {never} */
+  export function twinOnly(exchanges: ReadonlyArray<Exchange>): ReadonlyArray<Step> {
+    return exchanges.map((e) => ({ label: e.label, twin: e.status, real: undefined }))
+  }
+}
+
+import { compare, contracts, diffShapes, replayCapturedExchange, shapeOf, toCapturedExchange, twinOnly, walk, writeRedactedCaptures } from node
+import type { Answer, Ask, CapturedExchange, Contract, DiffShapesOptions, Environment, Exchange, ExchangeRequestMeta, ParityVerificationResult, Real, ShapeNode, Step, Verdict, Walk } from node
+export { compare, contracts, diffShapes, replayCapturedExchange, shapeOf, toCapturedExchange, twinOnly, walk, writeRedactedCaptures }
+export type { Answer, Ask, CapturedExchange, Contract, DiffShapesOptions, Environment, Exchange, ExchangeRequestMeta, ParityVerificationResult, Real, ShapeNode, Step, Verdict, Walk }
+
+export function contractFor(name: string): Contract | undefined {
+  return contracts[name]
+}
+
+export function realFrom(name: string, environment: Environment): { readonly real: Real } | { readonly skipped: string } {
+  const contract = contracts[name]
+  if (contract === undefined) return { skipped: name === "clock" ? `the ${name} twin has no real service to diff against` : `the ${name} twin has no contract journey yet` }
+  const found = contract.credentials(environment)
+  if (found === undefined) return { skipped: "no credentials in the environment" }
+  if (typeof found === "string") return { skipped: found }
+  return { real: found }
+}
+
+export function twinTarget(name: string, twinBase: string): Real {
+  const target = contracts[name]?.twinTarget(twinBase) ?? { baseUrl: twinBase, key: "" }
+  return target.key === "" && (name === "cloudflare" || name === "artifacts") ? { ...target, key: cloudflareTwinToken } : target
+}
+
+export effect function walkTwin(name: string, twinBase: string) {
+  const contract = contracts[name]
+  if (contract === undefined) return [] as ReadonlyArray<Exchange>
+  return try promise(() => walk(contract, twinTarget(name, twinBase)))
+}
+
+export effect function verify(name: TwinName, real: Real) {
+  const contract = contracts[name]
+  if (contract === undefined) return { agrees: false, diffs: [`the ${name} twin has no contract journey`], steps: [] } as Verdict
+  const walked = effect {
+    const { endpoints } = try Twins
+    return try walkTwin(name, endpoints[name])
+  }
+  const twinSide = try scoped(Effect.provide(walked, startTwins([name, "clock"])))
+  const realSide = try promise(() => walk(contract, real))
+  return compare(twinSide, realSide)
+}
