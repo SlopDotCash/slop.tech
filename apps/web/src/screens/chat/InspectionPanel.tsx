@@ -9,6 +9,7 @@ import {
   DiffView,
   Disclosure,
   EmptyState,
+  Input,
   Progress,
   Spinner,
   Tabs,
@@ -50,6 +51,61 @@ interface InspectionPanelProps {
   readonly design?: boolean
 }
 
+const viewports = [
+  { label: "Desktop", width: "w-full" },
+  { label: "Tablet", width: "mx-auto w-3xl max-w-none shadow-sm" },
+  { label: "Mobile", width: "mx-auto w-[375px] max-w-full shadow-sm" },
+] as const
+
+function ChangedFiles({ files }: { readonly files: ReadonlyArray<DiffFile> }) {
+  const [search, setSearch] = useState("")
+  const query = search.trim().toLowerCase()
+  const matches = query
+    ? files.filter((file) => file.path.toLowerCase().includes(query) || file.patch.toLowerCase().includes(query))
+    : files
+  const additions = matches.reduce((sum, file) => sum + file.additions, 0)
+  const deletions = matches.reduce((sum, file) => sum + file.deletions, 0)
+
+  return (
+    <>
+      <Input
+        type="search"
+        aria-label="Search changed files"
+        placeholder="Search paths or changes"
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+      />
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground" role="status">
+        <span>{query ? `${matches.length} of ` : ""}{files.length} {files.length === 1 ? "file" : "files"} changed</span>
+        <span className="flex items-center gap-2 font-mono tabular-nums">
+          <span className="text-ok">+{additions}</span>
+          <span className="text-destructive">-{deletions}</span>
+        </span>
+      </div>
+      {matches.length === 0 ? <EmptyState title="No matching changes" /> : null}
+      {matches.map((file, index) => {
+        const diff = <DiffView key={file.path} filename={file.path} diff={file.patch} showLineNumbers />
+        if (matches.length <= 4) return diff
+        return (
+          <Disclosure
+            key={file.path}
+            defaultOpen={index < 2}
+            summary={
+              <span className="flex min-w-0 items-center gap-2 font-mono text-xs">
+                <span className="truncate text-foreground">{file.path}</span>
+                <span className="text-ok">+{file.additions}</span>
+                <span className="text-destructive">-{file.deletions}</span>
+              </span>
+            }
+          >
+            {diff}
+          </Disclosure>
+        )
+      })}
+    </>
+  )
+}
+
 export function InspectionPanel({
   tab,
   onTabChange,
@@ -60,11 +116,8 @@ export function InspectionPanel({
   isWorking,
   design,
 }: InspectionPanelProps) {
-  const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop")
+  const [viewport, setViewport] = useState<(typeof viewports)[number]>(viewports[0])
   const [reloadTick, setReloadTick] = useState(0)
-
-  const totalAdditions = diffFiles.reduce((sum, file) => sum + file.additions, 0)
-  const totalDeletions = diffFiles.reduce((sum, file) => sum + file.deletions, 0)
 
   return (
     <Card className="flex min-w-0 flex-col gap-4 p-3 sm:p-4">
@@ -77,38 +130,7 @@ export function InspectionPanel({
 
         <TabsContent value="changes" className="flex flex-col gap-3 pt-2">
           {diffFiles.length > 0 ? (
-            <>
-              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span>{diffFiles.length} {diffFiles.length === 1 ? "file" : "files"} changed</span>
-                <span className="flex items-center gap-2 font-mono tabular-nums">
-                  <span className="text-ok">+{totalAdditions}</span>
-                  <span className="text-destructive">-{totalDeletions}</span>
-                </span>
-              </div>
-              <div className="flex flex-col gap-3">
-                {diffFiles.length <= 4 ? (
-                  diffFiles.map((file) => (
-                    <DiffView key={file.path} filename={file.path} diff={file.patch} showLineNumbers />
-                  ))
-                ) : (
-                  diffFiles.map((file, idx) => (
-                    <Disclosure
-                      key={file.path}
-                      defaultOpen={idx < 2}
-                      summary={
-                        <span className="flex items-center gap-2 font-mono text-xs">
-                          <span className="truncate text-foreground">{file.path}</span>
-                          <span className="text-ok">+{file.additions}</span>
-                          <span className="text-destructive">-{file.deletions}</span>
-                        </span>
-                      }
-                    >
-                      <DiffView filename={file.path} diff={file.patch} showLineNumbers />
-                    </Disclosure>
-                  ))
-                )}
-              </div>
-            </>
+            <ChangedFiles files={diffFiles} />
           ) : (
             <EmptyState title={isWorking ? "Generating file changes…" : "No file changes yet"} />
           )}
@@ -180,25 +202,18 @@ export function InspectionPanel({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1" role="group" aria-label="Preview viewport">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={viewport === "desktop" ? "secondary" : "ghost"}
-                    aria-pressed={viewport === "desktop"}
-                    onClick={() => setViewport("desktop")}
-                  >
-                    Desktop
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={viewport === "mobile" ? "secondary" : "ghost"}
-                    aria-pressed={viewport === "mobile"}
-                    onClick={() => setViewport("mobile")}
-                  >
-                    Mobile
-                  </Button>
+                <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label="Preview viewport">
+                  {viewports.map((size) => (
+                    <Button
+                      key={size.label}
+                      size="sm"
+                      variant={viewport === size ? "secondary" : "ghost"}
+                      aria-pressed={viewport === size}
+                      onClick={() => setViewport(size)}
+                    >
+                      {size.label}
+                    </Button>
+                  ))}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <Button
@@ -215,7 +230,7 @@ export function InspectionPanel({
                 </div>
               </div>
 
-              <div className="overflow-hidden rounded-lg border border-border bg-muted p-1">
+              <div className="min-w-0 overflow-x-auto rounded-lg border border-border bg-muted p-1">
                 <PreviewFrame
                   key={`${preview.url}#${previewVersion ?? ""}#${reloadTick}`}
                   title="Live preview"
@@ -223,7 +238,7 @@ export function InspectionPanel({
                   className={cn(
                     "block rounded-md border-0 bg-background transition-all",
                     design ? "h-[62dvh]" : "h-96",
-                    viewport === "mobile" ? "mx-auto w-[375px] max-w-full shadow-sm" : "w-full",
+                    viewport.width,
                   )}
                 />
               </div>

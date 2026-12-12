@@ -231,6 +231,11 @@ A push starts checks. A preview becomes available only after those checks
 pass and Hosting confirms the preview for that revision. Results for an
 earlier revision cannot unlock the current preview.
 
+In Changes, a builder can search the current diff by file path or patch
+text. Clearing the search shows every changed file. In Preview, switching
+between desktop, tablet and mobile widths keeps the same verified app
+running. On narrow screens the tablet preview scrolls within the panel.
+
 ```quint
 pure def canHandIn(t: Thread, by: Actor): bool =
   by == Agent and t.stage == Working and t.agents > 0 and t.subagents == 0 and t.commands == 0

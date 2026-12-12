@@ -299,6 +299,7 @@ async function clickButton(label: string) {
     return found
   }, { timeout: 4000 })
   act(() => btn.click())
+  return btn
 }
 
 function mountRealApp(initialPath: string, baseUrl: string, clock = false) {
@@ -437,6 +438,19 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await clickButton("Inspect changes")
   await page.shows("src/App.tsx")
   await page.shows("src/TodoList.tsx")
+  const search = document.querySelector<HTMLInputElement>('input[aria-label="Search changed files"]') ?? assert.fail("No changed file search")
+  const changes = search.closest('[role="tabpanel"]') ?? assert.fail("No changes panel")
+  setInput(search, "SRC/TODO")
+  assert.include(changes.textContent ?? "", "src/TodoList.tsx")
+  assert.notInclude(changes.textContent ?? "", "src/App.tsx")
+  setInput(search, "<h1>todos")
+  assert.include(changes.textContent ?? "", "src/App.tsx")
+  assert.notInclude(changes.textContent ?? "", "src/TodoList.tsx")
+  setInput(search, "missing-file.tsx")
+  assert.notInclude(changes.textContent ?? "", "src/")
+  setInput(search, "")
+  assert.include(changes.textContent ?? "", "src/App.tsx")
+  assert.include(changes.textContent ?? "", "src/TodoList.tsx")
   await clickButton("Preview")
   await page.shows("Waiting for a published preview.")
   await vi.waitFor(() => assert.include(srv.watchRequests, checksSub(sha)))
@@ -488,7 +502,13 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   assert.strictEqual(iframe.getAttribute("sandbox"), "allow-scripts allow-forms")
   assert.strictEqual(iframe.getAttribute("referrerpolicy"), "no-referrer")
   assert.isFalse(iframe.hasAttribute("srcdoc"))
+  const tablet = await clickButton("Tablet")
+  assert.strictEqual(tablet.getAttribute("aria-pressed"), "true")
+  assert.strictEqual(document.querySelector('iframe[title="Live preview"]'), iframe)
+  assert.strictEqual(iframe.getAttribute("src"), previewUrl)
+  assert.strictEqual(iframe.getAttribute("sandbox"), "allow-scripts allow-forms")
   await clickButton("Mobile")
+  assert.strictEqual(tablet.getAttribute("aria-pressed"), "false")
   assert.include(iframe.className, "w-[375px]")
   act(() => hosting("Lapsed"))
   await page.shows("This preview has expired.")
