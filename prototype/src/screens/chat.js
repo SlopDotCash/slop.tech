@@ -1004,7 +1004,7 @@
           </div>
           <div><h2>Latest checks</h2>${selected.map((item) => `<a class="build-run" href="#build?run=${item.id}" data-go="build?run=${item.id}"${item === r ? ' aria-current="page"' : ""}><span>${esc(item.title)}</span><span class="row small">${runDot(item)}${WORD[item.state]}</span></a>`).join("")}</div>
         </section>
-        <slop-studio view="build"></slop-studio>
+        <slop-studio view="build" data-inspection="${esc(JSON.stringify([s.me.email, s.here, r.id]))}"></slop-studio>
       </div></div>`;
     },
   });

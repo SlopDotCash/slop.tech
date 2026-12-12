@@ -293,7 +293,9 @@ const JOURNEYS = [
     const markReport = async () => {
       await open("build/t4");
       await page.getByRole("tab", { name: "Preview" }).click();
+      await page.evaluate(() => VC.render());
       await press("Mark a spot");
+      await page.evaluate(() => VC.render());
       await tap('[aria-label="Place a mark on the preview"]', [0.25, 0.4]);
       await route("chat/t4");
       await expect('[data-act="remove-mark"]');

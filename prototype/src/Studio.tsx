@@ -51,13 +51,19 @@ shared.replaceSync(document.querySelector("#components")?.textContent ?? "")
 class Studio extends HTMLElement {
   private root?: Root
   private objectUrl?: string
+  private scene?: string
+  private retaining = false
   preview(scene: string) {
+    if (this.objectUrl && this.scene === scene) return this.objectUrl
+    if (this.objectUrl) URL.revokeObjectURL(this.objectUrl)
+    this.scene = scene
     const css = [...document.querySelectorAll("style")].map((sheet) => sheet.textContent).join("\n")
     const source = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><style>${css}</style>${scene}`
     this.objectUrl = URL.createObjectURL(new Blob([source], { type: "text/html" }))
     return this.objectUrl
   }
   connectedCallback() {
+    if (this.retaining) return
     const shadow = this.shadowRoot ?? this.attachShadow({ mode: "open" })
     shadow.adoptedStyleSheets = [shared]
     this.root = createRoot(shadow)
@@ -86,9 +92,33 @@ class Studio extends HTMLElement {
   set inspection(data: ReturnType<typeof inspect>) {
     this.root?.render(<Inspector data={data} />)
   }
+  repaint(root: HTMLElement, markup: string) {
+    this.retaining = true
+    try {
+      root.innerHTML = markup
+      const next = root.querySelector<Studio>(inspection)
+      if (next && this.dataset.inspection === next.dataset.inspection) next.replaceWith(this)
+    } finally {
+      this.retaining = false
+      if (!this.isConnected) this.dispose()
+    }
+  }
   disconnectedCallback() {
+    if (!this.retaining) this.dispose()
+  }
+  private dispose() {
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl)
     this.root?.unmount()
+    this.root = undefined
+    this.objectUrl = undefined
   }
 }
 customElements.define("slop-studio", Studio)
+
+const inspection = "slop-studio[data-inspection]"
+
+export function paint(root: HTMLElement, markup: string) {
+  const previous = root.querySelector<Studio>(inspection)
+  if (previous) previous.repaint(root, markup)
+  else root.innerHTML = markup
+}
