@@ -262,6 +262,7 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
               Start <Icon name="arrow" className="size-4" />
             </Button>
           </div>
+          {!viewer && (prompt.trim() || attachments.length > 0) ? <p className="px-1 text-xs text-muted-foreground">We’ll keep your draft in this tab while you sign in.</p> : null}
         </form>
       </section>
       {viewer ? <RecentProjects runtime={runtime} viewer={viewer} /> : null}

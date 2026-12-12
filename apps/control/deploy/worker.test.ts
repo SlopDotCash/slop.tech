@@ -400,6 +400,8 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     expect(yield* Effect.promise(() => refs.text())).toContain("# service=git-upload-pack");
   }).pipe(Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 30 }));
   const address = { org, project: todoProject, thread: rootThread };
+  const guest = yield* post("/api/v1/tools/chat_startThread", { ...address, mode: "Plan", prompt: "Generate a guest app" });
+  expect(guest.status).toBe(401);
   const reference = yield* stageBrief(post, address, ownerCookie);
   const threadReply = yield* post("/api/v1/tools/chat_startThread", {
     org, project: todoProject, thread: rootThread, mode: "build", prompt: "Build a new todo app", message: "Build a new todo app",

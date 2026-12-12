@@ -58,7 +58,6 @@ import {
   emitBillingTrialContainers,
   funds,
   graceHours,
-  includedPerBuilder,
   initial,
   keptHours,
   lowestMarginFirst,
@@ -66,8 +65,6 @@ import {
   minimumTopUp,
   orgMargin,
   pauseGraceSeconds,
-  planFee,
-  planPrice,
   providerCostOf,
   startingCap,
   toolAcceptFee,
@@ -85,8 +82,6 @@ import {
   toolReplaceCard,
   toolRestoreProjectBilling,
   toolTopUp,
-  trialGrant,
-  trialLength,
   type Event,
   type Fee,
   type OrgMargin,
@@ -94,7 +89,6 @@ import {
   type Wallet,
 } from "../gen/billing.effect.vibe"
 import {
-  Schemas as PriceSchemas,
   alertLevel,
   billLine,
   carriedOver,
@@ -161,9 +155,13 @@ function billingReads(_key: InstanceKey, viewer: Acting): string {
   return "SeeUsage"
 }
 
-function billingClock(state: Wallet, _last: Instant, _now: Instant, ticks: TimerTicks) {
+function billingClock(state: Wallet, last: Instant, now: Instant, ticks: TimerTicks) {
   const events: Array<Event> = []
   if (!state.made) return { events }
+  const date = new Date(now)
+  const year = date.getUTCFullYear()
+  const month = date.getUTCMonth()
+  if (last < Date.UTC(year, month, 1)) events.push({ type: "newMonth" })
   if (state.trialDays > 0) {
     const days = ticks("trial", dayMs, { endsAfter: state.trialDays })
     if (days > 0) events.push({ type: "passDays", days })
@@ -172,7 +170,8 @@ function billingClock(state: Wallet, _last: Instant, _now: Instant, ticks: Timer
     const hours = ticks("empty", hourMs)
     if (hours > 0) events.push({ type: "passHours", hours: Math.min(hours, graceHours + keptHours - state.emptyHours) })
   }
-  return { events }
+  if (state.dormantClosed || (state.productionDeleted && funds(state) === 0 && state.spent === 0)) return { events }
+  return { events, next: Date.UTC(year, month + 1, 1) as Instant }
 }
 
 const walletHost = (registrar?: Registrar) => host(billingMachine, {
@@ -532,11 +531,10 @@ const billingEmits = [
 
 schema EmptyWire {}
 schema SeatsWire { readonly builders: number; readonly billers: number }
-const ChargeWire = Schema.Struct({
-  cost: Schema.Number,
-  meter: Schema.optional(PriceSchemas.Meter),
+const ChargeWire = {
+  cost: Schema.Int.check(Schema.isGreaterThan(0)),
   inProject: Schema.optional(Schema.Boolean),
-})
+}
 
 const billingAccepts = [
   accept(
@@ -577,15 +575,15 @@ const billingAccepts = [
   ),
   accept(
     acceptCacheChargeBilling.instance,
-    ChargeWire,
-    (msg) => ({ event: { type: "charge" as const, cost: msg.cost, meter: msg.meter ?? "Building", inProject: msg.inProject ?? false }, detail: undefined }),
+    Schema.Struct({ ...ChargeWire, meter: Schema.optional(Schema.Literal("Building")) }),
+    (msg) => ({ event: { type: "charge" as const, cost: msg.cost, meter: "Building" as const, inProject: msg.inProject ?? false }, detail: undefined }),
     () => succeed(staffSender()),
   ),
   accept(
     acceptHostingChargeBilling.instance,
-    Schema.Struct({ ...ChargeWire.fields, domainUsage: Schema.optional(DomainUsage) }),
+    Schema.Struct({ ...ChargeWire, meter: Schema.optional(Schema.Literal("Production")), domainUsage: Schema.optional(DomainUsage) }),
     (msg, cause) => ({
-      event: { type: "charge" as const, cost: msg.cost, meter: msg.meter ?? "Production", inProject: msg.inProject ?? true },
+      event: { type: "charge" as const, cost: msg.cost, meter: "Production" as const, inProject: msg.inProject ?? true },
       detail: msg.domainUsage ? { ...msg.domainUsage, source: cause.cell } : undefined,
     }),
     () => succeed(staffSender()),
@@ -603,7 +601,6 @@ schema StripeOutsideMsg {
   readonly hadTrial?: boolean
   readonly card?: number
 }
-schema CronCycleMsg { readonly newMonth?: boolean; readonly days?: number }
 schema CronGraceMsg { readonly hours?: number }
 
 const stripeListener = (
@@ -616,16 +613,6 @@ const stripeListener = (
   event,
   sender: () => succeed(asOwner ? ownerSender() : staffSender()),
 })
-
-const cronCycleListener: Listener<Event, Sender<Role>, undefined, CronCycleMsg> = {
-  type: "cron.billing_cycle",
-  decode: CronCycleMsg,
-  event: (o) =>
-    o.newMonth
-      ? [{ event: { type: "newMonth" as const }, detail: undefined }, { event: { type: "payPlan" as const }, detail: undefined }]
-      : [{ event: { type: "passDays" as const, days: o.days ?? 1 }, detail: undefined }],
-  sender: () => succeed(staffSender()),
-}
 
 const cronGraceListener: Listener<Event, Sender<Role>, undefined, CronGraceMsg> = {
   type: "cron.prod_stop_grace_72h",
@@ -663,10 +650,7 @@ const billingListens = [
     sender: () => succeed(staffSender()),
   },
   stripeListener("stripe.payment_intent.payment_failed", (o) => [{ event: { type: "declineTopUp" as const, amount: o.amount ?? minimumTopUp }, detail: undefined }], true),
-  stripeListener("stripe.invoice.paid", () => [{ event: { type: "payPlan" as const }, detail: undefined }], false),
-  stripeListener("stripe.invoice.payment_failed", () => [{ event: { type: "declinePlan" as const }, detail: undefined }], false),
   stripeListener("billing.makeOrganization", (o) => [{ event: { type: "makeOrganization" as const, hadTrial: o.hadTrial ?? false }, detail: undefined }], false),
-  cronCycleListener,
   cronGraceListener,
 ]
 
@@ -699,8 +683,6 @@ schema StripeResource {
   readonly amount?: number
   readonly metadata?: StripeResourceMetadata
 }
-
-const stripeResourceEvents = new Set(["payment_intent.payment_failed", "invoice.paid", "invoice.payment_failed"])
 
 const stripeWebhook = {
   vendor: "stripe",
@@ -740,7 +722,7 @@ const stripeWebhook = {
         receipt: `stripe:wallet-refund:${notice.id}`,
       }]
     }
-    if (!stripeResourceEvents.has(notice.type)) return []
+    if (notice.type !== "payment_intent.payment_failed") return []
     const obj = Schema.decodeUnknownEffect(StripeResource)(notice.data.object) catch () => undefined
     const rawOrg = obj?.metadata?.orgId ?? obj?.metadata?.org
     const org = rawOrg !== undefined ? ids.parse("OrgId", rawOrg) : undefined
@@ -782,7 +764,6 @@ export {
   dayLine,
   funds,
   graceHours,
-  includedPerBuilder,
   initial,
   keptHours,
   lowestMarginFirst,
@@ -793,15 +774,11 @@ export {
   minimumTopUp,
   orgMargin,
   pauseGraceSeconds,
-  planFee,
-  planPrice,
   price,
   providerCostOf,
   signStripePayload,
   startingCap,
   stripeBillingLayer,
-  trialGrant,
-  trialLength,
   verifyStripeSignature,
   type Event,
   type Fee,

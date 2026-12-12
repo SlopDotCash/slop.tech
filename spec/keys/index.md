@@ -20,7 +20,7 @@ applies a key.
 
 The key also has the label staff gave it. The organization either holds
 this key, holds some other key, or holds none. For it the model keeps how
-many builders it pays for, what it used of the allowance and paid past it
+many builders it has, what it used of the allowance and paid past it
 this month, and what it has been charged while holding this key or none and
 the key has taken off so far, the entries applying this key added to the
 organization's record, whether staff have suspended it, and whether its
@@ -56,15 +56,15 @@ pure val initial: Deal = {
 }
 ```
 
-### Without a key the plan is $15 a builder and usage is the provider's price plus 20%
+### Without a key the workspace pays the monthly price per builder and a markup on infrastructure
 
 The markup is rounded down to a whole cent, so $1.00 of usage costs $1.20.
-A member who may manage members changes how many builders the organization
-pays for, which is never fewer than none.
+Each builder costs $25 a month. A member who may manage members can change
+the builder count, which is never negative. Model calls never consume the allowance.
 
 ```quint
 import prices as P from "../billing/prices"
-pure val planPrice = 1500
+pure val planPrice = P::subscriptionCents
 pure val buildersValues = Set(0, 1, 3)
 pure val costValues = Set(0, 100, 500, 2400)
 pure val percentValues = Set(0, 1, 25, 50, 100, 101)
@@ -87,7 +87,7 @@ pure def usagePrice(cost: int, terms: Terms, percent: int, room: int): int =
 pure def lawListPriceIsCostPlusTwentyPercent(cost: int, percent: int, room: int): bool =
   val paid = usagePrice(cost, ListPrice, percent, room)
   (cost > 0 implies (paid == cost + markupOn(cost) and paid * 100 <= cost * 120 and paid * 100 > cost * 120 - 100)) and
-  usagePrice(100, ListPrice, percent, room) == 120 and planFee(ListPrice, percent) == 1500
+  usagePrice(100, ListPrice, percent, room) == 120 and planFee(ListPrice, percent) == 2500
 pure def managesMembers(by: Role): bool = by == Owner or by == Admin
 pure def managesCards(by: Role): bool = by == Owner or by == Billing
 
@@ -135,16 +135,16 @@ pure def alwaysPaysOnlyPastTheAllowance(d: Deal): bool =
   d.pastAllowance >= 0 and (d.pastAllowance > 0 implies (d.used == d.allowance and d.allowance > 0))
 ```
 
-### Under a percent key the plan still includes $5 of usage a builder, and under a free-usage key the allowance takes the place of included usage
+### Under a percent key each paid builder still includes $5 of shared usage, and under a free-usage key the allowance takes the place of included usage
 
-With no key held, or a percent key, each builder the plan is paid for brings
-$5 of included usage, which usage spends before the balance
-([Billing](../billing/index.md#the-plan-is-15-a-builder-a-month-and-includes-5-of-usage-for-each-and-billing-members-and-reviewers-are-free)).
+With no key held, or a percent key, each paid builder adds $5 to the workspace's
+shared infrastructure credit. Usage spends this credit before the balance
+([Billing](../billing/index.md#each-paid-builder-includes-generation-and-shared-infrastructure-credit)).
 Under a free-usage key the plan brings no included usage: the key's monthly
 allowance pays for usage instead.
 
 ```quint
-pure val includedPerBuilder = 500
+pure val includedPerBuilder = P::infrastructureCredit
 pure def includedUsage(terms: Terms): int = if (terms == Waived) 0 else includedPerBuilder
 
 pure def lawTheAllowanceTakesThePlaceOfIncludedUsage(terms: Terms): bool =
@@ -319,14 +319,14 @@ pure def lawAKeyNotHeldChangesNoPrice(d: Deal, cost: int): bool =
 
 ### A new month charges the plan fee at the held key's price and refills the allowance, and nothing else refills it
 
-The fee is charged for each builder: $15 a builder with no key held, nothing
+The workspace pays $25 per builder with no key held, nothing
 under a free-usage key, and the discounted fee under a percent key. While the
 organization holds another key, its fee is not counted here. Giving a key up
 and redeeming it again refills nothing.
 
 ```quint
 pure def newMonth(d: Deal): Deal =
-  val counted = if (d.holdsOther) 0 else d.builders
+  val counted = if (d.holdsOther) 0 else P::planUnits(d.builders)
   val fee = counted * planFee(termsOf(d), d.percent)
   { ...d, used: 0, pastAllowance: 0, charged: d.charged + fee, saved: d.saved + counted * planPrice - fee }
 pure def stepAllowanceRefillsOnlyMonthly(before: Deal, via: str, after: Deal): bool =

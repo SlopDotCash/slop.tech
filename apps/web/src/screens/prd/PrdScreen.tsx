@@ -19,7 +19,7 @@ import { DocumentText } from "../../DocumentText.tsx"
 import { Link } from "../../Link.tsx"
 import { href } from "../../routes.ts"
 import { approvePlan, replyFailureMessage, rootThreadId } from "../../projects.ts"
-import { chatOf, messagesFromThread, type Thread } from "../chat/chatFrames.ts"
+import { chatOf, messagesFromThread, planReady, type Thread } from "../chat/chatFrames.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
@@ -199,7 +199,7 @@ function SectionCard({ where, section, current, openStory, canBuild, conversatio
       : callTool("prd_writeStory", { ...target, id: 1 }))
     setBusy(false)
     if (outcome.kind === "failed" || outcome.value.kind !== "done") {
-      toast({ title: "Could not start a thread", variant: "danger" })
+      toast({ title: replyFailureMessage(outcome, "Could not start a thread") ?? "Thread not confirmed", variant: "danger" })
       return
     }
     const value = outcome.value.value
@@ -301,7 +301,7 @@ export function PrdScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
   const [starting, setStarting] = useState(false)
   const [editing, setEditing] = useState<string>()
-  const ready = canBuild && active?.mode === "plan" && active.state === "waiting" && active.need === "Question" && !active.error && active.buildState?.requirements
+  const ready = canBuild && active && planReady(active)
   const designUrl = to.spine(where.org, projectId, "design", thread)
   const build = async () => {
     if (!ready || !active || starting || editing) return

@@ -1,8 +1,11 @@
 // spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Know what everything costs"
-import type { Endpoints } from "@vc/kit"
+import { ids, type Endpoints, type IdemKey, type OrgId } from "@vc/kit"
+import { planFee, planPrice } from "../gen/billing.effect.vibe"
+import { planUnits } from "../gen/billing__prices.effect.vibe"
 import { encodeForm } from "./crypto.ts"
 
 export const walletCheckoutPurpose = "slop-wallet-top-up"
+export const planCheckoutPurpose = "slop-builder-plan"
 
 export error StripeProviderError {
   readonly message: string
@@ -35,10 +38,30 @@ export interface StripeSetupIntent {
   readonly payment_method?: string
 }
 
-export interface StripeSubscription {
+export interface PlanCheckoutSession {
   readonly id: string
-  readonly status: string
+  readonly url: string
+  readonly expiresAt: number
 }
+
+const OpenPlanSession = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^cs_test_[a-zA-Z0-9_]+$/)),
+  object: Schema.Literal("checkout.session"),
+  mode: Schema.Literal("subscription"),
+  livemode: Schema.Literal(false),
+  status: Schema.Literal("open"),
+  payment_status: Schema.Literal("unpaid"),
+  currency: Schema.Literal("usd"),
+  amount_subtotal: Schema.Int,
+  amount_total: Schema.Int,
+  client_reference_id: Schema.String,
+  metadata: Schema.Struct({
+    purpose: Schema.Literal(planCheckoutPurpose), orgId: Schema.String, attempt: Schema.String, builders: Schema.String,
+  }),
+  created: Schema.Int,
+  expires_at: Schema.Int,
+  url: Schema.NonEmptyString,
+})
 
 export const StripePaymentIntentId = Schema.String.check(Schema.isPattern(/^pi_[a-zA-Z0-9_]+$/))
 export const StripeRefundId = Schema.String.check(Schema.isPattern(/^re_[a-zA-Z0-9_]+$/))
@@ -78,13 +101,11 @@ export service StripeBilling {
     readonly idempotencyKey?: string
   }): StripePaymentIntent!StripeProviderError
   createSetupIntent(input: { readonly customer: string; readonly paymentMethod?: string }): StripeSetupIntent!StripeProviderError
-  createSubscription(input: {
-    readonly customer: string
-    readonly priceAmount: number
-    readonly quantity: number
-    readonly orgId: string
-    readonly idempotencyKey?: string
-  }): StripeSubscription!StripeProviderError
+  createPlanCheckoutSession(input: {
+    readonly orgId: OrgId
+    readonly attempt: IdemKey
+    readonly builders: number
+  }): PlanCheckoutSession!StripeProviderError
   createRefund(input: { readonly paymentIntent: string; readonly amount?: number; readonly correlation?: { readonly orgId: string; readonly requestId: string }; readonly idempotencyKey: string }): StripeRefund!StripeProviderError
   listInvoices(customer?: string): ReadonlyArray<StripeInvoice>!StripeProviderError
 }
@@ -221,18 +242,56 @@ export function stripeBillingLayer(
             confirm: input.paymentMethod !== undefined ? "true" : undefined,
           })
         },
-        effect createSubscription(input) {
-          return try postForm<StripeSubscription>(
-            "/v1/subscriptions",
+        effect createPlanCheckoutSession(input) {
+          const { orgId, attempt, builders } = input
+          const twin = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/stripe$/.test(base)
+          const origin = secrets.VC_ORIGIN
+          if (stripeLivemode(apiKey) !== false || origin !== "https://staging.slop.tech" || (!twin && base !== "https://api.stripe.com")) {
+            throw new StripeProviderError({ message: "Plan Checkout requires Stripe test mode on staging", status: 503, retryable: false })
+          }
+          if (!ids.parse("OrgId", orgId) || !ids.parse("IdemKey", attempt) || !Number.isSafeInteger(builders) ||
+              builders < 1 || builders > Math.floor(Number.MAX_SAFE_INTEGER / planPrice)) {
+            throw new StripeProviderError({ message: "Invalid plan Checkout approval", status: 400, retryable: false })
+          }
+          const amount = planFee(builders)
+          const quantity = planUnits(builders)
+          if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(quantity) || quantity < 1) {
+            throw new StripeProviderError({ message: "Invalid plan Checkout quantity", status: 400, retryable: false })
+          }
+          const billingUrl = `${origin}/${orgId}/billing`
+          const metadata = { purpose: planCheckoutPurpose, orgId, attempt, builders: String(builders) }
+          const fields: Record<string, string> = {}
+          for (const [key, value] of Object.entries(metadata)) {
+            fields[`metadata[${key}]`] = value
+            fields[`subscription_data[metadata][${key}]`] = value
+          }
+          const reply = try (postForm<unknown>(
+            "/v1/checkout/sessions",
             {
-              customer: input.customer,
-              "items[0][price_data][currency]": "usd",
-              "items[0][price_data][unit_amount]": input.priceAmount,
-              "items[0][quantity]": input.quantity,
-              "metadata[orgId]": input.orgId,
+              mode: "subscription",
+              client_reference_id: attempt,
+              "payment_method_types[0]": "card",
+              "line_items[0][price_data][currency]": "usd",
+              "line_items[0][price_data][unit_amount]": planPrice,
+              "line_items[0][price_data][recurring][interval]": "month",
+              "line_items[0][price_data][product_data][name]": "Slop Builder",
+              "line_items[0][quantity]": quantity,
+              success_url: billingUrl,
+              cancel_url: billingUrl,
+              ...fields,
             },
-            input.idempotencyKey,
-          )
+            `${planCheckoutPurpose}:${orgId}:${attempt}`,
+          ) |> Effect.provideService(%, FetchHttpClient.RequestInit, { redirect: "manual" }))
+          const invalid = new StripeProviderError({ message: "Invalid plan Checkout session", status: 502, retryable: true })
+          const session = Schema.decodeUnknownEffect(OpenPlanSession)(reply) catch effect () => { throw invalid }
+          const url = Effect.try(() => new URL(session.url)) catch effect () => { throw invalid }
+          if (url.username || url.password || session.expires_at <= session.created ||
+              session.amount_subtotal !== amount || session.amount_total !== amount || session.client_reference_id !== attempt ||
+              session.metadata.orgId !== orgId || session.metadata.attempt !== attempt || session.metadata.builders !== metadata.builders ||
+              !(twin ? url.href === `${base}/__twin/checkout/${session.id}` : url.origin === "https://checkout.stripe.com" && url.pathname.endsWith(`/${session.id}`))) {
+            throw invalid
+          }
+          return { id: session.id, url: url.href, expiresAt: session.expires_at }
         },
         effect createRefund(input) {
           if (stripeLivemode(apiKey) === undefined) {

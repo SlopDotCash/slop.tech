@@ -55,6 +55,7 @@ import {
   hostingOf,
   revisionChecks,
   mergeSidebarThreads,
+  planReady,
   projectStateOf,
   reconcileMessages,
   remainingWork,
@@ -683,7 +684,7 @@ function ChatBanners({
       {active.paused ? (
         <Alert variant="warn">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>Builds are paused for this organization. Top up or raise the spend limit to resume.</span>
+            <span>Builds are paused. Check your plan, balance and spending limits in Billing.</span>
             {may(where.orgFrame?.role, "billing") ? (
               <Button asChild size="sm" variant="outline">
                 <Link to={to.orgPlace(where.org, "billing")}>Open billing</Link>
@@ -771,7 +772,8 @@ function WaitingBanner({
   readonly onApprove: () => void
   readonly onApprovePlan: () => void
 }) {
-  if (active.state !== "waiting") return null
+  if (active.state !== "waiting" || (active.need === "Question" && (active.error || active.buildState?.phase === "failed"))) return null
+  const ready = mode === "plan" && planReady(active)
   return (
     <Alert variant={active.need === "Retry" ? "destructive" : mode === "plan" ? "info" : "warn"}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -780,7 +782,7 @@ function WaitingBanner({
             ? "The previous build attempt stopped and needs a retry."
             : active.need === "Approval"
               ? "Approval is required before the coordinator can continue."
-              : mode === "plan"
+              : ready
                 ? "Reply with changes or start building."
                 : "The coordinator is waiting on your answer. Reply below to continue."}
         </span>
@@ -792,7 +794,7 @@ function WaitingBanner({
           <Button type="button" size="sm" disabled={busy} onClick={onApprove}>
             Approve & continue
           </Button>
-        ) : canBuild && mode === "plan" ? (
+        ) : canBuild && ready ? (
           <Button type="button" size="sm" disabled={busy} onClick={onApprovePlan}>
             Approve plan & build
           </Button>
@@ -1127,7 +1129,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         isWorking={active.state === "working"}
       />
   )
-  const reviewingPlan = mode === "plan" && active.state === "waiting" && active.need === "Question" && !active.error
+  const reviewingPlan = mode === "plan" && planReady(active)
   if (build) {
     const revision = active.buildState?.sha ?? source?.sha
     const problem = projectLive?.importError ?? active.error ?? active.buildState?.mergeError

@@ -153,6 +153,10 @@ export function remainingWork(requirements?: string) {
 }
 
 export type Thread = Schema.Schema.Type<typeof ThreadSchema>
+
+export const planReady = (thread: Thread): boolean =>
+  thread.mode === "plan" && thread.state === "waiting" && thread.need === "Question" &&
+  !thread.paused && !thread.error && thread.buildState?.phase === "waiting" && Boolean(thread.buildState.requirements?.trim())
 export type ChatMessage = Schema.Schema.Type<typeof MessageSchema>
 export type ChatFrame = Schema.Schema.Type<typeof ChatFrameSchema>
 export type DiffFile = Schema.Schema.Type<typeof DiffFileSchema>

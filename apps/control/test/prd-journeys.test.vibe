@@ -9,6 +9,8 @@ import { leasedContainers } from "@vc/containers"
 import { checkCustomHostname, ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
+import { prdWithAdmission } from "@vc/prd"
+import { swarmWithAdmission } from "@vc/swarm"
 import { advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
 import type { CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
@@ -24,7 +26,7 @@ import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } fr
 import { memoryPermitStore } from "../src/git.vibe"
 import { serveLocal } from "../src/local.vibe"
 import { firstFrame, type Cells } from "../src/cells.vibe"
-import { policiesFor, projectAdmission } from "../src/policies.vibe"
+import { generationAdmission, policiesFor, projectAdmission } from "../src/policies.vibe"
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
 import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
 import { customerDomains, tenantPublication } from "../src/revision.publish.vibe"
@@ -793,8 +795,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
             const firstMonth = new Date(try cells.clock.now).getUTCMonth()
             try same(try bill(), { ...beforeLink, spent: beforeLink.spent + quotedMonthlyCents })
             try cells.advance(4 * 60 * 60_000)
-            const months = new Date(try cells.clock.now).getUTCMonth() === firstMonth ? 1 : 2
-            const linkedBill = { ...beforeLink, spent: beforeLink.spent + quotedMonthlyCents * months }
+            const sameMonth = new Date(try cells.clock.now).getUTCMonth() === firstMonth
+            const linkedBill = { ...beforeLink, spent: (sameMonth ? beforeLink.spent : 0) + quotedMonthlyCents }
             try same(try bill(), linkedBill)
             try session.tool("hosting_removeDomain", { org, project, hostname: domain }, ids.make("IdemKey"))
             try cells.settle()
@@ -995,7 +997,7 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
   },
 )
 
-it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project" — wait for setup, recover after restart and run only the latest funded prompt`, () => effect {
+it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Story: Try before paying" — resume the latest prompt after setup and recheck trial access before generating`, () => effect {
   provide startTwins(["clock", "cloudflare", "llm", "boat", "artifacts", "r2", "harness"]) {
     const { endpoints } = try Twins
     const org = ids.make("OrgId")
@@ -1009,7 +1011,8 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
     let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
     const bucket = attachmentBucket(`${endpoints.r2}/${secrets.CACHE_BUCKET}`)
     const chat = chatWithAdmission(projectAdmission((...args) => read(...args)), attachmentReader(bucket))
-    const cells = try inCells([projects, billing, identity, chat], { policy: policiesFor("20"), webhooks: false, secrets })
+    const admit = generationAdmission((...args) => read(...args))
+    const cells = try inCells([projects, billing, identity, chat, prdWithAdmission(admit), swarmWithAdmission(admit)], { policy: policiesFor("20"), webhooks: false, secrets })
     read = (ref, area, key, viewer) => effect {
       const target = try cells.at(ref)
       return try firstFrame(target.watch(area, key, viewer))
@@ -1089,6 +1092,13 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same(try calls(), [])
       const wallet = try cells.at({ kind: "org", org })
       try wallet.command({ kind: "outside", type: "billing.makeOrganization", id: "create-wallet", body: { hadTrial: false } })
+      try wallet.command({
+        kind: "outside", type: "stripe.checkout.session.completed", id: "generation", receipt: "generation",
+        body: { amount: 1000, paymentIntent: "pi_generation" },
+      })
+      const statement = () => read({ kind: "org", org }, "billing", "" as InstanceKey, acting)
+      const before = try statement()
+      try Schema.decodeUnknownEffect(Schema.Struct({ made: Schema.Literal(true), balance: Schema.Literal(1000), trialCredit: Schema.Literal(500) }))(before?.state)
       const answer = "A seven-day view with available rental times"
       try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "text", text: answer }] } }))
       try cells.at(kept)
@@ -1105,6 +1115,38 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       const request = sent[0] ?? ""
       try check(request.includes(prompt) && request.includes(note) && request.includes("Show day 1"), "the revised request retains all pending instructions")
       try check(request.includes(requirements) && !request.includes("old.txt"), "only the retained file reaches the model after setup")
+      try cells.deliverAll()
+      try same(try statement(), before)
+      const projectCell = try cells.at(setup)
+      const draft = (section: string) => effect {
+        const input = { org, project, section, id: 1, thread: ids.make("ThreadId") }
+        for (const tool of ["prd_writeStory", "prd_editPrd", "prd_sendToAgent"]) {
+          const reply = try projectCell.command({ kind: "tool", tool, acting, idem: ids.make("IdemKey"), input })
+          try same(reply.kind, "done")
+        }
+      }
+      try draft("weekdays")
+      try projectCell.pump
+      try same((try calls()).length, 2)
+      const planned = try projectCell.command({ kind: "outside", type: "swarm.plan", body: { tasks: 2, startable: 1, limit: 1 }, id: "plan" })
+      try same(planned.kind, "ack")
+      try projectCell.pump
+      const included = try calls()
+      try same(included.length, 3)
+      try same(try statement(), before)
+      try draft("weekends")
+      const dispatched = try projectCell.command({ kind: "outside", type: "swarm.dispatch", body: {}, id: "dispatch" })
+      try same(dispatched.kind, "ack")
+      try Effect.promise(() => sendHttp("POST", endpoints.clock.replace(/\/clock$/, "/__control/clock"), { body: { advance: trialLength * dayMs } }))
+      try projectCell.pump
+      const goal = try read(setup, "swarm", "" as InstanceKey, acting)
+      try Schema.decodeUnknownEffect(Schema.Struct({ running: Schema.Literal(0), waiting: Schema.Literal(1) }))(goal?.state)
+      const expired = address()
+      try send(expired, "chat_startThread", { prompt: "Design the next month", mode: "Plan" })
+      try same((try status(expired)).phase, "failed")
+      try same(try projectAdmission(read)(expired, "infrastructure"), "ready")
+      try Schema.decodeUnknownEffect(Schema.Struct({ balance: Schema.Literal(1000), trialDays: Schema.Literal(0), trialCredit: Schema.Literal(0), paidFor: Schema.Literal(0) }))((try statement())?.state)
+      try same(try calls(), included)
     }, cells.close())
   }
 })
@@ -1226,7 +1268,10 @@ it.live(`Journey 4: In-place PRD edit — drift detection, write story, send to 
       }
       try check(drifted.state.prdVersion >= 2, "editing PRD increments PRD version causing drift")
 
-      const sent = try env.apiTool("prd_sendToAgent", `session:${owner}`, { org, project, section: "checkout", id: 1, thread: "thr_prd_1" })
+      const brief = { org, project, section: "checkout", id: 1, thread: "thr_prd_1" }
+      try expectStatus(try env.apiTool("prd_sendToAgent", `session:${owner}`, brief), 409, "j4 access required before submitting")
+      try env.stepMachine({ kind: "org", org }, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
+      const sent = try env.apiTool("prd_sendToAgent", `session:${owner}`, brief)
       try expectStatus(sent, 200, "j4 sendToAgent")
       const response = sent.json.value
       const thread = ids.parse("ThreadId", typeof response === "object" && response !== null && "thread" in response ? response.thread : undefined)
@@ -1688,7 +1733,10 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       try expectStatus(try webhook("evt_checkout_duplicate_after_inbox_expiry"), 200, "j11 Stripe wallet receipt retained")
       try same((try wallet()).balance, balanceAfterInboxExpiry)
 
+      const beforeGeneration = try wallet()
       try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "charge", meter: "MeteredInference", cost: 100, inProject: false }])
+      try same(try wallet(), beforeGeneration)
+      try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "charge", meter: "Building", cost: 500, inProject: true }])
       const beforeRefund = try wallet()
       try check(beforeRefund.balance > 0 && beforeRefund.balance < 2500, "a refund after real wallet spend must be partial")
       const refundInput = { org, amount: beforeRefund.balance }

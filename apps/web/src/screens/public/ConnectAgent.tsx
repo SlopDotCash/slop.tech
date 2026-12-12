@@ -1,10 +1,11 @@
-// spec/handoff/index.md, "Story: Connect the agent I already use"
+// spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"
 import { Button } from "@repo/ui"
 import { useState } from "react"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import type { Kept } from "../../location.ts"
 import { type Vendor, vendors } from "./catalog.ts"
+import { browserOrigin } from "./code.ts"
 import { VendorMark } from "./VendorMark.tsx"
 
 export function VendorPicker({ vendor, onPick }: { readonly vendor: Vendor; readonly onPick: (vendor: Vendor) => void }) {
@@ -37,7 +38,7 @@ export function Command({ text }: { readonly text: string }) {
         variant="ghost"
         size="icon"
         className="size-7"
-        aria-label={done ? "Copied" : "Copy command"}
+        aria-label={done ? "Copied" : `Copy ${text}`}
         onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(text), () => setCopied(undefined))}
       >
         <Icon name={done ? "check" : "copy"} className="size-3.5" />
@@ -47,15 +48,27 @@ export function Command({ text }: { readonly text: string }) {
 }
 
 export function OnYourComputer({ vendor, back, kept }: { readonly vendor: Vendor; readonly back: string; readonly kept?: Kept }) {
+  const origin = browserOrigin()
+  const target = origin === "https://slop.tech" || origin === "https://staging.slop.tech" ? ` --url ${origin}` : ""
+  const resume = back === "/connect" && vendor === "claude" ? back : `${back}?agent=${vendor}`
   return (
     <div className="flex flex-col gap-3 rounded-lg bg-muted p-4">
-      <Command text={vendors[vendor].install} />
+      <span>Sign in from your terminal</span>
+      <Command text={`slop login${target}`} />
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-muted-foreground">Your terminal shows a code</span>
+        <span className="text-sm text-muted-foreground">Confirm the code from your terminal.</span>
         <Button asChild variant="outline" size="sm">
-          <Link to={`/signin?device=1&back=${encodeURIComponent(back)}`} kept={kept}>Enter the code</Link>
+          <Link to={`/signin?device=1&back=${encodeURIComponent(resume)}`} kept={kept}>Enter the code</Link>
         </Button>
       </div>
+      <span>Then connect {vendors[vendor].harness} in your project folder</span>
+      <Command text={`slop connect ${vendor}${target}`} />
+      {vendor === "claude" ? (
+        <>
+          <span className="text-sm text-muted-foreground">Or install the plugin inside Claude Code</span>
+          <Command text={vendors.claude.plugin} />
+        </>
+      ) : null}
     </div>
   )
 }

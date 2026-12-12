@@ -6,8 +6,9 @@ where it goes when a limit hits. The logins, windows, keys and the order when a
 limit hits are the person's. Logins on their computer, windows and the order
 are the same in each of their projects; a cloud-box login and a key are added in
 one organization and serve only their work there, so they sit in their order
-only in that organization's projects, and a cloud box's container time and
-pay as you go are billed to that organization. Only the choice among the person's accounts of one
+only in that organization's projects. A cloud box's container time is billed
+to that organization. Slop covers model calls under the subscription.
+Only the choice among the person's accounts of one
 vendor, which of them new work uses, is kept for each project, and it is still
 the person's own. Two vendors stand for all of them, and the person may hold a
 second account with the first; one key stands for their keys. Usage is a
@@ -36,17 +37,15 @@ does signed in
 > for, signed in by me through the vendor's own flow, so that I pay nothing
 > twice and my logins stay mine.
 
-On screen the ways are named your computer (the vendor's harness on a computer
-I paired), your cloud box, and, for the key, your API key or pay as you go.
-Each key, my own API key or pay as you go, has a monthly limit of its own,
-which is not one of the organization's caps, and pay as you go is offered only for a
-vendor that confirmed it in writing. On Agents I see each of my keys' spend
-this month and its monthly limit, pay as you go included, and set that limit,
-whether or not I hold SeeUsage: my own keys are the one place beside a fee
-quoted before I accept it where a builder sees money figures without it. The
-Meter and the organization's other figures still need SeeUsage. A key, my own or pay as you go, is added
-in one organization and is used only for my work there; pay as you go draws on
-that organization's wallet under its caps. A key that goes, which I remove or
+Slop includes Surplus generation without a per-call charge. Adding a
+personal account offers my computer, my cloud box or my own API key
+where supported. No vendor offers a wallet-funded model option.
+The setup link names only the provider. It guides me through connecting
+my agent. I enter my own key and set its spending limits at the provider.
+Slop never asks for the secret in this setup. I can see my own usage
+when the provider reports it. The organization's usage needs SeeUsage.
+The model's `payAsYouGo` identifies a key metered by the provider.
+Slop covers that cost under the plan. A key that goes, which I remove or
 VibeCloud deletes when I stop building there, takes only new work off it: a
 thread already open on it goes on as
 [Handoff](../handoff/index.md#story-connect-the-agent-i-already-use) says.
@@ -237,20 +236,17 @@ pure def stepABoxIsMadeOnlyWhenISignInInIt(before: Work, via: str, after: Work):
 pure def alwaysABoxOnlyWhileIBuild(w: Work): bool = hasBox(w) implies w.builds
 ```
 
-### Pay as you go is offered for a vendor only while VibeCloud's switch for it is on
+### Only an enabled vendor can use a provider-managed key
 
-Each vendor has a second switch that only VibeCloud turns, off until the vendor
-confirms metered inference on VibeCloud's key in writing ([PRD, Vendor
-terms](../product/prd.md#vendor-terms)). Only I choose whether my key is my own
-API key or pay as you go, only while I build in the organization and never
-under a running turn, and I add pay as you go only for the vendor of the
-account new work uses while its switch is on. A turn
-by pay as you go starts only while that vendor's switch is on. VibeCloud does not
-turn a switch off under a turn by pay as you go for that vendor; when it turns
-one off, work by pay as you go for that vendor moves as when a login ends: back
-to my subscription if I am signed in and its window has room, on as my order
-sends work at a limit if that window is full, and otherwise it stays by the key
-and starts no turn. I can work by pay as you go.
+The vendor switch starts off. The model permits a provider-managed
+key only after the vendor is enabled. The builder chooses a key for
+the current vendor only between turns. A provider-managed turn can
+start only while the switch is on. Slop cannot turn off a vendor
+during such a turn. When it turns the switch off, new work returns
+to a signed-in subscription with room. If the subscription is full
+the configured order applies. Without an alternative, the key stays
+selected and no turn starts. The monthly key limit tracks provider
+usage and never debits the customer's wallet.
 
 ```quint
 pure def meteredOffered(vendor: Vendor, w: Work): bool = if (vendor == VendorB) w.meteredB else w.meteredA
@@ -311,7 +307,7 @@ change](../identity/index.md#a-members-role-can-be-changed-by-someone-who-may-gi
 deletion](../identity/index.md#story-delete-my-account)). Only VibeCloud records
 it, once the running turn has ended and after it has deleted the logins in my
 cloud box there, as above. It deletes my keys there with it, my own API key and
-pay as you go, so their limits and this month's spend on them go, and any
+my provider-managed key, so their limits and this month's spend on them go, and any
 question about my second account is withdrawn. From then on I hold no key and
 no cloud-box login there, add none, choose no account there and start no turn
 there. My logins on my computer and my order stay mine, for my other
@@ -429,9 +425,9 @@ quiet; a computer with no heartbeat for 2 minutes has gone quiet (Handoff) and
 is skipped like a full window, and going quiet is outside this record. Of two subscriptions of one vendor,
 the lower in the list is my second account: work moves to it only after I say yes, and VibeCloud
 never moves work from it up to the higher while it is signed in. Each key, my
-own API key or pay as you go, spends up to its own monthly limit. In the rules
+own API key or a provider-managed key, spends up to its own monthly limit. In the rules
 below the key stands for the first key in the list that has room, its kind says
-whether it is pay as you go, and the order
+whether it is provider-managed, and the order
 says only whether a key sits above my other vendor (KeyFirst) or below it
 (VendorFirst); moving entries changes it only when a key passes that vendor.
 Each new thread starts on the first entry in my order that has room, using the
@@ -509,7 +505,7 @@ pure def leadsToWaitingEndsWhenAnythingHasRoom(w: Work, later: Work): bool =
 
 ### Whenever new work moves, it says to which account and why
 
-The reason is the account I chose, a sign-in, a login that ended, pay as you go
+The reason is the account I chose, a sign-in, a login that ended, a provider-managed key
 withdrawn, a limit, the move to my second account, or the window's room again.
 
 ```quint

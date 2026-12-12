@@ -61,7 +61,8 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
   await vi.waitFor(() => assert.strictEqual(document.title, "slop.tech"))
   assert.notInclude(home.text(), "VibeCloud")
   assert.notInclude(home.text(), "per builder, a month")
-  assert.include(home.text(), "$15 per builder / month")
+  assert.notInclude(home.text(), "$15")
+  assert.include(home.text(), "$25 per builder / month")
   assert.deepStrictEqual([...document.querySelectorAll<HTMLAnchorElement>('a[href^="/examples/"]')].map((link) => link.pathname), [
     "/examples/feed", "/examples/cash", "/examples/operator",
   ])

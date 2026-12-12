@@ -3,7 +3,7 @@ import {
   CellStore, accept, bindTools, defineArea, emit, host, ids, wholeState,
 } from "@vc/kit"
 import type {
-  CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ThreadId, ToolError,
+  CellRef, GenerationAdmission, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ThreadId, ToolError,
 } from "@vc/kit"
 import * as Prd from "../gen/prd.effect.vibe"
 import type { Count, Event, Section, Shown, Standing } from "../gen/prd.effect.vibe"
@@ -178,7 +178,7 @@ schema StoryDraft {
   body: string
 }
 
-const prdJobs: ReadonlyArray<Job<Event, Section, PrdProviders>> = [{
+const prdJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Section, PrdProviders>> => [{
   name: "draftStory",
   when: (_accepted, event) => event.type === "sendToAgent",
   prepare: ({ event, key }) => effect {
@@ -186,20 +186,21 @@ const prdJobs: ReadonlyArray<Job<Event, Section, PrdProviders>> = [{
     const { body } = try readSection(key)
     return { kind: "run" as const, input: { storyId: event.id, body } satisfies StoryDraft }
   },
-  perform: (key, _accepted, _idem, { input }) => effect {
+  perform: (key, _accepted, _idem, { input, cell }) => effect {
     if (!Schema.is(StoryDraft)(input)) throw { retryable: false }
     const providers = try PrdProviders
+    try admit(cell)
     try providers.draftStory(key, input.storyId, input.body)
     return []
   },
 }]
 
-const sectionHost = host(sectionMachine, {
+const sectionHost = (admit: GenerationAdmission) => host(sectionMachine, {
   cell: "project",
   lens: sectionLens,
   self: Effect.succeed(undefined),
   reads: () => "Build",
-  jobs: prdJobs,
+  jobs: prdJobs(admit),
 })
 
 effect function checkedText(input: EditSection) {
@@ -346,9 +347,9 @@ const prdAccepts = [
   ),
 ]
 
-export const prd = defineArea({
+export const prdWithAdmission = (admit: GenerationAdmission) => defineArea({
   name: "prd",
-  hosts: [sectionHost],
+  hosts: [sectionHost(admit)],
   tools: prdTools,
   emits: prdEmits,
   accepts: prdAccepts,
@@ -357,3 +358,5 @@ export const prd = defineArea({
   secrets: ["LLM_API_KEY", "ARTIFACTS_TOKEN"],
   providers: makePrdProviders,
 })
+
+export const prd = prdWithAdmission(() => Effect.succeed(undefined))

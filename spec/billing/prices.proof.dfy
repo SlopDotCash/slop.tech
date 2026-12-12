@@ -5,8 +5,7 @@ lemma lawDeviceReadingsAreAdditive_ensures(browser: bool, carry: int, seconds: i
     var period := devicePeriod(browser);
     var whole := (carry + seconds) / period;
     var rest := deviceCarry(browser, carry, seconds);
-    assert rest == carry + seconds - whole * period;
-    assert 0 <= rest < period;
+    SplitDeviceTime(browser, carry, seconds);
     WholeDevicePeriods(browser, whole, rest);
     WholeDevicePeriods(browser, whole, rest + later);
     assert carry + (seconds + later) == whole * period + (rest + later);
@@ -14,6 +13,21 @@ lemma lawDeviceReadingsAreAdditive_ensures(browser: bool, carry: int, seconds: i
       deviceCents(browser, carry + (seconds + later)) - deviceCents(browser, carry + seconds);
     assert deviceProviderMilli(browser, rest, later) ==
       deviceProvider(browser, carry + (seconds + later)) - deviceProvider(browser, carry + seconds);
+    assert deviceCarry(browser, rest, later) == deviceCarry(browser, 0, rest + later);
+    assert deviceCarry(browser, carry, seconds + later) == deviceCarry(browser, 0, whole * period + (rest + later));
+  }
+}
+
+lemma SplitDeviceTime(browser: bool, carry: int, seconds: int)
+  requires carry >= 0 && seconds >= 0
+  ensures (carry + seconds) / devicePeriod(browser) >= 0
+  ensures 0 <= deviceCarry(browser, carry, seconds) < devicePeriod(browser)
+  ensures carry + seconds == (carry + seconds) / devicePeriod(browser) * devicePeriod(browser) + deviceCarry(browser, carry, seconds)
+{
+  if browser {
+    assert deviceCarry(browser, carry, seconds) == (carry + seconds) % 3600;
+  } else {
+    assert deviceCarry(browser, carry, seconds) == (carry + seconds) % 60;
   }
 }
 

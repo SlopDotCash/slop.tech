@@ -91,8 +91,8 @@ function Walkthrough() {
 }
 
 const offers = [
-  ["Trial", dollars(trial.cents) + " credit", trial.days + " days · No card required"],
-  ["Builder", dollars(builder.cents) + " per builder / month", dollars(builder.includedCents) + " of usage included · Additional usage is metered"],
+  ["Trial", dollars(trial.cents) + " infrastructure credit", "Generate apps for up to " + trial.days + " days while credit lasts. No card required."],
+  ["Builder", dollars(builder.cents) + " per builder / month", "App generation and " + dollars(builder.includedCents) + " monthly infrastructure credit included."],
 ]
 
 export function Showcase() {

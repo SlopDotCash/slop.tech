@@ -7,12 +7,28 @@ Money is whole cents. Why: [PRD, Pricing](../product/prd.md#pricing).
 
 ## Arithmetic of a bill
 
+### Each builder adds one monthly seat and one share of infrastructure credit
+
+Each paid builder costs $25 a month and adds $5 to the workspace's
+shared infrastructure credit. Billing members and reviewers are free.
+Three builders cost $75 a month and share $15 in credit.
+
+```quint
+pure val subscriptionCents = 2500
+pure val infrastructureCredit = 500
+pure def planUnits(builders: int): int = if (builders > 0) builders else 0
+
+pure def lawEveryBuilderAddsOneSeat(builders: int): bool =
+  if (builders > 0) planUnits(builders) == builders else planUnits(builders) == 0
+```
+
 ### Usage costs what the provider charged plus 20%, rounded down to the cent
 
-Variable-price usage is building (builds and previews), production, pay-as-you-go
-inference on VibeCloud's key (the model's meter MeteredInference), or
-inference on the user's own subscription or key, which costs nothing. Each line shows both
-parts: $20.00 of Postgres is $20.00 and $4.00. Machines have a separate
+Variable-price usage covers builds, previews and production. Slop includes
+app generation in the subscription. A provider reading for a model call
+(`MeteredInference`) and a call on the user's key or subscription
+(`OwnInference`) both cost the customer zero through Slop. Neither earns
+markup. A $20.00 Postgres line shows $20.00 and $4.00. Machines have a separate
 hourly quote that already includes this markup.
 
 ```quint
@@ -20,14 +36,16 @@ type Meter = Building | Production | MeteredInference | OwnInference
 pure val markupPercent = 20
 pure val costValues = Set(0, 3, 100, 480, 2000)
 
+pure def modelCall(meter: Meter): bool = meter == MeteredInference or meter == OwnInference
 pure def markup(cost: int, meter: Meter): int =
-  if (meter == OwnInference or cost <= 0) 0 else cost * markupPercent / 100
+  if (modelCall(meter) or cost <= 0) 0 else cost * markupPercent / 100
 pure def price(cost: int, meter: Meter): int =
-  if (meter == OwnInference or cost <= 0) 0 else cost + markup(cost, meter)
+  if (modelCall(meter) or cost <= 0) 0 else cost + markup(cost, meter)
 
 pure def lawPriceIsCostPlusTwentyPercent(cost: int, meter: Meter): bool =
   val paid = price(cost, meter)
-  (cost > 0 and meter != OwnInference) implies
+  if (modelCall(meter) or cost <= 0) paid == 0 and markup(cost, meter) == 0
+  else
     (paid == cost + markup(cost, meter) and paid >= cost and
      paid * 100 <= cost * (100 + markupPercent) and paid * 100 > cost * (100 + markupPercent) - 100)
 ```

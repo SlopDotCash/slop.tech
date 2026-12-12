@@ -31,7 +31,7 @@ export const toolErrorMessage = (error: ToolError | undefined, fallback: string)
       : "You do not have permission to do that in this organization."
   }
   if (error.kind === "NoLease") {
-    return "Builds are currently paused. Check your wallet or spend limit and try again."
+    return "Check your trial or subscription, balance and spending limits in Billing."
   }
   if (error.kind === "NeedsBrowser") {
     return "Approve this action in your browser to continue."

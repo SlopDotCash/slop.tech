@@ -38,11 +38,9 @@ on the web and Codex cloud run one vendor's agent and host nothing.
 
 ## Not goals
 
-- Selling inference as the product, or marking up a subscription. Thinking
-  runs on the user's own subscription or key, which VibeCloud never bills.
-  Pay as you go (inference on VibeCloud's key, at list price plus 20% under a
-  monthly limit the user sets) ships only for a vendor that confirms it in
-  writing ([Vendor terms](#vendor-terms)).
+- Selling model calls. Slop includes Surplus app generation in the
+  subscription. Customers may also connect their own subscriptions or
+  keys. Slop charges no per-call or token fee in either case.
 - Proxying, pooling or sharing subscription accounts, as
   [elizaOS/pool](./research/claude-and-pool.md) does. Its own join page says it
   breaks the vendor's terms.
@@ -502,13 +500,13 @@ vendor permits, recorded in [Vendor terms](#vendor-terms).
 | **Your computer** | The vendor's app or CLI on a computer the user paired | The user's subscription | 0% |
 | **Your cloud box** | The vendor's unmodified binary in a container that belongs to one user, who signed in there through the vendor's own flow | The user's subscription | 0% on inference; the box is a container |
 | **Your API key** | A cloud container | The user's own API key | 0% |
-| **Pay as you go** | A cloud container, with the vendor's agent SDK | VibeCloud's key, at list price, where the vendor allows | 20% |
+| **Slop app generation** | Slop through Surplus | Slop | Included in the plan |
 | **The vendor's cloud** | The vendor's own hosted agent, reached only by its handoff from the user's computer | The user's subscription | 0% |
 
 - An account belongs to exactly one person and is never used for another
   member's work. When the person stops building in an organization (moved to
   Billing, leaves, is removed or deletes their account), the logins in their
-  cloud box there, their API keys and their pay as you go there are deleted
+  cloud box there, their API keys and their provider-managed keys there are deleted
   after the running turn ends.
 - VibeCloud never holds a subscription login. On the user's computer it stays
   in the harness; in a cloud box it stays in that user's encrypted volume and
@@ -664,8 +662,8 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
 - Controls follow identity's permissions. The Meter and every money figure
   (project cards, Ship cost, Running cost per hour, Machines rates) need
   SeeUsage, with two exceptions: the monthly fee quoted before a builder
-  accepts it, and a builder's own keys on Agents, where they see and set each
-  key's spend and monthly limit, pay as you go included. A Developer sees N
+  accepts it, and a builder's own keys on Agents, where they see provider
+  usage and manage personal key limits directly with the provider. A Developer sees N
   running and the bell, not the Meter. Raising a
   cap needs SetCaps, which only Owners and Billing members hold: on a thread
   paused at the cap an Admin or a Developer sees "Ask to raise the cap",
@@ -694,7 +692,7 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
   none.
 - Removing a member stops their running turns first, then ends their
   sessions, containers and cloud boxes, deletes the logins in them and their
-  API keys and pay as you go there, and ends their git credential; their threads
+  API keys and provider-managed keys there, and ends their git credential; their threads
   wait for the remaining builders and their pending requests expire.
 - Everything that changes who may act, what runs in production or what is
   paid is recorded with who, when and from which channel: members (invite,
@@ -708,7 +706,7 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
   (Activity); it is kept 12 months. Exporting it is [Later](#later).
 - A person can delete their account: they leave every organization, their
   sessions, containers and cloud boxes end, their passkeys, cloud-box logins,
-  API keys and pay as you go are deleted, their git credential ends and
+  API keys and provider-managed keys are deleted, their git credential ends and
   their computers are unpaired (the vendor login on their own computer stays
   theirs); it is refused while they are the last owner of
   an open organization, and the last owner may delete their account once
@@ -733,11 +731,17 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
 - **Usage** starts at the provider's list price plus 20%. For Boat machines
   and browser tests, round that hourly rate up to a whole cent once, then
   bill by the second while awake. Show the provider price, markup and any
-  hourly rounding separately. Inference on the user's own subscription or
-  key is shown at what the vendor reports and charged nothing.
-- **Plan**: Builder is $15 per builder per month and includes $5 of usage per
-  builder, shared across the organization. A builder is a member who is an
-  Owner, Admin or Developer; Billing members and reviewers are free.
+  hourly rounding separately. Chat, PRD edits and swarm generation are
+  covered by the subscription. Provider model costs never debit trial,
+  included or paid funds. Personal keys and subscriptions are billed
+  directly by their providers.
+- **Builder** costs $25 a month for each Owner, Admin and Developer.
+  Each paid builder adds $5 to the workspace’s shared monthly infrastructure
+  credit. Billing members, reviewers and pending invitations are free.
+  A team with three builders pays $75 and shares $15 in credit.
+  Mid-month additions require approval by an Owner or Billing member
+  for the prorated amount. Only a confirmed payment enables generation
+  for the added builder. Removing a seat ends its renewal.
 - **Wallet**: prepaid dollars that pay for usage past what the plan includes;
   the plan fee is charged to the card, which an Owner or a Billing member
   changes on Billing. Only an Owner or a Billing member moves money: tops
@@ -756,7 +760,7 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   first organization is made (their email is verified at sign-up), once per
   person: a later organization the same person makes starts with no
   trial credit and needs a card before anything runs. It
-  does not buy pay-as-you-go inference, and its containers reach only package
+  covers machine time separately from generation. Its containers reach only package
   registries, GitHub and the agent vendors. It stops at
   zero or at day 30.
 - **Monthly fees** that run whether or not anyone uses the app (a custom
@@ -830,7 +834,7 @@ Stories: [Redeem a key](../keys/index.md#story-redeem-a-key),
 | Logs | never | 7 days | [Later](#later) |
 | Cache entry | never | 14 or 30 days unused, or over 20 GB | [cache](../cache/) |
 | Cloud box login | with its box | with its box; when the member stops building there (moved to Billing, leaves, is removed or deletes their account), after the running turn ends; or when the organization is purged | [agents](../agents/), [identity](../identity/) |
-| API key and pay as you go in an organization | never | when the member stops building there, after the running turn ends | [agents](../agents/) |
+| API key and provider-managed keys in an organization | never | when the member stops building there, after the running turn ends | [agents](../agents/) |
 | Stopped production | 72 hours after the wallet empties | 30 days later, as a deleted project | [billing](../billing/) |
 | Deleted project or closed organization | at once | 30 days | [projects](../projects/), [identity](../identity/index.md#story-close-the-organization) |
 
@@ -914,16 +918,17 @@ parties through an outbound proxy that adds credentials outside the box.
 
 ## Pricing
 
-The page shows two plans: Trial ($5 of usage, 30 days, no card) and Builder
-($15 per builder a month with $5 of usage, +20% on hosting and builds, +$0 on
-your agent). Explain the hourly rounding for machines and browser tests beside
+The page shows a signed-in trial ($5 of usage, 30 days, no card) and Builder
+($25 per builder a month with $5 of shared credit for each paid builder).
+Model calls are included. The calculator applies a 20% markup to hosting
+and builds. Explain the hourly rounding for machines and browser tests beside
 the markup. The estimate and full price list follow the [billing rules](../billing/prices.md).
 
 | What | Unit | Provider | You pay | Average app |
 |---|---|---|---|---|
 | **Your agent** | | | | |
 | Your subscription or API key | | yours | $0 | all of it |
-| Pay as you go, where the vendor allows | vendor list price | list | list + 20% | |
+| Slop app generation | subscription | Slop | Included | |
 | **Building** | | | | |
 | Machine, 4 vCPU and 8 GB | hour | $0.036 | $0.05 | 60 across the swarm, plus 40 checks of 8 minutes |
 | Machine, 8 vCPU and 16 GB (when available) | hour | $0.072 | $0.09 | |
@@ -985,10 +990,10 @@ the larger machine $64.80 when available, and browser testing $21.60.
 Sleeping machines cost nothing.
 
 A solo builder who builds the first version and runs the small app pays
-**$19.17 in the first month**. The $15 plan includes $5 of the $9.17 in
+**$29.17 in the first month**. The $25 plan includes $5 of the $9.17 in
 usage. Their existing agent subscription stays separate. With the plan,
-the individual presets cost $15.26 to build the first version, $15.00 a
-month for the small app and $184.98 a month for the busy app.
+the individual presets cost $25.26 to build the first version, $25.00 a
+month for the small app and $194.98 a month for the busy app.
 
 Why 20%: card fees take about 4.6% of a $25 top-up, and published markups run
 from 0% (Vercel AI Gateway) through 5.5% (OpenRouter, on inference it does
@@ -1021,11 +1026,8 @@ Prohibited never ships.
 | Grok Build | Allowed | Grey | Prohibited | Grey | Allowed |
 | Muse | Allowed | Grey | Prohibited (Meta's terms read second-hand) | Grey | Allowed |
 
-Pay-as-you-go inference on VibeCloud's key is Grey for every vendor: Anthropic
-allows a product built on its API or Agent SDK but requires approval for
-anything that resells Claude itself, and OpenAI's terms bar selling or
-distributing its services. It ships per vendor once that vendor confirms in
-writing.
+Slop does not sell pay-as-you-go access to a vendor key. App generation
+uses Surplus. Adding a personal agent account never changes that price.
 
 Platform terms that need a written yes before launch: boat.dev (end-user
 sandboxes are allowed, plain compute resale is not), Railway (its acceptable

@@ -526,6 +526,19 @@ pure def dispatch(g: Goal): Goal =
   { ...g, ready: g.ready - starting, running: g.running + starting, branches: g.branches + starting }
 ```
 
+### A queued start that loses generation access waits for the person
+
+The worker checks the trial or subscription again when it starts. If
+access has expired, the affected tasks keep their branches and release
+their running slots. The person can retry after restoring access.
+
+```quint
+pure def canDeferDispatch(g: Goal, tasks: int, by: Actor): bool =
+  g.phase == Running and by == Chat and tasks > 0 and tasks <= g.running
+pure def deferDispatch(g: Goal, tasks: int, by: Actor): Goal =
+  { ...g, running: g.running - tasks, waiting: g.waiting + tasks }
+```
+
 ### A ready task does not wait while there is room for it
 
 ```quint

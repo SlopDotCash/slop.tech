@@ -25,11 +25,12 @@ interface DoorsProps {
   readonly runtime: AppRuntime
   readonly mode: Mode
   readonly passkey: boolean
+  readonly resumeDraft?: boolean
   readonly returnTo?: SignInReturn
   readonly onEntered: (viewer: Viewer) => void
 }
 
-export function Doors({ runtime, mode, passkey, returnTo, onEntered }: DoorsProps) {
+export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered }: DoorsProps) {
   const [step, setStep] = useState<Step>({ kind: "choose" })
   const [email, setEmail] = useState("")
   const [typo, setTypo] = useState(false)
@@ -46,6 +47,12 @@ export function Doors({ runtime, mode, passkey, returnTo, onEntered }: DoorsProp
       <div className="flex flex-col gap-2">
         <strong>Check your email</strong>
         <span className="truncate text-sm text-muted-foreground">{step.email}</span>
+        {resumeDraft ? (
+          <>
+            <p className="text-sm">Your draft is saved in this tab. Open the email link in this browser, then return here if it opens a new tab.</p>
+            <Button asChild><a href="/start">Continue with my draft</a></Button>
+          </>
+        ) : null}
         <Button variant="ghost" className="self-start" onClick={() => setStep({ kind: "choose" })}>Back</Button>
       </div>
     )
@@ -96,10 +103,10 @@ export function Doors({ runtime, mode, passkey, returnTo, onEntered }: DoorsProp
 
 export function TrialFacts() {
   return (
-    <div role="img" aria-label={`Trial: ${dollars(trial.cents)} of usage, ${trial.days} days, no card`} className="flex flex-wrap gap-x-6 gap-y-2 text-xl font-semibold tracking-tight">
-      <span>{dollars(trial.cents)} of usage</span>
-      <span>{trial.days} days</span>
-      <span>No card</span>
+    <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-medium">
+      <span>{dollars(trial.cents)} of usage for infrastructure</span>
+      <span>Up to {trial.days} days while credit lasts</span>
+      <span>No card required</span>
     </div>
   )
 }
@@ -148,7 +155,7 @@ export function InviteBanner({ runtime, inviteId, viewer, onAccepted }: InviteBa
   )
 }
 
-interface SignInProps extends Omit<DoorsProps, "passkey"> {
+interface SignInProps extends Omit<DoorsProps, "passkey" | "resumeDraft"> {
   readonly kept: Kept
   readonly invite?: string | null
 }
@@ -179,7 +186,15 @@ export function SignIn({ runtime, mode, kept, invite, returnTo, onEntered }: Sig
       {inviteError ? <Alert variant="destructive">{inviteError}</Alert> : null}
       <Said text={promptText} attachments={promptAttachments} />
       {join && !invite ? <TrialFacts /> : null}
-      <Doors key={mode} runtime={runtime} mode={mode} passkey={!join || Boolean(invite)} returnTo={returnTo} onEntered={(who) => void handleEntered(who)} />
+      <Doors
+        key={mode}
+        runtime={runtime}
+        mode={mode}
+        passkey={!join || Boolean(invite)}
+        resumeDraft={join && !invite && (Boolean(promptText) || promptAttachments.length > 0)}
+        returnTo={returnTo}
+        onEntered={(who) => void handleEntered(who)}
+      />
     </div>
   )
 }
