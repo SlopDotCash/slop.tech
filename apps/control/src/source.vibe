@@ -280,8 +280,13 @@ effect function signature(git: GitEdgeConfig, subject: string, grant: typeof Gra
   })
 }
 
+interface SourceAccess {
+  readonly quota: string
+  readonly archive?: string
+}
+
 effect function execute(
-  cell: Project, subject: string, operation: {
+  cell: Project, access: SourceAccess, operation: {
     readonly kind: string; readonly scope?: typeof Scope.Type; readonly repo?: string; readonly after?: string; readonly snapshot?: typeof Snapshot.Type
   },
   mirror?: { readonly token: string; readonly epoch: string },
@@ -313,7 +318,7 @@ effect function execute(
       if (!ready) throw unavailable
       bootstrapRevisionSandbox(sandbox.id) catch effect () => { throw unavailable }
       const source = try Effect.tryPromise({
-        try: () => mintBuildRepoRead(git, cell, subject),
+        try: () => mintBuildRepoRead(git, cell, access.quota),
         catch: () => unavailable,
       })
       if (operation.kind === "reconcile") {
@@ -329,7 +334,7 @@ effect function execute(
         if (!(try connected)) return { kind: "ignored" as const }
         if (verified.base === after) return { kind: "reconcile" as const, head: after }
         const writer = try Effect.tryPromise({
-          try: () => mintDirectRepoToken(git, cell, subject),
+          try: () => mintDirectRepoToken(git, cell, access.quota),
           catch: () => unavailable,
         })
         if (!(try connected)) return { kind: "ignored" as const }
@@ -343,12 +348,13 @@ effect function execute(
       const result = try command(sandbox.id, source, { ...operation, snapshot })
       if (operation.kind !== result.kind) throw unavailable
       if (result.kind !== "export") return result
+      if (!access.archive) throw invalidArchive
       if (result.size > archiveLimit) throw "This archive exceeds 32 MiB. Clone the repository to keep its history."
       const expires = (try git.clock.now) + archiveLifetimeSeconds * 1000
       const scope = operation.scope ?? "source"
       const grant = { scope, org: cell.org, project: cell.project, sandbox: sandbox.id, sha: result.sha, digest: result.digest, size: result.size, expires }
       try checkedBytes(config, grant)
-      const params = new URLSearchParams({ grant: JSON.stringify(grant), signature: try signature(git, subject, grant) })
+      const params = new URLSearchParams({ grant: JSON.stringify(grant), signature: try signature(git, access.archive, grant) })
       retain = true
       return { ...result, filename: cell.project + "-" + scope + ".tar.gz", expires, href: "/api/v1/git/archive?" + params.toString() }
     }, effect { if (!retain) boat.deleteSandbox(sandbox.id) catch () => undefined })
@@ -404,7 +410,7 @@ export effect function reconcileGitHub(raw: unknown) {
   const current = try githubRequest(token, "/repos/" + repo)
   if (!Schema.is(PrivateRepository)(current) || current.full_name.toLowerCase() !== target) throw mirrorAccess
   const operation = { kind: "reconcile", repo, thread: pull.head.ref, expected: pull.head.sha, after: pull.merge_commit_sha }
-  const result = try execute(cell, "github:" + installation.id, operation, { token, epoch })
+  const result = try execute(cell, { quota: "github:" + installation.id }, operation, { token, epoch })
   if (result.kind === "ignored") return false
   if (result.kind !== "reconcile" || result.head !== operation.after) throw unavailable
   const active = try activeMirror(cells, cell, epoch)
@@ -538,7 +544,7 @@ effect function enableMirror(
 }
 
 export effect function sourceTool(
-  name: string, raw: unknown, viewer: Acting, subject: string, idem: IdemKey,
+  name: string, raw: unknown, viewer: Acting, access: Required<SourceAccess>, idem: IdemKey,
 ): Reply!string!Cells {
   const cells = try Cells
   const cell = projectOf(raw)
@@ -559,7 +565,7 @@ export effect function sourceTool(
     const epoch = ids.make("IdemKey")
     const authority = { person, epoch, proof: try mirrorProof(cell, repo, person, epoch, viewer.owner) }
     if (!(try verifiedMirror(cells, cell, repo, authority))) throw mirrorDenied
-    const setup = try execute(cell, subject, { kind: "plan" }, undefined, { repo, viewer, authority })
+    const setup = try execute(cell, access, { kind: "plan" }, undefined, { repo, viewer, authority })
     if (setup.kind !== "enabled") throw mirrorAccess
     return setup.reply
   }
@@ -568,7 +574,7 @@ export effect function sourceTool(
   if (Option.isNone(selection)) throw "Choose a valid commit."
   const complete = selection.value.scope === "complete"
   if (complete && viewer.role !== "Owner") return { kind: "refused", why: { kind: "NotPermitted", needs: "Owner" } }
-  const result = try execute(cell, subject, try exportOptions(cell, selection.value, viewer))
+  const result = try execute(cell, access, try exportOptions(cell, selection.value, viewer))
   const tool = !complete ? "projects_cloneRepository" : name
   const reply = try cells.command(cell, { kind: "tool", tool, acting: viewer, input, idem })
   return reply.kind === "done" && result ? { ...reply, value: result } : reply
@@ -583,7 +589,7 @@ export effect function sourceHistory(raw: unknown, evidence: Evidence, subject: 
   const viewer = try Effect.option(acting(evidence, cell, "read", "git"))
   if (Option.isNone(viewer) || !permits(viewer.value, "Clone", "read")) return denied("Clone access required.", 403)
   if (!(try readProject((try Cells).read, cell))) return denied(inactive, 409)
-  const outcome = try Effect.result(execute(cell, subject, input.value))
+  const outcome = try Effect.result(execute(cell, { quota: subject }, input.value))
   if (Result.isFailure(outcome)) return denied(outcome.failure, 409)
   return HttpServerResponse.jsonUnsafe(outcome.success, { headers: { "cache-control": "no-store" } })
 }

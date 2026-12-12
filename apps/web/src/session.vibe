@@ -1,7 +1,7 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { type AskId, ids, type OrgId, type PersonId, type ProjectId } from "@vc/kit"
+import { type AskId, ids, type OrgId, type PersonId } from "@vc/kit"
 import { clearHomeDraft, scopeHomeDraft } from "./attachments.ts"
-import { href } from "./routes.ts"
+import { href, type ProjectReturn } from "./routes.ts"
 import { type AccessChange, accessChecks, type AccountAccess, type AgentConnection, decodeConnections, decodeCurrent, decodeDevices, decodePasskeys } from "./screens/account/access.vibe"
 import { browserOrigin, type DeviceReturn } from "./screens/public/code.ts"
 import { type ConsentRequest, type ConsentReturn, type ConsentReview, consentRedirect, readConsent } from "./screens/public/consentReturn.ts"
@@ -50,7 +50,7 @@ interface OrganizationDraft {
   readonly slug: string
 }
 
-export type SignInReturn = DeviceReturn | ConsentReturn | `/signin?invite=${string}` | { readonly org: string; readonly project: ProjectId } | { readonly org: OrgId; readonly key: AskId }
+export type SignInReturn = DeviceReturn | ConsentReturn | `/signin?invite=${string}` | ProjectReturn | { readonly org: OrgId; readonly key: AskId }
 
 export service Session {
   readonly staff?: ReturnType<typeof staffDirectory>
@@ -635,6 +635,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         const callbackURL = typeof returnTo === "object"
           ? try Effect.try({
             try: () => "key" in returnTo ? href("/approve/:ask", { ask: returnTo.key }, { org: returnTo.org })
+              : returnTo.place === "chat" ? href("/:org/:project/chat/:thread?", returnTo)
               : href("/:org/:project/ship/:target?", { ...returnTo, target: "web" }),
             catch: () => new SignInRefused({ reason: "Open a valid workspace link to continue." }),
           })

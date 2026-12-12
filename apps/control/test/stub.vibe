@@ -221,6 +221,7 @@ export const stripeTwice = ["charges", "refunds"].map((name) => defineArea({
 }))
 
 const clients: ReadonlyArray<AgentClient> = ["claude-code", "codex", "antigravity", "grok-build", "muse", "vibecloud-cli", "hosted-connector"]
+const grants = clients.map((client, i) => ({ client, grantId: ids.parse("AgentGrantId", fixed("agentgrantid_", i + 1)) }))
 
 function evidenceOf(credential: string): Evidence | undefined {
   const [kind = "", ...parts] = credential.split(":")
@@ -230,8 +231,8 @@ function evidenceOf(credential: string): Evidence | undefined {
   if (kind === "passkey" && person !== undefined && ask !== undefined) return { kind: "session", person, via: "web", passkey: { ask, at: Number(parts[1]) as Instant } }
   if (kind === "staff" && person !== undefined) return { kind: "access", person }
   if (kind === "review") return { kind, link: parts.join(":") }
-  const client = clients.find((c) => c === parts[0])
-  if (kind === "agent" && client !== undefined && person !== undefined) return { kind: "oauth", person, client, scopes: new Set((parts[1] ?? "").split(",")) }
+  const grant = grants.find(({ client }) => client === parts[0])
+  if (kind === "agent" && grant?.grantId && person !== undefined) return { kind: "oauth", person, client: grant.client, grantId: grant.grantId, scopes: new Set((parts[1] ?? "").split(",")) }
   const [runOrg, runProject, runContainer] = [ids.parse("OrgId", parts[0]), ids.parse("ProjectId", parts[1]), ids.parse("ContainerId", parts[2])]
   if (kind === "run" && runOrg !== undefined && runProject !== undefined && runContainer !== undefined) {
     return { kind: "runToken", org: runOrg, project: runProject, container: runContainer, lease: fixed("lse_", 1) as LeaseId, trusted: false }

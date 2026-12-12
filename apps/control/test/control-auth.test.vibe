@@ -252,13 +252,14 @@ function projectLists(lists: ReturnType<typeof d1ListsStore>): NonNullable<Cells
   return (ref, db, hosts) => ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts
 }
 
-effect function listMembers(cells: Effect.Success<ReturnType<typeof inCells>>) {
+effect function listMembers(cells: Effect.Success<ReturnType<typeof inCells>>, target = org) {
   const admin = ids.make("PersonId")
-  const team = cells.transport(releaseOwner(org, owner))
+  const team = cells.transport(releaseOwner(target, owner))
   for (const [key, role] of [[owner, "Owner"], [admin, "Admin"], [payer, "Billing"], [developer, "Developer"]] as const) {
-    try team.tool("identity_signIn", { org, key, door: "GitHub" }, ids.make("IdemKey"))
-    try team.tool("identity_invite", { org, key, role }, ids.make("IdemKey"))
-    try team.tool("identity_acceptInvite", { org, key }, ids.make("IdemKey"))
+    const member = { org: target, key }
+    try team.tool("identity_signIn", { ...member, door: "GitHub" }, ids.make("IdemKey"))
+    try team.tool("identity_invite", { ...member, role }, ids.make("IdemKey"))
+    try team.tool("identity_acceptInvite", member, ids.make("IdemKey"))
   }
   return { admin, team }
 }
@@ -1121,7 +1122,8 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const deniedAgent = try addNote(identityOnly)
     const deniedWithCookie = try addNote(identityOnly, { cookie })
     const malformedWithCookie = try addNote("", { cookie })
-    const calledByAgent = try addNote(authorized)
+    const retryHeaders = { "idempotency-key": "same-note-request" }
+    const calledByAgent = try addNote(authorized, retryHeaders)
 
     const webToken = try promise(async () => {
       const { client, redirect_uri, verifier, authorize, submit, signed, resume } = pendingGrant
@@ -1165,7 +1167,21 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       } })
       return token
     })
-    assert.strictEqual((try addNote(webToken.access_token)).status, 200)
+    const mcp = (token: string, session?: string) => promise(() => httpCall(handler, resource, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json", authorization: `Bearer ${token}`,
+        ...(session === undefined ? {} : { "mcp-session-id": session }),
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: session === undefined ? "initialize" : "ping" }),
+    }))
+    const terminalSession = (try mcp(authorized)).headers["mcp-session-id"] ?? assert.fail("Missing terminal session")
+    const webSession = (try mcp(webToken.access_token)).headers["mcp-session-id"] ?? assert.fail("Missing web session")
+    assert.strictEqual((try mcp(authorized, terminalSession)).status, 200)
+    assert.strictEqual((try mcp(webToken.access_token, terminalSession)).status, 404)
+    const webNote = try addNote(webToken.access_token, retryHeaders)
+    assert.strictEqual(webNote.status, 200)
+    assert.deepInclude(webNote.body as Record<string, unknown>, { value: { notes: ["signed in by real cookie", "from agent", "from agent"] } })
     const directory = `${base}/auth/agent-connections`
     const browser = { cookie, "x-slop-person": userId }
     const listConnections = () => promise(async () => {
@@ -1199,6 +1215,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     assert.deepStrictEqual(try listConnections(), [hosted])
     const reconnected = try grant("openid mcp")
     assert.strictEqual((try addNote(reconnected)).status, 200)
+    assert.strictEqual((try mcp(reconnected, terminalSession)).status, 404)
     assert.strictEqual((try addNote(authorized)).status, 401)
     assert.strictEqual((try disconnect(terminal.id)).status, 404)
     const rotated = try refresh(webToken.refresh_token ?? assert.fail("Missing refresh token"))
@@ -1206,7 +1223,10 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const renewed = Schema.decodeUnknownSync(Schema.Struct({
       access_token: Schema.NonEmptyString, refresh_token: Schema.NonEmptyString,
     }))(rotated.body)
-    assert.strictEqual((try addNote(renewed.access_token)).status, 200)
+    assert.deepStrictEqual((try mcp(renewed.access_token, webSession)).body, { jsonrpc: "2.0", id: 1, result: {} })
+    const retried = try addNote(renewed.access_token, retryHeaders)
+    assert.strictEqual(retried.status, 200)
+    assert.deepStrictEqual(retried.body, webNote.body)
     assert.strictEqual((try disconnect(hosted.id)).status, 200)
     assert.strictEqual((try addNote(webToken.access_token)).status, 401)
     assert.strictEqual((try addNote(renewed.access_token)).status, 401)
@@ -1568,16 +1588,15 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/${namespace}/repos`,
       { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ name: `${org}--${freshProject}` }) },
     ))
-    const firstPermit = try promise(() => httpCall(throttledHandler, `${base}/api/v1/git/repo-token`, {
+    const repoPermit = (token: string, target = org) => promise(() => httpCall(throttledHandler, `${base}/api/v1/git/repo-token`, {
       method: "POST",
-      headers: { authorization: `Bearer session:${developer}`, "content-type": "application/json" },
-      body: JSON.stringify({ org, project: freshProject }),
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ org: target, project: freshProject }),
     }))
-    const secondPermit = try promise(() => httpCall(throttledHandler, `${base}/api/v1/git/repo-token`, {
-      method: "POST",
-      headers: { authorization: `Bearer session:${developer}`, "content-type": "application/json" },
-      body: JSON.stringify({ org, project: freshProject }),
-    }))
+    const firstPermit = try repoPermit(`session:${developer}`)
+    const secondPermit = try repoPermit(`session:${developer}`)
+    try listMembers(cells, otherOrg)
+    const agentPermit = try repoPermit(`agent:codex:mcp:${developer}`, otherOrg)
 
     const watchDeleted = (who: PersonId) => promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:deleted`)}`, { authorization: `Bearer session:${who}` }))
     effect function trash(daysLeft: number, who = owner) {
@@ -1732,6 +1751,8 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       assert.strictEqual(firstPermit.status, 503)
       assert.strictEqual(secondPermit.status, 503)
       assert.ok(Number(secondPermit.headers["retry-after"]) >= 1)
+      assert.strictEqual(agentPermit.status, 503)
+      assert.deepInclude(agentPermit.body as Record<string, unknown>, { allowance: "person" })
     })
   }
 })

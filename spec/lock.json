@@ -2163,7 +2163,7 @@
         "6254e5380e96"
       ],
       "## Story: Connect the agent I already use": [
-        "a9ced4b2c6dc"
+        "aa69c2bcd232"
       ],
       "Story: Connect the agent I already use / The person's terminal is signed out, showing a code or signed in, and a thread is driven by nobody, my computer or the cloud": [
         "d5d8f52b8f04",
@@ -2983,7 +2983,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "a5a10b58701d"
+        "e645699ebcb5"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
@@ -3079,7 +3079,7 @@
         "d47c90958230"
       ],
       "Story: Keep my work mine / A builder can export an active project whenever they ask": [
-        "d58bb97afdc9",
+        "504d6bb9608c",
         "d36df5727ff5",
         "9baa2856be02"
       ],
@@ -3138,7 +3138,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "ba54d8fb12cd",
+        "79ceb7b404d1",
         "678a048cc563"
       ]
     },

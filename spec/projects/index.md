@@ -24,6 +24,18 @@ sign-up and never asked for again: once the person has connected their
 agent, the project is made from it and opens in its chat, with the prompt as
 the first message.
 
+Owners, Admins, Developers and Billing members can read a project's current
+phase by organization and project ID. The result includes those IDs and the
+saved name, including a rename. An absent or purged project has no visible
+name. Reading never creates a project or returns the prompt or credentials.
+The CLI verifies that the exact project is active before changing a Git
+remote, including when a previous attempt already created the project.
+Opening the project URL while signed out returns the member to that
+project's chat after sign-in. A valid linked thread stays selected. First
+resolve supported prototype links to their canonical route. Reconstruct the
+return path from the validated organization, project and optional thread.
+Do not forward a raw query or fragment as a sign-in destination.
+
 ### A project is absent, provisioning, active, deleted or purged
 
 A builder is a member whose role may Build in identity's table: an Owner, an
@@ -446,7 +458,8 @@ Neither the mirror nor running work stands in the way.
 Offer the live commit by default and otherwise the newest pushed main, or
 the first pushed branch before main exists. Warn that the archive can
 contain production data. Remind the builder to push pending device edits.
-Gate the download again on the same person's current access, the active
+Bind each download to its requesting browser account or CLI grant.
+Gate it again on the same person's current access, the active
 project, the signed artifact identifier, its expiration and the verified
 size and SHA-256 digest. Expire the link after ten minutes.
 
@@ -772,7 +785,7 @@ pure val acceptHostingPromoteProjects: W::Wire = {
 
 pure val toolReadProject: T::Tool = {
   name: "readProject", fullName: "projects_readProject", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Clone", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolCreateProject: T::Tool = {
   name: "create", fullName: "projects_create", does: T::Sends("create"),

@@ -2753,6 +2753,16 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try expectStatus(exported, 200, "j13 exportProject")
         const receipt = try Schema.decodeUnknownEffect(ExportReceipt)(exported.json.value)
         try expectStatus(try env.stack.fetchControl(receipt.href, { headers: { authorization: "Bearer session:" + member } }), 403, "a shared download link is not a credential")
+        const cli = "agent:vibecloud-cli:mcp:" + owner
+        const cliHeaders = { authorization: "Bearer " + cli }
+        try expectStatus(try env.stack.fetchControl(receipt.href, { headers: cliHeaders }), 403, "CLI cannot reuse browser export")
+        const agent = { authorization: "Bearer agent:codex:mcp:" + owner }
+        try expectStatus(try env.stack.fetchControl(receipt.href, { headers: agent }), 403, "agent cannot reuse browser export")
+        const terminal = try env.apiTool("projects_exportProject", cli, { org, project, scope: "source" })
+        try expectStatus(terminal, 200, "CLI export")
+        const archive = try Schema.decodeUnknownEffect(ExportReceipt)(terminal.json.value)
+        try expectStatus(try env.stack.fetchControl(archive.href, { headers }), 403, "browser cannot reuse CLI export")
+        try expectStatus(try env.stack.fetchControl(archive.href, { headers: cliHeaders }), 200, "CLI can download its own export")
         const download = try env.stack.fetchControl(receipt.href, { headers })
         try expectStatus(download, 200, "verified download")
         try same(download.headers["x-content-sha256"], receipt.digest)

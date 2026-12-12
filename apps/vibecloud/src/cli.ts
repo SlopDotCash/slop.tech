@@ -101,7 +101,7 @@ function usageText(): string {
     "  login [--url <url>] [--computer <name>] [--org <id>]",
     "  logout",
     "  whoami",
-    "  push [--org <id>] [--project <id>] [--name <name>] [--branch <branch>] [--dir <path>]",
+    "  push [--org <id>] [--project <id>] [--name <name>] [--branch <branch>] [--remote <name>] [--dir <path>]",
     "  git-credential <get|store|erase>",
     "  status [--org <id>] [--project <id>]",
     "  logs [--org <id>] [--project <id>] [--run <id>] [--tail <n>]",

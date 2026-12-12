@@ -442,10 +442,21 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
 
     const headSha = await initTempGitRepo(repoDir, "main");
     const sessionToken = "vc_session_tok";
+    const created = { phase: "Provisioning", name: "", provisioned: 0, fromPrompt: false };
+    const active = { org, project, phase: "Active", name: "Recipe Box", partsNeeded: 4, retentionDays: 30 };
+    let creation: unknown = created;
+    let snapshot: unknown = active;
+    let allowGit = true;
+    let retryProject: string | undefined;
+    let failRead = false;
 
     const server = await startHttpServer(async (req, res, body) => {
       const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
       if (parsed.pathname.startsWith("/git/")) {
+        if (!allowGit) {
+          res.writeHead(403).end();
+          return;
+        }
         if (req.headers.authorization !== `Bearer ${sessionToken}`) {
           res.writeHead(401, { "www-authenticate": "Basic realm=\"slop.tech\"" }).end();
           return;
@@ -457,17 +468,23 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       }
       if (parsed.pathname === "/api/v1/tools/projects_create" && req.method === "POST") {
         const input = JSON.parse(body.toString("utf8")) as { org: string; project: string; origin: string };
-        expect(input).toMatchObject({ org, project, origin: "Imported" });
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-          kind: "done",
-          value: {
-            org: input.org,
-            project: input.project,
-            remoteUrl: `${server.url}/git/${input.org}/${input.project}.git`,
-            projectUrl: `${server.url}/${input.org}/${input.project}`,
-            previewUrl: "https://acme--recipe-box.preview.slop.test",
-          },
-        }));
+        if (failRead) retryProject ??= ids.parse("ProjectId", input.project);
+        expect(input).toMatchObject({ org, project: retryProject ?? project, origin: "Imported" });
+        if (creation === undefined) {
+          res.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({ kind: "refused", why: { kind: "Rejected" } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value: creation }));
+        return;
+      }
+      if (parsed.pathname === "/api/v1/tools/projects_readProject" && req.method === "POST") {
+        expect(JSON.parse(body.toString("utf8"))).toEqual({ org, project: retryProject ?? project });
+        if (failRead) {
+          res.writeHead(503, { "content-type": "application/json" }).end(JSON.stringify({ error: `Reflected Bearer ${sessionToken}` }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value: snapshot }));
+        snapshot = active;
         return;
       }
       res.writeHead(404).end();
@@ -498,16 +515,99 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(ghCred.code).toBe(0);
       expect(ghCred.stdout).toBe("");
 
-      const pushRes = await execBinary(["push", "--org", org, "--project", project, "--name", "Recipe Box", "--dir", repoDir, "--json"], repoDir, configDir);
+      const previous = `${server.url}/git/${org}/${ids.make("ProjectId")}.git`;
+      await runGit(["remote", "add", "slop", previous], repoDir);
+      const push = ["push", "--org", org, "--project", project, "--name", "Recipe Box", "--dir", repoDir, "--json"];
+      const session = fs.readFileSync(sessionFilePath(configDir), "utf8");
+      const rejected = async (args = push) => {
+        const result = await execCli(args, { cwd: repoDir, configDir });
+        expect(result).toMatchObject({ code: 1, stdout: "" });
+        expect((await runGit(["remote", "get-url", "slop"], repoDir)).stdout.trim()).toBe(previous);
+        expect(fs.readFileSync(sessionFilePath(configDir), "utf8")).toBe(session);
+        expect((await runGit(["rev-parse", "--verify", "refs/heads/main"], bareRepo)).code).not.toBe(0);
+        return result.stderr;
+      };
+      const upstream = "https://example.com/elsewhere.git";
+      await runGit(["remote", "add", "origin", upstream], repoDir);
+      expect(await rejected([...push, "--remote", "origin"])).toContain("different --remote");
+      expect((await runGit(["remote", "get-url", "origin"], repoDir)).stdout.trim()).toBe(upstream);
+      expect(await rejected([...push, "--org", ids.make("OrgId")])).toContain("different --remote");
+      await runGit(["branch", "release"], repoDir);
+      await runGit(["config", "branch.release.remote", "slop"], repoDir);
+      await runGit(["config", "branch.release.merge", "refs/heads/main"], repoDir);
+      expect(await rejected()).toContain("different --remote");
+      await runGit(["branch", "-d", "release"], repoDir);
+      await runGit(["checkout", "--detach", headSha], repoDir);
+      expect(await rejected()).toContain("--branch");
+      expect(await rejected([...push, "--branch", "HEAD"])).toContain("other than HEAD");
+      await runGit(["symbolic-ref", "refs/remotes/slop/latest", "refs/remotes/slop/main"], repoDir);
+      expect(await rejected([...push, "--branch", "latest"])).toContain("symbolic");
+      expect((await runGit(["rev-parse", "--verify", "refs/remotes/slop/main"], repoDir)).code).not.toBe(0);
+      await runGit(["checkout", "main"], repoDir);
+      for (creation of [{}, { phase: "Deleted" }, { ...created, project: ids.make("ProjectId") }]) await rejected();
+      creation = created;
+      snapshot = { ...active, phase: "Deleted" };
+      await rejected();
+      creation = undefined;
+      for (snapshot of [
+        {}, { ...active, org: ids.make("OrgId") }, { ...active, project: ids.make("ProjectId") },
+        { ...active, phase: "Absent" }, { ...active, phase: "Deleted" }, { ...active, phase: "Purged" },
+      ]) await rejected();
+      snapshot = { ...active, phase: "Provisioning" };
+      const pending = await rejected();
+      expect(pending).toContain("Project setup is still in progress");
+      expect(pending).toContain(`slop push --org ${org} --project ${project}`);
+      snapshot = active;
+      allowGit = false;
+      const blocked = await rejected();
+      expect(blocked).toContain("git push failed");
+      expect(blocked).toContain(`slop push --org ${org} --project ${project}`);
+      expect(blocked).not.toContain(sessionToken);
+      allowGit = true;
+      await runGit(["remote", "set-url", "--push", "slop", previous], repoDir);
+      expect(await rejected()).toContain("separate push URL");
+      await runGit(["config", "--unset", "remote.slop.pushurl"], repoDir);
+
+      creation = { ...created, previewUrl: "https://acme--recipe-box.preview.slop.test" };
+      snapshot = { ...active, phase: "Provisioning" };
+      const pushRes = await execBinary(push, repoDir, configDir);
       const pushJson = JSON.parse(pushRes.stdout) as { previewUrl: string; commitSha: string };
       expect(pushJson.previewUrl).toBe("https://acme--recipe-box.preview.slop.test");
       expect(pushJson.commitSha).toBe(headSha);
+      expect((await runGit(["rev-parse", "--abbrev-ref", "@{upstream}"], repoDir)).stdout.trim()).toBe("slop/main");
+
+      creation = undefined;
+      const repeat = await execCli(["push", "--branch", "review", "--json"], { cwd: repoDir, configDir });
+      expect(repeat.code).toBe(0);
+      expect(JSON.parse(repeat.stdout)).toMatchObject({ org, project, name: active.name, branch: "review", commitSha: headSha });
+      expect((await runGit(["rev-parse", "refs/heads/review"], bareRepo)).stdout.trim()).toBe(headSha);
+      expect((await runGit(["rev-parse", "--abbrev-ref", "@{upstream}"], repoDir)).stdout.trim()).toBe("slop/main");
 
       const remoteHead = await runGit(["rev-parse", "refs/heads/main"], bareRepo);
       expect(remoteHead.stdout.trim()).toBe(headSha);
 
       const remoteUrl = (await runGit(["remote", "get-url", "slop"], repoDir)).stdout.trim();
+      expect(remoteUrl).toBe(`${server.url}/git/${org}/${project}.git`);
       expect(remoteUrl).not.toContain(sessionToken);
+
+      await runGit(["checkout", "--detach", headSha], repoDir);
+      creation = created;
+      failRead = true;
+      const retryArgs = ["push", "--org", org, "--remote", "draft", "--branch", "draft", "--name", "Ada's Draft", "--dir", repoDir];
+      const interrupted = await execCli(retryArgs, { cwd: repoDir, configDir });
+      expect(interrupted.code).toBe(1);
+      if (!retryProject || retryProject === project) throw new Error("Expected a new project");
+      expect(interrupted.stderr).toContain(`slop push --org ${org} --project ${retryProject} --branch draft --remote draft --name 'Ada'\\''s Draft' --dir`);
+      expect(interrupted.stderr).not.toContain(sessionToken);
+      expect((await runGit(["remote", "get-url", "draft"], repoDir)).code).not.toBe(0);
+      const draft = path.join(bareRoot, org, `${retryProject}.git`);
+      await runGit(["init", "--bare", draft], bareRoot);
+      failRead = false;
+      creation = undefined;
+      snapshot = { ...active, project: retryProject, name: "Ada's Draft" };
+      expect((await execCli([...retryArgs, "--project", retryProject], { cwd: repoDir, configDir })).code).toBe(0);
+      expect((await runGit(["rev-parse", "refs/heads/draft"], draft)).stdout.trim()).toBe(headSha);
+      expect((await runGit(["config", "--get", "branch.main.remote"], repoDir)).stdout.trim()).toBe("slop");
     } finally {
       await server.close();
     }

@@ -51,14 +51,13 @@ function requireDeleteRole(acting: Acting): Actor | undefined {
   return actor === "Owner" || actor === "Admin" ? actor : undefined
 }
 
-schema ProjectRefInput {
-  org: string
-  project: string
-}
-
-const CreateProjectInput = Schema.Struct({
+const ProjectRefInput = Schema.Struct({
   org: Schema.String.check(Schema.makeFilter((value) => ids.parse("OrgId", value) !== undefined)),
   project: Schema.String.check(Schema.makeFilter((value) => ids.parse("ProjectId", value) !== undefined)),
+})
+
+const CreateProjectInput = Schema.Struct({
+  ...ProjectRefInput.fields,
   origin: gen.Schemas.Origin,
   name: Schema.optional(Schema.String),
   prompt: Schema.optional(Schema.String),
@@ -296,12 +295,23 @@ const projectTools = bindTools(
   {
     readProject: {
       at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
-      run: (_acting, input) => succeed({
-        org: input.org,
-        project: input.project,
-        partsNeeded: gen.partsNeeded,
-        retentionDays: gen.retentionDays,
-      }),
+      run: (acting, input, _send, read) => effect {
+        if (!gen.mayClone(actorFromActing(acting))) throw { kind: "NotPermitted", needs: "Clone" } satisfies ToolError
+        const frame = try read
+        const project = gen.parseState(frame.state)
+        if (!project) throw { kind: "Rejected", event: "readProject" } satisfies ToolError
+        const meta = frame.rows?.[0]
+        const name = project.phase === "Absent" || project.phase === "Purged" ? ""
+          : project.name || (Schema.is(StoredProjectMeta)(meta) ? meta.name : "")
+        return {
+          org: input.org,
+          project: input.project,
+          phase: project.phase,
+          name,
+          partsNeeded: gen.partsNeeded,
+          retentionDays: gen.retentionDays,
+        }
+      },
     },
     create: {
       at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),

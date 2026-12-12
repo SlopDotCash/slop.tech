@@ -88,12 +88,15 @@ const gitUnauthorized = () =>
 
 const subjectOf = (evidence: Evidence): string => match (evidence) {
   when { kind: "session", let person }: person;
-  when { kind: "oauth", let person, let client }: `${person}/${client}`;
+  when { kind: "oauth", let person }: person;
   when { kind: "access", let person }: person;
   when { kind: "review", let link }: link;
   when { kind: "runToken", let lease }: lease;
   when { kind: "delivered", let service }: service;
 }
+
+const toolSubject = (evidence: Evidence): string =>
+  evidence.kind === "oauth" ? `${evidence.person}/${evidence.grantId}` : subjectOf(evidence)
 
 const listed = (tools: ReadonlyArray<BoundTool>) =>
   tools.filter((tool) => tool.instance.surfaces.some((surface) => listedSurfaces.includes(surface)))
@@ -422,7 +425,8 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Merge the pull request on GitHub while this project is mirrored." }) }
   }
   if (name === "projects_exportProject" || name === "projects_startMirror") {
-    const handled = try Effect.result(sourceTool(name, raw, who.value, subjectOf(evidence), idem))
+    const access = { quota: subjectOf(evidence), archive: toolSubject(evidence) }
+    const handled = try Effect.result(sourceTool(name, raw, who.value, access, idem))
     if (Result.isFailure(handled)) return { status: 409, reply: refused({ kind: "NotAnInput", issues: handled.failure }) }
     const reply = handled.success
     return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
@@ -515,7 +519,7 @@ effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
     }
   }
   if (evidence === undefined) return unauthorized(edge.url)
-  const called = try call(offeredTo(edge.tools, evidence), name, raw, evidence, `api/${subjectOf(evidence)}/${header}` as IdemKey)
+  const called = try call(offeredTo(edge.tools, evidence), name, raw, evidence, `api/${toolSubject(evidence)}/${header}` as IdemKey)
   return json(called.reply, called.status)
 }
 
@@ -549,7 +553,7 @@ effect function answerRpc(edge: Edge, evidence: Evidence, session: string, rpc: 
     return answer({ tools: entries.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) })
   }
   if (rpc.method === "tools/call") {
-    const idem = `mcp/${subjectOf(evidence)}/${session}/${typeof rpc.id}:${String(rpc.id)}` as IdemKey
+    const idem = `mcp/${toolSubject(evidence)}/${session}/${typeof rpc.id}:${String(rpc.id)}` as IdemKey
     const called = try call(tools, rpc.params?.name ?? "", rpc.params?.arguments ?? {}, evidence, idem)
     const text = try sure(() => JSON.stringify(called.reply))
     return answer({ content: [{ type: "text", text }], structuredContent: called.reply, isError: called.reply.kind === "refused" })
@@ -560,7 +564,7 @@ effect function answerRpc(edge: Edge, evidence: Evidence, session: string, rpc: 
 effect function mcpBatch(edge: Edge, evidence: Evidence, batch: ReadonlyArray<unknown>): HttpServerResponse.HttpServerResponse!!(Cells | Credentials | Clock) {
   if (batch.length === 0) return rpcError(null, -32600, "a batch holds at least one request", 400)
   if (batch.some((rpc) => isRpc(rpc) && rpc.method === "initialize")) return rpcError(null, -32600, "initialize is never part of a batch", 400)
-  const session = try mcpSession(edge, subjectOf(evidence), null)
+  const session = try mcpSession(edge, toolSubject(evidence), null)
   if (session.kind === "refused") return session.answer
   const answers: Array<unknown> = []
   for (const rpc of batch) {
@@ -581,7 +585,7 @@ effect function mcp(edge: Edge): HttpServerResponse.HttpServerResponse!!(Cells |
   if (!isRpc(rpc)) return rpcError(null, -32700, "not a JSON-RPC request", 400)
   const notification = rpc.method.startsWith("notifications/")
   if (!notification && !isRequestId(rpc.id)) return rpcError(null, -32600, idless, 400)
-  const subject = subjectOf(evidence)
+  const subject = toolSubject(evidence)
   if (rpc.method === "initialize") {
     const session = try sure(() => ids.make("McpSession"))
     const asked = rpc.params?.protocolVersion
@@ -786,7 +790,7 @@ effect function gitSmartRoute(edge: Edge, matched: ReadonlyArray<string>) {
 effect function sourceRoute(edge: Edge) {
   const evidence = try signedIn(edge)
   if (evidence === undefined) return unauthorized(edge.url)
-  if (edge.request.method === "GET") return try downloadArchive(edge.url, evidence, subjectOf(evidence))
+  if (edge.request.method === "GET") return try downloadArchive(edge.url, evidence, toolSubject(evidence))
   return try sourceHistory(try body(edge), evidence, subjectOf(evidence))
 }
 
