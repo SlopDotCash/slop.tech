@@ -40,7 +40,7 @@
     ["block-merge", () => "Block the next merge", (s, at) => at === "chat" && !s.repo.blockNext],
     ["github-app", () => "Finish the GitHub install", (s) => !!s.github.pending && !s.github.installed],
     ["decline-card", () => "Decline the next card charge", (s) => !!s.billing.card && !s.billing.declineNext],
-    ["decline-plan", () => "Decline the plan charge", (s) => !!s.billing.card && !s.billing.trial && !s.billing.planDeclined],
+    ["decline-plan", () => "Decline the plan charge", (s) => !!s.billing.term && !s.billing.checkout && !s.billing.planDeclined],
     ["store-approve", () => "Store approves", (s, at) => at === "ship" && s.builds.some((b) => b.review)],
     ["store-reject", () => "Store rejects the build", (s, at) => at === "ship" && s.builds.some((b) => b.review)],
     ["link-expire", () => "Let the client link expire", (s, at) => at === "design" && s.design.share.on && !!s.design.share.endsDay && !s.design.share.expired],
@@ -115,7 +115,7 @@
   });
   VC.on("demo-decline-plan", () => {
     const s = VC.state;
-    s.billing.planDeclined = true;
+    s.billing.planDeclined = { id: crypto.randomUUID(), amount: VC.bill(s).plan, used: VC.wallet(s).used };
     VC.reckon(s);
     VC.toast(`The ${s.billing.month} plan charge was declined. Builds paused`);
   });

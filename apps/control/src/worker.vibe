@@ -1,7 +1,8 @@
 // spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
-import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer } from "@vc/billing"
+import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer, stripeLivemode } from "@vc/billing"
+import { builderPerson } from "@vc/kit"
 import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, cellName, ids, parseCellName } from "@vc/kit"
 import { marginOf, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
@@ -122,9 +123,15 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
 
 schema CheckoutWallet { readonly made: boolean; readonly dormantClosed: boolean }
 
-effect function mayOpenWork(cell: CellRef, operation: "infrastructure" | "generation") {
+effect function mayOpenWork(cell: CellRef, operation: "infrastructure" | "generation", viewer: Acting) {
   if (cell.kind !== "project" || parseCellName(cellName(cell)) === undefined) return false
-  return (try interactiveWork((try Cells).read, cell.org, cell.project, operation)) === "ready"
+  return (try interactiveWork(try Cells, cell.org, cell.project, operation, builderPerson(viewer))) === "ready"
+}
+
+effect function planCheckoutAvailable() {
+  const config = try Effect.serviceOption(ProviderInputs)
+  return Option.isSome(config) && config.value.secrets.VC_ORIGIN === "https://staging.slop.tech" &&
+    stripeLivemode(config.value.secrets.STRIPE_SECRET_KEY) === false
 }
 
 const checkoutApprovalMs = 15 * 60_000
@@ -368,8 +375,24 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   const needs = tool.instance.needs
   if (Option.isNone(who) || !permits(who.value, needs, mode)) return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
   if (tool.instance.stepUp === "Passkey" && !mayStepUp(who.value)) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Passkey" }) }
-  if (name === "builds_openDevice" && !(try mayOpenWork(at.cell, "infrastructure"))) return { status: 409, reply: refused({ kind: "NoLease" }) }
-  if ((name === "prd_sendToAgent" || name === "swarm_retryTask") && !(try mayOpenWork(at.cell, "generation"))) {
+  if (name === "billing_quotePlan" || name === "billing_approvePlan" || name === "billing_stopRenewal") {
+    const ceiling = (try Cells).membershipCeiling
+    const actor = who.value.principal
+    if (!(try planCheckoutAvailable()) || !ceiling || at.cell.kind !== "org" || actor.kind !== "person") {
+      return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
+    }
+    const held = try ceiling(at.cell.org, actor.person)
+    if (held.kind !== "member" || !isRecord(input.value) || held.revision !== input.value.revision) {
+      return { status: 409, reply: refused({ kind: "NotAnInput", issues: "The team changed. Request a new quote." }) }
+    }
+    const frame = try (try Cells).read(at.cell, "billing", wholeOrg, who.value)
+    const status = Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0])
+    if (Option.isNone(status) || !status.value.organizationActive || status.value.organizationSuspended) {
+      return { status: 409, reply: refused({ kind: "NotAnInput", issues: "The workspace is inactive." }) }
+    }
+  }
+  if (name === "builds_openDevice" && !(try mayOpenWork(at.cell, "infrastructure", who.value))) return { status: 409, reply: refused({ kind: "NoLease" }) }
+  if ((name === "prd_sendToAgent" || name === "swarm_retryTask") && !(try mayOpenWork(at.cell, "generation", who.value))) {
     return { status: 409, reply: refused({ kind: "NoLease" }) }
   }
   if (name === "identity_openSupportView") return try openSupportView(at.cell, who.value, raw, idem)
@@ -617,8 +640,11 @@ effect function watch(edge: Edge) {
       Stream.mapEffect((frame) => effect {
         const current = try Effect.provideContext(currentViewer(edge, subscription), context)
         if (current === undefined) throw { kind: "Forbidden" as const }
-        if (area === "billing" && current.role !== "Owner" && current.role !== "Billing" && frame.rows) {
-          const rows = frame.rows.filter((row) => !isRecord(row) || (row.kind !== "domainOrder" && row.kind !== "domainRegistrar"))
+        if (area === "billing" && frame.rows) {
+          const manager = current.role === "Owner" || current.role === "Billing"
+          const plans = manager && (try Effect.provideContext(planCheckoutAvailable(), context))
+          const rows = frame.rows.filter((row) => !isRecord(row) || (row.kind !== "builderGrants" &&
+            (plans || row.kind !== "builderPlan") && (manager || (row.kind !== "domainOrder" && row.kind !== "domainRegistrar"))))
           return try sse("frame", { sub, frame: { ...frame, rows } })
         }
         if (area === "identity" && cell.kind === "org" && current.role !== undefined &&
@@ -645,8 +671,12 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
   const owner = edge.hooks.get(vendor)
   if (owner === undefined) return json({ error: `no webhook for ${vendor}` }, 404)
   const bytes = new Uint8Array(edge.request.arrayBuffer catch () => new ArrayBuffer(0))
-  const events = owner.verify(webHeaders(edge.request.headers), bytes) catch () => undefined
-  if (events === undefined) return json({ error: "unsigned" }, 401)
+  const verified = try Effect.result(owner.verify(webHeaders(edge.request.headers), bytes))
+  if (verified._tag === "Failure") {
+    if (verified.failure.kind === "ProviderUnavailable") return json({ error: "provider unavailable" }, 503)
+    return json({ error: "unsigned" }, 401)
+  }
+  const events = verified.success
   const delivery = try promise(() => digest(vendor, bytes))
   for (const [index, event] of events.entries()) {
     const receipt = event.receipt === undefined ? undefined : `${vendor}/${event.receipt}`

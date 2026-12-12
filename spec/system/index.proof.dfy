@@ -108,8 +108,8 @@ lemma payPlan_ensures(s: System)
   ensures (inv(s) ==> canPayPlan(s) ==> alwaysEachPartKeepsItsRules(payPlan(s)))
 {
   if inv(s) && canPayPlan(s) {
-    OwedFollowsTheParts(billing_payPlan(s.wallet), s.org, s);
-    StopFollowsTheParts(billing_payPlan(s.wallet), s.org, s);
+    OwedFollowsTheParts(billing_payPlan(s.wallet, s.wallet.builders, billing_planFee(s.wallet.builders), s.wallet.paidThroughMs + 1, billing_Role.Staff), s.org, s);
+    StopFollowsTheParts(billing_payPlan(s.wallet, s.wallet.builders, billing_planFee(s.wallet.builders), s.wallet.paidThroughMs + 1, billing_Role.Staff), s.org, s);
   }
 }
 

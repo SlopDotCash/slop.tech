@@ -3,6 +3,7 @@ import { ids, type Endpoints, type IdemKey, type OrgId } from "@vc/kit"
 import { planFee, planPrice } from "../gen/billing.effect.vibe"
 import { planUnits } from "../gen/billing__prices.effect.vibe"
 import { encodeForm } from "./crypto.ts"
+import type { PlanAdjustment, PlanObservation, PlanProbe, PlanRelease } from "./plan.ts"
 
 export const walletCheckoutPurpose = "slop-wallet-top-up"
 export const planCheckoutPurpose = "slop-builder-plan"
@@ -44,27 +45,243 @@ export interface PlanCheckoutSession {
   readonly expiresAt: number
 }
 
-const OpenPlanSession = Schema.Struct({
+interface PlanCheckout {
+  readonly orgId: OrgId
+  readonly attempt: IdemKey
+  readonly builders: number
+}
+
+type RecoveredCheckout = PlanCheckoutSession
+  | { readonly status: "expired"; readonly id: string }
+  | { readonly status: "paid"; readonly id: string; readonly invoice: string }
+
+export interface PlanSeats {
+  readonly orgId: OrgId
+  readonly subscription: string
+  readonly item: string
+  readonly price: string
+  readonly previousBuilders: number
+  readonly builders: number
+  readonly periodEnd: number
+}
+
+export interface PlanChange extends PlanSeats {
+  readonly prorationDate: number
+}
+
+type ApprovedChange = PlanChange & { readonly attempt: IdemKey; readonly amount: number }
+type AppliedChange = { readonly invoice: string; readonly pending: boolean; readonly paymentUrl?: string }
+type RecoveredChange = AppliedChange | { readonly status: "void"; readonly invoice: string }
+
+export interface PlanInvoice extends PlanSeats {
+  readonly invoice: string
+  readonly checkout: string
+  readonly customer: string
+  readonly attempt: IdemKey
+  readonly paymentIntent: string
+  readonly amount: number
+  readonly periodStart: number
+  readonly reason: "subscription_create" | "subscription_cycle" | "subscription_update"
+  readonly paid: true
+  readonly elapsed?: true
+}
+
+type UnpaidRenewal = Omit<PlanInvoice, "checkout" | "previousBuilders" | "paymentIntent" | "reason" | "paid" | "elapsed"> & {
+  readonly paymentUrl?: string
+}
+
+type VerifiedRelease = typeof PlanRelease.Type & { readonly orgId: OrgId; readonly attempt: IdemKey }
+type VerifiedPlanAdjustment = typeof PlanAdjustment.Type & { readonly orgId: OrgId; readonly attempt: IdemKey }
+
+const planVersion = "2026-11-18.endive"
+const PlanMetadata = Schema.Struct({
+  purpose: Schema.Literal(planCheckoutPurpose), orgId: Schema.String, attempt: Schema.String, builders: Schema.String,
+})
+const PlanSession = {
   id: Schema.String.check(Schema.isPattern(/^cs_test_[a-zA-Z0-9_]+$/)),
   object: Schema.Literal("checkout.session"),
   mode: Schema.Literal("subscription"),
   livemode: Schema.Literal(false),
-  status: Schema.Literal("open"),
-  payment_status: Schema.Literal("unpaid"),
   currency: Schema.Literal("usd"),
   amount_subtotal: Schema.Int,
   amount_total: Schema.Int,
   client_reference_id: Schema.String,
-  metadata: Schema.Struct({
-    purpose: Schema.Literal(planCheckoutPurpose), orgId: Schema.String, attempt: Schema.String, builders: Schema.String,
-  }),
+  metadata: PlanMetadata,
+}
+const OpenPlanSession = Schema.Struct({
+  ...PlanSession,
+  status: Schema.Literal("open"),
+  payment_status: Schema.Literal("unpaid"),
   created: Schema.Int,
   expires_at: Schema.Int,
   url: Schema.NonEmptyString,
 })
+const ExpiredPlanSession = Schema.Struct({
+  ...PlanSession, status: Schema.Literal("expired"), payment_status: Schema.Literal("unpaid"),
+  subscription: Schema.Null, invoice: Schema.Null,
+})
 
 export const StripePaymentIntentId = Schema.String.check(Schema.isPattern(/^pi_[a-zA-Z0-9_]+$/))
 export const StripeRefundId = Schema.String.check(Schema.isPattern(/^re_[a-zA-Z0-9_]+$/))
+
+const Positive = Schema.Int.check(Schema.isGreaterThan(0))
+const InvoiceId = Schema.String.check(Schema.isPattern(/^in_[a-zA-Z0-9_]+$/))
+const SubscriptionId = Schema.String.check(Schema.isPattern(/^sub_[a-zA-Z0-9_]+$/))
+const CustomerId = Schema.String.check(Schema.isPattern(/^cus_[a-zA-Z0-9_]+$/))
+const PriceId = Schema.String.check(Schema.isPattern(/^price_[a-zA-Z0-9_]+$/))
+const ItemId = Schema.String.check(Schema.isPattern(/^si_[a-zA-Z0-9_]+$/))
+const UsdTest = { currency: Schema.Literal("usd"), livemode: Schema.Literal(false) }
+const ChargeId = Schema.String.check(Schema.isPattern(/^ch_[a-zA-Z0-9_]+$/))
+const DisputeId = Schema.String.check(Schema.isPattern(/^dp_[a-zA-Z0-9_]+$/))
+const PaidSession = Schema.Struct({
+  ...PlanSession,
+  status: Schema.Literal("complete"), payment_status: Schema.Literal("paid"),
+  customer: CustomerId, subscription: SubscriptionId, invoice: InvoiceId,
+})
+const CompleteSession = Schema.Struct({ has_more: Schema.Literal(false), data: Schema.Tuple([PaidSession]) })
+const CheckoutState = Schema.Union([OpenPlanSession, PaidSession, ExpiredPlanSession])
+const CheckoutReference = Schema.Struct({
+  id: PlanSession.id, client_reference_id: Schema.NullOr(Schema.String), created: Positive,
+})
+const CheckoutPage = Schema.Struct({
+  object: Schema.Literal("list"), has_more: Schema.Boolean,
+  data: Schema.Array(CheckoutReference),
+})
+const Subscription = Schema.Struct({
+  ...UsdTest, object: Schema.Literal("subscription"), id: SubscriptionId,
+  status: Schema.Literal("active"), collection_method: Schema.Literal("charge_automatically"),
+  cancel_at_period_end: Schema.Boolean, customer: CustomerId, metadata: PlanMetadata,
+  latest_invoice: InvoiceId, pending_update: Schema.NullOr(Schema.Struct({ expires_at: Positive })),
+  items: Schema.Struct({
+    has_more: Schema.Literal(false),
+    data: Schema.Tuple([Schema.Struct({
+      id: ItemId, quantity: Positive, current_period_start: Positive, current_period_end: Positive,
+      price: Schema.Struct({
+        ...UsdTest, id: PriceId, type: Schema.Literal("recurring"), unit_amount: Schema.Int,
+        recurring: Schema.Struct({ interval: Schema.Literal("month"), interval_count: Schema.Literal(1) }),
+      }),
+    })]),
+  }),
+})
+const RenewalSubscription = Schema.Struct({ ...Subscription.fields, status: Schema.Literals(["active", "past_due", "unpaid"]) })
+schema AttemptedInvoice { readonly attempt_count: Positive }
+const PlanLine = Schema.Struct({
+  ...UsdTest, amount: Schema.Int, quantity: Positive, period: Schema.Struct({ start: Positive, end: Positive }),
+  parent: Schema.Struct({
+    type: Schema.Literal("subscription_item_details"),
+    subscription_item_details: Schema.Struct({ subscription: SubscriptionId, subscription_item: ItemId, proration: Schema.Boolean }),
+  }),
+  pricing: Schema.Struct({ type: Schema.Literal("price_details"), price_details: Schema.Struct({ price: PriceId }) }),
+})
+const InvoiceFields = {
+  ...UsdTest, object: Schema.Literal("invoice"), customer: CustomerId, amount_due: Positive, total: Positive,
+  lines: Schema.Struct({ has_more: Schema.Literal(false), data: Schema.Array(PlanLine) }),
+}
+const PlanPreview = Schema.Struct(InvoiceFields)
+const PlanReason = Schema.Literals(["subscription_create", "subscription_cycle", "subscription_update"])
+schema PlanDetails { readonly metadata: PlanMetadata; readonly subscription: SubscriptionId }
+schema PlanParent {
+  readonly type: "subscription_details"
+  readonly subscription_details: PlanDetails
+}
+const BilledPlan = Schema.Struct({ ...InvoiceFields, id: InvoiceId, billing_reason: PlanReason, parent: PlanParent })
+const InvoiceWindow = Schema.Struct({
+  object: Schema.Literal("list"), has_more: Schema.Literal(false),
+  data: Schema.Array(Schema.Struct({ ...BilledPlan.fields, created: Positive })),
+})
+const OpenInvoice = Schema.Struct({
+  status: Schema.Literal("open"), amount_paid: Schema.Literal(0), amount_remaining: Positive,
+  hosted_invoice_url: Schema.optional(Schema.NullOr(Schema.String)),
+})
+const UnpaidRenewalFields = {
+  ...UsdTest, object: Schema.Literal("invoice"), id: InvoiceId, customer: CustomerId,
+  billing_reason: Schema.Literal("subscription_cycle"), collection_method: Schema.Literal("charge_automatically"),
+  status: Schema.Literal("open"), amount_paid: Schema.Literal(0), amount_remaining: Positive, amount_due: Positive, total: Positive,
+}
+const UnpaidRenewalNotice = Schema.Union([
+  Schema.Struct({ ...UnpaidRenewalFields, parent: PlanParent }),
+  Schema.Struct({
+    ...UnpaidRenewalFields, subscription: SubscriptionId, subscription_details: Schema.Struct({ metadata: PlanMetadata }),
+  }),
+])
+const PaidNoticeFields = {
+  ...UsdTest, object: Schema.Literal("invoice"), id: InvoiceId, customer: CustomerId,
+  status: Schema.Literal("paid"), amount_paid: Positive, billing_reason: PlanReason,
+}
+export const PlanInvoiceNotice = Schema.Union([
+  Schema.Struct({ ...PaidNoticeFields, parent: PlanParent }),
+  Schema.Struct({
+    ...PaidNoticeFields, subscription: SubscriptionId, subscription_details: Schema.Struct({ metadata: PlanMetadata }),
+  }),
+])
+const VoidedInvoiceFields = {
+  ...UsdTest, object: Schema.Literal("invoice"), id: InvoiceId, customer: CustomerId,
+  status: Schema.Literal("void"), amount_paid: Schema.Literal(0), billing_reason: Schema.Literal("subscription_update"),
+}
+const VoidedInvoice = Schema.Struct({ ...VoidedInvoiceFields, parent: PlanParent })
+const VoidedInvoiceNotice = Schema.Union([
+  VoidedInvoice,
+  Schema.Struct({
+    ...VoidedInvoiceFields, subscription: SubscriptionId, subscription_details: Schema.Struct({ metadata: PlanMetadata }),
+  }),
+])
+const SubscriptionNotice = {
+  ...UsdTest, object: Schema.Literal("subscription"), id: SubscriptionId, customer: CustomerId,
+  metadata: PlanMetadata,
+}
+const ExpiredUpdate = Schema.Struct({
+  ...SubscriptionNotice, latest_invoice: InvoiceId, pending_update: Schema.Null,
+})
+const CanceledPlan = Schema.Struct({
+  ...SubscriptionNotice, status: Schema.Literal("canceled"), ended_at: Positive,
+})
+const ObservedSubscription = Schema.Union([RenewalSubscription, CanceledPlan])
+
+function voidedProration(type: string, object: unknown) {
+  if (type === "customer.subscription.pending_update_expired") {
+    const update = Option.getOrUndefined(Schema.decodeUnknownOption(ExpiredUpdate)(object))
+    if (update) return { invoice: update.latest_invoice, subscription: update.id, customer: update.customer, metadata: update.metadata }
+  }
+  if (type !== "invoice.voided") return undefined
+  const notice = Option.getOrUndefined(Schema.decodeUnknownOption(VoidedInvoiceNotice)(object))
+  if (!notice) return undefined
+  const source = "parent" in notice ? notice.parent.subscription_details : { subscription: notice.subscription, metadata: notice.subscription_details.metadata }
+  return { invoice: notice.id, customer: notice.customer, ...source }
+}
+const InvoicePayment = Schema.Struct({
+  ...UsdTest, invoice: InvoiceId, status: Schema.Literal("paid"), amount_paid: Positive,
+  payment: Schema.Struct({ type: Schema.Literal("payment_intent"), payment_intent: StripePaymentIntentId }),
+})
+const PaymentEntries = Schema.Array(InvoicePayment)
+schema InvoicePayments { readonly object: "list"; readonly has_more: false; readonly data: PaymentEntries }
+const PaidPlan = Schema.Struct({
+  status: Schema.Literal("paid"), amount_remaining: Schema.Literal(0), amount_paid: Positive,
+  payments: Schema.Struct({
+    has_more: Schema.Literal(false),
+    data: Schema.Array(Schema.Union([
+      InvoicePayment,
+      Schema.Struct({ ...UsdTest, invoice: InvoiceId, status: Schema.Literal("canceled"), amount_paid: Schema.NullOr(Schema.Literal(0)) }),
+    ])),
+  }),
+})
+const Charged = {
+  ...UsdTest, object: Schema.Literal("charge"), id: ChargeId, customer: CustomerId, payment_intent: StripePaymentIntentId,
+  status: Schema.Literal("succeeded"), paid: Schema.Literal(true), captured: Schema.Literal(true), amount: Positive, amount_captured: Positive,
+}
+const RefundedCharge = Schema.Struct({ ...Charged, amount_refunded: Positive, refunded: Schema.Boolean })
+const CapturedPayment = Schema.Struct({
+  ...UsdTest, object: Schema.Literal("payment_intent"), id: StripePaymentIntentId,
+  status: Schema.Literal("succeeded"), customer: CustomerId, amount_received: Positive,
+  latest_charge: Schema.Struct({
+    ...Charged, disputed: Schema.Boolean, refunded: Schema.Boolean,
+    amount_refunded: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+})
+const PlanDispute = Schema.Struct({
+  ...UsdTest, object: Schema.Literal("dispute"), id: DisputeId, charge: ChargeId, payment_intent: StripePaymentIntentId, amount: Positive,
+  status: Schema.Literals(["warning_needs_response", "warning_under_review", "warning_closed", "needs_response", "under_review",
+    "appeal_needs_response", "appeal_under_review", "won", "lost", "prevented"]),
+})
 
 const RefundReceipt = Schema.Struct({
   id: StripeRefundId,
@@ -101,11 +318,17 @@ export service StripeBilling {
     readonly idempotencyKey?: string
   }): StripePaymentIntent!StripeProviderError
   createSetupIntent(input: { readonly customer: string; readonly paymentMethod?: string }): StripeSetupIntent!StripeProviderError
-  createPlanCheckoutSession(input: {
-    readonly orgId: OrgId
-    readonly attempt: IdemKey
-    readonly builders: number
-  }): PlanCheckoutSession!StripeProviderError
+  createPlanCheckoutSession(input: PlanCheckout): PlanCheckoutSession!StripeProviderError
+  recoverPlanCheckout(input: PlanCheckout & { readonly createdAfter: number }): (RecoveredCheckout | undefined)!StripeProviderError
+  inspectPlan(orgId: OrgId, probe: typeof PlanProbe.Type): (typeof PlanObservation.Type)!StripeProviderError
+  retrievePlanInvoice(invoice: string): PlanInvoice!StripeProviderError
+  verifyUnpaidRenewal(object: unknown): (UnpaidRenewal | undefined)!StripeProviderError
+  verifyPlanRelease(type: string, object: unknown): (VerifiedRelease | undefined)!StripeProviderError
+  verifyPlanAdjustment(type: string, object: unknown): (VerifiedPlanAdjustment | undefined)!StripeProviderError
+  previewPlanChange(input: PlanChange): number!StripeProviderError
+  applyPlanChange(input: ApprovedChange): AppliedChange!StripeProviderError
+  recoverPlanChange(input: ApprovedChange): (RecoveredChange | undefined)!StripeProviderError
+  reducePlanSeats(input: PlanSeats & { readonly attempt: IdemKey }): void!StripeProviderError
   createRefund(input: { readonly paymentIntent: string; readonly amount?: number; readonly correlation?: { readonly orgId: string; readonly requestId: string }; readonly idempotencyKey: string }): StripeRefund!StripeProviderError
   listInvoices(customer?: string): ReadonlyArray<StripeInvoice>!StripeProviderError
 }
@@ -123,19 +346,555 @@ function authHeader(secret: string): string {
 
 const StripeError = Schema.Struct({ error: Schema.Struct({ code: Schema.optional(Schema.String), type: Schema.optional(Schema.String) }) })
 
+const stale = (message: string) => new StripeProviderError({ message, status: 409, retryable: false })
+const invalidPlan = new StripeProviderError({ message: "Invalid Stripe plan receipt", status: 502, retryable: false })
+
+const invalidCheckout = new StripeProviderError({ message: "Invalid plan Checkout session", status: 502, retryable: true })
+
+type PlanRequest = (path: string, fields?: Readonly<Record<string, string | number | boolean>>, key?: string) => unknown!StripeProviderError
+
+function checkoutMatches(input: PlanCheckout, session: typeof CheckoutState.Type) {
+  return session.amount_subtotal === planFee(input.builders) && session.amount_total === session.amount_subtotal &&
+    session.client_reference_id === input.attempt && session.metadata.orgId === input.orgId &&
+    session.metadata.attempt === input.attempt && session.metadata.builders === String(input.builders)
+}
+
+function sameTerm(before: typeof Subscription.Type, after: typeof Subscription.Type) {
+  const prior = before.items.data[0]
+  const item = after.items.data[0]
+  return before.id === after.id && before.customer === after.customer &&
+    Schema.toEquivalence(PlanMetadata)(before.metadata, after.metadata) &&
+    item.id === prior.id && item.price.id === prior.price.id && item.price.unit_amount === planPrice &&
+    item.current_period_start === prior.current_period_start && item.current_period_end === prior.current_period_end
+}
+
+effect function invoiceFor(id: string, raw: unknown) {
+  const invoice = Schema.decodeUnknownEffect(BilledPlan)(raw) catch effect () => { throw invalidPlan }
+  const parent = invoice.parent.subscription_details
+  const attempt = ids.parse("IdemKey", parent.metadata.attempt)
+  const orgId = ids.parse("OrgId", parent.metadata.orgId)
+  const addition = invoice.billing_reason === "subscription_update"
+  const lines = invoice.lines.data
+  const debit = lines.find((line) => line.amount > 0)
+  const credit = lines.find((line) => line.amount < 0)
+  if (invoice.id !== id || !orgId || !attempt || !debit || lines.length !== (addition ? 2 : 1) ||
+      debit.period.start >= debit.period.end || invoice.total !== invoice.amount_due ||
+      (addition ? !credit || credit.quantity >= debit.quantity || debit.amount + credit.amount !== invoice.total :
+        debit.amount !== planFee(debit.quantity) || debit.amount !== invoice.total)) throw invalidPlan
+  const item = debit.parent.subscription_item_details.subscription_item
+  const price = debit.pricing.price_details.price
+  for (const line of lines) {
+    const source = line.parent.subscription_item_details
+    if (source.subscription !== parent.subscription || source.subscription_item !== item || source.proration !== addition ||
+        line.pricing.price_details.price !== price || line.period.start !== debit.period.start || line.period.end !== debit.period.end) throw invalidPlan
+  }
+  const terms = {
+    invoice: id, orgId, attempt, item, price, subscription: parent.subscription, customer: invoice.customer, amount: invoice.total,
+    reason: invoice.billing_reason, builders: debit.quantity, previousBuilders: credit?.quantity ?? 0,
+    periodStart: debit.period.start, periodEnd: debit.period.end,
+  }
+  return { terms, metadata: parent.metadata, raw }
+}
+
+type PlanBill = Effect.Success<ReturnType<typeof invoiceFor>>
+
+function matchesProration(input: ApprovedChange, sub: typeof RenewalSubscription.Type, { metadata, terms }: PlanBill) {
+  return Schema.toEquivalence(PlanMetadata)(metadata, sub.metadata) && terms.reason === "subscription_update" &&
+    terms.subscription === sub.id && terms.customer === sub.customer && terms.orgId === input.orgId &&
+    terms.item === input.item && terms.price === input.price && terms.periodStart === input.prorationDate &&
+    terms.periodEnd === input.periodEnd && terms.builders === input.builders &&
+    terms.previousBuilders === input.previousBuilders && terms.amount === input.amount
+}
+
+effect function paidIntent(raw: unknown, invoice: string, amount: number) {
+  const paid = Schema.decodeUnknownEffect(PaidPlan)(raw) catch effect () => { throw invalidPlan }
+  const payments = paid.payments.data.filter((entry) => entry.status === "paid")
+  const payment = payments[0]
+  if (!payment || payments.length !== 1 || paid.payments.data.some((entry) => entry.invoice !== invoice) ||
+      paid.amount_paid !== amount || payment.amount_paid !== amount) throw invalidPlan
+  return payment.payment.payment_intent
+}
+
+effect function capturedCharge(terms: PlanBill["terms"], paymentIntent: string, intent: unknown) {
+  const capture = Schema.decodeUnknownEffect(CapturedPayment)(intent) catch effect () => { throw invalidPlan }
+  const charge = capture.latest_charge
+  if (capture.id !== paymentIntent || capture.customer !== terms.customer || capture.amount_received !== terms.amount ||
+      charge.payment_intent !== paymentIntent || charge.customer !== terms.customer || charge.amount !== terms.amount ||
+      charge.amount_captured !== terms.amount || charge.amount_refunded > terms.amount ||
+      charge.refunded !== (charge.amount_refunded === terms.amount)) throw invalidPlan
+  return charge
+}
+
+effect function releasedUpgrade(invoice: typeof VoidedInvoice.Type, sub: typeof RenewalSubscription.Type) {
+  const details = invoice.parent.subscription_details
+  const orgId = ids.parse("OrgId", details.metadata.orgId)
+  const attempt = ids.parse("IdemKey", details.metadata.attempt)
+  if (!orgId || !attempt || sub.id !== details.subscription || sub.customer !== invoice.customer ||
+      !Schema.toEquivalence(PlanMetadata)(sub.metadata, details.metadata)) throw invalidPlan
+  if (sub.pending_update) {
+    if (sub.latest_invoice !== invoice.id) return undefined
+    throw stale("Subscription still has a pending update")
+  }
+  return { kind: "invoice" as const, orgId, attempt, subscription: sub.id, invoice: invoice.id }
+}
+
+function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean) {
+  effect function checkoutFor(input: PlanCheckout, checkout: string) {
+    if (!Schema.is(PlanSession.id)(checkout) || !Number.isSafeInteger(input.builders) || input.builders < 1 ||
+        !Number.isSafeInteger(planFee(input.builders))) throw invalidPlan
+    const raw = try planRequest(`/v1/checkout/sessions/${checkout}`)
+    const session = Schema.decodeUnknownEffect(CheckoutState)(raw) catch effect () => { throw invalidPlan }
+    if (session.id !== checkout || !checkoutMatches(input, session)) throw invalidPlan
+    return { session, raw }
+  }
+
+  effect function openCheckout(session: typeof OpenPlanSession.Type) {
+    const url = Effect.try(() => new URL(session.url)) catch effect () => { throw invalidCheckout }
+    if (url.username || url.password || session.expires_at <= session.created ||
+        !(twin ? url.href === `${base}/__twin/checkout/${session.id}` : url.origin === "https://checkout.stripe.com" && url.pathname.endsWith(`/${session.id}`))) {
+      throw invalidCheckout
+    }
+    return { id: session.id, url: url.href, expiresAt: session.expires_at }
+  }
+
+  effect function observedSubscription(id: string) {
+    if (!Schema.is(SubscriptionId)(id)) throw stale("Invalid subscription identifier")
+    const response = try planRequest(`/v1/subscriptions/${id}`)
+    const sub = Schema.decodeUnknownEffect(ObservedSubscription)(response) catch effect () => { throw invalidPlan }
+    if (sub.id !== id || (sub.status !== "canceled" && sub.items.data[0].price.unit_amount !== planPrice)) throw invalidPlan
+    return sub
+  }
+
+  effect function currentSeats(input: PlanSeats, observed?: typeof ObservedSubscription.Type) {
+    if (!ids.parse("OrgId", input.orgId) || !Number.isSafeInteger(input.builders) || input.builders < 0 ||
+        !Number.isSafeInteger(input.previousBuilders) || input.previousBuilders <= 0 || !Number.isSafeInteger(planFee(input.builders))) throw stale("Invalid builder quantity")
+    const sub = observed ?? (try observedSubscription(input.subscription))
+    if (!Schema.is(Subscription)(sub)) throw invalidPlan
+    const item = sub.items.data[0]
+    if (sub.metadata.orgId !== input.orgId || item.id !== input.item || item.price.id !== input.price ||
+        item.current_period_end !== input.periodEnd || (item.quantity !== input.previousBuilders && item.quantity !== input.builders)) throw stale("Subscription, term or quantity changed")
+    return sub
+  }
+
+  effect function invoiceObject(id: string) {
+    if (!Schema.is(InvoiceId)(id)) throw invalidPlan
+    return try planRequest(`/v1/invoices/${id}?expand[]=payments`)
+  }
+
+  effect function invoiceLink(invoice: string, link: string | null | undefined) {
+    if (!link) return undefined
+    const url = Effect.try(() => new URL(link)) catch () => undefined
+    if (!url || url.username || url.password || !(twin ? url.href === `${base}/__twin/invoice/${invoice}`
+        : url.origin === "https://invoice.stripe.com" && /^\/i\/acct_[A-Za-z0-9]+\/test_[A-Za-z0-9_-]+$/.test(url.pathname))) return undefined
+    return url.href
+  }
+
+  effect function verifyPlanAdjustment(type: string, object: unknown): (VerifiedPlanAdjustment | undefined)!StripeProviderError {
+    const event = type === "charge.refunded" ? Option.getOrUndefined(Schema.decodeUnknownOption(RefundedCharge)(object)) :
+      type === "charge.dispute.created" || type === "charge.dispute.updated" || type === "charge.dispute.closed"
+        ? Option.getOrUndefined(Schema.decodeUnknownOption(PlanDispute)(object)) : undefined
+    if (!event) return undefined
+    const paymentIntent = event.payment_intent
+    const intent = try planRequest(`/v1/payment_intents/${paymentIntent}?expand[]=latest_charge`)
+    const rawPayments = try planRequest(`/v1/invoice_payments?payment[type]=payment_intent&payment[payment_intent]=${paymentIntent}&status=paid&limit=2`)
+    const payments = Schema.decodeUnknownEffect(InvoicePayments)(rawPayments) catch effect () => { throw invalidPlan }
+    const payment = payments.data[0]
+    if (!payment) return undefined
+    if (payments.data.length !== 1 || payment.payment.payment_intent !== paymentIntent) throw invalidPlan
+    const raw = try invoiceObject(payment.invoice)
+    if (!Schema.is(PlanInvoiceNotice)(raw)) return undefined
+    const { terms } = try invoiceFor(payment.invoice, raw)
+    if (payment.amount_paid !== terms.amount || (try paidIntent(raw, terms.invoice, terms.amount)) !== paymentIntent) throw invalidPlan
+    const charge = try capturedCharge(terms, paymentIntent, intent)
+    const adjustment = {
+      orgId: terms.orgId, attempt: terms.attempt, subscription: terms.subscription,
+      invoice: terms.invoice, amount: terms.amount, paymentIntent,
+    }
+    if (event.object === "dispute") {
+      const rawDispute = try planRequest(`/v1/disputes/${event.id}`)
+      const dispute = Schema.decodeUnknownEffect(PlanDispute)(rawDispute) catch effect () => { throw invalidPlan }
+      if (dispute.id !== event.id || dispute.charge !== charge.id || event.charge !== charge.id ||
+          dispute.payment_intent !== paymentIntent || dispute.amount !== event.amount || dispute.amount > terms.amount) throw invalidPlan
+      const won = dispute.status === "won" || dispute.status === "warning_closed" || dispute.status === "prevented"
+      if (!charge.refunded) {
+        return {
+          ...adjustment, kind: "dispute" as const, reference: dispute.id, affectedAmount: dispute.amount,
+          status: won ? "won" as const : dispute.status === "lost" ? "lost" as const : "paused" as const,
+        }
+      }
+    } else if (charge.id !== event.id || charge.customer !== event.customer || charge.amount !== event.amount ||
+        charge.amount_captured !== event.amount_captured || charge.amount_refunded < event.amount_refunded ||
+        event.refunded !== (event.amount_refunded === event.amount)) throw invalidPlan
+    return {
+      ...adjustment, kind: "refund" as const, reference: charge.id, affectedAmount: charge.amount_refunded,
+      status: charge.refunded ? "refunded" as const : "partial" as const,
+    }
+  }
+
+  effect function paidInvoice(
+    bill: PlanBill,
+    observed?: typeof RenewalSubscription.Type,
+    checkout?: typeof PaidSession.Type,
+  ) {
+    const { raw, terms, metadata } = bill
+    const paymentIntent = try paidIntent(raw, terms.invoice, terms.amount)
+    const intent = try planRequest(`/v1/payment_intents/${paymentIntent}?expand[]=latest_charge`)
+    const charge = try capturedCharge(terms, paymentIntent, intent)
+    if (charge.disputed || charge.amount_refunded !== 0) throw invalidPlan
+    const sub = observed ?? (try observedSubscription(terms.subscription))
+    if (sub.status === "canceled") throw invalidPlan
+    const item = sub.items.data[0]
+    const elapsed = terms.reason !== "subscription_cycle" && item.current_period_start >= terms.periodEnd &&
+      item.current_period_start < item.current_period_end
+    if (sub.id !== terms.subscription || !Schema.toEquivalence(PlanMetadata)(metadata, sub.metadata) || sub.customer !== terms.customer ||
+        item.id !== terms.item || item.price.id !== terms.price) throw invalidPlan
+    if (!elapsed && (sub.status !== "active" || item.current_period_end !== terms.periodEnd ||
+        (terms.reason === "subscription_update" ? item.current_period_start > terms.periodStart : item.current_period_start !== terms.periodStart))) throw invalidPlan
+    if (!elapsed && terms.reason === "subscription_update" && (sub.pending_update || item.quantity !== terms.builders)) {
+      throw new StripeProviderError({ message: "Waiting for Stripe to apply updated seats", status: 409, retryable: true })
+    }
+    let session = checkout
+    if (!session) {
+      const sessions = try planRequest(`/v1/checkout/sessions?subscription=${terms.subscription}`)
+      const list = Schema.decodeUnknownEffect(CompleteSession)(sessions) catch effect () => { throw invalidPlan }
+      session = list.data[0]
+    }
+    const original = Number(metadata.builders)
+    if (!Number.isSafeInteger(original) || original <= 0 || session.customer !== terms.customer || session.subscription !== terms.subscription ||
+        !checkoutMatches({ orgId: terms.orgId, attempt: terms.attempt, builders: original }, session) ||
+        (terms.reason === "subscription_create" && (terms.invoice !== session.invoice || terms.builders !== original))) throw invalidPlan
+    return { ...terms, paid: true as const, checkout: session.id, paymentIntent, ...(elapsed ? { elapsed: true as const } : {}) }
+  }
+
+  effect function unpaidRenewal(bill: PlanBill, sub: typeof RenewalSubscription.Type) {
+    const { raw, terms, metadata } = bill
+    const open = Schema.decodeUnknownEffect(OpenInvoice)(raw) catch () => undefined
+    if (!open || !Schema.is(UnpaidRenewalNotice)(raw) || terms.reason !== "subscription_cycle" || open.amount_remaining !== terms.amount ||
+        sub.id !== terms.subscription || sub.customer !== terms.customer || sub.latest_invoice !== terms.invoice ||
+        sub.pending_update || !Schema.toEquivalence(PlanMetadata)(metadata, sub.metadata)) return undefined
+    const item = sub.items.data[0]
+    if (item.id !== terms.item || item.price.id !== terms.price || item.price.unit_amount !== planPrice ||
+        item.quantity !== terms.builders || item.current_period_start !== terms.periodStart ||
+        item.current_period_end !== terms.periodEnd) return undefined
+    const paymentUrl = try invoiceLink(terms.invoice, open.hosted_invoice_url)
+    return {
+      orgId: terms.orgId, attempt: terms.attempt, subscription: sub.id, customer: sub.customer, invoice: terms.invoice,
+      item: item.id, price: item.price.id, amount: terms.amount, builders: item.quantity,
+      periodStart: terms.periodStart, periodEnd: terms.periodEnd, ...(paymentUrl ? { paymentUrl } : {}),
+    }
+  }
+
+  effect function readPlanChange(input: ApprovedChange, sub: typeof Subscription.Type) {
+    const item = sub.items.data[0]
+    const pending = sub.pending_update !== null
+    const raw = try invoiceObject(sub.latest_invoice)
+    const bill = try invoiceFor(sub.latest_invoice, raw)
+    const { terms } = bill
+    const unchanged = !pending && item.quantity === input.previousBuilders
+    if (unchanged && !Schema.is(VoidedInvoice)(raw)) return undefined
+    if (sub.cancel_at_period_end || item.quantity !== (pending || unchanged ? input.previousBuilders : input.builders) ||
+        item.current_period_start > input.prorationDate || !matchesProration(input, sub, bill)) throw stale("Invoice differs from the approved proration")
+    if (unchanged) return { status: "void" as const, invoice: terms.invoice }
+    const applied = { invoice: sub.latest_invoice, pending }
+    if (!pending) {
+      try paidIntent(raw, terms.invoice, input.amount)
+      return applied
+    }
+    const open = Schema.decodeUnknownEffect(OpenInvoice)(raw) catch effect () => { throw invalidPlan }
+    if (open.amount_remaining !== input.amount) throw invalidPlan
+    const paymentUrl = try invoiceLink(terms.invoice, open.hosted_invoice_url)
+    return paymentUrl ? { ...applied, paymentUrl } : applied
+  }
+
+  effect function recoverPlanChange(input: ApprovedChange) {
+    if (!ids.parse("IdemKey", input.attempt) || input.builders <= input.previousBuilders ||
+        !Schema.is(Positive)(input.prorationDate) || input.prorationDate >= input.periodEnd) throw stale("Invalid upgrade lookup")
+    const sub = try observedSubscription(input.subscription)
+    if (sub.status === "canceled") throw invalidPlan
+    const item = sub.items.data[0]
+    if (item.current_period_start < input.periodEnd) return try readPlanChange(input, try currentSeats(input, sub))
+    if (item.current_period_end <= item.current_period_start || item.id !== input.item || item.price.id !== input.price ||
+        sub.metadata.orgId !== input.orgId) throw invalidPlan
+    const lower = input.prorationDate
+    const upper = Math.min(lower + 6 * 60, input.periodEnd)
+    const raw = try planRequest(`/v1/invoices?subscription=${sub.id}&created[gte]=${lower}&created[lte]=${upper}&limit=100`)
+    const invoices = Schema.decodeUnknownEffect(InvoiceWindow)(raw) catch effect () => { throw invalidPlan }
+    let id: string | undefined
+    for (const invoice of invoices.data) {
+      if (invoice.created < lower || invoice.created > upper) throw invalidPlan
+      if (invoice.billing_reason !== "subscription_update" || !matchesProration(input, sub, try invoiceFor(invoice.id, invoice))) continue
+      if (id !== undefined) throw invalidPlan
+      id = invoice.id
+    }
+    if (!id) {
+      if (item.quantity === input.previousBuilders && !sub.pending_update &&
+          !invoices.data.some((invoice) => invoice.billing_reason === "subscription_update")) return undefined
+      throw invalidPlan
+    }
+    const bill = try invoiceFor(id, try invoiceObject(id))
+    if (!matchesProration(input, sub, bill)) throw invalidPlan
+    if (Schema.is(VoidedInvoice)(bill.raw)) return { status: "void" as const, invoice: id }
+    const paid = try paidInvoice(bill, sub)
+    if (!paid.elapsed) throw invalidPlan
+    return { invoice: id, pending: false }
+  }
+
+  effect function preview(input: PlanChange, sub: Schema.Schema.Type<typeof Subscription>) {
+    const item = sub.items.data[0]
+    if (sub.cancel_at_period_end || sub.pending_update || item.quantity !== input.previousBuilders || input.builders <= input.previousBuilders ||
+        !Number.isSafeInteger(input.prorationDate) || input.prorationDate < item.current_period_start || input.prorationDate >= input.periodEnd) throw stale("Cannot prorate that subscription at the requested time")
+    const raw = try planRequest("/v1/invoices/create_preview", {
+      subscription: input.subscription, "subscription_details[items][0][id]": input.item,
+      "subscription_details[items][0][quantity]": input.builders, "subscription_details[proration_date]": input.prorationDate,
+      "subscription_details[proration_behavior]": "always_invoice",
+    })
+    const quote = Schema.decodeUnknownEffect(PlanPreview)(raw) catch effect () => { throw invalidPlan }
+    if (quote.customer !== sub.customer || quote.total !== quote.amount_due || quote.lines.data.length !== 2) throw stale("Invalid proration preview")
+    for (const line of quote.lines.data) {
+      const source = line.parent.subscription_item_details
+      if (!source.proration || source.subscription !== input.subscription || source.subscription_item !== input.item ||
+          line.pricing.price_details.price !== input.price || line.period.start !== input.prorationDate ||
+          line.period.end !== input.periodEnd || line.quantity !== (line.amount < 0 ? input.previousBuilders : input.builders)) throw stale("Proration line differs from the proposed change")
+    }
+    const [first, second] = quote.lines.data
+    if (first.amount * second.amount >= 0 || first.amount + second.amount !== quote.total ||
+        quote.total > planFee(input.builders - input.previousBuilders) || quote.total < 50) throw stale("Proration amount outside the permitted range")
+    return quote.total
+  }
+
+  return { checkoutFor, openCheckout, observedSubscription, currentSeats, invoiceObject, verifyPlanAdjustment, paidInvoice, unpaidRenewal, readPlanChange, recoverPlanChange, preview }
+}
+
+type PlanBilling = Pick<StripeBilling.Shape,
+  "createPlanCheckoutSession" | "recoverPlanCheckout" | "inspectPlan" | "retrievePlanInvoice" | "verifyUnpaidRenewal" |
+  "verifyPlanRelease" | "verifyPlanAdjustment" | "previewPlanChange" | "applyPlanChange" | "recoverPlanChange" | "reducePlanSeats">
+
+function stripePlans(planRequest: PlanRequest, origin: string | undefined, base: string, twin: boolean): PlanBilling {
+  const { checkoutFor, openCheckout, observedSubscription, currentSeats, invoiceObject, verifyPlanAdjustment, paidInvoice, unpaidRenewal, readPlanChange, recoverPlanChange, preview } =
+    stripePlanSources(planRequest, base, twin)
+
+  return {
+    effect createPlanCheckoutSession(input) {
+      const { orgId, attempt, builders } = input
+      if (!ids.parse("OrgId", orgId) || !ids.parse("IdemKey", attempt) || !Number.isSafeInteger(builders) ||
+          builders < 1 || builders > Math.floor(Number.MAX_SAFE_INTEGER / planPrice)) {
+        throw new StripeProviderError({ message: "Invalid plan Checkout approval", status: 400, retryable: false })
+      }
+      const amount = planFee(builders)
+      const quantity = planUnits(builders)
+      if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(quantity) || quantity < 1) {
+        throw new StripeProviderError({ message: "Invalid plan Checkout quantity", status: 400, retryable: false })
+      }
+      const billingUrl = `${origin}/${orgId}/billing`
+      const metadata = { purpose: planCheckoutPurpose, orgId, attempt, builders: String(builders) }
+      const fields: Record<string, string> = {}
+      for (const [key, value] of Object.entries(metadata)) {
+        fields[`metadata[${key}]`] = value
+        fields[`subscription_data[metadata][${key}]`] = value
+      }
+      const reply = try planRequest(
+        "/v1/checkout/sessions",
+        {
+          mode: "subscription",
+          client_reference_id: attempt,
+          "payment_method_types[0]": "card",
+          "line_items[0][price_data][currency]": "usd",
+          "line_items[0][price_data][unit_amount]": planPrice,
+          "line_items[0][price_data][recurring][interval]": "month",
+          "line_items[0][price_data][product_data][name]": "Slop Builder",
+          "line_items[0][quantity]": quantity,
+          success_url: billingUrl,
+          cancel_url: billingUrl,
+          ...fields,
+        },
+        `${planCheckoutPurpose}:${orgId}:${attempt}`,
+      )
+      const session = Schema.decodeUnknownEffect(OpenPlanSession)(reply) catch effect () => { throw invalidCheckout }
+      if (!checkoutMatches(input, session)) throw invalidCheckout
+      return try openCheckout(session)
+    },
+    effect recoverPlanCheckout(input) {
+      const { createdAfter, attempt, builders, orgId } = input
+      const upper = createdAfter + 6 * 60
+      if (!ids.parse("OrgId", orgId) || !ids.parse("IdemKey", attempt) || !Number.isSafeInteger(builders) ||
+          builders < 1 || !Number.isSafeInteger(planFee(builders)) || !Schema.is(Positive)(createdAfter) ||
+          !Number.isSafeInteger(upper)) throw stale("Invalid checkout lookup")
+      const path = `/v1/checkout/sessions?created[gte]=${createdAfter}&created[lte]=${upper}&limit=100`
+      let cursor = ""
+      let match: typeof CheckoutReference.Type | undefined
+      for (let page = 0; page < 3; page++) {
+        const raw = try planRequest(path + cursor)
+        const sessions = Schema.decodeUnknownEffect(CheckoutPage)(raw) catch effect () => { throw invalidPlan }
+        for (const item of sessions.data) {
+          if (item.created < createdAfter || item.created > upper) throw invalidPlan
+          if (item.client_reference_id !== attempt) continue
+          if (match) throw invalidPlan
+          match = item
+        }
+        if (!sessions.has_more) break
+        const last = sessions.data.at(-1)
+        if (!last || page === 2) throw invalidPlan
+        cursor = `&starting_after=${last.id}`
+      }
+      if (!match) return undefined
+      const { session, raw } = try checkoutFor(input, match.id)
+      if (!Schema.is(CheckoutReference)(raw) || raw.created !== match.created) throw invalidPlan
+      if (session.status === "open") return try openCheckout(session)
+      if (session.status === "expired") return { status: "expired" as const, id: session.id }
+      return { status: "paid" as const, id: session.id, invoice: session.invoice }
+    },
+    effect inspectPlan(orgId, probe) {
+      const waiting = { kind: "waiting" as const }
+      const attempt = ids.parse("IdemKey", probe.attempt)
+      if (!attempt || !ids.parse("OrgId", orgId)) throw invalidPlan
+      if (probe.kind === "checkout") {
+        const { session } = try checkoutFor({ orgId, attempt, builders: probe.builders }, probe.checkout)
+        if (session.status === "open") return waiting
+        if (session.status === "expired") {
+          return { kind: "release" as const, release: { kind: "checkout" as const, orgId, attempt, checkout: session.id } }
+        }
+        const bill = try invoiceFor(session.invoice, try invoiceObject(session.invoice))
+        if (bill.terms.reason !== "subscription_create" || bill.terms.orgId !== orgId || bill.terms.attempt !== attempt ||
+            bill.terms.subscription !== session.subscription || bill.terms.customer !== session.customer) throw invalidPlan
+        return { kind: "paid" as const, invoice: try paidInvoice(bill, undefined, session) }
+      }
+      const sub = try observedSubscription(probe.subscription)
+      if (sub.metadata.orgId !== orgId || sub.metadata.attempt !== attempt ||
+          (probe.kind === "cycle" && sub.customer !== probe.customer)) throw invalidPlan
+      if (sub.status === "canceled") {
+        return { kind: "release" as const, release: { kind: "subscription" as const, orgId, attempt, subscription: sub.id, customer: sub.customer } }
+      }
+      if (probe.kind === "cycle" && (sub.items.data[0].current_period_start < probe.priorEnd || sub.pending_update)) return waiting
+      const id = probe.kind === "upgrade" ? probe.invoice : sub.latest_invoice
+      const raw = try invoiceObject(id)
+      if (probe.kind === "upgrade" && Schema.is(VoidedInvoice)(raw)) {
+        if (raw.id !== id) throw invalidPlan
+        const release = try releasedUpgrade(raw, sub)
+        return release ? { kind: "release" as const, release } : waiting
+      }
+      const paid = Schema.is(PlanInvoiceNotice)(raw)
+      if (!paid && (probe.kind !== "cycle" || !Schema.is(UnpaidRenewalNotice)(raw) || !Schema.is(AttemptedInvoice)(raw))) return waiting
+      const bill = try invoiceFor(id, raw)
+      if (bill.terms.subscription !== sub.id || bill.terms.customer !== sub.customer ||
+          !Schema.toEquivalence(PlanMetadata)(bill.metadata, sub.metadata)) throw invalidPlan
+      if (probe.kind === "upgrade" ? bill.terms.reason !== "subscription_update" :
+          bill.terms.reason !== "subscription_cycle" || bill.terms.periodStart < probe.priorEnd) return waiting
+      if (probe.kind === "cycle" && sub.items.data[0].quantity !== bill.terms.builders) throw invalidPlan
+      if (paid) {
+        if (sub.status !== "active" && (probe.kind !== "upgrade" || sub.items.data[0].current_period_start < bill.terms.periodEnd)) return waiting
+        return { kind: "paid" as const, invoice: try paidInvoice(bill, sub) }
+      }
+      const due = try unpaidRenewal(bill, sub)
+      return due ? { kind: "unpaid" as const, due } : waiting
+    },
+    effect retrievePlanInvoice(invoice) {
+      const bill = try invoiceFor(invoice, try invoiceObject(invoice))
+      return try paidInvoice(bill)
+    },
+    effect verifyUnpaidRenewal(object) {
+      const notice = Schema.decodeUnknownEffect(UnpaidRenewalNotice)(object) catch () => undefined
+      if (!notice || notice.amount_remaining !== notice.total || notice.amount_due !== notice.total) return undefined
+      const details = "parent" in notice ? notice.parent.subscription_details :
+        { subscription: notice.subscription, metadata: notice.subscription_details.metadata }
+      if (!ids.parse("OrgId", details.metadata.orgId) || !ids.parse("IdemKey", details.metadata.attempt)) return undefined
+      const raw = try invoiceObject(notice.id)
+      if (!Schema.is(UnpaidRenewalNotice)(raw)) return undefined
+      const bill = try invoiceFor(notice.id, raw)
+      if (bill.terms.subscription !== details.subscription || bill.terms.customer !== notice.customer ||
+          bill.terms.amount !== notice.total || !Schema.toEquivalence(PlanMetadata)(bill.metadata, details.metadata)) return undefined
+      const sub = try observedSubscription(bill.terms.subscription)
+      return sub.status === "canceled" ? undefined : try unpaidRenewal(bill, sub)
+    },
+    effect verifyPlanRelease(type, object) {
+      if (type === "customer.subscription.deleted") {
+        const ended = Schema.decodeUnknownEffect(CanceledPlan)(object) catch () => undefined
+        if (!ended) return undefined
+        const orgId = ids.parse("OrgId", ended.metadata.orgId)
+        const attempt = ids.parse("IdemKey", ended.metadata.attempt)
+        if (!orgId || !attempt) return undefined
+        const sub = try observedSubscription(ended.id)
+        if (sub.status !== "canceled" || !Schema.toEquivalence(CanceledPlan)(sub, ended)) throw invalidPlan
+        return { kind: "subscription" as const, orgId, attempt, subscription: sub.id, customer: sub.customer }
+      }
+      if (type === "checkout.session.expired") {
+        const expired = Schema.decodeUnknownEffect(ExpiredPlanSession)(object) catch () => undefined
+        if (!expired) return undefined
+        const orgId = ids.parse("OrgId", expired.metadata.orgId)
+        const attempt = ids.parse("IdemKey", expired.metadata.attempt)
+        const builders = Number(expired.metadata.builders)
+        if (!orgId || !attempt || !Number.isSafeInteger(builders) || builders < 1 ||
+            !checkoutMatches({ orgId, attempt, builders }, expired)) return undefined
+        const { session } = try checkoutFor({ orgId, attempt, builders }, expired.id)
+        if (session.status !== "expired") throw invalidPlan
+        return { kind: "checkout" as const, orgId, attempt, checkout: session.id }
+      }
+      const voided = voidedProration(type, object)
+      if (!voided || !ids.parse("OrgId", voided.metadata.orgId) || !ids.parse("IdemKey", voided.metadata.attempt)) return undefined
+      const raw = try invoiceObject(voided.invoice)
+      const invoice = Schema.decodeUnknownEffect(VoidedInvoice)(raw) catch () => undefined
+      if (!invoice && type === "customer.subscription.pending_update_expired") return undefined
+      if (!invoice || invoice.id !== voided.invoice || invoice.customer !== voided.customer ||
+          invoice.parent.subscription_details.subscription !== voided.subscription ||
+          !Schema.toEquivalence(PlanMetadata)(invoice.parent.subscription_details.metadata, voided.metadata)) throw invalidPlan
+      const sub = try observedSubscription(voided.subscription)
+      return sub.status === "canceled" ? undefined : try releasedUpgrade(invoice, sub)
+    },
+    effect previewPlanChange(input) {
+      const sub = try currentSeats(input)
+      return try preview(input, sub)
+    },
+    effect applyPlanChange(input) {
+      if (!ids.parse("IdemKey", input.attempt) || input.builders <= input.previousBuilders) throw stale("Invalid upgrade request")
+      const sub = try currentSeats(input)
+      if (sub.cancel_at_period_end) throw stale("Renewal already disabled")
+      let result = sub
+      if (!sub.pending_update && sub.items.data[0].quantity === input.previousBuilders) {
+        if ((try preview(input, sub)) !== input.amount) throw stale("Proration amount changed")
+        const response = try planRequest(`/v1/subscriptions/${input.subscription}`, {
+          "items[0][id]": input.item, "items[0][quantity]": input.builders,
+          payment_behavior: "pending_if_incomplete", proration_behavior: "always_invoice", proration_date: input.prorationDate,
+        }, `${planCheckoutPurpose}:add:${input.orgId}:${input.attempt}`)
+        result = Schema.decodeUnknownEffect(Subscription)(response) catch effect () => { throw invalidPlan }
+      }
+      if (!sameTerm(sub, result)) throw stale("Subscription period changed during upgrade")
+      const applied = try readPlanChange(input, result)
+      if (!applied || "status" in applied) throw stale("Stripe did not apply the upgrade")
+      return applied
+    },
+    recoverPlanChange,
+    effect reducePlanSeats(input) {
+      if (!ids.parse("IdemKey", input.attempt) || input.builders >= input.previousBuilders) throw stale("Invalid seat reduction")
+      const sub = try currentSeats(input)
+      if (sub.pending_update || (sub.cancel_at_period_end && input.builders !== 0)) throw stale("Pending update or cancellation prevents seat reduction")
+      if (sub.cancel_at_period_end || sub.items.data[0].quantity === input.builders) return
+      const response = try planRequest(`/v1/subscriptions/${input.subscription}`, {
+        proration_behavior: "none",
+        ...(input.builders === 0 ? { cancel_at_period_end: true } : { "items[0][id]": input.item, "items[0][quantity]": input.builders }),
+      }, `${planCheckoutPurpose}:reduce:${input.orgId}:${input.attempt}`)
+      const result = Schema.decodeUnknownEffect(Subscription)(response) catch effect () => { throw invalidPlan }
+      if (!sameTerm(sub, result) || result.pending_update || result.cancel_at_period_end !== (input.builders === 0) ||
+          result.items.data[0].quantity !== (input.builders === 0 ? input.previousBuilders : input.builders)) throw invalidPlan
+    },
+    verifyPlanAdjustment,
+  }
+}
+
 export function stripeBillingLayer(
   secrets: Readonly<Record<string, string>>,
   endpoints: Endpoints,
 ): Layer.Layer<StripeBilling> {
   const base = endpoints.stripe.replace(/\/$/, "")
   const apiKey = secrets.STRIPE_SECRET_KEY ?? ""
+  const twin = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/stripe$/.test(base)
+  const origin = secrets.VC_ORIGIN
+  const planEnabled = stripeLivemode(apiKey) === false && origin === "https://staging.slop.tech" && (twin || base === "https://api.stripe.com")
 
   return Layer.effect(
     StripeBilling,
     effect {
       const http = try HttpClient.HttpClient
 
-      effect function postForm<T>(path: string, fields: Readonly<Record<string, string | number | boolean | undefined>>, idempotencyKey?: string): T!StripeProviderError {
+      effect function postForm<T>(path: string, fields: Readonly<Record<string, string | number | boolean | undefined>>, idempotencyKey?: string, version?: string): T!StripeProviderError {
         if (base === "") {
           throw new StripeProviderError({ message: "stripe endpoint not configured", status: 503, retryable: true })
         }
@@ -146,6 +905,7 @@ export function stripeBillingLayer(
         if (idempotencyKey !== undefined && idempotencyKey !== "") {
           headers["idempotency-key"] = idempotencyKey
         }
+        if (version) headers["stripe-version"] = version
         const req = HttpClientRequest.post(`${base}${path}`)
           |> HttpClientRequest.setHeaders(%, headers)
           |> HttpClientRequest.bodyText(%, encodeForm(fields), "application/x-www-form-urlencoded")
@@ -169,12 +929,12 @@ export function stripeBillingLayer(
         return json as T
       }
 
-      effect function getJson<T>(path: string): T!StripeProviderError {
+      effect function getJson<T>(path: string, version?: string): T!StripeProviderError {
         if (base === "") {
           throw new StripeProviderError({ message: "stripe endpoint not configured", status: 503, retryable: true })
         }
         const req = HttpClientRequest.get(`${base}${path}`)
-          |> HttpClientRequest.setHeaders(%, { authorization: authHeader(apiKey) })
+          |> HttpClientRequest.setHeaders(%, { authorization: authHeader(apiKey), ...(version ? { "stripe-version": version } : {}) })
         const res = http.execute(req) catch effect (err) => {
           throw new StripeProviderError({ message: String(err), status: 503, retryable: true })
         }
@@ -183,10 +943,16 @@ export function stripeBillingLayer(
           throw new StripeProviderError({
             message: `stripe GET ${path} failed (${res.status})`,
             status: res.status,
-            retryable: res.status >= 500,
+            retryable: res.status >= 500 || res.status === 409 || res.status === 429,
           })
         }
         return json as T
+      }
+
+      effect function planRequest(path: string, fields?: Readonly<Record<string, string | number | boolean>>, key?: string) {
+        if (!planEnabled) throw new StripeProviderError({ message: "Plans require Stripe test mode on staging", status: 503, retryable: false })
+        const request = fields === undefined ? getJson<unknown>(path, planVersion) : postForm<unknown>(path, fields, key, planVersion)
+        return try (request |> Effect.provideService(%, FetchHttpClient.RequestInit, { redirect: "manual" }))
       }
 
       return {
@@ -242,57 +1008,7 @@ export function stripeBillingLayer(
             confirm: input.paymentMethod !== undefined ? "true" : undefined,
           })
         },
-        effect createPlanCheckoutSession(input) {
-          const { orgId, attempt, builders } = input
-          const twin = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/stripe$/.test(base)
-          const origin = secrets.VC_ORIGIN
-          if (stripeLivemode(apiKey) !== false || origin !== "https://staging.slop.tech" || (!twin && base !== "https://api.stripe.com")) {
-            throw new StripeProviderError({ message: "Plan Checkout requires Stripe test mode on staging", status: 503, retryable: false })
-          }
-          if (!ids.parse("OrgId", orgId) || !ids.parse("IdemKey", attempt) || !Number.isSafeInteger(builders) ||
-              builders < 1 || builders > Math.floor(Number.MAX_SAFE_INTEGER / planPrice)) {
-            throw new StripeProviderError({ message: "Invalid plan Checkout approval", status: 400, retryable: false })
-          }
-          const amount = planFee(builders)
-          const quantity = planUnits(builders)
-          if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(quantity) || quantity < 1) {
-            throw new StripeProviderError({ message: "Invalid plan Checkout quantity", status: 400, retryable: false })
-          }
-          const billingUrl = `${origin}/${orgId}/billing`
-          const metadata = { purpose: planCheckoutPurpose, orgId, attempt, builders: String(builders) }
-          const fields: Record<string, string> = {}
-          for (const [key, value] of Object.entries(metadata)) {
-            fields[`metadata[${key}]`] = value
-            fields[`subscription_data[metadata][${key}]`] = value
-          }
-          const reply = try (postForm<unknown>(
-            "/v1/checkout/sessions",
-            {
-              mode: "subscription",
-              client_reference_id: attempt,
-              "payment_method_types[0]": "card",
-              "line_items[0][price_data][currency]": "usd",
-              "line_items[0][price_data][unit_amount]": planPrice,
-              "line_items[0][price_data][recurring][interval]": "month",
-              "line_items[0][price_data][product_data][name]": "Slop Builder",
-              "line_items[0][quantity]": quantity,
-              success_url: billingUrl,
-              cancel_url: billingUrl,
-              ...fields,
-            },
-            `${planCheckoutPurpose}:${orgId}:${attempt}`,
-          ) |> Effect.provideService(%, FetchHttpClient.RequestInit, { redirect: "manual" }))
-          const invalid = new StripeProviderError({ message: "Invalid plan Checkout session", status: 502, retryable: true })
-          const session = Schema.decodeUnknownEffect(OpenPlanSession)(reply) catch effect () => { throw invalid }
-          const url = Effect.try(() => new URL(session.url)) catch effect () => { throw invalid }
-          if (url.username || url.password || session.expires_at <= session.created ||
-              session.amount_subtotal !== amount || session.amount_total !== amount || session.client_reference_id !== attempt ||
-              session.metadata.orgId !== orgId || session.metadata.attempt !== attempt || session.metadata.builders !== metadata.builders ||
-              !(twin ? url.href === `${base}/__twin/checkout/${session.id}` : url.origin === "https://checkout.stripe.com" && url.pathname.endsWith(`/${session.id}`))) {
-            throw invalid
-          }
-          return { id: session.id, url: url.href, expiresAt: session.expires_at }
-        },
+        ...stripePlans(planRequest, origin, base, twin),
         effect createRefund(input) {
           if (stripeLivemode(apiKey) === undefined) {
             throw new StripeProviderError({ message: "stripe API key not configured", status: 503, retryable: false })

@@ -93,6 +93,7 @@
     const door = s.me.signedIn ? `Signed in as ${esc(s.me.email)}` : how ? `Signed in as ${esc(inv.email)} with ${esc(how)} · <button type="button" class="plain link" data-act="set" data-path="ui.inviteDoor" data-value="">Not you?</button>` : null;
     const member = s.me.signedIn && [s, ...s.orgs].some((o) => o.org.name === inv.org && !o.org.deleted && o.team.some((m) => m.email === s.me.email && !m.pending));
     if (member) return `<div class="page signin"><h1>You're already in ${esc(inv.org)}</h1>${ui.btn(`Open ${inv.org}`, "org-open", { kind: "primary", data: { name: inv.org } })}</div>`;
+    if (s.me.signedIn && inv.email.toLowerCase() !== s.me.email.toLowerCase()) return `<div class="page signin"><h1>Sign in with the invited email</h1>${ui.btn("Sign out", "account-sign-out")}</div>`;
     return `<div class="page signin"><h1>Join ${esc(inv.org)}</h1>
       <p>${esc(inv.by)} invited you to <strong>${esc(inv.org)}</strong> as ${esc(inv.role)}</p>
       ${door ? `<div class="stack"><div class="row">${ui.dot("ok", "signed in")}<span class="small">${door}</span></div>${ui.btn("Join", "invite-join", { kind: "primary", data: { id } })}</div>` : doors(s, "invite-door", true)}
@@ -106,14 +107,14 @@
   VC.on("invite-join", (el) => {
     const s = VC.state;
     const inv = VC.inviteOf(s, el.dataset.id);
-    if (!inv) return;
+    if (!inv || (s.me.signedIn && inv.email.toLowerCase() !== s.me.email.toLowerCase())) return;
     const who = s.me.signedIn ? { name: s.me.name, email: s.me.email } : { name: inv.name, email: inv.email };
     if (!s.me.signedIn) Object.assign(s.me, { ...who, signedIn: true, staff: false });
     if (s.org.name !== inv.org && s.orgs.some((o) => o.org.name === inv.org)) VC.switchOrg(inv.org);
     s.team = s.team.filter((m) => !(m.pending && m.email === inv.email));
     if (!s.team.some((m) => m.email === who.email)) {
-      s.team.push({ name: who.name, email: who.email, role: inv.role, lastMin: 0 });
-      s.org.seats = s.team.filter((m) => !m.pending && ["Owner", "Admin", "Developer"].includes(m.role)).length;
+      s.team.push({ name: who.name, email: who.email, role: inv.role, seat: crypto.randomUUID(), lastMin: 0 });
+      VC.rosterChanged(s);
       s.audit.unshift({ icon: "team", what: `Accepted the invite as ${inv.role}`, by: who.name, channel: "web", minutesAgo: 0 });
     }
     s.ui.inviteDoor = null;
@@ -155,11 +156,12 @@
     if (key && key.uses < key.limit) key.uses += 1;
     const entry = (what) => ({ icon: "receipt", what, by: me.name, channel: "web", minutesAgo: 0 });
     return {
-      org: { name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), plan: trial ? "Trial" : "No plan yet", seats: 1 }, projects: [], deleted: [], here: null, records: {}, inbox: [], notices: [], ...VC.personal(s),
-      team: [{ name: me.name, email: me.email, role: "Owner", lastMin: 0 }],
+      org: { name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), plan: trial ? "Trial" : "No plan yet" }, projects: [], deleted: [], here: null, records: {}, inbox: [], notices: [], ...VC.personal(s),
+      team: [{ name: me.name, email: me.email, role: "Owner", seat: crypto.randomUUID(), lastMin: 0 }],
       audit: trial ? [...(k ? [entry(`Applied the deal key ${k.code} at sign-up: ${VC.keyTerms({ ...s, billing: b }, k)}`)] : []), entry("Started the trial")] : [],
       billing: { ...b, spentCents: 0, live: {}, liveSecs: {}, capCents: trial ? 5000 : 0, card: null, trial: trial ? { daysLeft: TRIAL.days, creditCents: TRIAL.cents } : null, autoTopUp: { ...b.autoTopUp, on: false }, stop: null, ledger: [],
-        planCents: 0, planIncludedCents: 0, paidFor: 1, keyOff: { provider: 0, markup: 0 }, key: k && { code: k.code, kind: k.kind, percent: k.percent, capCents: k.capCents, label: k.label }, redeemed: k ? [k.code] : [],
+        planCents: 0, planIncludedCents: 0, term: null, checkout: null, planDeclined: false, trialCredit: 0, trialDaysLeft: 0, rosterRevision: 0,
+        keyOff: { provider: 0, markup: 0 }, key: k && { code: k.code, kind: k.kind, percent: k.percent, capCents: k.capCents, label: k.label }, redeemed: k ? [k.code] : [],
         lines: b.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, amount: 0, qty: l.own ? "" : `0 ${l.unit}` })), readings: [], earlier: [], daily: b.daily.map(() => 0), invoices: [], fixed: [] },
     };
   };

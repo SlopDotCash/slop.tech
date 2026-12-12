@@ -1,11 +1,12 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
-import { inCells, scratchDir, sendHttp } from "@vc/harness"
+import { Clock, ProviderInputs, cellName, ids, verifiedFrom, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
+import { inCells, scratchDir, sendHttp, toUtf8Bytes } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/crypto.ts"
 import {
   StripeBilling,
+  BuilderPlanSchema,
   accrueDailyMillicents,
   alertLevel,
   billing,
@@ -37,6 +38,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       secrets: {
         STRIPE_SECRET_KEY: "sk_test_twin",
         STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
+        VC_ORIGIN: "https://staging.slop.tech",
       },
     })
     const org = ids.make("OrgId")
@@ -315,7 +317,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const roster = (revision: number, builders: number, billers: number) => effect {
       const live = try env.at(orgCell)
       return try live.command({
-        kind: "outside", type: "billing.rosterConfirmed", body: { revision, builders, billers },
+        kind: "outside", type: "billing.rosterConfirmed", body: { revision, billers,
+          seats: Array.from({ length: builders }, (_, index) => ({ person: `member${index}`, name: `Builder ${index}`, tenure: `member${index}/${Math.min(3, revision)}` })) },
         id: `roster/${revision}`, receipt: `roster/${revision}`,
       })
     }
@@ -339,8 +342,76 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const stopped = try walletAt(33 * day + 1000)
     try Effect.try(() => assert.deepStrictEqual([lastHour.emptyHours, lastHour.productionUp, stopped.emptyHours, stopped.productionUp], [71, true, 72, false]))
 
-    const plan = { orgId: org, builders: 3, attempt: ids.make("IdemKey") }
+    effect function planFrame() {
+      try env.settle()
+      const live = try env.at(orgCell)
+      const frames = try (live.watch("billing", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      return try Schema.decodeUnknownEffect(BuilderPlanSchema)(frames[0]?.rows?.find(Schema.is(BuilderPlanSchema)))
+    }
+    effect function confirmPlan(tool: "billing_approvePlan" | "billing_stopRenewal", input: unknown) {
+      const live = try env.at(orgCell)
+      const order = { kind: "tool" as const, tool, input, idem: ids.make("IdemKey") }
+      const challenge = try live.command({ ...order, acting: owner })
+      const ask = challenge.kind === "refused" && challenge.why.kind === "NeedsBrowser"
+        ? ids.parse("AskId", challenge.why.url.split("?")[0]?.split("/").at(-1)) : undefined
+      if (!ask) return try die(new Error("No subscription approval challenge"))
+      const passkey = { ask, at: try env.clock.now }
+      const acting = { ...owner, principal: verifiedFrom({ kind: "session", via: "web", person: ownerPerson, passkey }) }
+      const accepted = try live.command({ ...order, acting })
+      const repeated = try live.command({ ...order, acting })
+      try Effect.try(() => assert.deepStrictEqual([accepted.kind, repeated.kind], ["done", "done"]))
+    }
+    effect function approve(revision: number, builders: number, amount: number, credit: number) {
+      try roster(revision, builders, 1)
+      const live = try env.at(orgCell)
+      const before = try wallet(orgCell, owner)
+      const request = try live.command({ kind: "tool", tool: "billing_quotePlan", acting: owner, input: { org, revision }, idem: ids.make("IdemKey") })
+      const preview = try planFrame()
+      const quote = preview.quote
+      if (!quote) return try die(new Error(`No quote in ${preview.phase}`))
+      try confirmPlan("billing_approvePlan", { org, revision, ...quote })
+      const snapshot = try planFrame()
+      const after = try wallet(orgCell, owner)
+      try Effect.try(() => {
+        assert.strictEqual(request.kind, "done")
+        assert.deepStrictEqual([quote.amount, quote.credit, quote.builders], [amount, credit, builders])
+        assert.deepStrictEqual(after, before)
+        assert.strictEqual(snapshot.phase, before.paidFor === 0 ? "checkout" : "pending")
+      })
+      const attempt = ids.parse("IdemKey", quote.quoteId)
+      if (!attempt) return try die(new Error("Missing checkout attempt"))
+      return { orgId: org, builders, attempt, prorationDate: Math.floor((quote.expiresAt - 300_000) / 1000) }
+    }
     const staging = { VC_ORIGIN: "https://staging.slop.tech", STRIPE_SECRET_KEY: "sk_test_twin" }
+    const planInputs = { secrets: { ...staging, STRIPE_WEBHOOK_SECRET: testWebhookSecret }, endpoints: twins.endpoints }
+    const headers = { authorization: `Bearer ${staging.STRIPE_SECRET_KEY}`, "content-type": "application/x-www-form-urlencoded" }
+    effect function deliver(type: string, object: unknown, id: string) {
+      const created = Math.floor((try env.clock.now) / 1000)
+      const raw = JSON.stringify({ id, type, created, livemode: false, data: { object } })
+      const signature = try promise(() => signStripePayload(testWebhookSecret, created, raw))
+      const delivery = try (env.receiveWebhook("stripe", makeHeaders({ "stripe-signature": signature }), raw)
+        |> Effect.provideService(%, ProviderInputs, planInputs)
+        |> Effect.provideService(%, Clock, env.clock))
+      try Effect.try(() => assert.deepStrictEqual([delivery.status, delivery.accepted], [200, 1]))
+    }
+    const abandoned = try approve(4, 3, 7500, 1500)
+    const open = try (effect {
+      const stripe = try StripeBilling
+      return try stripe.createPlanCheckoutSession(abandoned)
+    } |> Effect.provide(%, stripeBillingLayer(staging, twins.endpoints)))
+    const expiredSession = try promise(() => sendHttp("POST", `${twins.endpoints.stripe}/v1/checkout/sessions/${open.id}/expire`, { headers }))
+    try env.advance(31_000)
+    const expiredWithoutNotice = try planFrame()
+    try Effect.try(() => assert.strictEqual(expiredWithoutNotice.phase, "failed"))
+    try deliver("checkout.session.expired", expiredSession.json, "evt_plan_expired")
+    const released = try planFrame()
+    const plan = try approve(4, 3, 7500, 1500)
+    try deliver("checkout.session.expired", expiredSession.json, "evt_old_expiry")
+    const reopened = try planFrame()
+    try Effect.try(() => {
+      assert.notStrictEqual(abandoned.attempt, plan.attempt)
+      assert.deepStrictEqual([released.phase, reopened.phase, reopened.quote?.quoteId], ["failed", "checkout", plan.attempt])
+    })
     const disabled = try (effect {
       const stripe = try StripeBilling
       return try Effect.result(stripe.createPlanCheckoutSession(plan))
@@ -361,13 +432,17 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const base = twins.endpoints.stripe
       const capture = try promise(() => sendHttp("GET", `${base.replace(/\/stripe$/, "")}/__control/requests?method=POST&path=/stripe/v1/checkout/sessions`))
       const log = try Schema.decodeUnknownEffect(Schema.Struct({
-        requests: Schema.Array(Schema.Struct({ body: Schema.Record(Schema.String, Schema.String) })),
+        requests: Schema.Array(Schema.Struct({ path: Schema.String, body: Schema.optional(Schema.Record(Schema.String, Schema.String)) })),
       }))(capture.json)
-      const form = log.requests.find((item) => item.body["client_reference_id"] === plan.attempt)?.body
+      const form = log.requests.find((item) => item.path === "/stripe/v1/checkout/sessions" && item.body?.["client_reference_id"] === plan.attempt)?.body
+      const lookup = { ...plan, createdAfter: subscription.expiresAt - 86400 }
+      const reopenedSession = try stripe.recoverPlanCheckout(lookup)
+      const absentSession = try stripe.recoverPlanCheckout({ ...lookup, attempt: ids.make("IdemKey") })
       try Effect.try(() => {
         assert.strictEqual(disabled._tag === "Failure" && disabled.failure.status, 503)
         assert.strictEqual(invalid._tag === "Failure" && invalid.failure.status, 400)
         assert.deepStrictEqual(replay, subscription)
+        assert.deepStrictEqual([reopenedSession, absentSession], [subscription, undefined])
         assert.strictEqual(conflict._tag, "Failure")
         assert.notStrictEqual(subscription.id, sess.id)
         assert.strictEqual(form?.["line_items[0][price_data][recurring][interval]"], "month")
@@ -391,11 +466,331 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         payment_intent: Schema.Null,
       }))(session.json)
       const invoices = try stripe.listInvoices(receipt.customer)
+      const settledSession = try stripe.recoverPlanCheckout(lookup)
       try Effect.try(() => {
+        assert.deepStrictEqual(settledSession, { id: subscription.id, status: "paid", invoice: receipt.invoice })
         assert.strictEqual(paid.status, 303)
         assert.deepStrictEqual(invoices.map((invoice) => [invoice.id, invoice.status, invoice.amount_paid]), [
           [receipt.invoice, "paid", 7500],
         ])
+      })
+      const first = try stripe.retrievePlanInvoice(receipt.invoice)
+      const timestamp = Math.floor((try env.clock.now) / 1000)
+      const notice = {
+        id: "evt_new_plan", type: "invoice.paid", created: timestamp, livemode: false,
+        data: { object: {
+          object: "invoice", id: receipt.invoice, customer: receipt.customer, billing_reason: "subscription_create",
+          currency: "usd", livemode: false, status: "paid", amount_paid: 7500,
+          parent: { type: "subscription_details", subscription_details: {
+            subscription: receipt.subscription, metadata: { orgId: org, attempt: plan.attempt, builders: String(plan.builders), purpose: "slop-builder-plan" },
+          } },
+        } },
+      }
+      effect function verifiedInvoice(payload: unknown, secrets: Readonly<Record<string, string>> = planInputs.secrets) {
+        const raw = JSON.stringify(payload)
+        const now = Math.floor((try env.clock.now) / 1000)
+        const signature = try promise(() => signStripePayload(testWebhookSecret, now, raw))
+        return try (billing.webhooks[0].verify(makeHeaders({ "stripe-signature": signature }), toUtf8Bytes(raw))
+          |> Effect.provideService(%, ProviderInputs, { ...planInputs, secrets })
+          |> Effect.provideService(%, Clock, env.clock))
+      }
+      const rawInvoice = JSON.stringify(notice)
+      const signed = try promise(() => signStripePayload(testWebhookSecret, timestamp, rawInvoice))
+      try promise(() => sendHttp("POST", `${base}/__control/fail`, { body: { route: `invoices/${receipt.invoice}`, status: 503 } }))
+      const unavailable = try (env.receiveWebhook("stripe", makeHeaders({ "stripe-signature": signed }), rawInvoice)
+        |> Effect.provideService(%, ProviderInputs, planInputs)
+        |> Effect.provideService(%, Clock, env.clock))
+      const verified = try verifiedInvoice(notice)
+      const duplicate = try verifiedInvoice({ ...notice, id: "evt_repeated_plan" })
+      const unrelated = try verifiedInvoice({ ...notice, data: { object: { ...notice.data.object, parent: null } } })
+      const mismatched = try verifiedInvoice({ ...notice, data: { object: { ...notice.data.object, customer: "cus_wrong" } } })
+      const live = try verifiedInvoice({ ...notice, livemode: true, data: { object: { ...notice.data.object, livemode: true } } },
+        { ...planInputs.secrets, STRIPE_SECRET_KEY: "rk_live_disabled" })
+      try Effect.try(() => {
+        assert.deepStrictEqual([unavailable.status, unavailable.accepted], [503, 0])
+        assert.deepStrictEqual(verified, [{
+          cell: orgCell, type: "stripe.plan_invoice", body: first, receipt: `stripe:plan:${receipt.subscription}:${receipt.invoice}`,
+        }])
+        assert.deepStrictEqual(duplicate, verified)
+        assert.deepStrictEqual([unrelated, mismatched, live], [[], [], []])
+      })
+      const seats = {
+        orgId: org, subscription: first.subscription, item: first.item, price: first.price, periodEnd: first.periodEnd,
+        previousBuilders: first.builders, builders: first.builders + 1, prorationDate: (first.periodStart + first.periodEnd) / 2,
+      }
+      effect function deliverInvoice(invoice: typeof first, eventId: string) {
+        try deliver("invoice.paid", {
+          ...notice.data.object, id: invoice.invoice, billing_reason: invoice.reason, amount_paid: invoice.amount,
+        }, eventId)
+      }
+      try env.crash(orgCell)
+      try env.at(orgCell)
+      try env.advance(31_000)
+      const withoutNotice = try wallet(orgCell, owner)
+      try Effect.try(() => assert.deepStrictEqual([withoutNotice.paidFor, withoutNotice.included], [3, 1500]))
+      try deliverInvoice(first, "evt_original_plan")
+      try env.crash(orgCell)
+      try deliverInvoice(first, "evt_duplicate_plan")
+      const credited = try wallet(orgCell, owner)
+      try Effect.try(() => assert.deepStrictEqual([credited.balance, credited.paidFor, credited.included], [replayed.balance, 3, 1500]))
+      try env.setClock(seats.prorationDate * 1000)
+      const amount = try stripe.previewPlanChange(seats)
+      const additionOrder = try approve(5, 4, 1250, 250)
+      const approval = { ...seats, amount, attempt: additionOrder.attempt, prorationDate: additionOrder.prorationDate }
+      try Effect.try(() => assert.isAtLeast(approval.prorationDate, seats.prorationDate))
+      const wrongOrg = try Effect.result(stripe.applyPlanChange({ ...approval, orgId: ids.make("OrgId") }))
+      const changed = try Effect.result(stripe.applyPlanChange({ ...approval, amount: amount - 1 }))
+      const added = try stripe.applyPlanChange(approval)
+      const retried = try stripe.applyPlanChange(approval)
+      const paidChange = try stripe.recoverPlanChange(approval)
+      try Effect.try(() => assert.deepStrictEqual(paidChange, added))
+      const addition = try stripe.retrievePlanInvoice(added.invoice)
+      try env.advance(31_000)
+      const beforeUpgradeNotice = try wallet(orgCell, owner)
+      try Effect.try(() => assert.deepStrictEqual([beforeUpgradeNotice.paidFor, beforeUpgradeNotice.included], [4, 1750]))
+      try deliverInvoice(addition, "evt_mid_month")
+      try deliverInvoice(addition, "evt_mid_month_again")
+      const upgraded = try wallet(orgCell, owner)
+      try Effect.try(() => assert.deepStrictEqual([upgraded.paidFor, upgraded.included, upgraded.balance], [4, 1750, credited.balance]))
+      effect function dispute(body: Record<string, string>, type: string, id: string) {
+        const response = try promise(() => sendHttp("POST", `${base}/__control/dispute`, { body }))
+        const result = try Schema.decodeUnknownEffect(Schema.Struct({ dispute: Schema.Record(Schema.String, Schema.Unknown) }))(response.json)
+        try deliver(type, result.dispute, id)
+        return try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.NonEmptyString }))(result.dispute)
+      }
+      const challenged = try dispute({ payment_intent: addition.paymentIntent }, "charge.dispute.created", "evt_challenge")
+      try env.crash(orgCell)
+      try dispute({ dispute: challenged.id, status: "under_review" }, "charge.dispute.updated", "evt_challenge_again")
+      const heldPlan = try planFrame()
+      const disputedWallet = try wallet(orgCell, owner)
+      const afterHold = try promise(() => sendHttp("GET", `${base}/v1/subscriptions/${first.subscription}`, { headers }))
+      try Schema.decodeUnknownEffect(Schema.Struct({
+        items: Schema.Struct({ data: Schema.Tuple([Schema.Struct({ quantity: Schema.Literal(3) })]) }),
+      }))(afterHold.json)
+      try Effect.try(() => {
+        assert.deepStrictEqual([heldPlan.adjustment, heldPlan.seats.map((seat) => seat.covered)], ["dispute", [true, true, true, false]])
+        assert.deepStrictEqual([heldPlan.renewing, heldPlan.seats[3]?.exclusion], [3, "disputed"])
+        assert.deepStrictEqual(disputedWallet, { ...upgraded, included: 1500, heldIncluded: 250 })
+      })
+      try dispute({ dispute: challenged.id, status: "won" }, "charge.dispute.closed", "evt_challenge_won")
+      const vindicated = try wallet(orgCell, owner)
+      const resumedSeats = try planFrame()
+      try Effect.try(() => {
+        assert.deepStrictEqual(vindicated, upgraded)
+        assert.deepStrictEqual(resumedSeats.seats.map((seat) => seat.covered), [true, true, true, true])
+        assert.deepStrictEqual([resumedSeats.renewing, resumedSeats.seats[3]?.exclusion], [3, "restored"])
+      })
+      const drop = { ...seats, previousBuilders: 3, builders: 2, attempt: ids.make("IdemKey") }
+      try roster(6, 2, 1)
+      const reduced = try planFrame()
+      try Effect.try(() => assert.deepStrictEqual([reduced.renewing, reduced.phase], [2, "ready"]))
+      try stripe.reducePlanSeats(drop)
+      try stripe.reducePlanSeats(drop)
+      const cycle = try promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription: first.subscription } }))
+      const next = try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ invoice: Schema.NonEmptyString })]) }))(cycle.json)
+      const renewal = try stripe.retrievePlanInvoice(next.processed[0].invoice)
+      try env.setClock(renewal.periodStart * 1000)
+      const expired = try wallet(orgCell, owner)
+      try env.advance(31_000)
+      const automatic = try wallet(orgCell, owner)
+      try Effect.try(() => assert.deepStrictEqual([automatic.paidFor, automatic.included], [2, 1000]))
+      try deliverInvoice(renewal, "evt_renewal")
+      const renewed = try wallet(orgCell, owner)
+      try Effect.try(() => assert.deepStrictEqual(
+        [expired.included, expired.paidFor, renewed.included, renewed.paidFor, renewed.balance], [0, 0, 1000, 2, credited.balance],
+      ))
+      const stale = try Effect.result(stripe.applyPlanChange(approval))
+      const charges = try stripe.listInvoices(first.customer)
+      try Effect.try(() => {
+        assert.deepStrictEqual([first.reason, first.checkout, first.orgId, first.attempt, first.builders, first.amount, first.paid],
+          ["subscription_create", subscription.id, org, plan.attempt, 3, 7500, true])
+        assert.deepStrictEqual([wrongOrg._tag, changed._tag, stale._tag, added.pending], ["Failure", "Failure", "Failure", false])
+        assert.deepStrictEqual(retried, added)
+        assert.deepStrictEqual([addition.reason, addition.previousBuilders, addition.builders, addition.periodStart, addition.amount],
+          ["subscription_update", 3, 4, approval.prorationDate, 1250])
+        assert.deepStrictEqual([renewal.reason, renewal.builders, renewal.amount, renewal.periodStart, charges.length],
+          ["subscription_cycle", 2, 5000, first.periodEnd, 3])
+      })
+      const badCard = try promise(() => sendHttp("POST", `${base}/v1/payment_methods/pm_card_chargeCustomerFail/attach`, { headers, raw: `customer=${first.customer}` }))
+      const attached = try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.NonEmptyString }))(badCard.json)
+      try promise(() => sendHttp("POST", `${base}/v1/subscriptions/${first.subscription}`, { headers, raw: `default_payment_method=${attached.id}` }))
+      const missed = try promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription: first.subscription } }))
+      const due = try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({
+        invoice: Schema.NonEmptyString, status: Schema.Literal("past_due"),
+      })]) }))(missed.json)
+      const openInvoice = try promise(() => sendHttp("GET", `${base}/v1/invoices/${due.processed[0].invoice}`, { headers }))
+      try env.setClock(renewal.periodEnd * 1000)
+      try deliver("invoice.payment_failed", openInvoice.json, "evt_unpaid_renewal")
+      try env.crash(orgCell)
+      try deliver("invoice.payment_action_required", openInvoice.json, "evt_renewal_action")
+      const paused = try wallet(orgCell, owner)
+      const pausedPlan = try planFrame()
+      try Effect.try(() => {
+        assert.deepStrictEqual([paused.planDeclined, paused.buildsPaused, paused.paidFor, paused.included, paused.balance],
+          [true, true, 0, 0, credited.balance])
+        assert.deepStrictEqual([pausedPlan.phase, pausedPlan.quote, pausedPlan.seats.some((seat) => seat.covered)], ["pending", undefined, false])
+      })
+      const following = try promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription: first.subscription } }))
+      const later = try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({
+        invoice: Schema.NonEmptyString, status: Schema.Literal("past_due"),
+      })]) }))(following.json)
+      const previous = try Schema.decodeUnknownEffect(Schema.Struct({ lines: Schema.Struct({ data: Schema.Array(Schema.Struct({
+        period: Schema.Struct({ end: Schema.Int }),
+      })) }) }))(openInvoice.json)
+      const retryStart = previous.lines.data[0].period.end
+      try env.setClock(retryStart * 1000)
+      const laterBill = try promise(() => sendHttp("GET", `${base}/v1/invoices/${later.processed[0].invoice}`, { headers }))
+      try deliver("invoice.payment_failed", laterBill.json, "evt_repeat_decline")
+      const retryPayment = (try planFrame()).paymentUrl
+      try Effect.try(() => assert.notStrictEqual(retryPayment, pausedPlan.paymentUrl))
+      if (!retryPayment) return try die(new Error("Missing renewal payment link"))
+      const settled = try promise(() => sendHttp("POST", retryPayment, {
+        headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
+      }))
+      const restoredTerm = try stripe.retrievePlanInvoice(later.processed[0].invoice)
+      try deliverInvoice(restoredTerm, "evt_retry_renewal")
+      try deliverInvoice(restoredTerm, "evt_retry_renewal_again")
+      const staleFailure = try verifiedInvoice({ ...notice, type: "invoice.payment_failed", data: { object: openInvoice.json } })
+      const paidAgain = try wallet(orgCell, owner)
+      const resumedPlan = try planFrame()
+      try Effect.try(() => {
+        assert.deepStrictEqual([settled.status, staleFailure, resumedPlan.paymentUrl, paidAgain.planDeclined, paidAgain.buildsPaused], [200, [], undefined, false, false])
+        assert.deepStrictEqual([paidAgain.paidFor, paidAgain.included, paidAgain.balance, restoredTerm.periodStart], [2, 1000, credited.balance, retryStart])
+      })
+      try promise(() => sendHttp("POST", `${base}/v1/subscriptions/${first.subscription}`, { headers, raw: `default_payment_method=${attached.id}` }))
+      const canceledOrder = try approve(7, 3, planPrice, 500)
+      const declinedChange = {
+        ...seats, previousBuilders: restoredTerm.builders, builders: 3, periodEnd: restoredTerm.periodEnd, prorationDate: canceledOrder.prorationDate,
+        amount: planPrice, attempt: canceledOrder.attempt,
+      }
+      const incomplete = try stripe.applyPlanChange(declinedChange)
+      const voided = try promise(() => sendHttp("POST", `${base}/v1/invoices/${incomplete.invoice}/void`, { headers }))
+      try deliver("invoice.voided", voided.json, "evt_invoice_voided")
+      const cleared = try promise(() => sendHttp("GET", `${base}/v1/subscriptions/${first.subscription}`, { headers }))
+      try deliver("customer.subscription.pending_update_expired", cleared.json, "evt_update_expired")
+      const stillCovered = try wallet(orgCell, owner)
+      const afterVoid = try planFrame()
+      try Effect.try(() => assert.deepStrictEqual([stillCovered.paidFor, stillCovered.included, afterVoid.paymentUrl], [2, 1000, undefined]))
+      const retryOrder = try approve(7, 3, planPrice, 500)
+      const more = { ...declinedChange, attempt: retryOrder.attempt, prorationDate: retryOrder.prorationDate }
+      const pending = try stripe.applyPlanChange(more)
+      const stillPending = try stripe.applyPlanChange(more)
+      const recoveredChange = try stripe.recoverPlanChange(more)
+      try Effect.try(() => assert.deepStrictEqual(recoveredChange, pending))
+      const unpaid = try Effect.result(stripe.retrievePlanInvoice(pending.invoice))
+      const pendingPlan = try planFrame()
+      const paymentUrl = pendingPlan.paymentUrl
+      if (!paymentUrl || paymentUrl !== pending.paymentUrl) return try die(new Error("Missing invoice payment link"))
+      const completed = try promise(() => sendHttp("POST", paymentUrl, {
+        headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
+      }))
+      try Effect.try(() => assert.strictEqual(completed.status, 200))
+      const recovered = try stripe.retrievePlanInvoice(pending.invoice)
+      try deliverInvoice(recovered, "evt_card_updated")
+      const afterPayment = try planFrame()
+      try Effect.try(() => assert.deepStrictEqual([afterPayment.renewing, afterPayment.paymentUrl], [3, undefined]))
+      const beforeStop = try wallet(orgCell, owner)
+      try confirmPlan("billing_stopRenewal", { org, revision: 7, periodEnd: restoredTerm.periodEnd * 1000, renewing: 3 })
+      const stoppedPlan = try planFrame()
+      const stopped = try promise(() => sendHttp("GET", `${base}/v1/subscriptions/${first.subscription}`, { headers }))
+      try Schema.decodeUnknownEffect(Schema.Struct({ cancel_at_period_end: Schema.Literal(true) }))(stopped.json)
+      const afterStop = try wallet(orgCell, owner)
+      try Effect.try(() => {
+        assert.deepStrictEqual(afterStop, beforeStop)
+        assert.deepStrictEqual([stoppedPlan.phase, stoppedPlan.renewing, stoppedPlan.seats.filter((s) => s.covered).length], ["ending", 0, 3])
+      })
+      effect function subscriptionRefund(amount: number, id: string) {
+        try stripe.createRefund({ paymentIntent: recovered.paymentIntent, amount, idempotencyKey: `refund:${recovered.paymentIntent}:${id}` })
+        const response = try promise(() => sendHttp("GET", `${base}/v1/payment_intents/${recovered.paymentIntent}?expand[]=latest_charge`, { headers }))
+        const intent = try Schema.decodeUnknownEffect(Schema.Struct({ latest_charge: Schema.Unknown }))(response.json)
+        try deliver("charge.refunded", intent.latest_charge, id)
+        try deliver("charge.refunded", intent.latest_charge, `${id}_repeated`)
+      }
+      try subscriptionRefund(100, "evt_partial")
+      const flagged = try planFrame()
+      const partialWallet = try wallet(orgCell, owner)
+      try Effect.try(() => {
+        assert.strictEqual(flagged.adjustment, "review")
+        assert.deepStrictEqual(partialWallet, beforeStop)
+      })
+      try subscriptionRefund(recovered.amount - 100, "evt_complete")
+      const reversed = try planFrame()
+      const reversalWallet = try wallet(orgCell, owner)
+      try Effect.try(() => {
+        assert.deepStrictEqual([reversed.adjustment, reversed.seats.map((seat) => seat.covered)], ["reversed", [true, true, false]])
+        assert.deepStrictEqual(reversalWallet, { ...beforeStop, included: 1000 })
+      })
+      const refunded = try Effect.result(stripe.retrievePlanInvoice(pending.invoice))
+      try roster(8, 0, 1)
+      const ending = try planFrame()
+      try Effect.try(() => assert.deepStrictEqual([ending.phase, ending.renewing, ending.endingAt], ["ending", 0, restoredTerm.periodEnd * 1000]))
+      try stripe.reducePlanSeats({ ...more, previousBuilders: recovered.builders, builders: 0, attempt: ids.make("IdemKey") })
+      const canceled = try promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription: first.subscription } }))
+      const last = try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ status: Schema.String })]) }))(canceled.json)
+      const terminal = try promise(() => sendHttp("GET", `${base}/v1/subscriptions/${first.subscription}`, { headers }))
+      try deliver("customer.subscription.deleted", terminal.json, "evt_end_plan")
+      try roster(9, 1, 1)
+      const beforeExpiry = try planFrame()
+      try env.setClock(restoredTerm.periodEnd * 1000)
+      const restartedOrder = try approve(9, 1, planPrice, 500)
+      try deliver("customer.subscription.deleted", terminal.json, "evt_old_end_plan")
+      const freshPlan = try planFrame()
+      try Effect.try(() => {
+        assert.deepStrictEqual([beforeExpiry.phase, freshPlan.phase, freshPlan.quote?.quoteId], ["ending", "checkout", restartedOrder.attempt])
+        assert.deepStrictEqual(stillPending, pending)
+        assert.deepStrictEqual([pending.pending, unpaid._tag, recovered.builders, recovered.amount, refunded._tag, last.processed[0].status],
+          [true, "Failure", 3, planPrice, "Failure", "canceled"])
+      })
+      const restart = try stripe.createPlanCheckoutSession(restartedOrder)
+      try promise(() => sendHttp("POST", restart.url, {
+        headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
+      }))
+      const started = try promise(() => sendHttp("GET", `${base}/v1/checkout/sessions/${restart.id}`, { headers }))
+      const restartReceipt = try Schema.decodeUnknownEffect(Schema.Struct({ invoice: Schema.NonEmptyString }))(started.json)
+      const original = try stripe.retrievePlanInvoice(restartReceipt.invoice)
+      effect function rollPast(invoice: typeof original, count: number) {
+        const response = try promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription: invoice.subscription } }))
+        const processed = try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ invoice: Schema.NonEmptyString })]) }))(response.json)
+        const currentTerm = try stripe.retrievePlanInvoice(processed.processed[0].invoice)
+        const historical = try stripe.retrievePlanInvoice(invoice.invoice)
+        try env.setClock(currentTerm.periodStart * 1000)
+        const elapsed = try wallet(orgCell, owner)
+        try env.advance(31_000)
+        const current = try wallet(orgCell, owner)
+        try Effect.try(() => {
+          assert.deepStrictEqual(historical, { ...invoice, elapsed: true })
+          assert.deepStrictEqual([elapsed.paidFor, elapsed.included, elapsed.paidThroughMs], [0, 0, invoice.periodEnd * 1000])
+          assert.deepStrictEqual([current.paidFor, current.included, current.paidThroughMs], [count, count * 500, currentTerm.periodEnd * 1000])
+        })
+        return currentTerm
+      }
+      const nextPaid = try rollPast(original, 1)
+      try env.setClock((nextPaid.periodStart + nextPaid.periodEnd) * 500)
+      const lateOrder = try approve(10, 2, 1250, 250)
+      const lateChange = {
+        ...lateOrder, item: original.item, price: original.price, subscription: original.subscription,
+        previousBuilders: 1, amount: 1250, periodEnd: nextPaid.periodEnd,
+      }
+      const updatedSeats = try stripe.applyPlanChange(lateChange)
+      const lateInvoice = try stripe.retrievePlanInvoice(updatedSeats.invoice)
+      const again = try rollPast(lateInvoice, 2)
+      const foundChange = try stripe.recoverPlanChange(lateChange)
+      try Effect.try(() => assert.deepStrictEqual(foundChange, updatedSeats))
+      try reading(replacement, 6, 7200)
+      const partlyUsed = try wallet(orgCell, owner)
+      const finalChallenge = try dispute({ payment_intent: again.paymentIntent }, "charge.dispute.created", "evt_final_challenge")
+      const limited = try wallet(orgCell, owner)
+      const noRenewal = try planFrame()
+      try env.crash(orgCell)
+      try dispute({ dispute: finalChallenge.id, status: "lost" }, "charge.dispute.closed", "evt_final_loss")
+      const forfeited = try wallet(orgCell, owner)
+      const terminated = try promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription: again.subscription } }))
+      try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ status: Schema.Literal("canceled") })]) }))(terminated.json)
+      try Effect.try(() => {
+        assert.deepStrictEqual([partlyUsed.included, partlyUsed.balance], [990, credited.balance])
+        assert.deepStrictEqual(limited, { ...partlyUsed, included: 0, heldIncluded: 990 })
+        assert.deepStrictEqual([noRenewal.phase, noRenewal.renewing, noRenewal.seats[0]?.covered], ["ending", 0, false])
+        assert.deepStrictEqual(forfeited, { ...limited, heldIncluded: 0 })
       })
       const pi = try stripe.chargePaymentIntent({
         customer: cust.id,
@@ -431,7 +826,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const legacyTopUp = try promise(() => Promise.resolve(driver.receive?.("w2", { type: "topUp", amount: 1000 }, "Owner")))
     const afterLegacyTopUp = try promise(() => Promise.resolve(driver.observe("w2")))
     const seats = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "changeSeats", builders: plan.builders, billers: 2 }, "Staff")))
-    const d7 = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "payPlan" }, "Owner")))
+    const d7 = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "payPlan", paidSeats: plan.builders, amount: 7500, termEnd: 2 }, "Staff")))
     const obs2 = try promise(() => Promise.resolve(driver.observe("w2")))
     const sorted = sortLowestMarginFirst([{ id: "paid", wallet: obs2 }, { id: "trial", wallet: obs1 }])
 

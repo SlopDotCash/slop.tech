@@ -220,6 +220,32 @@ const JOURNEYS = [
       return names.includes("weather.md");
     });
     if (!directCarryOk) throw new Error("signed-in home dropped attachment did not carry into chat");
+    at("the first month needs a passkey and payment");
+    await nav("usage");
+    await press("Get Builder quote");
+    await press("Add a passkey to approve this");
+    if (await has('[data-act="builder-pay"]')) throw new Error("enrollment approved the price");
+    await press("Approve $25.00 with passkey");
+    await expect('.dialog [data-act="builder-pay"]');
+    if (!await page.evaluate(() => !VC.state.billing.term && !VC.state.billing.card && VC.wallet(VC.state).included === 0)) throw new Error("approval alone activated the subscription");
+    await press("Cancel checkout");
+    await see("Trial credit", "Get Builder quote");
+    await press("Add a card");
+    await press("Approve $25.00 with passkey");
+    await press("Simulate payment of $25.00");
+    await see("Currently renewing · 1", "Paid wallet balance", "Shared infrastructure credit left");
+    if (await has('[aria-label="Trial"]') || !await page.evaluate(() => {
+      const w = VC.wallet(VC.state);
+      return w.balance === 0 && w.included === 500 && w.trialLeft > 0 && VC.bill(VC.state).plan === 2500;
+    })) throw new Error("paid, trial and included funds were mixed");
+    at("a replacement card alone cannot reactivate a declined subscription");
+    await demo("decline-plan");
+    await press("Replace");
+    await press("Add the new card");
+    if (await page.evaluate(() => VC.canGenerate(VC.state) || VC.wallet(VC.state).included > VC.wallet(VC.state).used)) throw new Error("changing a card restored access or credit without payment");
+    await press("Pay plan on Stripe");
+    await press("Simulate payment of $25.00");
+    if (!await page.evaluate(() => VC.canGenerate(VC.state) && VC.wallet(VC.state).included === 500 && VC.bill(VC.state).plan === 2500)) throw new Error("the original invoice was not restored exactly once");
   }],
   ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect }) => {
     at("close the laptop mid-task"); await demo("sleep"); await thread("t1"); await see("Claude Code · MacBook Pro", "asleep");
@@ -296,6 +322,46 @@ const JOURNEYS = [
     at("add $25 with a passkey"); await press("Add $25"); await passkey(); await toast("production is back");
     if (await has(".banner")) throw new Error("the banner stayed");
     at("builds resume at once"); if (await page.evaluate(() => VC.state.threads.some((t) => t.capPaused) || [...document.querySelectorAll("#app button")].some((b) => { const m = b.innerText.match(/^Raise to \$(\d+)/); return m && Number(m[1]) * 100 <= VC.state.billing.capCents; }))) throw new Error("a thread is still paused, or a raise is not above the cap");
+    at("a midterm builder cannot generate before payment");
+    const ana = async (from, to) => {
+      await nav("team");
+      await tap(`[aria-label="Ana Souza, ${from}"]`);
+      await tap(`[data-act="set-role"][data-role="${to}"]`);
+      if (to === "Billing") await press("Make Billing", dialog());
+      await nav("usage");
+    };
+    const seat = () => page.evaluate(() => {
+      const s = VC.state;
+      const m = s.team.find((x) => x.name === "Ana Souza");
+      const w = VC.wallet(s);
+      return { ana: VC.covered(s, m), owner: VC.canGenerate(s), amount: VC.bill(s).plan, included: w.included, balance: w.balance, entries: s.billing.ledger.length, end: s.billing.term.end };
+    });
+    await ana("Billing", "Developer");
+    const before = await seat();
+    if (before.ana || !before.owner || before.included !== 1500 || before.amount !== 7500) throw new Error("the roster changed paid access");
+    await press("Review prorated price");
+    await press("Approve $12.50 with passkey");
+    await page.keyboard.press("Escape");
+    await see("Open Stripe Checkout");
+    if (JSON.stringify(await seat()) !== JSON.stringify(before)) throw new Error("passkey approval changed funds or access");
+    at("an old checkout cannot grant a replacement seat");
+    await ana("Developer", "Billing");
+    await ana("Billing", "Developer");
+    await press("Open Stripe Checkout");
+    if (await has('[data-act="builder-pay"]')) throw new Error("the stale checkout still accepts payment");
+    await press("Cancel checkout");
+    at("half a month adds one seat and $2.50 without changing the term or wallet");
+    await press("Review prorated price");
+    await passkey();
+    await press("Simulate payment of $12.50");
+    const after = await seat();
+    if (JSON.stringify(after) !== JSON.stringify({ ...before, ana: true, amount: 8750, included: 1750 })) throw new Error("the prorated payment changed the wallet, term or wrong seats");
+    await see("Currently renewing · 4", "$100.00/mo");
+    await ana("Developer", "Billing");
+    await see("Currently renewing · 3", "$75.00/mo");
+    await ana("Billing", "Developer");
+    if ((await seat()).ana) throw new Error("a returning builder inherited a previous grant");
+    await see("Review prorated price");
   }],
   ["A deal key", "usage", async ({ at, press, toast, see, fill, tap, visible }) => {
     at("open the deal key field"); await press("Have a deal key?"); await fill("#usage-key", "VC-LAUNCH-50"); await press("Apply"); await toast("50%");

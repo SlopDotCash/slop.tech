@@ -657,7 +657,7 @@ pure val acceptBillingEmptyWalletProjects: W::Wire = {
 }
 pure val acceptBillingFillWalletProjects: W::Wire = {
   name: "billingFillWalletProjects", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "makeOrganization"),
   to: "projects", does: "fillWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingStopProdProjects: W::Wire = {

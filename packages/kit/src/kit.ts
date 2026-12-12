@@ -188,6 +188,7 @@ type ListenerEvents<Ev, Detail> = ReadonlyArray<{ readonly key?: InstanceKey; re
 
 export interface Listener<Ev, By, Detail, Outside> {
   readonly type: string
+  readonly recoveredBy?: string
   readonly decode: Schema.Schema<Outside>
   readonly snapshotRevision?: (o: Outside) => number
   /** @throws {never} */ readonly event: (o: Outside, key: InstanceKey) => ListenerEvents<Ev, Detail> | Effect.Effect<ListenerEvents<Ev, Detail>, never, CellStore>
@@ -277,7 +278,11 @@ export interface JobPreparation<Ev, Proof> {
 }
 
 export type JobPlan = { readonly kind: "skip" } | { readonly kind: "run"; readonly input: unknown }
-export type JobOutcome<Ev> = ReadonlyArray<Ev> | { readonly events: ReadonlyArray<Ev>; readonly result: unknown }
+export type JobOutcome<Ev> = ReadonlyArray<Ev> | {
+  readonly events: ReadonlyArray<Ev>
+  readonly result: unknown
+  readonly receipt?: { readonly type: string; readonly body: unknown; readonly receipt: string }
+}
 export type JobCompletion<Ev> = void | { readonly kind: "stale" } | {
   readonly kind: "accepted"
   readonly detail: unknown
@@ -315,7 +320,7 @@ export interface AreaModule<Name extends string> {
   readonly emits: ReadonlyArray<EmitRule<any, any, any>>
   readonly accepts: ReadonlyArray<AcceptRule<any, any, any, any>>
   readonly listens: ReadonlyArray<Listener<any, any, any, any>>
-  readonly webhooks: ReadonlyArray<{ readonly vendor: string; readonly verify: (headers: Headers, body: Uint8Array) => Effect.Effect<ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown; readonly receipt?: string }>, { readonly kind: "Unsigned" }> }>
+  readonly webhooks: ReadonlyArray<{ readonly vendor: string; readonly verify: (headers: Headers, body: Uint8Array) => Effect.Effect<ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown; readonly receipt?: string }>, { readonly kind: "Unsigned" | "ProviderUnavailable" }> }>
   readonly secrets: ReadonlyArray<string>
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Any
 }

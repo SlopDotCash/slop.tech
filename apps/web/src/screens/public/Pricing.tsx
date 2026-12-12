@@ -42,6 +42,7 @@ function Plans({ viewer }: { readonly viewer: Viewer | undefined }) {
         <ul className="flex flex-col gap-2">
           <li>Slop app generation is included with no per-call fee.</li>
           <li>Each builder adds {dollars(builder.includedCents)} to your team’s monthly infrastructure credit.</li>
+          <li>Add a builder halfway through the month for {usd(builder.cents / 2)} and get {usd(builder.includedCents / 2)} in credit for the rest of that month.</li>
           <li>Owners, Admins and Developers count as builders. Billing members and reviewers are free.</li>
           <li>Machine time, builds and hosting cost the provider rate +{markupPercent}%. Machine and browser rates round up to the next cent per hour.</li>
           <li>Slop charges nothing extra for your own agent subscription or API key.</li>

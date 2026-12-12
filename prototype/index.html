@@ -939,7 +939,7 @@ const VC = (() => {
   /* The person's role in the open organization, and the organization places each role may open. */
   const role = () => (state.team.find((m) => m.email === state.me.email && !m.pending) || { role: null }).role;
   const MAY = { agents: ["Owner", "Admin", "Developer"], usage: ["Owner", "Admin", "Billing"], team: ["Owner", "Admin", "Developer"], topUp: ["Owner", "Billing"], caps: ["Owner", "Billing"], build: ["Owner", "Admin", "Developer"], preview: ["Owner", "Admin", "Developer"], deleteProject: ["Owner", "Admin"] };
-  const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())));
+  const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || canGenerate(state)));
 
   const SPINE = [
     ["chat", "Chat", "chat"],
@@ -1661,7 +1661,18 @@ const VC = (() => {
     return { off, plan, markup, rounding, allowance, included, spend, total: plan + spend - included };
   };
 
-  const paidSeats = (s) => s.billing.paidFor ?? s.org.seats;
+  const builders = (s) => s.team.filter((m) => !m.pending && MAY.build.includes(m.role));
+  const covered = (s, m) => !!m.seat && !s.billing.planDeclined && !!s.billing.term?.receipts.some((r) => r.seats.includes(m.seat));
+  const canGenerate = (s) => {
+    const me = builders(s).find((m) => m.email === s.me.email);
+    if (!me || !s.me.signedIn || s.org.suspended) return false;
+    return s.billing.term ? covered(s, me) : s.billing.trial?.daysLeft > 0;
+  };
+  const subscription = (b) => {
+    if (b.planDeclined) return { plan: 0, included: b.planDeclined.used };
+    const paid = b.term?.receipts || [];
+    return { plan: paid.reduce((n, r) => n + r.amount, 0), included: paid.reduce((n, r) => n + r.credit, 0) };
+  };
   /* What the month's usage metered at list price plus the full markup, before what a key took off; the live part the clock adds lands on the line it was charged to. */
   const bill = (s) => {
     const b = s.billing;
@@ -1673,9 +1684,8 @@ const VC = (() => {
     const add = (r, cents) => { const provider = Math.ceil(cents / (1 + b.markup)); r.provider += provider; r.markup += cents - provider; };
     rows.forEach((r) => add(r, own[r.cat]));
     add(rows[0], live - sum(Object.values(own)));
-    const plan = b.planDeclined ? 0 : b.planCents * paidSeats(s);
-    const credit = Math.min(b.trial ? b.trial.creditCents : b.trialCredit || 0, b.spentCents);
-    const included = b.planDeclined ? 0 : Math.min(b.planIncludedCents * paidSeats(s), b.spentCents - credit);
+    const { plan } = subscription(b);
+    const { credit, used: included } = wallet(s);
     return { rows, provider: sum(rows.map((r) => r.provider)), markup: sum(rows.map((r) => r.markup)), plan, included, credit, total: plan + b.spentCents - included - credit };
   };
 
@@ -1683,14 +1693,14 @@ const VC = (() => {
      A trial's wallet is its trial credit; once a card is added, the credit is spent first, then the included usage. */
   const wallet = (s) => {
     const b = s.billing;
-    const credit = b.trial ? b.trial.creditCents : b.trialCredit || 0;
-    if (b.trial && !b.card) return { balance: credit - b.spentCents, funds: credit - b.spentCents, rows: [] };
-    const included = b.planDeclined ? 0 : b.planIncludedCents * paidSeats(s);
-    const used = Math.max(0, b.spentCents - credit);
-    const past = Math.max(0, used - included);
+    const trial = b.trial?.creditCents ?? b.trialCredit ?? 0;
+    const credit = Math.min(trial, b.spentCents);
+    const { included } = subscription(b);
+    const used = Math.min(included, Math.max(0, b.spentCents - credit - (b.term?.alreadyPaid || 0)));
+    const past = b.spentCents - credit - used;
     const rows = [...(past ? [{ cents: -past, what: `${b.month} past ${ui.usd(included)} included`, month: b.month, live: true, minutesAgo: 0 }] : []), ...b.ledger];
     const balance = rows.reduce((n, r) => n + r.cents, 0);
-    return { balance, funds: balance + Math.max(0, credit - b.spentCents) + Math.max(0, included - used), rows, included, past };
+    return { balance, funds: balance + trial - credit + included - used, rows, trialLeft: trial - credit, credit, included, used, past };
   };
   const unfunded = (s) => !s.billing.card && !s.billing.trial && wallet(s).funds <= 0;
   const unfundedLine = () => (may("topUp") ? "Add a card to start building" : "An Owner or a Billing member adds a card");
@@ -1725,7 +1735,7 @@ const VC = (() => {
 
   return {
     get state() { return state; },
-    applyKey, bill, paidSeats, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
+    applyKey, bill, builders, covered, canGenerate, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
     ui, esc, put, on, act, go, toast, render, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
     route, tabStatus, role, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
     can: (name) => !!actions[name],
@@ -1784,7 +1794,7 @@ const VC_PRICES = [
   { group: "Service or Postgres", item: "Disk", unit: "GB-month", provider: 0.15, via: "Railway" },
   { group: "Service or Postgres", item: "Egress", unit: "GB", provider: 0.05, via: "Railway" },
   { group: "Think", item: "Inference, your subscription or key", unit: "", provider: 0, via: "your vendor", own: true },
-  { group: "Think", item: "Inference, metered on our key", unit: "vendor list price", provider: null, via: "Anthropic" },
+  { group: "Think", item: "App generation", unit: "included", provider: 0, via: "Surplus Intelligence" },
 ];
 const VC_HOURLY = (row) => Math.ceil((Math.round(row.provider * 100000) * (100 + VC_MARKUP * 100)) / 100000);
 const VC_RATE = (item, perHour) => {
@@ -1817,12 +1827,12 @@ const VC_SEED = {
   },
 
   me: { name: "Mara Okafor", email: "mara@tidewater.example", signedIn: true, staff: true },
-  org: { name: "Tidewater Studio", slug: "tidewater", plan: "Builder", seats: 3 },
+  org: { name: "Tidewater Studio", slug: "tidewater", plan: "Builder" },
 
   vendors: VC_VENDORS,
 
   /* where: "local" = the vendor's own harness on a paired computer, signed in by its owner; "box" = the same harness in a cloud box only that person signs in to;
-     "key" = an API key the user holds, used in cloud containers; "metered" = slop.tech buys inference at list price plus markup. */
+     "key" = an API key the user holds, used in cloud containers. */
   accounts: [
     { id: "a1", vendor: "claude", label: "Claude Max", where: "local", device: "MacBook Pro", owner: "mara@tidewater.example",
       windows: [{ name: "5 hours", used: 0.78, resetsMin: 128 }, { name: "Week", used: 0.46, resetsMin: 4380 }] },
@@ -1831,20 +1841,17 @@ const VC_SEED = {
     { id: "a3", vendor: "antigravity", label: "AI Ultra", where: "local", device: "Studio Mac mini", owner: "mara@tidewater.example",
       windows: [{ name: "5 hours", used: 0.12, resetsMin: 210 }, { name: "Week", used: 0.08, resetsMin: 6100 }] },
     { id: "a4", vendor: "claude", label: "Studio API key", where: "key", device: "Cloud containers", owner: "mara@tidewater.example", last4: "4f2a", spentCents: 1420, capCents: 5000, windows: [] },
-    { id: "a5", vendor: "claude", label: "Claude pay as you go", where: "metered", device: "Cloud containers", owner: "mara@tidewater.example", spentCents: 0, capCents: 2500, windows: [] },
     { id: "a6", vendor: "claude", label: "Claude work seat", where: "box", device: "Cloud box", owner: "mara@tidewater.example",
       windows: [{ name: "5 hours", used: 0.22, resetsMin: 204 }, { name: "Week", used: 0.35, resetsMin: 7300 }] },
     { id: "a7", vendor: "codex", label: "ChatGPT Plus", where: "box", device: "Cloud box", owner: "priya@tidewater.example",
       windows: [{ name: "Week", used: 0.4, resetsMin: 5200 }] },
   ],
   /* When a limit hits, new work goes to the first account in order that still has room. The order is the person's, the same in every project. */
-  failover: { order: ["a1", "a2", "a3", "a6", "a7", "a4", "a5"], lastSwitch: { from: "a1", to: "a2", thread: "Deposit and refund rules", minutesAgo: 190 } },
-  /* Where an agent runs, who pays for its thinking (line), and which vendors permit each way (PRD, "Vendor terms"). Pay as you go is never offered on a trial. Its switch is per vendor and ships off until the vendor says yes in writing (PRD, "Vendor terms"); the seed turns it on for Claude only to show the flow. */
+  failover: { order: ["a1", "a2", "a3", "a6", "a7", "a4"], lastSwitch: { from: "a1", to: "a2", thread: "Deposit and refund rules", minutesAgo: 190 } },
   ways: [
     { id: "local", name: "Your computer", line: "Your subscription, no extra charge", icon: "desktop", billed: "Your subscription", adds: "0%", note: "", open: Object.keys(VC_VENDORS) },
     { id: "box", name: "Your cloud box", line: `Your subscription · $${(VC_RATES["4 vCPU, 8 GB"] / 100).toFixed(2)} an hour while awake`, rate: `$${(VC_RATES["4 vCPU, 8 GB"] / 100).toFixed(2)} an hour while awake`, icon: "cloud", billed: "Your subscription", adds: "0%", note: "", open: ["claude"] },
     { id: "key", name: "Your API key", line: "Billed to your key by the vendor", icon: "key", billed: "Your key", adds: "0%", note: "", open: Object.keys(VC_VENDORS) },
-    { id: "metered", name: "Pay as you go", line: `Billed here at list price +${VC_MARKUP * 100}%`, icon: "meter", billed: "Our key at list price", adds: `${VC_MARKUP * 100}%`, note: "", open: ["claude"] },
   ],
   /* Connecting an agent from its terminal: the device code, what to type per vendor, and what to say first. */
   connect: {
@@ -2155,7 +2162,8 @@ const VC_SEED = {
 
   billing: {
     month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: true, belowCents: 500, amountCents: 2500 },
-    planCents: 1500, planIncludedCents: 500, paidFor: 3, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
+    planCents: 2500, planIncludedCents: 500, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
+    term: { end: "January 2", receipts: [{ id: "december", seats: ["mara", "jonas", "priya"], amount: 7500, credit: 1500 }] },
     lines: [
       { cat: "Containers", what: "Agent and build boxes", unit: "hours", icon: "box" },
       { cat: "Mac runners", what: "iOS and macOS builds", unit: "minutes", icon: "desktop" },
@@ -2179,7 +2187,7 @@ const VC_SEED = {
       ["Inference", "harbor", "Studio API key", 2, 0, null, 0],
     ],
     daily: [190, 122, 264, 408, 0, 0, 88, 176, 240, 330, 140, 0, 0, 96, 210, 284, 316, 402, 0, 0, 268, 446, 512, 478, 560, 0, 0, 884, 1406, 1778],
-    invoices: [["November", 9612, "paid", 5510], ["October", 3890, "paid", 2409], ["September", 2204, "paid", 1004]],
+    invoices: [["November", 9612, "paid", 5510, 4500, 1500], ["October", 3890, "paid", 2409, 1500, 500], ["September", 2204, "paid", 1004, 1500, 500]],
     /* The wallet's own history, newest first: top-ups in, and each closed month's usage past what the plan included out. November's bill was the plan on the card and this on the wallet. */
     ledger: [
       { minutesAgo: 2021, cents: -5112, what: "November past $15.00 included", month: "November" },
@@ -2191,13 +2199,13 @@ const VC_SEED = {
   prices: VC_PRICES,
   plans: [
     { id: "trial", name: "Trial", price: 0, per: "30 days", gives: ["$5 of usage", "No card", "Stops at zero"] },
-    { id: "builder", name: "Builder", price: 15, includedCents: 500, per: "builder / month", gives: ["$5 of usage each month", "Unlimited projects and client reviewers"] },
+    { id: "builder", name: "Builder", price: 25, includedCents: 500, per: "builder / month", gives: ["App generation included", "$5 of shared infrastructure credit each month", "Unlimited projects and client reviewers"] },
   ],
 
   team: [
-    { name: "Mara Okafor", email: "mara@tidewater.example", role: "Owner", lastMin: 0 },
-    { name: "Jonas Lind", email: "jonas@tidewater.example", role: "Admin", lastMin: 55 },
-    { name: "Priya Raman", email: "priya@tidewater.example", role: "Developer", lastMin: 1300 },
+    { name: "Mara Okafor", email: "mara@tidewater.example", role: "Owner", seat: "mara", lastMin: 0 },
+    { name: "Jonas Lind", email: "jonas@tidewater.example", role: "Admin", seat: "jonas", lastMin: 55 },
+    { name: "Priya Raman", email: "priya@tidewater.example", role: "Developer", seat: "priya", lastMin: 1300 },
     { name: "Ana Souza", email: "ana@tidewater.example", role: "Billing", lastMin: 7000 },
   ],
   roles: [["Owner", "Everything, including closing the organization"], ["Admin", "Everything a Developer can do, plus members, secrets, domains, approving production and deleting projects. Sees billing but cannot change it."], ["Developer", "Build, preview, ask for production"], ["Billing", "Top-ups, card, invoices, caps and deal keys"], ["Reviewer", "Comment on shared prototypes, no account"]],
@@ -2724,12 +2732,12 @@ const VC_DERIVE = (o) => {
   const tide = { id: "tideclock", short: "tc", name: "Tide clock", client: "Mara Okafor", org: "mara-okafor", running: 0, waiting: 0, spentCents: 0, url: "tide-clock.slop.tech", targets: ["web"], autoMerge: false, maxParallel: 8, accounts: {},
     spine: { design: ["off", "no prototype"] } };
   const own = {
-    org: { name: "Mara Okafor", slug: "mara-okafor", plan: "Trial", seats: 1 },
+    org: { name: "Mara Okafor", slug: "mara-okafor", plan: "Trial" },
     projects: [tide], deleted: [], here: tide.id, records: {}, inbox: [], notices: [], ...VC.personal(s),
-    team: [{ name: s.me.name, email: s.me.email, role: "Owner", lastMin: 0 }],
+    team: [{ name: s.me.name, email: s.me.email, role: "Owner", seat: "mara-trial", lastMin: 0 }],
     audit: [{ icon: "receipt", what: "Started the trial", by: s.me.name, channel: "web", minutesAgo: 9 * 1440 }],
     billing: { ...s.billing, spentCents: 0, capCents: 5000, card: null, trial: { daysLeft: 21, creditCents: 500 }, autoTopUp: { ...s.billing.autoTopUp, on: false }, stop: null,
-      planCents: 0, planIncludedCents: 0, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
+      planCents: 0, planIncludedCents: 0, term: null, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
       lines: s.billing.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, qty: l.own ? "" : `0 ${l.unit}` })),
       earlier: [["Containers", tide.id, "tc-1", 1, 696 / 3600], ["Checks", tide.id, "r-1", 1, 96 / 3600]], daily: s.billing.daily.map(() => 0), invoices: [], ledger: [], fixed: [] },
     ...VC_FRESH(tide, "A tide clock for the Astoria waterfront that shows the next high and low water", s.me.name),
@@ -6507,7 +6515,7 @@ const VC_DERIVE = (o) => {
     "Container, 4 vCPU and 8 GB": "Machine, 4 vCPU and 8 GB", "Container, 8 vCPU and 16 GB": "Machine, 8 vCPU and 16 GB (when available)",
     "Mac runner": "Apple build", "Windows runner": "Windows build", "Simulator or emulator session": "Device test", "Browser session": "Browser test",
     Repository: "Code storage", "Repository operations": "Code operations",
-    "Inference, your subscription or key": "Your subscription or API key", "Inference, metered on our key": "Pay as you go",
+    "Inference, your subscription or key": "Your subscription or API key",
   };
   const UNIT_WORDS = { hour: "an hour", minute: "a minute", month: "a month", "GB-month": "per GB a month", "vCPU-month": "per vCPU a month" };
   const nameOf = (item) => NAMES[item] || item;
@@ -6606,10 +6614,10 @@ const VC_DERIVE = (o) => {
     return `<div class="pricing-plans">
       <div class="card"><strong>Trial</strong>
         <div class="row base"><span class="huge">$5</span><span class="quiet">of usage</span></div>
-        <ul><li>30 days</li><li>No card</li></ul>${start}</div>
+        <ul><li>Sign in for 30 days of trial access</li><li>No card</li></ul>${start}</div>
       <div class="card"><strong>Builder</strong>
         <div class="row base wrap"><span class="huge">${was(fee(builder.price * 100), fee(t.planCents))}</span><span class="quiet">per builder, a month</span></div>
-        <ul><li>${ui.dollars(builder.includedCents)} of usage included</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds. Machine and browser rates round up to the next cent per hour before discounts.</li><li>+$0 on your agent</li></ul>${start}</div>
+        <ul><li>${ui.dollars(builder.includedCents)} in shared infrastructure credit</li><li>Adding a builder mid-month prorates both the price and the credit. An Owner or Billing member approves the charge before the new builder can generate.</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds. Machine and browser rates round up to the next cent per hour before discounts.</li><li>App generation included with Surplus Intelligence</li></ul>${start}</div>
     </div>`;
   };
 
@@ -6752,6 +6760,7 @@ const VC_DERIVE = (o) => {
       const waits = VC.waiting(s, null);
       const blocked = VC.unfunded(s) || VC.stalled(s);
       return `<div class="page">
+        ${s.billing.term && !s.billing.planDeclined && !s.org.suspended && VC.builders(s).some((m) => m.email === s.me.email && !VC.covered(s, m)) ? `<div class="well row wrap" role="status">An Owner or Billing member must approve your seat and Stripe must confirm payment before you can generate.</div>` : ""}
         ${VC.unfunded(s) ? `<div class="well row wrap" role="status">${ui.dot("wait", "builds blocked")}<span class="grow">${esc(VC.unfundedLine())}</span>${VC.may("topUp") ? ui.btn("Add a card", null, { kind: "primary", go: "usage" }) : ""}</div>` : ""}
         ${blocked && !VC.unfunded(s) && VC.may("build") ? `<div class="well row wrap" role="status">${ui.dot("wait", "builds paused")}<span class="grow">${esc(VC.pauseWord(s, { spentCents: 0 }))}. New projects start when builds resume</span></div>` : ""}
         ${VC.may("build") ? `<fieldset class="projects-start"${blocked ? " disabled" : ""}>
@@ -8438,6 +8447,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const door = s.me.signedIn ? `Signed in as ${esc(s.me.email)}` : how ? `Signed in as ${esc(inv.email)} with ${esc(how)} · <button type="button" class="plain link" data-act="set" data-path="ui.inviteDoor" data-value="">Not you?</button>` : null;
     const member = s.me.signedIn && [s, ...s.orgs].some((o) => o.org.name === inv.org && !o.org.deleted && o.team.some((m) => m.email === s.me.email && !m.pending));
     if (member) return `<div class="page signin"><h1>You're already in ${esc(inv.org)}</h1>${ui.btn(`Open ${inv.org}`, "org-open", { kind: "primary", data: { name: inv.org } })}</div>`;
+    if (s.me.signedIn && inv.email.toLowerCase() !== s.me.email.toLowerCase()) return `<div class="page signin"><h1>Sign in with the invited email</h1>${ui.btn("Sign out", "account-sign-out")}</div>`;
     return `<div class="page signin"><h1>Join ${esc(inv.org)}</h1>
       <p>${esc(inv.by)} invited you to <strong>${esc(inv.org)}</strong> as ${esc(inv.role)}</p>
       ${door ? `<div class="stack"><div class="row">${ui.dot("ok", "signed in")}<span class="small">${door}</span></div>${ui.btn("Join", "invite-join", { kind: "primary", data: { id } })}</div>` : doors(s, "invite-door", true)}
@@ -8451,14 +8461,14 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   VC.on("invite-join", (el) => {
     const s = VC.state;
     const inv = VC.inviteOf(s, el.dataset.id);
-    if (!inv) return;
+    if (!inv || (s.me.signedIn && inv.email.toLowerCase() !== s.me.email.toLowerCase())) return;
     const who = s.me.signedIn ? { name: s.me.name, email: s.me.email } : { name: inv.name, email: inv.email };
     if (!s.me.signedIn) Object.assign(s.me, { ...who, signedIn: true, staff: false });
     if (s.org.name !== inv.org && s.orgs.some((o) => o.org.name === inv.org)) VC.switchOrg(inv.org);
     s.team = s.team.filter((m) => !(m.pending && m.email === inv.email));
     if (!s.team.some((m) => m.email === who.email)) {
-      s.team.push({ name: who.name, email: who.email, role: inv.role, lastMin: 0 });
-      s.org.seats = s.team.filter((m) => !m.pending && ["Owner", "Admin", "Developer"].includes(m.role)).length;
+      s.team.push({ name: who.name, email: who.email, role: inv.role, seat: crypto.randomUUID(), lastMin: 0 });
+      VC.rosterChanged(s);
       s.audit.unshift({ icon: "team", what: `Accepted the invite as ${inv.role}`, by: who.name, channel: "web", minutesAgo: 0 });
     }
     s.ui.inviteDoor = null;
@@ -8500,11 +8510,12 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (key && key.uses < key.limit) key.uses += 1;
     const entry = (what) => ({ icon: "receipt", what, by: me.name, channel: "web", minutesAgo: 0 });
     return {
-      org: { name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), plan: trial ? "Trial" : "No plan yet", seats: 1 }, projects: [], deleted: [], here: null, records: {}, inbox: [], notices: [], ...VC.personal(s),
-      team: [{ name: me.name, email: me.email, role: "Owner", lastMin: 0 }],
+      org: { name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), plan: trial ? "Trial" : "No plan yet" }, projects: [], deleted: [], here: null, records: {}, inbox: [], notices: [], ...VC.personal(s),
+      team: [{ name: me.name, email: me.email, role: "Owner", seat: crypto.randomUUID(), lastMin: 0 }],
       audit: trial ? [...(k ? [entry(`Applied the deal key ${k.code} at sign-up: ${VC.keyTerms({ ...s, billing: b }, k)}`)] : []), entry("Started the trial")] : [],
       billing: { ...b, spentCents: 0, live: {}, liveSecs: {}, capCents: trial ? 5000 : 0, card: null, trial: trial ? { daysLeft: TRIAL.days, creditCents: TRIAL.cents } : null, autoTopUp: { ...b.autoTopUp, on: false }, stop: null, ledger: [],
-        planCents: 0, planIncludedCents: 0, paidFor: 1, keyOff: { provider: 0, markup: 0 }, key: k && { code: k.code, kind: k.kind, percent: k.percent, capCents: k.capCents, label: k.label }, redeemed: k ? [k.code] : [],
+        planCents: 0, planIncludedCents: 0, term: null, checkout: null, planDeclined: false, trialCredit: 0, trialDaysLeft: 0, rosterRevision: 0,
+        keyOff: { provider: 0, markup: 0 }, key: k && { code: k.code, kind: k.kind, percent: k.percent, capCents: k.capCents, label: k.label }, redeemed: k ? [k.code] : [],
         lines: b.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, amount: 0, qty: l.own ? "" : `0 ${l.unit}` })), readings: [], earlier: [], daily: b.daily.map(() => 0), invoices: [], fixed: [] },
     };
   };
@@ -8765,8 +8776,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   const note = (s, icon, what) => s.audit.unshift({ icon, what, by: s.me.name, channel: "web", minutesAgo: 0 });
 
   const BUILDERS = ["Owner", "Admin", "Developer"];
-  const seatCents = (s) => VC.applyKey(s.billing.key, { plan: s.billing.planCents, provider: 0, markup: 0 }).plan;
-  const seatPrice = (s) => (seatCents(s) % 100 ? ui.usd(seatCents(s)) : ui.dollars(seatCents(s)));
+  const seatPrice = (s) => ui.dollars(s.plans.find((p) => p.id === "builder").price * 100);
   const memberRoles = (s) => s.roles.filter(([r]) => r !== "Reviewer" && (r !== "Owner" || mine(s) === "Owner"));
   const outranks = (s, role) => role === "Owner" && mine(s) !== "Owner";
   const member = (s, email) => s.team.find((m) => m.email === email);
@@ -8774,7 +8784,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   const manages = (s) => MANAGERS.includes(mine(s)) && !s.org.suspended;
   const owns = (s) => mine(s) === "Owner" && !s.org.suspended;
   const lastOwner = (s, m) => m.role === "Owner" && !m.pending && s.team.filter((x) => x.role === "Owner" && !x.pending).length === 1;
-  const countSeats = (s) => { s.org.seats = s.team.filter((m) => !m.pending && BUILDERS.includes(m.role)).length; };
+  VC.rosterChanged = (s) => { s.billing.rosterRevision = (s.billing.rosterRevision || 0) + 1; };
   const needsOwner = (s) => `${s.org.name} needs another owner first`;
   const RANK = { Owner: 0, Admin: 1, Developer: 2, Billing: 3 };
   const sorted = (s) => [...s.team].sort((a, b) => (a.pending ? 1 : 0) - (b.pending ? 1 : 0) || RANK[a.role] - RANK[b.role]);
@@ -8867,8 +8877,10 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (lastOwner(s, m)) { VC.toast(needsOwner(s)); return; }
     const stops = !m.pending && BUILDERS.includes(m.role) && !BUILDERS.includes(role);
     if (stops && !el.dataset.confirmed) { Object.assign(s.ui, { dialog: "change-role", dialogArg: m.email, roleTo: role }); return; }
+    if (!BUILDERS.includes(m.role) && BUILDERS.includes(role)) m.seat = crypto.randomUUID();
+    if (stops) delete m.seat;
     m.role = role;
-    countSeats(s);
+    VC.rosterChanged(s);
     if (stops) {
       if (VC.orphan) VC.orphan(s, m, "role");
       dropLogins(s, m);
@@ -8913,7 +8925,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       const e = ends(s, m);
       const me = m.email === s.me.email;
       const ended = [[e.sessions, "agent session"], [e.machines, "machine"], [e.boxes, "cloud box"]].filter(([n]) => n).map(([n, word]) => ui.plural(n, word));
-      const seat = BUILDERS.includes(m.role) && VC.may("usage") ? ` From next month the bill drops by ${seatPrice(s)}.` : "";
+      const seat = VC.covered(s, m) && VC.may("usage") ? " This paid seat stops renewing at the next billing date." : "";
       const keys = loginWords(s, m, ["key", "metered"]);
       const text = `${me ? "You lose" : `${m.name} loses`} access to ${s.org.name} now.${ended.length ? ` ${ended.join(", ")} end${ended.length === 1 && !/s$/.test(ended[0]) ? "s" : ""}.` : ""}${keys ? ` ${keys.replace(/^./, (x) => x.toUpperCase())}.` : ""}${seat}`;
       return ui.consequence({ text, button: me ? "Leave" : "Remove", act: "remove-member", data: { email: m.email } });
@@ -8926,7 +8938,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (!m) return;
     const me = m.email === s.me.email;
     s.team = s.team.filter((x) => x !== m);
-    countSeats(s);
+    VC.rosterChanged(s);
     if (VC.orphan) VC.orphan(s, m);
     dropLogins(s, m);
     s.inbox.filter((i) => !i.done && i.approve && i.by === m.email).forEach((i) => {
@@ -8951,7 +8963,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     render: (s) => `<form class="stack loose" data-submit="invite" novalidate>
         <label class="field"><span>Email</span><input class="input" id="team-invite-email" type="email" data-model="ui.invite.email" value="${esc(s.ui.invite.email)}" autocomplete="off"></label>
         <div class="ways team-roles" role="radiogroup" aria-label="Role">${memberRoles(s).map(([r, what]) => `<button type="button" role="radio" class="way" aria-checked="${s.ui.invite.role === r}" data-act="set" data-path="ui.invite.role" data-value="${r}"><span class="way-radio" aria-hidden="true"></span><span class="stack tight"><strong>${r}</strong><span class="small quiet">${esc(what)}</span></span></button>`).join("")}</div>
-        <div class="row end"><span class="num small quiet grow">${!BUILDERS.includes(s.ui.invite.role) ? "Free" : s.billing.trial ? `Free during the trial, then ${ui.dollars(s.plans.find((x) => x.id === "builder").price * 100)} a month${s.billing.key && seatCents(s) < s.plans.find((x) => x.id === "builder").price * 100 ? `, ${seatPrice(s)} with ${s.billing.key.code}` : ""}` : `${seatPrice(s)} a month from next month`}</span>${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">${ui.icon("send")}<span>Send invite</span></button></div>
+        <div class="row end"><span class="num small quiet grow">${!BUILDERS.includes(s.ui.invite.role) ? "Free" : s.billing.trial ? `Free during the trial, then ${seatPrice(s)} a month.` : `${seatPrice(s)} a month after joining. Generation starts after an Owner or Billing member approves the price and Stripe confirms payment.`}</span>${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">${ui.icon("send")}<span>Send invite</span></button></div>
       </form>`,
   });
   VC.on("invite", () => {
@@ -9148,14 +9160,14 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   const raiseTo = (spent, cap) => Math.max(Math.ceil((spent * 1.5) / 500) * 500, Math.floor(cap / 500) * 500 + 500);
   VC.limit = (s, p) => {
     const b = s.billing;
-    if (b.planDeclined) return { spent: b.spentCents, cap: b.capCents, label: "Use another card", act: "open-replace-card", data: {} };
-    if (b.trial && !b.card && b.spentCents >= b.trial.creditCents) return { spent: b.spentCents, cap: b.capCents, label: "Add a card", act: "open-dialog", data: { name: "add-card" } };
+    if (b.planDeclined) return { spent: b.spentCents, cap: b.capCents, label: "Pay plan on Stripe", act: "builder-invoice", data: {} };
+    if (b.trial && !b.card && b.spentCents >= b.trial.creditCents) return { spent: b.spentCents, cap: b.capCents, label: "Add a card", act: "builder-quote", data: {} };
     if (VC.wallet(s).funds <= 0) return { spent: b.spentCents, cap: b.capCents, label: `Add ${ui.dollars(b.autoTopUp.amountCents)}`, act: "banner-top-up", data: {} };
     if (b.spentCents >= b.capCents) return { spent: b.spentCents, cap: b.capCents, label: `Raise to ${ui.dollars(raiseTo(b.spentCents, b.capCents))}`, act: "raise-cap", data: { cents: raiseTo(b.spentCents, b.capCents) } };
     if (p.spentCents < capOf(p)) return null;
     return { spent: p.spentCents, cap: capOf(p), label: `Raise to ${ui.dollars(raiseTo(p.spentCents, capOf(p)))}`, act: "raise-cap", data: { id: p.id, cents: raiseTo(p.spentCents, capOf(p)) } };
   };
-  VC.pauseWord = (s, p, cap = "Paused at the cap") => ({ "open-dialog": "Trial credit used up", "banner-top-up": "Wallet empty", "open-replace-card": `The ${s.billing.month} plan charge was declined` })[(VC.limit(s, p) || {}).act] || cap;
+  VC.pauseWord = (s, p, cap = "Paused at the cap") => ({ "builder-quote": "Trial credit used up", "banner-top-up": "Wallet empty", "builder-invoice": `The ${s.billing.month} plan charge was declined` })[(VC.limit(s, p) || {}).act] || cap;
   VC.pausedAs = (s, p) => VC.pauseWord(s, p).replace(/^./, (c) => c.toLowerCase());
   VC.heldAs = (s, p) => (VC.pauseWord(s, p, "") ? `paused · ${VC.pauseWord(s, p)}` : "paused at the cap");
   VC.raiseAction = (s, p, opts = {}) => {
@@ -9164,7 +9176,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const wallet = !!l && l.act === "banner-top-up";
     if (wallet && s.billing.stop) return "";
     if (wallet) return ui.topUp(s, opts.size, opts.kind) || `<span class="small quiet">An Owner or Billing member tops up</span>`;
-    if (l && l.act === "open-replace-card") return VC.may("topUp") ? ui.btn(l.label, l.act, opts) : `<span class="small quiet">An Owner or Billing member replaces the card</span>`;
+    if (l && l.act === "builder-invoice") return canPay(s) ? ui.btn(l.label, l.act, opts) : `<span class="small quiet">An Owner or Billing member can pay the invoice</span>`;
     if (!VC.may("caps")) return ask ? `<span class="small quiet">${ask.by === s.me.email ? "You" : esc((s.team.find((m) => m.email === ask.by) || { name: "A member" }).name)} asked the Owners and Billing members to raise the cap</span>` : l ? ui.btn("Ask to raise the cap", "ask-raise-cap", { ...opts, data: { id: p.id } }) : "";
     if (ask) return ui.btn(`Raise to ${ui.dollars(ask.capCents)}`, "approve", { ...opts, icon: VC.risky(ask.approve, ask.cents) ? "shield" : "", data: { id: ask.id } });
     return l ? ui.btn(l.label, l.act, { ...opts, data: l.data }) : "";
@@ -9195,7 +9207,6 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   VC.stalled = (s) => s.billing.planDeclined || s.billing.spentCents >= s.billing.capCents || VC.wallet(s).funds <= 0;
   const reckon = VC.reckon = (s) => {
     const b = s.billing;
-    if (b.trial && b.card && b.spentCents >= b.trial.creditCents) Object.assign(b, { trialCredit: b.trial.creditCents, trial: null });
     const everyone = VC.stalled(s);
     let moved = null;
     s.projects.forEach((p) => {
@@ -9252,19 +9263,18 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   const receipt = (s, month) => {
     const bl = s.billing;
     const k = bl.key;
-    const seats = `${VC.paidSeats(s)} × ${ui.dollars(bl.planCents)}`;
+    const seats = bl.term?.receipts.map((r) => `${r.seats.length} × ${usd(r.amount / r.seats.length)}`).join(" + ");
     const tr = (cells, cls = "") => `<tr${cls ? ` class="${cls}"` : ""}>${cells.map((c, i) => `<td${i ? ' class="r"' : ""}>${c}</td>`).join("")}</tr>`;
     const head = `<thead><tr><th>Line</th><th class="r">Provider</th><th class="r">Markup + rounding</th><th class="r">You pay</th></tr></thead>`;
     if (month !== bl.month) {
       const invoice = bl.invoices.find(([m]) => m === month);
-      const paid = invoice ? invoice[1] : 0;
-      const n = paid - bl.planCents * VC.paidSeats(s) >= 0 ? VC.paidSeats(s) : 1;
-      const used = paid - bl.planCents * n + bl.planIncludedCents * n;
-      const provider = invoice ? invoice[3] : 0;
+      if (!invoice) return "Invoice unavailable";
+      const [, paid, , provider, fee, included] = invoice;
+      const used = paid - fee + included;
       return `<div class="scroll-x"><table class="table usage-receipt">${head}<tbody>
         ${tr(["Subtotal", ui.money(provider), ui.money(used - provider), ui.money(used)], "sum")}
-        ${tr([`Builder plan<span class="usage-sub">${n} × ${ui.dollars(bl.planCents)}</span>`, "", "", ui.money(bl.planCents * n)])}
-        ${tr(["Included usage", "", "", ui.money(-bl.planIncludedCents * n)])}
+        ${tr(["Builder plan", "", "", ui.money(fee)])}
+        ${tr(["Included usage", "", "", ui.money(-included)])}
         ${tr(["Total", "", "", ui.money(paid)], "sum grand")}</tbody></table></div>`;
     }
     const b = VC.bill(s);
@@ -9313,7 +9323,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       return !VC.may("caps") ? `<div>${inner}</div>` : `<button type="button" data-act="open-cap" data-id="${p.id}" aria-label="${esc(p.name)}, ${usd(p.spentCents)} of the ${ui.dollars(cap)} cap, change the cap">${inner}</button>`;
     }).join("");
 
-  const urgent = (s) => !!s.billing.stop || (!s.billing.trial && VC.wallet(s).balance <= 0);
+  const urgent = (s) => !!s.billing.stop || VC.wallet(s).funds <= 0;
   const spendCard = (s) => {
     const b = s.billing;
     return `<section class="card stack loose" aria-label="Spend this month">
@@ -9331,9 +9341,11 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const auto = bl.autoTopUp;
     const w = VC.wallet(s);
     return `<section class="card stack" aria-label="Wallet">
-      <div class="row between top wrap"><div class="stack tight"><span class="small quiet">Wallet</span><span class="big${w.balance <= 0 && !bl.trial ? " tone-fail" : ""}" data-tick="balance">${ui.money(w.balance)}</span></div>
+      <div class="row between top wrap"><div class="stack tight"><span class="small quiet">Paid wallet balance</span><span class="big${w.funds <= 0 ? " tone-fail" : ""}" data-tick="balance">${ui.money(w.balance)}</span></div>
         ${VC.may("topUp") ? `<span class="row tight wrap">${bl.card ? ui.btn("Other amount", "open-top-up", { kind: "ghost" }) : ""}${ui.topUp(s, "", urgent(s) ? "primary" : "")}</span>` : ""}</div>
-      ${bl.trial ? `<div class="row small"><span class="grow">Trial credit · ${ui.plural(bl.trial.daysLeft, "day")} left</span><span class="num">${usd(Math.max(0, bl.trial.creditCents - bl.spentCents))}</span></div>` : ""}
+      ${w.trialLeft ? `<div class="row small"><span class="grow">Trial credit · ${ui.plural(bl.trialDaysLeft, "day")} left</span><span class="num" data-tick="trial-left">${ui.money(w.trialLeft)}</span></div>` : ""}
+      <div class="row small"><span class="grow">Shared infrastructure credit left</span><span class="num" data-tick="included-left">${ui.money(w.included - w.used)}</span></div>
+      <p class="small quiet">Hosting and builds use trial credit first, then shared credit, then the paid wallet. Generation is included.</p>
       ${VC.may("topUp") ? `<label class="row"><input type="checkbox" class="switch" id="usage-auto" data-model="billing.autoTopUp.on"${auto.on ? " checked" : ""}><span class="grow">Auto top-up · ${ui.dollars(auto.amountCents)} when under ${ui.dollars(auto.belowCents)}</span></label>`
         : `<div class="stack tight small"><span>Auto top-up ${auto.on ? "on" : "off"} · ${ui.dollars(auto.amountCents)} when under ${ui.dollars(auto.belowCents)}</span><span class="quiet">An Owner or Billing member tops up</span></div>`}
       ${bl.card && VC.may("topUp") ? `<div class="row small"><span class="grow clip">${esc(bl.card)}${bl.declined ? ` <span class="tone-fail">· declined</span>` : ""}</span>${ui.btn(bl.declined ? "Use another card" : "Replace", "open-replace-card", { kind: "ghost", size: "sm" })}</div>` : ""}
@@ -9344,13 +9356,13 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   };
 
   const startCard = (s) => `<section class="card row between wrap" aria-label="Plan"><span class="row">${ui.dot("wait", "paused")}<strong>Add a card to start building</strong></span>
-      ${VC.may("topUp") ? ui.btn("Add a card", "open-dialog", { kind: "primary", data: { name: "add-card" } }) : `<span class="small quiet">An Owner or Billing member adds it</span>`}</section>`;
+      ${VC.may("topUp") ? ui.btn("Add a card", "builder-quote", { kind: "primary" }) : `<span class="small quiet">An Owner or Billing member adds it</span>`}</section>`;
   const trialCard = (s) => {
     const bl = s.billing;
     const days = bl.trial.daysLeft;
     return `<section class="card stack loose" aria-label="Trial">
-      <div class="row between top wrap"><div class="stack tight"><span class="small quiet">Trial credit</span><span class="huge" data-tick="balance">${ui.money(Math.max(0, bl.trial.creditCents - bl.spentCents))}</span></div>
-        ${VC.may("topUp") ? ui.btn("Add a card", "open-dialog", { kind: "primary", data: { name: "add-card" } }) : ""}</div>
+      <div class="row between top wrap"><div class="stack tight"><span class="small quiet">Trial credit</span><span class="huge" data-tick="trial-left">${ui.money(VC.wallet(s).trialLeft)}</span></div>
+        ${VC.may("topUp") ? ui.btn("Add a card", "builder-quote", { kind: "primary" }) : ""}</div>
       <div class="stack">
         <div class="stack tight">${ui.meter(bl.spentCents, bl.trial.creditCents, tone(bl.spentCents / bl.trial.creditCents), "Trial credit used")}<span class="row between small"><span class="quiet">Used</span><span class="num">${usd(bl.spentCents)} <span class="quiet">of ${ui.dollars(bl.trial.creditCents)}</span></span></span></div>
         <div class="stack tight">${ui.meter(30 - days, 30, days <= 3 ? "warn" : "", "Trial days used")}<span class="row between small"><span class="quiet">Days</span><span class="num">${30 - days} <span class="quiet">of 30</span></span></span></div>
@@ -9375,7 +9387,8 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       const bl = s.billing;
       return `<div class="page">
         ${bl.planDeclined ? `<section class="card row between wrap" aria-label="Plan charge" role="alert"><span class="row">${ui.dot("fail", "declined")}<strong>The ${esc(bl.month)} plan charge was declined</strong></span>
-          ${VC.may("topUp") ? ui.btn("Use another card", "open-replace-card", { kind: "primary" }) : `<span class="small quiet">An Owner or Billing member replaces the card</span>`}</section>` : ""}
+          ${canPay(s) ? ui.btn("Pay plan on Stripe", "builder-invoice", { kind: "primary" }) : `<span class="small quiet">An Owner or Billing member can pay the invoice</span>`}</section>` : ""}
+        ${builderCard(s)}
         <div class="usage-top">${bl.trial && !bl.card ? `${spendCard(s)}${trialCard(s)}` : !bl.card ? startCard(s) : `${spendCard(s)}${walletCard(s)}`}</div>
         <div class="usage-two">
           ${receiptCard(s)}
@@ -9450,33 +9463,163 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     },
   });
 
-  VC.dialog("add-card", {
-    title: "Upgrade to Builder",
+  const canPay = (s) => s.me.signedIn && VC.may("topUp") && !s.org.suspended && !s.org.deleted;
+  const terms = (s) => {
+    const b = s.billing;
+    const plan = s.plans.find((p) => p.id === "builder");
+    const roster = VC.builders(s).map((m) => ({ name: m.name, seat: m.seat, covered: VC.covered(s, m) }));
+    const seats = roster.filter((m) => !m.covered).map((m) => m.seat);
+    const price = plan.price * 100;
+    const amount = seats.length * price / (b.term ? 2 : 1);
+    const end = b.term?.end ?? `${MONTHS[(MONTHS.indexOf(b.month) + 1) % 12]} ${b.day}`;
+    return {
+      org: s.org.slug, revision: b.rosterRevision || 0, roster, seats, price, included: plan.includedCents,
+      end, prorated: !!b.term, amount, credit: Math.floor(amount / 5),
+    };
+  };
+  const members = (q, quoted) => q.roster.map((m) => `<div class="row small"><span class="grow clip">${esc(m.name)}</span><span class="quiet">${m.covered ? "Active" : quoted ? "After payment" : "No paid seat"}</span></div>`).join("");
+  const builderCard = (s) => {
+    const q = terms(s);
+    const renewing = q.roster.length - q.seats.length;
+    const checkout = s.billing.checkout;
+    const review = q.prorated ? "Review prorated price" : "Get Builder quote";
+    const action = checkout ? ui.btn("Open Stripe Checkout", "builder-resume", { kind: "primary" }) : ui.btn(review, "builder-quote", { kind: "primary" });
+    return `<section class="card stack" aria-label="Builder plan">
+      <h2>Builder plan</h2>
+      <p class="small">${usd(q.price)} per builder each month includes app generation and ${usd(q.included)} in shared infrastructure credit.</p>
+      ${members(q, !!checkout)}
+      ${s.billing.planDeclined ? `<div class="row small"><span class="grow">Unpaid invoice</span><strong>${usd(s.billing.planDeclined.amount)}</strong></div>` : `<div class="row small"><span class="grow">Currently renewing · ${renewing}</span><strong>${usd(renewing * q.price)}/mo</strong></div>`}
+      ${q.prorated && !s.billing.planDeclined ? `<p class="small quiet">Paid through ${esc(q.end)} · ${usd(VC.wallet(s).included)} shared credit this term</p>` : ""}
+      ${checkout ? '<p role="status">Waiting for Stripe to confirm payment. Paid access hasn’t changed.</p>' : ""}
+      ${s.billing.planDeclined ? "<p>Generation and included credit resume when Stripe confirms payment.</p>" : !q.roster.length ? "<p>A workspace needs a builder to start a plan.</p>" : checkout || q.seats.length ? canPay(s) ? `<div>${action}</div>` : '<p class="quiet small">An Owner or Billing member can approve payment in an active workspace.</p>' : ""}
+    </section>`;
+  };
+  const details = (q) => `<div class="stack tight">
+    ${members(q, true)}
+    <div class="row"><span class="grow">${q.prorated ? "Prorated charge" : "First month"} · ${q.seats.length} new</span><strong>${usd(q.amount)}</strong></div>
+    <div class="row"><span class="grow">Shared credit added</span><strong>${usd(q.credit)}</strong></div>
+    ${q.prorated ? `<p class="quiet small">This example adds seats halfway through the term. It keeps the ${esc(q.end)} renewal date.</p>` : ""}
+    <div class="row"><span class="grow">Renewal after payment · ${q.roster.length}</span><strong>${usd(q.roster.length * q.price)}/mo</strong></div>
+    <div class="row"><span class="grow">Shared credit at renewal</span><strong>${usd(q.roster.length * q.included)}</strong></div>
+  </div>`;
+  const matches = (s, order) => canPay(s) && !s.billing.planDeclined && order && JSON.stringify(order.quote) === JSON.stringify(terms(s));
+  const stale = () => {
+    VC.state.ui.dialog = null;
+    VC.toast("The plan changed or the quote expired. Request a fresh price.");
+  };
+  VC.on("builder-quote", () => {
+    const s = VC.state;
+    if (!canPay(s) || s.billing.planDeclined) return;
+    if (s.billing.checkout) { s.ui.dialog = "builder-checkout"; return; }
+    const quote = terms(s);
+    if (!quote.seats.length) return;
+    s.ui.builderOrder = { id: crypto.randomUUID(), quote, actor: s.me.email, expires: Date.now() + 300000 };
+    s.ui.dialog = "builder-price";
+  });
+  VC.dialog("builder-price", {
+    title: "Review Builder price",
     render: (s) => {
-      const builder = s.plans.find((x) => x.id === "builder");
-      const n = Math.max(1, s.org.seats);
-      const k = s.billing.key;
-      const terms = VC.applyKey(k, { plan: builder.price * 100, provider: 0, markup: 0 });
-      const included = k && k.kind === "unlimited" ? k.capCents : builder.includedCents;
-      return `<div class="stack loose">
-        <div class="row base"><span class="huge">${ui.dollars(builder.price * 100)}</span><span class="small quiet">per builder, a month</span></div>
-        <p class="small">${ui.dollars(builder.price * 100 * n)} charged now for ${ui.plural(n, "builder")}${s.billing.trial ? `. Your ${usd(Math.max(0, s.billing.trial.creditCents - s.billing.spentCents))} trial credit is used first, until ${new Date(2026, 11, s.billing.day + s.billing.trial.daysLeft).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}.` : `; ${ui.dollars(k && k.kind === "unlimited" ? included : included * n)} of usage included this month.`}${k ? ` ${price(terms.plan)} a builder from ${MONTHS[(MONTHS.indexOf(s.billing.month) + 1) % 12]} with ${esc(k.label)}.` : ""}</p>
-        <table class="table"><tbody><tr><td>Included each month</td><td class="r">${ui.dollars(included)}</td></tr><tr><td>Hosting and builds<span class="usage-sub">Machine and browser rates round up to whole cents per hour before discounts.</span></td><td class="r">+${Math.round(s.billing.markup * 100 * (1 - terms.off))}%</td></tr><tr><td>Your agent</td><td class="r">+$0</td></tr></tbody></table>
-        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${VC.needs("spend", builder.price * 100 * n) ? ui.passkey("add-card", {}, "Builder plan", "", { label: "Add a card" }) : ui.btn("Add a card", "add-card", { kind: "primary" })}</div></div>`;
+      const { id, quote: q } = s.ui.builderOrder;
+      const what = `${s.org.name} · ${usd(q.amount)} for ${q.roster.filter((m) => !m.covered).map((m) => m.name).join(", ")} · ${q.roster.length} renewing`;
+      const approve = s.prefs.passkeys.length
+        ? ui.passkey("builder-approve", { id }, what, "", { label: `Approve ${usd(q.amount)} with passkey` })
+        : ui.btn("Add a passkey to approve this", "builder-enroll", { kind: "primary", data: { id } });
+      return `<div class="stack loose">${details(q)}
+        <p class="small">Price valid for five minutes with this team. Approve with a passkey, then pay by card in Stripe. Your wallet stays separate.</p>
+        <div class="row end wrap">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${approve}</div>
+      </div>`;
     },
   });
-  VC.on("add-card", () => {
+  VC.on("builder-enroll", (el) => {
     const s = VC.state;
-    if (!VC.may("topUp")) return;
-    const builder = s.plans.find((x) => x.id === "builder");
-    const plan = { card: "Card ending 4242", planCents: builder.price * 100, planIncludedCents: builder.includedCents, paidFor: Math.max(1, s.org.seats) };
-    Object.assign(s.billing, s.billing.trial ? plan : { ...plan, capCents: 5000, ledger: [] });
-    s.org.plan = "Builder";
-    record(s, `Added ${cardName(s)}`);
+    const order = s.ui.builderOrder;
+    if (!order || order.id !== el.dataset.id || s.prefs.passkeys.length) return;
+    if (order.actor !== s.me.email || Date.now() >= order.expires || !matches(s, order)) return stale();
+    s.ui.passkeyName = "This browser";
+    VC.act("add-passkey", {});
+    s.ui.dialog = "builder-price";
+  });
+  VC.on("builder-approve", (el) => {
+    const s = VC.state;
+    const order = s.ui.builderOrder;
+    if (!el.dataset.confirmed || !order || order.id !== el.dataset.id || s.billing.checkout) return;
+    s.ui.builderOrder = null;
+    if (order.actor !== s.me.email || Date.now() >= order.expires || !matches(s, order)) return stale();
+    s.billing.checkout = order;
+    s.ui.dialog = "builder-checkout";
+  });
+  VC.on("builder-resume", () => {
+    const s = VC.state;
+    if (canPay(s) && s.billing.checkout) s.ui.dialog = "builder-checkout";
+  });
+  VC.dialog("builder-checkout", {
+    title: "Stripe Checkout · Simulation",
+    render: (s) => {
+      const order = s.billing.checkout;
+      if (!order || !canPay(s)) return "<p>Checkout unavailable.</p>";
+      const cancel = ui.btn("Cancel checkout", "builder-cancel", { kind: "ghost", data: { id: order.id } });
+      if (!matches(s, order)) return `<div class="stack"><p>The team changed. Cancel this checkout to request a fresh price.</p>${cancel}</div>`;
+      return `<div class="stack loose">
+        <p>Prototype only. No real card will be charged. New seats and shared credit activate when Stripe confirms payment.</p>
+        ${details(order.quote)}
+        <div class="row end wrap">${cancel}${ui.btn(`Simulate payment of ${usd(order.quote.amount)}`, "builder-pay", { kind: "primary", data: { id: order.id } })}</div>
+      </div>`;
+    },
+  });
+  VC.on("builder-cancel", (el) => {
+    const s = VC.state;
+    if (!canPay(s) || s.billing.checkout?.id !== el.dataset.id) return;
+    s.billing.checkout = null;
     s.ui.dialog = null;
-    VC.toast(`Upgraded to Builder · ${cardName(s)}`);
+    VC.toast("Checkout canceled. Your plan is unchanged.");
+  });
+  VC.on("builder-pay", (el) => {
+    const s = VC.state;
+    const b = s.billing;
+    const order = b.checkout;
+    if (!order || order.id !== el.dataset.id) return;
+    if (!matches(s, order)) return stale();
+    const q = order.quote;
+    const alreadyPaid = VC.wallet(s).past;
+    b.checkout = null;
+    b.term ??= { end: q.end, receipts: [] };
+    b.term.alreadyPaid = alreadyPaid;
+    b.term.receipts.push({ id: order.id, seats: q.seats, amount: q.amount, credit: q.credit });
+    b.card ??= "Card ending 4242";
+    if (b.trial) Object.assign(b, { trialCredit: b.trial.creditCents, trialDaysLeft: b.trial.daysLeft, trial: null });
+    if (!b.capCents && !q.prorated) b.capCents = 5000;
+    b.planCents = q.price;
+    b.planIncludedCents = q.included;
+    s.org.plan = "Builder";
+    record(s, `Stripe confirmed ${usd(q.amount)} for ${ui.plural(q.seats.length, "builder")} · ${usd(q.credit)} shared credit`);
+    s.ui.dialog = null;
+    reckon(s);
+    VC.toast("Simulated payment confirmed. Builder access is active.");
   });
 
+  VC.on("builder-invoice", () => {
+    const s = VC.state;
+    if (canPay(s) && s.billing.planDeclined) s.ui.dialog = "builder-invoice";
+  });
+  VC.dialog("builder-invoice", {
+    title: "Stripe invoice · Simulation",
+    render: (s) => {
+      const due = s.billing.planDeclined;
+      if (!due || !canPay(s)) return "<p>Invoice unavailable.</p>";
+      return `<div class="stack"><p>Pay the original Builder invoice using ${esc(cardName(s))}. This is a simulation. No real card will be charged.</p>
+        <div class="row end wrap">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ui.btn(`Simulate payment of ${usd(due.amount)}`, "builder-retry", { kind: "primary", data: { id: due.id } })}</div></div>`;
+    },
+  });
+  VC.on("builder-retry", (el) => {
+    const s = VC.state;
+    const due = s.billing.planDeclined;
+    if (!canPay(s) || !due || due.id !== el.dataset.id) return;
+    s.billing.planDeclined = false;
+    s.ui.dialog = null;
+    record(s, `Stripe confirmed the outstanding ${usd(due.amount)} Builder invoice`);
+    reckon(s);
+    VC.toast("Simulated payment confirmed. Builder access is active.");
+  });
   VC.on("open-replace-card", (el) => { Object.assign(VC.state.ui, { replaceThen: el.dataset.then || null, dialog: "replace-card" }); });
   VC.dialog("replace-card", {
     title: "Replace the card",
@@ -9488,7 +9631,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const b = s.billing;
     if (!VC.may("topUp")) return;
     const was = cardName(s);
-    Object.assign(b, { card: "Card ending 1881", declined: false, planDeclined: false });
+    Object.assign(b, { card: "Card ending 1881", declined: false });
     record(s, `Replaced ${was} with card 1881`);
     s.ui.dialog = null;
     const moved = reckon(s);
@@ -9628,7 +9771,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   VC.on("usage-run-out", () => {
     const s = VC.state;
     const w = VC.wallet(s);
-    const more = Math.max(0, (w.included || 0) - s.billing.spentCents) + Math.max(0, w.balance);
+    const more = Math.max(0, w.funds);
     if (s.billing.spentCents + more >= s.billing.capCents) s.billing.capCents = raiseTo(s.billing.spentCents + more, s.billing.capCents);
     VC.charge(more, "Containers");
     walletCheck(s);
@@ -9680,7 +9823,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       if (r.refund || (r.cents < 0 && !r.month)) return `<div class="stack">${head}<span>${esc(r.what)}</span></div>`;
       if (r.cents > 0) return `<div class="stack">${head}<span>${esc(r.what === "Automatic" ? `Auto top-up from ${r.card || cardName(s)}` : `From ${(r.what || "").replace(/^Card ending /, "card ")}`)}</span></div>`;
       const invoice = s.billing.invoices.find(([m]) => m === r.month);
-      const plan = invoice ? invoice[1] + r.cents : s.billing.planCents * VC.paidSeats(s);
+      const plan = invoice ? invoice[1] + r.cents : VC.bill(s).plan;
       return `<div class="stack">${head}
         <table class="table"><tbody>
           <tr><td>Builder plan, on the card</td><td class="r">${ui.money(plan)}</td></tr>
@@ -9758,7 +9901,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     ["block-merge", () => "Block the next merge", (s, at) => at === "chat" && !s.repo.blockNext],
     ["github-app", () => "Finish the GitHub install", (s) => !!s.github.pending && !s.github.installed],
     ["decline-card", () => "Decline the next card charge", (s) => !!s.billing.card && !s.billing.declineNext],
-    ["decline-plan", () => "Decline the plan charge", (s) => !!s.billing.card && !s.billing.trial && !s.billing.planDeclined],
+    ["decline-plan", () => "Decline the plan charge", (s) => !!s.billing.term && !s.billing.checkout && !s.billing.planDeclined],
     ["store-approve", () => "Store approves", (s, at) => at === "ship" && s.builds.some((b) => b.review)],
     ["store-reject", () => "Store rejects the build", (s, at) => at === "ship" && s.builds.some((b) => b.review)],
     ["link-expire", () => "Let the client link expire", (s, at) => at === "design" && s.design.share.on && !!s.design.share.endsDay && !s.design.share.expired],
@@ -9833,7 +9976,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   });
   VC.on("demo-decline-plan", () => {
     const s = VC.state;
-    s.billing.planDeclined = true;
+    s.billing.planDeclined = { id: crypto.randomUUID(), amount: VC.bill(s).plan, used: VC.wallet(s).used };
     VC.reckon(s);
     VC.toast(`The ${s.billing.month} plan charge was declined. Builds paused`);
   });
@@ -9955,11 +10098,14 @@ VC.tick((s) => {
 /* The month's figures in view follow what the clock metered. */
 let shown = null;
 VC.tick((s) => {
-  const now = `${s.billing.spentCents}/${VC.wallet(s).balance}`;
+  const wallet = VC.wallet(s);
+  const now = `${s.billing.spentCents}/${wallet.balance}/${wallet.trialLeft}/${wallet.used}/${wallet.included}`;
   if (now === shown) return;
   shown = now;
   VC.setText("spend", VC.ui.money(s.billing.spentCents));
-  VC.setText("balance", VC.ui.money(VC.wallet(s).balance));
+  VC.setText("balance", VC.ui.money(wallet.balance));
+  VC.setText("trial-left", VC.ui.money(wallet.trialLeft));
+  VC.setText("included-left", VC.ui.money(wallet.included - wallet.used));
 });
 
 VC.boot(VC_SEED);

@@ -1093,7 +1093,7 @@ pure val acceptIdentityMemberLeftChat: W::Wire = {
 }
 pure val acceptBillingPauseChat: W::Wire = {
   name: "billingPauseChat", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "chat", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsHaltChat: W::Wire = {

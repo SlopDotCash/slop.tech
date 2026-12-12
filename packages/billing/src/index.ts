@@ -54,5 +54,6 @@ export {
   type Role,
 } from "./billing.vibe";
 export { stripeLivemode } from "./providers.vibe";
+export { BuilderPlanSchema, PlanQuoteSchema, StopRenewalInput, Grants as BuilderGrants } from "./plan.ts";
 export { BuyDomainInput, DomainOrderSchema, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, type DomainRequest, type HeldRegistration } from "./domain-order.ts";
 export type { Registrar } from "./registration.vibe";

@@ -715,8 +715,12 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   credit. Billing members, reviewers and pending invitations are free.
   A team with three builders pays $75 and shares $15 in credit.
   Mid-month additions require approval by an Owner or Billing member
-  for the prorated amount. Only a confirmed payment enables generation
-  for the added builder. Removing a seat ends its renewal.
+  for the prorated amount and the corresponding share of the $5 credit.
+  A builder added halfway through the term costs $12.50 and adds $2.50.
+  Slop rounds fractional cents of credit down. Only a confirmed payment
+  enables generation for the added builder. Removing a seat ends its
+  renewal. The workspace can close once any outstanding checkout is
+  resolved and its subscription has ended. Closing invalidates quotes.
 - **Wallet**: prepaid dollars that pay for usage past what the plan includes;
   the plan fee is charged to the card, which an Owner or a Billing member
   changes on Billing. Only an Owner or a Billing member moves money: tops

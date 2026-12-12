@@ -44,7 +44,7 @@ const VC_PRICES = [
   { group: "Service or Postgres", item: "Disk", unit: "GB-month", provider: 0.15, via: "Railway" },
   { group: "Service or Postgres", item: "Egress", unit: "GB", provider: 0.05, via: "Railway" },
   { group: "Think", item: "Inference, your subscription or key", unit: "", provider: 0, via: "your vendor", own: true },
-  { group: "Think", item: "Inference, metered on our key", unit: "vendor list price", provider: null, via: "Anthropic" },
+  { group: "Think", item: "App generation", unit: "included", provider: 0, via: "Surplus Intelligence" },
 ];
 const VC_HOURLY = (row) => Math.ceil((Math.round(row.provider * 100000) * (100 + VC_MARKUP * 100)) / 100000);
 const VC_RATE = (item, perHour) => {
@@ -77,12 +77,12 @@ const VC_SEED = {
   },
 
   me: { name: "Mara Okafor", email: "mara@tidewater.example", signedIn: true, staff: true },
-  org: { name: "Tidewater Studio", slug: "tidewater", plan: "Builder", seats: 3 },
+  org: { name: "Tidewater Studio", slug: "tidewater", plan: "Builder" },
 
   vendors: VC_VENDORS,
 
   /* where: "local" = the vendor's own harness on a paired computer, signed in by its owner; "box" = the same harness in a cloud box only that person signs in to;
-     "key" = an API key the user holds, used in cloud containers; "metered" = slop.tech buys inference at list price plus markup. */
+     "key" = an API key the user holds, used in cloud containers. */
   accounts: [
     { id: "a1", vendor: "claude", label: "Claude Max", where: "local", device: "MacBook Pro", owner: "mara@tidewater.example",
       windows: [{ name: "5 hours", used: 0.78, resetsMin: 128 }, { name: "Week", used: 0.46, resetsMin: 4380 }] },
@@ -91,20 +91,17 @@ const VC_SEED = {
     { id: "a3", vendor: "antigravity", label: "AI Ultra", where: "local", device: "Studio Mac mini", owner: "mara@tidewater.example",
       windows: [{ name: "5 hours", used: 0.12, resetsMin: 210 }, { name: "Week", used: 0.08, resetsMin: 6100 }] },
     { id: "a4", vendor: "claude", label: "Studio API key", where: "key", device: "Cloud containers", owner: "mara@tidewater.example", last4: "4f2a", spentCents: 1420, capCents: 5000, windows: [] },
-    { id: "a5", vendor: "claude", label: "Claude pay as you go", where: "metered", device: "Cloud containers", owner: "mara@tidewater.example", spentCents: 0, capCents: 2500, windows: [] },
     { id: "a6", vendor: "claude", label: "Claude work seat", where: "box", device: "Cloud box", owner: "mara@tidewater.example",
       windows: [{ name: "5 hours", used: 0.22, resetsMin: 204 }, { name: "Week", used: 0.35, resetsMin: 7300 }] },
     { id: "a7", vendor: "codex", label: "ChatGPT Plus", where: "box", device: "Cloud box", owner: "priya@tidewater.example",
       windows: [{ name: "Week", used: 0.4, resetsMin: 5200 }] },
   ],
   /* When a limit hits, new work goes to the first account in order that still has room. The order is the person's, the same in every project. */
-  failover: { order: ["a1", "a2", "a3", "a6", "a7", "a4", "a5"], lastSwitch: { from: "a1", to: "a2", thread: "Deposit and refund rules", minutesAgo: 190 } },
-  /* Where an agent runs, who pays for its thinking (line), and which vendors permit each way (PRD, "Vendor terms"). Pay as you go is never offered on a trial. Its switch is per vendor and ships off until the vendor says yes in writing (PRD, "Vendor terms"); the seed turns it on for Claude only to show the flow. */
+  failover: { order: ["a1", "a2", "a3", "a6", "a7", "a4"], lastSwitch: { from: "a1", to: "a2", thread: "Deposit and refund rules", minutesAgo: 190 } },
   ways: [
     { id: "local", name: "Your computer", line: "Your subscription, no extra charge", icon: "desktop", billed: "Your subscription", adds: "0%", note: "", open: Object.keys(VC_VENDORS) },
     { id: "box", name: "Your cloud box", line: `Your subscription · $${(VC_RATES["4 vCPU, 8 GB"] / 100).toFixed(2)} an hour while awake`, rate: `$${(VC_RATES["4 vCPU, 8 GB"] / 100).toFixed(2)} an hour while awake`, icon: "cloud", billed: "Your subscription", adds: "0%", note: "", open: ["claude"] },
     { id: "key", name: "Your API key", line: "Billed to your key by the vendor", icon: "key", billed: "Your key", adds: "0%", note: "", open: Object.keys(VC_VENDORS) },
-    { id: "metered", name: "Pay as you go", line: `Billed here at list price +${VC_MARKUP * 100}%`, icon: "meter", billed: "Our key at list price", adds: `${VC_MARKUP * 100}%`, note: "", open: ["claude"] },
   ],
   /* Connecting an agent from its terminal: the device code, what to type per vendor, and what to say first. */
   connect: {
@@ -415,7 +412,8 @@ const VC_SEED = {
 
   billing: {
     month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: true, belowCents: 500, amountCents: 2500 },
-    planCents: 1500, planIncludedCents: 500, paidFor: 3, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
+    planCents: 2500, planIncludedCents: 500, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
+    term: { end: "January 2", receipts: [{ id: "december", seats: ["mara", "jonas", "priya"], amount: 7500, credit: 1500 }] },
     lines: [
       { cat: "Containers", what: "Agent and build boxes", unit: "hours", icon: "box" },
       { cat: "Mac runners", what: "iOS and macOS builds", unit: "minutes", icon: "desktop" },
@@ -439,7 +437,7 @@ const VC_SEED = {
       ["Inference", "harbor", "Studio API key", 2, 0, null, 0],
     ],
     daily: [190, 122, 264, 408, 0, 0, 88, 176, 240, 330, 140, 0, 0, 96, 210, 284, 316, 402, 0, 0, 268, 446, 512, 478, 560, 0, 0, 884, 1406, 1778],
-    invoices: [["November", 9612, "paid", 5510], ["October", 3890, "paid", 2409], ["September", 2204, "paid", 1004]],
+    invoices: [["November", 9612, "paid", 5510, 4500, 1500], ["October", 3890, "paid", 2409, 1500, 500], ["September", 2204, "paid", 1004, 1500, 500]],
     /* The wallet's own history, newest first: top-ups in, and each closed month's usage past what the plan included out. November's bill was the plan on the card and this on the wallet. */
     ledger: [
       { minutesAgo: 2021, cents: -5112, what: "November past $15.00 included", month: "November" },
@@ -451,13 +449,13 @@ const VC_SEED = {
   prices: VC_PRICES,
   plans: [
     { id: "trial", name: "Trial", price: 0, per: "30 days", gives: ["$5 of usage", "No card", "Stops at zero"] },
-    { id: "builder", name: "Builder", price: 15, includedCents: 500, per: "builder / month", gives: ["$5 of usage each month", "Unlimited projects and client reviewers"] },
+    { id: "builder", name: "Builder", price: 25, includedCents: 500, per: "builder / month", gives: ["App generation included", "$5 of shared infrastructure credit each month", "Unlimited projects and client reviewers"] },
   ],
 
   team: [
-    { name: "Mara Okafor", email: "mara@tidewater.example", role: "Owner", lastMin: 0 },
-    { name: "Jonas Lind", email: "jonas@tidewater.example", role: "Admin", lastMin: 55 },
-    { name: "Priya Raman", email: "priya@tidewater.example", role: "Developer", lastMin: 1300 },
+    { name: "Mara Okafor", email: "mara@tidewater.example", role: "Owner", seat: "mara", lastMin: 0 },
+    { name: "Jonas Lind", email: "jonas@tidewater.example", role: "Admin", seat: "jonas", lastMin: 55 },
+    { name: "Priya Raman", email: "priya@tidewater.example", role: "Developer", seat: "priya", lastMin: 1300 },
     { name: "Ana Souza", email: "ana@tidewater.example", role: "Billing", lastMin: 7000 },
   ],
   roles: [["Owner", "Everything, including closing the organization"], ["Admin", "Everything a Developer can do, plus members, secrets, domains, approving production and deleting projects. Sees billing but cannot change it."], ["Developer", "Build, preview, ask for production"], ["Billing", "Top-ups, card, invoices, caps and deal keys"], ["Reviewer", "Comment on shared prototypes, no account"]],
@@ -984,12 +982,12 @@ const VC_DERIVE = (o) => {
   const tide = { id: "tideclock", short: "tc", name: "Tide clock", client: "Mara Okafor", org: "mara-okafor", running: 0, waiting: 0, spentCents: 0, url: "tide-clock.slop.tech", targets: ["web"], autoMerge: false, maxParallel: 8, accounts: {},
     spine: { design: ["off", "no prototype"] } };
   const own = {
-    org: { name: "Mara Okafor", slug: "mara-okafor", plan: "Trial", seats: 1 },
+    org: { name: "Mara Okafor", slug: "mara-okafor", plan: "Trial" },
     projects: [tide], deleted: [], here: tide.id, records: {}, inbox: [], notices: [], ...VC.personal(s),
-    team: [{ name: s.me.name, email: s.me.email, role: "Owner", lastMin: 0 }],
+    team: [{ name: s.me.name, email: s.me.email, role: "Owner", seat: "mara-trial", lastMin: 0 }],
     audit: [{ icon: "receipt", what: "Started the trial", by: s.me.name, channel: "web", minutesAgo: 9 * 1440 }],
     billing: { ...s.billing, spentCents: 0, capCents: 5000, card: null, trial: { daysLeft: 21, creditCents: 500 }, autoTopUp: { ...s.billing.autoTopUp, on: false }, stop: null,
-      planCents: 0, planIncludedCents: 0, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
+      planCents: 0, planIncludedCents: 0, term: null, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
       lines: s.billing.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, qty: l.own ? "" : `0 ${l.unit}` })),
       earlier: [["Containers", tide.id, "tc-1", 1, 696 / 3600], ["Checks", tide.id, "r-1", 1, 96 / 3600]], daily: s.billing.daily.map(() => 0), invoices: [], ledger: [], fixed: [] },
     ...VC_FRESH(tide, "A tide clock for the Astoria waterfront that shows the next high and low water", s.me.name),

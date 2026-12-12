@@ -110,9 +110,10 @@ function resolveSecrets(areas: ReadonlyArray<AreaModule<string>>, overrides?: Re
 effect function verifyWithAmbient<A, E>(run: A!E, defaultClock: ClockShape, defaultInputs: ProviderInputsShape) {
   const ambientClock = try Effect.serviceOption(Clock)
   const ambientInputs = try Effect.serviceOption(ProviderInputs)
-  return (run
+  return try (run
     |> Effect.provideService(%, Clock, Option.isSome(ambientClock) ? ambientClock.value : defaultClock)
-    |> Effect.provideService(%, ProviderInputs, Option.isSome(ambientInputs) ? ambientInputs.value : defaultInputs)) catch () => undefined
+    |> Effect.provideService(%, ProviderInputs, Option.isSome(ambientInputs) ? ambientInputs.value : defaultInputs)
+    |> Effect.result(%))
 }
 
 export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options: CellsOptions = {}) {
@@ -284,12 +285,14 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
       deliveries.push({ vendor, status: 404, accepted: 0, namespace: ns, at, error: result.error, headers: headersRecord(headers), body: text })
       return result
     }
-    const events = try verifyWithAmbient(owner.verify(headers, bytes), clock, { secrets, endpoints })
-    if (events === undefined) {
-      const result: WebhookResult = { status: 401, accepted: 0, error: "unsigned" }
-      deliveries.push({ vendor, status: 401, accepted: 0, namespace: ns, at, error: result.error, headers: headersRecord(headers), body: text })
+    const verified = try verifyWithAmbient(owner.verify(headers, bytes), clock, { secrets, endpoints })
+    if (verified._tag === "Failure") {
+      const result: WebhookResult = verified.failure.kind === "ProviderUnavailable"
+        ? { status: 503, accepted: 0, error: "provider unavailable" } : { status: 401, accepted: 0, error: "unsigned" }
+      deliveries.push({ vendor, ...result, namespace: ns, at, headers: headersRecord(headers), body: text })
       return result
     }
+    const events = verified.success
     const delivery = sha256Digest(vendor, bytes)
     for (const [index, event] of events.entries()) {
       const target = try cell(event.cell)
@@ -297,7 +300,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
       const reply = try target.runtime.command({ kind: "outside", type: event.type, body: event.body, id: receipt ?? `${delivery}/${index}`, receipt })
       if (reply.kind === "refused") return { status: 409, accepted: index, error: "event was not applied" }
     }
-    try settle()
+    if (events.length > 0) try settle()
     const result: WebhookResult = { status: 200, accepted: events.length }
     deliveries.push({ vendor, status: 200, accepted: events.length, namespace: ns, at, headers: headersRecord(headers), body: text })
     return result

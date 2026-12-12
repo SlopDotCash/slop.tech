@@ -1,5 +1,7 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/keys/index.md, "Story: Redeem a key"
+// spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import {
+  Alert,
   Badge,
   Button,
   Card,
@@ -23,11 +25,12 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { includedPerBuilder, minimumTopUp, planFee } from "@vc/billing"
+import { includedPerBuilder, minimumTopUp, planFee, planPrice, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
-import type { MeterFrame, Watch } from "../../frames.vibe"
+import { type MeterFrame, quoteExpiredAt, type Watch } from "../../frames.vibe"
+import { useLive } from "../../live.ts"
 import { usd } from "../../money.ts"
 import { replyFailureMessage } from "../../projects.ts"
 import { attempt } from "../../run.ts"
@@ -38,15 +41,15 @@ import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
 import type { Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 
-interface WalletRequest {
-  readonly amount: number
+interface PaymentRequest<Action> {
+  readonly action: Action
   readonly idem: IdemKey
 }
 
-type WalletAttempt =
+type PaymentAttempt<Action> =
   | { readonly kind: "draft" }
-  | { readonly kind: "retry"; readonly request: WalletRequest }
-  | { readonly kind: "enroll" | "passkey"; readonly request: WalletRequest; readonly ask: AskId }
+  | { readonly kind: "retry"; readonly request: PaymentRequest<Action> }
+  | { readonly kind: "enroll" | "passkey"; readonly request: PaymentRequest<Action>; readonly ask: AskId }
 
 const checkoutUrlOf = Schema.decodeUnknownOption(Schema.Struct({ checkoutUrl: Schema.String }))
 
@@ -58,11 +61,15 @@ const amountCents = (value: string) => {
   return parts === null ? NaN : Number(parts[1]) * 100 + Number((parts[2] ?? "").padEnd(2, "0"))
 }
 
-const stripeCheckoutUrl = (value: unknown): string | undefined => {
+const stripePaymentUrl = (href: string | undefined, origin: typeof checkoutHost | "https://invoice.stripe.com") => {
+  if (!href || !URL.canParse(href)) return undefined
+  const url = new URL(href)
+  return url.protocol === "https:" && url.origin === origin && !url.username && !url.password ? url.href : undefined
+}
+
+const stripeCheckoutUrl = (value: unknown) => {
   const decoded = checkoutUrlOf(value)
-  if (decoded._tag === "None" || !URL.canParse(decoded.value.checkoutUrl)) return undefined
-  const url = new URL(decoded.value.checkoutUrl)
-  return url.origin === checkoutHost && !url.username && !url.password ? url.href : undefined
+  return decoded._tag === "Some" ? stripePaymentUrl(decoded.value.checkoutUrl, checkoutHost) : undefined
 }
 
 const approvalAsk = (href: string) => {
@@ -277,25 +284,26 @@ function ProjectCapsAndInvoices({ projectCaps = [], invoices = [] }: Pick<MeterF
 
 const refundOf = Schema.decodeUnknownOption(Schema.Struct({ kind: Schema.Literal("refundRequested"), amount: Schema.Number }))
 
-function WalletPayment({ where, refundCents }: {
-  readonly where: Where
-  readonly refundCents?: number
-}) {
+type PlanQuote = typeof PlanQuoteSchema.Type
+type Renewal = Pick<StopRenewalInput, "revision" | "periodEnd" | "renewing">
+type PaymentAction =
+  | { readonly tool: "billing_topUp" | "billing_refund"; readonly amount: number }
+  | ({ readonly tool: "billing_approvePlan"; readonly revision: number } & PlanQuote)
+  | ({ readonly tool: "billing_stopRenewal" } & Renewal)
+
+function usePaymentApproval<Action extends PaymentAction>(where: Where, action: Action, confirm: (value: unknown, approved: Action) => boolean) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
-  const [open, setOpen] = useState(false)
-  const [topUpDollars, setTopUpDollars] = useState(String(minimumTopUp / 100))
-  const [payment, setPayment] = useState<WalletAttempt>({ kind: "draft" })
-
-  const isRefund = refundCents !== undefined
-  const cents = refundCents ?? amountCents(topUpDollars)
-  const validAmount = Number.isSafeInteger(cents) && (isRefund || (cents >= minimumTopUp && cents <= 99_999_999))
-  const send = async (request: WalletRequest, ask?: AskId) => {
-    const outcome = await attempt(where.runtime, callTool(isRefund ? "billing_refund" : "billing_topUp", { org: where.org, amount: request.amount }, request.idem, ask === undefined ? { kind: "inline" } : { kind: "approved", ask }))
+  const [payment, setPayment] = useState<PaymentAttempt<Action>>({ kind: "draft" })
+  const reset = () => setPayment({ kind: "draft" })
+  const send = async (request: PaymentRequest<Action>, ask?: AskId) => {
+    const { tool, ...fields } = request.action
+    const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, ...fields }, request.idem, ask === undefined ? { kind: "inline" } : { kind: "approved", ask }))
     const reply = outcome.kind === "ok" ? outcome.value : undefined
-    if (reply?.kind === "refused" && reply.why.kind === "NotAnInput" && reply.why.issues === "Wallet Checkout approval expired") {
-      setPayment({ kind: "draft" })
-      toast({ title: "Checkout approval expired. Approve this top-up again.", variant: "warning" })
+    if (reply?.kind === "refused" && reply.why.kind === "NotAnInput") {
+      reset()
+      const title = reply.why.issues === "Wallet Checkout approval expired" ? "Checkout approval expired. Approve this top-up again." : reply.why.issues
+      toast({ title, variant: "warning" })
       return
     }
     if (reply?.kind === "refused" && reply.why.kind === "NeedsBrowser") {
@@ -311,68 +319,84 @@ function WalletPayment({ where, refundCents }: {
         return
       }
     }
-    if (isRefund) {
-      const received = reply?.kind === "done" ? refundOf(reply.value) : undefined
-      if (received?._tag === "Some" && received.value.amount === request.amount) {
-        setPayment({ kind: "draft" })
-        setOpen(false)
-        toast({ title: "Refund requested", variant: "info" })
-      } else if (reply?.kind === "refused" && reply.why.kind === "NotAnInput") {
-        setPayment({ kind: "draft" })
-        toast({ title: reply.why.issues, variant: "warning" })
-      } else {
-        setPayment({ kind: "retry", request })
-        toast({ title: "Could not request a refund. Try again.", variant: "danger" })
-      }
+    if (reply?.kind === "done" && confirm(reply.value, request.action)) {
+      reset()
       return
     }
-    const url = reply?.kind === "done" ? stripeCheckoutUrl(reply.value) : undefined
-    if (url === undefined) {
-      setPayment({ kind: "retry", request })
-      toast({ title: "Could not open Stripe Checkout. Try again.", variant: "danger" })
-      return
-    }
-    browserRedirect(url)
+    setPayment({ kind: "retry", request })
+    const fallback = action.tool === "billing_refund" ? "Could not request a refund. Try again."
+      : action.tool === "billing_topUp" ? "Could not open Stripe Checkout. Try again."
+      : action.tool === "billing_stopRenewal" ? "Could not confirm the renewal change. Check your plan."
+      : "Could not confirm plan approval. Check the latest quote."
+    toast({ title: replyFailureMessage(outcome, fallback) ?? fallback, variant: "danger" })
   }
 
-  const submitPayment = async () => {
+  const submit = async (element: HTMLElement) => {
     if (busy) return
-    if (payment.kind === "enroll") {
-      setBusy(true)
-      const outcome = await attempt(where.runtime, registerPasskey())
-      if (outcome.kind === "ok") setPayment({ ...payment, kind: "passkey" })
-      else toast({ title: outcome.error?.reason ?? "Could not add the passkey.", variant: "danger" })
-      setBusy(false)
-      return
-    }
-    if (payment.kind === "passkey") {
-      setBusy(true)
-      const outcome = await attempt(where.runtime, verifyStepUp({ ask: payment.ask, person: where.viewer.id }))
-      if (outcome.kind === "ok") await send(payment.request, payment.ask)
-      else toast({ title: outcome.error?.reason ?? "Passkey verification failed.", variant: "danger" })
-      setBusy(false)
-      return
-    }
-    if (!validAmount) return
-    const request = payment.kind === "retry" && payment.request.amount === cents ? payment.request : { amount: cents, idem: ids.make("IdemKey") }
     setBusy(true)
-    await send(request)
-    setBusy(false)
+    try {
+      if (payment.kind === "enroll") {
+        const outcome = await attempt(where.runtime, registerPasskey())
+        if (outcome.kind === "ok") setPayment({ ...payment, kind: "passkey" })
+        else toast({ title: outcome.error?.reason ?? "Could not add the passkey.", variant: "danger" })
+        return
+      }
+      if (payment.kind === "passkey") {
+        const outcome = await attempt(where.runtime, verifyStepUp({ ask: payment.ask, person: where.viewer.id }))
+        if (outcome.kind === "failed") {
+          toast({ title: outcome.error?.reason ?? "Passkey verification failed.", variant: "danger" })
+          return
+        }
+      }
+      if (!element.isConnected || (action.tool === "billing_approvePlan" && Date.now() >= action.expiresAt) ||
+          (action.tool === "billing_stopRenewal" && Date.now() >= action.periodEnd)) return
+      const request = payment.kind === "passkey" || (payment.kind === "retry" && JSON.stringify(payment.request.action) === JSON.stringify(action))
+        ? payment.request : { action, idem: ids.make("IdemKey") }
+      await send(request, payment.kind === "passkey" ? payment.ask : undefined)
+    } finally {
+      setBusy(false)
+    }
   }
+  return { busy, payment, reset, submit }
+}
+
+function WalletPayment({ where, refundCents }: {
+  readonly where: Where
+  readonly refundCents?: number
+}) {
+  const { toast } = useToast()
+  const [open, setOpen] = useState(false)
+  const [topUpDollars, setTopUpDollars] = useState(String(minimumTopUp / 100))
+  const isRefund = refundCents !== undefined
+  const cents = refundCents ?? amountCents(topUpDollars)
+  const validAmount = Number.isSafeInteger(cents) && (isRefund || (cents >= minimumTopUp && cents <= 99_999_999))
+  const { busy, payment, reset, submit } = usePaymentApproval(where, { tool: isRefund ? "billing_refund" : "billing_topUp", amount: cents }, (value, { amount }) => {
+    if (isRefund) {
+      const received = refundOf(value)
+      if (received._tag !== "Some" || received.value.amount !== amount) return false
+      setOpen(false)
+      toast({ title: "Refund requested", variant: "info" })
+    } else {
+      const url = stripeCheckoutUrl(value)
+      if (!url) return false
+      browserRedirect(url)
+    }
+    return true
+  })
 
   return (
     <Dialog open={open} onOpenChange={(next) => {
       if (busy) return
       setOpen(next)
-      if (!next) setPayment({ kind: "draft" })
+      if (!next) reset()
     }}>
       <DialogTrigger asChild><Button size="sm" variant={isRefund ? "ghost" : "primary"}>{isRefund ? "Request refund" : "Top up"}</Button></DialogTrigger>
       <DialogContent>
         <DialogTitle>{isRefund ? "Refund wallet balance" : "Top up wallet"}</DialogTitle>
-        <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void submitPayment() }}>
+        <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); if (validAmount) void submit(event.currentTarget) }}>
           {isRefund ? (
             <p className="text-sm text-muted-foreground">
-              Stripe will return {usd(payment.kind === "draft" ? refundCents : payment.request.amount)} to the payment methods used for your top-ups.
+              Stripe will return {usd(payment.kind === "draft" ? refundCents : payment.request.action.amount)} to the payment methods used for your top-ups.
             </p>
           ) : (
             <div className="flex flex-col gap-1.5">
@@ -390,6 +414,214 @@ function WalletPayment({ where, refundCents }: {
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+type Plan = NonNullable<MeterFrame["builderPlan"]>
+const quoteReceipt = Schema.decodeUnknownOption(Schema.Struct({ quoteId: PlanQuoteSchema.fields.quoteId }))
+
+function ApprovePlan({ where, revision, quote, onApproved, onSubmitting, refresh }: {
+  readonly where: Where
+  readonly revision: number
+  readonly quote: PlanQuote
+  readonly onApproved: (matches: boolean) => void
+  readonly onSubmitting: (pending: boolean) => void
+  readonly refresh: () => void
+}) {
+  const expiry = useLive(where.runtime, `plan/${quote.quoteId}/${quote.expiresAt}`, () => quoteExpiredAt(quote.expiresAt))
+  const { busy, payment, submit } = usePaymentApproval(where, { tool: "billing_approvePlan", revision, ...quote }, (value) => {
+    const receipt = quoteReceipt(value)
+    const matches = receipt._tag === "Some" && receipt.value.quoteId === quote.quoteId
+    onApproved(matches)
+    return matches
+  })
+  const approve = async (button: HTMLButtonElement) => {
+    onSubmitting(true)
+    try {
+      await submit(button)
+    } finally {
+      onSubmitting(false)
+    }
+  }
+  if (expiry.kind !== "waiting") return (
+    <div className="flex flex-wrap items-center gap-3">
+      <span role="status">This quote expired.</span>
+      <Button variant="outline" disabled={busy} onClick={refresh}>Get a new quote</Button>
+    </div>
+  )
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <p className="text-sm">
+        {quote.periodEnd === 0 ? "Complete the subscription in Stripe after approval." : `Approval charges ${usd(quote.amount)} to the subscription card.`}
+        {" "}Quote expires {new Date(quote.expiresAt).toLocaleTimeString()}.
+      </p>
+      <Button disabled={busy} loading={busy} onClick={(event) => void approve(event.currentTarget)}>
+        {payment.kind === "enroll" ? "Add a passkey to approve this" : payment.kind === "passkey"
+          ? `Approve ${usd(quote.amount)} with passkey` : "Continue to plan approval"}
+      </Button>
+    </div>
+  )
+}
+
+const renewalReceipt = Schema.decodeUnknownOption(Schema.Struct({
+  periodEnd: StopRenewalInput.fields.periodEnd, renewing: StopRenewalInput.fields.renewing,
+}))
+
+function StopRenewal({ where, renewal, onSubmitted }: {
+  readonly where: Where
+  readonly renewal: Renewal
+  readonly onSubmitted: (confirmed: boolean) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const { periodEnd, renewing } = renewal
+  const expiry = useLive(where.runtime, `renewal/${periodEnd}`, () => quoteExpiredAt(periodEnd))
+  const { busy, payment, reset, submit } = usePaymentApproval(where, { tool: "billing_stopRenewal", ...renewal }, (value) => {
+    const receipt = renewalReceipt(value)
+    const matches = receipt._tag === "Some" && receipt.value.periodEnd === periodEnd && receipt.value.renewing === renewing
+    onSubmitted(matches)
+    return matches
+  })
+  if (expiry.kind !== "waiting") return null
+  return (
+    <Dialog open={open} onOpenChange={(next) => {
+      if (busy) return
+      setOpen(next)
+      if (!next) reset()
+    }}>
+      <DialogTrigger asChild><Button size="sm" variant="ghost" className="self-start">Turn off renewal</Button></DialogTrigger>
+      <DialogContent>
+        <DialogTitle>Turn off renewal for {where.orgFrame?.name ?? "this workspace"}?</DialogTitle>
+        <p className="text-sm">
+          This stops the {usd(planFee(renewing))} monthly renewal for {renewing} {renewing === 1 ? "builder" : "builders"}.
+          {" "}Paid access and remaining included credit last until {new Date(periodEnd).toLocaleString()}.
+        </p>
+        <CardFooter className="flex-wrap">
+          <DialogClose asChild><Button variant="ghost" disabled={busy}>Keep renewal on</Button></DialogClose>
+          <Button variant="destructive" disabled={busy} loading={busy} onClick={(event) => void submit(event.currentTarget)}>
+            {payment.kind === "enroll" ? "Add a passkey to approve this" : payment.kind === "passkey"
+              ? "Turn off renewal with passkey" : "Continue to confirmation"}
+          </Button>
+        </CardFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+const excludedAccess = {
+  disputed: "Payment disputed · access paused",
+  reversed: "Payment reversed · no access",
+  restored: "Active this term only · no renewal",
+}
+
+function BuilderPlan({ where, plan, canPay, declined }: {
+  readonly where: Where
+  readonly plan: Plan
+  readonly canPay: boolean
+  readonly declined: boolean
+}) {
+  const { toast } = useToast()
+  const [request, setRequest] = useState<"requesting" | "uncertain" | "stopping" | { readonly quoteId: string; readonly approved: boolean }>()
+  const [submitting, setSubmitting] = useState(false)
+  const { phase, seats, revision, renewing, quote, paidThrough } = plan
+  const eligible = seats.filter((seat) => !seat.exclusion).length
+  const additional = eligible - renewing
+  const settled = phase === "ready" || phase === "failed" || phase === "quoted"
+  const waiting = request === "stopping" ? settled : request === "requesting" || request === "uncertain" || (submitting && phase !== "quoted") ||
+    (request && additional > 0 && phase !== "failed" && phase !== "review" && phase !== "ending" &&
+    (request.quoteId !== quote?.quoteId || (request.approved && phase === "quoted")))
+  const getQuote = async () => {
+    if (!canPay || waiting) return
+    setRequest("requesting")
+    const outcome = await attempt(where.runtime, callTool("billing_quotePlan", { org: where.org, revision }))
+    const receipt = outcome.kind === "ok" && outcome.value.kind === "done" ? quoteReceipt(outcome.value.value) : undefined
+    if (receipt?._tag === "Some") {
+      setRequest({ quoteId: receipt.value.quoteId, approved: false })
+      return
+    }
+    setRequest(undefined)
+    const fallback = "Could not confirm the plan quote. Try again."
+    toast({ title: replyFailureMessage(outcome, fallback) ?? fallback, variant: "danger" })
+  }
+
+  const terms = !waiting && quote && quote.builders === eligible && quote.added === additional &&
+    (phase === "quoted" || phase === "checkout" || phase === "pending" || phase === "starting") ? quote : undefined
+  const checkout = phase === "checkout" && terms ? stripeCheckoutUrl(plan) : undefined
+  const renewalDue = declined && phase === "pending" && !quote && !paidThrough
+  const payment = phase === "pending" && (declined ? renewalDue : terms) ? stripePaymentUrl(plan.paymentUrl, "https://invoice.stripe.com") : undefined
+  const canRequest = canPay && additional > 0 && (phase === "ready" || phase === "failed")
+  const status = request === "uncertain" ? "Could not confirm the plan change. Refresh to check the plan."
+    : waiting ? "Waiting for the latest plan details…"
+    : phase === "quoting" ? "Getting the price from Stripe…"
+    : renewalDue && !canPay ? "An Owner or Billing member can pay the renewal invoice in an active workspace."
+    : renewalDue && !payment ? "The renewal invoice is unavailable. Refresh billing or contact support."
+    : renewalDue ? "Generation and included credit resume when Stripe confirms payment."
+    : payment ? "Complete payment on Stripe to activate the new builder seats."
+    : phase === "starting" || phase === "pending" ? "Waiting for Stripe to confirm payment. Paid access hasn’t changed."
+    : phase === "updating" ? "Updating the renewal with Stripe…"
+    : phase === "ending" && plan.endingAt ? `Renewal is off. Paid access and remaining included credit last until ${new Date(plan.endingAt).toLocaleString()}. You can restart after the term ends and Stripe confirms cancellation.`
+    : phase === "review" ? "This subscription needs a support review. Check with support before paying again."
+    : phase === "failed" ? "The plan change failed. Check your billing details and try again."
+    : phase === "checkout" && !checkout ? "Stripe Checkout is unavailable. Refresh to check the subscription."
+    : phase === "quoted" && !terms ? "Waiting for a complete quote…"
+    : !canPay && additional > 0 ? "An Owner or Billing member can approve this change."
+    : undefined
+
+  return (
+    <Card className="gap-3" aria-label="Builder plan">
+      <CardTitle>Builder plan</CardTitle>
+      {plan.adjustment ? (
+        <Alert variant="warn">
+          {plan.adjustment === "dispute" ? "A payment is disputed. The affected builder seats and their unused credit are on hold."
+            : plan.adjustment === "review" ? "A partial subscription refund is under review. Contact support before changing the plan."
+            : "A payment was reversed. Its builder access and unused credit have been removed for this term."}
+          {" "}Your wallet deposits are unchanged.
+        </Alert>
+      ) : null}
+      <p className="text-sm">
+        {usd(planPrice)} per builder each month includes app generation and {usd(includedPerBuilder)} in shared infrastructure credit.
+      </p>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <ul className="space-y-1 text-sm">
+          {seats.map((seat) => (
+            <li key={seat.person} className="flex flex-wrap justify-between gap-2">
+              <span className="min-w-0 break-words">{seat.name}</span>
+              <output aria-label={`Paid access for ${seat.name}`} className="text-muted-foreground">
+                {seat.exclusion ? excludedAccess[seat.exclusion] : seat.covered ? "Active" : terms ? "After payment" : "No paid seat"}
+              </output>
+            </li>
+          ))}
+        </ul>
+        <dl className="grid grid-cols-[1fr_auto] content-start gap-2 text-sm tabular-nums">
+          <dt>{renewalDue ? "Renewal due" : "Currently renewing"} · {renewing}</dt><dd className="text-right">{usd(planFee(renewing))}{renewalDue ? "" : "/mo"}</dd>
+          {paidThrough ? <><dt>Paid through</dt><dd className="text-right">{new Date(paidThrough).toLocaleDateString()}</dd></> : null}
+          {terms ? <>
+            <dt>{terms.periodEnd ? "Prorated charge" : "First month"} · {terms.added} new</dt>
+            <dd className="text-right font-semibold">{usd(terms.amount)}</dd>
+            <dt>Shared credit added</dt><dd className="text-right">{usd(terms.credit)}</dd>
+            {terms.periodEnd && !paidThrough ? <><dt>Current term ends</dt><dd className="text-right">{new Date(terms.periodEnd).toLocaleDateString()}</dd></> : null}
+            <dt>Renewal after payment · {terms.builders}</dt><dd className="text-right">{usd(planFee(terms.builders))}/mo</dd>
+            <dt>Shared credit at renewal</dt><dd className="text-right">{usd(terms.builders * includedPerBuilder)}</dd>
+          </> : null}
+        </dl>
+      </div>
+      {status ? <p role="status" className="text-sm">{status}</p> : null}
+      {waiting ? null : canRequest ? (
+        <Button className="self-start" onClick={() => void getQuote()}>{renewing > 0 ? "Review prorated price" : "Get Builder quote"}</Button>
+      ) : canPay && phase === "quoted" && terms ? (
+        <ApprovePlan key={JSON.stringify(terms)} where={where} revision={revision} quote={terms} onSubmitting={setSubmitting}
+          onApproved={(matches) => setRequest(matches ? { quoteId: terms.quoteId, approved: true } : "uncertain")} refresh={() => void getQuote()} />
+      ) : canPay && checkout ? (
+        <Button className="self-start" onClick={() => browserRedirect(checkout)}>Open Stripe Checkout</Button>
+      ) : canPay && payment ? (
+        <Button className="self-start" onClick={() => browserRedirect(payment)}>
+          {renewalDue ? "Pay renewal on Stripe" : "Complete payment on Stripe"}
+        </Button>
+      ) : null}
+      {canPay && !waiting && !submitting && settled && renewing > 0 && paidThrough ? (
+        <StopRenewal key={phase} where={where} renewal={{ revision, periodEnd: paidThrough, renewing }}
+          onSubmitted={(matches) => setRequest(matches ? "stopping" : "uncertain")} />
+      ) : null}
+    </Card>
   )
 }
 
@@ -492,7 +724,13 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           {canCaps ? <DealKey where={where} /> : null}
         </Card>
       </div>
-      {meter.builders !== undefined && meter.builders > 0 && active ? (
+      {active && meter.builderPlan ? (
+        <BuilderPlan key={JSON.stringify([
+          where.viewer.id, meter.builderPlan.revision, meter.builderPlan.paidThrough, meter.builderPlan.renewing, meter.planDeclined,
+          meter.builderPlan.seats.map((seat) => seat.exclusion),
+        ])}
+          where={where} plan={meter.builderPlan} canPay={canTopUp && !where.orgFrame?.suspended} declined={meter.planDeclined === true} />
+      ) : meter.builders !== undefined && meter.builders > 0 && active ? (
         <Card className="gap-3">
           <CardTitle>Builder plan</CardTitle>
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
