@@ -4,12 +4,14 @@ import { assert, it } from "@effect/vitest"
 import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, beforeAll, vi } from "vitest"
+import { afterEach, vi } from "vitest"
 import { App } from "../src/App.tsx"
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
 import { makeHttpSession } from "../src/session.vibe"
 import { makeHttpTransport, setConnectionState } from "../src/transport.vibe"
+
+await import("../src/Workspace.tsx")
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
@@ -19,10 +21,6 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const decodeRequestBody = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 const mounted: Array<() => Promise<void>> = []
-
-beforeAll(async () => {
-  await import("../src/Workspace.tsx")
-})
 
 afterEach(async () => {
   setConnectionState("connected")

@@ -1,9 +1,18 @@
 (() => {
   const { ui, esc } = VC;
 
-  Object.assign(VC_SEED.ui, { prdDraft: null, prdEdit: null, prdRule: null, prdOpen: {} });
+  Object.assign(VC_SEED.ui, { prdDraft: null, prdEdit: null, prdRule: null });
   VC.css(`
-.view > .page.prd-page { max-width: 64rem; container-type: inline-size; gap: 0; }
+.view > .page.prd-page { max-width: 72rem; gap: 2rem; display: grid; grid-template-columns: 13rem minmax(0, 1fr); align-items: start; }
+.prd-paper { container-type: inline-size; min-width: 0; }
+.prd-index { display: grid; gap: 0.25rem; max-height: 70dvh; overflow-y: auto; position: sticky; top: 0; }
+.prd-index a { color: var(--muted-foreground); padding: 0.5rem; overflow-wrap: anywhere; }
+.prd-index a[aria-current] { color: var(--primary); font-weight: 700; }
+.prd-stage { font-weight: 750; font-size: clamp(1.5rem, 3vw, 2rem); }
+@media (max-width: 54rem) {
+  .view > .page.prd-page { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .prd-index { position: static; grid-template-columns: repeat(auto-fit, minmax(min(8.5rem, 100%), 1fr)); max-height: 10rem; font-size: 0.8125rem; }
+}
 .prd-row { display: grid; grid-template-columns: minmax(0, 48rem); justify-content: center; column-gap: 2rem; }
 .prd-head { padding-bottom: 1.5rem; }
 .prd-head > div { display: flex; justify-content: flex-end; align-items: center; gap: 1rem; }
@@ -35,9 +44,7 @@
 .prd-story { border-top: 1px solid var(--border); }
 .prd-story:first-child { border-top: 0; }
 .prd-story-head { display: flex; align-items: center; gap: 0.75rem; padding: 0.25rem 0.5rem 0.25rem 1rem; min-height: 2.75rem; }
-.prd-story-head > button.plain { display: flex; align-items: center; gap: 0.625rem; flex: 1 1 auto; min-width: 0; padding: 0.5rem 0; }
-.prd-story-head > button.plain::before { content: ""; width: 0.375rem; height: 0.375rem; flex: none; border-right: 1.5px solid var(--muted-foreground); border-bottom: 1.5px solid var(--muted-foreground); transform: rotate(-45deg); transition: transform var(--fast); }
-.prd-story-head > button[aria-expanded="true"]::before { transform: rotate(45deg); }
+.prd-story-title { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; flex: 1; }
 .prd-count { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.8125rem; white-space: nowrap; }
 .prd-story-body { display: flex; flex-direction: column; gap: 1rem; padding: 0 1rem 1rem 2rem; }
 .prd-rules > li > button { display: flex; align-items: flex-start; gap: 0.75rem; width: 100%; padding: 0.4375rem 0; border: 0; background: none; text-align: left; color: inherit; }
@@ -188,13 +195,16 @@
     items: [...extra, { label: "Remove story", act: "open-dialog", data: { name: "prd-remove-story", arg: key }, danger: true }],
   });
 
-  const story = (s, { spec, story: st, at }, auto) => {
+  const story = (s, { spec, story: st, at }) => {
     const key = keyOf(spec, st);
-    const open = s.ui.prdOpen[key] ?? auto(spec, st);
-    if (open) s.ui.prdOpen[key] = true;
-    return `<li class="prd-story">
-      <div class="prd-story-head"><button type="button" class="plain" data-act="prd-story" data-key="${esc(key)}" data-was="${open}" aria-expanded="${open}"><span class="clip grow">${esc(st.title)}</span>${count(s, st.rules)}</button>${VC.may("build") ? storyMenu(key, st.title) : ""}</div>
-      ${open ? `<div class="prd-story-body">${st.as ? `<p class="quiet">${esc(st.as)}</p>` : ""}${rules(s, spec, st, at)}${ui.disclosure(`prd-diagram-${spec.id}-${at}`, "Diagram", diagram(spec))}</div>` : ""}
+    const active = s.ui.prdStory === st.title;
+    const selected = s.ui.prdDiagram === key;
+    return `<li class="prd-story"${active ? ' aria-current="true"' : ""}>
+      <div class="prd-story-head"><div class="prd-story-title"><h3 class="grow">${esc(st.title)}</h3>${count(s, st.rules)}</div>${VC.may("build") ? storyMenu(key, st.title) : ""}</div>
+      <div class="prd-story-body">${st.as ? `<p class="quiet">${esc(st.as)}</p>` : ""}${rules(s, spec, st, at)}
+        <div class="row wrap">${spec.diagram ? ui.btn(selected ? "Hide states" : "View states", "prd-diagram", { kind: "ghost", size: "sm", data: { key } }) : ""}${ui.btn("View design", null, { go: "design", kind: "ghost", size: "sm" })}${ui.btn("View checks", null, { go: "build", kind: "ghost", size: "sm" })}</div>
+        ${selected ? diagram(spec) : ""}
+      </div>
     </li>`;
   };
 
@@ -220,6 +230,7 @@
         ${adds.length ? `<ul aria-label="In the stories, not in the PRD">${adds.map((x) => `<li>${ui.icon("plus", 12)}<span>${esc(x)}</span></li>`).join("")}</ul>` : ""}
         ${act(`<div class="row wrap">${both ? ui.btn("Send to an agent", "prd-start", { size: "sm", data: { id: sec.id } }) : ""}${ui.btn("Add to the PRD", "prd-add-to", { size: "sm", data: { id: sec.id } })}</div>`)}</div>`;
     }
+    if (VC.pendingPlan?.(s)) return "";
     if (!linked(s, sec).length && !sec.fresh) return `<div class="prd-note"><span class="row">${ui.dot("off", "no story")}<span>No story yet</span></span>${act(ui.btn("Write the story", "prd-start", { size: "sm", data: { id: sec.id } }))}</div>`;
     return "";
   };
@@ -237,13 +248,11 @@
   const section = (s, sec, routed) => {
     const editing = s.ui.prdEdit === sec.id;
     const stories = linked(s, sec);
-    const wanted = routed === sec.id && s.ui.prdStory;
-    const auto = (spec, st) => (routed === sec.id ? !wanted || wanted === st.title || wanted === spec.id : behind(sec) || st.rules.some((r) => r.state === "fail" || (checks(s, r) && r.state === "off")));
     return `<section class="prd-row prd-sec" id="prd-${sec.id}" aria-labelledby="prd-h-${sec.id}"${routed === sec.id ? ' aria-current="true"' : ""}>
       ${editing ? editor(s, sec) : `<div class="prd-title"><h2 id="prd-h-${sec.id}">${esc(sec.title)}</h2>${VC.may("build") ? ui.btn("", "prd-edit", { kind: "ghost icon sm prd-pencil", icon: "pencil", label: `Edit ${sec.title}`, data: { id: sec.id } }) : ""}</div>
         <p class="prd-text${sec.body ? "" : " empty"}"${VC.may("build") ? ` data-act="prd-edit" data-id="${sec.id}"` : ' style="cursor:auto"'}>${esc(sec.body)}</p>`}
       ${note(s, sec)}
-      ${stories.length ? `<ul class="prd-stories" aria-label="Stories">${stories.map((x) => story(s, x, auto)).join("")}</ul>` : ""}
+      ${stories.length ? `<ul class="prd-stories" aria-label="Stories">${stories.map((x) => story(s, x)).join("")}</ul>` : ""}
     </section>`;
   };
 
@@ -262,23 +271,28 @@
   };
 
   VC.screen("prd", {
-    shell: "project", title: "PRD",
+    shell: "project", title: "Plan",
     enter: (s, r) => {
-      Object.assign(s.ui, { prdOpen: {}, prdRule: r.params.rule || null });
+      Object.assign(s.ui, { prdRule: r.params.rule || null });
       if (!r.seg) { s.ui.prdStory = null; return; }
       s.ui.prdSection = r.seg;
       if (r.params.story) s.ui.prdStory = r.params.story;
-      s.ui.reveal = `prd-${r.seg}`;
+      s.ui.reveal = null;
     },
     render: (s) => {
       const routed = VC.route().seg;
       const late = s.prd.filter(behind);
       const jump = late.length && !routed ? `<button type="button" class="plain link small prd-jump" data-act="prd-jump" data-id="${late[0].id}">${ui.plural(late.length, "section")} out of date ↓</button>` : "";
-      return `<div class="page narrow prd-page">
+      const index = [["prd", "Full PRD"], ...s.prd.map((sec) => ["prd/" + sec.id, sec.title || "New section"])];
+      const list = routed ? s.prd.filter((sec) => sec.id === routed || sec.fresh) : s.prd;
+      const approve = VC.pendingPlan?.(s) && VC.may("build") && !s.ui.prdEdit;
+      return `<div class="page prd-page">
+        <nav class="prd-index" aria-label="PRD sections">${index.map(([go, text]) => `<a href="#${go}" data-go="${go}"${go === (routed ? "prd/" + routed : "prd") ? ' aria-current="page"' : ""}>${esc(text)}</a>`).join("")}</nav>
+        <article class="prd-paper"><div class="row wrap prd-head"><h1 class="grow prd-stage">Product requirements</h1>${approve ? ui.btn("Approve plan & build", "approve-plan", { kind: "primary" }) : ui.btn("View design", null, { go: "design", size: "sm" })}</div>
         ${s.prd.length ? "" : `<p class="prd-row quiet">No PRD yet. Add a section, or describe the app in Chat and the agent drafts it.</p>`}
       <div class="prd-row prd-head"><div>${jump}${VC.may("build") ? ui.btn("Add section", "prd-add", { kind: "ghost", size: "sm", icon: "plus" }) : ui.readOnly()}</div></div>
-        ${s.prd.map((sec) => section(s, sec, routed)).join("")}
-        ${unlinked(s)}
+        ${list.map((sec) => section(s, sec, routed)).join("")}
+        ${routed ? "" : unlinked(s)}</article>
       </div>`;
     },
   });
@@ -286,7 +300,7 @@
   const sectionOf = (s, id) => s.prd.find((x) => x.id === id);
 
   VC.on("prd-jump", (el) => { VC.state.ui.reveal = `prd-${el.dataset.id}`; });
-  VC.on("prd-story", (el) => { VC.state.ui.prdOpen[el.dataset.key] = el.dataset.was !== "true"; });
+  VC.on("prd-diagram", (el) => { const ui = VC.state.ui; ui.prdDiagram = ui.prdDiagram === el.dataset.key ? null : el.dataset.key; });
   VC.on("prd-rule", (el) => {
     const u = VC.state.ui;
     u.prdRule = u.prdRule === el.dataset.key ? null : el.dataset.key;
@@ -328,6 +342,7 @@
       sec.stories.forEach((l) => { l[2] = SPEC_AHEAD.includes(markOf(l)) ? "both" : "prd"; });
     }
     Object.assign(sec, { title, body });
+    if (s.design.screen && sec.id === "overview" && s.design.versions.length) s.design.screen.panels[0].rows[0][0] = body || title;
     delete sec.fresh;
     Object.assign(s.ui, { prdEdit: null, prdDraft: null });
     VC.toast(ahead ? `Saved. ${staleOf(sec.stories.length)}` : "Saved");

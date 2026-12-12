@@ -1,4 +1,4 @@
-// spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts"; spec/chat/index.md, "Failing checks send a thread back to work, and an agent starts on it"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
+// spec/chat/index.md, "Approving a plan builds the reviewed wording in one answer"; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts"; spec/chat/index.md, "Failing checks send a thread back to work, and an agent starts on it"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 import {
   CellStore, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, pushId, threadNumberOf, wholeState,
@@ -327,6 +327,7 @@ schema StartThreadInput {
 }
 
 schema SteerInput {
+  expectedPlan?: string
   org: string
   project: string
   thread: string
@@ -338,6 +339,8 @@ schema SteerInput {
 }
 
 schema AnswerInput {
+  expectedPlan?: string
+  approvePlan?: boolean
   org: string
   project: string
   thread: string
@@ -382,6 +385,7 @@ schema Submission {
 }
 
 interface ThreadLink {
+  readonly prdVersion?: number
   readonly section?: string
   readonly storyId?: number
   readonly reviewKey?: string
@@ -683,7 +687,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
       const origin = detail as ThreadDetail | undefined
       if (event.type === "startThread") {
         if (origin?.section !== undefined && origin.storyId !== undefined) {
-          try writeRowJson("link", key, { section: origin.section, storyId: origin.storyId } satisfies ThreadLink)
+          try writeRowJson("link", key, { section: origin.section, storyId: origin.storyId, prdVersion: origin.prdVersion } satisfies ThreadLink)
           if (origin.prdPrompt) try recordUserAndAck(key, "startThread", accepted.mode, origin.prdPrompt, [], undefined)
         } else if (origin?.reviewKey !== undefined) {
           try writeRowJson("link", key, { reviewKey: origin.reviewKey } satisfies ThreadLink)
@@ -966,6 +970,26 @@ function classifyForEvent(item: PromptAttachmentInput): { readonly supported: bo
   }
 }
 
+effect function requireReviewedPlan(key: InstanceKey, input: SteerInput | AnswerInput, current: Thread, actor: Actor) {
+  const approving = "approvePlan" in input && input.approvePlan === true
+  if (!approving && input.expectedPlan === undefined) return
+  const build = try readBuildState(key)
+  const reviewed = Boolean(input.expectedPlan?.trim()) && input.expectedPlan === build.requirements
+  const incoming = (input.attachments?.length ?? 0) > 0
+  const last = approving ? (try readTurns(key)).at(-1) : undefined
+  const ready = build.phase === "waiting" && !build.error && last?.role === "assistant" &&
+    last.mode === "Plan" && last.kind === "question" && last.text === build.requirements
+  const allowed = approving ? Chat.mayApprovePlan(current, actor, reviewed, ready, incoming) : reviewed
+  if (!allowed) {
+    const issues = !reviewed
+      ? "The plan changed. Review the latest version before continuing."
+      : incoming || current.draftAttachments > 0
+        ? "Send or remove the attached files before approving this plan."
+        : "This plan is no longer waiting for approval. Review the latest conversation."
+    throw { kind: "NotAnInput" as const, issues }
+  }
+}
+
 effect function stageInlineAttachments(
   key: InstanceKey,
   incoming: ReadonlyArray<PromptAttachmentInput> | undefined,
@@ -1145,9 +1169,10 @@ const chatTools = bindTools(
         const key = input.thread as InstanceKey
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
+        const current = try readThreadState(key)
+        try requireReviewedPlan(key, input, current, actor)
         const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
         const requestedMode = normalizeMode(input.mode)
-        const current = try readThreadState(key)
         if (requestedMode !== undefined && requestedMode !== current.mode && actor === "Person") {
           try send(key, { type: "setMode", m: requestedMode }, actor, detail)
         }
@@ -1199,10 +1224,13 @@ const chatTools = bindTools(
         const key = input.thread as InstanceKey
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
-        const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
         const current = try readThreadState(key)
-        const text = input.answer ?? input.message
-        try recordUserAndAck(key, "answer", current.mode, text, turnAttachments, input.clientId)
+        try requireReviewedPlan(key, input, current, actor)
+        const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
+        if (input.approvePlan) try send(key, { type: "setMode", m: "Build" }, actor, detail)
+        const answer = input.answer ?? input.message
+        const text = input.approvePlan && !answer?.trim() ? "Build the approved plan." : answer
+        try recordUserAndAck(key, "answer", input.approvePlan ? "Build" : current.mode, text, turnAttachments, input.clientId)
         const { after } = try send(key, { type: "answer" }, actor, detail)
         return try snapshotFor(key, after as Thread)
       },
@@ -1329,7 +1357,7 @@ schema PauseMsg { paused: boolean }
 schema MirrorMsg { on: boolean }
 schema ChecksMsg { passed: boolean; runKey: string; threadId: string; failedStage?: string; diagnostic?: string }
 schema TurnMsg { thread?: string; person?: string }
-schema PrdSendMsg { thread?: string; section?: string; storyId?: number; prompt?: string; person?: string }
+schema PrdSendMsg { thread?: string; section?: string; storyId?: number; version?: number; prompt?: string; person?: string }
 schema ReviewSendMsg { thread?: string; reviewKey?: string; person?: string }
 
 const chatEmits = [
@@ -1376,11 +1404,11 @@ const chatEmits = [
     (_after, _before, detail, key) => detail?.source?.ref === "refs/heads/main" ? undefined : { thread: threadNumberOf(key as string) },
     (_msg, from) => ({ cell: projectOf(from), key: "" as InstanceKey }),
   ),
-  emit<Thread, ThreadDetail | undefined, { readonly section: string; readonly id: number }>(
+  emit<Thread, ThreadDetail | undefined, { readonly section: string; readonly id: number; readonly version?: number }>(
     Chat.emitChatMergePrd.instance,
     (_after, _before, detail) => (
       detail?.section !== undefined && detail?.storyId !== undefined
-        ? { section: detail.section, id: detail.storyId }
+        ? { section: detail.section, id: detail.storyId, ...(detail.prdVersion === undefined ? {} : { version: detail.prdVersion }) }
         : undefined
     ),
     (msg, from) => ({ cell: projectOf(from), key: msg.section as InstanceKey }),
@@ -1487,7 +1515,7 @@ const chatAccepts = [
     PrdSendMsg,
     (msg) => ({
       event: { type: "startThread" as const },
-      detail: { section: msg.section, storyId: msg.storyId, prdPrompt: msg.prompt, person: msg.person } satisfies ThreadDetail,
+      detail: { section: msg.section, storyId: msg.storyId, prdVersion: msg.version, prdPrompt: msg.prompt, person: msg.person } satisfies ThreadDetail,
     }),
     () => Effect.succeed("Person" as Actor),
   ),

@@ -482,6 +482,27 @@ pure val eval_witness_canAnswer =
   (("chatStartThread", ProjectChat), ("ask", Question, Agent), ("answer", Person))
 ```
 
+### Approving a plan builds the reviewed wording in one answer
+
+A person editing a proposed plan sends the wording they opened. If another
+answer changed it, keep their draft and show the latest plan for review.
+Approving the plan checks that same wording and starts Build in one command.
+Only the person can approve, while the current plan is waiting for review
+with no draft or incoming attachments. A refusal leaves the mode, messages
+and attachments alone.
+
+```quint
+pure def mayApprovePlan(t: Thread, by: Actor, reviewed: bool, ready: bool, incoming: bool): bool =
+  reviewed and ready and not(incoming) and t.draftAttachments == 0 and
+  t.mode == Plan and t.need == Question and canAnswer(t, by)
+
+pure def lawPlanApprovalStartsOnlyTheReviewedBuild(t: Thread, by: Actor, reviewed: bool, ready: bool, incoming: bool): bool =
+  mayApprovePlan(t, by, reviewed, ready, incoming) implies
+    (by == Person and reviewed and ready and not(incoming) and t.draftAttachments == 0 and
+      t.stage == Waiting and not(t.paused) and canAnswer(setMode(t, Build, by), by) and
+      answer(setMode(t, Build, by), by).mode == Build and answer(setMode(t, Build, by), by).stage == Working)
+```
+
 ### A waiting thread leaves waiting only by the person's answer or by being closed
 
 The person closes it, or VibeCloud does when the organization is suspended

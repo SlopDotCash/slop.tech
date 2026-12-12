@@ -16,6 +16,8 @@ import { navigate } from "../src/location.ts"
 import { makeHttpSession } from "../src/session.vibe"
 import { connectionState, makeHttpTransport, setConnectionState } from "../src/transport.vibe"
 
+await import("../src/Workspace.tsx")
+
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
 }
@@ -533,15 +535,29 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   visit("Plan")
   await page.shows("Mark a task complete.")
   await page.shows("Show due dates in the local timezone.")
-  const dates = document.querySelector<HTMLAnchorElement>('nav[aria-label="PRD sections"] a[href$="/draft-1"]') ?? assert.fail("No dates section")
+  const dates = document.querySelector<HTMLAnchorElement>('nav[aria-label="PRD sections"] a[href$="/plan-dates"]') ?? assert.fail("No dates section")
   act(() => dates.click())
   await page.shows("Show due dates in the local timezone.")
   assert.notInclude(document.body.textContent ?? "", "Mark a task complete.")
-  visit("Design")
+  const full = document.querySelector<HTMLAnchorElement>('nav[aria-label="PRD sections"] a[href$="/prd"]') ?? assert.fail("Missing full plan")
+  act(() => full.click())
+  await page.shows("Mark a task complete.")
+  const task = document.querySelector<HTMLAnchorElement>('a[href*="/prd/plan-tasks?story=complete-a-task"]') ?? assert.fail("Missing story")
+  act(() => task.click())
+  await page.shows("View in Design")
+  const design = document.querySelector<HTMLAnchorElement>(`a[href*="/design?"][href*="revision=${next}"]`) ?? assert.fail("Missing checked design")
+  act(() => design.click())
   await vi.waitFor(() => assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), previewFor(next)))
+  assert.strictEqual(new URLSearchParams(window.location.search).get("story"), "complete-a-task")
   visit("Build")
   await page.shows("Build complete")
   await page.shows("All 10 stages passed")
+  await page.shows("Mark a task complete.")
+  visit("Plan")
+  await page.shows("Mark a task complete.")
+  assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/prd/plan-tasks`)
+  assert.strictEqual(new URLSearchParams(window.location.search).get("story"), "complete-a-task")
+  assert.notInclude(document.body.textContent ?? "", "Show due dates in the local timezone.")
   visit("Chat")
   await clickButton("Merge")
   await vi.waitFor(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_mergeThread").map((c) => c.input),
@@ -688,9 +704,10 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await page.shows("Approve plan & build")
   await clickButton("Approve plan & build")
   await vi.waitFor(() => {
-    const setBuild = srv.toolCalls.filter((c) => c.tool === "chat_setMode").at(-1)
-    assert.strictEqual(setBuild?.input.mode, "Build")
-    assert.isTrue(srv.toolCalls.some((c) => c.tool === "chat_answer"))
+    const approved = srv.toolCalls.find((c) => c.tool === "chat_answer")
+    assert.strictEqual(approved?.input.approvePlan, true)
+    assert.strictEqual(approved?.input.expectedPlan, "Should todos sync to cloud?")
+    assert.isFalse(srv.toolCalls.some((c) => c.tool === "chat_setMode" && c.input.mode === "Build"))
   })
 
   act(() => {
@@ -710,13 +727,20 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   visit("Plan")
   await page.shows("Only an assignee can edit a shared task.")
   await clickButton("Edit")
-  const editor = document.querySelector<HTMLTextAreaElement>("#prd-edit-draft-0") ?? assert.fail("No section editor")
+  const editor = document.querySelector<HTMLTextAreaElement>("#prd-edit-plan-assignments") ?? assert.fail("No section editor")
   setInput(editor, "An owner can edit a shared task.")
   const approve = [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Approve plan & build")
   assert.isTrue(approve?.disabled)
+  const revised = "## Roles\nOwners invite members.\n" + requirements
+  act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
+    buildState: { phase: "waiting", requirements: revised, currentStep: "Waiting for plan confirmation", steps: [] } }]))
+  await page.shows("This section changed")
+  assert.strictEqual(editor.value, "An owner can edit a shared task.")
+  assert.isTrue(editor.isConnected)
   await clickButton("Cancel")
   await clickButton("Approve plan & build")
   await vi.waitFor(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 3))
+  assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedPlan, revised)
   await vi.waitFor(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/design`))
   assert.strictEqual(new URLSearchParams(window.location.search).get("thread"), threadId)
   assert.strictEqual(connectionState(), "connected")

@@ -1,20 +1,18 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"
 import { Badge, Button, cn } from "@repo/ui"
-import { ids } from "@vc/kit"
 import { type ReactNode, useSyncExternalStore } from "react"
 import type { MeterFrame, WaitingFrame } from "../frames.vibe"
 import { Icon } from "../Icon.tsx"
 import { Link } from "../Link.tsx"
-import { rootThreadId } from "../projects.ts"
-import { chatOf } from "../screens/chat/chatFrames.ts"
+import { useBuildNotice } from "./useBuildNotice.ts"
 import { spine } from "../routes.ts"
 import { connectionState, subscribeConnection } from "../transport.vibe"
 import { AccountMenu } from "./Account.tsx"
 import { Menu, MenuLink, MenuSeparator } from "./Menu.tsx"
 import { may } from "./may.ts"
 import { MeterAmount } from "./meter/Meter.tsx"
-import { type Frame, useFrame, valueOf } from "./watches.ts"
-import { studioThread, to, type Where } from "./where.ts"
+import { type Frame } from "./watches.ts"
+import { studioFocus, studioThread, to, type Where } from "./where.ts"
 
 interface TopBarProps {
   readonly where: Where
@@ -26,18 +24,11 @@ interface TopBarProps {
 }
 
 function BuildSignal({ where }: { readonly where: Where }) {
-  const project = ids.parse("ProjectId", where.project?.id)
-  const thread = ids.parse("ThreadId", studioThread(where)) ?? (project && rootThreadId(project))
-  const watch = project && thread && may(where.orgFrame?.role, "build") ? chatOf(where.org, project, thread) : undefined
-  const frame = useFrame(where.runtime, watch, "missing")
-  const active = valueOf(frame)?.threads.find((item) => item.id === thread)
-  const error = active?.error || active?.checksFailed || active?.need === "Retry"
-  const checked = active?.state === "review" && active.checksPassed && !active.merging && !active.conflict && !active.paused
-  const pending = active?.mode === "build" && (active.state === "working" || active.state === "review" || active.merging)
-  const status = error ? "Build needs attention" : checked ? "Checks passed" : pending ? "Build in progress" : undefined
+  const notice = useBuildNotice(where)
+  const status = notice?.status
   return (
     <span role="status" aria-label={status} title={status} className="absolute top-1 right-0 md:-right-0.5 lg:right-1">
-      {status ? <span className={cn("block size-1.5 rounded-full", error ? "bg-destructive" : checked ? "bg-ok" : "bg-primary motion-safe:animate-pulse")} /> : null}
+      {status ? <span className={cn("block size-1.5 rounded-full", notice?.error ? "bg-destructive" : notice?.checked ? "bg-ok" : "bg-primary motion-safe:animate-pulse")} /> : null}
     </span>
   )
 }
@@ -118,7 +109,7 @@ export function TopBar(props: TopBarProps) {
         {spine.map(([place, label]) => (
           <Link
             key={place}
-            to={to.spine(org, project.id, place, studioThread(where))}
+            to={to.spine(org, project.id, place, studioThread(where), studioFocus(where))}
             aria-current={route.place === place ? "page" : undefined}
             className="relative flex items-center gap-1.5 border-b-2 border-transparent px-2 py-2 text-sm font-medium whitespace-nowrap text-muted-foreground no-underline transition-colors hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-foreground lg:px-4 lg:text-base"
           >
@@ -140,7 +131,7 @@ export function TabBar({ where }: { readonly where: Where }) {
       {spine.map(([place, label, icon]) => (
         <Link
           key={place}
-          to={to.spine(org, project.id, place, studioThread(where))}
+          to={to.spine(org, project.id, place, studioThread(where), studioFocus(where))}
           aria-current={route.place === place ? "page" : undefined}
           className="relative flex flex-1 flex-col items-center gap-0.5 px-1 pt-2 pb-1.5 text-xs text-muted-foreground no-underline aria-[current=page]:font-semibold aria-[current=page]:text-primary"
         >

@@ -14,12 +14,13 @@ import type { InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import type { Watch } from "../../frames.vibe"
+import { Link } from "../../Link.tsx"
 import { navigate } from "../../location.ts"
 import { agoText } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
-import { to, type Where } from "../../shell/where.ts"
+import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { ChatScreen } from "../chat/ChatScreen.tsx"
 import { CommentSchema, type CommentRow, commentVariant, isPrototypeVersion, type ReplyRow, threadOf, VersionSchema } from "./frames.ts"
@@ -62,7 +63,19 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   if (live.kind === "waiting") return <EmptyState title="Loading the prototype" />
   const versions = [...(frame?.versions ?? [])].sort((a, b) => b.n - a.n)
   const newest = versions[0]
-  if (!frame || !newest || where.route.query.has("thread")) return <ChatScreen where={where} />
+  if (!frame || !newest) return <ChatScreen where={where} />
+  const focus = studioFocus(where)
+  const thread = studioThread(where)
+  const work = to.spine(where.org, projectId, "design", thread, focus)
+  const editing = where.route.query.get("view") === "edit" || (!where.route.query.has("view") && (thread || focus.section || focus.revision))
+  if (editing) return (
+    <>
+      <div className="mx-auto mb-3 flex max-w-screen-2xl justify-end text-sm">
+        <Link to={work + (work.includes("?") ? "&" : "?") + "view=review"}>Versions and client comments</Link>
+      </div>
+      <ChatScreen where={where} />
+    </>
+  )
 
   const version = versions.find((v) => v.n === versionPick) ?? newest
   if (!isPrototypeVersion(version)) return <EmptyState title="This preview is unavailable." />
@@ -95,7 +108,8 @@ export function DesignScreen({ where }: { readonly where: Where }) {
     <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <section aria-label="Prototype" className="flex min-w-0 flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link to={work + (work.includes("?") ? "&" : "?") + "view=edit"} className="text-sm font-medium">Edit with Chat</Link>
             <Label htmlFor="design-version">Version</Label>
             <Select id="design-version" value={String(version.n)} onValueChange={(v) => setVersionPick(Number(v))} className="w-28">
               {versions.map((v) => <SelectOption key={v.n} value={String(v.n)}>v{v.n}</SelectOption>)}

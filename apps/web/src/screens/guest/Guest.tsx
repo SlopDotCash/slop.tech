@@ -2,12 +2,12 @@
 import { cn, Input } from "@repo/ui"
 import { Effect } from "effect"
 import { Suspense, use, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
+import { clean } from "../../headings.ts"
 import { Icon } from "../../Icon.tsx"
 import { spine } from "../../routes.ts"
 import { frameDocument } from "./frame.ts"
 import {
   apps,
-  clean,
   title,
   titleFor,
   partSource,

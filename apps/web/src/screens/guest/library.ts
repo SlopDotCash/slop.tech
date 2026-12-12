@@ -1,4 +1,5 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"
+import { clean, slug } from "../../headings.ts"
 import links from "../../../links.json" with { type: "json" }
 import { Schema } from "effect"
 import { createContext, use } from "react"
@@ -77,11 +78,6 @@ export type Part = typeof component.Type
 export const stagesPath = "packages/design-system/"
 export const apps = { feed: "The Feed", cash: "slop.cash", operator: "Sloperator" } satisfies Record<Project, string>
 export const partSource = (p: Part) => "packages/" + p.package.split("/").at(-1) + "/" + p.source.file
-export const clean = (s: string) =>
-  s
-    .replace(/^Story:\s*/, "")
-    .replaceAll("`", "")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
 export const title = (s: Sheet) => clean(s.headings[0]?.title ?? s.path)
 export const titleFor = (path: string) =>
   path
@@ -89,11 +85,6 @@ export const titleFor = (path: string) =>
     .replace(/(\/index)?\.md$/, "")
     .replaceAll("/", " / ")
     .replace(/([a-z])([A-Z])/g, "$1 $2")
-export const slug = (s: string) =>
-  clean(s)
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N} -]/gu, "")
-    .replaceAll(" ", "-")
 export const pathOf = (path: string, line = 1) => "#plan/file/" + encodeURIComponent(path) + "/" + line
 
 export function library(value: unknown, id: Project) {

@@ -233,6 +233,8 @@ Spec: [chat](../chat/). Prototype: `#chat`.
   refused without losing the draft; accepted attachments are recorded on the
   thread's turn and passed to the coordinator and agent.
 - A thread ready for review shows its summary, diff size, checks and preview.
+  The notification bell opens the checked revision in Build. An older
+  notification identifies when the build has changed.
   Merging it is the user's call unless the project is set to merge when checks
   pass, in project settings. Several ready threads whose checks passed can be
   merged in one action, one after another.
@@ -273,10 +275,14 @@ Spec: [prd](../prd/). Prototype: `#prd` (`#specs` opens it).
 - Plan opens on the full PRD. Selecting a section focuses its text, linked
   stories and checks. Stories describe visible screens and components, data
   changes, permissions, background work, failure states and recovery.
+  Follow a story into Design or Build to see it beside the active work.
+  The return link opens the same section in Plan. Proposed behavior remains
+  distinct from the evidence for a checked specification.
 - A person can describe a change in Chat or edit a section in place. An
   unfinished edit blocks approval. If another person changes the document
   first, the editor keeps their draft. A plan drafted against an older main
-  revision needs a fresh review before a build can proceed.
+  revision needs a fresh review before a build can proceed. Approving the
+  plan submits the reviewed wording and starts the build in one operation.
 - A generated plan identifies remaining work. Only linked spec stories have
   rule results. A successful build alone says nothing about an unimplemented
   requirement. Each linked story points back to its section.

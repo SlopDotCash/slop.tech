@@ -39,7 +39,8 @@ import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
-import { studioThread, to, type Where } from "../../shell/where.ts"
+import { outline } from "../../headings.ts"
+import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import {
   type BuildStep,
@@ -987,7 +988,7 @@ function createChatActions(args: {
     }
     setBusy(true)
     const from = window.location.href
-    const failure = await approvePlan(where.runtime, { org: where.org, project: projectId, thread: active.id })
+    const failure = await approvePlan(where.runtime, { org: where.org, project: projectId, thread: active.id, expectedPlan: active.buildState?.requirements })
     setBusy(false)
     if (failure) {
       toast({ title: failure, variant: "danger" })
@@ -1059,18 +1060,20 @@ function useThreadWorkspace(where: Where) {
   const containerBadge = containerBadgeOf(containerLive, active)
   const activeTitle = active.title || project?.name || projectLive?.name || "New thread"
   const showProgress = active.state === "working" || (active.state === "review" && checks.result === "Running" && !active.checksFailed)
-  const canMerge = preview.state === "Live" && !active.merging && !active.conflict && !active.starterLeft
+  const focus = studioFocus(where)
+  const stale = !!focus.revision && focus.revision !== (active.buildState?.sha ?? source?.sha)
+  const canMerge = !stale && preview.state === "Live" && !active.merging && !active.conflict && !active.starterLeft
   const showLoadingSkeleton = chatLive.kind === "waiting" && here.kept.sentTurn === undefined
   const watchTrouble = chatLive.kind === "failed" ? chatLive.trouble : undefined
 
-  const go = (place: "prd" | "design" | "build" | "chat") => to.spine(where.org, projectId, place, selectedThread)
-  const release = mainChecks && checksLive?.result === "Passed" && checksLive.trigger === "Merge" && source
+  const go = (place: "prd" | "design" | "build" | "chat") => to.spine(where.org, projectId, place, selectedThread, focus)
+  const release = !stale && mainChecks && checksLive?.result === "Passed" && checksLive.trigger === "Merge" && source
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: selectedThread, revision: source.sha }) : undefined
   const showInspector = panelTabState?.threadId === active.id ? !!panelTabState.tab : where.route.query.has("panel")
   return {
     here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks,
     checks, checkFrame, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
-    showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab,
+    showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
   }
 }
 
@@ -1079,7 +1082,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const {
     here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks,
     checks, checkFrame, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
-    showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab,
+    showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
   } = useThreadWorkspace(where)
   const [modeByThread, setModeByThread] = useState<Readonly<Record<string, "plan" | "build">>>({})
   const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
@@ -1130,6 +1133,23 @@ export function ChatScreen({ where }: { readonly where: Where }) {
       />
   )
   const reviewingPlan = mode === "plan" && planReady(active)
+  const selection = focus.section && active.buildState?.requirements
+    ? outline(active.buildState.requirements).find((part) => part.id === focus.section)
+    : undefined
+  const selectedStory = selection?.proposals.find((story) => story.id === focus.story)
+  const context = focus.section ? (
+    <aside className="flex flex-col gap-1 border-l-2 border-primary pl-3 text-sm">
+      <Link to={go("prd")} className="font-medium">{selectedStory?.title ?? selection?.title ?? "Back to Plan"}</Link>
+      {selectedStory ? <DocumentText body={selectedStory.body} /> : null}
+    </aside>
+  ) : null
+  if (stale && !showLoadingSkeleton) {
+    return (
+      <EmptyState title="This build has changed">
+        <Link to={to.spine(where.org, projectId, "build", studioThread(where), { ...focus, revision: undefined })}>View latest build</Link>
+      </EmptyState>
+    )
+  }
   if (build) {
     const revision = active.buildState?.sha ?? source?.sha
     const problem = projectLive?.importError ?? active.error ?? active.buildState?.mergeError
@@ -1165,6 +1185,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
             {revision ? <p className="font-mono text-sm text-muted-foreground">{revision.slice(0, 12)}</p> : null}
           </div>
+          {context}
           {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
           {problem ? <Alert variant="destructive">{problem}</Alert> : null}
           {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
@@ -1185,7 +1206,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
             {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}
             {active.state === "working" && canBuild ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
-            <Button asChild variant="ghost"><Link to={go("chat")}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>
+            <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>
           </div>
         </div>
         {inspector}
@@ -1212,6 +1233,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
       )}
 
       <section aria-label={activeTitle} className="flex min-w-0 flex-col gap-4">
+        {context}
         {projectLive?.phase === "Provisioning" ? (
           <p role="status" className="text-sm text-muted-foreground">
             Setting up · {projectLive.provisioned} of 4
@@ -1270,7 +1292,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         )}
 
         <div className="flex flex-wrap items-center gap-2">
-          {active.buildState?.requirements ? <Button asChild variant="outline" size="sm"><Link to={go("prd")}>Review plan</Link></Button> : null}
+          {active.buildState?.requirements && !context ? <Button asChild variant="outline" size="sm"><Link to={go("prd")}>Review plan</Link></Button> : null}
           {release ? <Button asChild size="sm"><Link to={release}>Review release</Link></Button> : null}
           {canMerge && !design ? <Button asChild size="sm"><Link to={go("design")}>Open design</Link></Button> : null}
           {active.buildState?.sha || active.error ? <Button asChild variant="ghost" size="sm"><Link to={go("build")}>Build status</Link></Button> : null}

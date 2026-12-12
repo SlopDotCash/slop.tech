@@ -128,11 +128,10 @@ export async function createProjectAndThread(
   return { ok: true, id: project, name: cleanName, threadStarted, ...(threadError === undefined ? {} : { threadError }) }
 }
 
-export async function approvePlan(runtime: AppRuntime, target: { readonly org: OrgId; readonly project: ProjectId; readonly thread: string }) {
-  const mode = await attempt(runtime, callTool("chat_setMode", { ...target, mode: "Build" }))
-  if (mode.kind !== "ok" || mode.value.kind !== "done") return replyFailureMessage(mode, "Could not switch to build mode") ?? "Could not confirm build mode"
+export async function approvePlan(runtime: AppRuntime, target: { readonly org: OrgId; readonly project: ProjectId; readonly thread: string; readonly expectedPlan?: string }) {
+  if (!target.expectedPlan?.trim()) return "Review a plan before building."
   const message = "Approved — proceed with building this plan."
-  const answer = await attempt(runtime, callTool("chat_answer", { ...target, answer: message, message, attachments: [] }))
+  const answer = await attempt(runtime, callTool("chat_answer", { ...target, approvePlan: true, answer: message, message, attachments: [] }))
   if (answer.kind !== "ok" || answer.value.kind !== "done") return replyFailureMessage(answer, "Could not start the build") ?? "Check Chat before trying again"
   return undefined
 }

@@ -690,15 +690,42 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     try same(planned.buildState.requirements, planned.messages.at(-1)?.text)
     try check(planned.messages.some((m) => m.role === "assistant" && m.kind === "question"), "plan mode posts assistant question turn")
 
+    const approval = { ...planBase, approvePlan: true, expectedPlan: planned.buildState.requirements, answer: "Looks good, build it" }
+    const draft = { name: "notes.txt", mimeType: "text/plain", bytes: 3, content: "abc" }
+    for (const input of [
+      { ...approval, expectedPlan: "An earlier plan" },
+      { ...approval, expectedPlan: undefined },
+      { ...approval, attachments: [draft] },
+      { ...planBase, answer: "Change the reminder", expectedPlan: "An earlier plan" },
+    ]) {
+      const refused = transport.tool("chat_answer", input, ids.make("IdemKey")) catch (error) => error
+      try same(refused.kind, "NotAnInput")
+    }
+    const unchanged = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "reread unapproved plan")
+    try same(unchanged, planned)
+    const withDraft = try done<ThreadSnapshot>(try transport.tool("chat_attachFile", { ...planBase, ...draft }, ids.make("IdemKey")), "attach after planning")
+    const guarded = transport.tool("chat_answer", approval, ids.make("IdemKey")) catch (error) => error
+    try same(guarded.kind, "NotAnInput")
+    const retained = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "attachments survive refused approval")
+    try same(retained, withDraft)
+    try done(try transport.tool("chat_clearAttachments", planBase, ids.make("IdemKey")), "clear draft before approval")
     try boatFault("POST", "", 409, { code: "idempotency_in_progress" })
-    try done<ThreadSnapshot>(try transport.tool("chat_setMode", { ...planBase, mode: "Build" }, ids.make("IdemKey")), "switch to Build mode")
-    try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...planBase, answer: "Looks good, build it" }, ids.make("IdemKey")), "answer plan confirmation")
+    const approved = try done<ThreadSnapshot>(try transport.tool("chat_answer", approval, ids.make("IdemKey")), "approve and build the reviewed plan")
+    try same([approved.state.mode, approved.state.stage], ["Build", "Working"])
     try cells.deliverAll()
 
     const builtFromPlan = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "readThread built from plan")
     try same(builtFromPlan.state.stage, "Review")
     try same(builtFromPlan.buildState.phase, "checking")
     try check((builtFromPlan.buildState.diffFiles?.length ?? 0) > 0, "answering in Build mode generates app files")
+    const replayedApproval = transport.tool("chat_answer", approval, ids.make("IdemKey")) catch (error) => error
+    try same(replayedApproval.kind, "NotAnInput")
+    const staleEdit = transport.tool("chat_steer", {
+      ...planBase, note: "Change the schedule", mode: "Plan", expectedPlan: "An earlier plan", attachments: [draft],
+    }, ids.make("IdemKey")) catch (error) => error
+    try same(staleEdit.kind, "NotAnInput")
+    const preserved = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "stale steering leaves the build intact")
+    try same(preserved, builtFromPlan)
     const [editor] = try editors()
     if (!editor) throw new UnexpectedReply({ label: "plan editor is live" })
     try same(editor.id, builtFromPlan.buildState.sandboxId)

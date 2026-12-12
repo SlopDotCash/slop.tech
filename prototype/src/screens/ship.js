@@ -174,11 +174,13 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     return previews(s).find((e) => { const p = promotion(s, e); return p.checked && p.ready && !p.live && !p.stale && (!live || vnum(e.version) > vnum(live.version)) && (!main || vnum(e.version) >= vnum(main.version)); });
   };
   const deployButton = (s, e, opts = {}) => {
+    const version = VC.route().params.version;
+    if (version && version !== e.version) return "";
     const p = promotion(s, e);
     const label = opts.label || ui.deployTitle(e.version, promotion(s, e).thread.state === "done");
     if (!approver()) return p.ask ? `<span class="small quiet">Asked for production</span>` : VC.may("build") ? ui.btn("Ask for production", "ship-ask", { kind: opts.kind, size: opts.size, data: { id: e.id } }) : "";
     const icon = VC.needs("production") ? "shield" : "";
-    return p.ask ? ui.btn(label, "approve", { kind: opts.kind, size: opts.size, icon, data: { id: p.ask.id } }) : ui.btn(label, "ship-deploy", { kind: opts.kind, size: opts.size, icon, data: { id: e.id } });
+    return p.ask ? ui.btn(label, "approve", { kind: opts.kind, size: opts.size, icon, data: { id: p.ask.id } }) : ui.btn(label, "ship-deploy", { kind: opts.kind, size: opts.size, icon, data: { id: e.id, version: e.version } });
   };
 
   const webState = (s) => {
@@ -337,7 +339,24 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     </section>`;
   };
 
-  const web = (s) => `${topLine(s)}${trySection(s, "web")}
+  const release = (s) => {
+    const candidate = featured(s);
+    const version = VC.route().params.version;
+    if (version && version !== candidate?.version && version !== production(s)?.version) {
+      return `<div class="well row wrap" role="status">This build is no longer current. ${ui.btn("Review latest build", null, { go: "build" })}</div>`;
+    }
+    if (!candidate || !s.design.versions.length) return "";
+    const info = s.prd[0]?.body || candidate.holds;
+    return `<section class="stack" aria-label="Review release">
+      <div class="row wrap"><h2 class="grow">Review ${esc(candidate.version)}</h2>${ui.btn("View checks", null, { go: "build", size: "sm" })}</div>
+      <div class="ship-cols">
+        <div class="stack">${VC.mock(s, s.design.versions[0].n)}</div>
+        <div class="stack"><h3>Search and sharing</h3><div class="stack tight card"><span class="quiet">${esc(addressOf(s))}</span><h2>${esc(VC.project().name)}</h2><p>${esc(info || "")}</p></div>
+        <div>${ui.btn("Edit in Plan", null, { go: "prd", size: "sm" })}</div></div>
+      </div>
+    </section>`;
+  };
+  const web = (s) => `${topLine(s)}${release(s)}${trySection(s, "web")}
     <div class="ship-cols"><div>${versions(s)}${production(s) ? health(s) : ""}</div><div>${VC.may("usage") || VC.may("build") ? cost(s) : ""}${address(s)}</div></div>`;
 
   /* A store or desktop target: its one next step, where its newest build is, a try on a device, and its builds. */
@@ -535,7 +554,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   };
 
   VC.screen("ship", {
-    shell: "project", title: "Ship",
+    shell: "project", title: "Publish",
     enter: (s, r) => {
       s.ui.shipTarget = DEST.some((d) => d[0] === r.seg) ? r.seg : "web";
       if (r.params.session) Object.assign(s.ui, { tryOpen: r.params.session, shipReplay: null });
@@ -543,6 +562,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     live: (s) => ({ "ship-db-at": when(SPAN - pickAt(s)) }),
     render: (s) => {
       const at = s.ui.shipTarget || "web";
+      if (at === "web" && VC.pendingPlan?.(s)) return `<div class="page">${destRow(s, at)}<h1>Review your plan</h1><div>${ui.btn("Open plan", null, { go: "prd", kind: "primary" })}</div></div>`;
       return `<div class="page">${destRow(s, at)}${at === "web" ? web(s) : store(s, at)}</div>`;
     },
   });
@@ -582,6 +602,10 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   VC.on("ship-deploy", (el) => {
     const s = VC.state;
     const e = s.envs.find((x) => x.id === el.dataset.id);
+    if (!e || (el.dataset.version && e.version !== el.dataset.version) || !promotion(s, e).checked) {
+      s.ui.dialog = null;
+      return VC.toast("Build changed. Review the latest checks.");
+    }
     const { thread } = promotion(s, e);
     if (stoppedLive(s)) { VC.toast("Production stopped. Top up first"); return; }
     if (thread.state === "review" && s.repo.mirror.on) { VC.toast("Merge its pull request on GitHub first"); return; }

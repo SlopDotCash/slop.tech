@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
@@ -99,7 +101,7 @@ const JOURNEYS = [
     at("import a repository from GitHub"); await reach('.rail [data-act="new-project"]'); await press("Import from GitHub", dialog()); await press("Connect GitHub", dialog()); await see("Waiting for GitHub"); await demo("github-app"); await toast("GitHub connected on tidewater"); await tap('.dialog [data-act="np-import"][data-repo="slip-waitlist"]'); await route("chat"); await see("Slip waitlist", "Imported github.com/tidewater/slip-waitlist, 142 files", "Checking");
     at("its checks run as on any push"); await expect('.chat-msgs [data-tick^="run-secs-"]', "the import's checks are not running");
   }],
-  ["First app in the browser", "projects", async ({ at, press, toast, see, route, fill, tap, wait, visible, has, expect, demo, avatar, nav, thread, open, page }) => {
+  ["First app in the browser", "projects", async ({ at, press, toast, see, route, fill, tap, wait, visible, has, expect, demo, avatar, nav, thread, open, page, dialog, passkey }) => {
     at("signed-in home shows agent deeplinks and recent projects"); await open("home"); await see("Open in your agent", "Claude Desktop", "Antigravity Desktop", "Grok Build", "ChatGPT Desktop", "Recent projects", "Harbor Booking");
     if (await has('.public-nav [data-go="connect"]')) throw new Error("header still shows agent link");
     if (await has('.public-nav [data-go="pricing"]')) throw new Error("header still shows Pricing link");
@@ -112,8 +114,8 @@ const JOURNEYS = [
       const links = Object.fromEntries([...document.querySelectorAll("[data-agent-deeplink]")].map((a) => [a.dataset.agentDeeplink, a.getAttribute("href")]));
       return !!(agents && prompt && recent
         && navItems.length === 1 && navItems[0] === "Sign in"
-        && (prompt.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING)
-        && (agents.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING)
+        && (prompt.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING)
+        && (recent.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING)
         && links.claude?.startsWith("claude://claude.ai/new?q=") && links.claude.includes("slop.tech")
         && links.antigravity?.startsWith("antigravity://open?prompt=") && links.antigravity.includes("slop.tech")
         && links.grokBuild?.startsWith("cursor://anysphere.cursor-deeplink/prompt?text=") && links.grokBuild.includes("slop.tech")
@@ -170,7 +172,7 @@ const JOURNEYS = [
     at("Claude is preselected"); await expect('[data-act="connect-vendor"][data-key="start"][data-id="claude"][aria-checked="true"]', "Claude is not preselected");
     if (await has('button.way[data-id="metered"]')) throw new Error("the trial offers pay as you go");
     at("run it on your computer"); await tap('button.way[data-key="start"][data-id="local"]'); await see("Waiting for your computer");
-    at("the code completes"); await demo("confirm-code"); await route("chat"); await see("A kayak rental with deposits and a waiver", "2 pieces of work, all started", "0 of 2 done");
+    at("the code completes"); await demo("confirm-code"); await route("chat"); await see("A kayak rental with deposits and a waiver", "Review plan");
     if (await has("#start-prompt")) throw new Error("the prompt was asked again");
     at("carried home attachments render on the first chat turn");
     const carriedOk = await page.evaluate(() => {
@@ -178,12 +180,23 @@ const JOURNEYS = [
       return ["mockup.png", "landing.html", "waiver.pdf", "notes.md"].every((n) => names.includes(n));
     });
     if (!carriedOk) throw new Error("home attachments were not carried onto the first chat message");
+    at("approve a revised plan before the build starts"); await press("Review plan"); await route("prd");
+    await tap("#prd-overview .prd-text"); await fill("#prd-body", "Kayak rental with refundable deposits and a waiver.");
+    if (await has('[data-act="approve-plan"]')) throw new Error("can approve an unsaved draft");
+    await press("Save"); await press("Approve plan & build"); await route("design"); await see("Kayak rental with refundable deposits and a waiver.");
+    await press("Build status"); await route("build"); await nav("chat"); await see("2 pieces of work, all started", "0 of 2 done");
     at("the plan becomes threads with previews"); await wait(12); await see("Checking"); await wait(50); await see("Ready for review");
     at("each ready thread has its preview"); await thread("t11"); await expect('.chat-foot .strip a[target="_blank"]', "the ready thread has no Open preview"); await see("Open preview");
     at("merge all ready"); await thread("root"); await press("Merge all ready (2)"); await toast("Merged 2"); await see("2 of 2 done", "All 2 done. Checking");
     at("main goes to the project preview"); await wait(50); await see("Checks passed", "Goal done."); await expect('.chat-msgs a[target="_blank"][href*="preview.slop.tech"]', "no Open preview on main");
+    at("review the exact checked release"); await nav("build"); await press("Review release"); await see("Search and sharing", "Kayak rental with refundable deposits and a waiver.");
+    at("publish the reviewed version");
+    await tap('[aria-label="Production"] [data-act="ship-deploy"]');
+    if (await dialog().count()) await passkey();
+    await toast("to production"); await see("live");
+    await nav("chat");
     at("attach files in chat composer, reject unsupported, and render on sent message");
-    await press("Plan");
+    await press("Plan", page.locator("form.composer"));
     await fill("#chat-input", "Use the updated pricing copy and diagram");
     await page.locator("#chat-input-files").setInputFiles({ name: "installer.exe", mimeType: "application/x-msdownload", buffer: Buffer.from("MZ") });
     await see("installer.exe is not a supported file type");
@@ -272,6 +285,7 @@ const JOURNEYS = [
     at("try it on a Mac"); await press("Try on Mac"); await route("ship/macos"); await expect('[data-act="ship-try-stop"]', "no Try panel");
     at("release the download"); await press("Release download"); if (await dialog().count()) await passkey(); await toast("public download"); await see("HarborBooking-1.dmg");
     at("start a new project"); await reach('.rail [data-act="new-project"]'); await fill("#np-prompt", "A booking page for my yoga studio with class passes"); await fill("#np-name", "Yoga Studio"); await press("Start", dialog()); await route("chat");
+    at("approve the plan for this project"); await press("Review plan"); await press("Approve plan & build"); await route("design");
     at("open iOS"); await nav("ship"); await tap('.ship-dest a[href="#ship/ios"]'); await route("ship/ios");
     at("walk the Apple checklist"); await walk("Build");
     at("build for TestFlight"); await press("Build"); await wait(14); await see("In TestFlight");
@@ -313,7 +327,7 @@ const JOURNEYS = [
     at("its margin says so"); await see("2 stories out of date");
     at("send it to an agent"); await tap('#prd-booking .prd-note [data-act="prd-start"]'); await toast("Sent to an agent"); await expect("#prd-booking .prd-note", "the note does not show the thread");
     at("merge it there"); await wait(60); await tap('#prd-booking .prd-note [data-act="prd-merge"]'); await toast("Merged");
-    at("the new rule is being checked"); if (!(await has('#prd-booking [data-act="prd-rule"]:has-text("extend")'))) await tap('#prd-booking [data-act="prd-story"]:has-text("Move a stay")'); await expect('#prd-booking [data-act="prd-story"]:has-text("Move a stay") [aria-label="Checking"]', "the story is not being checked"); await expect('#prd-booking [data-act="prd-rule"]:has-text("extend"):has-text("Checking")', "the new rule is not waiting for its check");
+    at("the new rule is being checked"); await expect('#prd-booking .prd-story-title:has-text("Move a stay") [aria-label="Checking"]', "the story is not being checked"); await expect('#prd-booking [data-act="prd-rule"]:has-text("extend"):has-text("Checking")', "the new rule is not waiting for its check");
     at("then proved"); await wait(70); await expect('#prd-booking [data-act="prd-rule"]:has-text("extend") [aria-label="proved"]', "the new rule is not proved");
     if (!(await page.evaluate(() => location.hash.startsWith("#prd")))) throw new Error("the route changed");
   }],
@@ -330,6 +344,46 @@ const JOURNEYS = [
     at("kite.dev loses money"); await expect('tr:has-text("kite.dev") .tone-fail, .admin-cards > div:has-text("kite.dev") .tone-fail', "kite.dev does not show a loss");
     at("suspend it"); await tap('[data-name="suspend-org"][data-arg="kite.dev"]'); await passkey(); await toast("Suspended kite.dev"); await see("Suspended");
     at("issue a deal key"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
+  }],
+  ["Explore projects without signing in", "home", async ({ page, at }) => {
+    const mime = { jpg: "image/jpeg", svg: "image/svg+xml", webp: "image/webp", woff2: "font/woff2", mp4: "video/mp4", pack: "application/octet-stream", html: "text/html" };
+    const server = createServer(async (req, res) => {
+      const path = new URL(req.url, "http://localhost").pathname;
+      if (path === "/favicon.ico") return res.writeHead(204).end();
+      const allowed = path === "/prototype/index.html" || /^\/apps\/web\/public\/(?:icon\.svg|(?:showcase|fonts|guest\/(?:cash|feed|operator))\/[a-zA-Z]+\.(?:jpg|webp|mp4|woff2|pack))$/.test(path);
+      const asset = allowed && await readFile(join(import.meta.dirname, "..", path)).catch(() => undefined);
+      if (!asset) return res.writeHead(404).end();
+      res.writeHead(200, { "content-type": mime[path.split(".").at(-1)] }).end(asset);
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const origin = "http://127.0.0.1:" + server.address().port;
+      const leaks = [];
+      page.on("request", (request) => {
+        if (/^https?:/.test(request.url()) && (new URL(request.url()).origin !== origin || request.method() !== "GET")) leaks.push(request.url());
+      });
+      await page.goto(origin + "/prototype/index.html#home");
+      at("select the Build scene");
+      const showcase = page.locator('slop-studio[view="showcase"]');
+      await showcase.getByRole("button", { name: "Build" }).click();
+      await showcase.locator('video[src$="/build.mp4"]').waitFor({ timeout: 4000 });
+      for (const name of ["The Feed", "slop.cash", "Sloperator"]) {
+        at("open " + name);
+        await showcase.getByRole("link", { name: "Explore " + name }).click();
+        await page.locator("iframe").first().waitFor({ timeout: 10000 });
+        const tabs = page.getByRole("navigation", { name: "Workspace" });
+        for (const stage of ["Chat", "Plan", "Design", "Build", "Publish"]) {
+          await tabs.getByRole("link", { name: stage, exact: true }).click();
+          await tabs.locator('[aria-current="page"]').filter({ hasText: stage }).waitFor({ timeout: 4000 });
+        }
+        await page.getByRole("link", { name: "All projects", exact: true }).first().click();
+        await showcase.locator("#made").waitFor({ timeout: 4000 });
+      }
+      if (leaks.length) throw new Error("Unexpected example request " + leaks[0]);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   }],
 ];
 

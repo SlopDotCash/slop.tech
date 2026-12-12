@@ -3,11 +3,10 @@ import {
   CellStore, accept, bindTools, builderPerson, defineArea, emit, host, ids, wholeState,
 } from "@vc/kit"
 import type {
-  CellRef, GenerationAdmission, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ThreadId, ToolError,
+  CellRef, GenMachine, InstanceKey, Lens, OrgId, ProjectId, ThreadId, ToolError,
 } from "@vc/kit"
 import * as Prd from "../gen/prd.effect.vibe"
 import type { Count, Event, Section, Shown, Standing } from "../gen/prd.effect.vibe"
-import { PrdProviders, makePrdProviders } from "./providers.vibe"
 
 export interface StoryStanding {
   readonly id: number
@@ -174,36 +173,11 @@ interface PrdDetail {
   readonly sent?: SentStory
 }
 
-schema StoryDraft {
-  person?: string
-  storyId: number
-  body: string
-}
-
-const prdJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Section, PrdProviders>> => [{
-  name: "draftStory",
-  when: (_accepted, event) => event.type === "sendToAgent",
-  prepare: ({ event, key, detail }) => effect {
-    if (event.type !== "sendToAgent") return { kind: "skip" as const }
-    const { body } = try readSection(key)
-    const person = (detail as PrdDetail | undefined)?.person
-    return { kind: "run" as const, input: { storyId: event.id, body, person } satisfies StoryDraft }
-  },
-  perform: (key, _accepted, _idem, { input, cell }) => effect {
-    if (!Schema.is(StoryDraft)(input)) throw { retryable: false }
-    const providers = try PrdProviders
-    try admit(cell, input.person)
-    try providers.draftStory(key, input.storyId, input.body)
-    return []
-  },
-}]
-
-const sectionHost = (admit: GenerationAdmission) => host(sectionMachine, {
+const sectionHost = host(sectionMachine, {
   cell: "project",
   lens: sectionLens,
   self: Effect.succeed(undefined),
   reads: () => "Build",
-  jobs: prdJobs(admit),
 })
 
 effect function checkedText(input: EditSection) {
@@ -262,6 +236,9 @@ const prdTools = bindTools(
         const key = input.section as InstanceKey
         const current = try readSection(key)
         const thread = ids.parse("ThreadId", input.thread) ?? ids.make("ThreadId")
+        if (current.handoffs.some((sent) => sent.thread === thread)) {
+          throw { kind: "NotAnInput", issues: "This thread already has a request. Start a new thread for the updated section." } satisfies ToolError
+        }
         const sent = { id: input.id, thread, version: current.state.prdVersion }
         if (input.expectedVersion !== undefined && input.expectedVersion !== sent.version) {
           throw { kind: "NotAnInput", issues: "This section changed. Review it before sending to Chat." } satisfies ToolError
@@ -315,12 +292,13 @@ function threadOf(from: CellRef, thread: string): Extract<CellRef, { kind: "thre
 }
 
 schema CatchUpMsg {
-  section?: string
+  section: string
+  version: number
   id: number
 }
 
 const prdEmits = [
-  emit<Section, PrdDetail | undefined, { readonly thread: string; readonly section: string; readonly storyId: number; readonly prompt: string; readonly person?: string }>(
+  emit<Section, PrdDetail | undefined, { readonly thread: string; readonly section: string; readonly storyId: number; readonly version: number; readonly prompt: string; readonly person?: string }>(
     Prd.emitPrdSendChat.instance,
     (_after, _before, detail, key) => {
       if (!detail?.sent || !detail.text) return undefined
@@ -329,6 +307,7 @@ const prdEmits = [
         thread,
         section: key,
         storyId: id,
+        version: detail.sent.version,
         person: detail.person,
         prompt: `Update story ${id} for “${detail.text.title}” to match this PRD section.\n\n${detail.text.body}`,
       }
@@ -341,26 +320,28 @@ const prdAccepts = [
   accept(
     Prd.acceptChatMergePrd.instance,
     CatchUpMsg,
-    (msg, cause, key) => effect {
-      const { handoffs } = try readSection(key)
+    (msg, cause, key, target) => effect {
+      const from = cause.cell
+      if (from.kind !== "thread" || target.kind !== "project" || from.org !== target.org ||
+          from.project !== target.project || msg.section !== key) return []
+      const { handoffs, state } = try readSection(key)
       const sent = handoffs.find((prior) => prior.id === msg.id)
-      if (sent && (cause.cell.kind !== "thread" || cause.cell.thread !== sent.thread)) return []
+      if (!sent || sent.thread !== from.thread || sent.version !== msg.version ||
+          Prd.storyOf(msg.id, state).readAt !== sent.version) return []
       return [{ event: { type: "catchUpStory" as const, id: msg.id }, detail: undefined }]
     },
     () => Effect.succeed(undefined),
   ),
 ]
 
-export const prdWithAdmission = (admit: GenerationAdmission) => defineArea({
+export const prd = defineArea({
   name: "prd",
-  hosts: [sectionHost(admit)],
+  hosts: [sectionHost],
   tools: prdTools,
   emits: prdEmits,
   accepts: prdAccepts,
   listens: [],
   webhooks: [],
-  secrets: ["LLM_API_KEY", "ARTIFACTS_TOKEN"],
-  providers: makePrdProviders,
+  secrets: [],
+  providers: () => Layer.empty,
 })
-
-export const prd = prdWithAdmission(() => Effect.succeed(undefined))

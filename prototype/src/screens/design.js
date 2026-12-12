@@ -313,13 +313,16 @@
     shell: "project", title: "Design",
     render: (s) => {
       const d = s.design;
+      if (VC.pendingPlan?.(s)) return `<div class="page narrow stack"><h1>Review your plan</h1><p>${esc(s.prd[0]?.body || "")}</p><div>${ui.btn("Open plan", null, { go: "prd", kind: "primary" })}</div></div>`;
       if (!d.versions.length) return first(s);
       const v = d.versions.find((x) => x.n === s.ui.designVersion) || d.versions[0];
       const newest = d.versions[0];
       return `<div class="page"><div class="design-grid">
         <div class="stack">
           ${v === newest ? "" : `<div class="design-viewing"><span>Viewing v${v.n}</span><span class="quiet">·</span><button type="button" class="plain link" data-act="design-version" data-n="${newest.n}">Back to v${newest.n}</button></div>`}
+          <div class="row wrap">${ui.btn("View plan", null, { go: "prd", size: "sm" })}${ui.btn("Ask for a change", "design-change", { size: "sm", icon: "chat" })}<span class="right">${ui.btn("Build status", null, { go: "build", kind: "primary", size: "sm" })}</span></div>
           ${VC.mock(s, v.n, "", (panel) => pins(s, v.n, panel))}
+          ${s.prd.length && d.screen && v === newest ? `<div class="row wrap">${ui.btn("Edit text in Plan", null, { go: "prd/" + s.prd[0].id, size: "sm", kind: "ghost", icon: "pencil" })}</div>` : ""}
         </div>
         <div class="design-side">${review(s, v)}${groups(s, commentsOn(s, v.n), (c) => actions(s, c))}</div>
       </div></div>`;
@@ -332,6 +335,10 @@
       ${t ? `<a class="row" href="#chat/${t.id}" data-go="chat/${t.id}">${ui.dot(t.state === "review" ? "ok" : "run", t.state === "review" ? "ready for review" : "working")}<span>${esc(t.title)}</span></a>`
         : VC.may("build") ? ui.btn("Draw the first screen", "design-first", { kind: "primary", icon: "play" }) : `<span class="small quiet">No prototype yet</span>`}</div></div></div>`;
   };
+  VC.on("design-change", () => {
+    Object.assign(VC.state.ui, { thread: "root", focus: "chat-input", buildMode: "plan" });
+    VC.go("chat");
+  });
   VC.on("design-first", () => {
     const s = VC.state;
     if (VC.project().capPaused) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }

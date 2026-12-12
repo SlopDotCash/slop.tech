@@ -5,7 +5,7 @@ import { type IdemKey, type InstanceKey, type OrgId, ids, threadNumberOf, Transp
 import { Layer, ManagedRuntime, Option, Stream } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, beforeAll, vi } from "vitest"
+import { afterEach, vi } from "vitest"
 import { App } from "../src/App.tsx"
 import { Lists } from "../src/frames.vibe"
 import { makeHttpLists } from "../src/lists.vibe"
@@ -23,10 +23,6 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const mounted: Array<() => Promise<void>> = []
 const currentViewer = async (runtime: AppRuntime) => Option.getOrThrow(await runtime.runPromise(Stream.runHead(viewer)))
-
-beforeAll(async () => {
-  await import("../src/Workspace.tsx")
-})
 
 afterEach(async () => {
   setConnectionState("connected")

@@ -3,6 +3,7 @@ import { ids, type ProjectId } from "@vc/kit"
 import { Alert, Dialog, DialogContent, DialogTitle, Skeleton } from "@repo/ui"
 import type { ReactNode } from "react"
 import type { ProjectRow, WaitingFrame, WaitRow } from "../frames.vibe"
+import { useBuildNotice } from "./useBuildNotice.ts"
 import { Link } from "../Link.tsx"
 import { agoText } from "../money.ts"
 import { type Frame, runningOf, useFrame } from "./watches.ts"
@@ -73,16 +74,23 @@ function WaitingItem({ where, row }: { readonly where: Where; readonly row: Wait
 
 export function BellDrawer({ where, waiting, open, onOpenChange }: { readonly where: Where; readonly waiting: Frame<WaitingFrame>; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
   const here = where.project?.id
+  const build = useBuildNotice(where)
   const rows = waiting.kind === "value" ? waiting.value.waiting : []
   const sorted = [...rows].sort((a, b) => Number(b.project === here) - Number(a.project === here) || b.minutesAgo - a.minutesAgo)
   return (
     <Drawer title="Waiting on you" open={open} onOpenChange={onOpenChange}>
+      {build && (build.error || build.checked) ? (
+        <Link to={build.url} onClick={() => onOpenChange(false)} className="flex flex-col gap-1 rounded-lg border border-border p-4 no-underline hover:bg-muted">
+          <strong>{build.status}</strong>
+          <span className="text-sm break-words text-muted-foreground">{build.title}{build.revision ? " · " + build.revision.slice(0, 8) : ""}</span>
+        </Link>
+      ) : null}
       {waiting.kind === "waiting"
         ? <Skeleton className="h-16" />
         : waiting.kind === "failed"
           ? <Alert variant="destructive">{waiting.trouble === "broken" ? "What waits on you could not load. Reload to try again." : "What waits on you is not shown to you."}</Alert>
           : sorted.length === 0
-            ? <p className="text-muted-foreground">Nothing waits on you</p>
+            ? build?.checked || build?.error ? null : <p className="text-muted-foreground">Nothing waits on you</p>
             : <div className="overflow-hidden rounded-lg border border-border bg-card">{sorted.map((row) => <WaitingItem key={row.id} where={where} row={row} />)}</div>}
     </Drawer>
   )

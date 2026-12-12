@@ -16,6 +16,8 @@ import { navigate } from "../src/location.ts"
 import { makeHttpSession } from "../src/session.vibe"
 import { makeHttpTransport, setConnectionState } from "../src/transport.vibe"
 
+await import("../src/Workspace.tsx")
+
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
 }
@@ -137,10 +139,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let checkoutIdem: string | ReadonlyArray<string> | undefined
   let approvedCheckout = false
   let expireCheckout = false
-  const releaseCandidate = { revisionId: "verified-main-push", sha: "b".repeat(40), branch: 0, version: 13 }
+  let releaseCandidate = { revisionId: "verified-main-push", sha: "b".repeat(40), branch: 0, version: 13 }
   const releaseAsk = ids.make("AskId")
   let releaseIdem: ToolRecord["idem"]
   let assertedRelease = false
+  let replaceOnAssertion = false
   let releaseStatus: "requested" | "approved" | "publishing" | undefined
   let releaseRead: "available" | "drop-next" | "dropped" = "available"
   let customDomainsAvailable = false
@@ -498,8 +501,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           if (!hasPasskey || !("response" in body)) {
             return writeJson(req, res, 403, { error: "no approval" })
           }
-          if (ask === releaseAsk && releaseIdem !== undefined && releaseStatus === "requested") assertedRelease = true
-          else if (ask === deletionAsk && deletionIdem !== undefined) deletionApproved = true
+          if (ask === releaseAsk && releaseIdem !== undefined && releaseStatus === "requested") {
+            assertedRelease = true
+            if (replaceOnAssertion) {
+              releaseStatus = undefined
+              releaseCandidate = { revisionId: "new-main-push", sha: "c".repeat(40), branch: 0, version: 14 }
+            }
+          } else if (ask === deletionAsk && deletionIdem !== undefined) deletionApproved = true
           else if (ask === closeAsk && closeIdem !== undefined) closeApproved = true
           else if (ask === checkoutAsk && checkoutIdem !== undefined) approvedCheckout = true
           else return writeJson(req, res, 403, { error: "no approval" })
@@ -1006,6 +1014,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     expireCheckout: () => { expireCheckout = true },
     interruptReleaseRead: () => { releaseRead = "drop-next" },
     interruptedReleaseRead: () => releaseRead === "dropped",
+    replaceReleaseOnApproval: () => { replaceOnAssertion = true },
     enableDomains: () => { customDomainsAvailable = true },
     verifyDomain: () => { domainStatus = "active" },
     stopProduction: () => { productionStopped = true },
@@ -2238,8 +2247,49 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
 }, journeyTimeout)
 
 it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey and wait for publication, rollback, custom domain, and write-only secrets (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
-  const page = await mountLoopback("/tidewater/harbor/ship/web", { publishRelease: true })
+  const path = "/tidewater/harbor/ship/web"
+  const sha = "b".repeat(40)
+  const imported = await mountLoopback(`${path}?revision=${sha}`, { publishRelease: true })
+  await imported.shows("harbor.slop.example")
+  await clickButton("Request production approval")
+  await clickButton("Approve release")
+  await imported.shows("Approve with passkey")
+  imported.srv.replaceReleaseOnApproval()
+  await clickButton("Approve with passkey")
+  await imported.shows("Review current release")
+  assert.deepStrictEqual(imported.srv.toolCalls.filter(({ tool }) => tool === "hosting_approve").map(({ ask }) => ask), [undefined])
+  assert.isFalse(imported.srv.toolCalls.some(({ tool }) => tool === "hosting_promote"))
+  clickLink("Review current release")
+  await imported.shows("c".repeat(40))
+  await imported.close()
+
+  const threadId = ids.make("ThreadId")
+  const previewUrl = `https://tenant.slop.tech/_slop/preview/${"d".repeat(64)}/${sha}/`
+  const page = await mountLoopback(`${path}?thread=invalid&revision=${sha}`, { publishRelease: true })
   await page.shows("harbor.slop.example")
+  await page.shows("Review current release")
+  assert.notInclude(page.text(), "Request production approval")
+  const listing = { title: "Book a slip", description: "Reserve your berth at Harbor", image: "https://harbor.slop.example/share.png" }
+  const merge = (commit: string) => page.srv.publish(`thread:tidewater/harbor/${threadId}/chat/${threadId}`, {
+    threads: [{ id: threadId, title: "Marina", state: "done", merged: true, buildState: { phase: "done", currentStep: "Merged", sha: commit, steps: [], listing } }],
+  })
+  merge("a".repeat(40))
+  act(() => navigate(`${path}?thread=${threadId}&revision=${sha}`))
+  await page.shows("Review current release")
+  assert.notInclude(page.text(), listing.description)
+  assert.notInclude(page.text(), "Request production approval")
+  act(() => merge(sha))
+  await page.shows(listing.description)
+  assert.isNull(document.querySelector('a[href*="/_slop/preview/"]'))
+  act(() => page.srv.publish("project:tidewater/harbor/hosting/", { pushed: 13, production: 12, paused: false, stopped: false }, [{
+    kind: "hosting_detail", previews: [{ thread: threadNumberOf(threadId), threadId, sha, state: "Live", previewUrl }],
+  }]))
+  act(() => navigate(path))
+  await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLAnchorElement>('a[href*="/_slop/preview/"]')?.href, previewUrl))
+  await page.shows(listing.description)
+  assert.isNotNull(document.querySelector(`a[href="${listing.image}"]`))
+  assert.isNotNull(document.querySelector(`a[href="/tidewater/harbor/chat/${threadId}"]`))
+  assert.isNotNull(document.querySelector(`a[href="/tidewater/harbor/build/${threadId}"]`))
   await page.shows("Domain linking is currently unavailable")
   assert.isNull(document.querySelector("#ship-domain"))
   await clickButton("Request production approval")
@@ -2262,6 +2312,8 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await vi.waitFor(() => assert.isTrue(page.srv.interruptedReleaseRead()), { timeout: 4000 })
   page.srv.completeRelease()
   await page.shows("v13 live")
+  assert.notInclude(page.text(), "Request production approval")
+  assert.notInclude(page.text(), "Deploy to production")
 
   await clickButton("Roll back")
   await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "hosting_rollBack")))

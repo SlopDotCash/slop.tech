@@ -65,4 +65,7 @@ VC.tick((s) => {
   VC.setText("balance", VC.ui.money(VC.wallet(s).balance));
 });
 
-VC.boot(VC_SEED);
+if (!Studio.openExample()) {
+  if (!location.hash) VC_SEED.me.signedIn = false;
+  VC.boot(VC_SEED);
+}

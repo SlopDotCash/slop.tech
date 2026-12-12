@@ -1,0 +1,94 @@
+// spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"
+import { Suspense, useState } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import brand from "../../apps/web/public/icon.svg?inline"
+import { spine } from "../../apps/web/src/routes.ts"
+import { resolveChecks, type CheckStage, type DiffFile, type ResolvedPreview } from "../../apps/web/src/screens/chat/chatFrames.ts"
+import { InspectionPanel, type InspectionTab } from "../../apps/web/src/screens/chat/InspectionPanel.tsx"
+import Guest from "../../apps/web/src/screens/guest/Guest.tsx"
+import { Orbit, Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
+import "../../apps/web/src/main.css"
+
+export { spine }
+
+interface Run {
+  stages: readonly (readonly [string, CheckStage["state"], number, string?])[]
+  state: "ok" | "fail" | "run" | "off"
+  trigger: string
+  secs: number
+}
+
+const result = { ok: "Passed", fail: "Failed", run: "Running", off: "Cancelled" } as const
+
+export function inspect(run: Run | undefined, preview: ResolvedPreview, diffFiles: DiffFile[]) {
+  const checks = resolveChecks(run && {
+    stages: run.stages.map(([name, state, secs, log]) => ({ name, label: name, state, secs, log })),
+    result: result[run.state],
+    trigger: run.trigger === "merge" ? "Merge" : "Push",
+    position: 0, reused: 0, billed: run.secs, shows: "NoEvidence", opened: false,
+  })
+  return { checks, diffFiles, preview, isWorking: run?.state === "run" }
+}
+
+function Inspector({ data }: { data: ReturnType<typeof inspect> }) {
+  const [tab, change] = useState<InspectionTab>("checks")
+  return <InspectionPanel {...data} tab={tab} onTabChange={change} />
+}
+
+const guest = new URLSearchParams(location.search).get("example")
+
+export function openExample() {
+  if (guest !== "feed" && guest !== "cash" && guest !== "operator") return false
+  const target = document.getElementById("app")
+  if (!target) return false
+  document.querySelector("#simulation")?.remove()
+  createRoot(target).render(<Suspense><Guest project={guest} /></Suspense>)
+  return true
+}
+
+const shared = new CSSStyleSheet()
+shared.replaceSync(document.querySelector("#components")?.textContent ?? "")
+class Studio extends HTMLElement {
+  private root?: Root
+  private objectUrl?: string
+  preview(scene: string) {
+    const css = [...document.querySelectorAll("style")].map((sheet) => sheet.textContent).join("\n")
+    const source = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><style>${css}</style>${scene}`
+    this.objectUrl = URL.createObjectURL(new Blob([source], { type: "text/html" }))
+    return this.objectUrl
+  }
+  connectedCallback() {
+    const shadow = this.shadowRoot ?? this.attachShadow({ mode: "open" })
+    shadow.adoptedStyleSheets = [shared]
+    this.root = createRoot(shadow)
+    switch (this.getAttribute("view")) {
+      case "brand": return this.root.render(<img src={brand} width={32} height={32} alt="" />)
+      case "orbit": return this.root.render(<Orbit />)
+      case "showcase": return this.root.render(
+        <div className="flex flex-col gap-16 md:gap-24" ref={(view) => {
+          if (view && location.hash === "#home?at=made") view.querySelector("#made")?.scrollIntoView()
+        }} onClickCapture={(event) => {
+          if (!(event.target instanceof Element)) return
+          const link = event.target.closest("a")
+          if (!link || link.target) return
+          event.preventDefault()
+          const href = link.getAttribute("href")
+          if (href === "/pricing") location.hash = "pricing"
+          else if (href?.startsWith("/examples/")) {
+            location.href = location.protocol === "file:" ? "https://slop.tech" + href : "?example=" + href.slice(10)
+          }
+        }}>
+          <Showcase />
+        </div>,
+      )
+    }
+  }
+  set inspection(data: ReturnType<typeof inspect>) {
+    this.root?.render(<Inspector data={data} />)
+  }
+  disconnectedCallback() {
+    if (this.objectUrl) URL.revokeObjectURL(this.objectUrl)
+    this.root?.unmount()
+  }
+}
+customElements.define("slop-studio", Studio)
