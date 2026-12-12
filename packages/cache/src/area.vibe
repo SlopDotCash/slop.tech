@@ -29,8 +29,9 @@ function cellForScope(scope: string): CellRef {
   return scope === "public" ? { kind: "cache", scope: "public" } : { kind: "cache", scope: scope as OrgId }
 }
 
-function resolveStoreActor(acting: Acting, scope: string, trustedFlag?: boolean): Actor | undefined {
+function resolveStoreActor(acting: Acting, scope: string): Actor | undefined {
   if (acting.principal.kind === "run") {
+    if (acting.principal.org !== scope) return undefined
     return acting.principal.trusted ? "TrustedRun" : "Run"
   }
   if (acting.principal.kind === "service") {
@@ -39,9 +40,7 @@ function resolveStoreActor(acting: Acting, scope: string, trustedFlag?: boolean)
   if (acting.principal.kind === "staff") {
     return scope === "public" ? "Platform" : "TrustedRun"
   }
-  if (acting.role === "Owner" || acting.role === "Admin" || acting.role === "Developer") {
-    return trustedFlag === true ? "TrustedRun" : "Run"
-  }
+  if (acting.org === scope && (acting.role === "Owner" || acting.role === "Admin" || acting.role === "Developer")) return "Run"
   return undefined
 }
 
@@ -155,8 +154,8 @@ const cacheTools = bindTools(
     store: {
       at: (input) => ({ cell: cellForScope(input.scope), key: input.key as InstanceKey }),
       run: (acting, input, send) => effect {
-        const actor = resolveStoreActor(acting, input.scope, input.trusted)
-        if (actor === undefined) {
+        const actor = resolveStoreActor(acting, input.scope)
+        if (actor === undefined || input.trusted) {
           throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
         }
         const event: Event =
@@ -285,6 +284,6 @@ export const cache = defineArea({
     },
   ],
   webhooks: [],
-  secrets: ["R2_API_TOKEN", "CACHE_SIGNING_SECRET", "CACHE_TRUSTED_PUBLIC_KEY", "CACHE_BUCKET"],
+  secrets: ["R2_API_TOKEN", "CACHE_TRUSTED_PUBLIC_KEY", "CACHE_BUCKET"],
   providers: (secrets, endpoints) => makeCacheR2Layer(secrets, endpoints),
 })
