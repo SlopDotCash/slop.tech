@@ -84,6 +84,7 @@ export function defineArea<Name extends string, R>(area: AreaDraft<Name, R>): Ar
     const wrapped: Job<unknown, unknown, Permits | ProviderInputs> = {
       name: job.name,
       when: job.when,
+      keepsTrying: job.keepsTrying,
       prepare: job.prepare,
       readForDelivery: job.readForDelivery,
       complete: job.complete,

@@ -1,8 +1,9 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/identity/index.md, "Story: Work as a team"; spec/cache/index.md, "Story: Keep my cache mine"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Start working in seconds"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/billing/index.md, "Story: Never be surprised by a bill"
 import { assert, it } from "@effect/vitest"
+import { TestClock } from "effect/testing"
 import { Transport, cellName, ids, parseCellName, remoteMachine, resumeAsk, useTool, verifiedFrom, withInput } from "../src/index.ts"
 import type { Acting, AskId, Frame, InstanceKey, Instant, PersonId, Reply, Signal, TransportShape } from "../src/index.ts"
-import { acting, actingAs, booting, callTool, called, crashed, drain, echoed, failing, frame, ledger, makeWorld, minted, peeked, refs, rings, Rotated, rotateTool, rotated, routeTo, serve, state, timer, toy, toySecrets, viewerOf } from "./toy.vibe"
+import { acting, actingAs, booting, callTool, called, crashed, drain, echoed, failing, frame, ledger, makeWorld, minted, peeked, refs, rings, Rotated, rotateTool, rotated, routeTo, serve, state, timer, toy, toySecrets, viewerOf, waitingPeeks } from "./toy.vibe"
 import type { BoxState, LedgerEvent, LedgerState, PurseState, Served, SpareState, TickerState, TimerEvent, TimerState, TrialState, WalletState, World } from "./toy.vibe"
 import { parseJson, scratchDir, visitingWith } from "./sqlite.ts"
 
@@ -116,11 +117,55 @@ it.effect(`A message between cells is applied once: a signal to a cell that cann
   try same(held, { attempts: 1, due: made.time.now + 1_000 })
   const org = try serve(made, at.org)
   project.db.close()
+  const applied = try Deferred.make<void>()
+  const lostAck = try serve(made, at.project, { deliver: (signal) => effect {
+    try routeTo(made).deliver(signal)
+    try Deferred.succeed(applied, undefined)
+    return try Effect.never
+  } })
+  try alarm(made, lostAck)
+  const waiting = fork.detached lostAck.runtime.pump
+  try Deferred.await(applied)
+  try same(try state(org, "toy__tally", "tally"), { total: 1 })
+  try TestClock.adjust("2 minutes")
+  try Fiber.join(waiting)
+  try same(lostAck.db.rows("select attempts, due from outbox"), [{ attempts: 2, due: made.time.now + 2_000 }])
+  lostAck.db.close()
   const again = try serve(made, at.project, routeTo(made))
-  made.time.now += 1_000
+  try alarm(made, again)
   try again.runtime.pump
   try same(try state(org, "toy__tally", "tally"), { total: 1 })
   try same(count(again, "outbox"), 0)
+})
+
+it.effect(`Nothing is lost and nothing is taken twice: a hung job leaves alarms and other work free, then retries only after its full budget (${kept})`, () => effect {
+  const { made, project } = try world()
+  const started = try Deferred.make<void>()
+  const delivered = peeked.length
+  waitingPeeks.set("slow", started)
+  try callTool(project, "peek", { key: "slow" })
+  const running = fork.detached project.runtime.pump
+  try Deferred.await(started)
+  waitingPeeks.delete("slow")
+  try same(project.db.alarm(), made.time.now + 15 * 60_000)
+  const at = made.time.now + 1_000
+  try callTool(project, "arm", { key: "timer", at })
+  try same(project.db.alarm(), at)
+  try alarm(made, project)
+  try same(try state(project, "toy__timer", "timer"), { armed: false, at, fired: 1 })
+  try callTool(project, "peek", { key: "other" })
+  try project.runtime.pump
+  try same(peeked.length - delivered, 1)
+  try TestClock.adjust("59 minutes")
+  try same(project.db.rows("select attempts from outbox"), [{ attempts: 0 }])
+  try TestClock.adjust("1 minute")
+  try Fiber.join(running)
+  try same(project.db.rows("select attempts, due from outbox"), [{ attempts: 1, due: made.time.now + 1_000 }])
+  try same(project.db.alarm(), made.time.now + 1_000)
+  try alarm(made, project)
+  try project.runtime.pump
+  try same(count(project, "outbox"), 0)
+  try same(peeked.length - delivered, 2)
 })
 
 it.effect(`Work runs only while the organization may pay for it: time passes by each cell's clock, so a timer a page's machine armed through its cell wakes the cell at that instant, a refused event or command leaves it waiting where it was, and it never runs a box past its lease, even when a command comes before the lease's end was handled (${leases}; ${timePasses}; ${awakeHeld})`, () => effect {

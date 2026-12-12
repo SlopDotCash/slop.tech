@@ -20,7 +20,7 @@ import { d1ReviewLinks, hostedReview } from "../src/credentials.auth.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
 import { ensureAuthSchema, makeAuth } from "../src/auth.vibe"
 import { membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
-import { attachmentReader, stageAttachments } from "../src/attachments.vibe"
+import { attachmentReader, projectFiles, stageAttachments } from "../src/attachments.vibe"
 import { nativeBuilds, publicDownload, signingVault } from "../src/native.vibe"
 import { sandboxRegistrar } from "../src/registration.vibe"
 import { d1ListsStore, projectListHosts } from "../src/lists.vibe"
@@ -86,6 +86,18 @@ module node {
   /** @throws {never} */
   export function attachmentBucket(url: string) {
     return {
+      list: async ({ prefix }: { readonly prefix: string }) => {
+        const response = await fetch(url + "?" + new URLSearchParams({ prefix, "max-keys": "2" }))
+        if (!response.ok) throw new Error("Could not list test files")
+        const objects = Array.from((await response.text()).matchAll(/<Key>([^<]+)<\/Key>/g), ([, key]) => ({ key }))
+        return { objects, truncated: objects.length === 2 }
+      },
+      delete: async (keys: ReadonlyArray<string>) => {
+        for (const key of keys) {
+          const reply = await fetch(`${url}/${key}`, { method: "DELETE" })
+          if (!reply.ok) throw new Error("Could not delete test file")
+        }
+      },
       put: async (key: string, body: Uint8Array | string | ReadableStream<Uint8Array>, checksum?: { readonly sha256?: string }) => {
         const bytes = body instanceof Uint8Array ? new Uint8Array(body) : new Uint8Array(await new Response(body).arrayBuffer())
         if (checksum?.sha256 && sha256Of(bytes) !== checksum.sha256) return undefined
@@ -620,11 +632,10 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/containers/inde
   },
 )
 
-effect function deleteAndRestoreProject(
+effect function deleteProject(
   cells: Effect.Success<ReturnType<typeof inCells>>,
   ref: Extract<CellRef, { kind: "project" }>,
   person: PersonId,
-  admit: ReturnType<typeof projectAdmission>,
 ) {
   const { org, project } = ref
   const projectCell = try cells.at(ref)
@@ -633,6 +644,17 @@ effect function deleteAndRestoreProject(
   if (!ask) return try Effect.die("Expected a project deletion challenge")
   const owner = releaseOwner(org, person, { ask, at: try cells.clock.now })
   try same((try projectCell.command({ ...deletion, acting: owner })).kind, "done")
+}
+
+effect function deleteAndRestoreProject(
+  cells: Effect.Success<ReturnType<typeof inCells>>,
+  ref: Extract<CellRef, { kind: "project" }>,
+  person: PersonId,
+  admit: ReturnType<typeof projectAdmission>,
+) {
+  const { org, project } = ref
+  const projectCell = try cells.at(ref)
+  try deleteProject(cells, ref, person)
   const advance = () => Effect.promise(() => sendHttp("POST", cells.endpoints.clock.replace(/\/clock$/, "/__control/clock"), {
     namespace: cells.namespace, body: { advance: minuteMs },
   }))
@@ -640,7 +662,7 @@ effect function deleteAndRestoreProject(
   const submittedWhileDeleted = { org, project, queuedAt: try cells.clock.now }
   try same(try admit(submittedWhileDeleted, "generation", person), "removed")
   try advance()
-  try same((try projectCell.command({ ...deletion, tool: "projects_restore", idem: ids.make("IdemKey") })).kind, "done")
+  try same((try projectCell.command({ kind: "tool", tool: "projects_restore", acting: releaseOwner(org, person), idem: ids.make("IdemKey"), input: { org, project } })).kind, "done")
   try same(try admit(submittedWhileDeleted, "generation", person), "removed")
 }
 
@@ -843,7 +865,9 @@ effect function deliverCheckedWindows(cells: Effect.Success<ReturnType<typeof in
     publishedDownloadUrl: Schema.String, publishedFeedUrl: Schema.String,
   }) }))(try target())
   effect function download(href: string) {
-    const result = try Effect.provideService(publicDownload(bucket), HttpServerRequest.HttpServerRequest, HttpServerRequest.fromWeb(downloadRequest(href)))
+    const result = try Effect.provideService(publicDownload(bucket, (ref, area, key, viewer) => effect {
+      return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
+    }), HttpServerRequest.HttpServerRequest, HttpServerRequest.fromWeb(downloadRequest(href)))
     if (!result) return try Effect.die("Download escaped the worker route")
     return HttpServerResponse.toWeb(result)
   }
@@ -1784,7 +1808,10 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
     const workCells: Pick<Cells.Shape, "read"> = { read: (...args) => read(...args) }
     const chat = chatWithAdmission(projectAdmission(workCells), attachmentReader(bucket))
     const admit = generationAdmission(workCells)
-    const cells = try inCells([projects, billing, identity, chat, prd, swarmWithAdmission(admit)], { policy: policiesFor("20"), webhooks: false, secrets })
+    const managed = productionAreas([projects, billing, identity, chat, prd, swarmWithAdmission(admit)], undefined, {
+      deliver: () => Effect.fail({ kind: "Unreachable" as const }),
+    }, undefined, bucket)
+    const cells = try inCells(managed, { policy: policiesFor("20"), webhooks: false, secrets })
     read = (ref, area, key, viewer) => effect {
       const target = try cells.at(ref)
       return try firstFrame(target.watch(area, key, viewer))
@@ -2032,6 +2059,23 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same(try projectAdmission(workCells)(expired, "infrastructure", person), "ready")
       try Schema.decodeUnknownEffect(Schema.Struct({ balance: Schema.Literal(1000), trialDays: Schema.Literal(0), trialCredit: Schema.Literal(0), paidFor: Schema.Literal(0) }))((try statement())?.state)
       try same(try calls(), restoredCalls)
+      const prefixes = [projectFiles(setup, "chat"), `native/v1/${org}/${project}/`, `downloads/${org}/${project}/`]
+      const protectedKeys = [`signing/v1/${org}/Windows`, `downloads/${org}/${ids.make("ProjectId")}/windows/latest.json`]
+      for (const key of [prefixes[1] + "bundle", prefixes[2] + "windows/latest.json", ...protectedKeys]) {
+        try promise(() => bucket.put(key, "private"))
+      }
+      const counts = () => promise(() => Promise.all(prefixes.map(async (prefix) => (await bucket.list({ prefix })).objects.length)))
+      try deleteProject(cells, setup, person)
+      try same(try counts(), [2, 1, 1])
+      try promise(() => sendHttp("POST", `${new URL(endpoints.r2).origin}/__control/fault`, {
+        body: { namespace: "*", path: "/r2/**", method: "DELETE", status: 503, remaining: 1 },
+      }))
+      try cells.advance(30 * dayMs)
+      try same(try counts(), [2, 1, 1])
+      try cells.crash(setup)
+      for (let page = 0; page < 5; page++) try cells.advance(minuteMs)
+      try same(try counts(), [0, 0, 0])
+      for (const key of protectedKeys) try same((try promise(() => bucket.get(key)))?.size, 7)
     }, cells.close())
   }
 })

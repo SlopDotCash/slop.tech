@@ -260,6 +260,16 @@ const visibleProject = `NOT EXISTS (
   SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = w.project_id
     AND lower(p.status) IN ('deleted','purged','absent')
 )`
+// spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"
+const purgeProjections = (event: "INSERT" | "UPDATE") => `CREATE TRIGGER IF NOT EXISTS lists_purge_${event}
+  AFTER ${event} ON lists_projects WHEN NEW.status = 'Purged' BEGIN
+    UPDATE lists_threads SET title = '', stage = '', need = '', mode = '', data_json = '{}'
+      WHERE org_id = NEW.org_id AND project_id = NEW.project_id;
+    DELETE FROM lists_running WHERE org_id = NEW.org_id AND project_id = NEW.project_id;
+    DELETE FROM lists_waiting WHERE org_id = NEW.org_id AND (project_id = NEW.project_id OR ask_id = 'release:' || NEW.project_id);
+    DELETE FROM lists_sections WHERE org_id = NEW.org_id AND project_id = NEW.project_id;
+    UPDATE lists_activity SET summary = '', data_json = '{}' WHERE org_id = NEW.org_id AND project_id = NEW.project_id;
+  END`
 const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_threads (org_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL, stage TEXT NOT NULL, need TEXT NOT NULL, mode TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, thread_id))",
@@ -275,6 +285,13 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_cells (cell_name TEXT PRIMARY KEY, cell_kind TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, machines INTEGER NOT NULL DEFAULT 0, outbox_pending INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, balance_cents INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_keys (code TEXT PRIMARY KEY, key_kind TEXT NOT NULL, percent INTEGER NOT NULL DEFAULT 0, allowance INTEGER NOT NULL DEFAULT 0, uses_left INTEGER NOT NULL DEFAULT 0, days_left INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', org_id TEXT, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
+  purgeProjections("INSERT"),
+  purgeProjections("UPDATE"),
+  ...["threads", "running", "waiting", "sections", "activity"].map((kind) =>
+    `CREATE TRIGGER IF NOT EXISTS lists_ignore_purged_${kind} BEFORE INSERT ON lists_${kind}
+     WHEN EXISTS (SELECT 1 FROM lists_projects p WHERE p.org_id = NEW.org_id AND p.status = 'Purged'
+       AND p.project_id = ${kind === "waiting" ? "CASE WHEN NEW.ask_id LIKE 'release:%' THEN substr(NEW.ask_id, 9) ELSE NEW.project_id END" : "NEW.project_id"})
+     BEGIN SELECT RAISE(IGNORE); END`),
 ]
 
 export async function ensureListsSchema(db: D1DatabaseLike) {
@@ -323,8 +340,8 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
          VALUES (?, ?, ?, '', ?, ?, ?, ?)
          ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, slug = '', status = excluded.status,
            seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
-         WHERE excluded.seq > lists_projects.seq OR
-           (excluded.seq = lists_projects.seq AND lists_projects.status = 'Deleted' AND lists_projects.name = '' AND excluded.name <> '')`,
+         WHERE lists_projects.status <> 'Purged' AND (excluded.status = 'Purged' OR excluded.seq > lists_projects.seq OR
+           (excluded.seq = lists_projects.seq AND lists_projects.status = 'Deleted' AND lists_projects.name = '' AND excluded.name <> ''))`,
       ).bind(update.orgId, update.projectId, restorable?.name ?? "", removal?.phase ?? "Deleted", update.seq, update.updatedAt,
         jsonOf(restorable ? { daysLeft: restorable.daysLeft } : undefined)).run()
       return
@@ -337,7 +354,7 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
        ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, slug = excluded.slug,
          status = excluded.status, seq = excluded.seq, updated_at = MAX(lists_projects.updated_at, excluded.updated_at),
          data_json = CASE WHEN lists_projects.status = 'Deleted' THEN excluded.data_json ELSE json_patch(lists_projects.data_json, excluded.data_json) END
-       WHERE excluded.seq > lists_projects.seq`,
+       WHERE lists_projects.status <> 'Purged' AND excluded.seq > lists_projects.seq`,
     ).bind(update.orgId, update.projectId, update.name, update.slug, update.status, update.seq, update.updatedAt, jsonOf(update.data),
       update.orgId, update.projectId, update.orgId, update.projectId).run()
     return
@@ -647,7 +664,9 @@ async function queryListRows(
     threads: "updated_at DESC, project_id, thread_id",
     sections: "updated_at DESC, project_id, section_id",
   }[kind]
-  const scope = kind === "activity" ? "" : ` AND ${visibleProject}`
+  const scope = kind === "activity"
+    ? " AND NOT EXISTS (SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = w.project_id AND p.status = 'Purged')"
+    : ` AND ${visibleProject}`
   const stmt = projectId !== undefined
     ? db.prepare(`SELECT * FROM ${table} w WHERE org_id = ? AND project_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, projectId, limit, offset)
     : db.prepare(`SELECT * FROM ${table} w WHERE org_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, limit, offset)
@@ -677,6 +696,7 @@ export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListIn
       const updatedAt = update.kind === "activity" ? update.occurredAt : update.updatedAt
       notify?.({ kind: update.kind, scope: scopeOfUpdate(update), updatedAt })
       if (update.kind === "projects") {
+        if (update.op === "delete" && update.removal?.phase === "Purged") notify?.({ kind: "activity", scope: update.orgId, updatedAt })
         for (const kind of ["deleted", "waiting", "running", "threads", "sections"] as const) {
           notify?.({ kind, scope: update.orgId, updatedAt })
         }

@@ -236,7 +236,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
         const cell = ref.kind === "org" && bindOrganization ? try bindOrganization(ref.org, over) : def
         const bound = ref.kind === "org" && lists ? { ...cell, hosts: organizationListHosts(cell.hosts, lists) }
           : ref.kind === "project" && lists ? { ...cell, hosts: projectListHosts(cell.hosts, lists, over) }
-          : ref.kind === "thread" && lists && policies && read ? { ...cell, hosts: threadPolicyHosts(cell.hosts, lists, over, read, {
+          : ref.kind === "thread" && lists && read ? { ...cell, hosts: threadPolicyHosts(cell.hosts, lists, over, read, {
             deliver: (signal) => running ? running.command({ kind: "signal", signal }) : Effect.fail({ kind: "Unreachable" as const }),
           }) } : cell
         provide CellStore = over, Courier = courier, Clock = time.clock, ProviderInputs = wired.inputs {
@@ -298,8 +298,10 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
           const runtime = try runtimeFor(name)
           const now = try time.clock.now
           try runtime.command({ kind: "alarm", now })
-          try runtime.pump
-          if (lists) try projectAfterPump(lists, store, try cellRef(name), now)
+          try state.waitUntil(effect {
+            try runtime.pump
+            if (lists) try projectAfterPump(lists, store, try cellRef(name), try time.clock.now)
+          })
         },
         webSocketMessage: (socket: Cloudflare.WebSocket, message: string | ArrayBuffer) => effect {
           const name = try named()
@@ -399,7 +401,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     }
     const policies = isD1Like(routes) && publicationTarget !== undefined ? routes : undefined
     const withPolicy = (modules: ReadonlyArray<AreaModule<string>>) =>
-      policies ? productionAreas(modules, policies, courierOver(reach), lists) : modules
+      productionAreas(modules, policies, courierOver(reach), lists, env?.STORAGE)
     const defs = try Effect.orDie(Effect.try(() => cellsOf(withPolicy(active))))
     const registrationConfig = {
       accountId: secrets.CF_ACCOUNT_ID?.trim(),
@@ -573,7 +575,7 @@ export function controlWorker(
     if (isMergeQueue(workerEnv?.CONTROL_QUEUE)) {
       handler = Effect.provideService(handler, MergeQueue, { queue: workerEnv.CONTROL_QUEUE })
     }
-    const fetch = Effect.flatMap(publicDownload(workerEnv?.STORAGE), (download) => download ? Effect.succeed(download) : handler)
+    const fetch = Effect.flatMap(publicDownload(workerEnv?.STORAGE, cells.read), (download) => download ? Effect.succeed(download) : handler)
     return { fetch }
   }, cellLayers(areas, reach)))
 }

@@ -38,11 +38,13 @@ interface Cell {
   readonly name: string
   readonly policy: Policies
   readonly wakes: Map<string, number>
+  erased: boolean
 }
 
 interface Pending {
   readonly wakes: Map<string, number | undefined>
   ask: boolean
+  erase?: true
 }
 
 interface Run {
@@ -89,6 +91,8 @@ const passkeyMs = 5 * 60 * 1000
 const maxBackoffMs = 10 * 60 * 1000
 const permitWaitMs = 24 * 60 * 60 * 1000
 const jobAttempts = 8
+const recheckAfterMs = 15 * 60 * 1000
+const currentRun = Context.Reference<Run | undefined>("vc/committing", { defaultValue: () => undefined })
 const ack: Reply = { kind: "ack" }
 
 effect function rows<R>(sql: string, ...binds: ReadonlyArray<SqlValue>) {
@@ -165,6 +169,29 @@ function position(cell: Cell, area: string, key: string, seq: number): LogPositi
 
 function fail(error: ToolError) {
   return Effect.fail(error)
+}
+
+effect function seal(kind: "project" | "thread", area: "projects" | "chat") {
+  const r = try currentRun
+  if (r?.cell.ref.kind !== kind || (try CurrentArea) !== area) return try die(new Error("Purge outside its owning cell"))
+  r.pending.erase = true
+}
+
+export const eraseThread = () => seal("thread", "chat")
+export const sealProject = () => seal("project", "projects")
+
+effect function finishPurge(r: Run) {
+  const kind = r.cell.ref.kind
+  if (kind === "thread") {
+    for (const table of ["machine", "row", "log", "outbox", "inbox", "lease"]) try run(`delete from ${table}`)
+  }
+  try run("delete from clock")
+  try run("delete from commands")
+  try note("erased", kind, true)
+}
+
+function visible(cell: Cell, area: string) {
+  return !cell.erased || (cell.ref.kind === "project" && area === "projects")
 }
 
 effect function nextId(cell: Cell) {
@@ -682,6 +709,7 @@ effect function elapse(r: Run, host: AnyHost, key: InstanceKey, to: number) {
     wake(r, host.module, key, next)
     for (const event of events) {
       (step(at, host, key, event, by, cause, undefined, true) |> Effect.map(%, () => undefined)) catch () => undefined
+      if (r.pending.erase) return
     }
     last = until
   }
@@ -690,6 +718,7 @@ effect function elapse(r: Run, host: AnyHost, key: InstanceKey, to: number) {
 effect function elapseAll(r: Run) {
   const clocks = try rows<{ readonly area: string; readonly key: InstanceKey }>("select area, key from clock")
   for (const row of clocks) {
+    if (r.pending.erase) return
     const host = hostOf(r.cell, row.area)
     if (host !== undefined) try elapse(r, host, row.key, r.now)
   }
@@ -835,6 +864,12 @@ effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" }>) {
 }
 
 effect function dispatch(r: Run, c: Command, asked: Asked | undefined): Reply!ToolError!Store {
+  if (r.cell.erased) {
+    const project = r.cell.ref.kind === "project"
+    if (c.kind === "tool") {
+      if (!project || (c.tool !== "projects_readProject" && c.tool !== "projects_restore")) return { kind: "refused", why: { kind: "NotPermitted", needs: project ? "an active project" : "an active thread" } }
+    } else if (!project || !(c.kind === "jobDone" || (c.kind === "signal" && (c.signal.body.kind === "permitted" || c.signal.body.kind === "deferred")))) return ack
+  }
   return match (c) {
     when { kind: "tool" }: try onTool(r, c, asked);
     when { kind: "signal" }: try onSignal(r, c.signal);
@@ -844,13 +879,17 @@ effect function dispatch(r: Run, c: Command, asked: Asked | undefined): Reply!To
   }
 }
 
-effect function wakeAt(r: Run) {
-  const [out] = try rows<{ readonly due: number | null }>(`select min(due) as due from outbox where ${sendable}`, ...orgQueue(r.cell.ref))
+effect function wakeAt(r: Run, sending: ReadonlySet<string>) {
+  const erased = r.cell.erased || r.pending.erase
+  if (erased && r.cell.ref.kind === "thread") return undefined
+  const pending = sending.size === 0 ? "" : " and id not in (select value from json_each(?))"
+  const [out] = try rows<{ readonly due: number | null }>(`select min(due) as due from outbox where ${sendable}${pending}`, ...orgQueue(r.cell.ref), ...(sending.size === 0 ? [] : [toJson([...sending])]))
+  const recheck = sending.size > 0 ? r.now + recheckAfterMs : undefined
   const [ending] = holdsLeases(r.cell) ? try rows<{ readonly until: number | null }>("select min(until) as until from lease where id like 'lse_%' and until > 0") : []
   const renewAt = try renewal(r)
   const [asked] = try rows<{ readonly at: number | null }>("select min(json_extract(body, '$.at')) as at from row where area = ? and kind = 'stepUp'", kitArea)
   const expires = asked?.at === null || asked?.at === undefined ? undefined : asked.at + askMs
-  const times = [out?.due, ending?.until, renewAt, expires, ...wakesOfRun(r)].filter((t): t is number => typeof t === "number")
+  const times = [out?.due, ending?.until, renewAt, expires, recheck, ...(erased ? [] : wakesOfRun(r))].filter((t): t is number => typeof t === "number")
   return times.length === 0 ? undefined : Math.min(...times)
 }
 
@@ -921,9 +960,9 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   const clock = try Clock
   const courier = try Courier
   const inputs = try ProviderInputs
-  const cell: Cell = { def, ref, name: cellName(ref), policy, wakes: new Map() }
+  const cell: Cell = { def, ref, name: cellName(ref), policy, wakes: new Map(), erased: false }
   const lock = try Semaphore.make(1)
-  const frames = try PubSub.unbounded<Published>()
+  const frames = try PubSub.unbounded<Published | "erased">()
   const sending = new Set<string>()
   type Viewers = Map<PersonId | undefined, number>
   const watchers = new Map<string, Map<InstanceKey, Viewers>>()
@@ -963,15 +1002,23 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   effect function once<A>(now: number, program: (r: Run) => A!ToolError!Store) {
     const r = runAt(cell, now)
     const outcome = atomically(store, inStore(effect {
-      const value = try program(r)
-      try sleepUnleased(r)
-      if (r.pending.ask) try ask(r)
-      store.setAlarm((try wakeAt(r)) as Instant | undefined)
+      const value = try (program(r) |> Effect.provideService(%, currentRun, r))
+      if (r.pending.erase) try finishPurge(r)
+      else if (!cell.erased) {
+        try sleepUnleased(r)
+        if (r.pending.ask) try ask(r)
+      }
+      store.setAlarm((try wakeAt(r, sending)) as Instant | undefined)
       return value
     }))
     if (Exit.isSuccess(outcome)) {
-      commit(r)
+      if (r.pending.erase) {
+        cell.erased = true
+        cell.wakes.clear()
+        try PubSub.publish(frames, "erased")
+      } else if (!cell.erased) commit(r)
       for (const { area, key } of changed(r.touched)) {
+        if (!visible(cell, area)) continue
         for (const person of watchers.get(area)?.get(key)?.keys() ?? []) {
           const frame = try inStore(frameOf(cell, area, key, person))
           try PubSub.publish(frames, { area, key, person, frame })
@@ -1000,7 +1047,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   }
 
   effect function command(c: Command): Reply!! {
-    const asked = try askedFor(def, c, askingKey)
+    const asked = cell.erased ? undefined : try askedFor(def, c, askingKey)
     const outcome = try exclusive(c.kind === "alarm" ? c.now : undefined, (r) => dispatch(r, c, asked))
     if (Exit.isSuccess(outcome)) return outcome.value
     const why = try errorOf(outcome.cause)
@@ -1015,6 +1062,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
       taken.push(bucket)
       const now = try clock.now
       const outcome = try settle(now, (r) => effect {
+        if (cell.erased && (try rows("select id from outbox where id = ?", job)).length === 0) return "gone" as const
         const held = (try kept<JobPermits>("permits", job)) ?? noPermits
         const left = held.granted[bucket] ?? 0
         if (left > 0) {
@@ -1052,13 +1100,14 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
 
   effect function drop(row: OutboxRow, why: unknown) {
     try settle(try clock.now, () => effect {
+      if (cell.erased && (try rows("select id from outbox where id = ?", row.id)).length === 0) return
       if (why !== undefined) try note("stuck", row.id, why)
       try forget(row.id)
     })
   }
 
   effect function deliverSignal(row: OutboxRow) {
-    const reply = courier.deliver(fromJson(row.body) as Signal) catch () => undefined
+    const reply = Effect.timeout(Effect.suspend(() => courier.deliver(fromJson(row.body) as Signal)), "2 minutes") catch () => undefined
     if (reply === undefined) try retry(row)
     else if (reply.kind === "refused" && reply.why.kind === "NoLease") try retry(row, leaseRetryMs(policy))
     else try drop(row, undefined)
@@ -1073,10 +1122,13 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     if (try settle(try clock.now, (r) => unleased(r, row, target))) return
     const permitted = permitsFor(row.id)
     const currentState = Effect.suspend(() => inStore(inArea(target.module, job.readForDelivery?.(target.key) ?? host.lens.load(target.key))))
-    const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey, { cell: ref, currentState, input: target.input, now: (try clock.now) as Instant, lastAttempt: row.attempts + 1 >= jobAttempts })
+    const now = (try clock.now) as Instant
+    const lastAttempt = !job.keepsTrying && row.attempts + 1 >= jobAttempts
+    const performed = Effect.suspend(() => job.perform(target.key, fromJson(row.body), row.id as IdemKey, { cell: ref, currentState, input: target.input, now, lastAttempt }))
       |> Effect.provideService(%, Permits, permitted.permits)
       |> Effect.provideService(%, ProviderInputs, definedByArea(job) ? inputs : { secrets: {}, endpoints: inputs.endpoints })
-    const outcome = try Effect.promise((signal) => Effect.runPromiseExit(performed, { signal }))
+    const outcome = try (Effect.promise((signal) => Effect.runPromiseExit(performed, { signal }))
+      |> Effect.timeoutOrElse(%, { duration: "1 hour", orElse: () => Effect.succeed(Exit.fail({ retryable: true })) }))
     if (Exit.isSuccess(outcome)) {
       const done = outcome.value
       if ("events" in done && done.receipt) {
@@ -1095,7 +1147,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     }
     if (permitted.attempt.asked) return
     const failure = Cause.findErrorOption(outcome.cause)
-    if (Option.isSome(failure) && failure.value.retryable && row.attempts + 1 < jobAttempts) return try retry(row)
+    if (Option.isSome(failure) && failure.value.retryable && !lastAttempt) return try retry(row)
     const attempts = row.attempts + 1
     try drop(row, Option.isSome(failure) ? { job: jobRef, attempts } : { job: jobRef, attempts, died: defectName(outcome.cause) })
   }
@@ -1105,18 +1157,29 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     else try performJob(row)
   }
 
+  const rearm = effect {
+    try Semaphore.withPermit(lock, effect {
+      const now = try clock.now
+      store.setAlarm((try inStore(wakeAt(runAt(cell, now), sending))) as Instant | undefined)
+    })
+  }
+
   const pump = effect {
     const now = try clock.now
     const due = (try inStore(rows<OutboxRow>(`select id, kind, target, body, due, attempts from outbox where due <= ? and ${sendable} order by due`, now, ...orgQueue(ref))))
       .filter((row) => !sending.has(row.id))
     for (const row of due) sending.add(row.id)
+    if (sending.size > 0) try rearm
     for concurrent (const row of due) {
-      try ensuring(deliverRow(row), sync(() => sending.delete(row.id)))
+      try ensuring(deliverRow(row), effect {
+        sending.delete(row.id)
+        try rearm
+      })
     }
   }
 
   effect function mayRead(area: string, key: InstanceKey, viewer: Acting) {
-    if (!mayWatch(cell.ref, viewer)) return false
+    if (!visible(cell, area) || !mayWatch(cell.ref, viewer)) return false
     if (area !== kitArea) return hostOf(cell, area) !== undefined
     return (try inStore(askedBy(key))) === principalKey(viewer.principal)
   }
@@ -1138,7 +1201,8 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
       })
       if (current === undefined) return Stream.fail({ kind: "Forbidden" as const })
       const later = Stream.fromSubscription(subscription)
-        |> Stream.filter(%, (published) => published.area === area && published.key === key && published.person === person)
+        |> Stream.takeWhile(%, () => visible(cell, area))
+        |> Stream.filter(%, (published): published is Published => published !== "erased" && published.area === area && published.key === key && published.person === person)
         |> Stream.map(%, (published) => published.frame)
       return Stream.concat(Stream.succeed(current), later) |> Stream.ensuring(%, sync(() => follow(area, key, person, -1)))
     })
@@ -1146,9 +1210,10 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
 
   const opened = atomically(store, inStore(effect {
     try migrate()
-    try wakesOf(cell)
-    store.setAlarm((try wakeAt(runAt(cell, 0))) as Instant | undefined)
-    return try askKey()
+    cell.erased = (ref.kind === "thread" || ref.kind === "project") && (try kept<boolean>("erased", ref.kind)) === true
+    if (!cell.erased) try wakesOf(cell)
+    store.setAlarm((try wakeAt(runAt(cell, 0), sending)) as Instant | undefined)
+    return cell.erased ? "" : try askKey()
   }))
   if (Exit.isFailure(opened)) return try orDie(Effect.failCause(opened.cause))
   const askingKey = opened.value

@@ -315,6 +315,7 @@ export type JobCompletion<Ev> = void | { readonly kind: "stale" } | {
 
 export interface Job<Ev, Proof, R = never> {
   readonly name: string
+  readonly keepsTrying?: true
   /** @throws {never} */ readonly when: (accepted: Proof, event: Ev) => boolean
   readonly prepare?: (context: JobPreparation<Ev, Proof>) => Effect.Effect<JobPlan, ToolError, CellStore>
   readonly readForDelivery?: (key: InstanceKey) => Effect.Effect<unknown, never, CellStore>

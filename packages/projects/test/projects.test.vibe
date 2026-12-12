@@ -306,13 +306,25 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         const askId2 = stepUp2.split("/approve/")[1]?.split("?")[0] as AskId
         const steppedOwner2 = memberActing(org, "Owner", ownerPerson, { ask: askId2, at: pCells.clockNow() as Instant })
         try pCells.transport(steppedOwner2).tool("projects_remove", { org, project: p2 }, removeIdem2)
+        const repository = `/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos/${artifactsRepoName(ref2)}`
+        const repoStatus = () => Effect.tryPromise(() => sendHttp("GET", pCells.endpoints.artifacts + repository, {
+          headers: { authorization: `Bearer ${artToken}` },
+        })) |> Effect.map(%, (result) => result.status)
+        try reply("DELETE", "/artifacts" + repository, 202, { success: true })
         try pCells.advance(30 * DAY_MS)
         const purged = try readProject(pCells, ref2, p2)
         try checkSummary("Purged", "")
-        try Effect.try(() => {
-          assert.strictEqual(purged.phase, "Purged")
-          assert.strictEqual(purged.provisioned, 0)
-        })
+        const pending = try repoStatus()
+        try Effect.try(() => assert.deepStrictEqual(
+          [purged.phase, purged.provisioned, purged.name, purged.fromPrompt, purged.exported.made, pending],
+          ["Purged", 0, "", false, false, 200],
+        ))
+        try pCells.crash(ref2)
+        try pCells.advance(10 * 60_000)
+        const gone = try repoStatus()
+        const replay = pCells.transport(dev).tool("projects_create", setup, creation) catch (failure) => failure
+        try Effect.try(() => assert.deepStrictEqual([gone, replay.kind], [404, "NotPermitted"]))
+        try checkSummary("Purged", "")
       }, pCells.close())
     }, cells.close())
   } |> Effect.provide(%, fullTwinLayer(["artifacts", "github", "r2", "cloudflare", "clock", "boat"])),
