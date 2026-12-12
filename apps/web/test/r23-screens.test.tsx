@@ -54,6 +54,7 @@ function makeServer(options: ServerOptions = {}) {
   const role = options.role ?? "Owner"
   const staff = {
     granted: options.staff === true,
+    accessDelays: new Array<Promise<void>>(),
     status: 200,
     organizations: [
       { id: ids.make("OrgId"), name: "Trial Heavy", slug: "heavy", builders: 1, revenueCents: 0, costCents: 450, marginCents: -450 },
@@ -364,7 +365,9 @@ function makeServer(options: ServerOptions = {}) {
 
   const fetcher: typeof globalThis.fetch = async (input, init) => {
     if (typeof input === "string" && input.includes("/api/v1/lists/orgs?")) await options.directoryReady
-    return handleFetch(input, init)
+    const response = handleFetch(input, init)
+    if (typeof input === "string" && input.endsWith("/api/v1/staff/access")) await staff.accessDelays.shift()
+    return response
   }
   return { fetcher, toolCalls, passkeys, sessions, staff }
 }
@@ -718,9 +721,35 @@ it(`Staff console sorts organizations lowest margin first, opens read-only suppo
   assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Scan providers", "Delete"].includes(button.textContent ?? "")))
   clickByText("Organizations")
   await page.shows("Trial Heavy")
+  clickByText("Open read-only")
+  await page.shows("Project Delta")
+  const previous = Promise.withResolvers<void>()
+  const revoked = Promise.withResolvers<void>()
+  staff.accessDelays.push(previous.promise, revoked.promise)
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+  try {
+    act(() => { document.dispatchEvent(new Event("visibilitychange")) })
+    await vi.waitFor(() => assert.notInclude(page.text(), "Project Delta"))
+    visibility.mockReturnValue("visible")
+    act(() => { document.dispatchEvent(new Event("visibilitychange")) })
+    await vi.waitFor(() => assert.lengthOf(staff.accessDelays, 1))
+  } finally {
+    visibility.mockRestore()
+  }
+  assert.notInclude(page.text(), "Project Delta")
+  assert.notInclude(page.text(), "Trial Heavy")
   staff.granted = false
   act(() => { window.dispatchEvent(new Event("focus")) })
+  await vi.waitFor(() => assert.isEmpty(staff.accessDelays))
+  assert.notInclude(page.text(), "Project Delta")
+  revoked.resolve()
   await page.shows("Not found")
+  await act(async () => {
+    previous.resolve()
+    await previous.promise
+  })
+  assert.notInclude(page.text(), "Project Delta")
   assert.notInclude(page.text(), "Trial Heavy")
+  assert.strictEqual(staff.visits.size, 4)
   await page.close()
 })

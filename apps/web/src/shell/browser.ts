@@ -103,20 +103,29 @@ export function setDeviceTheme(value: string) {
 
 export const pageAvailable = () => !isBrowserOffline() && (typeof document === "undefined" || document.visibilityState !== "hidden")
 
-export function observePageResume(refresh: () => void) {
+export function observePageResume(refresh: () => void, pause?: () => void) {
   if (typeof window === "undefined" || typeof document === "undefined") return
   const resume = () => {
     if (pageAvailable()) refresh()
+    else pause?.()
   }
   document.addEventListener("visibilitychange", resume)
   window.addEventListener("pageshow", resume)
   window.addEventListener("online", resume)
   window.addEventListener("focus", resume)
+  if (pause) {
+    window.addEventListener("pagehide", pause)
+    window.addEventListener("offline", pause)
+  }
   return () => {
     document.removeEventListener("visibilitychange", resume)
     window.removeEventListener("pageshow", resume)
     window.removeEventListener("online", resume)
     window.removeEventListener("focus", resume)
+    if (pause) {
+      window.removeEventListener("pagehide", pause)
+      window.removeEventListener("offline", pause)
+    }
   }
 }
 

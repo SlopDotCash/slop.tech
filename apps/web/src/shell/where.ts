@@ -34,7 +34,8 @@ export const to = {
 export const projectIdOf = (route: Route) => route.params.project as ProjectId | undefined
 
 export function useStaffAccess({ runtime, viewer }: Pick<Where, "runtime" | "viewer">, retry = false) {
-  return useLive(runtime, `staff/access/${viewer.id}/${retry}`, () => staffAccess(viewer.id))
+  const access = useLive(runtime, `staff/access/${viewer.id}/${retry}`, () => staffAccess(viewer.id))
+  return access.kind === "value" && access.value === null ? { kind: "waiting" } as const : access
 }
 
 export function useSignOut({ runtime, viewer }: Pick<Where, "runtime" | "viewer">) {

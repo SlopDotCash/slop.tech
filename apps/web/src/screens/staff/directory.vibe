@@ -1,7 +1,7 @@
 // spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
 import { type IdemKey, ids, type OrgId, type PersonId } from "@vc/kit"
 import type { AuthRequests } from "../../session.vibe"
-import { observePageResume, readCsrfCookie } from "../../shell/browser.ts"
+import { observePageResume, pageAvailable, readCsrfCookie } from "../../shell/browser.ts"
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const orgId = Schema.String.check(Schema.makeFilter((id) => ids.parse("OrgId", id) !== undefined))
@@ -50,9 +50,12 @@ export interface Visit {
 
 export error StaffUnavailable { reason: "denied" | "changed" | "unavailable" }
 
-const accessChecks = Stream.callback<void>((queue) => effect {
-  Queue.offerUnsafe(queue, undefined)
-  const stop = try Effect.orDie(Effect.try(() => observePageResume(() => Queue.offerUnsafe(queue, undefined))))
+const accessChecks = Stream.callback<boolean>((queue) => effect {
+  Queue.offerUnsafe(queue, try Effect.orDie(Effect.try(pageAvailable)))
+  const stop = try Effect.orDie(Effect.try(() => observePageResume(
+    () => Queue.offerUnsafe(queue, true),
+    () => Queue.offerUnsafe(queue, false),
+  )))
   if (stop) try Effect.addFinalizer(() => Effect.orDie(Effect.try(stop)))
 })
 
@@ -76,10 +79,14 @@ export function staffDirectory({ jsonReq }: AuthRequests) {
     return result.body
   }
   return {
-    access: (person: PersonId) => Stream.mapEffect(accessChecks, () => effect {
-      const response = try read(person, "/api/v1/staff/access")
-      if (!isAccess(response)) throw unavailable
-      return response.staff
+    access: (person: PersonId) => Stream.switchMap(accessChecks, (available) => {
+      const checking = Stream.make(null)
+      if (!available) return checking
+      return Stream.concat(checking, Stream.fromEffect(effect {
+        const response = try read(person, "/api/v1/staff/access")
+        if (!isAccess(response)) throw unavailable
+        return response.staff
+      }))
     }),
     effect organizations(person: PersonId, offset: number) {
       const response = try read(person, `/api/v1/lists/orgs?limit=${pageSize + 1}&offset=${offset}`)
