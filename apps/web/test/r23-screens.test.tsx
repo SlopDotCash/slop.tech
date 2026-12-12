@@ -1,7 +1,7 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
-import { Layer, ManagedRuntime } from "effect"
+import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
@@ -15,6 +15,8 @@ declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+const decodeRequestBody = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 const mounted: Array<() => Promise<void>> = []
 
@@ -209,7 +211,7 @@ function makeServer(options: ServerOptions = {}) {
 
     if (path.startsWith("/auth/")) {
       if (!signedIn || new Headers(init?.headers).get("x-slop-person") !== userId) return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
-      const body: Record<string, unknown> = typeof init?.body === "string" ? JSON.parse(init.body) : {}
+      const body: Record<string, unknown> = typeof init?.body === "string" ? decodeRequestBody(init.body) : {}
       if (path === "/auth/passkey/list-user-passkeys") return jsonResponse(passkeys)
       if (path === "/auth/list-sessions") return jsonResponse(sessions)
       if (path === "/auth/passkey/generate-authenticate-options") return jsonResponse({ challenge: "Y2hhbGxlbmdl", allowCredentials: [{ id: "cGsx" }] })
@@ -252,7 +254,7 @@ function makeServer(options: ServerOptions = {}) {
 
     if (path.startsWith("/api/v1/tools/")) {
       const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
-      const body: Record<string, unknown> = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {}
+      const body: Record<string, unknown> = typeof init?.body === "string" ? decodeRequestBody(init.body) : {}
       toolCalls.push({ tool, input: body })
 
       if (tool === "builds_readTarget") {

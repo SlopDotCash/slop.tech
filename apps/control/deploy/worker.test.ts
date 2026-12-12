@@ -207,27 +207,8 @@ function stageBrief(
   });
 }
 
-test("Work as a team and fund the wallet: a founder signs in, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
-  const { control: url } = yield* urls;
-  const origin = new URL(url).origin;
-  const post = (route: string, body: unknown, headers: Record<string, string> = {}) => Effect.promise(() => fetch(`${url}${route}`, {
-    method: "POST", headers: { origin, "content-type": "application/json", ...headers }, body: JSON.stringify(body), redirect: "manual",
-  }));
-  const signIn = (email: string) => Effect.gen(function* () {
-    expect((yield* post("/auth/sign-in/magic-link", { email, callbackURL: `${url}/start` })).status).toBe(200);
-    const inbox = yield* Effect.promise(() => fetch(`${endpoints.email}/__twin/messages`).then((r) => r.json()));
-    const messages = Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({ to: Schema.Array(Schema.String), links: Schema.Array(Schema.String) })) }))(inbox).messages;
-    const signInLink = messages.filter((message) => message.to.includes(email)).flatMap((message) => message.links).find((link) => link.includes("/auth/magic-link/verify"));
-    if (!signInLink) throw new Error("Expected a magic link for the team member");
-    const signedIn = yield* Effect.promise(() => fetch(signInLink, { redirect: "manual" }));
-    const sessionCookie = authCookies(signedIn);
-    expect(sessionCookie).not.toBe("");
-    return sessionCookie;
-  });
-  const email = "checkout-owner@slop.test";
-  const cookie = yield* signIn(email);
-
-  yield* Effect.promise(async () => {
+function verifyBrowserSignIn({ origin, cookie, email }: { origin: string; cookie: string; email: string }) {
+  return Effect.promise(async () => {
     const initialize = async (token: string, extra: Record<string, string> = {}) => {
       const response = await fetch(`${origin}/mcp`, {
         method: "POST",
@@ -328,6 +309,29 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
       }
     }
   });
+}
+
+test("Work as a team and fund the wallet: a founder signs in, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
+  const { control: url } = yield* urls;
+  const origin = new URL(url).origin;
+  const post = (route: string, body: unknown, headers: Record<string, string> = {}) => Effect.promise(() => fetch(`${url}${route}`, {
+    method: "POST", headers: { origin, "content-type": "application/json", ...headers }, body: JSON.stringify(body), redirect: "manual",
+  }));
+  const signIn = (email: string) => Effect.gen(function* () {
+    expect((yield* post("/auth/sign-in/magic-link", { email, callbackURL: `${url}/start` })).status).toBe(200);
+    const inbox = yield* Effect.promise(() => fetch(`${endpoints.email}/__twin/messages`).then((r) => r.json()));
+    const messages = Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({ to: Schema.Array(Schema.String), links: Schema.Array(Schema.String) })) }))(inbox).messages;
+    const signInLink = messages.filter((message) => message.to.includes(email)).flatMap((message) => message.links).find((link) => link.includes("/auth/magic-link/verify"));
+    if (!signInLink) throw new Error("Expected a magic link for the team member");
+    const signedIn = yield* Effect.promise(() => fetch(signInLink, { redirect: "manual" }));
+    const sessionCookie = authCookies(signedIn);
+    expect(sessionCookie).not.toBe("");
+    return sessionCookie;
+  });
+  const email = "checkout-owner@slop.test";
+  const cookie = yield* signIn(email);
+
+  yield* verifyBrowserSignIn({ origin, cookie, email });
 
   const create = yield* post("/auth/organization/create", { name: "Checkout founder", slug: "workerd-checkout-founder" }, { cookie });
   expect(create.status).toBe(200);

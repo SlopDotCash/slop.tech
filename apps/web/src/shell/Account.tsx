@@ -1,30 +1,9 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"
-import { useToast } from "@repo/ui"
-import { useState } from "react"
 import { Link } from "../Link.tsx"
-import { navigate } from "../location.ts"
-import { attempt } from "../run.ts"
-import { signOut } from "../session.vibe"
 import { Menu, MenuButton, MenuLink } from "./Menu.tsx"
-import { to, type Where } from "./where.ts"
+import { to, useSignOut, type Where } from "./where.ts"
 
 export type Self = Pick<Where, "runtime" | "viewer" | "route">
-
-export function useSignOut({ runtime, viewer }: Self) {
-  const { toast } = useToast()
-  const [busy, setBusy] = useState(false)
-  const leave = async () => {
-    setBusy(true)
-    const result = await attempt(runtime, signOut(viewer.id))
-    if (result.kind === "failed") {
-      setBusy(false)
-      toast({ id: "sign-out-failed", title: "Could not sign out. Try again.", variant: "danger" })
-      return
-    }
-    navigate("/signin?mode=in", { replace: true })
-  }
-  return { busy, leave }
-}
 
 export function AccountItems({ where, item }: { readonly where: Self; readonly item: string }) {
   const { busy, leave } = useSignOut(where)

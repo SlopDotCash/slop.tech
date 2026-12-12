@@ -263,6 +263,7 @@ const serializeAssertion = (credential: PublicKeyCredential) => {
 function authRequests(options: HttpSessionOptions) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
+  const redirect = options.redirect ?? browserRedirect
 
   const jsonReq = (path: string, { headers, ...init }: Omit<RequestInit, "headers"> & { readonly headers?: Readonly<Record<string, string>> } = {}) =>
     Effect.tryPromise(async (signal) => {
@@ -325,12 +326,217 @@ function authRequests(options: HttpSessionOptions) {
     } satisfies Viewer
   }
 
-  return { origin, jsonReq, clientNameOf, fetchUser, fetchViewer, organizationRequest }
+  return { origin, jsonReq, redirect, clientNameOf, fetchUser, fetchViewer, organizationRequest }
+}
+
+type AuthRequests = ReturnType<typeof authRequests>
+
+effect function viewerState({ fetchViewer }: AuthRequests) {
+  const ref = try SubscriptionRef.make<Viewer | undefined | null>(null)
+  const refreshViewer = effect {
+    return (try SubscriptionRef.updateAndGetEffect(ref, () => fetchViewer)) ?? undefined
+  }
+  const changed = new SignInRefused({ reason: "Your account changed. Reload and try again." })
+  const viewerStream = Stream.unwrap(effect {
+    try SubscriptionRef.updateSomeEffect(ref, (current) => current === null ? Effect.map(fetchViewer, Option.some) : succeed(Option.none()))
+    return Stream.tap(Stream.filter(SubscriptionRef.changes(ref), (current) => current !== null),
+      (current) => Effect.sync(() => scopeHomeDraft(current?.id)))
+  })
+
+  return { ref, refreshViewer, changed, viewerStream }
+}
+
+type ViewerState = Effect.Success<ReturnType<typeof viewerState>>
+
+function organizationSession({ organizationRequest }: AuthRequests, { ref, refreshViewer, changed }: ViewerState) {
+  const teamRead = (person: PersonId, path: string) => effect {
+    const response = try organizationRequest(person, path)
+    if (response.status === 401 || (isRecord(response.body) && response.body.code === "ACCOUNT_CHANGED")) {
+      try refreshViewer
+      throw changed
+    }
+    return response
+  }
+
+  const teamWrite = (path: string, body: object) => effect {
+    const current = try SubscriptionRef.get(ref)
+    if (!current) throw changed
+    const result = try Effect.result(organizationRequest(current.id, path, body))
+    const who = try refreshViewer
+    if (who?.id !== current.id) throw changed
+    if (Result.isFailure(result)) throw result.failure
+    const response = result.success
+    if (path === "leave" && !response.ok && isRecord(response.body) && response.body.code === "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER") {
+      throw new SignInRefused({ reason: "Make another member an Owner before you leave." })
+    }
+    if (!response.ok) throw new SignInRefused({ reason: errorReason(response.body, "Could not confirm this team change.") })
+    return { who, response: response.body }
+  }
+
+  return {
+    effect createOrganization(draft: OrganizationDraft) {
+      const current = try SubscriptionRef.get(ref)
+      if (!current) throw changed
+      const result = try organizationRequest(current.id, "create", draft)
+      const who = try refreshViewer
+      if (who?.id !== current.id) throw changed
+      const org = who.orgs.find((candidate) => candidate.slug === draft.slug && ids.parse("OrgId", candidate.id) !== undefined)
+      if (!org) {
+        throw new SignInRefused({ reason: errorReason(result.body, "Could not create your organization.") })
+      }
+      return org
+    },
+    effect roster(org: OrgId, role: Role, includeInvites: boolean) {
+      const current = try SubscriptionRef.get(ref)
+      const unavailable = new SignInRefused({ reason: "Could not verify the full team. Reload to try again." })
+      if (!current?.orgs.some((item) => item.id === org)) throw unavailable
+      const query = `organizationId=${encodeURIComponent(org)}`
+      const members: Array<TeamMember> = []
+      const ids = new Set<string>()
+      const people = new Set<string>()
+      let total: number | undefined
+      while (total === undefined || members.length < total) {
+        const result = try teamRead(current.id, `list-members?${query}&limit=100&offset=${members.length}&sortBy=id`)
+        const page = decodeMembers(result.body)
+        if (!result.ok || Option.isNone(page) || !page.value.members.length) throw unavailable
+        if (total !== undefined && total !== page.value.total) throw unavailable
+        total = page.value.total
+        for (const member of page.value.members) {
+          if (member.organizationId !== org || member.userId !== member.user.id || ids.has(member.id) || people.has(member.userId)) throw unavailable
+          ids.add(member.id)
+          people.add(member.userId)
+          members.push(member)
+        }
+      }
+      const me = members.find((member) => member.userId === current.id)
+      if (members.length !== total || !me || roleOf[me.role] !== role) throw unavailable
+      if (!includeInvites) return members
+      const result = try teamRead(current.id, `list-invitations?${query}`)
+      const invites = decodeInvitations(result.body)
+      if (!result.ok || Option.isNone(invites)) throw unavailable
+      const now = try Clock.currentTimeMillis
+      const rows: Array<TeamRow> = [...members]
+      for (const invite of invites.value) {
+        if (invite.organizationId !== org || ids.has(invite.id)) throw unavailable
+        ids.add(invite.id)
+        const remaining = Date.parse(invite.expiresAt) - now
+        if (invite.status === "pending" && remaining > 0 && (invite.role !== "owner" || role === "Owner")) {
+          rows.push({ ...invite, expiresDays: Math.ceil(remaining / 86_400_000) })
+        }
+      }
+      return rows
+    },
+    effect changeTeam(org: OrgId, change: TeamChange) {
+      const request = teamRequest(org, change)
+      const { response } = try teamWrite(request.path, request.body)
+      if (!request.confirms(response)) throw new SignInRefused({ reason: "Could not confirm the change. Check the refreshed team before retrying." })
+    },
+    effect leaveOrganization(org: OrgId) {
+      const before = try SubscriptionRef.get(ref)
+      const unavailable = new SignInRefused({ reason: "Could not confirm you left. Reload your account to check your organizations." })
+      if (!before?.orgs.some((item) => item.id === org)) throw unavailable
+      const result = try Effect.result(teamWrite("leave", { organizationId: org }))
+      const after = try SubscriptionRef.get(ref)
+      if (!after || after.id !== before.id || after.orgs.some((item) => item.id === org)) {
+        if (Result.isFailure(result)) throw result.failure
+        throw unavailable
+      }
+      return after
+    },
+    effect reviewInvite(inviteId: string) {
+      const current = try SubscriptionRef.get(ref)
+      if (!current) throw changed
+      const result = try teamRead(current.id, `get-invitation?id=${encodeURIComponent(inviteId)}`)
+      const review = decodeReview(result.body)
+      if (result.status === 403 || (Option.isSome(review) && review.value.email.toLowerCase() !== current.email.toLowerCase())) {
+        throw new SignInRefused({ reason: "Use the account with the verified email address that received this invitation." })
+      }
+      const now = try Clock.currentTimeMillis
+      if (!result.ok || Option.isNone(review) || review.value.id !== inviteId || review.value.status !== "pending" || Date.parse(review.value.expiresAt) <= now) {
+        throw new SignInRefused({ reason: errorReason(result.body, "This invitation has ended. Ask the inviter for a new one.") })
+      }
+      return review.value
+    },
+    effect acceptInvite(review: InviteReview) {
+      const { who, response } = try teamWrite("accept-invitation", { invitationId: review.id })
+      const accepted = decodeAcceptance(response)
+      const org = who.orgs.find((item) => item.id === review.organizationId)
+      if (!org || Option.isNone(accepted) || accepted.value.invitation.id !== review.id || accepted.value.invitation.organizationId !== org.id ||
+        accepted.value.invitation.status !== "accepted" || accepted.value.invitation.email.toLowerCase() !== who.email.toLowerCase() ||
+        accepted.value.member.organizationId !== org.id || accepted.value.member.userId !== who.id || accepted.value.member.role !== review.role) {
+        throw new SignInRefused({ reason: "Could not confirm your membership. Check your organizations before retrying." })
+      }
+      return { orgId: org.id, orgName: org.name }
+    },
+  }
+}
+
+function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: AuthRequests, { ref }: ViewerState) {
+  return {
+    effect askOf(code: string) {
+      const current = try SubscriptionRef.get(ref)
+      const res = try jsonReq(`/auth/device?user_code=${encodeURIComponent(code)}`, { cache: "no-store" })
+      if (res.status === 400 || res.status === 404) return { kind: "unknown" } satisfies CodeAsk
+      if (!res.ok) throw new SignInRefused({ reason: "Could not check the device code." })
+      const request = reviewDevice(res.body, code, `${try origin}/mcp`, current?.id)
+      if (request.kind !== "review") return request
+      const clientName = try clientNameOf(request.clientId)
+      return clientName ? { ...request, clientName } : request
+    },
+    effect reviewConsent(query: URLSearchParams) {
+      const invalid = new SignInRefused({ reason: "This request is invalid or has expired. Start again in your agent." })
+      const resume = query.get("resume")
+      if (resume !== null && (query.size !== 1 || !/^[a-zA-Z0-9]{32}$/.test(resume))) throw invalid
+      if (resume === null && !query.has("sig")) throw invalid
+      const result = try jsonReq("/auth/oauth2/consent-request", {
+        method: "POST", cache: "no-store", redirect: "error",
+        body: JSON.stringify(resume === null ? { query: query.toString() } : { resume }),
+      })
+      if (!result.ok || !isRecord(result.body)) throw invalid
+      if (typeof result.body.resume === "string" && /^[a-zA-Z0-9]{32}$/.test(result.body.resume)) {
+        return { kind: "signIn", returnTo: `/signin/consent?resume=${result.body.resume}` } satisfies ConsentReview
+      }
+      const current = try SubscriptionRef.get(ref)
+      if (!current || result.body.person !== current.id || typeof result.body.query !== "string" ||
+        (resume === null && result.body.query !== query.toString())) throw invalid
+      const signed = result.body.query
+      const resource = `${try origin}/mcp`
+      const request = try Effect.try({ try: () => readConsent(signed, resource, current.id), catch: () => invalid })
+      if (!request) throw invalid
+      const clientName = try clientNameOf(request.clientId)
+      return clientName ? { ...request, clientName } : request
+    },
+    effect decideConsent(request: ConsentRequest, accept: boolean) {
+      const user = try fetchUser
+      if (user?.id !== request.person) throw new SignInRefused({ reason: "Your account changed. Reload and review the request again." })
+      const res = try jsonReq("/auth/oauth2/consent", {
+        method: "POST", cache: "no-store", redirect: "error", headers: { "x-slop-person": request.person },
+        body: JSON.stringify({ accept, oauth_query: request.query }),
+      })
+      const invalid = new SignInRefused({ reason: "Could not confirm the response. Start again in your agent." })
+      if (!res.ok || !isRecord(res.body) || res.body.redirect !== true || typeof res.body.url !== "string") throw invalid
+      const url = res.body.url
+      const issuer = `${try origin}/auth`
+      const target = try Effect.try({ try: () => consentRedirect(request, accept, url, issuer), catch: () => invalid })
+      if (!target) throw invalid
+      try Effect.try({ try: () => redirect(target), catch: () => new SignInRefused({ reason: "Could not return to your agent." }) })
+    },
+    effect respondToDevice(request: DeviceRequest, decision: DeviceDecision) {
+      const user = try fetchUser
+      if (user?.id !== request.person) {
+        throw new SignInRefused({ reason: "Your account changed. Reload and review the request again." })
+      }
+      const res = try jsonReq(`/auth/device/${decision}`, { method: "POST", body: JSON.stringify({ userCode: request.code }) })
+      if (res.status !== 200 || !isRecord(res.body) || res.body.success !== true) {
+        throw new SignInRefused({ reason: "Could not confirm your decision. Check the code and try again." })
+      }
+    },
+  }
 }
 
 export function makeHttpSession(options: HttpSessionOptions = {}) {
-  const { origin, jsonReq, clientNameOf, fetchUser, fetchViewer, organizationRequest } = authRequests(options)
-  const redirect = options.redirect ?? browserRedirect
+  const requests = authRequests(options)
+  const { jsonReq, fetchViewer, redirect } = requests
   const getAssertion = options.getAssertion ?? requestPasskeyAssertion
   const createPasskey = options.createPasskey ?? requestPasskeyRegistration
 
@@ -378,11 +584,8 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
   }
 
   return Layer.effect(Session, effect {
-    const ref = try SubscriptionRef.make<Viewer | undefined | null>(null)
-    const refreshViewer = effect {
-      return (try SubscriptionRef.updateAndGetEffect(ref, () => fetchViewer)) ?? undefined
-    }
-    const changed = new SignInRefused({ reason: "Your account changed. Reload and try again." })
+    const state = try viewerState(requests)
+    const { ref, refreshViewer, changed, viewerStream } = state
     const accountRequest = (person: PersonId, path: string, body?: object) => effect {
       const response = try jsonReq(`/auth/${path}`, {
         headers: { "x-slop-person": person }, cache: "no-store", redirect: "error",
@@ -400,37 +603,9 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       if (Option.isNone(result) || result.value.some((device) => device.userId !== person)) throw changed
       return result.value
     }
-    const teamRead = (person: PersonId, path: string) => effect {
-      const response = try organizationRequest(person, path)
-      if (response.status === 401 || (isRecord(response.body) && response.body.code === "ACCOUNT_CHANGED")) {
-        try refreshViewer
-        throw changed
-      }
-      return response
-    }
-
-    const teamWrite = (path: string, body: object) => effect {
-      const current = try SubscriptionRef.get(ref)
-      if (!current) throw changed
-      const result = try Effect.result(organizationRequest(current.id, path, body))
-      const who = try refreshViewer
-      if (who?.id !== current.id) throw changed
-      if (Result.isFailure(result)) throw result.failure
-      const response = result.success
-      if (path === "leave" && !response.ok && isRecord(response.body) && response.body.code === "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER") {
-        throw new SignInRefused({ reason: "Make another member an Owner before you leave." })
-      }
-      if (!response.ok) throw new SignInRefused({ reason: errorReason(response.body, "Could not confirm this team change.") })
-      return { who, response: response.body }
-    }
-
-    const viewerStream = Stream.unwrap(effect {
-      try SubscriptionRef.updateSomeEffect(ref, (current) => current === null ? Effect.map(fetchViewer, Option.some) : succeed(Option.none()))
-      return Stream.tap(Stream.filter(SubscriptionRef.changes(ref), (current) => current !== null),
-        (current) => Effect.sync(() => scopeHomeDraft(current?.id)))
-    })
-
     return {
+      ...organizationSession(requests, state),
+      ...agentSession(requests, state),
       viewer: viewerStream,
       refreshViewer: () => refreshViewer,
       effect signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {
@@ -548,18 +723,6 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
           throw new SignInRefused({ reason: errorReason(verified.body, "Could not add the passkey.") })
         }
       },
-      effect createOrganization(draft: OrganizationDraft) {
-        const current = try SubscriptionRef.get(ref)
-        if (!current) throw changed
-        const result = try organizationRequest(current.id, "create", draft)
-        const who = try refreshViewer
-        if (who?.id !== current.id) throw changed
-        const org = who.orgs.find((candidate) => candidate.slug === draft.slug && ids.parse("OrgId", candidate.id) !== undefined)
-        if (!org) {
-          throw new SignInRefused({ reason: errorReason(result.body, "Could not create your organization.") })
-        }
-        return org
-      },
       effect signOut(person?: PersonId) {
         const actor = person ?? (try SubscriptionRef.get(ref))?.id
         const result = try jsonReq("/auth/sign-out", { headers: actorHeaders(actor), method: "POST", body: "{}" })
@@ -567,146 +730,6 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
           throw new SignInRefused({ reason: "Could not sign out. Try again." })
         }
         try SubscriptionRef.set(ref, undefined)
-      },
-      effect askOf(code: string) {
-        const current = try SubscriptionRef.get(ref)
-        const res = try jsonReq(`/auth/device?user_code=${encodeURIComponent(code)}`, { cache: "no-store" })
-        if (res.status === 400 || res.status === 404) return { kind: "unknown" } satisfies CodeAsk
-        if (!res.ok) throw new SignInRefused({ reason: "Could not check the device code." })
-        const request = reviewDevice(res.body, code, `${try origin}/mcp`, current?.id)
-        if (request.kind !== "review") return request
-        const clientName = try clientNameOf(request.clientId)
-        return clientName ? { ...request, clientName } : request
-      },
-      effect reviewConsent(query: URLSearchParams) {
-        const invalid = new SignInRefused({ reason: "This request is invalid or has expired. Start again in your agent." })
-        const resume = query.get("resume")
-        if (resume !== null && (query.size !== 1 || !/^[a-zA-Z0-9]{32}$/.test(resume))) throw invalid
-        if (resume === null && !query.has("sig")) throw invalid
-        const result = try jsonReq("/auth/oauth2/consent-request", {
-          method: "POST", cache: "no-store", redirect: "error",
-          body: JSON.stringify(resume === null ? { query: query.toString() } : { resume }),
-        })
-        if (!result.ok || !isRecord(result.body)) throw invalid
-        if (typeof result.body.resume === "string" && /^[a-zA-Z0-9]{32}$/.test(result.body.resume)) {
-          return { kind: "signIn", returnTo: `/signin/consent?resume=${result.body.resume}` } satisfies ConsentReview
-        }
-        const current = try SubscriptionRef.get(ref)
-        if (!current || result.body.person !== current.id || typeof result.body.query !== "string" ||
-          (resume === null && result.body.query !== query.toString())) throw invalid
-        const signed = result.body.query
-        const resource = `${try origin}/mcp`
-        const request = try Effect.try({ try: () => readConsent(signed, resource, current.id), catch: () => invalid })
-        if (!request) throw invalid
-        const clientName = try clientNameOf(request.clientId)
-        return clientName ? { ...request, clientName } : request
-      },
-      effect decideConsent(request: ConsentRequest, accept: boolean) {
-        const user = try fetchUser
-        if (user?.id !== request.person) throw new SignInRefused({ reason: "Your account changed. Reload and review the request again." })
-        const res = try jsonReq("/auth/oauth2/consent", {
-          method: "POST", cache: "no-store", redirect: "error", headers: { "x-slop-person": request.person },
-          body: JSON.stringify({ accept, oauth_query: request.query }),
-        })
-        const invalid = new SignInRefused({ reason: "Could not confirm the response. Start again in your agent." })
-        if (!res.ok || !isRecord(res.body) || res.body.redirect !== true || typeof res.body.url !== "string") throw invalid
-        const url = res.body.url
-        const issuer = `${try origin}/auth`
-        const target = try Effect.try({ try: () => consentRedirect(request, accept, url, issuer), catch: () => invalid })
-        if (!target) throw invalid
-        try Effect.try({ try: () => redirect(target), catch: () => new SignInRefused({ reason: "Could not return to your agent." }) })
-      },
-      effect respondToDevice(request: DeviceRequest, decision: DeviceDecision) {
-        const user = try fetchUser
-        if (user?.id !== request.person) {
-          throw new SignInRefused({ reason: "Your account changed. Reload and review the request again." })
-        }
-        const res = try jsonReq(`/auth/device/${decision}`, { method: "POST", body: JSON.stringify({ userCode: request.code }) })
-        if (res.status !== 200 || !isRecord(res.body) || res.body.success !== true) {
-          throw new SignInRefused({ reason: "Could not confirm your decision. Check the code and try again." })
-        }
-      },
-      effect roster(org: OrgId, role: Role, includeInvites: boolean) {
-        const current = try SubscriptionRef.get(ref)
-        const unavailable = new SignInRefused({ reason: "Could not verify the full team. Reload to try again." })
-        if (!current?.orgs.some((item) => item.id === org)) throw unavailable
-        const query = `organizationId=${encodeURIComponent(org)}`
-        const members: Array<TeamMember> = []
-        const ids = new Set<string>()
-        const people = new Set<string>()
-        let total: number | undefined
-        while (total === undefined || members.length < total) {
-          const result = try teamRead(current.id, `list-members?${query}&limit=100&offset=${members.length}&sortBy=id`)
-          const page = decodeMembers(result.body)
-          if (!result.ok || Option.isNone(page) || !page.value.members.length) throw unavailable
-          if (total !== undefined && total !== page.value.total) throw unavailable
-          total = page.value.total
-          for (const member of page.value.members) {
-            if (member.organizationId !== org || member.userId !== member.user.id || ids.has(member.id) || people.has(member.userId)) throw unavailable
-            ids.add(member.id)
-            people.add(member.userId)
-            members.push(member)
-          }
-        }
-        const me = members.find((member) => member.userId === current.id)
-        if (members.length !== total || !me || roleOf[me.role] !== role) throw unavailable
-        if (!includeInvites) return members
-        const result = try teamRead(current.id, `list-invitations?${query}`)
-        const invites = decodeInvitations(result.body)
-        if (!result.ok || Option.isNone(invites)) throw unavailable
-        const now = try Clock.currentTimeMillis
-        const rows: Array<TeamRow> = [...members]
-        for (const invite of invites.value) {
-          if (invite.organizationId !== org || ids.has(invite.id)) throw unavailable
-          ids.add(invite.id)
-          const remaining = Date.parse(invite.expiresAt) - now
-          if (invite.status === "pending" && remaining > 0 && (invite.role !== "owner" || role === "Owner")) {
-            rows.push({ ...invite, expiresDays: Math.ceil(remaining / 86_400_000) })
-          }
-        }
-        return rows
-      },
-      effect changeTeam(org: OrgId, change: TeamChange) {
-        const request = teamRequest(org, change)
-        const { response } = try teamWrite(request.path, request.body)
-        if (!request.confirms(response)) throw new SignInRefused({ reason: "Could not confirm the change. Check the refreshed team before retrying." })
-      },
-      effect leaveOrganization(org: OrgId) {
-        const before = try SubscriptionRef.get(ref)
-        const unavailable = new SignInRefused({ reason: "Could not confirm you left. Reload your account to check your organizations." })
-        if (!before?.orgs.some((item) => item.id === org)) throw unavailable
-        const result = try Effect.result(teamWrite("leave", { organizationId: org }))
-        const after = try SubscriptionRef.get(ref)
-        if (!after || after.id !== before.id || after.orgs.some((item) => item.id === org)) {
-          if (Result.isFailure(result)) throw result.failure
-          throw unavailable
-        }
-        return after
-      },
-      effect reviewInvite(inviteId: string) {
-        const current = try SubscriptionRef.get(ref)
-        if (!current) throw changed
-        const result = try teamRead(current.id, `get-invitation?id=${encodeURIComponent(inviteId)}`)
-        const review = decodeReview(result.body)
-        if (result.status === 403 || (Option.isSome(review) && review.value.email.toLowerCase() !== current.email.toLowerCase())) {
-          throw new SignInRefused({ reason: "Use the account with the verified email address that received this invitation." })
-        }
-        const now = try Clock.currentTimeMillis
-        if (!result.ok || Option.isNone(review) || review.value.id !== inviteId || review.value.status !== "pending" || Date.parse(review.value.expiresAt) <= now) {
-          throw new SignInRefused({ reason: errorReason(result.body, "This invitation has ended. Ask the inviter for a new one.") })
-        }
-        return review.value
-      },
-      effect acceptInvite(review: InviteReview) {
-        const { who, response } = try teamWrite("accept-invitation", { invitationId: review.id })
-        const accepted = decodeAcceptance(response)
-        const org = who.orgs.find((item) => item.id === review.organizationId)
-        if (!org || Option.isNone(accepted) || accepted.value.invitation.id !== review.id || accepted.value.invitation.organizationId !== org.id ||
-          accepted.value.invitation.status !== "accepted" || accepted.value.invitation.email.toLowerCase() !== who.email.toLowerCase() ||
-          accepted.value.member.organizationId !== org.id || accepted.value.member.userId !== who.id || accepted.value.member.role !== review.role) {
-          throw new SignInRefused({ reason: "Could not confirm your membership. Check your organizations before retrying." })
-        }
-        return { orgId: org.id, orgName: org.name }
       },
     }
   })
