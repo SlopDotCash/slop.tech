@@ -246,6 +246,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE INDEX IF NOT EXISTS lists_personal_questions ON lists_waiting (requested_by, updated_at DESC, org_id, ask_id) WHERE project_id <> ''",
   "CREATE TABLE IF NOT EXISTS lists_sections (org_id TEXT NOT NULL, project_id TEXT NOT NULL, section_id TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, section_id))",
   "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
+  "CREATE INDEX IF NOT EXISTS lists_thread_starters ON lists_activity (org_id, project_id, json_extract(data_json, '$.thread'), occurred_at) WHERE event_kind = 'chat_startThread'",
   "CREATE TABLE IF NOT EXISTS lists_margins (org_id TEXT NOT NULL, period TEXT NOT NULL, revenue_cents INTEGER NOT NULL, cost_cents INTEGER NOT NULL, margin_cents INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, period))",
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_cells (cell_name TEXT PRIMARY KEY, cell_kind TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, machines INTEGER NOT NULL DEFAULT 0, outbox_pending INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
@@ -354,16 +355,17 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     const { orgId, projectId, askId } = update
     const row = await db.prepare(
       `INSERT INTO lists_waiting (org_id, project_id, ask_id, ask_kind, requested_by, created_at, expires_at, seq, updated_at, data_json)
-       VALUES (?, ?, ?, ?, COALESCE(?,
-         (SELECT requested_by FROM lists_waiting WHERE org_id = ? AND project_id = ? AND ask_id = ? AND requested_by NOT IN ('', 'member')),
+       VALUES (?, ?, ?, ?, COALESCE(
          (SELECT actor FROM lists_activity WHERE org_id = ? AND project_id = ?
-           AND event_kind = 'chat_startThread' AND json_extract(data_json, '$.thread') = ? ORDER BY occurred_at LIMIT 1),
-         ''), ?, ?, ?, ?, ?)
+           AND event_kind = 'chat_startThread' AND actor NOT IN ('', 'member')
+           AND json_extract(data_json, '$.thread') = ? ORDER BY occurred_at LIMIT 1),
+         (SELECT requested_by FROM lists_waiting WHERE org_id = ? AND project_id = ? AND ask_id = ? AND requested_by NOT IN ('', 'member')),
+         ?, ''), ?, ?, ?, ?, ?)
        ON CONFLICT (org_id, ask_id) DO UPDATE SET ask_kind = excluded.ask_kind, requested_by = excluded.requested_by,
          expires_at = excluded.expires_at, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
        WHERE lists_waiting.project_id = excluded.project_id AND excluded.seq >= lists_waiting.seq
        RETURNING requested_by`,
-    ).bind(orgId, projectId, askId, update.askKind, update.requestedBy ?? null, orgId, projectId, askId, orgId, projectId, askId,
+    ).bind(orgId, projectId, askId, update.askKind, orgId, projectId, askId, orgId, projectId, askId, update.requestedBy ?? null,
       update.createdAt, update.expiresAt, update.seq, update.updatedAt, jsonOf(update.data)).first()
     return typeof row?.requested_by === "string" ? row.requested_by : undefined
   }
@@ -560,14 +562,19 @@ async function queryListRows(
     return res.results
   }
   if (kind === "projects") {
-    const res = await db.prepare("SELECT * FROM lists_projects WHERE org_id = ? AND lower(status) NOT IN ('deleted','purged','absent') ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()
+    const res = await db.prepare("SELECT * FROM lists_projects WHERE org_id = ? AND lower(status) NOT IN ('deleted','purged','absent') ORDER BY updated_at DESC, project_id LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()
     return res.results.map(decodeRow)
   }
   const table = `lists_${kind}`
-  const orderCol = kind === "activity" ? "occurred_at" : "updated_at"
+  const order = {
+    activity: "occurred_at DESC, event_id",
+    running: "updated_at DESC, project_id, container_id",
+    threads: "updated_at DESC, project_id, thread_id",
+    sections: "updated_at DESC, project_id, section_id",
+  }[kind]
   const stmt = projectId !== undefined
-    ? db.prepare(`SELECT * FROM ${table} WHERE org_id = ? AND project_id = ? ORDER BY ${orderCol} DESC LIMIT ? OFFSET ?`).bind(orgId, projectId, limit, offset)
-    : db.prepare(`SELECT * FROM ${table} WHERE org_id = ? ORDER BY ${orderCol} DESC LIMIT ? OFFSET ?`).bind(orgId, limit, offset)
+    ? db.prepare(`SELECT * FROM ${table} WHERE org_id = ? AND project_id = ? ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, projectId, limit, offset)
+    : db.prepare(`SELECT * FROM ${table} WHERE org_id = ? ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, limit, offset)
   return (await stmt.all()).results.map(decodeRow)
 }
 

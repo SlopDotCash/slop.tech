@@ -236,6 +236,55 @@ const applySeededProjects = (list: ListRef, frame: Frame): Frame => {
   return { ...frame, state: { ...frame.state, projects: merged ?? frame.state.projects } }
 }
 
+const isListPage = Schema.is(Schema.Struct({
+  kind: Schema.String,
+  org: Schema.String,
+  person: Schema.optional(Schema.String),
+  offset: Schema.Int,
+  limit: Schema.Int,
+  items: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+}))
+
+function rowKey(kind: ListRef["kind"], row: Record<string, unknown>) {
+  switch (kind) {
+    case "projects": return row.project_id ?? row.id
+    case "deleted": return row.id
+    case "waiting": return row.ask_id ?? row.id
+    case "activity": return row.event_id
+    case "running": return row.container_id ?? row.thread
+    case "threads": return row.thread_id ?? row.id
+    case "sections": return row.section_id ?? row.id
+  }
+}
+
+async function readList(fetcher: typeof globalThis.fetch, url: string, list: ListRef, signal: AbortSignal) {
+  const rows = new Map<string, Record<string, unknown>>()
+  let limit = list.kind === "activity" ? 50 : 200
+  for (;;) {
+    const pageUrl = `${url}&limit=${limit}&offset=${rows.size}`
+    const response = await fetcher(pageUrl, { method: "GET", credentials: "include", cache: "no-store", headers: { accept: "application/json" }, signal })
+    const status = response.status
+    if (status === 404 && rows.size) throw new Error("Missing continuation page")
+    if (!response.ok) return { status, payload: undefined }
+    const page: unknown = await response.json()
+    if (!isListPage(page)) {
+      if (!rows.size && isRecord(page) && !("limit" in page || "offset" in page)) return { status, payload: page }
+      throw new Error("Incomplete list page")
+    }
+    if (page.kind !== list.kind || page.org !== list.org || page.offset !== rows.size ||
+        page.limit < 1 || page.limit > limit || (rows.size && page.limit !== limit) || page.items.length > page.limit ||
+        (list.kind === "waiting" && page.person !== list.person)) throw new Error("Unexpected list page")
+    limit = page.limit
+    for (const item of page.items) {
+      const id = rowKey(list.kind, item)
+      if (typeof id !== "string" || !id || rows.has(id) || (item.org_id !== undefined && item.org_id !== list.org) ||
+          ("project" in list && item.project_id !== undefined && item.project_id !== list.project)) throw new Error("Invalid or repeated list row")
+      rows.set(id, item)
+    }
+    if (list.kind === "activity" || page.items.length < limit) return { status, payload: { ...page, items: [...rows.values()] } }
+  }
+}
+
 export function makeHttpLists(options: HttpListsOptions = {}) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
@@ -263,11 +312,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
           try Queue.offer(queue, applySeededProjects(list, frame))
         }
 
-        const read = Effect.timeout(Effect.tryPromise(async (signal) => {
-          const response = await fetcher(url, { method: "GET", credentials: "include", cache: "no-store", headers: { accept: "application/json" }, signal })
-          const payload: unknown = response.ok ? await response.json() : undefined
-          return { status: response.status, payload }
-        }), "15 seconds")
+        const read = Effect.timeout(Effect.tryPromise((signal) => readList(fetcher, url, list, signal)), "15 seconds")
 
         const load = effect {
           for (let attempt = 0; attempt < 3; attempt += 1) {

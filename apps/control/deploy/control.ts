@@ -1,8 +1,10 @@
+import { hash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import type * as D1 from "@alchemy.run/cloudflare/D1";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { type HashedAssetDirectory, verifyDeploymentEndpoints } from "vibestack/alchemy";
 import { areas } from "../src/areas.vibe";
 import { productionControlWorker } from "../src/production.vibe";
@@ -23,8 +25,26 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
   const paths = files.map((name) => `/assets/${name}`);
   const linked = paths.filter((file) => entry.includes(file));
   if (!linked.some((file) => file.endsWith(".js"))) throw new Error("The web build has no application entry.");
+  const examples = ["cash", "feed", "operator"];
+  const walkthrough = ["chat", "plan", "build", "design", "publish"];
+  const packs = examples.flatMap((project) => ["workspace", "app", "prototype", "components"].map((kind) => `${project}/${kind}.pack`));
+  packs.push("cash/states.pack");
+  const manifest = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(
+    readFileSync(path.join(root, "guest", "manifest.json"), "utf8"),
+  );
+  if (Object.keys(manifest).length !== packs.length) throw new Error("The guest manifest does not match the Studio examples.");
+  for (const pack of packs) {
+    if (manifest[pack] !== hash("sha256", readFileSync(path.join(root, "guest", pack)))) {
+      throw new Error(`The guest manifest does not match ${pack}`);
+    }
+  }
   const assetsToCheck = [
     ...paths.map((file) => ({ path: file, mime: file.endsWith(".js") ? /javascript/ : /text\/css/ })),
+    { path: "/guest/manifest.json", mime: /application\/json/ },
+    ...packs.map((file) => ({ path: `/guest/${file}`, mime: undefined })),
+    ...walkthrough.map((step) => ({ path: `/showcase/${step}.mp4`, mime: /video\/mp4/ })),
+    ...[...walkthrough, ...examples].map((name) => ({ path: `/showcase/${name}.jpg`, mime: /image\/jpeg/ })),
+    ...["alpha", "eliza"].map((name) => ({ path: `/showcase/${name}.webp`, mime: /image\/webp/ })),
     { path: "/manifest.webmanifest", mime: /application\/(?:manifest\+)?json/ },
     { path: "/icon.svg", mime: /image\/svg\+xml/ },
     { path: "/sw.js", mime: /javascript/ },
@@ -38,7 +58,7 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
     { path: "/signin", expectedHeaders: { "content-type": "text/html" }, bodyIncludes: linked },
     { path: "/signin", headers: { accept: "text/html" }, expectedHeaders: { "content-type": "text/html" }, bodyIncludes: [shell, "</body>"] },
     { path: "/auth/get-session", expectJson: (session) => session === null },
-    ...assetsToCheck.map(({ path, mime }) => ({ path, expectedHeaders: { "content-type": mime } })),
+    ...assetsToCheck.map(({ path, mime }) => (mime ? { path, expectedHeaders: { "content-type": mime } } : { path })),
   ], {
     assetHash: assets.hash,
     maxAttempts: 9,

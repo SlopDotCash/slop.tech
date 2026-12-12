@@ -873,6 +873,19 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
             }
           }
           await generate("covered", joinedCookie, 200)
+          const emptyThread = { project: paidProject, thread: ids.make("ThreadId") }
+          assert.strictEqual((await asMember("chat_startThread", emptyThread, joinedCookie)).status, 200)
+          const changed = await asMember("chat_setMode", { ...emptyThread, mode: "Plan" })
+          assert.strictEqual(changed.status, 200)
+          const pendingQuestion = Schema.Struct({ stage: Schema.Literal("Waiting"), need: Schema.Literal("Question"), mode: Schema.Literal("Plan") })
+          Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({ state: pendingQuestion }) }))(changed.body)
+          const assigned = async (cookie: string) => {
+            const response = await httpCall(recovered, `${base}/api/v1/lists/waiting?org=${organizationId}&project=${paidProject}`, { headers: { cookie } })
+            assert.strictEqual(response.status, 200)
+            const { items } = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ ask_id: Schema.String })) }))(response.body)
+            return items.some((item) => item.ask_id === emptyThread.thread)
+          }
+          assert.deepStrictEqual([await assigned(joinedCookie), await assigned(cookie)], [true, false])
           const added = "newcomer@vibecloud.test"
           const newcomer = await signIn(added)
           assert.strictEqual((await post("accept-invitation", await invite(added), newcomer)).status, 200)
@@ -1791,6 +1804,7 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       await projectThreadState(lists, question)
       await projectThreadState(lists, { ...question, threadId: second, actor: admin, updatedAt: now + 1 })
       await projectThreadState(lists, { ...question, threadId: second, updatedAt: now + 2 })
+      await projectThreadState(lists, { ...question, threadId: second, mode: "Plan", actor: developer, seq: 3, updatedAt: now + 3 })
       await projectThreadState(lists, { ...question, orgId: otherOrg, actor: admin, updatedAt: now + 3 })
       assert.deepStrictEqual(await waiting(admin), [second, first])
       assert.deepStrictEqual(await waiting(admin, page), [second])

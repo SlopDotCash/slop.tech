@@ -103,6 +103,9 @@ A project keeps the selected thread across five places in this order.
 Always in view: the **Meter** (this month's spend against the cap, in the
 project header or organization navigation, for a role that sees usage), **N running** (what is running now, in
 every project's top bar while anything runs) and the **bell** (Waiting on you).
+A link to an older project or thread works even when it falls on a later
+page. The directory, trash, plan sections, running work and bell include all
+authorized pages. Recent activity shows the latest 50 entries.
 
 An action shows its button busy until the server answers; a failure keeps the
 dialog open with the reason. What each failure leaves is in its spec: a merge

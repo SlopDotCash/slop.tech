@@ -113,6 +113,12 @@ const writeJson = (req: IncomingMessage, res: ServerResponse, status: number, bo
   res.end(payload)
 }
 
+const listPage = (url: URL, rows: ReadonlyArray<unknown>, maximum = 50) => {
+  const offset = Number(url.searchParams.get("offset") ?? 0)
+  const limit = Math.min(maximum, Number(url.searchParams.get("limit") ?? 50))
+  return { items: rows.slice(offset, offset + limit), limit, offset }
+}
+
 async function startLoopbackServer(options: LoopbackOptions = {}) {
   const role = options.role ?? "Owner"
   const staff = options.staff === true
@@ -176,7 +182,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const watchers = new Map<string, Set<ServerResponse>>()
 
   let projects = [
-    ...(options.agentProject ? [{ id: options.agentProject, name: "Kayak Rentals", running: 0, waiting: 1 }] : []),
+    ...(options.agentProject ? [
+      ...Array.from({ length: 50 }, (_, i) => ({ id: ids.make("ProjectId"), name: `Recent project ${i + 1}`, running: 0, waiting: 0 })),
+      { id: options.agentProject, name: "Kayak Rentals", running: 0, waiting: 1 },
+    ] : []),
     { id: "harbor", name: "Harbor Booking", running: 2, waiting: 1 },
     { id: "fieldnotes", name: "Fieldnotes", running: 0, waiting: 0 },
     ...(options.checkoutOrg ? [{ id: domainProject, name: "Domain project", running: 0, waiting: 0 }] : []),
@@ -639,14 +648,14 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
         if (options.projectListReady) await options.projectListReady
         const items = orgParam === joinedOrg.id ? [{ id: domainProject, name: "Marina scheduling", running: 0, waiting: 0 }] : projects
-        return writeJson(req, res, 200, { kind: "projects", org: orgParam, items, limit: 50, offset: 0 })
+        return writeJson(req, res, 200, { kind: "projects", org: orgParam, ...listPage(url, items) })
       }
       if (path === "/api/v1/lists/waiting") {
         if (!signedIn || url.searchParams.get("person") !== "mara") return writeJson(req, res, 403, { error: "forbidden" })
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
         const items = waitingRows.filter((row) => "ask_id" in row ? role === "Owner" || role === "Billing" : role !== "Billing")
-        return writeJson(req, res, 200, { kind: "waiting", org: orgParam, person: "mara", items, limit: 50, offset: 0 })
+        return writeJson(req, res, 200, { kind: "waiting", org: orgParam, person: "mara", ...listPage(url, items, options.workspaceApproval ? 1 : 50) })
       }
       if (path === "/api/v1/lists/running") {
         const orgParam = url.searchParams.get("org")
@@ -1472,6 +1481,11 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   await clickButton("Preview")
   await page.shows(reviewed.host)
   assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), reviewed.previewUrl)
+  act(() => navigate(`/${org}`))
+  await page.shows("Recent project 50")
+  await page.shows("Kayak Rentals")
+  clickLink("Kayak Rentals")
+  await page.lands(`/${org}/${project}/chat`)
   await page.close()
 
   const direct = await mountLoopback("/signin?user_code=KQ7M2298&back=https%3A%2F%2Fother.example&agent=untrusted", { signedIn: false })
