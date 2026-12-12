@@ -48,7 +48,9 @@ const ControlStack = Alchemy.Stack(
   { providers: providers(), state: Alchemy.localState() },
   Effect.gen(function* () {
     const storage = yield* Cloudflare.R2.Bucket("ControlStorage", {});
+    const db = yield* Cloudflare.D1.Database("ControlDb", {});
     const worker = yield* control(hashAssetDirectory(webDist), {
+      db,
       port: controlPort,
       env: {
         STORAGE: storage,
@@ -360,7 +362,11 @@ async function verifyWorkspaceApprovals(page: Page, origin: string, org: OrgId) 
   const destination = await last.getAttribute("href");
   expect(pending.map((ask) => `/approve/${ask}?org=${org}`)).toContain(destination);
   await last.click({ timeout: 5000 });
-  await page.getByRole("button", { name: "Decline" }).click({ timeout: 10000 });
+  const [declined] = await Promise.all([
+    page.waitForResponse(`${origin}/api/v1/tools/approvals_refuse`, { timeout: 10000 }),
+    page.getByRole("button", { name: "Decline" }).click({ timeout: 10000 }),
+  ]);
+  expect(declined.status()).toBe(200);
   expect(page.url()).toBe(`${origin}${destination}`);
   if (viewport) await page.setViewportSize(viewport);
 }
