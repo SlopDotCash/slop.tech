@@ -75,7 +75,7 @@ type Visitor = { readonly kind: "signedOut" } | { readonly kind: "uninvited" } |
 
 const anyone: Visitor = { kind: "admitted", person: "" }
 
-effect function visitorOf(request: Request, cell: CellRef) {
+export effect function visitorOf(request: Request, cell: CellRef) {
   const evidence = try (try Credentials).evidence(request)
   if (evidence?.kind !== "session") return { kind: "signedOut" } satisfies Visitor
   const who = try Effect.option(acting(evidence, cell, "read", "hosting"))

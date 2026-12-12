@@ -35,6 +35,11 @@ interface Accepted {
   readonly before: Sharing
 }
 
+export function decodeSharing(raw: unknown) {
+  const legacy = typeof raw === "object" && raw !== null && Object.hasOwn(raw, "design") && Object.hasOwn(raw, "preview") && !Object.hasOwn(raw, "appReports")
+  return Review.decodeState(legacy ? { ...raw, appReports: Review.initial.appReports } : raw)
+}
+
 const reviewMachine: GenMachine<Sharing, Event, Sender, Accepted> = {
   module: "review",
   initial: Review.initial,
@@ -43,7 +48,7 @@ const reviewMachine: GenMachine<Sharing, Event, Sender, Accepted> = {
       |> Effect.map(%, (state) => ({ state, event, before: current }))
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent: Review.decodeEvent,
-  decodeState: Review.decodeState,
+  decodeState: decodeSharing,
 }
 
 export function sharingKey(project: string): InstanceKey {
@@ -55,7 +60,7 @@ effect function kept(key: InstanceKey) {
   const [row] = store.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'review' and key = ?", key)
   if (row === undefined) return undefined
   const raw = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
-  const state = Review.decodeState(raw) catch () => undefined
+  const state = decodeSharing(raw) catch () => undefined
   return state === undefined ? undefined : { state, seq: row.seq }
 }
 
@@ -112,7 +117,7 @@ const recordJob: Job<Event, Accepted, Clock | Projector> = {
   },
 }
 
-const keptWhole = wholeState<Sharing, Sharing>(Review.decodeState, Review.initial)
+const keptWhole = wholeState<Sharing, Sharing>(decodeSharing, Review.initial)
 
 const sharingLens: Lens<Sharing, Accepted, void> = {
   load: keptWhole.load,

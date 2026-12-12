@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Keep my work mine"
-import { ids, type OrgId, type PersonId, type ProjectId, type ToolError, Transport } from "@vc/kit"
+import { type IdemKey, ids, type OrgId, type PersonId, type ProjectId, type ToolError, Transport } from "@vc/kit"
 import { type Card, Schemas, type Shelf, shelved } from "../gen/web.effect.vibe"
 import { defaultFetch, readCsrfCookie } from "./shell/browser.ts"
 import { type Forbidden, type HttpOptions, setConnectionState, sseEvents, subscribeInvalidation, supportHeaders } from "./transport.vibe"
@@ -27,14 +27,14 @@ export interface Reloads {
 export service Lists {
   readonly mine: (person: PersonId, project?: ProjectId) => Stream.Stream<Listed, NotLoaded>
   readonly listed: (path: string, reloads: Reloads) => Stream.Stream<unknown, NotLoaded>
-  readonly posted: (path: string, body: unknown) => unknown!NotLoaded
+  readonly posted: (path: string, body: unknown, idem?: IdemKey) => unknown!NotLoaded
 }
 
 export const mine = (person: PersonId, project?: ProjectId) => Stream.unwrap(Lists.use((lists) => succeed(lists.mine(person, project))))
 
 export const listed = (path: string, reloads: Reloads) => Stream.unwrap(Lists.use((lists) => succeed(lists.listed(path, reloads))))
 
-export const posted = (path: string, body: unknown) => Lists.use((lists) => lists.posted(path, body))
+export const posted = (path: string, body: unknown, idem?: IdemKey) => Lists.use((lists) => lists.posted(path, body, idem))
 
 export const onShelf = (cards: ReadonlyArray<ProjectCard>, shelf: Shelf): ReadonlyArray<ProjectCard> => {
   const byProject = new Map<string, ProjectCard>(cards.map((card) => [card.project, card]))
@@ -139,11 +139,14 @@ export function makeHttpLists(options: HttpOptions = {}) {
       })
     })
 
-  const sentTo = (path: string, body: unknown) => effect {
+  const sentTo = (path: string, body: unknown, idem?: IdemKey) => effect {
     const support = try (options.supporting ?? succeed(undefined))
     const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
+    const headers: Record<string, string> = { accept: "application/json", "content-type": "application/json", ...supportHeaders(support) }
+    if (csrf !== undefined) headers["x-csrf-token"] = csrf
+    if (idem !== undefined) headers["idempotency-key"] = idem
     const response = try Effect.tryPromise({
-      try: () => fetcher(`${baseUrl}${path}`, { method: "POST", credentials: "include", headers: { accept: "application/json", "content-type": "application/json", ...(csrf === undefined ? {} : { "x-csrf-token": csrf }), ...supportHeaders(support) }, body: JSON.stringify(body) }),
+      try: () => fetcher(`${baseUrl}${path}`, { method: "POST", credentials: "include", headers, body: JSON.stringify(body) }),
       catch: (): NotLoaded => unreadable,
     })
     if (response.status === 401 || response.status === 403) throw { kind: "Forbidden" as const } satisfies NotLoaded

@@ -1,11 +1,11 @@
 // spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"
-import { type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
+import { type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
 import { toolDownload } from "../gen/design.effect.vibe"
 import { type Access } from "../gen/web.effect.vibe"
 import { type Can, type Part, Schemas, toolChooseAudience, toolInvite, toolInviteViewer, toolReadSharing, toolReport, toolUninvite, toolUninviteViewer } from "../gen/review.effect.vibe"
 import type { Audience } from "../gen/review.effect.vibe"
 import { cardsOf, listed, posted, type ProjectCard, read } from "./lists.vibe"
-import { asked, Refused, subscribeInvalidation } from "./transport.vibe"
+import { asked, subscribeInvalidation } from "./transport.vibe"
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 
@@ -108,23 +108,24 @@ export effect function report(org: OrgId, project: ProjectId, why: string) {
   try asked(toolReport.instance.fullName, { org, project, part: "Design", why })
 }
 
-schema PageCard {
-  app: string
-  maker: string
-  address: string
-  part: "preview" | "published"
-}
+const pageCard = (host: string) => Schema.Struct({
+  app: Schema.String,
+  maker: Schema.String,
+  address: Schema.Literal(host.trim().toLowerCase().replace(/:\d+$/, "")),
+  part: Schema.Literals(["preview", "published"]),
+  receipt: Schema.String.check(Schema.isPattern(/^\S{1,512}$/)),
+})
+
+export type PageCard = ReturnType<typeof pageCard>["Type"]
 
 export const pageCardOf = (host: string) =>
-  listed(`/api/v1/page?host=${encodeURIComponent(host)}`, { areas: [] }) |> Stream.mapEffect(%, (payload) => Schema.decodeUnknownEffect(PageCard)(payload) |> Effect.mapError(%, () => ({ kind: "Unavailable" as const, status: 0 })))
+  listed(`/api/v1/page?host=${encodeURIComponent(host)}`, { areas: [] }) |> Stream.mapEffect(%, (payload) => Schema.decodeUnknownEffect(pageCard(host))(payload) |> Effect.mapError(%, () => ({ kind: "Unavailable" as const, status: 502 })))
 
-const unreported = (failed: { readonly kind: string; readonly status?: number }) =>
-  failed.kind === "Forbidden" ? "Only someone other than its maker who can open this page may report it."
-    : failed.status === 404 ? "No app answers at this address any more, so there is nothing to report."
-    : "The report was not sent. Try again."
+const reported = Schema.is(Schema.Struct({ reported: Schema.Literal(true) }))
 
-export effect function reportPage(host: string, why: string) {
-  try Effect.mapError(posted("/api/v1/page/report", { host, why }), (failed) => new Refused({ reason: unreported(failed) }))
+export effect function reportPage(card: PageCard, why: string, idem: IdemKey) {
+  const reply = try posted("/api/v1/page/report", { host: card.address, receipt: card.receipt, why }, idem)
+  if (!reported(reply)) throw { kind: "Unavailable" as const, status: 502 }
 }
 
 export const downloadOf = (org: OrgId, project: ProjectId) => read(toolDownload.instance.fullName, { org, project }, Schema.Unknown)

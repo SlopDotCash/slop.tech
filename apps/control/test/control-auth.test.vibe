@@ -1562,6 +1562,14 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const keptAfterChange = (try openPreview("/menu", kept)).status
     const sentAgain = (try openPreview("/menu")).headers.location ?? ""
     const afterChange = [(try ticketAs(`Bearer session:${bea}`, sentAgain)).status, (try ticketAs(`Bearer session:${dan}`, sentAgain)).status]
+    const previewHost = "yoga--preview.slop.tech"
+    const beaAuth = `Bearer session:${bea}`
+    const cardAt = (host: string, authorization = "") => ticketAs(authorization, `${base}/api/v1/page?host=${encodeURIComponent(host)}`)
+    const receiptOf = (body: unknown) => Schema.decodeUnknownSync(Schema.Struct({ receipt: Schema.NonEmptyString }))(body).receipt
+    const hidden = try cardAt(previewHost)
+    const privateCard = try cardAt(previewHost, beaAuth)
+    const privateReceipt = receiptOf(privateCard.body)
+    const directReport = try env.status("review_reportApp", bea, { ...at, why: "No app was published" })
     const previewStaff = `staff:${ids.make("PersonId")}`
     const ownerTakesDown = try env.status("hosting_takeDown", ada, { ...at, part: "ThePreview", why: "mine" })
     const reasonTooLong = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "x".repeat(501) })).status
@@ -1586,27 +1594,33 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       const bar = /<footer data-slop-bar=""[^>]*>(.*)<\/footer>$/.exec(answered.text)?.[1] ?? ""
       return [answered.text.startsWith("<h1>Menu</h1><footer"), [...bar.matchAll(/>([^<]+)</g)].map((found) => found[1]), /href="([^"]+)"/.exec(bar)?.[1]]
     }
-    const reportAt = (host: string, why: string, authorization = "") => promise(() => httpCall(env.handler, `${base}/api/v1/page/report`, {
+    const reportAt = (host: string, why: string, receipt: string, authorization = "") => promise(() => httpCall(env.handler, `${base}/api/v1/page/report`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(authorization === "" ? {} : { authorization }) },
-      body: JSON.stringify({ host, why }),
+      headers: { "content-type": "application/json", "idempotency-key": "visitor-report-1", ...(authorization === "" ? {} : { authorization }) },
+      body: JSON.stringify({ host, why, receipt }),
     }))
-    const cardAt = (host: string) => promise(() => httpCall(env.handler, `${base}/api/v1/page?host=${encodeURIComponent(host)}`))
     const openPublished = (path: string) => promise(() => httpCall(env.preview, `https://yoga.slop.tech${path}`))
     const previewPage = try openPreview("/menu")
     const previewCard = try cardAt("yoga--preview.slop.tech")
+    const previewReceipt = receiptOf(previewCard.body)
+    const reason = "It asks for card numbers"
     const previewReports = [
-      (try reportAt("yoga--preview.slop.tech", "It asks for card numbers")).status,
-      (try reportAt("yoga--preview.slop.tech", "It asks for card numbers", `Bearer session:${ada}`)).status,
-      (try reportAt("yoga--preview.slop.tech", "   ")).status,
-      (try reportAt("nobody.slop.tech", "It asks for card numbers")).status,
+      (try reportAt(previewHost, reason, previewReceipt)).status,
+      (try reportAt(previewHost, reason, previewReceipt, `Bearer session:${ada}`)).status,
+      (try reportAt(previewHost, "   ", previewReceipt)).status,
+      (try reportAt("nobody.slop.tech", reason, previewReceipt)).status,
     ]
+    const staleTarget = (try reportAt(previewHost, reason, privateReceipt, beaAuth)).status
     const publishedFirst = try env.status("hosting_publish", ada, at)
     const publishedPage = try openPublished("/menu")
-    const publishedReported = (try reportAt("yoga.slop.tech", "It asks for card numbers")).status
+    const publishedReceipt = receiptOf((try cardAt("yoga.slop.tech")).body)
+    const publishedReported = (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status
+    const repeated = (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status
+    const wrongPage = (try reportAt("yoga.slop.tech", reason, previewReceipt)).status
+    const byStaff = (try reportAt("yoga.slop.tech", reason, publishedReceipt, `Bearer ${previewStaff}`)).status
     const pageReports = (try env.list(previewStaff, "reports")).items.filter((item) => item.why === "It asks for card numbers").map(({ part, who }) => [part, who])
     const publishedDown = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePublished", why: "It asks for card numbers" })).status
-    const whilePublishedDown = [(try openPublished("/menu")).status, (try reportAt("yoga.slop.tech", "It asks for card numbers")).status, (try cardAt("yoga.slop.tech")).status]
+    const whilePublishedDown = [(try openPublished("/menu")).status, (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status, (try cardAt("yoga.slop.tech")).status]
     const invitedAgain = (try env.tool("review_choose", ada, { ...at, part: "AppPreview", audience: "Invited" })).status
 
     const team = ids.make("OrgId")
@@ -1649,6 +1663,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const afterPutBack = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal)]
     const editorBefore = try env.status("hosting_readHosting", bea, at)
     const previewDown = (try env.toolAs(staff, "review_takeDown", { ...at, part: "AppPreview", why: "It copies a shop" })).status
+    const hiddenAgain = [(try cardAt(previewHost, beaAuth)).status, (try reportAt(previewHost, reason, previewReceipt, beaAuth)).status]
     const editorWhilePreviewDown = [try env.status("hosting_readHosting", bea, at), try env.status("design_readDocument", bea, at), try env.status("hosting_readHosting", ada, at)]
     const previewBack = (try env.toolAs(staff, "review_putBack", { ...at, part: "AppPreview" })).status
     const editorAfter = try env.status("hosting_readHosting", bea, at)
@@ -1743,7 +1758,9 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
         ["The shared link to the design of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/design`]],
         ["The shared link to the app preview of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/app`]],
       ])
-      assert.deepStrictEqual([previewPage.status, pageBar(previewPage), previewCard.status, previewCard.body], [200, [true, ["Yoga", "by Ada Lovelace", "yoga--preview.slop.tech", "Report this page"], `${base}/report?page=yoga--preview.slop.tech`], 200, { app: "Yoga", maker: "Ada Lovelace", address: "yoga--preview.slop.tech", part: "preview" }])
+      assert.deepStrictEqual([previewPage.status, pageBar(previewPage), previewCard.status, previewCard.body], [200, [true, ["Yoga", "by Ada Lovelace", "yoga--preview.slop.tech", "Report this page"], `${base}/report?page=yoga--preview.slop.tech`], 200, { app: "Yoga", maker: "Ada Lovelace", address: "yoga--preview.slop.tech", part: "preview", receipt: previewReceipt }])
+      assert.deepStrictEqual([hidden.status, hidden.body, privateCard.status, privateCard.headers["cache-control"]], [404, { error: "not_found", detail: "No app answers at this address right now." }, 200, "private, no-store"])
+      assert.deepStrictEqual([directReport, staleTarget, wrongPage, byStaff, repeated, hiddenAgain], [404, 409, 409, 403, 200, [404, 403]])
       assert.deepStrictEqual(previewReports, [200, 403, 400, 404])
       assert.deepStrictEqual([publishedFirst, publishedPage.status, pageBar(publishedPage), publishedReported], [200, 200, [true, ["Yoga", "by Ada Lovelace", "yoga.slop.tech", "Report this page"], `${base}/report?page=yoga.slop.tech`], 200])
       assert.deepStrictEqual(pageReports, [["PublishedApp", "reviewer:yoga.slop.tech"], ["AppPreview", "reviewer:yoga--preview.slop.tech"]])

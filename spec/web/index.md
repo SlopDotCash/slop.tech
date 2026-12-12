@@ -1240,6 +1240,11 @@ edit as a chip with their name. Another editor's change appears without a
 reload. The app preview's own address is the way in to it, shared the same
 way. Who may open what is in [Sharing](../review/).
 
+The report form names the page from the current card. Submit the reason
+with that card's receipt. A network failure leaves the reason ready for
+retry. Lost access, a removed page or a changed target closes the form and
+discards the stale card. The visitor can reopen it from the page.
+
 ### The Share dialog lets the owner choose who may open each part, invite to view either part or to edit the design, and remove anyone; someone who can edit invites and removes only viewers; someone who can view shares nothing
 
 What the dialog offers is what sharing takes from the one who asks.

@@ -61,6 +61,7 @@ export default {
       CONTROL_ORIGIN: "https://slop.tech",
       CONTROL: {
         fetch: async (asked) => {
+          if (asked.headers.has("cookie") || asked.headers.has("authorization")) return json({ error: "unexpected_credentials" }, 403);
           const host = new URL(asked.url).searchParams.get("host") ?? "";
           return host === "recipe.slop.tech" ? json({ app: "Recipes <3", maker: "Ada", address: host, part: "published" }) : json({ error: "not_found" }, 404);
         },

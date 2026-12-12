@@ -13,8 +13,10 @@ The preview answers at `<name>--preview.slop.tech` and the published app at
 nothing here offers a database, a long-running service or a secret to set.
 Storage and sign-in for a built app's own users, which the PRD asks for, are
 not built yet: a version is its files and nothing else. Every page of the
-preview and of the published app ends in slop.tech's slim bar naming the app,
-its maker and its address, with "Report this page"; what a report does is in
+preview and of the published app ends in slop.tech's slim bar with its
+address and "Report this page". Public pages can also name the app and
+maker. Private previews keep those names off the bar. A slow or unavailable
+directory cannot prevent the page opening. See
 [Sharing](../review/index.md#story-take-down-what-breaks-the-rules).
 
 ## Story: Open the preview

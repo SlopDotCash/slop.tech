@@ -1,10 +1,12 @@
 import { Schema } from "effect"
 import * as Option from "effect/Option"
+import type { Part } from "./hostname.ts"
 import type { DispatchWorkerFetcher } from "./platform.ts"
 import { escapeHtml } from "./security.ts"
 
 const PageCard = Schema.Struct({ app: Schema.String, maker: Schema.String, address: Schema.String })
 export type PageCard = typeof PageCard.Type
+const PublicCard = Schema.Struct({ ...PageCard.fields, part: Schema.Literals(["published", "preview"]) })
 
 export const pagePath = "/api/v1/page"
 export const reportPath = "/report"
@@ -14,18 +16,19 @@ export function barred(request: Request, response: Response): boolean {
   const mode = request.headers.get("sec-fetch-mode")
   const dest = request.headers.get("sec-fetch-dest")
   const opensAPage = mode === "navigate" || dest === "document" || (mode === null && dest === null)
-  const html = (response.headers.get("content-type") ?? "").toLowerCase().startsWith("text/html")
-  return request.method.toUpperCase() === "GET" && opensAPage && response.status === 200 && html
+  const html = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "text/html"
+  const download = /^\s*attachment\b/i.test(response.headers.get("content-disposition") ?? "")
+  return request.method.toUpperCase() === "GET" && opensAPage && response.status === 200 && html && !download
 }
 
-async function cardOf(control: DispatchWorkerFetcher, origin: string, host: string): Promise<PageCard> {
+export async function cardOf(control: DispatchWorkerFetcher, origin: string, host: string, part: Part | undefined, signal: AbortSignal): Promise<PageCard | undefined> {
+  if (part === undefined) return undefined
   const ask = new URL(pagePath, origin)
   ask.searchParams.set("host", host)
-  const unnamed: PageCard = { app: "", maker: "", address: host }
-  const answered = await control.fetch(new Request(ask, { headers: { accept: "application/json" } })).catch(() => undefined)
-  if (answered === undefined || !answered.ok) return unnamed
-  const raw: unknown = await answered.json().catch(() => undefined)
-  return Option.getOrElse(Schema.decodeUnknownOption(PageCard)(raw), () => unnamed)
+  const answered = await control.fetch(new Request(ask, { signal, redirect: "error", credentials: "omit", headers: { accept: "application/json" } }))
+  if (!answered.ok) return undefined
+  const card = Option.getOrUndefined(Schema.decodeUnknownOption(PublicCard)(await answered.json()))
+  return card?.address === host && card.part === part ? card : undefined
 }
 
 /** @throws {never} */
@@ -54,13 +57,17 @@ function barHtml(card: PageCard, report: string): string {
   ].join("")
 }
 
-export async function withBar(response: Response, control: DispatchWorkerFetcher, origin: string, host: string): Promise<Response> {
-  const bar = barHtml(await cardOf(control, origin, host), reportUrl(origin, host))
+export async function withBar(response: Response, origin: string, host: string, card?: PageCard): Promise<Response> {
+  const bar = barHtml(card ?? { app: "", maker: "", address: host }, reportUrl(origin, host))
   const html = await response.text()
-  const end = html.toLowerCase().lastIndexOf("</body>")
-  const body = end < 0 ? `${html}${bar}` : `${html.slice(0, end)}${bar}${html.slice(end)}`
+  let end = html.length
+  for (const closing of html.matchAll(/<\/body[\t\n\f\r ]*>/gi)) end = closing.index
+  const body = `${html.slice(0, end)}${bar}${html.slice(end)}`
   const headers = new Headers(response.headers)
-  headers.delete("content-length")
-  headers.delete("content-encoding")
+  for (const header of [
+    "content-length", "content-encoding", "etag", "last-modified", "content-md5", "digest", "content-digest",
+    "repr-digest", "content-range", "accept-ranges", "expires", "age", "cdn-cache-control", "cloudflare-cdn-cache-control", "surrogate-control",
+  ]) headers.delete(header)
+  headers.set("cache-control", "private, no-store")
   return new Response(body, { status: response.status, statusText: response.statusText, headers })
 }

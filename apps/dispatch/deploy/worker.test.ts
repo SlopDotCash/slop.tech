@@ -91,7 +91,8 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   const publishedJson = yield* Effect.promise(() => publishedRes.json() as Promise<Record<string, unknown>>);
   expect([publishedRes.status, publishedJson.slopEnv]).toEqual([200, "production"]);
 
-  const page = yield* visit(url, "recipe.slop.tech", "/page", { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+  const navigation = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", cookie: "theme=dark", authorization: "Bearer tenant-session" };
+  const page = yield* visit(url, "recipe.slop.tech", "/page", navigation);
   const pageHtml = yield* Effect.promise(() => page.text());
   const bar = pageHtml.match(/^<html><body><h1>Recipes<\/h1><footer data-slop-bar="" [^>]*>(.*)<\/footer><\/body><\/html>$/)?.[1] ?? "";
   expect([page.status, bar.replace(/<[^>]*>/g, "|").split("|").filter((part) => part !== ""), bar.match(/href="([^"]*)"/)?.[1]]).toEqual([
@@ -99,8 +100,15 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
     ["Recipes &lt;3", "by Ada", "recipe.slop.tech", "Report this page"],
     "https://slop.tech/report?page=recipe.slop.tech",
   ]);
+  expect(page.headers.get("cache-control")).toBe("private, no-store");
+  for (const name of ["etag", "last-modified", "digest", "content-digest", "repr-digest", "cdn-cache-control"]) expect(page.headers.has(name)).toBe(false);
   const fetched = yield* visit(url, "recipe.slop.tech", "/page", { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" });
-  expect(yield* Effect.promise(() => fetched.text())).toBe("<html><body><h1>Recipes</h1></body></html>");
+  const download = yield* visit(url, "recipe.slop.tech", "/download", navigation);
+  for (const untouched of [fetched, download]) {
+    expect(yield* Effect.promise(() => untouched.text())).toBe("<html><body><h1>Recipes</h1></body></html>");
+    expect(untouched.headers.get("etag")).toBe('"original"');
+    expect(untouched.headers.get("cache-control")).toBe("public, max-age=3600");
+  }
 
   const thread = yield* visit(url, "recipe--t42.slop.tech");
   expect(thread.status).toBe(400);
@@ -114,6 +122,10 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   expect(customRes.status).toBe(200);
   expect(customJson.forwardedHost).toBe("recipes.acme.example");
   expect(customJson.slopEnv).toBe("production");
+  const unavailable = yield* visit(url, "recipes.acme.example", "/page", navigation);
+  const fallback = yield* Effect.promise(() => unavailable.text());
+  expect(fallback.match(/href="([^"]*)"/)?.[1]).toBe("https://slop.tech/report?page=recipes.acme.example");
+  expect(fallback).not.toContain("by Ada");
 
   const telemetry = yield* Effect.promise(() =>
     fetch(`${url}/__test/telemetry`).then((r) => r.json() as Promise<{ readonly usage: ReadonlyArray<unknown>; readonly logs: ReadonlyArray<unknown> }>),

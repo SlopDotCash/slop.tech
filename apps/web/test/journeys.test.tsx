@@ -1245,6 +1245,13 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await shows("Ines · Can view")
   await shows("Changed")
   assert.notInclude(text(), "The build failed")
+  const unavailable = async () => {
+    await shows("You can’t report this page")
+    assert.isNull(document.querySelector('#page-report-why, section[aria-label="The page reported"]'))
+    assert.notInclude(text(), "Made by Ines")
+  }
+  act(() => navigate("/report?page=my-shop--preview.slop.tech"))
+  await unavailable()
   await viewing()
   const ticket = "/api/v1/preview-ticket?host=my-shop--preview.slop.tech&nonce=n1"
   await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
@@ -1300,19 +1307,60 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await back()
 
   assert.isTrue(twin.reinstate(project, "ThePublished"))
+  const report = "/report?page=plant-shop.slop.tech"
+  const owner = open(twin, report)
+  await type("#page-report-why", "My own page")
+  await click('button[type="submit"]', "Send report")
+  await unavailable()
+  await owner()
   await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
-  const reporting = open(twin, "/report?page=plant-shop.slop.tech")
+  const earlier = open(twin, report)
+  await type("#page-report-why", "An issue in the previous version")
+  await enter(twin, "ines@example.com")
+  assert.isTrue(twin.reinstate(project, "ThePreview"))
+  const org = twin.projects().find((p) => p.project === project)?.org
+  const published = await twin.fetch("/api/v1/tools/hosting_publish", { method: "POST", headers: { "idempotency-key": ids.make("IdemKey") }, body: JSON.stringify({ org, project }) })
+  assert.propertyVal(await published.json(), "kind", "done")
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  await click('button[type="submit"]', "Send report")
+  await unavailable()
+  await earlier()
+
+  let missingReceipt = true
+  let lostConfirmation = true
+  const reporting = open({
+    ...twin,
+    fetch: async (input, init) => {
+      const response = await twin.fetch(input, init)
+      if (missingReceipt && typeof input === "string" && input.includes("/api/v1/page?host=")) {
+        missingReceipt = false
+        return new Response(JSON.stringify({ address: "plant-shop.slop.tech", app: "Shop", maker: "Ines", part: "published" }))
+      }
+      if (lostConfirmation && typeof input === "string" && input.endsWith("/api/v1/page/report")) {
+        lostConfirmation = false
+        return new Response(JSON.stringify({ reported: false }))
+      }
+      return response
+    },
+  }, report)
   await find("h1", "Report this page")
+  await find("button", "Retry")
+  assert.isNull(document.querySelector("#page-report-why"))
+  await click("button", "Retry")
   await shows("Made by Ines")
   await shows("plant-shop.slop.tech")
   assert.isNull(document.querySelector('a[href^="/signin"]'))
   await type("#page-report-why", "It asks for card numbers")
+  await click('button[type="submit"]', "Send report")
+  await shows("We couldn’t confirm your report.")
+  assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#page-report-why")?.value, "It asks for card numbers")
   await click('button[type="submit"]', "Send report")
   await shows("Thank you. slop.tech will look at it.")
   await reporting()
   await enter(twin, "sam@slop.tech")
   const reported = open(twin, "/staff/reports")
   await vi.waitFor(() => assert.include(document.querySelector('table[aria-label="Reports"] tbody')?.textContent ?? "", "The published appIt asks for card numbers"), wait)
+  assert.lengthOf(document.querySelectorAll('table[aria-label="Reports"] tbody tr'), 1)
   await reported()
 }, 60_000)
 

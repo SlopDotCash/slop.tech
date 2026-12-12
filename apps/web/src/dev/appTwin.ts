@@ -281,7 +281,10 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     })[0]
     if (found === undefined) return undefined
     const app = appOf(found.at)
-    return (found.part === "preview" ? Hosting.previewAnswers(app) : Hosting.publishedAnswers(app)) ? { ...found, anyone: Hosting.mayOpenPreview(app, false) } : undefined
+    if (!(found.part === "preview" ? Hosting.previewAnswers(app) : Hosting.publishedAnswers(app))) return undefined
+    const version = found.part === "preview" ? [app.live, app.epoch] : [app.published]
+    const receipt = digest(JSON.stringify([host, found.at.org, found.at.project, found.part, ...version]))
+    return { ...found, anyone: Hosting.mayOpenPreview(app, false), receipt }
   }
 
   return { appTool, firstFrame, controls, pageAt }

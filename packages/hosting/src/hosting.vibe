@@ -255,6 +255,8 @@ export function appOfName(raw: unknown, name: string): string | undefined {
 
 export interface Serving {
   readonly preview: boolean
+  readonly previewVersion: number
+  readonly publishedVersion: number
   readonly anyone: boolean
   readonly epoch: number
   readonly published: boolean
@@ -263,7 +265,11 @@ export interface Serving {
 export function servingOf(raw: unknown): Serving | undefined {
   const app = Schema.decodeUnknownOption(Hosting.Schemas.App)(raw)
   return Option.isSome(app)
-    ? { preview: Hosting.previewAnswers(app.value), anyone: Hosting.mayOpenPreview(app.value, false), epoch: app.value.epoch, published: Hosting.publishedAnswers(app.value) }
+    ? {
+        preview: Hosting.previewAnswers(app.value), previewVersion: app.value.live,
+        published: Hosting.publishedAnswers(app.value), publishedVersion: app.value.published,
+        anyone: Hosting.mayOpenPreview(app.value, false), epoch: app.value.epoch,
+      }
     : undefined
 }
 

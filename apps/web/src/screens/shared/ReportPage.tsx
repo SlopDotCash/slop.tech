@@ -1,11 +1,14 @@
 // spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong"
 import { Alert, Button, EmptyState, Label, Skeleton, Textarea } from "@repo/ui"
+import { type IdemKey, ids, type PersonId } from "@vc/kit"
 import { type FormEvent, useState } from "react"
 import { Icon } from "../../Icon.tsx"
+import type { NotLoaded } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
-import { pageCardOf, reportPage } from "../../sharing.vibe"
+import { type PageCard, pageCardOf, reportPage } from "../../sharing.vibe"
+import { LoadFailed } from "../../shell/Notices.tsx"
 
 const longestWhy = 500
 
@@ -18,47 +21,64 @@ function Brand() {
   )
 }
 
-export function ReportPage({ runtime, page }: { readonly runtime: AppRuntime; readonly page: string }) {
-  const card = useLive(runtime, `page/${page}`, () => pageCardOf(page))
+const closed = (failure: NotLoaded | undefined) => failure?.kind === "Forbidden" || failure?.status === 404 || failure?.status === 409
+
+function Closed() {
+  return (
+    <EmptyState title="You can’t report this page">
+      The page may have changed or you may not have permission. Open the page again to check.
+    </EmptyState>
+  )
+}
+
+type Submission =
+  | { readonly kind: "ready" | "sending" | "sent" | "closed" }
+  | { readonly kind: "failed"; readonly why: string; readonly idem: IdemKey }
+
+function ReportForm({ runtime, card }: { readonly runtime: AppRuntime; readonly card: PageCard }) {
   const [why, setWhy] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [sent, setSent] = useState(false)
-  const [problem, setProblem] = useState<string | undefined>(undefined)
+  const [state, setState] = useState<Submission>({ kind: "ready" })
   const said = why.trim()
+  const busy = state.kind === "sending"
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (said === "") return setProblem("Say what is wrong with this page.")
-    setBusy(true)
-    const outcome = await attempt(runtime, reportPage(page, said))
-    setBusy(false)
-    if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "The report was not sent. Try again.")
-    setSent(true)
+    if (busy || said === "") return
+    const idem = state.kind === "failed" && state.why === said ? state.idem : ids.make("IdemKey")
+    setState({ kind: "sending" })
+    const outcome = await attempt(runtime, reportPage(card, said, idem))
+    if (outcome.kind === "ok") setState({ kind: "sent" })
+    else setState(closed(outcome.error) ? { kind: "closed" } : { kind: "failed", why: said, idem })
   }
+  if (state.kind === "closed") return <Closed />
+  return (
+    <>
+      <section aria-label="The page reported" className="flex flex-col gap-1 rounded-xl border border-border p-4">
+        <p className="font-medium">{card.app}</p>
+        {card.maker === "" ? null : <p className="text-sm text-muted-foreground">{`Made by ${card.maker}`}</p>}
+        <p className="break-all font-mono text-sm text-muted-foreground">{card.address}</p>
+      </section>
+      {state.kind === "sent" ? <p role="status">Thank you. slop.tech will look at it.</p> : (
+        <form className="flex flex-col gap-3" onSubmit={(event) => void submit(event)}>
+          <Label htmlFor="page-report-why">What is wrong with this page?</Label>
+          <Textarea id="page-report-why" maxLength={longestWhy} disabled={busy} value={why} onChange={(event) => setWhy(event.target.value)} />
+          {state.kind === "failed" ? <Alert variant="destructive">We couldn’t confirm your report. Try again.</Alert> : null}
+          <Button type="submit" className="self-end" disabled={busy || said === ""}>Send report</Button>
+        </form>
+      )}
+    </>
+  )
+}
+
+export function ReportPage({ runtime, page, person }: { readonly runtime: AppRuntime; readonly page: string; readonly person: PersonId | undefined }) {
+  const key = `page/${person ?? ""}/${page}`
+  const card = useLive(runtime, key, () => pageCardOf(page))
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-6 px-4 pt-safe-top pb-16">
       <div className="pt-6"><Brand /></div>
       <h1 className="text-2xl font-semibold tracking-tight">Report this page</h1>
-      {card.kind === "waiting" ? <Skeleton className="h-20 rounded-xl" /> : card.kind === "failed" ? (
-        <EmptyState title="No app answers at this address right now">
-          <p className="break-all font-mono text-sm text-muted-foreground">{page}</p>
-        </EmptyState>
-      ) : (
-        <>
-          <section aria-label="The page reported" className="flex flex-col gap-1 rounded-xl border border-border p-4">
-            <p className="font-medium">{card.value.app}</p>
-            {card.value.maker === "" ? null : <p className="text-sm text-muted-foreground">{`Made by ${card.value.maker}`}</p>}
-            <p className="break-all font-mono text-sm text-muted-foreground">{card.value.address}</p>
-          </section>
-          {sent ? <p role="status">Thank you. slop.tech will look at it.</p> : (
-            <form className="flex flex-col gap-3" onSubmit={(event) => void submit(event)}>
-              <Label htmlFor="page-report-why">What is wrong with this page?</Label>
-              <Textarea id="page-report-why" maxLength={longestWhy} value={why} onChange={(event) => setWhy(event.target.value)} />
-              {problem === undefined ? null : <Alert variant="destructive">{problem}</Alert>}
-              <Button type="submit" className="self-end" disabled={busy || said === ""}>Send report</Button>
-            </form>
-          )}
-        </>
-      )}
+      {card.kind === "waiting" ? <Skeleton className="h-20 rounded-xl" /> : card.kind === "failed"
+        ? closed(card.error) ? <Closed /> : <LoadFailed why={card.error} retry={card.retry} subject="The page" />
+        : <ReportForm key={card.value.receipt} runtime={runtime} card={card.value} />}
     </main>
   )
 }

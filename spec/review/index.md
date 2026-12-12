@@ -242,10 +242,17 @@ pure val eval_witness_sometimesBackOnWithItsLink =
 > stays reachable through slop.tech.
 
 A shared design carries "Report this page" at its foot. Every page of an
-app preview and of a published app that slop.tech serves ends in a slim bar
-naming the app, its maker and its address, with "Report this page", which
-opens slop.tech's report page for that address. The report page names the
-same three, asks what is wrong and sends it; it asks no one to sign in.
+app preview or published app ends in a slim bar with its address and
+"Report this page". A public page also names the app and its maker when
+the directory answers. An invitation-only preview keeps those details
+inside slop.tech. Only someone with current access may read them there.
+The report page checks access again on submission. A public page needs
+no sign-in. A private page needs the same access as the preview.
+The page and its report carry a receipt for the address, project, part
+and served version. A change of target or preview audience invalidates
+the form. Repeating an interrupted submission with the same key and
+reason counts once. Projects saved before published reports keep their
+existing grants and start with zero published reports.
 Staff read every report under Reports and on the project's page in the
 staff console, beside Take down.
 
@@ -271,8 +278,8 @@ pure def stepReportsAreKept(before: Sharing, after: Sharing): bool =
 The published app answers everyone, so who reports it is a viewer, an
 editor or anyone who opened its address, never the owner and never staff.
 The control plane takes a report from the report page only while the
-published app answers at the address it names, and refuses one from the
-signed-in owner.
+published app answers at the address it names. Owners and staff cannot
+submit reports. The command for a published app is internal to that page.
 
 ```quint
 pure def canReportApp(s: Sharing, why: str, by: Sender): bool =
@@ -394,7 +401,7 @@ pure val toolReport: T::Tool = {
 }
 pure val toolReportApp: T::Tool = {
   name: "reportApp", fullName: "review_reportApp", does: T::Sends("reportApp"),
-  as: Set("Viewer", "Editor", "Visitor"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
+  as: Set("Viewer", "Editor", "Visitor"), needs: "Comment", surfaces: Set(), machine: reflected
 }
 pure val toolTakeDown: T::Tool = {
   name: "takeDown", fullName: "review_takeDown", does: T::Sends("takeDown"),

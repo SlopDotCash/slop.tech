@@ -122,30 +122,36 @@ function update(kept: { projects: Array<TwinProject> }, project: string, from: T
 interface PageTwin {
   readonly kept: Kept
   readonly pageAt: ReturnType<typeof makeAppTwin>["pageAt"]
+  readonly granted: ReturnType<typeof makeShareTwin>["granted"]
+  readonly isStaff: ReturnType<typeof makeStaffTwin>["isStaff"]
   readonly now: () => number
   readonly save: () => void
 }
 
-function answerPage({ kept, pageAt, now, save }: PageTwin, url: URL, method: string, body: unknown, who: Person | undefined): Response | undefined {
-  if (url.pathname === "/api/v1/page" && method === "GET") {
-    const host = url.searchParams.get("host") ?? ""
-    const found = pageAt(host)
-    const p = found === undefined ? undefined : kept.projects.find((each) => each.project === found.at.project && each.phase === "Active")
-    if (found === undefined || p === undefined) return json({ error: "not_found" }, 404)
-    const maker = (kept.people.find((each) => each.org === p.org)?.name ?? "").split("@")[0] ?? ""
-    return json({ app: p.name, maker, address: host, part: found.part })
-  }
-  if (url.pathname !== "/api/v1/page/report" || method !== "POST") return undefined
-  const host = text(isRecord(body) ? body.host : "")
-  const why = text(isRecord(body) ? body.why : "").trim()
-  if (why === "" || why.length > 500) return json({ error: "say what is wrong with the page, in at most 500 characters" }, 400)
+function answerPage({ kept, pageAt, granted, isStaff, now, save }: PageTwin, url: URL, method: string, body: unknown, who: Person | undefined, headers: Headers): Response | undefined {
+  const reading = url.pathname === "/api/v1/page" && method === "GET"
+  if (!reading && (url.pathname !== "/api/v1/page/report" || method !== "POST")) return undefined
+  const asked = isRecord(body) ? body : {}
+  const host = reading ? url.searchParams.get("host") ?? "" : text(asked.host)
   const found = pageAt(host)
-  if (found === undefined) return json({ error: "not_found" }, 404)
-  if (who?.org === found.at.org) return json({ error: "own_page" }, 403)
-  if (found.part === "preview" && !found.anyone && who === undefined) return json({ error: "sign_in" }, 403)
+  const p = found === undefined ? undefined : kept.projects.find((each) => each.org === found.at.org && each.project === found.at.project && each.phase === "Active")
+  if (found === undefined || p === undefined) return json({ error: "not_found" }, 404)
+  const owner = who?.org === p.org
+  if (found.part === "preview" && !found.anyone && !owner && (!who || granted(who, p, "AppPreview") === "Closed")) return json({ error: "not_found" }, 404)
+  if (reading) {
+    const maker = (kept.people.find((each) => each.org === p.org)?.name ?? "").split("@")[0] ?? ""
+    return json({ app: p.name, maker, address: host, part: found.part, receipt: found.receipt })
+  }
+  const why = text(asked.why).trim()
+  if (why === "" || why.length > 500) return json({ error: "say what is wrong with the page, in at most 500 characters" }, 400)
+  if (owner || (who && isStaff(who))) return json({ error: "forbidden" }, 403)
+  if (asked.receipt !== found.receipt) return json({ error: "changed" }, 409)
+  const key = JSON.stringify(["page-report", found.receipt, headers.get("idempotency-key") ?? ids.make("IdemKey"), why])
+  if (kept.replies[key] !== undefined) return json(kept.replies[key])
   kept.reports.push({ entry: ids.make("IdemKey"), org: found.at.org, project: found.at.project, part: found.part === "preview" ? "AppPreview" : "PublishedApp", why, who: `reviewer:${host}`, at: now() })
+  kept.replies[key] = { reported: true }
   save()
-  return json({ reported: true })
+  return json(kept.replies[key])
 }
 
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
@@ -403,7 +409,9 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     const raw = typeof init?.body === "string" ? init.body : ""
     const body = raw ? parseJson(raw) : undefined
     const method = init?.method ?? "GET"
-    return Promise.resolve(answerPage({ kept, pageAt: app.pageAt, now, save }, url, method, body, person()) ?? handle(url, method, body, new Headers(init?.headers), init?.signal ?? undefined))
+    const headers = new Headers(init?.headers)
+    const page = answerPage({ kept, pageAt: app.pageAt, granted: share.granted, isStaff: staff.isStaff, now, save }, url, method, body, person(), headers)
+    return Promise.resolve(page ?? handle(url, method, body, headers, init?.signal ?? undefined))
   }
 
   return {

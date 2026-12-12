@@ -6,7 +6,8 @@ import { parseDispatchHost } from "@vc/dispatch"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, edgeViewer, platformActing } from "./edge.auth.vibe"
 import { ListsService } from "./lists.vibe"
-import { projectNamed, servingAt } from "./preview.auth.vibe"
+import { digest } from "./edge.web.ts"
+import { projectNamed, servingAt, visitorOf } from "./preview.auth.vibe"
 
 type Request = HttpServerRequest.HttpServerRequest
 
@@ -17,6 +18,8 @@ interface Page {
   readonly part: "preview" | "published"
   readonly host: string
   readonly anyone: boolean
+  readonly receipt: string
+  readonly app: string
 }
 
 schema NamedProject {
@@ -28,9 +31,9 @@ schema AddressAt {
   host: string
 }
 
-const ReportAsked = Schema.Struct({ ...AddressAt.fields, why: Reason })
+const ReportAsked = Schema.Struct({ ...AddressAt.fields, receipt: Schema.NonEmptyString, why: Reason })
 
-const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
+const json = (body: unknown, status = 200) => HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "private, no-store" } })
 
 const notHere = () => json({ error: "not_found", detail: "No app answers at this address right now." }, 404)
 
@@ -48,8 +51,14 @@ effect function pageAt(raw: string) {
   const cell = parsed.kind === "app" ? try projectNamed(parsed.name) : try domainApp(parsed.host)
   if (cell === undefined) return undefined
   const serving = try servingAt(cell)
-  const answers = serving !== undefined && (part === "preview" ? serving.preview : serving.published)
-  return answers ? ({ cell, part, host: parsed.host, anyone: serving?.anyone === true } satisfies Page) : undefined
+  if (serving === undefined || !(part === "preview" ? serving.preview : serving.published)) return undefined
+  const frame = try (try Cells).read(cell, "projects", cell.project as unknown as InstanceKey, edgeViewer)
+  const project = Schema.decodeUnknownOption(NamedProject)(frame?.state)
+  if (Option.isNone(project) || project.value.phase !== "Active") return undefined
+  const version = part === "preview" ? [serving.previewVersion, serving.epoch] : [serving.publishedVersion]
+  const identity = [parsed.host, cell.org, cell.project, part, ...version]
+  const receipt = try promise(() => digest("page", new TextEncoder().encode(JSON.stringify(identity))))
+  return { cell, part, host: parsed.host, anyone: part === "published" || serving.anyone, receipt, app: project.value.name } satisfies Page
 }
 
 effect function makerOf(org: OrgId) {
@@ -60,14 +69,12 @@ effect function makerOf(org: OrgId) {
   return name.split("@")[0]?.trim() ?? ""
 }
 
-export effect function pageCard(url: URL) {
+export effect function pageCard(request: Request, url: URL) {
   const page = try pageAt(url.searchParams.get("host") ?? "")
   if (page === undefined) return notHere()
-  const frame = try (try Cells).read(page.cell, "projects", page.cell.project as unknown as InstanceKey, edgeViewer)
-  const project = Schema.decodeUnknownOption(NamedProject)(frame?.state)
-  if (Option.isNone(project) || project.value.phase !== "Active") return notHere()
+  if (!page.anyone && (try visitorOf(request, page.cell)).kind !== "admitted") return notHere()
   const maker = try makerOf(page.cell.org)
-  return json({ app: project.value.name, maker, address: page.host, part: page.part }, 200, { "cache-control": "public, max-age=300" })
+  return json({ app: page.app, maker, address: page.host, part: page.part, receipt: page.receipt })
 }
 
 const visitorAt = (page: Page): Acting => ({
@@ -78,7 +85,7 @@ const visitorAt = (page: Page): Acting => ({
 })
 
 effect function reporterOf(page: Page, evidence: Evidence | undefined) {
-  if (page.part === "published" || page.anyone) return visitorAt(page)
+  if (page.anyone) return visitorAt(page)
   if (evidence?.kind !== "session") return undefined
   const who = try Effect.option(acting(evidence, page.cell, "write", "review"))
   return Option.isSome(who) && (who.value.opens ?? []).includes("AppPreview") ? who.value : undefined
@@ -92,12 +99,15 @@ export effect function reportPage(request: Request) {
   const page = try pageAt(asked.value.host)
   if (page === undefined) return notHere()
   const evidence = try (try Credentials).evidence(request)
+  if (evidence?.kind === "access") return json({ error: "staff" }, 403)
   if (evidence?.kind === "session" && spaceOf(evidence.person) === page.cell.org) return json({ error: "own_page", detail: "This is your own app." }, 403)
   const reporter = try reporterOf(page, evidence)
   if (reporter === undefined) return json({ error: "sign_in", detail: "Sign in as someone invited to this preview to report it." }, 403)
+  if (asked.value.receipt !== page.receipt) return json({ error: "page_changed" }, 409)
   const at = { org: page.cell.org, project: page.cell.project, why }
   const [tool, input] = page.part === "published" ? ["review_reportApp", at] as const : ["review_report", { ...at, part: "AppPreview" }] as const
-  const idem = `page/${page.host}/${request.headers["idempotency-key"] ?? ids.make("IdemKey")}` as IdemKey
+  const key = [page.receipt, request.headers["idempotency-key"] ?? ids.make("IdemKey"), why]
+  const idem = (try promise(() => digest("page-report", new TextEncoder().encode(JSON.stringify(key))))) as IdemKey
   const reply = try (try Cells).command(page.cell, { kind: "tool", tool, acting: reporter, input, idem })
   return reply.kind === "done" ? json({ reported: true }) : json({ error: "refused" }, 409)
 }
