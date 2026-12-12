@@ -848,7 +848,7 @@ effect function shareCheckedPreview(
   try same((try submit("comment", post, retry)).status, 200)
   try same((try submit("reply", { link, comment: 1, text: "On the right" }, { cookie })).status, 200)
   const replayed = try submit("comment", post, retry)
-  try same((try Schema.decodeUnknownEffect(feedback)(replayed.text)).value.comments[0]?.replies, [{ by: "Ines", text: "On the right" }])
+  try same((try Schema.decodeUnknownEffect(feedback)(replayed.text)).value.comments[0]?.replies, [{ n: 1, by: "Ines", text: "On the right" }])
   const unrelated: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
   try (try cells.at(cell)).command({
     kind: "signal", signal: wireSignal(unrelated, cell, "review" as InstanceKey, "chatMergeReview", { merged: 0 }, 1),
@@ -866,7 +866,7 @@ effect function shareCheckedPreview(
   const revisit = try submit("openLink", { link }, { cookie })
   const again = (try Schema.decodeUnknownEffect(feedback)(revisit.text)).value
   try same(again.me, { name: "Ines", verdict: "approved" })
-  try same(again.comments, [{ by: "Ines", text: post.text, x: 23, y: 65, replies: [{ by: "Ines", text: "On the right" }] }])
+  try same(again.comments, [{ by: "Ines", text: post.text, x: 23, y: 65, replies: [{ n: 1, by: "Ines", text: "On the right" }] }])
   try same((try submit("openLink", { link }, builder)).status, 200)
   const watched = try firstFrame((try cells.at(cell)).watch("review", "review" as InstanceKey, releaseOwner(org, person)))
   const board = try Schema.decodeUnknownEffect(Schema.Struct({

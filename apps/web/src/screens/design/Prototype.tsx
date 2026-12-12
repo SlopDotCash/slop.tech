@@ -89,8 +89,8 @@ export function CommentThreads({ comments, selected, onSelect, busy, onReply, on
             <Badge variant={commentVariant[comment.state]} dot>{comment.state}</Badge>
           </div>
           <p className="text-sm">{comment.text}</p>
-          {comment.replies.map((r, position) => (
-            <p key={`${comment.n}/${position}`} className="border-l-2 border-border pl-3 text-sm text-muted-foreground">
+          {comment.replies.map((r) => (
+            <p key={r.n} className="border-l-2 border-border pl-3 text-sm text-muted-foreground">
               <span className="font-medium text-foreground">{r.by}</span> {r.text}
             </p>
           ))}

@@ -63,7 +63,7 @@ interface ReviewState {
     readonly by: string
     readonly text: string
     readonly state: "open" | "sent" | "resolved"
-    readonly replies: ReadonlyArray<{ readonly by: string; readonly text: string }>
+    readonly replies: ReadonlyArray<{ readonly n: number; readonly by: string; readonly text: string }>
   }>
   since?: { readonly versions: ReadonlyArray<number>; readonly fixed: ReadonlyArray<number> }
 }
@@ -999,7 +999,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           if (!comment || !reviewState.me || typeof body.text !== "string" || (response && !(await response))) {
             return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
           }
-          const reply = { by: reviewState.me.name, text: body.text }
+          const n = reviewState.comments.reduce((total, pin) => total + pin.replies.length, 1)
+          const reply = { n, by: reviewState.me.name, text: body.text }
           reviewState.comments[index] = { ...comment, replies: [...comment.replies, reply] }
           publish("project:tidewater/harbor/review/review", { version: 2 }, [board])
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
@@ -1775,11 +1776,11 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   choose(2)
   await client.shows(tide)
   assert.strictEqual(reply(2).value, "")
-  assert.deepEqual(comments[1]?.replies, [{ by: "Ines Ortega", text: tide }])
+  assert.deepEqual(comments[1]?.replies, [{ n: 1, by: "Ines Ortega", text: tide }])
   setInput(reply(2), tide)
   await clickButton("Reply")
   await vi.waitFor(() => assert.strictEqual(reply(2).value, ""))
-  assert.deepEqual(comments[1]?.replies.map((r) => r.text), [tide, tide])
+  assert.deepEqual(comments[1]?.replies.map((r) => [r.n, r.text]), [[1, tide], [2, tide]])
   await client.close()
 
   const builder = await mountLoopback("/tidewater/harbor/design", { sharedComments: comments })

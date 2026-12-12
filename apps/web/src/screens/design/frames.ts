@@ -1,7 +1,7 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import { Schema } from "effect"
 
-export const ReplySchema = Schema.Struct({ by: Schema.String, text: Schema.String })
+export const ReplySchema = Schema.Struct({ n: Schema.Int, by: Schema.String, text: Schema.String })
 
 export const CommentSchema = Schema.Struct({
   n: Schema.Number,

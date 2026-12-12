@@ -42,7 +42,7 @@ const reviewMachine: GenMachine<ReviewState, Event, Actor, ReviewState> = {
   decodeState: Review.decodeState,
 }
 
-const ReplyRow = Schema.Struct({ by: Schema.String, text: Schema.String })
+const ReplyRow = Schema.Struct({ n: Schema.Int, by: Schema.String, text: Schema.String })
 const Pin = Schema.Struct({
   n: Schema.Int, v: Schema.Int, x: Schema.Number, y: Schema.Number, by: Schema.String, text: Schema.String,
   state: Schema.Literals(["open", "sent", "resolved"]), replies: Schema.Array(ReplyRow), thread: Schema.optional(Schema.String),
@@ -349,7 +349,7 @@ effect function clientAction(input: ReviewerInput, event: Event, send: SendIn) {
     }]
   }
   if (event.type === "reply" && by && text) {
-    comments = comments.map((pin) => pin.n === comment ? { ...pin, replies: [...pin.replies, { by, text }] } : pin)
+    comments = comments.map((pin) => pin.n === comment ? { ...pin, replies: [...pin.replies, { n: state.replies, by, text }] } : pin)
   }
   if (names !== board.names || comments !== board.comments) {
     if (utf8.encode(JSON.stringify({ names, comments })).byteLength > discussionBytes) throw rejectedReview
