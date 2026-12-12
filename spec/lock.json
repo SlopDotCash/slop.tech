@@ -901,49 +901,49 @@
       "## Story: Build for every screen": [
         "ed9819959a51"
       ],
-      "Story: Build for every screen / An app is built for the web, as an installable web app, and for iOS, Android, macOS and Windows": [
+      "Story: Build for every screen / An app is built for the web, as an installable web app, and for iOS, Android, macOS, Windows and Linux": [
         "398fc871a02c",
-        "5374ce251244"
+        "c7523b39dc48"
       ],
       "Story: Build for every screen / Only the web targets ask nothing of the user": [
-        "1aba943ac61b",
-        "620753899caa",
-        "1f8922cad59c"
+        "cc41174d17fc",
+        "786cd052ba99",
+        "c16c99bd08f0"
       ],
       "Story: Build for every screen / A target starts with only what its organization does not hold yet open on its checklist, and no build": [
         "95b65aa381d3",
-        "696eff4efe7c",
-        "1c8223ee1bf7"
+        "88d928304fac",
+        "c09c0cfd28fb"
       ],
       "Story: Build for every screen / Only a person, never the agent, ticks off a checklist item or adds the signing key": [
-        "ed919b6feef2",
+        "c9782d4fe599",
         "fd69cfcd03f3",
-        "8853170e12a7"
+        "f6a7e47eb6cc"
       ],
       "Story: Build for every screen / A Windows target may ship unsigned: choosing it completes its checklist and adds no key": [
         "39b265e6da77",
         "e5cc7fafc215",
-        "9bd266474ba8"
+        "1948a37d9217"
       ],
       "Story: Build for every screen / A store build cannot start until the checklist is complete and a signing key is present": [
         "d14e8855dcae",
-        "2b76b3031fc8",
-        "9bd266474ba8"
+        "dc5ca861ddc4",
+        "1948a37d9217"
       ],
       "Story: Build for every screen / A build can start once the user has done their part": [
         "e3b0c44298fc",
-        "0043f0206c05",
-        "9bd266474ba8"
+        "047612665592",
+        "1948a37d9217"
       ],
       "Story: Build for every screen / While builds are paused no store build, desktop build or device session starts": [
         "c5eef39f6876",
         "63f0da929dda",
-        "8853170e12a7"
+        "f6a7e47eb6cc"
       ],
       "Story: Build for every screen / A build asked for while builds are paused waits on its target, and starts when they resume": [
         "33f6e25aefa6",
-        "de1860114c54",
-        "8853170e12a7"
+        "510b97116597",
+        "f6a7e47eb6cc"
       ],
       "## Story: Reach the store": [
         "94d5c30ef454"
@@ -951,135 +951,135 @@
       "Story: Reach the store / The signing key is released only to the step that signs, and taken back when that step ends": [
         "9891161d0ec6",
         "d17ccadc5dbc",
-        "8853170e12a7"
+        "f6a7e47eb6cc"
       ],
       "Story: Reach the store / A member who may build can stop a build underway, and the key comes back": [
         "52eae1689fd2",
         "5a8bf5fe8739",
-        "8853170e12a7"
+        "f6a7e47eb6cc"
       ],
       "Story: Reach the store / A build that signs, or a Windows build that ships unsigned, goes to the test track, and no other build is there": [
         "4b263eb7ef0b",
-        "fa4ab4750812",
-        "9bd266474ba8"
+        "f1c341d3e139",
+        "1948a37d9217"
       ],
       "Story: Reach the store / A build that starts, fails or is stopped leaves the test track as it was": [
         "bd350687961a",
-        "be736757b26d",
-        "9bd266474ba8"
+        "ea672a27da63",
+        "1948a37d9217"
       ],
       "Story: Reach the store / A released key always comes back": [
         "1254339385c1",
         "4241c0b465e5",
-        "9bd266474ba8"
+        "1948a37d9217"
+      ],
+      "Story: Reach the store / Each native platform offers its own store channels": [
+        "fdfad2173d71",
+        "3910cc51877b",
+        "1948a37d9217"
       ],
       "Story: Reach the store / Submitting for review waits for a person's approval": [
-        "c239d0472719",
-        "25816f5bd77f",
-        "9bd266474ba8"
+        "b92b66041a8d",
+        "f649a4980a78",
+        "fdedc20638c4"
       ],
       "Story: Reach the store / A build sent for store review stays with the store until the store answers": [
         "079c72b4f6e9",
-        "f72a6ea08380",
-        "9bd266474ba8"
-      ],
-      "Story: Reach the store / A submission names one release track: App Store or TestFlight external testers for iOS, Google Play or Closed testing for Android": [
-        "bca28c459bbe",
-        "e60736a049b1",
-        "1f8922cad59c"
+        "85bfe92020cc",
+        "1948a37d9217"
       ],
       "Story: Reach the store / The store's approval puts the build live with no second approval": [
         "278a237fa7f5",
-        "77c9691d7198",
-        "a3386cded6c7"
+        "fc4cfb631b22",
+        "aeeba0580d22"
       ],
       "Story: Reach the store / The store's rejection shows on the target and in the thread that submitted it, and waits on the person": [
         "0aaedc10f444",
-        "62ceb63ec0eb",
-        "9bd266474ba8"
+        "76d991c6b485",
+        "1948a37d9217"
       ],
       "Story: Reach the store / A desktop build becomes the public download only when a member who may build releases it, and installed apps update to it from the feed": [
-        "db968ebc22c8",
-        "37c57a78f896",
-        "7ca77bcb504d"
+        "56fd4e660b05",
+        "17631816ea9c",
+        "ec3a62844f92"
       ],
       "Story: Reach the store / Every submission uses up one approval": [
         "e3b0c44298fc",
         "7a392f4075e6",
-        "9bd266474ba8"
+        "1948a37d9217"
       ],
       "Story: Reach the store / Each approval here is for one submission or one desktop release": [
         "7e40dd2b61eb",
         "a8e038a864ec",
-        "9bd266474ba8"
+        "1948a37d9217"
       ],
       "Story: Reach the store / A second build can be submitted, with a second approval": [
         "e3b0c44298fc",
-        "f14fdc7f822d",
-        "9bd266474ba8"
+        "2edc4569e0b4",
+        "1948a37d9217"
       ],
       "Story: Reach the store / Every store submission, store answer and desktop release is recorded once": [
         "4f1e72560ca7",
         "c8afc0f1c391",
-        "9bd266474ba8"
+        "1948a37d9217"
       ],
       "Story: Reach the store / Nothing else in builds adds an entry to the record, and nothing takes one away": [
         "e3b0c44298fc",
         "df28774a36a7",
-        "0c1e0f4f2d3e"
+        "c354e5fec28a"
       ],
       "## Story: Try it on a device I don't own": [
         "c4a3764129de"
       ],
       "Story: Try it on a device I don't own / Each target is tried on its own kind of device": [
-        "2346d3070162",
+        "412d708e9f92",
         "e6dad2e5fae4",
-        "1f8922cad59c"
+        "c16c99bd08f0"
       ],
       "Story: Try it on a device I don't own / A run opens a session, using it starts its idle time again, and it ends when the run ends": [
         "4d165145699b",
         "9b15f8cd4efd",
-        "9bd266474ba8"
+        "1948a37d9217"
       ],
       "Story: Try it on a device I don't own / Time passing bills a live session by the second, and closes it after 10 idle minutes": [
         "a3ca321f57e4",
         "8d019b318a2e",
-        "9bd266474ba8"
+        "1948a37d9217"
       ],
       "Story: Try it on a device I don't own / A session pays only for eligible seconds the provider confirms": [
         "7d5ffd701d4f",
         "e9ecb17eb068",
-        "610ca8587733"
+        "a81027892a07"
       ],
       "Story: Try it on a device I don't own / A live session has been idle for less than the limit": [
         "e3b0c44298fc",
         "e2d713f4ff64",
-        "610ca8587733"
+        "a81027892a07"
       ],
       "Story: Try it on a device I don't own / Only a live session is billed, one second for each second it stayed open": [
         "e3b0c44298fc",
         "c9968383a482",
-        "9bd266474ba8"
+        "1948a37d9217"
       ],
       "Story: Try it on a device I don't own / A session open when builds pause goes on, its seconds billed and charged nothing": [
         "ea0015ef5f8e",
         "78723ef83eff",
-        "9bd266474ba8"
+        "1948a37d9217"
       ],
       "Story: Try it on a device I don't own / A session can end with its run, or be closed for idling": [
         "e3b0c44298fc",
         "1d5bc49d20aa",
-        "610ca8587733"
+        "a81027892a07"
       ],
       "Story: Try it on a device I don't own / Every session that ends leaves a recording": [
         "6e059962ff6d",
         "e0a2c369da2d",
-        "610ca8587733"
+        "a81027892a07"
       ],
       "Story: Try it on a device I don't own / Session recordings and unreleased builds are deleted after 30 days, and released builds stay kept": [
         "bb7083890c08",
-        "7b502f2bf481",
-        "17fb13f4700a"
+        "3446fead97bf",
+        "45a1fccb0c50"
       ],
       "## Story: Manage store testers": [
         "1150d2383edb"
@@ -1087,14 +1087,14 @@
       "Story: Manage store testers / Only a builder invites, cancels or removes testers, and only on a store target whose checklist is complete": [
         "db325d2dd7c0",
         "150188310c3f",
-        "7ca77bcb504d"
+        "ec3a62844f92"
       ],
       "## Story: Wire and tool bindings for app builds and stores": [
         "27954a27a8e4"
       ],
       "Story: Wire and tool bindings for app builds and stores / Builds declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "4a60dc9c7ce3",
+        "04b8bc05167f",
         "678a048cc563"
       ]
     },
@@ -1311,7 +1311,7 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "5b73f782248f",
+        "16575d621426",
         "9b32e2932fc9",
         "39d527e405bc"
       ],
@@ -2549,13 +2549,13 @@
         "659bb35025e7"
       ],
       "Story: Take it back / An Owner or an Admin puts production back on any other version it has run, in one step": [
-        "b454facb048b",
-        "3e4b9b3d1e63",
+        "00e3e803aa88",
+        "e397798ace65",
         "a48ae99e414d"
       ],
       "Story: Take it back / A rollback can be undone in one step": [
         "f09de1d8b32a",
-        "73b9ed8d50f3",
+        "4a8f2eae011e",
         "c112cd34f493"
       ],
       "Story: Take it back / No version production has run is forgotten": [
@@ -3061,25 +3061,25 @@
         "9baa2856be02"
       ],
       "## Story: Keep my work mine": [
-        "a107fd451443"
+        "4480f172f858"
       ],
       "Story: Keep my work mine / A member can clone the repository from the moment it is set up until the project is purged": [
-        "c35a17544df8",
+        "d980b42b054f",
         "736e465bea6b",
         "452c418496e2"
       ],
       "Story: Keep my work mine / A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there": [
-        "385c85f15dae",
+        "911ec034ae65",
         "49786d240064",
         "d47c90958230"
       ],
       "Story: Keep my work mine / A builder can export an active project whenever they ask": [
-        "290659ea6356",
+        "b6b112baede4",
         "ef0a398497d0",
         "9baa2856be02"
       ],
       "Story: Keep my work mine / An export holds the repository, the data, the secrets' names, what needs another host and a deploy file, and leaves none of them out": [
-        "9a9223ccec79",
+        "00ca92e941dc",
         "846b402c1453",
         "9baa2856be02"
       ],
