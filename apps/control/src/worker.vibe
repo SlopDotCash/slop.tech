@@ -282,7 +282,8 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
   if (!frame) return
   const update = projectSnapshot(ref, frame, now, typeof validated.origin === "string" ? validated.origin : undefined)
   if (!update) return
-  try promise(() => lists.value.store.project(update))
+  const deferred = Effect.tryPromise(() => lists.value.store.project(update)) catch () => true
+  if (deferred) return
   if (name === "projects_create" && update.op === "upsert") {
     try promise(() => lists.value.store.project({
       kind: "activity",
@@ -508,7 +509,16 @@ effect function watch(edge: Edge) {
       allowed += 1
       streams.push(
         listsSvc.value.store.subscribe(subscription.scope, subscription.kind).pipe(
-          Stream.mapEffect((event) => sse("list_invalidated", { sub: subscription.sub, ...event })),
+          Stream.mapEffect((event) => effect {
+            if (subscription.kind === "deleted") {
+              const current = try Effect.provideContext(signedIn(edge), context)
+              if (current === undefined || !(try Effect.provideContext(authorizeListRead(current, subscription.kind, subOrg), context))) {
+                throw { kind: "Forbidden" as const }
+              }
+            }
+            return try sse("list_invalidated", { sub: subscription.sub, ...event })
+          }),
+          Stream.catch(() => refusedWatch(subscription.sub)),
         ),
       )
       continue

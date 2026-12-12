@@ -88,6 +88,9 @@ const scene: Readonly<Record<string, unknown>> = {
 const listed: Readonly<Record<string, unknown>> = {
   "projects:tidewater": { projects: [harbor, { id: "fieldnotes", name: "Fieldnotes", running: 0, waiting: 0 }, { id: "ledgerline", name: "Ledgerline", running: 1, waiting: 0 }] },
   "projects:mara": { projects: [] },
+  "deleted:tidewater": { deleted: [] },
+  "deleted:mara": { deleted: [] },
+  "deleted:portlab": { deleted: [] },
   "projects:portlab": { projects: [{ id: "tides", name: "Tide Tables", running: 0, waiting: 0 }] },
   "running:tidewater/harbor": {
     running: [
@@ -182,6 +185,7 @@ const stubTransport = Layer.effect(Transport, effect {
 const listOf = (list: ListRef) => {
   switch (list.kind) {
     case "projects": return `projects:${list.org}`
+    case "deleted": return `deleted:${list.org}`
     case "running": return `running:${list.org}/${list.project}`
     case "sections": return `sections:${list.org}/${list.project}`
     case "threads": return `threads:${list.org}/${list.project}`

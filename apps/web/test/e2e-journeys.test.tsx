@@ -30,6 +30,7 @@ interface LoopbackOptions {
   readonly stepUpTools?: ReadonlySet<string>
   readonly checkoutOrg?: string
   readonly agentProject?: string
+  readonly projectListReady?: Promise<void>
   readonly firstOrg?: string
   readonly needsPasskey?: boolean
   readonly publishRelease?: boolean
@@ -138,7 +139,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     { id: "fieldnotes", name: "Fieldnotes", running: 0, waiting: 0 },
     ...(options.checkoutOrg ? [{ id: domainProject, name: "Domain project", running: 0, waiting: 0 }] : []),
   ]
-  const deletedProjects = [{ id: "old-site", name: "Old Landing", daysLeft: 18 }]
+  const deletedProjects: Array<{ id: string; name: string; daysLeft: number }> = [{ id: ids.make("ProjectId"), name: "Old Landing", daysLeft: 18 }]
+  const deletionAsk = ids.make("AskId")
+  let deletionIdem: ToolRecord["idem"]
+  let deletionApproved = false
+  let rejectNextRestore = false
+  let denyDeletedList = false
   const waitingRows = [
     { id: "w1", title: "Approve deposit refund grace period", project: "harbor", minutesAgo: 10 },
   ]
@@ -168,8 +174,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     ...(options.checkoutOrg === undefined ? {} : {
       [`org:${options.checkoutOrg}/identity/mara`]: { name: "Tidewater Studio", role },
       [`org:${options.checkoutOrg}/billing/`]: wallet,
+      [`project:${options.checkoutOrg}/${domainProject}/projects/${domainProject}`]: {
+        phase: "Active", name: "", provisioned: 4, mirrored: false, running: 0, waiting: 0,
+      },
     }),
-    "project:tidewater/deleted/projects/deleted": { deleted: deletedProjects },
     "org:tidewater/keys/": { held: false, kind: "Percent", percent: 50, allowance: 0, label: "Launch promo" },
     "org:tidewater/billing/": {
       spentCents: 4200,
@@ -313,11 +321,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     "project:tidewater/harbor/builds/macos": { platform: "MacOs", added: true, device: "Live", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/builds/windows": { platform: "Windows", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/builds/pwa": { platform: "Ios", added: false, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
-    "project:tidewater/harbor/projects/settings": {
+    "project:tidewater/harbor/projects/harbor": {
+      phase: "Active", name: "Harbor Booking", provisioned: 4, mirrored: false,
       autoMerge: false,
       maxParallel: 8,
       cloneUrl: "https://slop.example/tidewater/harbor.git",
-      githubSync: false,
       githubRepo: "tidewater/harbor",
       cacheHitPercent: 94,
       secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMinutesAgo: 30 }],
@@ -467,6 +475,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             return writeJson(req, res, 403, { error: "no approval" })
           }
           if (ask === releaseAsk && releaseIdem !== undefined && releaseStatus === "requested") assertedRelease = true
+          else if (ask === deletionAsk && deletionIdem !== undefined) deletionApproved = true
           else if (ask === checkoutAsk && checkoutIdem !== undefined) approvedCheckout = true
           else return writeJson(req, res, 403, { error: "no approval" })
         }
@@ -500,10 +509,17 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, 200, { organization: { slug: "tidewater", name: "Tidewater Studio" } })
       }
 
+      if (path === "/api/v1/lists/deleted") {
+        if (denyDeletedList || !signedIn || (role !== "Owner" && role !== "Admin")) return writeJson(req, res, 403, { error: "forbidden" })
+        const org = url.searchParams.get("org")
+        if (!org || org !== (organization?.id ?? "tidewater")) return writeJson(req, res, 400, { error: "invalid org" })
+        return writeJson(req, res, 200, { kind: "deleted", org, items: deletedProjects, limit: 50, offset: 0 })
+      }
       if (path === "/api/v1/lists/projects") {
         if (!signedIn || role === "Billing") return writeJson(req, res, 403, { error: "forbidden" })
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
+        if (options.projectListReady) await options.projectListReady
         return writeJson(req, res, 200, { kind: "projects", org: orgParam, items: projects, limit: 50, offset: 0 })
       }
       if (path === "/api/v1/lists/waiting") {
@@ -539,12 +555,14 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           connection: "keep-alive",
         })
         res.flushHeaders()
-        if (!Object.hasOwn(scenes, sub)) {
+        const list = (sub === `list:${organization?.id}:deleted` && !denyDeletedList && (role === "Owner" || role === "Admin"))
+          || (sub === `list:${organization?.id}:projects` && role !== "Billing")
+        if (!list && !Object.hasOwn(scenes, sub)) {
           res.end(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
           return
         }
         const frame = { seq, state: scenes[sub], rows: rowsBySub.get(sub) }
-        res.write(`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`)
+        if (!list) res.write(`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`)
         const bucket = watchers.get(sub) ?? new Set<ServerResponse>()
         bucket.add(res)
         watchers.set(sub, bucket)
@@ -701,23 +719,45 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             ],
           }
         }
-        if (tool === "projects_remove") {
-          const id = typeof body.project === "string" ? body.project : "harbor"
-          const target = projects.find((p) => p.id === id)
-          if (target) {
-            projects = projects.filter((p) => p.id !== id)
-            deletedProjects.unshift({ id: target.id, name: target.name, daysLeft: 30 })
-            publish("project:tidewater/deleted/projects/deleted", { deleted: [...deletedProjects] })
+        if (tool === "projects_remove" || tool === "projects_rename" || tool === "projects_restore") {
+          const refuse = () => writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
+          if (!signedIn || !idem || body.org !== options.checkoutOrg || body.project !== domainProject) return refuse()
+          if (role === "Billing" || (role === "Developer" && tool !== "projects_rename")) return refuse()
+          const cell = `project:${options.checkoutOrg}/${domainProject}`
+          const target = projects.find((p) => p.id === domainProject)
+          let name: string
+          if (tool === "projects_restore") {
+            const at = deletedProjects.findIndex((p) => p.id === domainProject)
+            if (at < 0) return refuse()
+            if (rejectNextRestore) {
+              rejectNextRestore = false
+              return writeJson(req, res, 200, { kind: "ack" })
+            }
+            const [restored] = deletedProjects.splice(at, 1)
+            if (!restored) return refuse()
+            name = restored.name
+            projects = [{ id: domainProject, name, running: 0, waiting: 0 }, ...projects]
+          } else if (tool === "projects_rename") {
+            if (!target || typeof body.newName !== "string" || !body.newName.trim()) return refuse()
+            name = body.newName
+            target.name = name
+          } else {
+            if (!target) return refuse()
+            if (!ask) {
+              deletionIdem = idem
+              deletionApproved = false
+              const url = `/approve/${deletionAsk}?cell=${encodeURIComponent(cell)}`
+              return writeJson(req, res, 403, { kind: "refused", why: { kind: "NeedsBrowser", url } })
+            }
+            if (!deletionApproved || ask !== deletionAsk || idem !== deletionIdem) return refuse()
+            deletionApproved = false
+            name = target.name
+            projects = projects.filter((p) => p.id !== domainProject)
+            deletedProjects.unshift({ id: domainProject, name, daysLeft: 30 })
           }
-        }
-        if (tool === "projects_restore") {
-          const id = typeof body.project === "string" ? body.project : ""
-          const idx = deletedProjects.findIndex((p) => p.id === id)
-          if (idx >= 0) {
-            const [restored] = deletedProjects.splice(idx, 1)
-            if (restored) projects = [{ id: restored.id, name: restored.name, running: 0, waiting: 0 }, ...projects]
-            publish("project:tidewater/deleted/projects/deleted", { deleted: [...deletedProjects] })
-          }
+          const value = { name, phase: tool === "projects_remove" ? "Deleted" : "Active", provisioned: 4, mirrored: false, running: 0, waiting: 0 }
+          publish(`${cell}/projects/${domainProject}`, value)
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value })
         }
         if (tool === "review_openLink") {
           if (body.link === "ended") return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
@@ -803,6 +843,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     checkoutUrl,
     domainOrder: () => domainOrder,
     domainProject,
+    deletionAsk,
+    interruptRestore: () => { rejectNextRestore = true },
+    revokeTrash: () => {
+      denyDeletedList = true
+      const sub = `list:${options.checkoutOrg}:deleted`
+      for (const watcher of watchers.get(sub) ?? []) watcher.end(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
+    },
     checkoutAsk: () => checkoutAsk,
     expireCheckout: () => { expireCheckout = true },
     interruptReleaseRead: () => { releaseRead = "drop-next" },
@@ -1737,22 +1784,19 @@ it(`Journey 9 — A deal key: redeem VC-LAUNCH-0050 over loopback HTTP and see l
 }, journeyTimeout)
 
 it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore project, #closed org recovery, and ?invite= acceptance (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Work as a team")`, async () => {
-  const page = await mountLoopback("/tidewater/harbor/settings/code")
-  await page.shows("git clone https://slop.example/tidewater/harbor.git")
-  await clickButton("Export")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "projects_exportProject")))
-  await page.shows("harbor-export.tar.gz")
-
-  act(() => navigate("/tidewater/harbor/settings/delete"))
-  await page.shows("Delete Harbor Booking")
-  await clickButton("Delete project")
-  await page.shows("Delete Harbor Booking?")
-  const dialogButtons = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].filter((b) => b.textContent?.trim() === "Delete project")
-  act(() => dialogButtons[0]?.click())
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "projects_remove")))
-
-  act(() => navigate("/tidewater"))
-  await page.shows("Deleted (2)")
+  const projectList = Promise.withResolvers<void>()
+  const page = await mountLoopback("/tidewater/harbor/settings/code", { projectListReady: projectList.promise })
+  try {
+    await page.shows("git clone https://slop.example/tidewater/harbor.git")
+    await clickButton("Export")
+    await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "projects_exportProject")))
+    await page.shows("harbor-export.tar.gz")
+    assert.notInclude(page.text(), "Fieldnotes")
+  } finally {
+    projectList.resolve()
+  }
+  await page.shows("Fieldnotes")
+  assert.include(page.text(), "harbor-export.tar.gz")
 
   act(() => navigate("/#closed"))
   await page.shows("Your organizations are closed")
@@ -1765,6 +1809,67 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   await clickButton("Accept invite")
   await page.lands("/tidewater")
   await page.close()
+
+  const org = ids.make("OrgId")
+  const owner = await mountLoopback(`/${org}`, { checkoutOrg: org, needsPasskey: true })
+  const project = owner.srv.domainProject
+  const settings = `/${org}/${project}/settings`
+  await owner.shows("Domain project")
+  act(() => navigate(`${settings}/general`))
+  await owner.shows("Project name")
+  const name = document.querySelector<HTMLInputElement>("#settings-project-name") ?? assert.fail("missing project name")
+  await vi.waitFor(() => assert.isFalse(name.disabled))
+  setInput(name, "  Harbor Rentals  ")
+  await clickButton("Rename")
+  await owner.shows("Renamed project to Harbor Rentals")
+  assert.deepStrictEqual(owner.srv.toolCalls.find((c) => c.tool === "projects_rename")?.input, { org, project, newName: "Harbor Rentals" })
+
+  act(() => navigate(`${settings}/delete`))
+  await owner.shows("Delete Harbor Rentals")
+  await clickButton("Delete project")
+  await owner.shows("Delete Harbor Rentals?")
+  await clickButton("Continue to passkey")
+  await clickButton("Add a passkey")
+  await owner.shows("Delete with passkey")
+  const removals = () => owner.srv.toolCalls.filter((c) => c.tool === "projects_remove")
+  assert.strictEqual(removals().length, 1)
+  await owner.lands(`${settings}/delete`)
+  await clickButton("Delete with passkey")
+  await owner.lands(`/${org}`)
+  const idem = removals()[0]?.idem
+  assert.isString(idem)
+  assert.deepStrictEqual(removals(), [
+    { tool: "projects_remove", input: { org, project }, idem, ask: undefined },
+    { tool: "projects_remove", input: { org, project }, idem, ask: owner.srv.deletionAsk },
+  ])
+  assert.deepStrictEqual(owner.stepUps, [])
+  await clickButton("Deleted (2)")
+  await owner.shows("30d left")
+  const projectLink = () => document.querySelector<HTMLAnchorElement>(`a[href="/${org}/${project}/chat"]`)
+  await vi.waitFor(() => assert.isNull(projectLink()))
+  owner.srv.interruptRestore()
+  await clickButton("Restore")
+  await owner.shows("Could not restore Harbor Rentals")
+  assert.isNull(projectLink())
+  await clickButton("Restore")
+  await owner.shows("Deleted (1)")
+  await vi.waitFor(() => assert.strictEqual(projectLink()?.textContent, "Harbor Rentals"))
+  const restores = owner.srv.toolCalls.filter((c) => c.tool === "projects_restore")
+  assert.deepStrictEqual(restores.map((c) => c.input), [{ org, project }, { org, project }])
+  assert.notStrictEqual(restores[0]?.idem, restores[1]?.idem)
+  await owner.shows("Old Landing")
+  owner.srv.revokeTrash()
+  await vi.waitFor(() => assert.notInclude(owner.text(), "Old Landing"))
+  assert.notInclude(owner.text(), "Deleted (1)")
+  await owner.close()
+
+  const developer = await mountLoopback(`/${org}`, { checkoutOrg: org, role: "Developer" })
+  await developer.shows("Domain project")
+  assert.notInclude(developer.text(), "Deleted (")
+  act(() => navigate(`/${org}/${developer.srv.domainProject}/settings/delete`))
+  await developer.shows("Project name")
+  assert.notInclude(developer.text(), "Delete project")
+  await developer.close()
 }, journeyTimeout)
 
 it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE drift & rule status transition to proved, Quint viewer, and Write the story (spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/checks/index.md, "Story: Check every change")`, async () => {

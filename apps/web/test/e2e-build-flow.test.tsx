@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
 import { ids, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime } from "effect"
+import { TestClock } from "effect/testing"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
@@ -79,6 +80,8 @@ async function startRealShapeServer() {
   let seq = 1
 
   const projects: Array<Record<string, unknown>> = []
+  const deleted: Array<{ id: string; name: string; daysLeft: number }> = []
+  let trashAccess = true
   const threads: Array<Record<string, unknown>> = []
   const running: Array<Record<string, unknown>> = []
 
@@ -121,6 +124,10 @@ async function startRealShapeServer() {
     }
     if (path === "/api/v1/lists/projects") {
       return writeJson(req, res, 200, { kind: "projects", org: orgId, items: projects, limit: 50, offset: 0 })
+    }
+    if (path === "/api/v1/lists/deleted" && url.searchParams.get("org") === orgId) {
+      if (!trashAccess) return writeJson(req, res, 403, { error: "forbidden" })
+      return writeJson(req, res, 200, { kind: "deleted", org: orgId, items: deleted, limit: 50, offset: 0 })
     }
     if (path === "/api/v1/lists/threads") {
       const projectParam = url.searchParams.get("project")
@@ -263,7 +270,7 @@ async function startRealShapeServer() {
     }
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
-  return { orgId, personId, containerId, baseUrl, projects, toolCalls, watchRequests, publish, invalidateList, close }
+  return { orgId, personId, containerId, baseUrl, projects, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, watchRequests, publish, invalidateList, close }
 }
 
 const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -286,13 +293,14 @@ async function clickButton(label: string) {
   act(() => btn.click())
 }
 
-function mountRealApp(initialPath: string, baseUrl: string) {
+function mountRealApp(initialPath: string, baseUrl: string, clock = false) {
   window.history.replaceState({}, "", initialPath)
   navigate(initialPath, { replace: true })
   const runtime = ManagedRuntime.make(Layer.mergeAll(
     makeHttpSession({ baseUrl }),
     makeHttpTransport({ baseUrl, initialBackoffMs: 10, maxBackoffMs: 40, maxAttempts: 2 }),
     makeHttpLists({ baseUrl }),
+    clock ? TestClock.layer() : Layer.empty,
   ))
   const container = document.createElement("div")
   document.body.append(container)
@@ -305,7 +313,7 @@ function mountRealApp(initialPath: string, baseUrl: string) {
   }
   cleanups.push(close)
   const shows = (text: string) => vi.waitFor(() => assert.include(document.body.textContent ?? "", text), { timeout: 4000 })
-  return { shows, close }
+  return { shows, close, advance: (ms: number) => runtime.runPromise(TestClock.adjust(ms)) }
 }
 
 it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress -> 10-stage checks -> multi-file diff -> embedded preview -> follow-up steer -> merge -> new thread (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change")`, async () => {
@@ -557,10 +565,49 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   }, [{ kind: "chat_meta", title: "Todo Pro", turns: [{ id: "u1", role: "user", kind: "message", text: "Build todo pro", createdAt: 1 }], draftAttachments: [],
     buildState: { phase: "checking", sha, runKey, currentStep: "Checking the commit", steps: [] } }])
 
-  const projectsPage = mountRealApp(`/${srv.orgId}`, srv.baseUrl)
+  const archived = ids.make("ProjectId")
+  srv.deleted.push({ id: archived, name: "Calendar", daysLeft: 18 })
+  const projectsPage = mountRealApp(`/${srv.orgId}`, srv.baseUrl, true)
   await projectsPage.shows("Todo Studio")
+  await projectsPage.shows("Todo Pro")
+  await clickButton("Deleted (1)")
+  await projectsPage.shows("Calendar")
+  await vi.waitFor(() => assert.include(srv.watchRequests, `list:${srv.orgId}:deleted`))
   assert.isFalse(srv.watchRequests.some((sub) => sub.includes("/deleted/")))
   assert.strictEqual(connectionState(), "connected")
+  srv.deleted.length = 0
+  srv.projects.push({ project_id: archived, name: "Calendar restored", status: "Active" })
+  await projectsPage.advance(61_000)
+  await projectsPage.shows("Calendar restored")
+  await vi.waitFor(() => assert.notInclude(document.body.textContent ?? "", "Deleted (1)"))
+
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+  const network = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false)
+  try {
+    srv.projects.pop()
+    srv.deleted.push({ id: archived, name: "Calendar", daysLeft: 30 })
+    await projectsPage.advance(61_000)
+    await projectsPage.shows("Calendar restored")
+    visibility.mockReturnValue("visible")
+    document.dispatchEvent(new Event("visibilitychange"))
+    await projectsPage.advance(1_000)
+    assert.notInclude(document.body.textContent ?? "", "Deleted (1)")
+    network.mockReturnValue(true)
+    window.dispatchEvent(new Event("online"))
+    window.dispatchEvent(new Event("focus"))
+    await projectsPage.advance(1_000)
+    await clickButton("Deleted (1)")
+    await projectsPage.shows("30d left")
+    await vi.waitFor(() => assert.notInclude(document.body.textContent ?? "", "Calendar restored"))
+    srv.revokeTrash()
+    window.dispatchEvent(new Event("pageshow"))
+    await projectsPage.advance(1_000)
+    await vi.waitFor(() => assert.notInclude(document.body.textContent ?? "", "Deleted (1)"))
+    assert.notInclude(document.body.textContent ?? "", "Calendar")
+  } finally {
+    visibility.mockRestore()
+    network.mockRestore()
+  }
   await projectsPage.close()
 
   const page = mountRealApp(`/${srv.orgId}/${projectId}/chat/${threadId}`, srv.baseUrl)

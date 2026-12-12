@@ -58,3 +58,64 @@ export async function requestPasskeyRegistration(options: PublicKeyCredentialCre
 
 export const openBodyReader = (response: Response): ReadableStreamDefaultReader<Uint8Array> | undefined =>
   response.body?.getReader()
+
+const themeKey = "slop.theme"
+const subscribers = new Set<() => void>()
+let current: "system" | "light" | "dark" = "system"
+
+export const deviceTheme = () => current
+
+function applyTheme(value: unknown) {
+  current = value === "dark" || value === "light" ? value : "system"
+  const classes = document.documentElement.classList
+  classes.toggle("dark", current === "dark")
+  classes.toggle("light", current === "light")
+  for (const notify of subscribers) notify()
+}
+
+export function observeTheme(notify: () => void) {
+  subscribers.add(notify)
+  return () => { subscribers.delete(notify) }
+}
+
+export function initializeTheme() {
+  try {
+    const store = window.localStorage
+    applyTheme(store.getItem(themeKey))
+    window.addEventListener("storage", (event) => {
+      if ((event.key === themeKey || event.key === null) && event.storageArea === store) applyTheme(event.newValue)
+    })
+  } catch {
+    applyTheme("system")
+  }
+}
+
+export function setDeviceTheme(value: string) {
+  applyTheme(value)
+  try {
+    if (current === "system") window.localStorage.removeItem(themeKey)
+    else window.localStorage.setItem(themeKey, current)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export const pageAvailable = () => !isBrowserOffline() && (typeof document === "undefined" || document.visibilityState !== "hidden")
+
+export function observePageResume(refresh: () => void) {
+  if (typeof window === "undefined" || typeof document === "undefined") return
+  const resume = () => {
+    if (pageAvailable()) refresh()
+  }
+  document.addEventListener("visibilitychange", resume)
+  window.addEventListener("pageshow", resume)
+  window.addEventListener("online", resume)
+  window.addEventListener("focus", resume)
+  return () => {
+    document.removeEventListener("visibilitychange", resume)
+    window.removeEventListener("pageshow", resume)
+    window.removeEventListener("online", resume)
+    window.removeEventListener("focus", resume)
+  }
+}

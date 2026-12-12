@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"
 import { type Frame, ids, type OrgId } from "@vc/kit"
 import { type ListRef, Lists, type ProjectRow } from "./frames.vibe"
-import { defaultFetch, openBodyReader } from "./shell/browser.ts"
+import { defaultFetch, observePageResume, openBodyReader, pageAvailable } from "./shell/browser.ts"
 import { notifyInvalidation, subscribeInvalidation } from "./transport.vibe"
 
 export interface HttpListsOptions {
@@ -34,6 +34,12 @@ export function clearSeededProjects() {
   seededProjectsByOrg.clear()
 }
 
+export function forgetSeededProject(org: OrgId, project: string) {
+  const remaining = seededProjectsByOrg.get(org)?.filter((item) => item.id !== project)
+  if (remaining?.length) seededProjectsByOrg.set(org, remaining)
+  else seededProjectsByOrg.delete(org)
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
 
@@ -62,6 +68,7 @@ const flattenItem = (raw: unknown): Record<string, unknown> => {
 }
 
 const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Record<string, unknown> => {
+  if (kind === "deleted") return { deleted: items }
   if (kind === "projects") {
     return {
       projects: items.map((entry) => {
@@ -145,6 +152,7 @@ export function listUrl(baseUrl: string, list: ListRef): string {
   const params = new URLSearchParams()
   switch (list.kind) {
     case "projects":
+    case "deleted":
       params.set("org", list.org)
       break
     case "running":
@@ -189,6 +197,7 @@ const matchesInvalidation = (list: ListRef, topic: string): boolean => {
   if (topic.startsWith("tool:")) {
     const tool = topic.slice(5)
     if (list.kind === "projects") return tool.startsWith("projects_") || tool.startsWith("chat_")
+    if (list.kind === "deleted") return tool === "projects_remove" || tool === "projects_restore"
     if (list.kind === "threads") return tool.startsWith("chat_")
     if (list.kind === "running") return tool.startsWith("chat_") || tool.startsWith("containers_") || tool.startsWith("swarm_")
     if (list.kind === "waiting") return tool.startsWith("chat_") || tool.startsWith("approvals_") || tool.startsWith("hosting_")
@@ -196,7 +205,7 @@ const matchesInvalidation = (list: ListRef, topic: string): boolean => {
   }
   if (topic.startsWith("watch:")) {
     const sub = topic.slice(6)
-    if (list.kind === "projects") return sub.startsWith(`project:${list.org}/`) && sub.includes("/projects/")
+    if (list.kind === "projects" || list.kind === "deleted") return sub.startsWith(`project:${list.org}/`) && sub.includes("/projects/")
     if (list.kind === "threads") return sub.startsWith(`thread:${list.org}/${list.project}/`) && sub.includes("/chat/")
     if (list.kind === "running") {
       return sub.startsWith(`thread:${list.org}/${list.project}/`)
@@ -235,25 +244,38 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
         let sseController: AbortController | undefined
         const url = listUrl(baseUrl, list)
         const trigger = try Queue.sliding<void>(1)
+        const projectList = list.kind === "projects" || list.kind === "deleted"
+        const ready = () => !closed && (!projectList || pageAvailable())
+        const unsubscribePage = projectList ? try Effect.orDie(Effect.try(() => observePageResume(() => Queue.offerUnsafe(trigger, undefined)))) : undefined
+
+        const refuse = effect {
+          closed = true
+          if (list.kind === "projects") seededProjectsByOrg.delete(list.org)
+          try Queue.fail(queue, { kind: "Forbidden" as const })
+        }
 
         const emit = (frame: Frame) => effect {
           lastFrame = frame
           try Queue.offer(queue, applySeededProjects(list, frame))
         }
 
+        const read = Effect.timeout(Effect.tryPromise(async (signal) => {
+          const response = await fetcher(url, { method: "GET", credentials: "include", cache: "no-store", headers: { accept: "application/json" }, signal })
+          const payload: unknown = response.ok ? await response.json() : undefined
+          return { status: response.status, payload }
+        }), "15 seconds")
+
         const load = effect {
-          for (let attempt = 0; attempt < 3 && !closed; attempt += 1) {
-            const response = Effect.tryPromise({
-              try: () => fetcher(url, { method: "GET", credentials: "include", headers: { accept: "application/json" } }),
-              catch: () => "network" as const,
-            }) catch () => "network" as const
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            if (!ready()) return
+            const response = read catch () => undefined
             if (closed) return
-            if (response === "network") {
+            if (!response || response.status >= 500 || response.status === 429) {
               if (attempt < 2) try Effect.sleep(Duration.millis(250 * (2 ** attempt)))
               continue
             }
             if (response.status === 401 || response.status === 403) {
-              try Queue.fail(queue, { kind: "Forbidden" as const })
+              try refuse
               return
             }
             if (response.status === 404 && list.kind === "threads") {
@@ -261,19 +283,16 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
               try emit({ seq, state: emptyListState(list.kind) })
               return
             }
-            if (response.status >= 500 || response.status === 429) {
-              if (attempt < 2) try Effect.sleep(Duration.millis(250 * (2 ** attempt)))
-              continue
-            }
-            if (!response.ok) return
-            const payload = Effect.tryPromise({
-              try: () => response.json(),
-              catch: () => undefined,
-            }) catch () => undefined
-            if (closed || payload === undefined) return
+            const { payload } = response
+            if (payload === undefined) break
+            if (list.kind === "deleted" && (!isRecord(payload) || payload.kind !== "deleted" || payload.org !== list.org || !Array.isArray(payload.items))) break
             seq += 1
             try emit(normalizeListEnvelope(list.kind, payload, seq))
             return
+          }
+          if (!closed && list.kind === "deleted") {
+            seq += 1
+            try emit({ seq, state: { unavailable: true } })
           }
         }
 
@@ -309,7 +328,11 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 try Effect.sleep(Duration.millis(Math.min(8_000, 500 * (2 ** attempt))))
                 continue
               }
-              if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) break
+              if (res.status === 401 || res.status === 403) {
+                if (projectList) try refuse
+                break
+              }
+              if (res.status === 400 || res.status === 404) break
               const reader = Effect.try(() => openBodyReader(res)) catch () => undefined
               if (!res.ok || reader === undefined) {
                 attempt += 1
@@ -317,7 +340,8 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 try Effect.sleep(Duration.millis(Math.min(8_000, 500 * (2 ** attempt))))
                 continue
               }
-              attempt = 0
+              if (projectList && attempt === 1) Queue.offerUnsafe(trigger, undefined)
+              if (!projectList) attempt = 0
               const decoder = new TextDecoder()
               let buffer = ""
               let stopped = false
@@ -329,10 +353,12 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 buffer = blocks.pop() ?? ""
                 for (const block of blocks) {
                   if (block.includes("event: forbidden")) {
+                    if (projectList) try refuse
                     stopped = true
                     break
                   }
                   if (block.includes("event: list_invalidated")) {
+                    attempt = 0
                     Queue.offerUnsafe(trigger, undefined)
                   }
                 }
@@ -348,10 +374,12 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
         const fiber = try Effect.forkDetach(effect {
           try load
           while (!closed) {
-            try Queue.take(trigger)
+            if (projectList && ready()) try Effect.raceFirst(Queue.take(trigger), Effect.sleep("1 minute"))
+            else try Queue.take(trigger)
             if (closed) break
             try Effect.sleep(Duration.millis(120))
-            if (closed) break
+            if (!ready()) continue
+            try Queue.clear(trigger)
             try load
           }
         })
@@ -360,6 +388,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
           effect {
             closed = true
             unsub()
+            if (unsubscribePage) try Effect.orDie(Effect.try(unsubscribePage))
             sseController?.abort()
             try Queue.shutdown(trigger)
             try Fiber.interrupt(fiber)

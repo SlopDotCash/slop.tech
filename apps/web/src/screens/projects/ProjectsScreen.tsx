@@ -19,7 +19,7 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import { ids, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
+import { ids, type OrgId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
@@ -33,25 +33,26 @@ import { attempt } from "../../run.ts"
 import { may, walletActive } from "../../shell/may.ts"
 import { meterOf, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { callTool, notifyInvalidation } from "../../transport.vibe"
 
 const DeletedProject = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  daysLeft: Schema.Number,
+  id: Schema.String.check(Schema.makeFilter((id) => ids.parse("ProjectId", id) !== undefined)),
+  name: Schema.NonEmptyString,
+  daysLeft: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(30)),
 })
 
-const DeletedProjectsFrame = Schema.Struct({
-  deleted: Schema.Array(DeletedProject),
-})
+const DeletedProjectsFrame = Schema.Union([
+  Schema.Struct({ deleted: Schema.Array(DeletedProject) }),
+  Schema.Struct({ unavailable: Schema.Literal(true) }),
+])
+
+const restored = Schema.is(Schema.Struct({ phase: Schema.Literal("Active") }))
 
 type DeletedProjects = Schema.Schema.Type<typeof DeletedProjectsFrame>
 
 const deletedOf = (org: OrgId): Watch<DeletedProjects> => ({
   schema: DeletedProjectsFrame,
-  cell: { kind: "project", org, project: "deleted" as ProjectId },
-  area: "projects",
-  key: "deleted" as InstanceKey,
+  list: { kind: "deleted", org },
 })
 
 const statusOf = (project: ProjectRow, stopped: boolean): { readonly variant: "danger" | "warning" | "info" | "success" | "neutral"; readonly label: string } => {
@@ -67,10 +68,9 @@ interface NewProjectDialogProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly initialSource: CreateSource
-  readonly onCreated: (project: ProjectRow) => void
 }
 
-function NewProjectDialog({ where, pauseReason, open, onOpenChange, initialSource, onCreated }: NewProjectDialogProps) {
+function NewProjectDialog({ where, pauseReason, open, onOpenChange, initialSource }: NewProjectDialogProps) {
   const { toast } = useToast()
   const [source, setSource] = useState<CreateSource>(initialSource)
   const [name, setName] = useState("")
@@ -103,8 +103,6 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, initialSourc
       setError(outcome.message)
       return
     }
-    const created: ProjectRow = { id: outcome.id, name: outcome.name, running: 1, waiting: 0 }
-    onCreated(created)
     onOpenChange(false)
     toast({ title: `Started ${outcome.name}`, variant: "success" })
     navigate(
@@ -186,16 +184,15 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const canManage = may(role, "manage")
   const meter = valueOf(useFrame(where.runtime, may(role, "billing") ? meterOf(where.org) : undefined, "missing"))
   const waiting = valueOf(useFrame(where.runtime, waitingOf(where.org, where.viewer.id)))?.waiting ?? []
-  const deleted = valueOf(useFrame(where.runtime, canManage && !ids.parse("OrgId", where.org) ? deletedOf(where.org) : undefined, "missing"))?.deleted ?? []
+  const trash = useFrame(where.runtime, canManage ? deletedOf(where.org) : undefined, "missing")
+  const deleted = trash.kind === "value" && "deleted" in trash.value ? trash.value.deleted : []
   const [quickPrompt, setQuickPrompt] = useState(() => loadHomeDraft().prompt)
   const [quickAttachments, setQuickAttachments] = useState<ReadonlyArray<PromptAttachment>>(() => loadHomeDraft().attachments)
   const [quickBusy, setQuickBusy] = useState(false)
   const [modal, setModal] = useState<{ readonly open: boolean; readonly source: CreateSource }>({ open: false, source: "prompt" })
-  const [createdLocal, setCreatedLocal] = useState<ReadonlyArray<ProjectRow>>([])
-  const [restoredIds, setRestoredIds] = useState<ReadonlyArray<string>>([])
+  const [restoring, setRestoring] = useState<string>()
 
-  const baseProjects = where.projects ?? []
-  const projects = [...createdLocal.filter((c) => !baseProjects.some((p) => p.id === c.id)), ...baseProjects]
+  const projects = where.projects ?? []
   const stopped = meter?.stop?.stopped === true
   const capReached = meter !== undefined && meter.capCents > 0 && meter.spentCents >= meter.capCents
   const pauseReason = meter && !walletActive(meter) ? "The wallet is inactive. Check Billing before starting a new project."
@@ -229,7 +226,6 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     setQuickPrompt("")
     setQuickAttachments([])
     clearHomeDraft()
-    setCreatedLocal((prev) => [{ id: outcome.id, name: outcome.name, running: 1, waiting: 0 }, ...prev])
     toast({ title: `Started ${outcome.name}`, variant: "success" })
     navigate(
       to.chat(where.org, outcome.id),
@@ -241,19 +237,19 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     )
   }
 
-  const restoreProject = async (id: string, name: string) => {
-    const outcome = await attempt(where.runtime, callTool("projects_restore", { org: where.org, project: id }))
-    if (outcome.kind === "failed" || outcome.value.kind === "refused") {
+  const restoreProject = async ({ id, name }: typeof DeletedProject.Type) => {
+    if (!canManage || restoring) return
+    setRestoring(id)
+    const outcome = await attempt(where.runtime, callTool("projects_restore", { org: where.org, project: id }, ids.make("IdemKey")))
+    setRestoring(undefined)
+    if (outcome.kind !== "ok" || outcome.value.kind !== "done" || !restored(outcome.value.value)) {
       toast({ title: `Could not restore ${name}`, variant: "danger" })
       return
     }
-    setRestoredIds((prev) => [...prev, id])
-    setCreatedLocal((prev) => [{ id, name, running: 0, waiting: 0 }, ...prev])
     toast({ title: `Restored ${name}`, variant: "success" })
   }
 
   const sorted = [...projects].sort((a, b) => Number(b.waiting > 0) - Number(a.waiting > 0) || b.running - a.running)
-  const visibleDeleted = deleted.filter((d) => !restoredIds.includes(d.id))
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
@@ -390,17 +386,25 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
         </section>
       )}
 
-      {canManage && visibleDeleted.length > 0 ? (
-        <Disclosure summary={`Deleted (${visibleDeleted.length})`}>
+      {canManage && trash.kind === "failed" ? <Alert variant="warn">Deleted projects are unavailable. Reload to try again.</Alert> : null}
+      {canManage && trash.kind === "value" && "unavailable" in trash.value ? (
+        <Alert variant="warn">
+          Deleted projects are unavailable.{" "}
+          <Button size="sm" variant="outline" onClick={() => notifyInvalidation(`list:${where.org}:deleted`)}>Retry</Button>
+        </Alert>
+      ) : null}
+      {canManage && deleted.length > 0 ? (
+        <Disclosure summary={`Deleted (${deleted.length})`}>
+          <p className="text-sm text-muted-foreground">Restoring a project can bring its site back online and resume monthly fees.</p>
           <Card className="divide-y divide-border p-0">
-            {visibleDeleted.map((item) => (
+            {deleted.map((item) => (
               <div key={item.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="truncate font-medium">{item.name}</span>
                   <span className="text-xs text-muted-foreground">{item.daysLeft}d left</span>
                 </div>
-                <Button size="sm" variant="ghost" onClick={() => void restoreProject(item.id, item.name)}>
-                  Restore
+                <Button size="sm" variant="ghost" disabled={restoring !== undefined} onClick={() => void restoreProject(item)}>
+                  {restoring === item.id ? "Restoring…" : "Restore"}
                 </Button>
               </div>
             ))}
@@ -415,7 +419,6 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
         pauseReason={pauseReason}
         onOpenChange={(open) => setModal((prev) => ({ ...prev, open }))}
         initialSource={modal.source}
-        onCreated={(created) => setCreatedLocal((prev) => [created, ...prev])}
       />
     </div>
   )

@@ -1,4 +1,4 @@
-import { isReservedSlug, type ReservedSlug } from "@vc/kit"
+import { ids, isReservedSlug, type ReservedSlug } from "@vc/kit"
 
 export type Place =
   | "home" | "pricing" | "connect" | "start" | "signin" | "closed" | "review" | "approve"
@@ -247,4 +247,12 @@ export function canonical(url: Address, facts: AliasFacts = {}): string | undefi
   const landed = to === undefined ? url : addressOf(to)
   const settled = facts.home !== undefined && signinOnly(match(landed.pathname, landed.search)) ? facts.home : to
   return settled === `${url.pathname}${url.search}${url.hash}` ? undefined : settled
+}
+
+export function shipWeb(route: Route) {
+  const { org, project, target } = route.params
+  if (route.place !== "ship" || (target && target !== "web") || !org) return undefined
+  if (!ids.parse("OrgId", org) && !(org.length <= 40 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(org))) return undefined
+  const id = ids.parse("ProjectId", project)
+  return id ? { org, project: id } : undefined
 }

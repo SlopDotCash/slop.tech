@@ -1,12 +1,14 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"
-import type { CellRef, Evidence, Frame, OrgId, PersonId, ProjectId, SqlDriver } from "@vc/kit"
-import { ids } from "@vc/kit"
+import type { AreaModule, CellRef, Evidence, Frame, Job, OrgId, PersonId, ProjectId, SqlDriver } from "@vc/kit"
+import { Clock, ids } from "@vc/kit"
+import { canRestore, parseProject, retentionDays } from "@vc/projects"
 import type { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { acting, permits } from "./edge.auth.vibe"
 
 export const listKinds = [
   "projects",
+  "deleted",
   "threads",
   "running",
   "waiting",
@@ -39,7 +41,15 @@ export type ListProjectionUpdate =
       readonly updatedAt: number
       readonly data?: Record<string, unknown>
     }
-  | { readonly kind: "projects"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly seq: number; readonly updatedAt: number }
+  | {
+      readonly kind: "projects"
+      readonly op: "delete"
+      readonly orgId: OrgId
+      readonly projectId: ProjectId
+      readonly seq: number
+      readonly updatedAt: number
+      readonly removal?: { readonly phase: "Deleted"; readonly name: string; readonly daysLeft: number } | { readonly phase: "Purged" }
+    }
   | {
       readonly kind: "threads"
       readonly op: "upsert"
@@ -198,6 +208,7 @@ export interface ListsStore {
     readonly cell?: string
     readonly limit: number
     readonly offset: number
+    readonly now?: number
   }) => Promise<ReadonlyArray<Record<string, unknown>>>
   readonly subscribe: (scope: string, kind: ListKind) => Stream.Stream<ListInvalidation>
 }
@@ -250,18 +261,24 @@ function decodeRow(row: Record<string, unknown>): Record<string, unknown> {
   return { ...rest, data }
 }
 
+const dayMs = 86_400_000
+
 async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate) {
   const jsonOf = (data?: Record<string, unknown>) => JSON.stringify(data ?? {})
   if (update.kind === "projects") {
     if (!Number.isSafeInteger(update.seq) || update.seq < 0) return
     if (update.op === "delete" || /^(deleted|purged|absent)$/i.test(update.status)) {
+      const removal = update.op === "delete" ? update.removal : undefined
+      const restorable = removal?.phase === "Deleted" ? removal : undefined
       await db.prepare(
         `INSERT INTO lists_projects (org_id, project_id, name, slug, status, seq, updated_at, data_json)
-         VALUES (?, ?, '', '', 'Deleted', ?, ?, '{}')
-         ON CONFLICT (org_id, project_id) DO UPDATE SET name = '', slug = '', status = 'Deleted',
-           seq = excluded.seq, updated_at = excluded.updated_at, data_json = '{}'
-         WHERE excluded.seq > lists_projects.seq`,
-      ).bind(update.orgId, update.projectId, update.seq, update.updatedAt).run()
+         VALUES (?, ?, ?, '', ?, ?, ?, ?)
+         ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, slug = '', status = excluded.status,
+           seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
+         WHERE excluded.seq > lists_projects.seq OR
+           (excluded.seq = lists_projects.seq AND lists_projects.status = 'Deleted' AND lists_projects.name = '' AND excluded.name <> '')`,
+      ).bind(update.orgId, update.projectId, restorable?.name ?? "", removal?.phase ?? "Deleted", update.seq, update.updatedAt,
+        jsonOf(restorable ? { daysLeft: restorable.daysLeft } : undefined)).run()
       return
     }
     await db.prepare(
@@ -271,7 +288,7 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
          '$.waiting', (SELECT COUNT(*) FROM lists_waiting WHERE org_id = ? AND project_id = ?)))
        ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, slug = excluded.slug,
          status = excluded.status, seq = excluded.seq, updated_at = MAX(lists_projects.updated_at, excluded.updated_at),
-         data_json = json_patch(lists_projects.data_json, excluded.data_json)
+         data_json = CASE WHEN lists_projects.status = 'Deleted' THEN excluded.data_json ELSE json_patch(lists_projects.data_json, excluded.data_json) END
        WHERE excluded.seq > lists_projects.seq`,
     ).bind(update.orgId, update.projectId, update.name, update.slug, update.status, update.seq, update.updatedAt, jsonOf(update.data),
       update.orgId, update.projectId, update.orgId, update.projectId).run()
@@ -382,6 +399,7 @@ async function queryListRows(
   cell: string | undefined,
   limit: number,
   offset: number,
+  now: number,
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
   if (kind === "orphans") {
     const stmt = orgId !== undefined
@@ -442,6 +460,17 @@ async function queryListRows(
     return (await stmt.all()).results.map(decodeRow)
   }
   if (orgId === undefined) return []
+  if (kind === "deleted") {
+    const res = await db.prepare(
+      `SELECT id, name, daysLeft FROM (
+         SELECT project_id AS id, name, updated_at,
+           json_extract(data_json, '$.daysLeft') - MAX(0, CAST((? - updated_at) / ? AS INTEGER)) AS daysLeft
+         FROM lists_projects WHERE org_id = ? AND status = 'Deleted' AND name <> ''
+           AND (? IS NULL OR project_id = ?) AND json_type(data_json, '$.daysLeft') = 'integer'
+       ) WHERE daysLeft BETWEEN 1 AND ? ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`,
+    ).bind(now, dayMs, orgId, projectId ?? null, projectId ?? null, retentionDays, limit, offset).all()
+    return res.results
+  }
   if (kind === "projects") {
     const res = await db.prepare("SELECT * FROM lists_projects WHERE org_id = ? AND lower(status) NOT IN ('deleted','purged','absent') ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()
     return res.results.map(decodeRow)
@@ -464,7 +493,10 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
   let schemaReady: Promise<void> | undefined = undefined
   const listeners = new Map<string, Set<(event: ListInvalidation) => void>>()
 
-  const ensureSchema = () => (schemaReady ??= ensureListsSchema(db))
+  const ensureSchema = () => (schemaReady ??= ensureListsSchema(db).catch((error: unknown) => {
+    schemaReady = undefined
+    return Promise.reject(error)
+  }))
 
   const notify = (event: ListInvalidation) => {
     const key = `${event.scope}:${event.kind}`
@@ -478,6 +510,7 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       await applyProjection(db, update)
       const updatedAt = update.kind === "activity" ? update.occurredAt : update.updatedAt
       notify({ kind: update.kind, scope: scopeOfUpdate(update), updatedAt })
+      if (update.kind === "projects") notify({ kind: "deleted", scope: update.orgId, updatedAt })
       if (update.kind === "waiting" && update.op === "upsert") {
         notify({ kind: "waiting", scope: update.requestedBy, updatedAt })
       }
@@ -492,9 +525,9 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       ).bind(updatedAt, orgId, projectId).run()
       notify({ kind: "projects", scope: orgId, updatedAt })
     },
-    query: async ({ kind, orgId, projectId, personId, cell, limit, offset }) => {
+    query: async ({ kind, orgId, projectId, personId, cell, limit, offset, now = Date.now() }) => {
       await ensureSchema()
-      return queryListRows(db, kind, orgId, projectId, personId, cell, limit, offset)
+      return queryListRows(db, kind, orgId, projectId, personId, cell, limit, offset, now)
     },
     subscribe: (scope, kind) => {
       const key = `${scope}:${kind}`
@@ -543,8 +576,17 @@ export interface ThreadListProjection {
   readonly data?: Record<string, unknown>
 }
 
-schema ProjectState { phase: "Active" | "Provisioning" | "Deleted" | "Purged"; name: string }
 schema ProjectMeta { name: string; prompt?: string }
+schema ProjectTimer { deleted: number }
+
+export function withProjectTimer(store: SqlDriver, key: string, frame: Frame): Frame {
+  if (frame.seq === 0 || parseProject(frame.state)?.phase !== "Deleted") return frame
+  const [row] = store.rows<{ readonly body: string }>(
+    "SELECT body FROM row WHERE area = '~kit' AND kind = 'timers' AND id = ?", JSON.stringify(["projects", key]),
+  )
+  const timer = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ProjectTimer))(row?.body))
+  return timer === undefined ? frame : { ...frame, rows: [frame.rows?.[0], timer] }
+}
 
 export function projectSnapshot(
   ref: Extract<CellRef, { kind: "project" }>,
@@ -552,13 +594,22 @@ export function projectSnapshot(
   updatedAt: number,
   origin?: string,
 ): Extract<ListProjectionUpdate, { kind: "projects" }> | undefined {
-  const state = Option.getOrUndefined(Schema.decodeUnknownOption(ProjectState)(frame.state))
-  if (!state || frame.seq <= 0) return undefined
+  const state = parseProject(frame.state)
+  if (!state || state.phase === "Absent" || frame.seq <= 0) return undefined
   const id = { kind: "projects" as const, orgId: ref.org, projectId: ref.project, seq: frame.seq, updatedAt }
-  if (state.phase === "Deleted" || state.phase === "Purged") return { ...id, op: "delete" }
+  if (state.phase === "Purged") return { ...id, op: "delete", removal: { phase: "Purged" } }
   const meta = Option.getOrUndefined(Schema.decodeUnknownOption(ProjectMeta)(frame.rows?.[0]))
+  const title = state.name.trim() || meta?.name.trim()
+  if (state.phase === "Deleted") {
+    if (!canRestore(state, "Owner")) return { ...id, op: "delete" }
+    const timer = Option.getOrUndefined(Schema.decodeUnknownOption(ProjectTimer)(frame.rows?.[1]))
+    return {
+      ...id, op: "delete", updatedAt: timer?.deleted ?? updatedAt,
+      removal: { phase: "Deleted", name: title || ref.project, daysLeft: retentionDays - state.daysDeleted },
+    }
+  }
   const prompt = meta?.prompt?.trim()
-  const name = state.name.trim() || meta?.name.trim() || prompt?.split(/\s+/).slice(0, 4).join(" ") || ref.project
+  const name = title || prompt?.split(/\s+/).slice(0, 4).join(" ") || ref.project
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "project"
   return {
     ...id, op: "upsert", name, slug, status: state.phase,
@@ -566,21 +617,39 @@ export function projectSnapshot(
   }
 }
 
-export effect function projectAfterPump(lists: ListsStore, store: SqlDriver, ref: CellRef, now: number) {
-  if (ref.kind === "project") {
-    const [row] = store.rows<{ readonly state: string; readonly seq: number; readonly body: string | null }>(
-      `SELECT m.state, m.seq, r.body FROM machine m
-       LEFT JOIN row r ON r.area = m.area AND r.kind = 'meta' AND r.id = m.key
-       WHERE m.area = 'projects' AND m.key = ?`, ref.project,
-    )
-    if (row === undefined) return
-    const state = Effect.try((): unknown => JSON.parse(row.state)) catch () => undefined
-    const body = row.body
-    const meta = body === null ? undefined : (Effect.try((): unknown => JSON.parse(body)) catch () => undefined)
-    const update = projectSnapshot(ref, { seq: row.seq, state, rows: [meta] }, now)
-    if (update) Effect.tryPromise(() => lists.project(update)) catch () => undefined
-    return
+export function projectListHosts(hosts: AreaModule<string>["hosts"], lists: ListsStore, store: SqlDriver) {
+  const projection: Job<unknown, unknown> = {
+    name: "list_projection",
+    when: () => true,
+    perform: (key, _accepted, _idem, { cell, lastAttempt }) => effect {
+      if (cell.kind !== "project" || String(key) !== cell.project) throw { retryable: false }
+      const [row] = store.rows<{ readonly state: string; readonly seq: number; readonly body: string | null; readonly at: number; readonly origin: string | null }>(
+        `SELECT m.state, m.seq, r.body, l.at, json_extract(c.event, '$.origin') AS origin FROM machine m
+         JOIN log l ON l.area = m.area AND l.key = m.key AND l.seq = m.seq
+         LEFT JOIN log c ON c.area = m.area AND c.key = m.key AND c.seq = 1
+         LEFT JOIN row r ON r.area = m.area AND r.kind = 'meta' AND r.id = m.key
+         WHERE m.area = 'projects' AND m.key = ?`, key,
+      )
+      if (!row) throw { retryable: false }
+      const state = try Effect.orDie(Effect.try((): unknown => JSON.parse(row.state)))
+      const meta = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ProjectMeta))(row.body))
+      const frame = withProjectTimer(store, key, { seq: row.seq, state, rows: [meta] })
+      const update = projectSnapshot(cell, frame, row.at, row.origin ?? undefined)
+      if (!update) throw { retryable: false }
+      const pending = Effect.tryPromise(() => lists.project(update)) catch () => true
+      if (!pending) return []
+      if (!lastAttempt) throw { retryable: true }
+      return { events: [], result: true }
+    },
+    complete: (_key, input, pending) => effect {
+      if (pending === true) return { kind: "accepted" as const, detail: undefined, next: { input, afterMs: 60_000 } }
+    },
   }
+  return hosts.map((host) => host.module === "projects" && host.cell === "project"
+    ? { ...host, jobs: [...host.jobs, projection] } : host)
+}
+
+export effect function projectAfterPump(lists: ListsStore, store: SqlDriver, ref: CellRef, now: number) {
   if (ref.kind === "thread") {
     const [mRow] = store.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'chat' and key = ?", ref.thread)
     if (mRow === undefined) return
@@ -761,6 +830,7 @@ export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org
   if (org === undefined) return false
   const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
   if (Option.isNone(who)) return false
+  if (kind === "deleted") return permits(who.value, "DeleteProject", "write")
   const needed = kind === "activity" ? "ReadRecord" : "Build"
   return permits(who.value, needed, "read")
 }
@@ -769,7 +839,7 @@ export effect function handleGetList(
   url: URL,
   evidence: Evidence,
   rawKind: string,
-): HttpServerResponse.HttpServerResponse!!(Cells) {
+): HttpServerResponse.HttpServerResponse!!(Cells | Clock) {
   if (!isListKind(rawKind)) return HttpServerResponse.jsonUnsafe({ error: `unknown list kind ${rawKind}` }, { status: 404 })
   const svc = try Effect.serviceOption(ListsService)
   if (Option.isNone(svc)) return HttpServerResponse.jsonUnsafe({ error: "lists read model is not configured" }, { status: 503 })
@@ -800,7 +870,8 @@ export effect function handleGetList(
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
-  const items = try promise(() => svc.value.store.query({ kind: rawKind, orgId: org, projectId: project, personId: person, cell: rawCell, limit, offset }))
+  const now = rawKind === "deleted" ? try (try Clock).now : undefined
+  const items = try promise(() => svc.value.store.query({ kind: rawKind, orgId: org, projectId: project, personId: person, cell: rawCell, limit, offset, now }))
   return HttpServerResponse.jsonUnsafe({
     kind: rawKind,
     ...(org !== undefined ? { org } : {}),

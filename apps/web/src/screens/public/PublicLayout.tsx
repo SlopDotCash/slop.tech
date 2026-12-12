@@ -1,5 +1,5 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"
-import { Button } from "@repo/ui"
+import { Button, EmptyState } from "@repo/ui"
 import type { ReactNode } from "react"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -29,7 +29,7 @@ export function PublicLayout({ place, signinMode, viewer, children }: PublicLayo
           <nav aria-label="Site" className="ml-auto flex items-center gap-3 text-sm whitespace-nowrap sm:gap-5 sm:text-base">
             <Button asChild size="sm">
               <Link to={home ?? "/signin?mode=in"} aria-current={home === undefined && place === "signin" && signinMode !== "join" ? "page" : undefined}>
-                {onboarding ? "Continue setup" : "Sign in"}
+                {home === undefined ? "Sign in" : onboarding ? "Continue setup" : "Open workspace"}
               </Link>
             </Button>
           </nav>
@@ -37,5 +37,16 @@ export function PublicLayout({ place, signinMode, viewer, children }: PublicLayo
       </header>
       <main className="flex-1 px-4 pt-6 pb-16">{children}</main>
     </div>
+  )
+}
+
+export function NotFound({ viewer }: { readonly viewer: Viewer | undefined }) {
+  return (
+    <>
+      <h1 className="sr-only">Not found</h1>
+      <EmptyState title="Not found">
+        <Link to={viewer ? to.home(viewer) : "/"}>{viewer ? "Your projects" : "Home"}</Link>
+      </EmptyState>
+    </>
   )
 }

@@ -1,6 +1,7 @@
 {
   "name": "slop.tech",
   "short_name": "slop.tech",
+  "id": "/",
   "description": "Build, ship, and run apps from any coding agent.",
   "start_url": "/",
   "scope": "/",
@@ -12,7 +13,7 @@
       "src": "/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }

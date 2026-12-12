@@ -1,4 +1,5 @@
 export { projects, projectsMachine } from "./area.vibe";
+export { canRestore, parseState as parseProject, retentionDays } from "../gen/projects.ts";
 export {
   ProjectsProvider,
   buildProjectExportFiles,
