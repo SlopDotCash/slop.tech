@@ -355,7 +355,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       enabled && publicationTarget && (operation === "infrastructure" || (endpoints.llm && secrets.LLM_API_KEY?.trim()))
         ? admit(cell, operation, person, owner, localMerge)
         : Effect.succeed("unavailable" as const), attachmentReader(env?.STORAGE), builds)
-    const native = nativeBuilds(env?.STORAGE, wired.inputs)
+    const native = nativeBuilds(env?.STORAGE, wired.inputs, workCells)
     const admitGeneration = generationAdmission(workCells)
     let active = areas.map((area) => {
       if (area.name === "swarm") return swarmWithAdmission(admitGeneration)

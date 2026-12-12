@@ -148,7 +148,8 @@ schema BillingPauseMsg {
   paused: boolean
 }
 
-schema RunnerLaunch { source: string; started: number; revision: CheckedRevision; appId: string; version: Version; sealed?: string; job?: string }
+schema RunnerLaunch { source: string; started: number; revision: CheckedRevision; appId: string; version: Version; sealed?: string; job?: string; cancel?: boolean }
+schema HaltedRunner { halted: true; job?: string }
 schema ReleaseRequest { source: string; jobId: string; appId: string; version: Version; file: NativeArtifact; sealed?: string; receipt?: string }
 schema Published { artifactKey: string; downloadUrl: string; feedUrl: string }
 schema ProviderFailure { failure: string }
@@ -360,6 +361,7 @@ function approval(meta: TargetMetadata, input: SubmitForReviewInput | PublishDow
 }
 
 export interface NativeBuildConfig extends NativeServices {
+  readonly admit?: (org: OrgId, project: ProjectId, action: "start" | "continue") => boolean!!
   readonly checked: (org: OrgId, project: ProjectId) => (typeof CheckedRevision.Type | undefined)!!CellStore
   readonly vault: SigningVault
   readonly saveOrgKey?: (org: OrgId, platform: Platform, sealed: string) => Promise<void>
@@ -378,6 +380,21 @@ effect function currentSource(meta: TargetMetadata, config?: NativeBuildConfig) 
 }
 
 type BuildsJob = Job<Event, StoreTarget, BuildsProviders>
+
+function admitted(config: NativeBuildConfig | undefined, cell: Extract<CellRef, { kind: "project" }>, action: "start" | "continue") {
+  return config?.admit?.(cell.org, cell.project, action) ?? Effect.succeed(true)
+}
+
+effect function cancelRunner(platform: Platform, id: string) {
+  const providers = try BuildsProviders
+  providers.cancelRunnerJob(platform, id) catch effect (err) => {
+    if (err.status !== 404) throw err
+  }
+}
+
+function currentLaunch(current: StoreTarget, launch: RunnerLaunch) {
+  return current.started === launch.started && (current.build === "Building" || current.build === "Signing")
+}
 
 function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
   const vault = config?.vault
@@ -427,16 +444,28 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
       },
       perform: (key, accepted, idem, { cell, input, currentState, lastAttempt }) => effect {
         const launch = try orDie(Schema.decodeUnknownEffect(RunnerLaunch)(input))
-        const current = try orDie(decodeState(try currentState))
-        if (cell.kind !== "project" || launch.source !== cellName(cell) || current.started !== launch.started ||
-            (current.build !== "Building" && current.build !== "Signing")) return []
+        if (cell.kind !== "project" || launch.source !== cellName(cell)) return []
+        if (launch.cancel && launch.job) {
+          try cancelRunner(accepted.platform, launch.job)
+          return []
+        }
+        if (!currentLaunch(try orDie(decodeState(try currentState)), launch)) return []
         const providers = try BuildsProviders
-        const task = launch.job ? providers.getRunnerJob(accepted.platform, launch.job) : providers.submitRunnerJob({
-          target: accepted.platform, source: launch.revision,
-          clientReference: JSON.stringify({ source: launch.source, key }), appId: launch.appId,
-          version: launch.version, build: launch.started, unsigned: accepted.unsigned,
-          key: leaseSigningKey(vault, cell.org, accepted.platform, launch.sealed), idempotencyKey: idem,
-        })
+        const task = effect {
+          if (launch.job) {
+            if (!(try admitted(config, cell, "continue"))) return { halted: true }
+            return try providers.getRunnerJob(accepted.platform, launch.job)
+          }
+          const files = try providers.checkedFiles(launch.revision)
+          if (!(try admitted(config, cell, "start")) || !currentLaunch(try orDie(decodeState(try currentState)), launch)) return { halted: true }
+          const job = try providers.submitRunnerJob({
+            target: accepted.platform, source: launch.revision, files,
+            clientReference: JSON.stringify({ source: launch.source, key }), appId: launch.appId,
+            version: launch.version, build: launch.started, unsigned: accepted.unsigned,
+            key: leaseSigningKey(vault, cell.org, accepted.platform, launch.sealed), idempotencyKey: idem,
+          })
+          return (try admitted(config, cell, "continue")) ? job : { halted: true, job: job.id }
+        }
         const result = task catch effect (err) => {
           if (err.retryable && !lastAttempt) throw err
           return { failure: err.message }
@@ -447,11 +476,24 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         const launch = try orDie(Schema.decodeUnknownEffect(RunnerLaunch)(input))
         const cell = parseCellName(launch.source)
         const current = try readBuildsState(key)
-        if (cell?.kind !== "project" || current.started !== launch.started ||
-            (current.build !== "Building" && current.build !== "Signing")) return { kind: "stale" as const }
+        if (cell?.kind !== "project") return { kind: "stale" as const }
+        const job = Option.getOrUndefined(Schema.decodeUnknownOption(NativeJob)(result))
+        const halted = Option.getOrUndefined(Schema.decodeUnknownOption(HaltedRunner)(result))
+        if (!currentLaunch(current, launch)) {
+          const late = halted?.job ?? job?.id
+          if (launch.job || !late) return { kind: "stale" as const }
+          return { kind: "accepted" as const, detail: undefined,
+            next: { afterMs: 1, input: { ...launch, job: late, cancel: true, sealed: undefined } } }
+        }
         const store = try CellStore
         const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
-        const job = Option.getOrUndefined(Schema.decodeUnknownOption(NativeJob)(result))
+        if (halted) {
+          if (halted.job) {
+            meta.activeJobId = halted.job
+            buildsVault.persistTarget(store, meta)
+          }
+          return { kind: "accepted" as const, detail: undefined, events: [{ type: "stopBuild" as const }] }
+        }
         if (!job) {
           meta.failure = failureOf(result) ?? "Missing build receipt."
           buildsVault.persistTarget(store, meta)
@@ -479,13 +521,8 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         buildsVault.persistTarget(store, meta)
         return { kind: "run" as const, input: id }
       },
-      perform: (_key, _accepted, _idem, { input }) => effect {
-        if (typeof input !== "string" || !input) return []
-        const providers = try BuildsProviders
-        providers.cancelRunnerJob(_accepted.platform, input) catch effect (err) => {
-          if (err.status === 404) return undefined
-          throw err
-        }
+      perform: (_key, accepted, _idem, { input }) => effect {
+        if (typeof input === "string" && input) try cancelRunner(accepted.platform, input)
         return []
       },
     },
@@ -515,7 +552,7 @@ function rememberReceipt(meta: TargetMetadata, state: StoreTarget, receipt: Nati
   meta.failure = undefined
 }
 
-function releaseJobs(vault?: SigningVault): ReadonlyArray<BuildsJob> {
+function releaseJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
   return [
     {
       name: "submitStore",
@@ -544,8 +581,8 @@ function releaseJobs(vault?: SigningVault): ReadonlyArray<BuildsJob> {
             current.submissions !== accepted.submissions + (current.sending ? 0 : 1) ||
             (!current.sending && current.submission !== "Submitted" && current.submission !== "InReview")) return []
         const providers = try BuildsProviders
-        if (request.sealed) {
-          const leased = leaseSigningKey(vault, cell.org, accepted.platform, request.sealed)
+        if (request.sealed && (try admitted(config, cell, "continue"))) {
+          const leased = leaseSigningKey(config?.vault, cell.org, accepted.platform, request.sealed)
           if (!leased) return { result: { absent: true, failure: "Signing key unavailable." }, events: [] }
           const sent = providers.submitStore(request.jobId, {
             name: request.file.name, sha256: request.file.sha256, version: request.version,
@@ -600,6 +637,9 @@ function releaseJobs(vault?: SigningVault): ReadonlyArray<BuildsJob> {
       perform: (_key, accepted, _idem, { cell, input, lastAttempt }) => effect {
         if (cell.kind !== "project") return []
         const request = try orDie(Schema.decodeUnknownEffect(ReleaseRequest)(input))
+        if (request.source !== cellName(cell) || !(try admitted(config, cell, "continue"))) {
+          return { events: [], result: { failure: "Download publication stopped because the workspace is inactive." } }
+        }
         const providers = try BuildsProviders
         const result = providers.publishDesktopFeed(request.jobId, {
           prefix: cell.org + "/" + cell.project + "/" + accepted.platform.toLowerCase(),
@@ -634,7 +674,7 @@ function releaseJobs(vault?: SigningVault): ReadonlyArray<BuildsJob> {
   ]
 }
 
-const deviceJobs: ReadonlyArray<BuildsJob> = [
+const deviceJobs = (config?: NativeBuildConfig): ReadonlyArray<BuildsJob> => [
   {
     name: "launchDevice",
     when: (_accepted, event) => event.type === "openDevice",
@@ -645,10 +685,11 @@ const deviceJobs: ReadonlyArray<BuildsJob> = [
       const input = { source: cellName(cell), ...target }
       return { kind: "run" as const, input }
     },
-    perform: (key, accepted, idem, { input, lastAttempt }) => effect {
+    perform: (key, accepted, idem, { cell, input, lastAttempt }) => effect {
       const request = Schema.decodeUnknownOption(DeviceRequest)(input)
       const unavailable = [{ type: "deviceReady" as const, ready: false }]
-      if (Option.isNone(request)) return unavailable
+      if (Option.isNone(request) || cell.kind !== "project" || request.value.source !== cellName(cell) ||
+          !(try admitted(config, cell, "start"))) return unavailable
       const { source, job, artifact, url } = request.value
       const providers = try BuildsProviders
       const target = runnerTargetOf(accepted.platform)
@@ -660,7 +701,7 @@ const deviceJobs: ReadonlyArray<BuildsJob> = [
         if (err.retryable && !lastAttempt) throw err
         return undefined
       }
-      return live === undefined ? unavailable : { events: [{ type: "deviceReady" as const, ready: true }], result: live }
+      return live === undefined ? unavailable : { events: [{ type: "deviceReady" as const, ready: try admitted(config, cell, "start") }], result: live }
     },
     complete: (key, input, result) => effect {
       const request = try orDie(Schema.decodeUnknownEffect(DeviceRequest)(input))
@@ -678,11 +719,12 @@ const deviceJobs: ReadonlyArray<BuildsJob> = [
   {
     name: "closeDevice",
     when: (accepted, event) => event.type === "endRun" || (event.type === "elapse" && accepted.device === "Closing") ||
-      (event.type === "deviceReady" && event.ready && accepted.device === "Unavailable"),
+      (event.type === "deviceReady" && accepted.device === "Unavailable"),
     prepare: ({ cell, key, detail, event }) => effect {
       if (cell.kind !== "project") return { kind: "skip" as const }
       const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
       const id = meta.activeDeviceSessionId ?? ""
+      if (event.type === "deviceReady" && !id) return { kind: "skip" as const }
       const intervals = event.type === "deviceReady" ? [] : try deviceIntervals(key, event)
       const receipt = Option.getOrUndefined(Schema.decodeUnknownOption(FinishedDevice)(detail))
       return { kind: "run" as const, input: { source: cellName(cell), id, intervals, receipt } }
@@ -999,7 +1041,7 @@ export function buildsWithSource(config?: NativeBuildConfig): AreaModule<"builds
         self: staffActor,
         reads: () => "Build",
         clock: clockStep,
-        jobs: [...runnerJobs(config), ...releaseJobs(config?.vault), ...deviceJobs],
+        jobs: [...runnerJobs(config), ...releaseJobs(config), ...deviceJobs(config)],
       }),
     ],
     tools: buildTools(config),

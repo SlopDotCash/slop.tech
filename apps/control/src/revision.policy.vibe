@@ -19,7 +19,7 @@ schema Wallet {
 
 schema Access { phase: string; suspended: boolean }
 schema Timers { trial?: number; empty?: number }
-schema Policy { stopAt: number | null; paused: boolean; funded: boolean }
+schema Policy { stopAt: number | null; paused: boolean; funded: boolean; halted?: boolean }
 schema Delivery { stopped: boolean; paused: boolean }
 schema Funding { stopped: boolean; funded: boolean }
 const Enrollment = Schema.Struct({ seq: Schema.Int, stop_at: Schema.NullOr(Schema.Int), funded: Schema.Literals([0, 1]), paused: Schema.Literals([0, 1]) })
@@ -27,7 +27,8 @@ const hour = 3_600_000
 const policyJob = "dispatch_production_policy"
 const hostingWires = new Set(["billingPauseHostingBuilds", "billingResumeHostingBuilds", "billingStopHostingProd", "billingRestartHostingProd"])
 const fundingWires = new Set(["billingEmptyWalletProjects", "billingFillWalletProjects", "billingStopProdProjects"])
-const policyWires = new Set([...hostingWires, ...fundingWires, "billingPauseChecks"])
+const nativeWires = new Set(["identityStopBuilds", "billingPauseBuilds"])
+const policyWires = new Set([...hostingWires, ...fundingWires, ...nativeWires, "billingPauseChecks"])
 
 function deadline(wallet: Wallet, store: SqlDriver, now: number) {
   if (!wallet.productionUp || wallet.dormantClosed) return 0
@@ -43,23 +44,24 @@ function policyOf(store: SqlDriver, now: number, area: string, key: string, acce
   const selected = area === "billing"
     ? Schema.decodeUnknownOption(Wallet)(accepted)
     : Schema.decodeUnknownOption(Schema.fromJsonString(Wallet))(held?.state)
-  if (Option.isNone(selected) || !selected.value.made) return undefined
   const [others] = store.rows<{ closed: number | null; suspended: number | null }>(`SELECT
     MAX(json_extract(state, '$.phase') IS NOT 'Active' OR COALESCE(json_type(state, '$.suspended'), '') NOT IN ('true','false')) AS closed,
     MAX(json_extract(state, '$.suspended') IS 1) AS suspended
     FROM machine WHERE area = 'identity' AND (? <> 'identity' OR key <> ?)`, area, key)
   const access = area === "identity" ? Option.getOrUndefined(Schema.decodeUnknownOption(Access)(accepted)) : undefined
   const closed = !!others?.closed || (area === "identity" && access?.phase !== "Active")
-  const paused = closed || !!others?.suspended || !!access?.suspended || selected.value.buildsPaused
+  const halted = closed || !!others?.suspended || !!access?.suspended
+  if (Option.isNone(selected) || !selected.value.made) return halted ? { stopAt: closed ? 0 : null, paused: true, funded: false, halted } : undefined
+  const paused = halted || selected.value.buildsPaused
   const funded = selected.value.balance + selected.value.included + selected.value.trialCredit > 0
-  return { stopAt: closed ? 0 : deadline(selected.value, store, now), paused, funded }
+  return { stopAt: closed ? 0 : deadline(selected.value, store, now), paused, funded, halted }
 }
 
 export effect function restorePolicy(db: D1DatabaseLike, org: string, store: SqlDriver, now: number) {
   const [sequence] = store.rows<{ body: string; prior: string | null }>(`SELECT c.body, p.body AS prior FROM row c
     LEFT JOIN row p ON p.area = 'dispatch' AND p.kind = 'policy' AND p.id = ''
     WHERE c.area = '~kit' AND c.kind = 'counter' AND c.id = 'outbox'
-    AND (json_type(p.body, '$.funded') IS NULL OR (json_extract(p.body, '$.stopAt') = 0 AND EXISTS (
+    AND (json_type(p.body, '$.halted') IS NULL OR (json_extract(p.body, '$.stopAt') = 0 AND EXISTS (
       SELECT 1 FROM machine WHERE area = 'identity' AND json_extract(state, '$.suspended') = 1)))`)
   if (!sequence) return
   const policy = policyOf(store, now, "", "", undefined)
@@ -139,16 +141,16 @@ function publishPolicy(db: D1DatabaseLike, courier: CourierShape, area: string):
     perform: (_key, _accepted, idem, { cell, input, now, lastAttempt }) => effect {
       const parsed = Schema.decodeUnknownOption(Policy)(input)
       if (cell.kind !== "org" || Option.isNone(parsed)) throw { retryable: false }
-      const { stopAt, paused, funded } = parsed.value
+      const { stopAt, paused, funded, halted } = parsed.value
       const seq = Number(idem.slice(idem.lastIndexOf(":") + 1))
       const targets = policyProjects(db, cell.org, seq, parsed.value) catch () => undefined
       let pending = targets === undefined
       const stopped = stopAt !== null && now >= stopAt
-      const send = (project: ProjectId, stream: "production" | "funding" | "checks", wire: string) => effect {
+      const send = (project: ProjectId, stream: "production" | "funding" | "checks" | "native", wire: string) => effect {
         const reply = courier.deliver({
           id: `${idem}:${stream}:${project}`, from: cell, to: { kind: "project", org: cell.org, project },
           key: (stream === "funding" ? String(project) : "") as InstanceKey,
-          cause: { cell, area: "billing", key: "" as InstanceKey, seq },
+          cause: { cell, area: wire === "identityStopBuilds" ? "identity" : "billing", key: "" as InstanceKey, seq },
           body: { kind: "wire", wire, msg: { stopped, paused, funded } },
         }) catch () => undefined
         if (!reply || reply.kind === "refused") pending = true
@@ -157,6 +159,7 @@ function publishPolicy(db: D1DatabaseLike, courier: CourierShape, area: string):
         try send(project, "production", stopped ? "billingStopHostingProd" : "billingRestartHostingProd")
       }
       for (const project of targets?.projects ?? []) {
+        if (halted !== undefined) try send(project, "native", halted ? "identityStopBuilds" : "billingPauseBuilds")
         try send(project, "funding", funded ? "billingFillWalletProjects" : "billingEmptyWalletProjects")
         try send(project, "checks", "billingPauseChecks")
       }
@@ -171,8 +174,8 @@ function publishPolicy(db: D1DatabaseLike, courier: CourierShape, area: string):
 
 schema ProjectPhase { phase: string }
 
-function validSource(cause: LogPosition, target: CellRef) {
-  return cause.area === "billing" && cause.cell.kind === "org" && target.kind === "project" &&
+function validSource(cause: LogPosition, target: CellRef, area = "billing") {
+  return cause.area === area && cause.cell.kind === "org" && target.kind === "project" &&
     cause.cell.org === target.org && cause.key === "" && Number.isSafeInteger(cause.seq) && cause.seq > 0
 }
 
@@ -221,7 +224,10 @@ function publishProjectPolicy(db: D1DatabaseLike): Job<unknown, unknown> {
       const policy = Option.getOrUndefined(Schema.decodeUnknownOption(Enrollment)(result))
       if (!policy) return
       const store = try CellStore
-      if (!policy.paused) advancePolicy(store, "checks", policy.seq)
+      if (!policy.paused) {
+        advancePolicy(store, "checks", policy.seq)
+        advancePolicy(store, "native", policy.seq)
+      }
       const events = fundingEvents(store, key, policy.seq, { funded: policy.funded === 1, stopped: policy.stop_at !== null && policy.stop_at <= now })
       return { kind: "accepted" as const, detail: undefined, events }
     },
@@ -241,6 +247,25 @@ export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1
         event: (msg: Funding, cause, key, target) => effect {
           if (!validSource(cause, target) || target.kind !== "project" || String(key) !== target.project) return []
           return fundingEvents(try CellStore, key, cause.seq, msg).map((event) => ({ event, detail: undefined }))
+        },
+      }),
+    }
+    if (area.name === "builds") return {
+      ...area,
+      accepts: area.accepts.map((rule) => !nativeWires.has(rule.wire.name) ? rule : {
+        ...rule, decode: Delivery,
+        event: (msg: Delivery, cause, key, target) => effect {
+          const halt = rule.wire.name === "identityStopBuilds"
+          if (key !== "" || !validSource(cause, target, halt ? "identity" : "billing")) return []
+          const store = try CellStore
+          if (!advancePolicy(store, "native", cause.seq)) return []
+          const targets = store.rows<{ readonly key: InstanceKey }>(`SELECT key FROM machine WHERE area = 'builds'
+            AND CASE WHEN ? THEN json_extract(state, '$.build') IN ('Building','Signing')
+                     ELSE json_extract(state, '$.paused') <> ? END`, Number(halt), Number(msg.paused))
+          const plan = rule.event(msg, cause, key, target)
+          const applied = Effect.isEffect(plan) ? try plan : plan
+          const events = "event" in applied ? [applied] : applied
+          return targets.flatMap((row) => events.map((event) => ({ ...event, key: row.key })))
         },
       }),
     }
