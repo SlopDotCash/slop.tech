@@ -586,8 +586,15 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       const replayed = await Effect.runPromise(Effect.provide(ChatProviders,
         makeChatProviders(buildKeys, endpoints, activeBuilds(mem.db, provider, git))))
       const first = { ...write, owner: rejoined.owner }
+      const snapshot = await Effect.runPromise(replayed.readWorkspace({ ...first, threadSha: published.sha }))
+      if (snapshot.kind !== "ready") throw new Error("Expected to read the published planner after editor cleanup")
+      assert.deepStrictEqual([snapshot.sha, snapshot.files["src/App.tsx"]], [published.sha, first.files[0]?.content])
       assert.deepStrictEqual(await Effect.runPromise(replayed.executeWorkspace(first)), published)
       assert.isFalse((await Effect.runPromise(replayed.executeWorkspace({ ...first, commitMessage: "Another operation" }))).pushed)
+      assert.isFalse((await Effect.runPromise(replayed.executeWorkspace({ ...first, baseSha: null }))).pushed)
+      assert.isFalse((await Effect.runPromise(replayed.executeWorkspace({
+        ...first, context: { format: "slop.tech/1", requirements: "A weekly planner" },
+      }))).pushed)
       const merge = {
         org: first.org, project, thread, branch: first.branch, owner: rejoined.owner, operationId: ids.make("IdemKey"),
         canPublish: Effect.succeed(true), sha: published.sha,
