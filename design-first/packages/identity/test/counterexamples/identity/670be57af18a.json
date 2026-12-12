@@ -1,0 +1,15 @@
+{
+  "origin": "journey \"Story: Work as a team\" / \"Every person gets their own space at their first sign-in, which holds only them, and anyone signed in makes a team\"",
+  "seed": 1,
+  "trace": [
+    [
+      "org-a",
+      {
+        "type": "makeSpace",
+        "space": "Own",
+        "name": "",
+        "by": "Outsider"
+      }
+    ]
+  ]
+}

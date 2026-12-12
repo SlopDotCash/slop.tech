@@ -1,0 +1,261 @@
+// spec/design/index.md, "Story: Change the design and its stories together"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Undo, redo and restore"; spec/design/index.md, "Story: Comment on an element"
+import { assert, it } from "@effect/vitest"
+import { defineArea, ids } from "@vc/kit"
+import type { CellRef, Reply, Signal, WireInstance } from "@vc/kit"
+import { inCells } from "@vc/harness"
+import { startTwins } from "@vc/twins"
+import { acceptTurn, design, designKey } from "../src/index.ts"
+import type { DesignChange, DocumentView, Download, HistoryEntry, ScreenView, TurnMessage, VersionView } from "../src/index.ts"
+import { memberOf, runOf, visitorOf } from "./session.auth.vibe"
+
+const storyChange = `spec/design/index.md, "Story: Change the design and its stories together"`
+const storyDelete = `spec/design/index.md, "Story: Delete an element and its story follows"`
+const storyUndo = `spec/design/index.md, "Story: Undo, redo and restore"`
+const storyComment = `spec/design/index.md, "Story: Comment on an element"`
+const storyEdit = `spec/design/index.md, "Story: Edit the design by hand"`
+const storyWrite = `spec/design/index.md, "Story: Write a story by hand"`
+
+const turnWire: WireInstance & { readonly side: "Accept" } = {
+  name: "chatTurn", side: "Accept", from: "chat", after: [], to: "design", does: "applyTurn", as: "Chat", onRefused: "Drop",
+}
+
+const chat = defineArea({
+  name: "chat",
+  hosts: [],
+  tools: [],
+  emits: [],
+  accepts: [acceptTurn(turnWire)],
+  listens: [],
+  webhooks: [],
+  secrets: [],
+  providers: () => Layer.empty,
+})
+
+effect function same(actual: unknown, expected: unknown) {
+  try Effect.try(() => assert.deepStrictEqual(actual, expected))
+}
+
+effect function check(condition: boolean, message: string) {
+  try Effect.try(() => assert.isTrue(condition, message))
+}
+
+error UnexpectedReply { label: string }
+
+effect function done<T>(reply: Reply, label: string): T!unknown {
+  try check(reply.kind === "done", label)
+  if (reply.kind !== "done") throw new UnexpectedReply({ label })
+  return reply.value as T
+}
+
+function outline(view: DocumentView) {
+  return {
+    screens: view.doc.screens.map((s) => ({ id: s.id, name: s.name })),
+    elements: view.doc.elements,
+    stories: view.doc.stories,
+  }
+}
+
+const purposeBuy = "As a shopper I want to buy so that I own it"
+const purposePay = "As a shopper I want to pay so that it ships"
+
+const firstTurn: DesignChange = {
+  screens: [{
+    name: "Home",
+    html: `<main data-el="m"><h1 data-el="t">Shop</h1><button data-el="b" onclick="steal()">Buy</button><script>steal()</script></main>`,
+  }],
+  stories: [
+    { title: "Buy a thing", purpose: purposeBuy, behind: false, steps: [{ text: "Read the title", elements: ["t"] }, { text: "Tap Buy", elements: ["b"] }] },
+    { title: "Pay", purpose: purposePay, behind: false, steps: [{ text: "Tap Buy to pay", elements: ["b"] }] },
+  ],
+  removed: [],
+  comments: [],
+  summary: "Drew the shop",
+}
+
+const landed = {
+  screens: [{ id: 1, name: "Home" }],
+  elements: [{ id: 2, screen: 1, inside: [] }, { id: 3, screen: 1, inside: [2] }, { id: 4, screen: 1, inside: [2] }],
+  stories: [
+    { id: 5, title: "Buy a thing", purpose: purposeBuy, behind: false, steps: [{ id: 6, text: "Read the title", links: [3] }, { id: 7, text: "Tap Buy", links: [4] }] },
+    { id: 8, title: "Pay", purpose: purposePay, behind: false, steps: [{ id: 9, text: "Tap Buy to pay", links: [4] }] },
+  ],
+}
+
+const afterDelete = {
+  screens: [{ id: 1, name: "Home" }],
+  elements: [{ id: 2, screen: 1, inside: [] }, { id: 3, screen: 1, inside: [2] }],
+  stories: [{ id: 5, title: "Buy a thing", purpose: purposeBuy, behind: false, steps: [{ id: 6, text: "Read the title", links: [3] }] }],
+}
+
+function keeping(view: DocumentView, screen: ScreenView, html: string, comments: ReadonlyArray<number>, summary: string): DesignChange {
+  return {
+    screens: [{ id: screen.id, name: screen.name, html }],
+    stories: view.doc.stories.map((s) => ({
+      id: s.id, title: s.title, purpose: s.purpose, behind: s.behind,
+      steps: s.steps.map((p) => ({ id: p.id, text: p.text, elements: p.links.map(String) })),
+    })),
+    removed: [],
+    comments,
+    summary,
+  }
+}
+
+it.live(`A turn, a delete, undo, redo and restore move the design and its stories together (${storyChange}; ${storyEdit}; ${storyDelete}; ${storyWrite}; ${storyUndo}; ${storyComment})`, () => effect {
+  provide startTwins(["clock"]) {
+    const cells = try inCells([design, chat])
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const base = { org, project }
+    const member = cells.transport(memberOf(org))
+    const visitor = cells.transport(visitorOf(org, "Sam"))
+    const projectCell: CellRef = { kind: "project", org, project }
+    const threadCell: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
+    const runtime = try cells.at(projectCell)
+    let seq = 0
+    const turn = (message: TurnMessage) => effect {
+      seq += 1
+      const signal: Signal = {
+        id: `sig:chatTurn:${seq}`,
+        from: threadCell,
+        to: projectCell,
+        key: designKey,
+        body: { kind: "wire", wire: turnWire.name, msg: message },
+        cause: { cell: threadCell, area: "chat", key: designKey, seq },
+      }
+      try runtime.command({ kind: "signal", signal })
+    }
+    const read = (label: string) => effect {
+      return try done<DocumentView>(try member.tool("design_readDocument", base, ids.make("IdemKey")), label)
+    }
+    const screenOf = (label: string, screen = 1) => effect {
+      return try done<ScreenView>(try member.tool("design_readScreen", { ...base, screen }, ids.make("IdemKey")), label)
+    }
+    const act = (tool: string, input: object) => effect {
+      return try member.tool(tool, { ...base, ...input }, ids.make("IdemKey"))
+    }
+
+    try turn({ turn: 1, who: "Chat", base: 0, change: firstTurn })
+    const first = try read("after the first turn")
+    try same({ version: first.version, versions: first.versions, doc: outline(first) }, { version: 1, versions: 2, doc: landed })
+    const drawn = try screenOf("the drawn screen")
+    try same(drawn.elements.map((e) => [e.id, e.kind, e.words]), [[2, "text", ""], [3, "heading", "Shop"], [4, "button", "Buy"]])
+    try check(!drawn.html.includes("<script") && !drawn.html.includes("onclick"), "the stored page is sanitised")
+
+    const commented = try done<DocumentView>(try visitor.tool("design_comment", { ...base, element: 3, text: "Bigger title" }, ids.make("IdemKey")), "a visitor comments")
+    try same(commented.comments, [{ id: 1, element: 3, text: "Bigger title", author: "Sam", visitor: true, state: "Open", turn: 0 }])
+    const byRun = (cells.transport(runOf(org, project)).tool("design_comment", { ...base, element: 3, text: "From a build" }, ids.make("IdemKey")) |> Effect.map(%, (reply) => reply.kind === "done" ? "done" : reply)) catch (error) => error
+    try same(byRun, { kind: "Rejected", event: "comment" })
+
+    try turn({ turn: 2, who: "Chat", base: 1, change: { screens: [], stories: [], removed: [], comments: [], summary: "Dropped everything" } })
+    const refused = try read("after a turn that drops ids it did not name")
+    try same({ version: refused.version, versions: refused.versions, doc: outline(refused) }, { version: 1, versions: 2, doc: landed })
+
+    try turn({ turn: 3, who: "Chat", base: 1, change: keeping(first, drawn, drawn.html.replace(">Shop<", ">Shop now<"), [1], "Made the title bigger") })
+    const sent = try read("after the turn that sends the comment")
+    try same({ version: sent.version, versions: sent.versions, doc: outline(sent), comment: sent.comments[0]?.state, by: sent.comments[0]?.turn }, { version: 2, versions: 3, doc: landed, comment: "Done", by: 3 })
+    try same((try screenOf("the retitled screen")).elements[1]?.words, "Shop now")
+
+    const deleted = try done<DocumentView>(try member.tool("design_deleteElement", { ...base, element: 4 }, ids.make("IdemKey")), "delete the Buy button")
+    try same({ version: deleted.version, versions: deleted.versions, doc: outline(deleted) }, { version: 3, versions: 4, doc: afterDelete })
+    try check(!(try screenOf("the screen without Buy")).html.includes("Buy"), "the page loses the deleted button")
+
+    const stale = (act("design_undo", { expected: sent.version, versions: sent.versions }) |> Effect.map(%, () => "done")) catch (error) => error
+    try check(stale !== "done", "Undo cannot remove a change another editor made after the version shown")
+    const denied = (visitor.tool("design_download", { ...base, version: 2 }, ids.make("IdemKey")) |> Effect.map(%, () => "done")) catch (error) => error
+    try check(denied !== "done", "a shared viewer cannot export a historical design")
+    const copy = try done<Download>(try act("design_download", { version: 2 }), "download the design before deleting the button")
+    try same([copy.version, copy.doc, copy.screens[0]?.html, (try read("after download")).version], [2, sent.doc, (try done<VersionView>(try act("design_readVersion", { version: 2 }), "the second design")).screen?.html, 3])
+    const undone = try done<DocumentView>(try act("design_undo", { expected: deleted.version, versions: deleted.versions }), "undo the delete")
+    try same({ version: undone.version, versions: undone.versions, doc: outline(undone), redo: undone.redo?.why }, { version: 2, versions: 4, doc: landed, redo: "Deleted" })
+    const redone = try done<DocumentView>(try member.tool("design_redo", base, ids.make("IdemKey")), "redo the delete")
+    try same({ version: redone.version, doc: outline(redone) }, { version: 3, doc: afterDelete })
+    try done<DocumentView>(try member.tool("design_undo", base, ids.make("IdemKey")), "undo the delete again")
+    const restored = try done<DocumentView>(try member.tool("design_restore", { ...base, version: 3 }, ids.make("IdemKey")), "restore the delete")
+    try same({ version: restored.version, versions: restored.versions, doc: outline(restored), redo: restored.redo }, { version: 4, versions: 5, doc: afterDelete, redo: undefined })
+
+    const history = try done<ReadonlyArray<HistoryEntry>>(try member.tool("design_readHistory", base, ids.make("IdemKey")), "version history")
+    try same(history.map((h) => [h.version, h.why, h.shown]), [[4, "Restored", true], [3, "Deleted", false], [2, "Sent", false], [1, "Sent", false], [0, "Started", false]])
+    try same(history.slice(2, 4).map((h) => [h.who, h.note]), [["Chat", "Made the title bigger"], ["Chat", "Drew the shop"]])
+    const before = try done<VersionView>(try act("design_readVersion", { version: 2, screen: 1 }), "look at the version before the delete")
+    try same(before.screen?.elements.map((e) => [e.id, e.words]), [[2, ""], [3, "Shop now"], [4, "Buy"]])
+    const opened = try done<VersionView>(try act("design_readVersion", { version: 2 }), "open the version before the delete on its first screen")
+    try same({ screens: opened.doc.screens.map((s) => s.id), screen: opened.screen?.id }, { screens: [1], screen: 1 })
+    const sameAgain = (act("design_restore", { version: 3 }) |> Effect.map(%, () => "done")) catch (error) => error
+    try same(sameAgain, { kind: "Rejected", event: "restore" })
+    try check(history.slice(0, 4).every((h) => h.at !== undefined), "every change has the time it landed")
+
+    const edited = try done<DocumentView>(try act("design_editText", { element: 3, words: "  Shop & save  " }), "edit the title's words")
+    try same({ version: edited.version, doc: outline(edited), undo: [edited.undo?.why, edited.undo?.note] }, { version: 5, doc: afterDelete, undo: ["Edited", `changed "Shop now" to "Shop & save"`] })
+    try same((try screenOf("the edited screen")).elements.map((e) => [e.id, e.words]), [[2, ""], [3, "Shop & save"]])
+    const again = (act("design_editText", { element: 3, words: "Shop & save" }) |> Effect.map(%, () => "done")) catch (error) => error
+    try same(again, { kind: "Rejected", event: "editText" })
+    const container = (act("design_editText", { element: 2, words: "Welcome" }) |> Effect.map(%, () => "done")) catch (error) => error
+    try same(container, { kind: "Rejected", event: "editText" })
+
+    const buy = { id: 5, title: "Buy a thing", purpose: purposeBuy }
+    const savedOnly = try done<DocumentView>(try act("design_saveStory", { story: { ...buy, steps: [{ id: 6, text: "Read the title", links: [3] }, { text: "  Check out  ", links: [] }, { text: " ", links: [] }] } }), "save only a new step")
+    try same(savedOnly.doc.stories, [{ ...buy, behind: true, steps: [{ id: 6, text: "Read the title", links: [3] }, { id: 10, text: "Check out", links: [] }] }])
+    const saved = try done<DocumentView>(try act("design_saveStory", { story: { ...buy, steps: [{ id: 6, text: "Read the title", links: [3] }, { id: 10, text: "Check out", links: [2, 2] }] } }), "link the new step, which a send has not put in the design yet")
+    try same({ version: saved.version, stories: saved.doc.stories, note: saved.undo?.note }, {
+      version: 7,
+      stories: [{ ...buy, behind: true, steps: [{ id: 6, text: "Read the title", links: [3] }, { id: 10, text: "Check out", links: [2] }] }],
+      note: `edited the story "Buy a thing"`,
+    })
+
+    const home = try screenOf("the home screen before the second drawing")
+    const drawing: DesignChange = {
+      screens: [
+        { id: 1, name: "Home", html: home.html },
+        { name: "Cart", html: `<div data-el="box"><span data-el="note">x</div><button data-el="back">Back</button><svg><a><animate attributeName="href" values="javascript:alert(1)"/><set attributeName="href" to="javascript:alert(2)"/><text>go</text></a></svg>` },
+        { name: "Pay", html: `<button data-el="back">Back</button><p data-el="">One</p><p data-el="">Two</p>` },
+      ],
+      stories: [
+        ...saved.doc.stories.map((st) => ({ ...st, behind: false, steps: st.steps.map((p) => ({ id: p.id, text: p.text, elements: p.links.map(String) })) })),
+        { title: "Go back", purpose: "As a shopper I want to go back so that I can change my mind", behind: false, steps: [
+          { text: "Back from the cart", screen: "Cart", elements: ["back"] },
+          { text: "Back from paying", screen: "Pay", elements: ["back"] },
+        ] },
+      ],
+      removed: [],
+      comments: [],
+      summary: "Drew the cart and the payment",
+    }
+    try turn({ turn: 4, who: "Chat", base: 6, change: drawing })
+    const overtaken = try read("after a turn made from the version before the story edit")
+    try same([overtaken.version, overtaken.versions, overtaken.doc.stories], [7, 8, saved.doc.stories])
+    try turn({ turn: 5, who: "Chat", base: 7, change: drawing })
+    const drawnAgain = try read("after the second drawing")
+    try same({ version: drawnAgain.version, screens: outline(drawnAgain).screens, elements: drawnAgain.doc.elements.filter((e) => e.screen !== 1), behind: drawnAgain.doc.stories[0]?.behind, story: drawnAgain.doc.stories[1] }, {
+      version: 8,
+      behind: false,
+      screens: [{ id: 1, name: "Home" }, { id: 11, name: "Cart" }, { id: 15, name: "Pay" }],
+      elements: [
+        { id: 12, screen: 11, inside: [] }, { id: 13, screen: 11, inside: [12] }, { id: 14, screen: 11, inside: [] },
+        { id: 16, screen: 15, inside: [] }, { id: 17, screen: 15, inside: [] }, { id: 18, screen: 15, inside: [] },
+      ],
+      story: { id: 19, title: "Go back", purpose: "As a shopper I want to go back so that I can change my mind", behind: false, steps: [{ id: 20, text: "Back from the cart", links: [14] }, { id: 21, text: "Back from paying", links: [16] }] },
+    })
+    const cart = try screenOf("the cart", 11)
+    try check(!/animate|<set|javascript/i.test(cart.html), "the stored page drops script hidden in an animation")
+
+    const unclosed = try done<DocumentView>(try act("design_deleteElement", { element: 13 }), "delete the element whose close tag was missing")
+    const cartAfter = try screenOf("the cart without the note", 11)
+    try same({ shown: cartAfter.elements.map((e) => e.id), doc: unclosed.doc.elements.filter((e) => e.screen === 11).map((e) => e.id), words: cartAfter.elements.map((e) => e.words) }, { shown: [12, 14], doc: [12, 14], words: ["", "Back"] })
+
+    const unchanged = (act("design_renameScreen", { screen: 15, name: "Pay" }) |> Effect.map(%, () => "done")) catch (error) => error
+    try same(unchanged, { kind: "Rejected", event: "renameScreen" })
+    try done<DocumentView>(try act("design_comment", { element: 3, text: "Bolder" }), "a member comments")
+    const seen = try done<DocumentView>(try visitor.tool("design_readDocument", base, ids.make("IdemKey")), "a visitor reads the design")
+    try same({ comments: seen.comments.map((c) => c.author), undo: seen.undo, redo: seen.redo }, { comments: ["Sam"], undo: undefined, redo: undefined })
+    for (let n = 1; n <= 300; n += 1) {
+      try done<DocumentView>(try act("design_renameScreen", { screen: 15, name: `Pay ${n}` }), `rename ${n}`)
+    }
+    const long = try done<ReadonlyArray<HistoryEntry>>(try act("design_readHistory", {}), "the history of a long-lived design")
+    try same({ versions: long.length, newest: [long[0]?.version, long[0]?.note], oldest: long.at(-1)?.why }, { versions: 310, newest: [309, "renamed the Pay 299 screen to Pay 300"], oldest: "Started" })
+    const late = try done<DocumentView>(try act("design_editText", { element: 14, words: "Go back" }), "edit after hundreds of versions")
+    const lateUndo = try done<DocumentView>(try act("design_undo", {}), "undo after hundreds of versions")
+    try same({ late: late.version, shown: lateUndo.version, redo: lateUndo.redo?.version, name: lateUndo.doc.screens[2]?.name, words: (try screenOf("the cart once undone", 11)).elements.map((e) => e.words) }, {
+      late: 310, shown: 309, redo: 310, name: "Pay 300", words: ["", "Back"],
+    })
+  }
+})

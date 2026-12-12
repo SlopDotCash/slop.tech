@@ -1,0 +1,344 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "globalPassThroughEnv": [
+    "NODE_OPTIONS",
+    "QUINT_HOME",
+    "ALCHEMY_FAST_DISTILLED"
+  ],
+  "globalDependencies": [
+    ".nvmrc",
+    "pnpm-workspace.yaml",
+    "tsconfig.base.json"
+  ],
+  "tasks": {
+    "gen": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!spec/**/*.proof.dfy",
+        "$TURBO_ROOT$/.cache/toolchain.json"
+      ],
+      "outputs": [
+        "gen/**",
+        "generated/**"
+      ]
+    },
+    "@repo/ui#gen": {
+      "dependsOn": [
+        "//#gen",
+        "^build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$"
+      ],
+      "outputs": [
+        "generated/**"
+      ]
+    },
+    "build": {
+      "dependsOn": [
+        "gen",
+        "//#gen",
+        "^build"
+      ],
+      "outputs": [
+        "dist/**",
+        "generated/**",
+        "storybook-static/**"
+      ]
+    },
+    "typecheck": {
+      "dependsOn": [
+        "gen",
+        "//#gen",
+        "^build"
+      ],
+      "outputs": [
+        ".vibe/declarations/**",
+        ".cache/tsbuildinfo/**"
+      ]
+    },
+    "test": {
+      "dependsOn": [
+        "gen",
+        "//#gen",
+        "^build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.cache/toolchain.json"
+      ],
+      "outputs": [
+        ".cache/test-result-*.json"
+      ]
+    },
+    "test:browser": {
+      "dependsOn": [
+        "gen",
+        "//#gen",
+        "^build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.cache/toolchain.json"
+      ],
+      "outputs": []
+    },
+    "test:deploy": {
+      "dependsOn": [
+        "build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/alchemy.run.ts"
+      ],
+      "outputs": [],
+      "env": [
+        "ALCHEMY_DEV",
+        "ALCHEMY_TEST_DEV",
+        "ALCHEMY_TEST_STAGE"
+      ]
+    },
+    "deploy": {
+      "dependsOn": [
+        "build",
+        "typecheck",
+        "test"
+      ],
+      "cache": false,
+      "passThroughEnv": [
+        "CLOUDFLARE_*",
+        "ALCHEMY_*",
+        "R2_STATE_*",
+        "APP_DOMAIN",
+        "VIBESTACK_PREBUILT",
+        "CI",
+        "USER",
+        "BETTER_AUTH_SECRET",
+        "GITHUB_CLIENT_SECRET",
+        "GOOGLE_CLIENT_SECRET",
+        "APPLE_PRIVATE_KEY",
+        "SERVICE_SIGNING_KEY",
+        "ORG_KEK_V1",
+        "STRIPE_SECRET_KEY",
+        "STRIPE_WEBHOOK_SECRET",
+        "BOAT_API_KEY",
+        "BOAT_WEBHOOK_SECRET",
+        "BOAT_PLAN",
+        "CF_DEPLOYER_TOKEN",
+        "CF_METER_TOKEN",
+        "ARTIFACTS_API_TOKEN",
+        "ARTIFACTS_NAMESPACE",
+        "GITHUB_APP_KEY",
+        "GITHUB_WEBHOOK_SECRET",
+        "KEY_PEPPER",
+        "MANIFEST_SIGNING_KEY",
+        "SERVICE_PUBLIC_KEY",
+        "R2_ACCESS_KEY_ID",
+        "R2_SECRET_ACCESS_KEY"
+      ]
+    },
+    "check": {
+      "dependsOn": [
+        "build",
+        "typecheck",
+        "test",
+        "test:browser"
+      ],
+      "cache": false
+    },
+    "//#gen": {
+      "env": [
+        "!VITE_*"
+      ],
+      "inputs": [
+        "spec/**",
+        "!spec/lock.json",
+        "!spec/**/*.proof.dfy",
+        "apps/*/package.json",
+        "apps/*/spec/**",
+        "!apps/*/spec/lock.json",
+        "packages/*/package.json",
+        "packages/*/spec/**",
+        "!packages/*/spec/lock.json",
+        "package.json",
+        ".cache/toolchain.json"
+      ],
+      "outputs": [
+        "gen/**",
+        "apps/*/gen/**",
+        "packages/*/gen/**"
+      ]
+    },
+    "//#typecheck": {
+      "dependsOn": [
+        "//#gen"
+      ],
+      "inputs": [
+        "package.json",
+        "tsconfig.json",
+        "spec/**",
+        "!spec/lock.json",
+        "src/**",
+        "test/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,.alchemy,.wrangler,generated,storybook-static}/**",
+        "!**/.DS_Store",
+        "!**/*.{md,dfy,qnt}"
+      ],
+      "outputs": [
+        ".cache/tsbuildinfo/**"
+      ]
+    },
+    "//#test": {
+      "dependsOn": [
+        "//#gen",
+        "^build"
+      ],
+      "inputs": [
+        "package.json",
+        "vitest.config.ts",
+        "spec/**",
+        "!spec/**/*.md",
+        "!spec/lock.json",
+        "src/**",
+        "test/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,.alchemy,.wrangler,generated,storybook-static}/**",
+        "!**/.DS_Store",
+        ".cache/toolchain.json"
+      ],
+      "outputs": [
+        ".cache/test-result-*.json"
+      ]
+    },
+    "//#citations": {
+      "inputs": [
+        "spec/**/*.md",
+        "apps/*/package.json",
+        "apps/*/test/**",
+        "apps/*/deploy/**/*.test.ts",
+        "packages/*/package.json",
+        "packages/*/test/**",
+        "packages/*/deploy/**/*.test.ts",
+        "packages/cli/src/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,.alchemy,.wrangler,generated,storybook-static}/**"
+      ],
+      "outputs": []
+    },
+    "//#check": {
+      "cache": false
+    },
+    "//#lint:js": {
+      "dependsOn": [
+        "@repo/design-system#build",
+        "@vc/identity#typecheck",
+        "@vc/billing#typecheck",
+        "@vc/projects#typecheck",
+        "@vc/hosting#typecheck",
+        "@vc/containers#typecheck",
+        "@vc/cache#typecheck",
+        "@vc/checks#typecheck",
+        "@vc/swarm#typecheck",
+        "@vc/review#typecheck",
+        "@vc/design#typecheck",
+        "@vc/models#typecheck",
+        "@vc/chat#typecheck",
+        "@vc/builds#typecheck",
+        "@vc/kit#typecheck",
+        "@vc/control#typecheck",
+        "@vc/harness#typecheck",
+        "@vc/twins#typecheck",
+        "@vc/box#typecheck",
+        "@vc/cache-gateway#typecheck",
+        "@vc/dispatch#typecheck",
+        "@vc/web#typecheck"
+      ],
+      "inputs": [
+        "src/**",
+        "test/**",
+        "apps/**",
+        "packages/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,.alchemy,.wrangler,generated,storybook-static}/**",
+        "!**/.DS_Store",
+        "!**/*.{md,dfy,qnt,jsonl,png,svg,ico,woff2}",
+        "!**/spec/**",
+        "!{apps,packages}/**/gen/**",
+        "package.json",
+        "pnpm-workspace.yaml",
+        "tsconfig.json",
+        "*.config.js",
+        "*.config.ts"
+      ],
+      "outputs": [
+        ".cache/eslint/**"
+      ]
+    },
+    "//#lint:css": {
+      "inputs": [
+        "**/*.css",
+        "!.claude/**",
+        "!.worktrees/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,.alchemy,.wrangler,generated,storybook-static}/**",
+        "!**/.DS_Store",
+        "!{apps,packages}/**/gen/**",
+        "stylelint.config.js",
+        "package.json",
+        "pnpm-workspace.yaml"
+      ],
+      "outputs": [
+        ".cache/stylelint"
+      ]
+    },
+    "dev": {
+      "dependsOn": [
+        "gen",
+        "//#gen",
+        "^build"
+      ],
+      "cache": false,
+      "persistent": true
+    },
+    "//#studio": {
+      "cache": false,
+      "persistent": true
+    },
+    "@repo/ui#typecheck": {
+      "dependsOn": [
+        "^build"
+      ],
+      "outputs": [
+        ".cache/tsbuildinfo/**"
+      ]
+    },
+    "@repo/design-system#build": {
+      "dependsOn": [
+        "^build"
+      ],
+      "outputs": [
+        "generated/**",
+        "design.md"
+      ]
+    },
+    "@repo/cli#typecheck": {
+      "dependsOn": [
+        "^build"
+      ],
+      "outputs": [
+        ".cache/tsbuildinfo/**"
+      ]
+    },
+    "@vc/control#typecheck": {
+      "dependsOn": [
+        "gen",
+        "//#gen",
+        "^build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/alchemy.run.ts"
+      ],
+      "outputs": [
+        ".vibe/declarations/**",
+        ".cache/tsbuildinfo/**"
+      ]
+    }
+  }
+}

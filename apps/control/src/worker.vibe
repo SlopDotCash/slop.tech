@@ -8,6 +8,7 @@ import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNoth
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, type ListSubscription } from "./lists.vibe"
+import { downloadArchive, mirroredProject, acceptGitHubMerge, sourceHistory, sourceTool } from "./source.vibe"
 import { WalletStatus, interactiveWork, wholeOrg } from "./policies.vibe"
 
 export service AuthService {
@@ -332,6 +333,15 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if ((name === "prd_sendToAgent" || name === "swarm_retryTask") && !(try mayOpenWork(at.cell, "generation"))) {
     return { status: 409, reply: refused({ kind: "NoLease" }) }
   }
+  if ((name === "chat_mergeThread" || name === "chat_mergeReady" || name === "chat_setAutoMerge") && (try mirroredProject(at.cell))) {
+    return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Merge the pull request on GitHub while this project is mirrored." }) }
+  }
+  if (name === "projects_exportProject" || name === "projects_startMirror") {
+    const handled = try Effect.result(sourceTool(name, raw, who.value, subjectOf(evidence), idem))
+    if (Result.isFailure(handled)) return { status: 409, reply: refused({ kind: "NotAnInput", issues: handled.failure }) }
+    const reply = handled.success
+    return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
+  }
   const cells = try Cells
   if (name === "projects_create" && isRecord(input.value) && typeof input.value.importRepo === "string") {
     const source = publicGitHubRepo(input.value.importRepo)
@@ -606,6 +616,11 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
   const bytes = new Uint8Array(edge.request.arrayBuffer catch () => new ArrayBuffer(0))
   const events = owner.verify(webHeaders(edge.request.headers), bytes) catch () => undefined
   if (events === undefined) return json({ error: "unsigned" }, 401)
+  if (vendor === "github" && events.some(event => event.type === "projects.github.pull_request")) {
+    const applied = try Effect.result(acceptGitHubMerge(bytes))
+    if (Result.isFailure(applied)) return json({ error: applied.failure }, 409)
+    return json({ accepted: applied.success ? 1 : 0 })
+  }
   const delivery = try promise(() => digest(vendor, bytes))
   for (const [index, event] of events.entries()) {
     const receipt = event.receipt === undefined ? undefined : `${vendor}/${event.receipt}`
@@ -633,6 +648,13 @@ effect function gitSmartRoute(edge: Edge, matched: ReadonlyArray<string>) {
   return try handleGitSmartHttp(edge.request, edge.url, evidence, subjectOf(evidence), rawOrg, rawProject, rest)
 }
 
+effect function sourceRoute(edge: Edge) {
+  const evidence = try signedIn(edge)
+  if (evidence === undefined) return unauthorized(edge.url)
+  if (edge.request.method === "GET") return try downloadArchive(edge.url, evidence, subjectOf(evidence))
+  return try sourceHistory(try body(edge), evidence, subjectOf(evidence))
+}
+
 effect function gitRepoTokenRoute(edge: Edge) {
   const evidence = try signedIn(edge)
   if (evidence === undefined) return unauthorized(edge.url)
@@ -650,6 +672,8 @@ export const routes: ReadonlyArray<Route> = [
   { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
   { method: "POST", under: "api", path: /^\/v1\/tools\/([^/]+)$/, answer: (edge, matched) => runTool(edge, matched) },
   { method: "GET", under: "api", path: /^\/v1\/lists\/([^/]+)$/, answer: (edge, matched) => listReadModel(edge, matched) },
+  { method: "GET", under: "api", path: /^\/v1\/git\/archive$/, answer: (edge) => sourceRoute(edge) },
+  { method: "POST", under: "api", path: /^\/v1\/git\/history$/, answer: (edge) => sourceRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/repo-token$/, answer: (edge) => gitRepoTokenRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/pushed$/, answer: (edge) => gitDirectPushedRoute(edge) },
   { method: "POST", under: "mcp", path: /^$/, answer: (edge) => mcp(edge) },

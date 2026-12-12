@@ -13,6 +13,7 @@ export default {
     "**/generated/**",
     "**/storybook-static/**",
     "prototype/**",
+    "design-first/**",
   ],
   rules: {
     "at-rule-no-unknown": [true, { ignoreAtRules: ["source"] }],

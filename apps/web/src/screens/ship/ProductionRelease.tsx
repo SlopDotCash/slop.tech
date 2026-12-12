@@ -10,8 +10,8 @@ import { useFrame, valueOf } from "../../shell/watches.ts"
 import { chatOf, remainingWork } from "../chat/chatFrames.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
-import { studioThread, to, type Where } from "../../shell/where.ts"
-import { secureUrl } from "./frames.ts"
+import { to, type Where } from "../../shell/where.ts"
+import { releaseSelection, secureUrl } from "./frames.ts"
 import { refreshHosting, releaseAsk, releaseCommand, type HostingRelease, type ReleaseAction, type ReleaseCandidate, type ReleaseProject, sameRelease } from "./release.vibe"
 
 interface ApprovalPrompt {
@@ -34,11 +34,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
   const { toast } = useToast()
   const production = release?.production
   const url = secureUrl(production?.url)
-  const query = where.route.query
-  const selection = studioThread(where)
-  const selected = ids.parse("ThreadId", selection)
-  const revision = query.get("revision")
-  const invalid = (selection !== undefined && !selected) || query.getAll("thread").length > 1 || query.getAll("revision").length > 1
+  const { selected, revision, invalid } = releaseSelection(where)
   const sha = revision ?? release?.candidate?.sha ?? production?.sha
   const matches = previews.filter((row) => row.sha === sha && row.threadId && (!selected || row.threadId === selected)
     && row.thread === threadNumberOf(row.threadId))

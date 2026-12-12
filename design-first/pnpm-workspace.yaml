@@ -1,0 +1,77 @@
+packages:
+  - apps/*
+  - packages/*
+
+catalog:
+  '@alchemy.run/cloudflare': 2.0.0-beta.85
+  '@alchemy.run/test': 2.0.0-beta.85
+  '@antithesishq/bombadil': 0.7.10
+  '@better-auth/passkey': 1.7.29
+  '@cloudflare/workers-types': ^4.20260429.1
+  '@effect/platform-node': 4.1.1
+  '@effect/vitest': 4.1.1
+  '@eslint-react/eslint-plugin': ^5.30.8
+  '@eslint/js': ^10.0.1
+  '@radix-ui/react-checkbox': ^1.4.1
+  '@radix-ui/react-dialog': ^1.3.1
+  '@radix-ui/react-label': ^2.1.17
+  '@radix-ui/react-progress': ^1.2.1
+  '@radix-ui/react-slot': ^1.5.0
+  '@storybook/addon-a11y': 10.6.7
+  '@storybook/addon-vitest': 10.6.7
+  '@storybook/react-vite': 10.6.7
+  '@tailwindcss/vite': ^4.3.5
+  '@types/node': ^26.6.11
+  '@types/react': ^19.3.0
+  '@types/react-dom': ^19.3.0
+  '@vitejs/plugin-react': ^6.3.0
+  '@vitest/browser': 5.1.0
+  '@vitest/browser-playwright': 5.1.0
+  alchemy: 2.0.0-beta.85
+  better-auth: 1.7.29
+  class-variance-authority: ^0.7.1
+  clsx: ^2.1.1
+  effect: 4.1.1
+  eslint: ^10.16.0
+  eslint-plugin-better-tailwindcss: ^4.11.0
+  eslint-plugin-boundaries: ^7.4.5
+  eslint-plugin-react-hooks: ^7.1.1
+  eslint-plugin-react-refresh: ^0.5.8
+  happy-dom: ^21.0.4
+  playwright: 1.65.0
+  react: ^19.3.1
+  react-dom: ^19.3.1
+  storybook: 10.6.7
+  stylelint: ^18.2.0
+  stylelint-config-standard: ^41.1.0
+  tailwind-merge: ^3.7.0
+  tailwindcss: ^4.3.5
+  tldts: ^7.6.6
+  turbo: ^2.11.13
+  typescript: ^6.0.3
+  typescript-eslint: ^8.74.0
+  uqr: ^0.1.3
+  vibelang: 0.0.13
+  vibelang-runtime: 0.0.13
+  vibelang-vite: 0.0.13
+  vibestack-studio: https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-studio-0.3.5.tgz
+  vite: 8.3.5
+  vitest: 5.1.0
+
+ignoredBuiltDependencies:
+  - dprint
+  - protobufjs
+
+onlyBuiltDependencies:
+  - esbuild
+  - workerd
+
+overrides:
+  '@effect/platform-bun': 4.1.1
+  '@effect/platform-node': 4.1.1
+  '@effect/platform-node-shared': 4.1.1
+  '@effect/sql-d1': 4.1.1
+  rolldown: ^1.2.19
+  typescript: ^6.0.3
+  unenv: 2.0.0-rc.24
+  workerd: 1.20261113.1

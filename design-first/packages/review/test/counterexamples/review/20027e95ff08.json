@@ -1,0 +1,25 @@
+{
+  "origin": "journey \"Story: Take down what breaks the rules\" / \"A reported design can be taken down\"",
+  "seed": 1,
+  "trace": [
+    [
+      "sharing",
+      {
+        "type": "choose",
+        "part": "Design",
+        "audience": "Anyone",
+        "link": "l1",
+        "by": "Owner"
+      }
+    ],
+    [
+      "sharing",
+      {
+        "type": "report",
+        "part": "Design",
+        "why": "it copies a shop",
+        "by": "Visitor"
+      }
+    ]
+  ]
+}

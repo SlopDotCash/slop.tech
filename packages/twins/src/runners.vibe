@@ -1,6 +1,32 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { base64, bodyJson, deliver, header, hmacHex, iso, origin, randomToken, reply, sameText, segments, sha256Hex } from "./boat.vibe"
 
+module node {
+  import { generateKeyPairSync } from "node:crypto"
+
+  /** @throws {never} */
+  export function makeP8Key(kid: string, iss: string): { readonly kid: string; readonly iss: string; readonly privateKey: string; readonly publicKey: string } {
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+    return {
+      kid,
+      iss,
+      privateKey: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+      publicKey: publicKey.export({ format: "pem", type: "spki" }).toString(),
+    }
+  }
+
+  /** @throws {never} */
+  export function playServiceAccount() {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+    return JSON.stringify({
+      type: "service_account", client_email: "play@twin.example",
+      private_key: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+    })
+  }
+}
+import { makeP8Key, playServiceAccount } from node
+export { makeP8Key, playServiceAccount }
+
 export const runnersWebhookSecret = "whsec_runners_twin"
 
 type RunnerPlatform = "macos" | "windows" | "linux"
@@ -29,6 +55,7 @@ interface RunnerJob {
   readonly platform: RunnerPlatform
   readonly target: string | null
   readonly repo: string
+  readonly build: number
   readonly ref: string
   readonly commands: ReadonlyArray<string>
   readonly env: Readonly<Record<string, string>>
@@ -62,6 +89,8 @@ interface ExpectedAzureCreds {
 interface RunnersWorld {
   readonly controls: Controls
   readonly jobs: Map<string, RunnerJob>
+  readonly releases: Map<string, { id: string; jobId: string; sha256: string; track: string; status: string; reason?: string; idempotencyKey: string }>
+  nextRelease?: "blocked" | "unconfirmed"
   readonly idempotent: Map<string, RememberedJob>
   readonly tokens: Set<string>
   expectedAzure: ExpectedAzureCreds | undefined
@@ -157,6 +186,7 @@ function jobView(job: RunnerJob, now: number, base: string) {
     target: job.target,
     repo: job.repo,
     ref: job.ref,
+    build: job.build,
     commands: job.commands,
     unsigned: job.unsigned,
     createdAt: iso(job.createdAt),
@@ -170,6 +200,7 @@ function jobView(job: RunnerJob, now: number, base: string) {
       sha256: a.sha256,
       size: a.size,
       signed: a.signed,
+      ...(a.signed ? { signature: base64("minisig:" + a.sha256) } : {}),
       url: `${base}/runners/v1/jobs/${job.id}/artifacts/${encodeURIComponent(a.name)}`,
     })),
     error: job.error,
@@ -207,7 +238,7 @@ effect function transitionJob(world: RunnersWorld, job: RunnerJob, next: JobStat
   }
   if (next === "signing") {
     if (job.status !== "running") return { ok: false as const, status: 409, error: `Cannot move job from '${job.status}' to 'signing'.` }
-    if (job.unsigned || job.pendingSigningSecrets === undefined || Object.keys(job.pendingSigningSecrets).length === 0) {
+    if (job.unsigned || !job.hadSigningSecrets) {
       return { ok: false as const, status: 409, error: "Job is unsigned or has no signing secrets to release." }
     }
     job.status = "signing"
@@ -250,6 +281,28 @@ effect function handleRunnerControl(world: RunnersWorld, request: HttpServerRequ
   const head = segments(`/${action}`)[0] ?? ""
   const base = origin(request)
   const now = try world.controls.now
+
+  if (head === "handoff" && method === "POST") {
+    const body = try bodyJson(request)
+    if (body.status !== "blocked" && body.status !== "unconfirmed") return try reply({ error: "unknown handoff" }, 400)
+    world.nextRelease = body.status
+    return try reply({ status: body.status })
+  }
+  if (head === "review" && method === "POST") {
+    const body = try bodyJson(request)
+    const receipt = world.releases.get(asString(body.id) ?? "")
+    const job = receipt && world.jobs.get(receipt.jobId)
+    const status = asString(body.status)
+    if (!receipt || !job || !status) return try reply({ error: "unknown submission" }, 404)
+    receipt.status = status
+    receipt.reason = asString(body.reason)
+    const sec = Math.floor(now / 1000)
+    const payload = JSON.stringify({ type: "release.updated", job: jobView(job, now, base), release: receipt })
+    const webhook = try deliver(try world.controls.webhookUrl("runners"), payload, {
+      "x-runners-signature": "t=" + sec + ",v1=" + hmacHex(runnersWebhookSecret, sec + "." + payload),
+    })
+    return try reply({ receipt, webhook })
+  }
 
   if (head === "tokens" && method === "POST") {
     const token = asString((try bodyJson(request)).token)
@@ -301,7 +354,8 @@ effect function handleRunnerRequest(world: RunnersWorld, request: HttpServerRequ
     if (segs.length === 2 && method === "POST") {
       const body = try bodyJson(request)
       const platform = body.platform
-      const repo = asString(body.repo)
+      const native = Array.isArray(body.files) && body.files.length > 0 && asString(body.org) && asString(body.project)
+      const repo = native ? String(body.org) + "/" + String(body.project) : asString(body.repo)
       if (!isPlatform(platform)) return try reply({ error: "invalid_platform", message: "platform must be macos, windows, or linux." }, 400)
       if (repo === undefined) return try reply({ error: "missing_repo", message: "repo is required." }, 400)
       const ref = asString(body.ref) ?? "main"
@@ -311,7 +365,12 @@ effect function handleRunnerRequest(world: RunnersWorld, request: HttpServerRequ
       const unsigned = body.unsigned === true
       const target = asString(body.target) ?? null
       const requestedArtifacts = stringArray(body.artifactNames)
-      const artifactNames = requestedArtifacts.length > 0 ? requestedArtifacts : defaultArtifactNames(platform, target)
+      const artifactNames = native && target === "ios" ? ["app.app.zip", "app.ipa"]
+        : native && target === "android" ? ["app.apk", "app.aab"]
+        : native && target === "macos" ? ["app.dmg", "app.pkg"]
+        : native && target === "windows" ? unsigned ? ["app.msi"] : ["app.msi", "app.msix"]
+        : native && target === "linux" ? ["app.AppImage", "app.snap"]
+        : requestedArtifacts.length > 0 ? requestedArtifacts : defaultArtifactNames(platform, target)
       const idemKey = header(request, "idempotency-key")
       const clientReference = asString(body.clientReference) ?? null
       const fingerprint = sha256Hex(JSON.stringify({ platform, target, repo, ref, commands, env, unsigned, artifactNames, clientReference, secretKeys: Object.keys(signingSecrets).sort() }))
@@ -323,13 +382,15 @@ effect function handleRunnerRequest(world: RunnersWorld, request: HttpServerRequ
           if (existing !== undefined) return try reply(jobView(existing, now, base), 202)
         }
       }
-      const hasSecrets = Object.keys(signingSecrets).length > 0
+      if (native && target !== "windows" && Object.keys(signingSecrets).length) return try reply({ error: "unexpected build credentials" }, 400)
+      const hasSecrets = (Boolean(native) && target !== "windows" && !unsigned) || Object.keys(signingSecrets).length > 0
       const job: RunnerJob = {
         id: `job_${randomToken(8)}`,
         clientReference,
         platform,
         target,
         repo,
+        build: typeof body.build === "number" ? body.build : 1,
         ref,
         commands: commands.length > 0 ? commands : ["build"],
         env,
@@ -358,9 +419,39 @@ effect function handleRunnerRequest(world: RunnersWorld, request: HttpServerRequ
       const job = world.jobs.get(jobId)
       if (job === undefined) return try reply({ error: "not_found", message: `Job '${jobId}' not found.` }, 404)
       if (segs.length === 3 && method === "GET") return try reply(jobView(job, now, base))
+      if (segs.length === 4 && segs[3] === "releases" && method === "POST") {
+        const body = try bodyJson(request)
+        const file = job.artifacts.get(asString(body.name) ?? "")
+        const track = asString(body.track)
+        if (!file?.signed || file.sha256 !== body.sha256 || !track || (track !== "MicrosoftStore" && !Object.keys(stringMap(body.signingSecrets)).length)) {
+          return try reply({ error: "invalid release" }, 409)
+        }
+        const handoff = world.nextRelease
+        world.nextRelease = undefined
+        if (handoff === "blocked") return try reply({ error: "profile not ready" }, 409)
+        const idempotencyKey = header(request, "idempotency-key") ?? ""
+        const id = "sub_" + sha256Hex(idempotencyKey).slice(0, 16)
+        const receipt = world.releases.get(id) ?? { id, jobId, sha256: file.sha256, track, status: handoff ?? "submitted", idempotencyKey }
+        world.releases.set(id, receipt)
+        if (handoff === "unconfirmed") return try reply({ error: "check store status" }, 503)
+        return try reply(receipt, 202)
+      }
+      if (segs.length === 4 && segs[3] === "releases" && method === "GET") {
+        const receipts = [...world.releases.values()].filter((receipt) => receipt.jobId === jobId)
+        return try reply({ receipts })
+      }
+      if (segs.length === 5 && segs[3] === "releases" && method === "GET") {
+        const receipt = world.releases.get(segs[4])
+        return receipt?.jobId === jobId ? try reply(receipt) : try reply({ error: "unknown release" }, 404)
+      }
       if (segs.length === 4 && segs[3] === "logs" && method === "GET") {
         const ndjson = job.logs.map((entry) => JSON.stringify(entry)).join("\n") + (job.logs.length > 0 ? "\n" : "")
         return HttpServerResponse.text(ndjson, { status: 200, contentType: "application/x-ndjson; charset=utf-8" })
+      }
+      if (segs.length === 4 && segs[3] === "expire" && method === "POST") {
+        job.artifacts.clear()
+        job.status = "cancelled"
+        return try reply(jobView(job, now, base))
       }
       if (segs.length === 4 && segs[3] === "cancel" && method === "POST") {
         const moved = try transitionJob(world, job, "cancelled", now, base, {})
@@ -411,7 +502,7 @@ effect function handleRunnerRequest(world: RunnersWorld, request: HttpServerRequ
 export const runners: Twin = {
   name: "runners",
   start: (controls: Controls) => effect {
-    const world: RunnersWorld = { controls, jobs: new Map(), idempotent: new Map(), tokens: new Set(), expectedAzure: undefined }
+    const world: RunnersWorld = { controls, jobs: new Map(), releases: new Map(), idempotent: new Map(), tokens: new Set(), expectedAzure: undefined }
     return {
       answer: (request, path) => handleRunnerRequest(world, request, path),
       control: (request, action) => handleRunnerControl(world, request, action),

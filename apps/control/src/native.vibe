@@ -1,0 +1,86 @@
+// spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Story: Build for every screen"
+import { buildsVault, buildsWithSource } from "@vc/builds"
+import { checkedSource } from "@vc/hosting"
+import type { CellRef, Command, InstanceKey, ProviderInputsShape } from "@vc/kit"
+import { isBucket } from "./attachments.vibe"
+import { checkedFiles } from "./revision-work.vibe"
+
+module platform {
+  import { createCipheriv, createDecipheriv, createPrivateKey } from "node:crypto"
+  import type { ReadableStream as WorkerStream } from "@cloudflare/workers-types"
+
+  /** @throws {never} */
+  export function signingVault(master: string) {
+    return { master, createCipheriv, createDecipheriv, createPrivateKey }
+  }
+
+  /** @throws {never} */
+  export function isWorkerStream(value: unknown): value is WorkerStream<Uint8Array> {
+    return value instanceof ReadableStream
+  }
+}
+import { isWorkerStream, signingVault } from platform
+export { signingVault }
+
+const KeyRequest = Schema.Struct({ target: Schema.Literals(["Ios", "MacOs", "Android", "Windows", "Linux"]) })
+
+function signingPath(org: string, platform: string) {
+  return "signing/v1/" + encodeURIComponent(org) + "/" + platform
+}
+
+export effect function loadSigningIdentity(storage: unknown, cell: CellRef, command: Command) {
+  if (!isBucket(storage) || cell.kind !== "project" || command.kind !== "tool" ||
+      (command.tool !== "builds_addTarget" && command.tool !== "builds_readTarget")) return
+  const requested = Option.getOrUndefined(Schema.decodeUnknownOption(KeyRequest)(command.input))
+  if (!requested || buildsVault.hasOrgKey(cell.org, requested.target)) return
+  const path = signingPath(cell.org, requested.target)
+  const sealed = Effect.tryPromise(async () => (await storage.get(path))?.text()) catch () => undefined
+  if (sealed) buildsVault.storeOrgKey(cell.org, requested.target, sealed)
+}
+
+export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape) {
+  const origin = inputs.secrets.VC_ORIGIN?.replace(/\/$/, "") ?? ""
+  const available = inputs.endpoints.runners && inputs.secrets.RUNNERS_API_TOKEN && isBucket(storage)
+  return buildsWithSource({
+    checked: () => available ? checkedSource("" as InstanceKey) : Effect.succeed(undefined),
+    checkedFiles: (source) => checkedFiles(storage, source),
+    vault: signingVault(inputs.secrets.BUILDS_VAULT_KEY ?? ""),
+    saveOrgKey: async (org, platform, sealed) => {
+      if (!isBucket(storage) || !await storage.put(signingPath(org, platform), sealed)) throw new Error("Signing identity unavailable")
+    },
+    storage: {
+      origin: origin + "/api/v1/downloads",
+      write: async (path, content, mime) => {
+        if (!isBucket(storage)) throw new Error("Storage unavailable")
+        const httpMetadata = { contentType: mime }
+        const body: unknown = typeof content === "string" ? content : content.body
+        if (typeof body !== "string" && !isWorkerStream(body)) throw new Error("Missing installer stream")
+        const sha256 = typeof content === "string" ? undefined : content.sha256
+        const stored = await storage.put("downloads/" + path, body, { httpMetadata, sha256 })
+        if (!stored || (typeof content !== "string" && stored.size !== content.size)) throw new Error("Unable to store release")
+      },
+    },
+  })
+}
+
+const publicPath = /^\/api\/v1\/downloads\/org_[A-Za-z0-9]+\/prj_[A-Za-z0-9]+\/(macos|windows|linux)\/(latest\.json|[a-f0-9]{64}\/[A-Za-z0-9][A-Za-z0-9._-]*\.(dmg|msi|AppImage))$/
+
+export effect function publicDownload(storage: unknown) {
+  const request = try HttpServerRequest.HttpServerRequest
+  const url = Option.getOrUndefined(HttpServerRequest.toURL(request))
+  if (!url || !url.pathname.startsWith("/api/v1/downloads/")) return undefined
+  if ((request.method !== "GET" && request.method !== "HEAD") || !publicPath.test(url.pathname) || !isBucket(storage)) {
+    return HttpServerResponse.empty({ status: 404 })
+  }
+  const object = Effect.tryPromise(() => storage.get(url.pathname.slice("/api/v1/".length))) catch () => undefined
+  if (!object) return HttpServerResponse.empty({ status: 404 })
+  const feed = url.pathname.endsWith("latest.json")
+  const headers = {
+    "cache-control": feed ? "no-cache" : "public, max-age=31536000, immutable",
+    "content-type": feed ? "application/json" : "application/octet-stream",
+    "content-length": String(object.size),
+    "x-content-type-options": "nosniff",
+  }
+  if (request.method === "HEAD") return HttpServerResponse.empty({ headers })
+  return HttpServerResponse.raw(object.body, { headers })
+}

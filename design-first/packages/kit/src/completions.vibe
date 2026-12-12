@@ -1,0 +1,214 @@
+// spec/models/index.md, "Story: Record every model call"
+import type { Endpoints } from "./kit.ts"
+
+export interface Usage {
+  readonly input: number
+  readonly output: number
+  readonly cached: number
+}
+
+export interface ToolCall {
+  readonly id: string
+  readonly name: string
+  readonly arguments: string
+}
+
+export interface Choice {
+  readonly content: string
+  readonly tools: ReadonlyArray<ToolCall>
+  readonly finish: string | null
+}
+
+export interface Tally {
+  readonly pending: string
+  readonly text: string
+  readonly id: string
+  readonly model: string
+  readonly choices: ReadonlyArray<Choice>
+  readonly usage: Usage
+  readonly error: unknown
+  readonly failed: boolean
+  readonly streamed: boolean
+}
+
+export interface Asked {
+  readonly status: number
+  readonly tally: Tally
+}
+
+const noUsage: Usage = { input: 0, output: 0, cached: 0 }
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+export function gatewayBase(endpoints: Endpoints): string {
+  return endpoints.llm.replace(/\/+$/, "")
+}
+
+function record(value: unknown): Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : {}
+}
+
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0
+}
+
+const forwarded: ReadonlyArray<string> = [
+  "messages", "tools", "tool_choice", "parallel_tool_calls", "temperature", "top_p", "max_tokens", "max_completion_tokens",
+  "stop", "seed", "response_format", "presence_penalty", "frequency_penalty", "logit_bias", "logprobs", "top_logprobs",
+  "n", "user", "reasoning_effort",
+]
+
+export function gatewayBody(model: string, body: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const asked = Object.fromEntries(forwarded.flatMap((field) => Object.hasOwn(body, field) ? [[field, body[field]]] : []))
+  return { ...asked, model, stream: true, stream_options: { include_usage: true }, allow_untrusted: false }
+}
+
+export function gatewayRequest(base: string, key: string, attempt: string, body: Readonly<Record<string, unknown>>) {
+  return HttpClientRequest.post(`${base}/v1/chat/completions`)
+    |> HttpClientRequest.bodyText(%, JSON.stringify(body), "application/json")
+    |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${key}`)
+    |> HttpClientRequest.setHeader(%, "idempotency-key", attempt)
+    |> HttpClientRequest.setHeader(%, "x-si-support-hint", "off")
+    |> HttpClientRequest.setHeader(%, "accept", "text/event-stream")
+}
+
+export function attemptOf(call: string, attempts: number): string {
+  return `${call}:${attempts}`
+}
+
+export const tallyStart: Tally = { pending: "", text: "", id: "", model: "", choices: [], usage: noUsage, error: undefined, failed: false, streamed: false }
+
+const noChoice: Choice = { content: "", tools: [], finish: null }
+
+function usageOf(raw: unknown): Usage | undefined {
+  const usage = record(raw)
+  if (Object.keys(usage).length === 0) return undefined
+  const input = count(usage.prompt_tokens)
+  return { input, output: count(usage.completion_tokens), cached: Math.min(input, count(record(usage.prompt_tokens_details).cached_tokens)) }
+}
+
+function parsed(line: string): Readonly<Record<string, unknown>> {
+  return record(Option.getOrUndefined(decodeJson(line)))
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value : ""
+}
+
+function at<T>(items: ReadonlyArray<T>, index: number, empty: T, change: (item: T) => T): ReadonlyArray<T> {
+  const grown = items.length > index ? [...items] : [...items, ...Array.from({ length: index + 1 - items.length }, () => empty)]
+  grown[index] = change(grown[index] ?? empty)
+  return grown
+}
+
+function withTool(tools: ReadonlyArray<ToolCall>, raw: unknown): ReadonlyArray<ToolCall> {
+  const piece = record(raw)
+  const fn = record(piece.function)
+  return at(tools, count(piece.index), { id: "", name: "", arguments: "" }, (tool) => ({
+    id: text(piece.id) === "" ? tool.id : text(piece.id),
+    name: text(fn.name) === "" ? tool.name : text(fn.name),
+    arguments: tool.arguments + text(fn.arguments),
+  }))
+}
+
+function withChoice(choices: ReadonlyArray<Choice>, raw: unknown): ReadonlyArray<Choice> {
+  const choice = record(raw)
+  const part = record(choice.delta ?? choice.message)
+  const calls = Array.isArray(part.tool_calls) ? part.tool_calls : []
+  return at(choices, count(choice.index), noChoice, (seen) => ({
+    content: seen.content + text(part.content),
+    tools: calls.reduce<ReadonlyArray<ToolCall>>(withTool, seen.tools),
+    finish: typeof choice.finish_reason === "string" ? choice.finish_reason : seen.finish,
+  }))
+}
+
+function absorbed(tally: Tally, event: Readonly<Record<string, unknown>>): Tally {
+  const choices = Array.isArray(event.choices) ? event.choices : []
+  return {
+    ...tally,
+    id: tally.id === "" ? text(event.id) : tally.id,
+    model: tally.model === "" ? text(event.model) : tally.model,
+    choices: choices.reduce<ReadonlyArray<Choice>>(withChoice, tally.choices),
+    usage: usageOf(event.usage) ?? tally.usage,
+    error: event.error ?? tally.error,
+    failed: tally.failed || event.error !== undefined,
+  }
+}
+
+function seen(tally: Tally, data: string): Tally {
+  if (data === "[DONE]") return tally
+  return { ...absorbed(tally, parsed(data)), streamed: true, text: "" }
+}
+
+export function tallyFeed(tally: Tally, chunk: string): Tally {
+  const lines = (tally.pending + chunk).split("\n")
+  const pending = lines.pop() ?? ""
+  let next: Tally = { ...tally, pending, text: tally.streamed ? "" : tally.text + chunk }
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (trimmed.startsWith("data:")) next = seen(next, trimmed.slice(5).trim())
+  }
+  return next
+}
+
+export function tallyEnd(tally: Tally): Tally {
+  const ended = { ...tallyFeed(tally, "\n"), text: tally.text }
+  if (ended.streamed) return ended
+  const whole = parsed(tally.text.trim())
+  if (Object.keys(whole).length > 0) return absorbed(ended, whole)
+  return tally.text.trim() === "" ? ended : { ...ended, error: tally.text.trim(), failed: true }
+}
+
+export function replyOf(tally: Tally): Readonly<Record<string, unknown>> {
+  return {
+    id: tally.id,
+    object: "chat.completion",
+    model: tally.model,
+    choices: tally.choices.map((choice, index) => ({
+      index,
+      message: {
+        role: "assistant",
+        content: choice.content,
+        ...(choice.tools.length === 0 ? {} : { tool_calls: choice.tools.map((tool) => ({ id: tool.id, type: "function", function: { name: tool.name, arguments: tool.arguments } })) }),
+      },
+      finish_reason: choice.finish,
+    })),
+    usage: { prompt_tokens: tally.usage.input, completion_tokens: tally.usage.output, prompt_tokens_details: { cached_tokens: tally.usage.cached } },
+    ...(tally.error === undefined ? {} : { error: tally.error }),
+  }
+}
+
+export function usedTools(tally: Tally): boolean {
+  return tally.choices.some((choice) => choice.tools.length > 0)
+}
+
+const unwatched = (_tally: Tally): void!{ readonly retryable: boolean } => Effect.void
+
+const answerWithin = "8 minutes"
+
+export effect function ask(base: string, key: string, attempt: string, model: string, body: Readonly<Record<string, unknown>>, seen: (tally: Tally) => void!{ readonly retryable: boolean } = unwatched): Asked!{ readonly retryable: boolean } {
+  const answered = try Effect.timeoutOption(streamed(base, key, attempt, model, body, seen), answerWithin)
+  if (Option.isNone(answered)) throw { retryable: true }
+  return answered.value
+}
+
+effect function streamed(base: string, key: string, attempt: string, model: string, body: Readonly<Record<string, unknown>>, seen: (tally: Tally) => void!{ readonly retryable: boolean }): Asked!{ readonly retryable: boolean } {
+  provide FetchHttpClient.layer {
+    const response = HttpClient.execute(gatewayRequest(base, key, attempt, gatewayBody(model, body))) catch effect () => { throw { retryable: true } }
+    const decoder = new TextDecoder()
+    const fed = Stream.runFoldEffect(response.stream, () => tallyStart, (tally, bytes) => effect {
+      const next = tallyFeed(tally, decoder.decode(bytes, { stream: true }))
+      try seen(next)
+      return next
+    }) catch effect () => { throw { retryable: true } }
+    return { status: response.status, tally: tallyEnd(tallyFeed(fed, decoder.decode())) }
+  }
+}
+
+
+export function functionTool(name: string, description: string, shape: Schema.Top): Readonly<Record<string, unknown>> {
+  const document = Schema.toJsonSchemaDocument(shape)
+  const named = typeof document.schema.$ref === "string" ? /^#\/\$defs\/(.+)$/.exec(document.schema.$ref)?.[1] : undefined
+  const top = named === undefined ? document.schema : document.definitions[named] ?? document.schema
+  return { type: "function", function: { name, description, parameters: { type: "object", ...top, $defs: document.definitions } } }
+}

@@ -1,0 +1,643 @@
+// spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"
+import { assert, it } from "@effect/vitest"
+import { appKey, appRoute, appScripts, routeKeys } from "@vc/hosting"
+import dispatchWorker, {
+  LOG_RETENTION_MS,
+  escapeHtml,
+  mintPass,
+  nonceCookie,
+  nonceCookieFor,
+  passCookie,
+  memoryMeteringSink,
+  memoryRouteStore,
+  parseDispatchHost,
+  type DispatchEnv,
+  type MemoryRouteStore,
+} from "../src/index.ts"
+
+module node {
+  import {
+    analyticsEngineSink,
+    httpMeteringSink,
+    kvRouteStore,
+    type AnalyticsEngineDataPoint,
+    type DispatchNamespaceBinding,
+    type ExecutionContextLike,
+    type MeteringSink,
+    type RouteStore,
+  } from "../src/index.ts"
+
+  export interface WaitCollector {
+    readonly ctx: ExecutionContextLike
+    readonly flush: () => Promise<void>
+    /** @throws {never} */ readonly count: () => number
+  }
+
+  /** @throws {never} */
+  export function makeWaitCollector(): WaitCollector {
+    const pending: Array<Promise<unknown>> = []
+    return {
+      ctx: {
+        waitUntil: (promise) => {
+          pending.push(promise)
+        },
+      },
+      flush: async () => {
+        await Promise.all(pending)
+      },
+      count: () => pending.length,
+    }
+  }
+
+  export interface DispatchedCall {
+    readonly scriptName: string
+    readonly request: Request
+  }
+
+  export interface MockDispatcher {
+    readonly binding: DispatchNamespaceBinding
+    readonly calls: Array<DispatchedCall>
+  }
+
+  /** @throws {never} */
+  export function makeReq(url: string, headers?: Readonly<Record<string, string>>): Request {
+    return new Request(url, headers === undefined ? undefined : { headers })
+  }
+
+  /** @throws {never} */
+  export function makeSend(url: string, method: string, cookie: string, fetched: Readonly<Record<string, string>>): Request {
+    return new Request(url, { method, headers: cookie === "" ? fetched : { ...fetched, cookie } })
+  }
+
+  /** @throws {never} */
+  export function makeTextRes(body: string, status = 200, headers?: Readonly<Record<string, string>>): Response {
+    return new Response(body, { status, headers })
+  }
+
+  /** @throws {never} */
+  export function makeEchoDispatcher(): MockDispatcher {
+    const calls: Array<DispatchedCall> = []
+    const binding: DispatchNamespaceBinding = {
+      get: (scriptName) => ({
+        fetch: async (request) => {
+          calls.push({ scriptName, request })
+          return new Response(`served:${scriptName}`, { status: 200 })
+        },
+      }),
+    }
+    return { binding, calls }
+  }
+
+  /** @throws {never} */
+  export function makeHeaderAndWsDispatcher(): MockDispatcher {
+    const calls: Array<DispatchedCall> = []
+    const binding: DispatchNamespaceBinding = {
+      get: (scriptName) => ({
+        fetch: async (request) => {
+          calls.push({ scriptName, request })
+          if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+            return {
+              status: 101,
+              headers: new Headers({ upgrade: "websocket", connection: "Upgrade" }),
+              webSocket: { id: "ws-tenant-1" },
+            } as unknown as Response
+          }
+          const headers: Record<string, string> = {}
+          request.headers.forEach((v, k) => {
+            headers[k] = v
+          })
+          return new Response(JSON.stringify(headers), { status: 200, headers: { "content-type": "application/json" } })
+        },
+      }),
+    }
+    return { binding, calls }
+  }
+
+  /** @throws {never} */
+  export function makeFailingDispatcher(): MockDispatcher {
+    const calls: Array<DispatchedCall> = []
+    const binding: DispatchNamespaceBinding = {
+      get: (scriptName) => ({
+        fetch: async (request) => {
+          calls.push({ scriptName, request })
+          if (new URL(request.url).hostname.startsWith("missing.")) throw new Error(`Worker script ${scriptName} does not exist`)
+          if (new URL(request.url).hostname.startsWith("limit.")) throw new Error("Worker exceeded CPU limit")
+          throw new Error(`internal stack trace with ${scriptName}`)
+        },
+      }),
+    }
+    return { binding, calls }
+  }
+
+  /** @throws {never} */
+  export function makeTimedDispatcher(advance: () => void): MockDispatcher {
+    const calls: Array<DispatchedCall> = []
+    const binding: DispatchNamespaceBinding = {
+      get: (scriptName) => ({
+        fetch: async (request) => {
+          calls.push({ scriptName, request })
+          advance()
+          return new Response("hello world payload", { status: 200, headers: { "content-type": "text/plain" } })
+        },
+      }),
+    }
+    return { binding, calls }
+  }
+
+  /** @throws {never} */
+  export function makeCookieDispatcher(): MockDispatcher {
+    const calls: Array<DispatchedCall> = []
+    const binding: DispatchNamespaceBinding = {
+      get: (scriptName) => ({
+        fetch: async (request) => {
+          calls.push({ scriptName, request })
+          const headers = new Headers({ "content-type": "text/plain" })
+          headers.append("set-cookie", "sid=s1; Domain=slop.tech; Path=/; HttpOnly")
+          headers.append("set-cookie", "__Host-slop_pass=forged; Path=/; Secure")
+          headers.append("set-cookie", "theme=dark; domain=.slop.tech; Path=/")
+          return new Response(`served:${scriptName}`, { status: 200, headers })
+        },
+      }),
+    }
+    return { binding, calls }
+  }
+
+  /** @throws {never} */
+  export function setCookies(res: Response): ReadonlyArray<string> {
+    return res.headers.getSetCookie()
+  }
+
+  /** @throws {never} */
+  export function jar(res: Response): string {
+    return res.headers.getSetCookie().map((cookie) => cookie.split(";")[0] ?? "").filter((pair) => !pair.endsWith("=")).join("; ")
+  }
+
+  /** @throws {never} */
+  export function makeKvStore(entries: ReadonlyArray<readonly [string, unknown]>): RouteStore {
+    const map = new Map<string, string>(entries.map(([k, v]) => [k, JSON.stringify(v)]))
+    return kvRouteStore({ get: async (key) => map.get(key) ?? null })
+  }
+
+  /** @throws {never} */
+  export function makeAeCapture(): { readonly sink: MeteringSink; readonly points: Array<AnalyticsEngineDataPoint> } {
+    const points: Array<AnalyticsEngineDataPoint> = []
+    const sink = analyticsEngineSink({ writeDataPoint: (pt) => points.push(pt) })
+    return { sink, points }
+  }
+
+  /** @throws {never} */
+  export function makeHttpSinkCapture(): { readonly sink: MeteringSink; readonly urls: Array<string> } {
+    const urls: Array<string> = []
+    const sink = httpMeteringSink(
+      "https://metering.internal",
+      async (input) => {
+        urls.push(String(input))
+        return new Response("ok", { status: 202 })
+      },
+      "secret-tok",
+    )
+    return { sink, urls }
+  }
+
+  /** @throws {never} */
+  export function makeBrokenSink(): MeteringSink {
+    return {
+      recordUsage: async () => {
+        throw new Error("sink unavailable")
+      },
+      recordLog: async () => {
+        throw new Error("log sink unavailable")
+      },
+    }
+  }
+
+  /** @throws {never} */
+  export function readHeader(res: Response | Request | undefined, name: string): string | null {
+    return res === undefined ? null : res.headers.get(name)
+  }
+
+  /** @throws {never} */
+  export function readWsId(res: Response): string | undefined {
+    return (res as unknown as { readonly webSocket?: { readonly id?: string } }).webSocket?.id
+  }
+}
+import {
+  jar,
+  makeAeCapture,
+  makeBrokenSink,
+  makeCookieDispatcher,
+  setCookies,
+  makeEchoDispatcher,
+  makeFailingDispatcher,
+  makeHeaderAndWsDispatcher,
+  makeHttpSinkCapture,
+  makeKvStore,
+  makeReq,
+  makeSend,
+  makeTimedDispatcher,
+  makeWaitCollector,
+  readHeader,
+  readWsId,
+} from node
+
+effect function same(actual: unknown, expected: unknown) {
+  try sync(() => assert.deepStrictEqual(actual, expected))
+}
+
+type App = Parameters<typeof appRoute>[2]
+
+const org = "org_acme"
+
+const checkedApp: App = {
+  preview: 2,
+  passed: "build-1/main-1",
+  live: 2,
+  published: 1,
+  previous: 0,
+  released: [1],
+  online: true,
+  audience: "Invited",
+  epoch: 0,
+  paused: false,
+  previewDown: "",
+  publishedDown: "",
+  withdrawn: false,
+  gone: false,
+}
+
+effect function scriptsOf(project: string) {
+  return try promise(() => appScripts(appKey(org, project)))
+}
+
+effect function named(store: MemoryRouteStore, name: string, project: string, app: App) {
+  const key = appKey(org, project)
+  const scripts = try scriptsOf(project)
+  store.put(routeKeys.name(name), { name, app: key })
+  store.put(routeKeys.named(key), { name, app: key })
+  store.put(routeKeys.app(key), appRoute(org, project, app, scripts))
+  return scripts
+}
+
+function envOf(store: MemoryRouteStore, dispatcher: { readonly binding: DispatchEnv["DISPATCHER"] }): DispatchEnv {
+  return { DISPATCHER: dispatcher.binding, ROUTE_STORE: store, METERING_SINK: memoryMeteringSink(), CLOCK_NOW: () => Date.UTC(2026, 11, 7) }
+}
+
+it.live(`Publish and go back: the published address and the preview address both route, and the old thread addresses are refused (spec/hosting/index.md, "Story: Publish and go back")`, () => effect {
+  const store = memoryRouteStore()
+  const shop = try named(store, "shop", "prj_shop", { ...checkedApp, audience: "Anyone" })
+  try named(store, "stale", "prj_renamed", checkedApp)
+  store.put(routeKeys.named(appKey(org, "prj_renamed")), { name: "fresh", app: appKey(org, "prj_renamed") })
+  try named(store, "quiet", "prj_quiet", { ...checkedApp, online: false })
+  const dispatcher = makeEchoDispatcher()
+  const env = envOf(store, dispatcher)
+  const waits = makeWaitCollector()
+  const fetchHost = (url: string) => promise(() => dispatchWorker.fetch(makeReq(url), env, waits.ctx))
+
+  const published = try fetchHost("https://shop.slop.tech/menu")
+  const preview = try fetchHost("https://shop--preview.slop.tech/menu")
+  const thread = try fetchHost("https://shop--t12.slop.tech/")
+  const oldPreview = try fetchHost("https://acme--shop--t12.preview.slop.tech/")
+  const renamed = try fetchHost("https://stale.slop.tech/")
+  const stopped = try fetchHost("https://quiet.slop.tech/")
+  const unknown = try fetchHost("https://nobody.slop.tech/")
+  const unreadable = try promise(() => dispatchWorker.fetch(makeReq("https://shop.slop.tech/menu"), { ...env, ROUTE_STORE: { read: () => Promise.reject(new Error("kv unavailable")) } }, waits.ctx))
+  try promise(() => waits.flush())
+
+  try same(
+    {
+      hosts: [
+        parseDispatchHost("Shop.slop.tech"),
+        parseDispatchHost("shop--preview.slop.tech:443"),
+        parseDispatchHost("shop--t12.slop.tech").kind,
+        parseDispatchHost("a.shop.slop.tech").kind,
+        parseDispatchHost("slop.tech").kind,
+        parseDispatchHost("shop.example").kind,
+      ],
+      served: [published.status, preview.status, dispatcher.calls.map((c) => c.scriptName)],
+      refused: [thread.status, oldPreview.status, renamed.status, stopped.status, unknown.status],
+      unreadable: [unreadable.status, unreadable.headers.get("retry-after")],
+    },
+    {
+      hosts: [
+        { kind: "app", part: "published", name: "shop", host: "shop.slop.tech" },
+        { kind: "app", part: "preview", name: "shop", host: "shop--preview.slop.tech" },
+        "invalid",
+        "invalid",
+        "invalid",
+        "custom",
+      ],
+      served: [200, 200, [shop.published, shop.preview]],
+      refused: [400, 400, 404, 404, 404],
+      unreadable: [503, "30"],
+    },
+  )
+})
+
+it.live(`Publish and go back: the published app never sees the platform's cookies, headers or tokens, and WebSocket upgrades pass through (spec/hosting/index.md, "Story: Publish and go back")`, () => effect {
+  const store = memoryRouteStore()
+  try named(store, "chat", "prj_chat", checkedApp)
+  const dispatcher = makeHeaderAndWsDispatcher()
+  const env = envOf(store, dispatcher)
+  const waits = makeWaitCollector()
+
+  const httpRes = try promise(() => dispatchWorker.fetch(makeReq("https://chat.slop.tech/echo", {
+    "x-vibecloud-env": "preview",
+    "x-vibecloud-admin": "true",
+    "x-vc-secret": "leak-attempt",
+    "x-forwarded-host": "spoofed.evil.test",
+    "cf-access-jwt-assertion": "jwt.secret.token",
+    "x-internal-token": "internal-root",
+    authorization: "Bearer vc_run_sensitive_token",
+    cookie: "__Host-vc_session=plat1; vc_auth=plat2; vc_csrf=plat3; vc_preview_token=plat4; vc_internal_x=plat5; better-auth.session_token=ba1; __secure-better-auth.session_token=ba2; tenant_sid=keep-me; theme=dark",
+  }), env, waits.ctx))
+  const seen = try promise(() => httpRes.json()) as Record<string, string>
+  const appAuth = try promise(() => dispatchWorker.fetch(makeReq("https://chat.slop.tech/app", { authorization: "Bearer customer_app_jwt_123" }), env, waits.ctx))
+  const wsRes = try promise(() => dispatchWorker.fetch(makeReq("https://chat.slop.tech/ws", {
+    upgrade: "websocket",
+    connection: "Upgrade",
+    "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+    "sec-websocket-version": "13",
+    "sec-websocket-protocol": "chat.v1",
+    cookie: "vc_session=strip-on-ws; tenant_ws=keep-on-ws",
+  }), env, waits.ctx))
+  const appAuthSeen = try promise(() => appAuth.json()) as Record<string, string>
+  const wsForwarded = dispatcher.calls[2]?.request
+  try promise(() => waits.flush())
+
+  try same(
+    {
+      stripped: [seen["x-vibecloud-admin"], seen["x-vc-secret"], seen["cf-access-jwt-assertion"], seen["x-internal-token"], seen["authorization"]],
+      safe: [seen["x-vibecloud-env"], seen["x-forwarded-host"], seen["x-forwarded-proto"], seen["cookie"]],
+      appAuthKept: appAuthSeen["authorization"],
+      ws: [wsRes.status, readHeader(wsForwarded, "upgrade"), readHeader(wsForwarded, "sec-websocket-protocol"), readHeader(wsForwarded, "cookie"), readWsId(wsRes)],
+    },
+    {
+      stripped: [undefined, undefined, undefined, undefined, undefined],
+      safe: ["production", "chat.slop.tech", "https", "tenant_sid=keep-me; theme=dark"],
+      appAuthKept: "Bearer customer_app_jwt_123",
+      ws: [101, "websocket", "chat.v1", "tenant_ws=keep-on-ws", "ws-tenant-1"],
+    },
+  )
+})
+
+it.live(`Open the preview: a preview for the people invited shows a private page, and one for anyone with the link opens (spec/hosting/index.md, "Story: Open the preview")`, () => effect {
+  const store = memoryRouteStore()
+  const secret = try named(store, "secret", "prj_secret", checkedApp)
+  const open = try named(store, "open", "prj_open", { ...checkedApp, audience: "Anyone" })
+  try named(store, "fresh", "prj_fresh", { ...checkedApp, preview: 0, live: 0, published: 0, released: [], online: false })
+  try named(store, "banned", "prj_banned", { ...checkedApp, audience: "Anyone", previewDown: "It copies a shop" })
+  const dispatcher = makeEchoDispatcher()
+  const env = envOf(store, dispatcher)
+  const waits = makeWaitCollector()
+
+  const invited = try promise(() => dispatchWorker.fetch(makeReq("https://secret--preview.slop.tech/"), env, waits.ctx))
+  const invitedPage = try promise(() => invited.text())
+  const anyone = try promise(() => dispatchWorker.fetch(makeReq("https://open--preview.slop.tech/"), env, waits.ctx))
+  const none = try promise(() => dispatchWorker.fetch(makeReq("https://fresh--preview.slop.tech/"), env, waits.ctx))
+  const down = try promise(() => dispatchWorker.fetch(makeReq("https://banned--preview.slop.tech/"), env, waits.ctx))
+  try promise(() => waits.flush())
+
+  try same(
+    {
+      invited: [invited.status, invitedPage.includes("This Preview Is Private"), invitedPage.includes(secret.preview)],
+      anyone: [anyone.status, dispatcher.calls.map((c) => c.scriptName)],
+      others: [none.status, down.status],
+    },
+    {
+      invited: [403, true, false],
+      anyone: [200, [open.preview]],
+      others: [404, 410],
+    },
+  )
+})
+
+it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page, and served requests are metered without blocking (spec/hosting/index.md, "Story: Keep the app up")`, () => effect {
+  const store = memoryRouteStore()
+  try named(store, "paused", "prj_paused", { ...checkedApp, paused: true })
+  try named(store, "down", "prj_down", { ...checkedApp, publishedDown: "It copies a shop" })
+  try named(store, "missing", "prj_missing", checkedApp)
+  try named(store, "limit", "prj_limit", checkedApp)
+  const boomed = try named(store, "boom", "prj_boom", checkedApp)
+  const failing = makeFailingDispatcher()
+  const waits = makeWaitCollector()
+  const sink = memoryMeteringSink()
+  const env: DispatchEnv = { DISPATCHER: failing.binding, ROUTE_STORE: store, METERING_SINK: sink, CLOCK_NOW: () => Date.UTC(2026, 11, 2) }
+  const fetchHost = (url: string, headers?: Readonly<Record<string, string>>) => promise(() => dispatchWorker.fetch(makeReq(url, headers), env, waits.ctx))
+
+  const paused = try fetchHost("https://paused.slop.tech/", { accept: "application/json" })
+  const pausedJson = try promise(() => paused.json()) as { readonly error: string }
+  const down = try fetchHost("https://down.slop.tech/")
+  const missing = try fetchHost("https://missing.slop.tech/")
+  const limit = try fetchHost("https://limit.slop.tech/")
+  const boom = try fetchHost("https://boom.slop.tech/")
+  const boomBody = try promise(() => boom.text())
+  try promise(() => waits.flush())
+
+  const clock = { now: Date.UTC(2026, 11, 5, 10, 0, 0) }
+  const api = try named(store, "api", "prj_api", checkedApp)
+  const timed = makeTimedDispatcher(() => {
+    clock.now += 12
+  })
+  const metered = memoryMeteringSink()
+  const meteredWaits = makeWaitCollector()
+  const res = try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/items"), { DISPATCHER: timed.binding, ROUTE_STORE: store, METERING_SINK: metered, CLOCK_NOW: () => clock.now }, meteredWaits.ctx))
+  const text = try promise(() => res.text())
+  try promise(() => meteredWaits.flush())
+  const ae = makeAeCapture()
+  const aeWaits = makeWaitCollector()
+  try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/ae"), { DISPATCHER: timed.binding, ROUTE_STORE: store, METERING_SINK: ae.sink, CLOCK_NOW: () => clock.now }, aeWaits.ctx))
+  try promise(() => aeWaits.flush())
+  const httpCap = makeHttpSinkCapture()
+  const httpWaits = makeWaitCollector()
+  try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/http-sink"), { DISPATCHER: timed.binding, ROUTE_STORE: store, METERING_SINK: httpCap.sink, CLOCK_NOW: () => clock.now }, httpWaits.ctx))
+  try promise(() => httpWaits.flush())
+  const brokenWaits = makeWaitCollector()
+  const resilient = try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/resilient"), { DISPATCHER: timed.binding, ROUTE_STORE: store, METERING_SINK: makeBrokenSink(), CLOCK_NOW: () => clock.now }, brokenWaits.ctx))
+  try promise(() => brokenWaits.flush())
+  const firstEvent = metered.usage[0]
+  const firstLog = metered.logs[0]
+
+  try same(
+    {
+      paused: [paused.status, pausedJson.error, readHeader(paused, "retry-after")],
+      down: down.status,
+      failures: [missing.status, limit.status, boom.status, boomBody.includes("internal stack trace"), boomBody.includes(boomed.published)],
+      escaped: escapeHtml(`<script>"&'</script>`),
+      errorLogs: sink.logs.filter((l) => l.level === "error").length,
+      body: text,
+      waitCount: meteredWaits.count(),
+      usage: [firstEvent?.orgId, firstEvent?.projectId, firstEvent?.scriptName, firstEvent?.env, firstEvent?.status, firstEvent?.durationMs, firstEvent?.egressBytes],
+      logRetentionMs: firstLog === undefined ? 0 : firstLog.expiresAt - firstLog.timestamp,
+      aeIndexes: ae.points[0]?.indexes,
+      httpPosted: [...httpCap.urls].sort(),
+      resilientStatus: resilient.status,
+    },
+    {
+      paused: [503, "app_paused", "300"],
+      down: 410,
+      failures: [404, 503, 502, false, false],
+      escaped: "&lt;script&gt;&quot;&amp;&#39;&lt;/script&gt;",
+      errorLogs: 2,
+      body: "hello world payload",
+      waitCount: 1,
+      usage: [org, "prj_api", api.published, "production", 200, 12, 19],
+      logRetentionMs: LOG_RETENTION_MS,
+      aeIndexes: [org],
+      httpPosted: ["https://metering.internal/logs", "https://metering.internal/usage"],
+      resilientStatus: 200,
+    },
+  )
+})
+
+it.live(`Use a domain I own: a connected domain shows Setting up until its record is seen, then serves the published app from the routes namespace, its whole name and the app's own address forward to it while it is Active, and the preview stays where it was (spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain")`, () => effect {
+  const project = "prj_shop"
+  const scripts = try scriptsOf(project)
+  const app = appKey(org, project)
+  const records = (standing: string): ReadonlyArray<readonly [string, unknown]> => {
+    const route = { host: "www.shop.example", bare: "shop.example", app, standing }
+    return [
+      [routeKeys.domain("www.shop.example"), route],
+      [routeKeys.domain("shop.example"), route],
+      [routeKeys.name("shop"), { name: "shop", app }],
+      [routeKeys.named(app), { name: "shop", app }],
+      [routeKeys.app(app), appRoute(org, project, checkedApp, scripts)],
+      ...(standing === "active" ? [[routeKeys.forwards(app), { app, host: "www.shop.example" }] as const] : []),
+    ]
+  }
+  const dispatcher = makeEchoDispatcher()
+  const waits = makeWaitCollector()
+  const fetchAt = (standing: string, url: string) =>
+    promise(() => dispatchWorker.fetch(makeReq(url), { DISPATCHER: dispatcher.binding, ROUTE_STORE: makeKvStore(records(standing)), CLOCK_NOW: () => 0 }, waits.ctx))
+  const fetchDomain = (standing: string) => fetchAt(standing, "https://WWW.Shop.Example/menu")
+
+  const settingUp = try fetchDomain("setting_up")
+  const settingUpPage = try promise(() => settingUp.text())
+  const bareSettingUp = try fetchAt("setting_up", "https://shop.example/menu")
+  const addressSettingUp = try fetchAt("setting_up", "https://shop.slop.tech/menu")
+  const attention = try fetchDomain("needs_attention")
+  const leaving = try fetchDomain("disconnecting")
+  const active = try fetchDomain("active")
+  const activeBody = try promise(() => active.text())
+  const bare = try fetchAt("active", "https://shop.example/menu?table=4")
+  const address = try fetchAt("active", "https://shop.slop.tech/menu")
+  const preview = try fetchAt("active", "https://shop--preview.slop.tech/menu")
+  try promise(() => waits.flush())
+
+  try same(
+    {
+      settingUp: [settingUp.status, settingUpPage.includes("Setting Up"), bareSettingUp.status, addressSettingUp.status],
+      others: [attention.status, leaving.status],
+      active: [active.status, activeBody, readHeader(dispatcher.calls[1]?.request, "x-forwarded-host")],
+      forwarded: [bare.status, bare.headers.get("location"), address.status, address.headers.get("location")],
+      preview: (preview.headers.get("location") ?? "").startsWith("https://www.shop.example"),
+    },
+    {
+      settingUp: [404, true, 404, 200],
+      others: [404, 404],
+      active: [200, `served:${scripts.published}`, "www.shop.example"],
+      forwarded: [302, "https://www.shop.example/menu?table=4", 302, "https://www.shop.example/menu"],
+      preview: false,
+    },
+  )
+})
+
+it.live(`Open the preview: a visitor of a preview for the people invited is sent to slop.tech for a pass, comes back with one bound to their browser and is served, a replayed pass, a malformed one, one for another address and one from before the audience changed are refused, two pages sent for a pass at once each come back with theirs, opening a page checks again with slop.tech once the kept pass is ten minutes old while a page already open keeps its requests and form posts served for twelve hours and is then asked to reload, a request that is not opening a page is never sent away for a pass, a pass made after a change the address has not heard of yet is good, the app never sees the pass, not even once the preview is open to anyone, and the app's cookies come back host-only (spec/hosting/index.md, "Story: Open the preview")`, () => effect {
+  const store = memoryRouteStore()
+  const shop = try named(store, "shop", "prj_shop", { ...checkedApp, epoch: 3 })
+  const dispatcher = makeCookieDispatcher()
+  const now = Date.UTC(2026, 11, 7)
+  const secret = "test-preview-pass-secret"
+  const env: DispatchEnv = { ...envOf(store, dispatcher), CONTROL_ORIGIN: "https://slop.tech", PREVIEW_PASS_SECRET: secret }
+  const waits = makeWaitCollector()
+  const host = "shop--preview.slop.tech"
+  const visit = (path: string, cookie = "", method = "GET", inEnv = env, fetched: Readonly<Record<string, string>> = {}) =>
+    promise(() => dispatchWorker.fetch(makeSend(`https://${host}${path}`, method, cookie, fetched), inEnv, waits.ctx))
+  const navigation = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" }
+  const fromPage = { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty", accept: "application/json" }
+  const after = (ms: number): DispatchEnv => ({ ...env, CLOCK_NOW: () => now + ms })
+  effect function sentForPass(path: string, cookie = "") {
+    const sent = try visit(path, cookie)
+    const location = new URL(sent.headers.get("location") ?? "https://nowhere.invalid/")
+    return { sent, location, nonce: jar(sent), digest: location.searchParams.get("nonce") ?? "" }
+  }
+  effect function passFor(digest: string, epoch = 3, forHost = host) {
+    return try promise(() => mintPass(secret, { host: forHost, person: "per_bea", epoch, exp: now + 60_000, nonce: digest }))
+  }
+  const ticket = (pass: string, back = "/menu?day=1") => `/__slop/ticket?pass=${encodeURIComponent(pass)}&back=${encodeURIComponent(back)}`
+
+  const first = try sentForPass("/menu?day=1")
+  const pass = try passFor(first.digest)
+  const exchanged = try visit(ticket(pass), first.nonce)
+  const kept = jar(exchanged)
+  const served = try visit("/menu?day=1", `${kept}; theme=light`)
+  const seenByApp = dispatcher.calls[0]?.request.headers.get("cookie")
+  const tenMinutesOn = [
+    try visit("/menu", kept, "GET", after(11 * 60_000), navigation),
+    try visit("/api", kept, "GET", after(11 * 60_000), fromPage),
+    try visit("/api", kept, "POST", after(11 * 60_000), fromPage),
+  ]
+  const halfADayOn = [
+    try visit("/api", kept, "GET", after(13 * 3_600_000), fromPage),
+    try visit("/api", kept, "POST", after(13 * 3_600_000), fromPage),
+    try visit("/api", kept, "GET", after(13 * 3_600_000), { ...fromPage, upgrade: "websocket" }),
+  ]
+  const fetchedWithoutPass = try visit("/api", "", "GET", env, fromPage)
+  const [racingA, racingB] = [try sentForPass("/a"), try sentForPass("/b")]
+  const bothNonces = `${racingA.nonce}; ${racingB.nonce}`
+  const racedB = try visit(ticket(try passFor(racingB.digest), "/b"), bothNonces)
+  const racedA = try visit(ticket(try passFor(racingA.digest), "/a"), bothNonces)
+  const replayedAfterUse = try visit(ticket(pass), kept)
+  const replayedElsewhere = try visit(ticket(pass), (try sentForPass("/")).nonce)
+  const second = try sentForPass("/")
+  const otherHost = try visit(ticket(try passFor(second.digest, 3, "other--preview.slop.tech")), second.nonce)
+  const posted = try visit("/menu", "", "POST")
+  const unwired = try visit("/menu", "", "GET", { ...env, PREVIEW_PASS_SECRET: undefined })
+  const malformed = [try visit(ticket("A.B"), second.nonce), try visit("/menu", `${passCookie}=A.x`)]
+
+  store.put(routeKeys.app(appKey(org, "prj_shop")), appRoute(org, "prj_shop", { ...checkedApp, epoch: 4 }, try scriptsOf("prj_shop")))
+  const keptAfterChange = try visit("/menu", kept)
+  const third = try sentForPass("/menu")
+  const olderEpoch = try visit(ticket(try passFor(third.digest, 3)), third.nonce)
+  const fourth = try sentForPass("/menu")
+  const newerEpoch = try visit(ticket(try passFor(fourth.digest, 5)), fourth.nonce)
+  const keptNewer = jar(newerEpoch)
+  const servedAhead = try visit("/menu", keptNewer)
+
+  store.put(routeKeys.app(appKey(org, "prj_shop")), appRoute(org, "prj_shop", { ...checkedApp, audience: "Anyone", epoch: 6 }, try scriptsOf("prj_shop")))
+  const keptBehindAnyone = try visit("/menu", keptNewer)
+  const ticketWhileOpen = try visit(ticket(try passFor("", 6)), "")
+  try promise(() => waits.flush())
+
+  try same(
+    {
+      sent: [first.sent.status, first.location.origin + first.location.pathname, first.location.searchParams.get("host"), first.location.searchParams.get("back"), first.nonce.startsWith(`${nonceCookie}_`), setCookies(first.sent)[0]?.includes("HttpOnly; SameSite=Lax")],
+      exchanged: [exchanged.status, exchanged.headers.get("location"), kept.startsWith(`${passCookie}=`), setCookies(exchanged).some((cookie) => cookie.startsWith(`${nonceCookieFor(first.digest)}=;`) && cookie.includes("Max-Age=0"))],
+      served: [served.status, seenByApp, setCookies(served)],
+      tenMinutesOn: tenMinutesOn.map((answered) => [answered.status, new URL(answered.headers.get("location") ?? "https://nowhere.invalid/").pathname, setCookies(answered).filter((cookie) => cookie.startsWith(nonceCookie)).length]),
+      halfADayOn: halfADayOn.map((answered) => [answered.status, setCookies(answered).length]),
+      fetchedWithoutPass: [fetchedWithoutPass.status, setCookies(fetchedWithoutPass).length],
+      raced: [racedB.status, racedB.headers.get("location"), racedA.status, racedA.headers.get("location")],
+      refused: [replayedAfterUse.status, replayedElsewhere.status, otherHost.status, posted.status, unwired.status],
+      malformed: malformed.map((answered) => [answered.status, new URL(answered.headers.get("location") ?? "https://nowhere.invalid/").pathname]),
+      afterChange: [keptAfterChange.status, olderEpoch.status],
+      ahead: [newerEpoch.status, keptNewer.startsWith(`${passCookie}=`), servedAhead.status],
+      open: [keptBehindAnyone.status, ticketWhileOpen.status, ticketWhileOpen.headers.get("location"), setCookies(ticketWhileOpen).some((cookie) => cookie.startsWith(`${passCookie}=`))],
+      reached: dispatcher.calls.map((call) => [call.scriptName, new URL(call.request.url).pathname]),
+    },
+    {
+      sent: [302, "https://slop.tech/api/v1/preview-ticket", host, "/menu?day=1", true, true],
+      exchanged: [302, "/menu?day=1", true, true],
+      served: [200, "theme=light", ["sid=s1; Path=/; HttpOnly", "theme=dark; Path=/"]],
+      tenMinutesOn: [[302, "/api/v1/preview-ticket", 1], [200, "/", 0], [200, "/", 0]],
+      halfADayOn: [[401, 0], [401, 0], [401, 0]],
+      fetchedWithoutPass: [403, 0],
+      raced: [302, "/b", 302, "/a"],
+      refused: [403, 403, 403, 403, 403],
+      malformed: [[403, "/"], [302, "/api/v1/preview-ticket"]],
+      afterChange: [302, 403],
+      ahead: [302, true, 200],
+      open: [200, 302, "/menu?day=1", false],
+      reached: [[shop.preview, "/menu"], [shop.preview, "/api"], [shop.preview, "/api"], [shop.preview, "/menu"], [shop.preview, "/menu"]],
+    },
+  )
+})

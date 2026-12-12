@@ -1,0 +1,792 @@
+# Billing
+
+One person's account: the plan their Stripe subscription names, the month
+it runs to, the calls used and held this month, and what happens to their
+published apps after a paid plan lapses. A plan belongs to a person, never
+to a team or a project, and nobody pays for another person's action. Calls
+are kept in quarters; the numbers are in [Plans](./prices.md). Times are
+milliseconds. Why: [PRD, Plans and payments](../product/prd.md#plans-and-payments).
+
+## Story: Choose a plan
+
+> As a person, I want to start on Free, take a paid plan on Stripe's
+> Checkout, change or cancel it in Stripe's portal, and have my calls
+> follow what I pay for, so that I always know what I have.
+
+Plan and billing shows the plan, the calls left this month as a whole
+number, the day they return, and Change plan and Cancel, which open the
+portal. A paid plan's month follows its Stripe subscription; Free's month
+starts the day the person signs up. A subscription counts
+once Stripe says it is active or trialing: a Checkout whose payment is not
+done yet gives nothing.
+
+### An account holds its plan, its Stripe subscription, its month, and the calls used and held in it
+
+The month is known by its number and by when it began and ends. It also holds the plan that takes effect at the next month, whether the
+subscription ends at the end of the paid month or its payment is past due,
+the Stripe customer, the plan a Checkout was started for, the Checkout
+session still open and the addresses of the last Checkout and portal
+opened, when a paid plan lapsed and how many reminders followed, whether
+the person's published apps are paused and which apps were, the
+subscriptions that have ended, the Stripe events it has taken, whether
+the person deleted their account, the one-off orders it was asked to
+pay for domains, and the last domain renewal it was asked to remind the
+person of. Each holding of calls
+names who holds it and the month it was made in. The person sends to their
+own account; a chat send and a build hold and settle calls on the account
+of the person who pressed the button; Hosting asks for a domain's
+payments, refunds and reminders on its buyer's account; Stripe's events
+arrive as Stripe's; and the passing of time is the platform's.
+
+```quint
+import prices.* from "./prices"
+import sizes.* from "../models/sizes"
+
+type Party = Person | Chat | Builds | Hosting | Stripe | Platform
+type Hold = { id: str, quarters: int, period: int, by: Party }
+type OrderStage = Opening | Open | Paid | Refunding | Refunded | Ended
+type Order = {
+  id: str, about: str, name: str, back: str, amount: int, renewal: bool, stage: OrderStage,
+  session: str, checkout: str, payment: str
+}
+type Reminder = { about: str, amount: int, renews: bool, ends: int }
+type Account = {
+  plan: Plan, next: Plan, subscription: str, customer: str, ending: bool, pastDue: bool,
+  period: int, periodStarts: int, periodEnds: int, used: int, held: int, holds: List[Hold],
+  asked: Plan, session: str, checkout: str, portal: str,
+  lapsedAt: int, reminded: int, appsPaused: bool, paused: List[str],
+  ended: Set[str], taken: Set[str], closed: bool, orders: List[Order], reminder: Reminder
+}
+
+pure val noHold: Hold = { id: "", quarters: 0, period: -1, by: Platform }
+pure val noOrder: Order = {
+  id: "", about: "", name: "", back: "", amount: 0, renewal: false, stage: Ended, session: "", checkout: "", payment: ""
+}
+pure val noReminder: Reminder = { about: "", amount: 0, renews: false, ends: 0 }
+pure val initial: Account = {
+  plan: Free, next: Free, subscription: "", customer: "", ending: false, pastDue: false,
+  period: 0, periodStarts: 0, periodEnds: 0, used: 0, held: 0, holds: List(),
+  asked: Free, session: "", checkout: "", portal: "",
+  lapsedAt: -1, reminded: 0, appsPaused: false, paused: List(),
+  ended: Set(), taken: Set(), closed: false, orders: List(), reminder: noReminder
+}
+
+pure val day = 86400000
+pure val eventIdValues = Set("evt_1", "evt_2", "evt_3")
+pure val subValues = Set("sub_1", "sub_2")
+pure val customerValues = Set("cus_1")
+pure val startsValues = Set(0, 5184000000)
+pure val endsValues = Set(2592000000, 5184000000, 7776000000)
+pure val nowValues = Set(0, 2592000000, 5184000000, 7776000000, 10368000000)
+pure val atValues = Set(2592000000, 5184000000)
+pure val urlValues = Set("https://checkout.stripe.com/c/pay/cs_1")
+pure val sessionValues = Set("cs_1", "cs_2")
+pure val appValues = Set("org_1/prj_1", "org_1/prj_2")
+pure val holdValues = Set("call_1", "call_2", "build_1")
+pure val orderValues = Set("ord_1", "ord_2")
+pure val aboutValues = Set("www.shop.example")
+pure val nameValues = Set("shop.example")
+pure val backValues = Set("/p/prj_1/app/domain")
+pure val amountValues = Set(1200)
+pure val paymentValues = Set("pi_1")
+
+pure def left(a: Account): int = allowanceOf(a.plan) - a.used - a.held
+pure def holding(a: Account, hold: str): bool = a.holds.some(h => h.id == hold)
+pure def holdAt(a: Account, hold: str): Hold = a.holds.select(h => h.id == hold).nthOr(0, noHold)
+```
+
+### A person starts their first paid plan on Stripe's Checkout
+
+Only a person without a subscription starts one, and only for a paid plan.
+The platform then opens a Checkout for that plan and keeps its session and
+address for the person's browser. Starting another first closes the one
+still open, and opens none if that one was paid already, so one person never
+pays for two subscriptions.
+
+```quint
+pure def canStartCheckout(a: Account, plan: Plan, by: Party): bool =
+  by == Person and isPaid(plan) and a.subscription == "" and not(a.closed)
+pure def startCheckout(a: Account, plan: Plan, by: Party): Account = { ...a, asked: plan, checkout: "" }
+
+pure def canOpened(a: Account, session: str, url: str, by: Party): bool =
+  by == Platform and isPaid(a.asked) and session != "" and url != "" and not(a.closed)
+pure def opened(a: Account, session: str, url: str, by: Party): Account = { ...a, session: session, checkout: url }
+```
+
+### Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal
+
+Only a person who has been a Stripe customer opens it; the platform then
+opens a portal session and keeps its address for the person's browser.
+
+```quint
+pure def canOpenPortal(a: Account, by: Party): bool = by == Person and a.customer != ""
+pure def openPortal(a: Account, by: Party): Account = { ...a, portal: "" }
+
+pure def canPortalOpened(a: Account, url: str, by: Party): bool = by == Platform and a.customer != "" and url != ""
+pure def portalOpened(a: Account, url: str, by: Party): Account = { ...a, portal: url }
+```
+
+### A person cancels their paid plan from Plan and billing, and Stripe ends it at the end of the paid month
+
+Cancel plan and its one confirmation ask Stripe to end the subscription at
+the end of the paid month, with no visit to Stripe's page. Only a running
+subscription that is not already ending is cancelled, and asking changes neither the
+plan nor its calls: the plan ends when Stripe's event says so, as every
+other change does.
+
+```quint
+pure def canCancelPlan(a: Account, by: Party): bool =
+  by == Person and a.subscription != "" and a.customer != "" and not(a.ending) and not(a.closed)
+pure def cancelPlan(a: Account, by: Party): Account = a
+
+pure def stepCancellingLeavesThePlanToStripe(before: Account, via: str, after: Account): bool =
+  via == "cancelPlan" implies
+    (after.plan == before.plan and after.next == before.next and after.ending == before.ending and
+     after.subscription == before.subscription and after.used == before.used and after.held == before.held)
+```
+
+### A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is
+
+A new subscription is taken only while the account has none, never one
+that has ended, and starts a paid month with all its calls. Every later event must name the account's
+subscription; an ending that names another is only remembered, so that
+subscription is never taken. The plan is read from the subscription Stripe sent, never
+from what the person asked for, and a person has a paid plan exactly while
+they have a subscription.
+
+```quint
+pure def fresh(a: Account, eventId: str): bool = eventId != "" and not(a.taken.contains(eventId))
+pure def matches(a: Account, sub: str): bool = sub != "" and sub == a.subscription
+
+pure def newMonth(plan: Plan, starts: int, ends: int, a: Account): Account =
+  { ...a, plan: plan, next: plan, period: a.period + 1, periodStarts: starts, periodEnds: ends, used: 0, held: 0 }
+
+pure def canSubscribed(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and sub != "" and a.subscription == "" and not(a.ended.contains(sub)) and
+  customer != "" and isPaid(plan) and starts < ends
+pure def subscribed(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, by: Party): Account =
+  { ...newMonth(plan, starts, ends, a), subscription: sub, customer: customer, ending: false, pastDue: false,
+    asked: Free, session: "", checkout: "", lapsedAt: -1, reminded: 0, appsPaused: false, taken: a.taken.union(Set(eventId)) }
+
+pure def alwaysPaidExactlyWhileSubscribed(a: Account): bool = (a.subscription != "") iff isPaid(a.plan)
+
+pure def lawAnUnmatchedEventLeavesThePlan(a: Account, eventId: str, sub: str, plan: Plan, ends: int, at: int): bool =
+  not(matches(a, sub)) implies
+    not(canChanged(a, eventId, sub, plan, false, Stripe) or canRenewed(a, eventId, sub, plan, ends, Stripe) or
+        canPastDue(a, eventId, sub, Stripe) or canLapsed(a, eventId, sub, at, ends, Stripe))
+```
+
+### A larger plan takes effect at once, and a smaller one at the end of the paid month
+
+Moving up gives the larger number of calls at once; moving down, or back to
+the same plan, sets what the next month will be. Stripe also says whether
+the subscription ends at the end of the paid month.
+
+```quint
+pure def canChanged(a: Account, eventId: str, sub: str, plan: Plan, ending: bool, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and matches(a, sub) and isPaid(plan)
+pure def changed(a: Account, eventId: str, sub: str, plan: Plan, ending: bool, by: Party): Account =
+  val planned = if (allowanceOf(plan) > allowanceOf(a.plan)) { ...a, plan: plan, next: plan } else { ...a, next: plan }
+  { ...planned, ending: ending, taken: a.taken.union(Set(eventId)) }
+```
+
+### Calls return to the plan's full number each month, and unused calls do not carry over
+
+A paid month begins when Stripe says, with the plan Stripe charged for: a
+renewed month where the paid one ended. Free's first month begins the day
+the person signs up and keeps what was held before it began; after that,
+Free's month begins again on its own once the last one ended, and a lapsed
+plan's Free month when the subscription ended. A month begins before it
+ends. What a month began holding is left behind with it: work that held
+calls in an earlier month settles without counting in this one.
+
+```quint
+pure def canRenewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and matches(a, sub) and isPaid(plan) and ends > a.periodEnds
+pure def renewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: Party): Account =
+  { ...newMonth(plan, a.periodEnds, ends, a), pastDue: false, taken: a.taken.union(Set(eventId)) }
+
+pure def canNewPeriod(a: Account, now: int, ends: int, by: Party): bool =
+  by == Platform and a.subscription == "" and now >= a.periodEnds and ends > now and not(a.closed)
+pure def newPeriod(a: Account, now: int, ends: int, by: Party): Account =
+  if (a.periodEnds == 0) { ...a, periodStarts: now, periodEnds: ends } else newMonth(Free, now, ends, a)
+
+pure def alwaysAMonthBeginsBeforeItEnds(a: Account): bool = a.periodStarts <= a.periodEnds
+
+pure def stepFreesFirstMonthKeepsWhatWasHeld(before: Account, via: str, after: Account): bool =
+  (via == "newPeriod" and before.periodEnds == 0) implies
+    (after.used == before.used and after.held == before.held and after.holds == before.holds)
+
+pure def sometimesFreesSecondMonth(a: Account): bool =
+  a.plan == Free and a.lapsedAt == -1 and a.period == 1 and left(a) == allowanceOf(Free)
+
+pure val eval_witness_sometimesFreesSecondMonth = (
+  ("newPeriod", 0, 2592000000, Platform),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("newPeriod", 2592000000, 5184000000, Platform)
+)
+```
+
+### A failed monthly payment keeps the plan while Stripe retries
+
+The person is told by email and in Plan and billing. When Stripe gives up,
+the subscription ends and the plan lapses as a cancelled one does.
+
+```quint
+pure def canPastDue(a: Account, eventId: str, sub: str, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and matches(a, sub)
+pure def pastDue(a: Account, eventId: str, sub: str, by: Party): Account =
+  { ...a, pastDue: true, taken: a.taken.union(Set(eventId)) }
+```
+
+### When a subscription ends, the plan lapses to Free with Free's month
+
+A cancelled plan lasts to the end of the paid month, when Stripe ends it.
+An ended subscription is never taken again, even when Stripe says it ended
+before saying it began.
+
+```quint
+pure def canLapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and matches(a, sub) and at >= 0 and ends > at
+pure def lapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): Account =
+  { ...newMonth(Free, at, ends, a), subscription: "", ending: false, pastDue: false,
+    lapsedAt: at, reminded: 0, ended: a.ended.union(Set(sub)), taken: a.taken.union(Set(eventId)) }
+
+pure def canEndedFirst(a: Account, eventId: str, sub: str, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and sub != "" and not(matches(a, sub)) and not(a.ended.contains(sub))
+pure def endedFirst(a: Account, eventId: str, sub: str, by: Party): Account =
+  { ...a, ended: a.ended.union(Set(sub)), taken: a.taken.union(Set(eventId)) }
+
+pure def lawAnEndedSubscriptionIsNeverTakenAgain(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int): bool =
+  a.ended.contains(sub) implies not(canSubscribed(a, eventId, sub, customer, plan, starts, ends, Stripe))
+```
+
+### A Stripe event is taken once
+
+Stripe delivers an event again until it is answered, and the same event
+taken again changes nothing.
+
+```quint
+pure def isStripes(via: str): bool =
+  via == "subscribed" or via == "changed" or via == "renewed" or via == "pastDue" or via == "lapsed" or via == "endedFirst" or
+  via == "orderPaid" or via == "orderEnded"
+
+pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, at: int, order: str, payment: str): bool =
+  a.taken.contains(eventId) implies
+    not(canSubscribed(a, eventId, sub, customer, plan, starts, ends, Stripe) or canChanged(a, eventId, sub, plan, false, Stripe) or
+        canRenewed(a, eventId, sub, plan, ends, Stripe) or canPastDue(a, eventId, sub, Stripe) or
+        canLapsed(a, eventId, sub, at, ends, Stripe) or canEndedFirst(a, eventId, sub, Stripe) or
+        canOrderPaid(a, eventId, order, payment, Stripe) or canOrderEnded(a, eventId, order, Stripe))
+
+pure def stepEachStripeEventIsKept(before: Account, via: str, after: Account): bool =
+  before.taken.subseteq(after.taken) and (isStripes(via) or after.taken.subseteq(before.taken))
+```
+
+### Only Stripe's events change the plan, and only a new month starts the calls again
+
+```quint
+pure def stepOnlyStripeChangesThePlan(before: Account, via: str, after: Account): bool =
+  (after.plan != before.plan implies (isStripes(via) or via == "newPeriod")) and
+  (after.period != before.period implies
+    (via == "subscribed" or via == "renewed" or via == "lapsed" or via == "newPeriod"))
+
+pure def sometimesOnAPaidPlan(a: Account): bool = isPaid(a.plan) and a.subscription != "" and a.used > 0
+pure def sometimesMovedUp(a: Account): bool = a.plan == P200 and a.used > 0 and a.period == 1
+pure def sometimesADowngradeWaits(a: Account): bool = isPaid(a.next) and allowanceOf(a.next) < allowanceOf(a.plan)
+pure def sometimesPastDue(a: Account): bool = a.pastDue and isPaid(a.plan)
+
+pure val eval_witness_sometimesOnAPaidPlan = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
+  ("reserve", "call_1", Send, Large, Chat), ("commit", "call_1", Chat)
+)
+pure val eval_witness_sometimesMovedUp = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("changed", "evt_2", "sub_1", P200, false, Stripe)
+)
+pure val eval_witness_sometimesADowngradeWaits = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P100, 0, 2592000000, Stripe),
+  ("changed", "evt_2", "sub_1", P20, false, Stripe)
+)
+```
+
+### Deleting the account cancels its subscription at once, and nothing new is held, bought or begun
+
+Deleting a person's account
+([Identity](../identity/index.md#story-delete-my-account)) closes their
+account here: the platform tells Stripe to cancel the subscription now and
+to expire a Checkout still open, and Stripe's event that it ended lapses the
+plan as any ending does. A closed account holds no new calls, opens no
+Checkout and begins no Free month; a subscription Stripe starts for it anyway
+is cancelled at once.
+
+```quint
+pure def canCloseAccount(a: Account, by: Party): bool = by == Platform and not(a.closed)
+pure def closeAccount(a: Account, by: Party): Account = { ...a, closed: true, checkout: "" }
+
+pure def stepAClosedAccountStaysClosed(before: Account, after: Account): bool = before.closed implies after.closed
+
+pure def stepAClosedAccountHoldsNothingNew(before: Account, after: Account): bool =
+  before.closed implies (after.held <= before.held and after.holds.length() <= before.holds.length())
+
+pure def sometimesClosedOnAPaidPlan(a: Account): bool = a.closed and a.subscription != ""
+
+pure val eval_witness_sometimesClosedOnAPaidPlan = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
+  ("closeAccount", Platform)
+)
+```
+
+## Story: Use calls
+
+> As a person, I want each send and each build to use a known number of my
+> calls, and nothing at all when it fails, so that I can predict what I
+> have left.
+
+### A send or a build holds its calls before it starts, only if the plan allows it and they are left
+
+The chat holds what a send uses at its size, and a build what Create app or
+Update app uses. A send at a size Free does not allow, a build on Free, or
+work that would use more than the month has left is refused and holds
+nothing, as is anything asked of a closed account; the one who asked is
+told either way.
+
+```quint
+pure def grants(a: Account, work: Work, modelSize: Size): bool =
+  not(a.closed) and allowed(a.plan, work, modelSize) and costOf(work, modelSize) <= left(a)
+
+pure def canReserve(a: Account, hold: str, work: Work, modelSize: Size, by: Party): bool =
+  (by == Chat or by == Builds) and hold != "" and not(holding(a, hold))
+pure def reserve(a: Account, hold: str, work: Work, modelSize: Size, by: Party): Account =
+  if (grants(a, work, modelSize))
+    { ...a, held: a.held + costOf(work, modelSize),
+      holds: a.holds.append({ id: hold, quarters: costOf(work, modelSize), period: a.period, by: by }) }
+  else a
+
+pure def lawFreeSendsAtMediumOnlyAndBuildsNothing(a: Account, work: Work, modelSize: Size): bool =
+  (a.plan == Free and (work != Send or modelSize != Medium)) implies not(grants(a, work, modelSize))
+```
+
+### Calls held and used this month never come to more than the plan gives
+
+```quint
+pure def alwaysNeverPastThePlan(a: Account): bool =
+  a.held >= 0 and a.used >= 0 and a.used + a.held <= allowanceOf(a.plan)
+```
+
+### Finished work uses what it held, and failed or stopped work gives it back at no cost
+
+Only the party that holds calls settles them: another party's settling
+changes nothing. What it held this month moves
+to what was used, or back to what is left; what it held in an earlier month
+is only let go.
+
+```quint
+pure def settling(a: Account, hold: str): int =
+  val h = holdAt(a, hold)
+  if (h.period != a.period or h.quarters <= 0) 0 else if (h.quarters < a.held) h.quarters else a.held
+pure def withoutHold(hold: str, a: Account): Account = { ...a, holds: a.holds.select(h => h.id != hold) }
+
+pure def canCommit(a: Account, hold: str, by: Party): bool = (by == Chat or by == Builds) and holding(a, hold)
+pure def commit(a: Account, hold: str, by: Party): Account =
+  if (holdAt(a, hold).by != by) a
+  else { ...withoutHold(hold, a), held: a.held - settling(a, hold), used: a.used + settling(a, hold) }
+
+pure def canRelease(a: Account, hold: str, by: Party): bool = (by == Chat or by == Builds) and holding(a, hold)
+pure def release(a: Account, hold: str, by: Party): Account =
+  if (holdAt(a, hold).by != by) a
+  else { ...withoutHold(hold, a), held: a.held - settling(a, hold) }
+
+pure def stepAReleaseCostsNothing(before: Account, via: str, after: Account): bool =
+  via == "release" implies (after.used == before.used and after.held <= before.held)
+pure def stepOnlyFinishedWorkUsesCalls(before: Account, via: str, after: Account): bool =
+  after.used > before.used implies (via == "commit" and after.used + after.held == before.used + before.held)
+```
+
+### A build's end is told by email to the person who started it, at the address Stripe holds for them
+
+A build that reaches its preview or fails is told to the person whose calls
+it held. Only someone who has paid builds, so Stripe holds their address;
+an account with no Stripe customer, or a closed one, is told nothing.
+Telling changes nothing in the account.
+
+```quint
+pure def canTell(a: Account, ready: bool, by: Party): bool = by == Builds and a.customer != "" and not(a.closed)
+pure def tell(a: Account, ready: bool, by: Party): Account = a
+```
+
+### At zero calls sending stops, and nothing made is hidden
+
+Running out of calls changes nothing a person made, shared or published:
+only a lapsed plan's grace ending pauses published apps.
+
+```quint
+pure def lawNothingIsSentAtZero(a: Account, modelSize: Size): bool =
+  left(a) < weightOf(modelSize) implies not(grants(a, Send, modelSize))
+
+pure def stepOnlyALapsedGracePausesApps(before: Account, via: str, after: Account): bool =
+  (after.appsPaused and not(before.appsPaused)) implies via == "graceEnded"
+
+pure def sometimesOutOfCalls(a: Account): bool = a.plan == Free and left(a) == 0 and a.used == allowanceOf(Free)
+
+pure val eval_witness_sometimesOutOfCalls = (
+  ("reserve", "call_1", Send, Large, Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat)
+)
+```
+
+## Story: Keep published apps up after cancelling
+
+> As a person who stopped paying, I want my published apps to keep running
+> for a while, to be reminded before they pause, and to have them back when
+> I take a plan again, so that my users are not cut off by surprise.
+
+### After a paid plan lapses, a reminder goes by email at once, at 14 days left and at 3 days left
+
+```quint
+pure val grace = 30 * day
+pure def reminderDue(a: Account): int =
+  a.lapsedAt + (if (a.reminded == 0) 0 else if (a.reminded == 1) 16 * day else 27 * day)
+
+pure def canRemind(a: Account, now: int, by: Party): bool =
+  by == Platform and a.lapsedAt >= 0 and not(a.appsPaused) and a.reminded < 3 and now >= reminderDue(a)
+pure def remind(a: Account, now: int, by: Party): Account = { ...a, reminded: a.reminded + 1 }
+
+pure def alwaysAtMostThreeReminders(a: Account): bool = 0 <= a.reminded and a.reminded <= 3
+```
+
+### Published apps are paused 30 days after the paid month ends, after the three reminders, and never while a paid plan runs
+
+They are paused, not deleted.
+
+```quint
+pure def canGraceEnded(a: Account, now: int, by: Party): bool =
+  by == Platform and a.lapsedAt >= 0 and not(a.appsPaused) and a.reminded == 3 and
+  a.subscription == "" and now >= a.lapsedAt + grace
+pure def graceEnded(a: Account, now: int, by: Party): Account = { ...a, appsPaused: true }
+
+pure def alwaysPausedOnlyAfterALapse(a: Account): bool =
+  a.appsPaused implies (a.subscription == "" and not(isPaid(a.plan)) and a.lapsedAt >= 0 and a.reminded == 3)
+
+pure def sometimesAppsPaused(a: Account): bool = a.appsPaused and a.paused.length() > 0
+
+pure val eval_witness_sometimesAppsPaused = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
+  ("lapsed", "evt_2", "sub_1", 2592000000, 5184000000, Stripe),
+  ("remind", 2592000000, Platform), ("remind", 5184000000, Platform), ("remind", 5184000000, Platform),
+  ("graceEnded", 5184000000, Platform), ("pauseApp", "org_1/prj_1", Platform)
+)
+```
+
+### The apps paused are each of the person's own published apps, and a new plan resumes the same ones
+
+The platform pauses each app the person owns once the grace has ended,
+and remembers it; a new paid plan resumes each app it remembers, and no
+other.
+
+```quint
+pure def canPauseApp(a: Account, app: str, by: Party): bool =
+  by == Platform and a.appsPaused and app != "" and not(a.paused.includes(app))
+pure def pauseApp(a: Account, app: str, by: Party): Account = { ...a, paused: a.paused.append(app) }
+
+pure def canResumeApp(a: Account, app: str, by: Party): bool =
+  by == Platform and not(a.appsPaused) and a.paused.includes(app)
+pure def resumeApp(a: Account, app: str, by: Party): Account = { ...a, paused: a.paused.select(p => p != app) }
+
+pure def stepAppsArePausedOnlyAfterTheGrace(before: Account, via: str, after: Account): bool =
+  via == "pauseApp" implies before.appsPaused
+
+pure def sometimesResumedOnANewPlan(a: Account): bool =
+  isPaid(a.plan) and a.lapsedAt == -1 and a.period == 3 and a.paused.length() == 0
+
+pure val eval_witness_sometimesResumedOnANewPlan = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
+  ("lapsed", "evt_2", "sub_1", 2592000000, 5184000000, Stripe),
+  ("remind", 2592000000, Platform), ("remind", 5184000000, Platform), ("remind", 5184000000, Platform),
+  ("graceEnded", 5184000000, Platform), ("pauseApp", "org_1/prj_1", Platform),
+  ("subscribed", "evt_3", "sub_2", "cus_1", P20, 5184000000, 7776000000, Stripe), ("resumeApp", "org_1/prj_1", Platform)
+)
+```
+
+## Story: Pay for a domain
+
+> As a person buying a domain, I want to pay for it once on Stripe's page,
+> apart from my plan, have it renewed from my card at the registrar's price
+> unless I switch that off, and have my money back without asking when it
+> cannot be registered, so that a domain costs exactly what it says.
+
+[Domains](../hosting/domains.md#story-buy-a-domain) asks for each payment,
+refund and reminder; Billing only takes the money and says how it went.
+
+### A domain is paid for on its own Checkout, apart from the plan
+
+A purchase opens a one-off Checkout for the year's price, named after the
+domain the person bought, which keeps the card for renewals, and collects
+who registers it; a renewal is charged to that card under the same name. Only someone on a paid plan buys a domain, a renewal needs only
+that they have paid Stripe before, and a closed account pays for nothing:
+an order that cannot be paid ends at once and Domains is told. So does an
+order Stripe could not be asked to pay, such as a renewal after the buyer
+removed their card. An order never changes the plan, its month or its
+calls.
+
+```quint
+pure def ordered(a: Account, order: str): bool = a.orders.some(o => o.id == order)
+pure def orderAt(a: Account, order: str): Order = a.orders.select(o => o.id == order).nthOr(0, noOrder)
+pure def withOrder(order: str, changed: Order, a: Account): Account =
+  { ...a, orders: a.orders.listMap(o => if (o.id == order) changed else o) }
+pure def mayOrder(a: Account, renewal: bool): bool = not(a.closed) and a.customer != "" and (renewal or isPaid(a.plan))
+
+pure def canOpenOrder(a: Account, order: str, about: str, name: str, back: str, amount: int, renewal: bool, by: Party): bool =
+  by == Hosting and order != "" and about != "" and name != "" and amount > 0 and not(ordered(a, order))
+pure def openOrder(a: Account, order: str, about: str, name: str, back: str, amount: int, renewal: bool, by: Party): Account =
+  { ...a, orders: a.orders.append({ id: order, about: about, name: name, back: back, amount: amount, renewal: renewal,
+    stage: if (mayOrder(a, renewal)) Opening else Ended, session: "", checkout: "", payment: "" }) }
+
+pure def canOrderOpened(a: Account, order: str, session: str, url: str, by: Party): bool =
+  by == Platform and session != "" and url != "" and orderAt(a, order).stage == Opening and not(orderAt(a, order).renewal)
+pure def orderOpened(a: Account, order: str, session: str, url: str, by: Party): Account =
+  withOrder(order, { ...orderAt(a, order), stage: Open, session: session, checkout: url }, a)
+
+pure def canOrderFailed(a: Account, order: str, by: Party): bool = by == Platform and orderAt(a, order).stage == Opening
+pure def orderFailed(a: Account, order: str, by: Party): Account = withOrder(order, { ...orderAt(a, order), stage: Ended }, a)
+
+pure def isOrders(via: str): bool =
+  via == "openOrder" or via == "orderOpened" or via == "orderFailed" or via == "orderPaid" or via == "orderEnded" or
+  via == "refund" or via == "refunded" or via == "remindRenewal"
+
+pure def stepAnOrderLeavesThePlan(before: Account, via: str, after: Account): bool =
+  isOrders(via) implies
+    (after.plan == before.plan and after.next == before.next and after.subscription == before.subscription and
+     after.period == before.period and after.used == before.used and after.held == before.held and after.holds == before.holds)
+```
+
+### Only Stripe says an order was paid or went unpaid, and a payment for an order that already ended is refunded in full
+
+A Checkout left unpaid ends when Stripe expires it, and a renewal Stripe
+cannot charge ends too; Domains is told either way. A Checkout is paid by
+card only, so a completed Checkout is a cleared payment. A charge Stripe
+makes after its order ended, such as one whose answer was lost while the
+order gave up, goes back to the buyer without Domains being told.
+
+```quint
+pure def waitsForPayment(a: Account, order: str): bool =
+  orderAt(a, order).stage == Opening or orderAt(a, order).stage == Open
+
+pure def canOrderPaid(a: Account, eventId: str, order: str, payment: str, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and payment != "" and ordered(a, order) and
+  (waitsForPayment(a, order) or orderAt(a, order).stage == Ended)
+pure def orderPaid(a: Account, eventId: str, order: str, payment: str, by: Party): Account =
+  { ...withOrder(order, { ...orderAt(a, order), stage: if (waitsForPayment(a, order)) Paid else Refunding, payment: payment }, a),
+    taken: a.taken.union(Set(eventId)) }
+
+pure def canOrderEnded(a: Account, eventId: str, order: str, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and waitsForPayment(a, order)
+pure def orderEnded(a: Account, eventId: str, order: str, by: Party): Account =
+  { ...withOrder(order, { ...orderAt(a, order), stage: Ended }, a), taken: a.taken.union(Set(eventId)) }
+
+pure def lawOnlyStripeSettlesAnOrder(a: Account, eventId: str, order: str, payment: str, by: Party): bool =
+  (canOrderPaid(a, eventId, order, payment, by) or canOrderEnded(a, eventId, order, by)) implies by == Stripe
+```
+
+### A paid order is refunded in full when Domains asks, and only a paid order
+
+The whole payment goes back; Stripe's answer that the refund was made marks
+it refunded.
+
+```quint
+pure def canRefund(a: Account, order: str, by: Party): bool = by == Hosting and orderAt(a, order).stage == Paid
+pure def refund(a: Account, order: str, by: Party): Account = withOrder(order, { ...orderAt(a, order), stage: Refunding }, a)
+
+pure def canRefunded(a: Account, order: str, by: Party): bool = by == Platform and orderAt(a, order).stage == Refunding
+pure def refunded(a: Account, order: str, by: Party): Account = withOrder(order, { ...orderAt(a, order), stage: Refunded }, a)
+
+pure def lawOnlyAPaidOrderIsRefunded(a: Account, order: str, by: Party): bool =
+  canRefund(a, order, by) implies (by == Hosting and orderAt(a, order).stage == Paid)
+
+pure def sometimesARefundedOrder(a: Account): bool = a.orders.some(o => o.stage == Refunded) and a.used == 0
+
+pure val eval_witness_sometimesARefundedOrder = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
+  ("openOrder", "ord_1", "www.shop.example", "shop.example", "/p/prj_1/app/domain", 1200, false, Hosting),
+  ("orderOpened", "ord_1", "cs_1", "https://checkout.stripe.com/c/pay/cs_1", Platform),
+  ("orderPaid", "evt_2", "ord_1", "pi_1", Stripe),
+  ("refund", "ord_1", Hosting),
+  ("refunded", "ord_1", Platform)
+)
+```
+
+### A domain's renewal reminder goes by email to its buyer, at the address Stripe holds for them, with the amount
+
+Telling only notes the reminder as the last one asked for, and a closed
+account is told nothing.
+
+```quint
+pure def canRemindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, by: Party): bool =
+  by == Hosting and a.customer != "" and not(a.closed)
+pure def remindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, by: Party): Account =
+  { ...a, reminder: { about: about, amount: amount, renews: renews, ends: ends } }
+
+pure def sometimesAPaidOrder(a: Account): bool = a.orders.some(o => o.stage == Paid and o.renewal)
+
+pure val eval_witness_sometimesAPaidOrder = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
+  ("openOrder", "ord_2", "www.shop.example", "shop.example", "/p/prj_1/app/domain", 1200, true, Hosting),
+  ("orderPaid", "evt_2", "ord_2", "pi_1", Stripe)
+)
+```
+
+## Story: Watch each person's margin
+
+> As staff, I want each person's revenue for the month set against what
+> their recorded calls cost, lowest margin first, so that I see a plan that
+> loses money before it grows.
+
+### Staff see each person's plan revenue against their calls' cost, lowest margin first
+
+Revenue is the price of the plan the person paid for that month. Cost is
+every call recorded for the person that month, from when the month began
+until the next one began or, for the latest, until it ends, priced by
+[Plans](./prices.md#a-call-costs-its-input-output-and-cached-tokens-at-its-sizes-rate-in-millionths-of-a-cent).
+Only staff read the list.
+
+```quint
+type Margin = { revenue: int, cost: int }
+pure def marginOf(m: Margin): int = m.revenue - m.cost
+pure def lowestMarginFirst(a: Margin, b: Margin): bool = marginOf(a) <= marginOf(b)
+
+pure val mValues = Set({ revenue: 0, cost: 100 }, { revenue: 2000, cost: 400 }, { revenue: 2000, cost: 2000 })
+pure val m1Values = mValues
+pure val m2Values = mValues
+
+pure def lawLowestMarginFirstOrdersByMargin(m: Margin, m1: Margin, m2: Margin): bool =
+  lowestMarginFirst(m, m) and
+  (lowestMarginFirst(m, m1) or lowestMarginFirst(m1, m)) and
+  ((lowestMarginFirst(m, m1) and lowestMarginFirst(m1, m2)) implies lowestMarginFirst(m, m2))
+```
+
+## Story: Wire and tool bindings for billing
+
+> As the control plane, I want billing's wires and tools declared beside
+> the account, so that pausing apps, opening Checkout and the portal, cancelling
+> the plan, paying for domains and reading the account are checked against the spec.
+
+### Billing declares its cross-area wires and tools
+
+```quint
+import wire as W from "../kinds/wire"
+import tool as T from "../kinds/tool"
+
+pure val emitBillingPauseHosting: W::Wire = {
+  name: "billingPauseHosting", side: W::Emit, from: "billing",
+  after: Set("pauseApp"), to: "hosting", does: "pausePublished", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val emitBillingResumeHosting: W::Wire = {
+  name: "billingResumeHosting", side: W::Emit, from: "billing",
+  after: Set("resumeApp"), to: "hosting", does: "resumePublished", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptChatReserveBilling: W::Wire = {
+  name: "chatReserveBilling", side: W::Accept, from: "chat",
+  after: Set("send", "prompt", "decide", "cancel", "stop", "askBack", "giveUp", "land"), to: "billing",
+  does: "reserve", as: "Chat", onRefused: W::Drop, machine: reflected
+}
+pure val emitBillingDecideChat: W::Wire = {
+  name: "billingDecideChat", side: W::Emit, from: "billing",
+  after: Set("reserve"), to: "chat",
+  does: "decide", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChatCommitBilling: W::Wire = {
+  name: "chatCommitBilling", side: W::Accept, from: "chat",
+  after: Set("land"), to: "billing",
+  does: "commit", as: "Chat", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChatReleaseBilling: W::Wire = {
+  name: "chatReleaseBilling", side: W::Accept, from: "chat",
+  after: Set("decide", "stop", "askBack", "giveUp", "land"), to: "billing",
+  does: "release", as: "Chat", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptBuildsReserveBilling: W::Wire = {
+  name: "buildsReserveBilling", side: W::Accept, from: "builds",
+  after: Set("create", "update"), to: "billing",
+  does: "reserve", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val emitBillingDecideBuilds: W::Wire = {
+  name: "billingDecideBuilds", side: W::Emit, from: "billing",
+  after: Set("reserve"), to: "builds",
+  does: "decide", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBuildsCommitBilling: W::Wire = {
+  name: "buildsCommitBilling", side: W::Accept, from: "builds",
+  after: Set("ready", "finish"), to: "billing",
+  does: "commit", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBuildsReleaseBilling: W::Wire = {
+  name: "buildsReleaseBilling", side: W::Accept, from: "builds",
+  after: Set("decide", "giveUp", "finish", "expire", "stop", "withdraw"), to: "billing",
+  does: "release", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBuildsTellBilling: W::Wire = {
+  name: "buildsTellBilling", side: W::Accept, from: "builds",
+  after: Set("giveUp", "ready", "finish", "expire"), to: "billing",
+  does: "tell", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptHostingOrderBilling: W::Wire = {
+  name: "hostingOrderBilling", side: W::Accept, from: "hosting__domains",
+  after: Set("priced", "quoted"), to: "billing",
+  does: "openOrder", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
+pure val emitBillingPaidHosting: W::Wire = {
+  name: "billingPaidHosting", side: W::Emit, from: "billing",
+  after: Set("orderPaid"), to: "hosting__domains",
+  does: "paid", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val emitBillingUnpaidHosting: W::Wire = {
+  name: "billingUnpaidHosting", side: W::Emit, from: "billing",
+  after: Set("openOrder", "orderEnded", "orderFailed"), to: "hosting__domains",
+  does: "unpaid", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val acceptHostingRefundBilling: W::Wire = {
+  name: "hostingRefundBilling", side: W::Accept, from: "hosting__domains",
+  after: Set("failRegistration", "failRenewal", "paid"), to: "billing",
+  does: "refund", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
+pure val acceptHostingRemindBilling: W::Wire = {
+  name: "hostingRemindBilling", side: W::Accept, from: "hosting__domains",
+  after: Set("quoted"), to: "billing",
+  does: "remindRenewal", as: "Hosting", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptIdentityClosedBilling: W::Wire = {
+  name: "identityClosedBilling", side: W::Accept, from: "identity",
+  after: Set("deleteAccount"), to: "billing",
+  does: "closeAccount", as: "Platform", onRefused: W::Drop, machine: reflected
+}
+
+pure val toolReadAccount: T::Tool = {
+  name: "readAccount", fullName: "billing_readAccount", does: T::Reads, as: Set(),
+  needs: "Nothing", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolStartCheckout: T::Tool = {
+  name: "startCheckout", fullName: "billing_startCheckout", does: T::Sends("startCheckout"),
+  as: Set("Person"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolOpenPortal: T::Tool = {
+  name: "openPortal", fullName: "billing_openPortal", does: T::Sends("openPortal"),
+  as: Set("Person"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolCancelPlan: T::Tool = {
+  name: "cancelPlan", fullName: "billing_cancelPlan", does: T::Sends("cancelPlan"),
+  as: Set("Person"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
+}
+```

@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Approving a plan builds the reviewed wording in one answer"; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts"; spec/chat/index.md, "Failing checks send a thread back to work, and an agent starts on it"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 import {
-  BuildRequester, CellStore, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, pushId, threadNumberOf, wholeState,
+  BuildRequester, CellStore, SourceRecovery, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, SourceRevision, ThreadId,
@@ -325,6 +325,7 @@ schema StartThreadInput {
   section?: string
   storyId?: number
   commentId?: string
+  recovery?: SourceRecovery
 }
 
 schema SteerInput {
@@ -398,6 +399,7 @@ interface ThreadDetail extends ThreadLink {
   readonly owner?: BuildOwner
   readonly ask?: string
   readonly source?: SourceRevision
+  readonly recovery?: SourceRecovery
 }
 
 interface PendingMerge extends WorkspaceMergeInput {
@@ -430,6 +432,7 @@ interface CoordinateJobInput {
   readonly rebaseSha?: string
   readonly planBase?: string | null
   readonly threadSha?: string
+  readonly recovery?: SourceRecovery
   readonly mode: Mode
   readonly steers: number
   readonly requirements?: string
@@ -481,14 +484,15 @@ function buildConversationPrompt(input: CoordinateJobInput): string {
   return lines.join("\n\n")
 }
 
-export type ProjectReadiness = "ready" | "provisioning" | "paused" | "inactive" | "unavailable" | "subscription" | "membership"
+export type ProjectReadiness = "ready" | "provisioning" | "paused" | "inactive" | "unavailable" | "subscription" | "membership" | "mirrored"
 type ThreadCell = Extract<CellRef, { kind: "thread" }>
-export type ProjectAdmission = (cell: Pick<ThreadCell, "org" | "project">, operation: "generation" | "infrastructure", person?: string, owner?: BuildOwner) => ProjectReadiness!!
+export type ProjectAdmission = (cell: Pick<ThreadCell, "org" | "project">, operation: "generation" | "infrastructure", person?: string, owner?: BuildOwner, localMerge?: "merge") => ProjectReadiness!!
 export type AttachmentReader = (cell: ThreadCell, file: PromptAttachment & { readonly sha256: string }) => (string | undefined)!!
 
 const blockedWork = {
   provisioning: "Project setup is taking longer than expected. Your message is saved. Retry after setup finishes.",
   paused: "Builds are paused. Check the organization wallet and spending limits before retrying.",
+  mirrored: "This project now mirrors to GitHub. Merge the pull request there.",
   membership: "This request needs a current Owner, Admin or Developer. Sign in with a builder account or ask an Owner for access, then retry.",
   subscription: "Generation requires an active trial or subscription. Adding wallet funds won’t extend your trial.",
   inactive: "This project is not active. Restore the project before retrying.",
@@ -528,7 +532,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       result: { kind: "error" as const, message, refreshSha },
     })
     const admission = effect {
-      const ready = admit ? try admit(cell, jobInput.rebaseSha === undefined ? "generation" : "infrastructure", jobInput.person, jobInput.owner) : "ready" as const
+      const ready = admit ? try admit(cell, jobInput.rebaseSha === undefined && !jobInput.recovery ? "generation" : "infrastructure", jobInput.person, jobInput.owner) : "ready" as const
       const thread = Chat.parseState(try currentState)
       if (!thread || !currentTurn(thread, jobInput)) return "superseded" as const
       if (!Chat.mayStartWork(thread)) return "paused" as const
@@ -544,6 +548,26 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (ready !== "ready") return stopped(blockedWork[ready])
     if (jobInput.repairs && !Chat.mayAttemptRepair(jobInput.repairs, Boolean(jobInput.person))) {
       return stopped(jobInput.person ? "Three automatic repairs failed. Review the failed check in Build and tell me what to change." : blockedWork.membership)
+    }
+    if (jobInput.recovery) {
+      const { recovery } = jobInput
+      const result = providers.recoverBranch({ ...jobInput, recovery, operationId, canPublish }) catch () => undefined
+      if (!result?.pushed) return stopped(result?.message ?? "The repository is unavailable. Compare the changes again.")
+      const refreshed = providers.readWorkspace({ ...jobInput, operationId, canPublish, threadSha: result.sha }) catch () => undefined
+      const workspace = refreshed?.kind === "ready" ? refreshed : undefined
+      const recovered: CoordinateJobResult = {
+        kind: "coded",
+        summary: (recovery.action === "undo" ? "Undid " : "Restored ") + recovery.selected.slice(0, 12) + " in a new commit. Review it before merging.",
+        files: workspace?.files ?? {},
+        requirements: workspace?.project?.requirements,
+        listing: workspace?.project?.listing,
+        diffFiles: [],
+        diff: result.diff ?? "",
+        diffSummary: result.stats ?? "",
+        sandboxId: result.sandboxId,
+        sha: result.sha,
+      }
+      return { events: [{ type: "handIn" as const }], result: recovered }
     }
     if (jobInput.rebaseSha !== undefined) {
       const failed = { pushed: false as const, message: "Could not verify the branch to rebase. Check the thread revision and retry." }
@@ -755,6 +779,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         org,
         project,
         thread: key as string,
+        ...(event.type === "startThread" ? { recovery: origin?.recovery } : {}),
         ...(event.type === "rebase" ? { rebaseSha: buildState.sha ?? "" } : {}),
         planBase: buildState.planBase,
         threadSha: buildState.threadSha ?? buildState.sha,
@@ -935,7 +960,7 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
       const failed: WorkspaceMergeResult = { merged: false, conflict: false, detail: "Could not confirm a merge to main. Check the project repository." }
       if (!Schema.is(SourceRevisionSchema.fields.sha)(job.sha)) return { events: [{ type: "mergeFailed" as const }], result: failed }
       const admission = effect {
-        const ready = admit ? try admit(cell, "infrastructure", job.person, job.owner) : "ready" as const
+        const ready = admit ? try admit(cell, "infrastructure", job.person, job.owner, "merge") : "ready" as const
         const thread = Chat.parseState(try currentState)
         if (!thread?.merging) return "superseded" as const
         return Chat.mayStartWork(thread) ? ready : "paused" as const
@@ -952,7 +977,6 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
       const job = input as PendingMerge | undefined
       const outcome = raw as WorkspaceMergeResult
       const state = try readThreadState(key)
-      const now = Date.now()
       const current = try readBuildState(key)
       if (!job?.person || job.thread !== key || !state.merging || !Chat.canMergeThread(state, "Person") ||
           job.sha !== (current.sha ?? "") || (outcome.merged && !Schema.is(SourceRevisionSchema.fields.sha)(outcome.sha))) return { kind: "stale" as const }
@@ -960,26 +984,31 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
       const source: SourceRevision | undefined = outcome.merged
         ? { org: job.org, project: job.project, ref, sha: outcome.sha, id: pushId(job, ref, outcome.sha) }
         : undefined
-      if (source) try writeDraftAttachments(key, [])
-      try appendTurn(key, {
-        role: "system",
-        kind: outcome.merged ? "summary" : "error",
-        action: "merge",
-        text: outcome.merged ? "Merged to main." : outcome.detail,
-        attachments: [],
-        createdAt: now,
-      })
-      try writeBuildState(key, {
-        ...current,
-        ...(outcome.merged
-          ? { phase: "done" as const, currentStep: "Merged to main", sha: outcome.sha, runKey: undefined, error: undefined, mergeError: undefined }
-          : { phase: "failed" as const, currentStep: "Merge failed", mergeError: outcome.detail }),
-        updatedAt: now,
-      })
+      try recordMerge(key, current, outcome)
       const detail: ThreadDetail = { source, person: job.person, owner: job.owner, ...job.link }
       return { kind: "accepted" as const, detail, applyAs: "Person" as const }
     },
   })
+
+effect function recordMerge(key: InstanceKey, current: ThreadBuildState, outcome: WorkspaceMergeResult) {
+  const now = Date.now()
+  if (outcome.merged) try writeDraftAttachments(key, [])
+  try appendTurn(key, {
+    role: "system",
+    kind: outcome.merged ? "summary" : "error",
+    action: "merge",
+    text: outcome.merged ? "Merged to main." : outcome.detail,
+    attachments: [],
+    createdAt: now,
+  })
+  try writeBuildState(key, {
+    ...current,
+    ...(outcome.merged
+      ? { phase: "done" as const, currentStep: "Merged to main", sha: outcome.sha, runKey: undefined, error: undefined, mergeError: undefined }
+      : { phase: "failed" as const, currentStep: "Merge failed", mergeError: outcome.detail }),
+    updatedAt: now,
+  })
+}
 
 function classifyForEvent(item: PromptAttachmentInput): { readonly supported: boolean; readonly kind: AttachmentKind; readonly bytes: number } {
   const trimmedName = item.name.trim()
@@ -1173,7 +1202,10 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         const actor = actorFor(acting)
-        const detail: ThreadDetail = { ...baseDetail(acting, input), section: input.section, storyId: input.storyId }
+        if (input.recovery && (actor !== "Person" || !Schema.is(SourceRecovery)(input.recovery) || !ids.parse("ThreadId", input.thread))) {
+          throw { kind: "Rejected" as const, event: "startThread" }
+        }
+        const detail: ThreadDetail = { ...baseDetail(acting, input), section: input.section, storyId: input.storyId, recovery: input.recovery }
         const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
         const requestedMode = normalizeMode(input.mode)
         const current = try readThreadState(key)
@@ -1572,13 +1604,28 @@ const chatAccepts = [
   ),
 ]
 
+const GitHubMerge = Schema.Struct({ thread: Schema.String, expected: SourceRevisionSchema.fields.sha, source: SourceRevisionSchema })
+
 export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: AttachmentReader, activeBuilds?: ActiveBuilds) => defineArea({
   name: "chat",
   hosts: [threadHost(admit, readFile)],
   tools: chatTools,
   emits: chatEmits,
   accepts: chatAccepts,
-  listens: [],
+  listens: [{
+    type: "chat.githubMerged",
+    decode: GitHubMerge,
+    event: (merge: typeof GitHubMerge.Type, key: InstanceKey) => effect {
+      const { source, expected, thread } = merge
+      if (thread !== key || source.ref !== "refs/heads/main" || source.id !== pushId(source, source.ref, source.sha)) return []
+      const current = try readBuildState(key)
+      if (current.sha !== expected || !Chat.canMergeThread(try readThreadState(key), "Person")) return []
+      try recordMerge(key, current, { merged: true, sha: source.sha })
+      const link = try readRowJson<ThreadLink>("link", key)
+      return [{ event: { type: "mergeThread" as const }, detail: { source, ...link } }]
+    },
+    sender: () => Effect.succeed("Person" as Actor),
+  }],
   webhooks: [],
   secrets: ["LLM_API_KEY", "ARTIFACTS_TOKEN", "HARNESS_TOKEN", "BOAT_API_KEY", "CF_ACCOUNT_ID", "ARTIFACTS_NAMESPACE", "PREVIEW_DOMAIN"],
   providers: (secrets, endpoints) => makeChatProviders(secrets, endpoints, activeBuilds),

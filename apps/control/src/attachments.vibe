@@ -35,7 +35,7 @@ const digest = /^[0-9a-f]{64}$/
 const invalid = { kind: "NotAnInput", issues: "Invalid prompt attachment or digest" } as const
 const unavailable = { kind: "Rejected", event: "attachmentStorageUnavailable" } as const
 
-function isBucket(value: unknown): value is Bucket {
+export function isBucket(value: unknown): value is Bucket {
   return typeof value === "object" && value !== null && "put" in value && typeof value.put === "function" &&
     "get" in value && typeof value.get === "function"
 }

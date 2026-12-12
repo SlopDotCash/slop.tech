@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-06T11:42:24.362Z",
+  "request": {
+    "method": "GET",
+    "url": "https://openidconnect.googleapis.com/v1/userinfo",
+    "headers": {
+      "authorization": "[REDACTED]"
+    }
+  },
+  "response": {
+    "status": 401,
+    "contentType": "application/json; charset=utf-8",
+    "headers": {
+      "alt-svc": "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000",
+      "cache-control": "no-cache, no-store, max-age=0, must-revalidate",
+      "content-encoding": "gzip",
+      "content-length": "85",
+      "content-type": "application/json; charset=utf-8",
+      "date": "Sun, 06 Dec 2026 11:42:24 GMT",
+      "expires": "Mon, 01 Jan 1990 00:00:00 GMT",
+      "pragma": "no-cache",
+      "server": "ESF",
+      "vary": "Origin, X-Origin, Referer",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "SAMEORIGIN",
+      "x-xss-protection": "0"
+    },
+    "body": {
+      "error": "invalid_request",
+      "error_description": "Invalid Credentials"
+    }
+  },
+  "shape": {
+    "status": 401,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "error": {
+          "kind": "string"
+        },
+        "error_description": {
+          "kind": "string"
+        }
+      }
+    }
+  }
+}

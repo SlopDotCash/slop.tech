@@ -14,6 +14,7 @@ export {
   previewUrlForCell,
   productionScriptName,
 } from "./hosting.vibe";
+export { checkedSource } from "./release.vibe";
 export type { DomainClaim, DomainService, PreviewRouteTarget, PublicationCandidate, PublicationWork } from "./release.vibe";
 export type { DeployPreviewOptions, HostingDeployInfo, HostingDetailRow, PreviewRecord } from "./hosting.vibe";
 export {
@@ -28,6 +29,7 @@ export {
   putWorkerSecret,
   queryCloudflareObservability,
   rollbackDispatchWorker,
+  verifyDispatchWorker,
   uploadDispatchWorker,
   uploadStaticAssets,
 } from "./cloudflare.ts";

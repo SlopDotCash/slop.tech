@@ -1,0 +1,1684 @@
+// spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Delete a team"; spec/review/index.md, "Story: Share the design"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/hosting/index.md, "Story: Open the preview"
+import { assert, it } from "@effect/vitest"
+import { cellName, ids, ownerOfSpace, putBundle, recordRow, runBundle, spaceOf, type CellRef, type Command, type ContainerId, type Instant, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
+import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
+import type { Account } from "@vc/billing"
+import { mintRunToken } from "@vc/containers"
+import { Twins, startTwins } from "@vc/twins"
+import {
+  controlSchedules,
+  d1ListsStore,
+  d1PermitStore,
+  d1Invites,
+  d1Shares,
+  d1StaffAudit,
+  dispatchQueue,
+  dispatchScheduled,
+  dispatchSweep,
+  ensureAuthSchema,
+  listStaffOpenings,
+  makeAuth,
+  mintStaffToken,
+  policiesFor,
+  productionAuthBundle,
+  productionCredentials,
+  serveLocal,
+  twinClock,
+  verifyStaffToken,
+  type DispatchedSweep,
+  type QueueMessageLike,
+} from "../src/index.ts"
+import { Cells, firstFrame } from "../src/cells.vibe"
+import { areas } from "../src/areas.vibe"
+import { edgeViewer, welcome } from "../src/edge.auth.vibe"
+import { ListsService, listingMine, toOwnProjects } from "../src/lists.vibe"
+import { present } from "../src/presence.vibe"
+import { localCells } from "../src/local.vibe"
+import { projectedNow } from "../src/scheduled.vibe"
+import { memoryD1 } from "./d1.ts"
+import {
+  container,
+  developer,
+  org,
+  outsider,
+  owner,
+  payer,
+  project,
+  stubAreas,
+  stubCredentials,
+} from "./stub.vibe"
+
+module node {
+  import { execFile } from "node:child_process"
+  import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+  import { createServer } from "node:http"
+  import { tmpdir } from "node:os"
+  import path from "node:path"
+  import { promisify } from "node:util"
+  import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
+
+  const runFile = promisify(execFile)
+
+  export interface PreviewWiring {
+    readonly cloudflare: string
+    readonly namespace: string
+    readonly account: string
+    readonly scripts: string
+    readonly routes: string
+    readonly secret: string
+    readonly control: string
+    readonly now: () => number
+    readonly seen: Array<string | null>
+  }
+
+  /** @throws {never} */
+  export function previewDispatch(wiring: PreviewWiring): (request: Request) => Promise<Response> {
+    const twin = (path: string, init: RequestInit = {}) =>
+      fetch(`${wiring.cloudflare}${path}`, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers).entries()), "x-vibestack-namespace": wiring.namespace } })
+    const env: DispatchEnv = {
+      DISPATCHER: {
+        get: (script) => ({
+          fetch: async (request) => {
+            wiring.seen.push(request.headers.get("cookie"))
+            const served = await twin(`/__control/serve/${encodeURIComponent(wiring.account)}/${encodeURIComponent(wiring.scripts)}/${encodeURIComponent(script)}${new URL(request.url).pathname}`, { method: request.method })
+            return new Response(await served.text(), { status: served.status, headers: { "content-type": served.headers.get("content-type") ?? "text/plain" } })
+          },
+        }),
+      },
+      ROUTES: {
+        get: async (key) => {
+          const found = await twin(`/client/v4/accounts/${encodeURIComponent(wiring.account)}/storage/kv/namespaces/${encodeURIComponent(wiring.routes)}/values/${encodeURIComponent(key)}`, { headers: { authorization: "Bearer cf_twin_token" } })
+          return found.ok ? found.text() : null
+        },
+      },
+      CONTROL_ORIGIN: wiring.control,
+      PREVIEW_PASS_SECRET: wiring.secret,
+      CLOCK_NOW: wiring.now,
+    }
+    return (request) => handleDispatch(request, env)
+  }
+
+  /** @throws {never} */
+  export function passBody(location: string): unknown {
+    try {
+      const pass = new URL(location).searchParams.get("pass") ?? ""
+      const body: { readonly host?: unknown; readonly person?: unknown } = JSON.parse(Buffer.from(pass.split(".")[0] ?? "", "base64url").toString("utf8"))
+      return { host: body.host, person: body.person }
+    } catch {
+      return undefined
+    }
+  }
+
+  export async function httpCall(
+    handler: (request: Request) => Promise<Response>,
+    url: string,
+    init: { readonly method?: string; readonly headers?: Record<string, string>; readonly body?: string | Uint8Array<ArrayBuffer> } = {},
+  ) {
+    const response = await handler(new Request(url, { method: init.method ?? "GET", headers: init.headers, body: init.body }))
+    const text = await response.text()
+    let body: unknown
+    try {
+      body = text === "" ? undefined : JSON.parse(text)
+    } catch {
+      body = text
+    }
+    const setCookies = response.headers.getSetCookie ? response.headers.getSetCookie() : []
+    return { status: response.status, headers: Object.fromEntries(response.headers), setCookies, body, text }
+  }
+
+  export async function twinJson(url: string, init?: RequestInit): Promise<Record<string, unknown>> {
+    const res = await fetch(url, init)
+    return (await res.json()) as Record<string, unknown>
+  }
+
+  export async function openSse(
+    handler: (request: Request) => Promise<Response>,
+    url: string,
+    headers: Record<string, string>,
+  ) {
+    const response = await handler(new Request(url, { method: "GET", headers }))
+    const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader()
+    let buffered = ""
+    return {
+      status: response.status,
+      next: async (): Promise<readonly [string, Record<string, unknown>] | undefined> => {
+        if (reader === undefined) return undefined
+        while (!buffered.includes("\n\n")) {
+          const chunk = await reader.read()
+          if (chunk.done) return undefined
+          buffered += chunk.value
+        }
+        const [head = "", ...rest] = buffered.split("\n\n")
+        buffered = rest.join("\n\n")
+        const [event = "", data = "{}"] = head.split("\n").map((line) => line.replace(/^(event|data): /, ""))
+        return [event, JSON.parse(data) as Record<string, unknown>]
+      },
+      close: async (): Promise<void> => {
+        if (reader !== undefined) await reader.cancel()
+      },
+    }
+  }
+
+  export async function withHttpBridge<A>(
+    handler: (request: Request) => Promise<Response>,
+    work: (origin: string) => Promise<A>,
+  ): Promise<A> {
+    const server = createServer(async (req, res) => {
+      const origin = `http://127.0.0.1:${(server.address() as { readonly port: number }).port}`
+      const chunks: Array<Buffer> = []
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      const raw = Buffer.concat(chunks)
+      const headers = new Headers()
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === "string") headers.set(k, v)
+        else if (Array.isArray(v)) headers.set(k, v.join(", "))
+      }
+      const method = req.method ?? "GET"
+      const hasBody = method !== "GET" && method !== "HEAD" && raw.byteLength > 0
+      const response = await handler(new Request(`${origin}${req.url ?? "/"}`, { method, headers, ...(hasBody ? { body: raw } : {}) }))
+      res.statusCode = response.status
+      response.headers.forEach((value, key) => res.setHeader(key, value))
+      const out = Buffer.from(await response.arrayBuffer())
+      res.end(out)
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()))
+    const port = (server.address() as { readonly port: number }).port
+    try {
+      return await work(`http://127.0.0.1:${port}`)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+
+  export async function gitPushAndClone(remoteUrl: string, token: string): Promise<{ readonly sha: string; readonly clonedContent: string }> {
+    const dir = mkdtempSync(path.join(tmpdir(), "vc-git-edge-"))
+    const work = path.join(dir, "work")
+    const clone = path.join(dir, "clone")
+    const authHeader = `Authorization: Bearer ${token}`
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_AUTHOR_NAME: "Ada", GIT_AUTHOR_EMAIL: "ada@vibecloud.test", GIT_COMMITTER_NAME: "Ada", GIT_COMMITTER_EMAIL: "ada@vibecloud.test" }
+    try {
+      await runFile("git", ["init", "-b", "main", work], { env })
+      writeFileSync(path.join(work, "hello.txt"), "from production git edge\n")
+      await runFile("git", ["-C", work, "add", "hello.txt"], { env })
+      await runFile("git", ["-C", work, "commit", "-m", "initial"], { env })
+      const sha = (await runFile("git", ["-C", work, "rev-parse", "HEAD"], { env })).stdout.trim()
+      await runFile("git", ["-C", work, "-c", `http.extraHeader=${authHeader}`, "push", remoteUrl, "HEAD:refs/heads/main"], { env })
+      await runFile("git", ["-c", `http.extraHeader=${authHeader}`, "clone", remoteUrl, clone], { env })
+      const clonedContent = (await runFile("git", ["-C", clone, "show", "HEAD:hello.txt"], { env })).stdout
+      return { sha, clonedContent }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  /** @throws {never} */
+  export function pktLine(text: string): string {
+    const len = (text.length + 4).toString(16).padStart(4, "0")
+    return `${len}${text}`
+  }
+
+  export async function authHandleGet(handle: (req: Request) => Promise<Response>, url: string): Promise<{ readonly status: number }> {
+    const res = await handle(new Request(url))
+    return { status: res.status }
+  }
+
+  export async function postChunkedBytes(
+    handler: (req: Request) => Promise<Response>,
+    url: string,
+    headers: Record<string, string>,
+    chunkSizes: ReadonlyArray<number>,
+  ): Promise<{ readonly status: number; readonly connection: string | null }> {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const size of chunkSizes) controller.enqueue(new Uint8Array(size))
+        controller.close()
+      },
+    })
+    const req = new Request(url, {
+      method: "POST",
+      headers,
+      body: stream,
+      duplex: "half",
+    } as RequestInit)
+    const res = await handler(req)
+    return { status: res.status, connection: res.headers.get("connection") }
+  }
+}
+import { authHandleGet, gitPushAndClone, httpCall, openSse, passBody, pktLine, postChunkedBytes, previewDispatch, twinJson, withHttpBridge } from node
+
+const base = "https://vibecloud.test"
+const authSecret = "test-control-auth-secret-0123456789abcdef0123456789abcdef"
+const staffSecret = "test-control-staff-secret-0123456789abcdef0123456789abcdef"
+const emailTwinToken = "cf_twin_token"
+const previewPassSecret = "test-preview-pass-secret-0123456789abcdef"
+
+function cookiePair(setCookies: ReadonlyArray<string>): string {
+  return setCookies.map((c) => c.split(";")[0] ?? "").filter((c) => c !== "").join("; ")
+}
+
+it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, delivers magic-link mail via Cloudflare Email twin, rate-limits per email, makes no organization beside the teams identity keeps, wires social OAuth to the OAuth twin, lets Apple's sign-in post its return from Apple's own address, and authenticates real session cookies on control routes (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
+  provide startTwins(["clock", "email", "turnstile", "oauth"]) {
+    const { endpoints } = try Twins
+    const clock = twinClock(endpoints.clock)
+    const mem = memoryD1()
+    const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
+    const auth = try makeAuth({
+      database: mem.db as never,
+      origin: base,
+      secret: authSecret,
+      clock,
+      endpoints,
+      secrets: {
+        CF_EMAIL_TOKEN: emailTwinToken,
+        CF_ACCOUNT_ID: "00000000000000000000000000000001",
+        EMAIL_FROM: "slop.tech <auth@slop.test>",
+        TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
+        GOOGLE_CLIENT_ID: "vc-web",
+        GOOGLE_CLIENT_SECRET: "GOCSPX-twin-google-client-secret",
+      },
+      emailRateLimit: { windowMs: 10 * 60_000, max: 3 },
+    })
+    try promise(() => ensureAuthSchema(auth, mem.db))
+    const creds = productionCredentials({
+      auth: () => Promise.resolve(auth),
+      clock,
+      secret: authSecret,
+      staffSecret,
+    })
+    const handler = try serveLocal(stubAreas, {
+      at: cells.at,
+      settle: cells.settle(),
+      clock,
+      credentials: creds,
+      auth: { handle: (req) => auth.handler(req) },
+    })
+
+    const noTurnstile = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+    }))
+    const failTurnstile = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.FAIL.XXXX" },
+      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+    }))
+    const sent = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX" },
+      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+    }))
+
+    const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
+    const messages = (inbox.messages ?? []) as ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly links: ReadonlyArray<string> }>
+    const magicUrl = messages[0]?.links.find((l) => l.includes("/auth/magic-link/verify")) ?? ""
+    const verified = try promise(() => httpCall(handler, magicUrl, { method: "GET" }))
+    const cookie = cookiePair(verified.setCookies)
+    const sessionInfo = try promise(() => httpCall(handler, `${base}/auth/get-session`, { method: "GET", headers: { cookie } }))
+    const userId = ((sessionInfo.body as { readonly user?: { readonly id?: string } })?.user?.id ?? "") as PersonId
+
+    const calledWithSession = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_add`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ org: spaceOf(userId), project, text: "signed in by real cookie" }),
+    }))
+
+    const mintTs = () => promise(async () => {
+      const res = await twinJson(`${endpoints.turnstile}/__twin/tokens`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pass: true }),
+      })
+      return String(res.token ?? "")
+    })
+    const tsReplay = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX", "cf-connecting-ip": "10.0.0.9" },
+      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+    }))
+    const tok2 = try mintTs()
+    const rate2 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-turnstile-response": tok2, "cf-connecting-ip": "10.0.0.2" },
+      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+    }))
+    const tok3 = try mintTs()
+    const rate3 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-turnstile-response": tok3, "cf-connecting-ip": "10.0.0.3" },
+      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+    }))
+    const tok4 = try mintTs()
+    const rate4 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-turnstile-response": tok4, "cf-connecting-ip": "10.0.0.4" },
+      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+    }))
+
+    const authOrg = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ name: "Fresh Co", slug: "fresh-co" }),
+    }))
+
+    const appleReturns = try promise(() => httpCall(handler, `${base}/auth/callback/apple`, {
+      method: "POST",
+      headers: { origin: "https://appleid.apple.com", "content-type": "application/x-www-form-urlencoded" },
+      body: "code=c1&state=s1",
+    }))
+
+    const socialInit = try promise(() => httpCall(handler, `${base}/auth/sign-in/social`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider: "google", callbackURL: `${base}/` }),
+    }))
+
+    try Effect.try(() => mem.close())
+    try Effect.try(() => {
+      assert.strictEqual(noTurnstile.status, 403)
+      assert.strictEqual(failTurnstile.status, 403)
+      assert.strictEqual(sent.status, 200)
+      assert.strictEqual(messages.length, 1)
+      assert.ok(magicUrl.includes("/auth/magic-link/verify"))
+      assert.notStrictEqual(cookie, "")
+      assert.notStrictEqual(userId, "")
+      assert.strictEqual(calledWithSession.status, 200)
+      assert.deepStrictEqual((calledWithSession.body as { readonly value?: { readonly notes: ReadonlyArray<string> } }).value, { notes: ["signed in by real cookie"] })
+      assert.strictEqual(tsReplay.status, 403)
+      assert.deepStrictEqual([rate2.status, rate3.status, rate4.status], [200, 200, 429])
+      assert.strictEqual(authOrg.status, 404)
+      assert.deepStrictEqual([appleReturns.status, appleReturns.headers.location], [302, `${base}/auth/callback/apple?code=c1&state=s1`])
+      const socialUrl = (socialInit.body as { readonly url?: string })?.url ?? ""
+      assert.ok(socialUrl.startsWith(`${endpoints.oauth}/google/o/oauth2/v2/auth`), `expected oauth twin url, got ${socialUrl}`)
+    })
+  }
+})
+
+it.live(`Answer a support question: HMAC runTokens enforce scope and clock expiry, and staff get audited read-only support access without write access on tenant cells (spec/identity/index.md, "Story: Answer a support question"; spec/system/index.md, "Story: Work runs only while the team may work")`, () => effect {
+  provide startTwins(["clock"]) {
+    const { endpoints } = try Twins
+    const clock = twinClock(endpoints.clock)
+    const mem = memoryD1()
+    const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
+    const staffAudit = d1StaffAudit(mem.db)
+    const listsStore = d1ListsStore(mem.db)
+    const now = try clock.now
+
+    const lease = ids.make("LeaseId")
+    const runTok = try promise(() => mintRunToken({ org, project, container, lease, trusted: true, exp: now + 30_000 }, authSecret))
+    const staffPerson = ids.make("PersonId")
+    const staffTok = try promise(() => mintStaffToken({ person: staffPerson, exp: now + 60_000 }, staffSecret))
+
+    const creds = productionCredentials({
+      auth: () => Promise.reject(new Error("no session needed")),
+      clock,
+      secret: authSecret,
+      staffSecret,
+    })
+    const handler = try serveLocal(stubAreas, {
+      at: cells.at,
+      settle: cells.settle(),
+      clock,
+      credentials: creds,
+      staffAudit,
+      lists: listsStore,
+    })
+
+    const runOwn = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${runTok}`, "content-type": "application/json" },
+      body: JSON.stringify({ cell: cellName({ kind: "project", org, project }), text: "box output" }),
+    }))
+    const runOrgDenied = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${runTok}`, "content-type": "application/json" },
+      body: JSON.stringify({ cell: cellName({ kind: "org", org }), text: "escape attempt" }),
+    }))
+    const runTampered = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${runTok}x`, "content-type": "application/json" },
+      body: JSON.stringify({ cell: cellName({ kind: "project", org, project }), text: "tampered" }),
+    }))
+
+    const staffWriteTenantDenied = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${staffTok}`, "content-type": "application/json" },
+      body: JSON.stringify({ cell: cellName({ kind: "org", org }), text: "mutate tenant" }),
+    }))
+    const staffPlatformOk = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${staffTok}`, "content-type": "application/json" },
+      body: JSON.stringify({ cell: cellName({ kind: "platform" }), text: "platform op" }),
+    }))
+    const orgSub = encodeURIComponent(`${cellName({ kind: "org", org })}/identity/`)
+    const openAs = (why: string) => httpCall(handler, `${base}/api/v1/support/openings`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${staffTok}`, "content-type": "application/json" },
+      body: JSON.stringify({ org, seen: "Account", why }),
+    })
+    const unopenedWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${orgSub}`, { headers: { authorization: `Bearer ${staffTok}` } }))
+    const noWhy = try promise(() => openAs("   "))
+    const opened = try promise(() => openAs("Dana asked about her plan"))
+    const opening = (opened.body as { readonly opening?: string }).opening ?? ""
+    const staffWatch = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${orgSub}`, { authorization: `Bearer ${staffTok}`, "x-vibecloud-opening": opening }))
+    const firstStaffEvent = try promise(() => staffWatch.next())
+    try promise(() => staffWatch.close())
+    const otherOrgWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "org", org: ids.make("OrgId") })}/identity/`)}`, { headers: { authorization: `Bearer ${staffTok}`, "x-vibecloud-opening": opening } }))
+    const openings = try promise(() => listStaffOpenings(mem.db, org))
+    const recorded = try promise(() => listsStore.query({ kind: "record", orgId: org, area: "Staff", limit: 50, offset: 0 }))
+
+    try promise(() => twinJson(`${endpoints.clock.replace(/\/clock$/, "/__twin/clock")}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ advance: 40_000 }),
+    }))
+    const runExpired = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${runTok}`, "content-type": "application/json" },
+      body: JSON.stringify({ cell: cellName({ kind: "project", org, project }), text: "expired" }),
+    }))
+
+    try Effect.try(() => mem.close())
+    try Effect.try(() => {
+      assert.deepStrictEqual([runOwn.status, runOrgDenied.status, runTampered.status, runExpired.status], [200, 403, 401, 401])
+      assert.deepStrictEqual([staffWriteTenantDenied.status, staffPlatformOk.status, unopenedWatch.status, noWhy.status, opened.status, staffWatch.status, otherOrgWatch.status], [403, 200, 403, 400, 200, 200, 403])
+      assert.strictEqual(firstStaffEvent?.[0], "frame")
+      assert.deepStrictEqual(openings.map((each) => [each.id, each.person, each.seen, each.why]), [[opening, staffPerson, "Account", "Dana asked about her plan"]])
+      assert.deepStrictEqual(recorded.map((row) => [row.what, row.about]), [["openedAccount", "Dana asked about her plan"]])
+    })
+  }
+})
+
+it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rules, body limits, permit throttling, direct repo tokens, and delivers repo.pushed to ProjectCell (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else")`, () => effect {
+  provide startTwins(["clock", "artifacts"]) {
+    const { endpoints } = try Twins
+    const clock = twinClock(endpoints.clock)
+    const mem = memoryD1()
+    const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
+    const accountId = "00000000000000000000000000000001"
+    const namespace = "vibecloud"
+    const artifactsToken = "cf_twin_token"
+    const repoSlug = `${org}--${project}`
+    try promise(() => twinJson(
+      `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`,
+      { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ namespace }) },
+    ))
+    try promise(() => twinJson(
+      `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/${namespace}/repos`,
+      { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ name: repoSlug }) },
+    ))
+
+    const pushedEvents: Array<Command> = []
+    const wrappedAt = (ref: CellRef) => effect {
+      const rt = try cells.at(ref)
+      return {
+        ...rt,
+        command: (cmd: Command) => effect {
+          if (cmd.kind === "outside" && cmd.type === "repo.pushed") pushedEvents.push(cmd)
+          return try rt.command(cmd)
+        },
+      }
+    }
+
+    const handler = try serveLocal(stubAreas, {
+      at: wrappedAt,
+      settle: cells.settle(),
+      clock,
+      credentials: stubCredentials,
+      git: {
+        apiUrl: endpoints.artifacts,
+        accountId,
+        namespace,
+        token: artifactsToken,
+        pushBodyLimit: 16_384,
+        permits: d1PermitStore(mem.db),
+        clock,
+      },
+    })
+
+    const unauth = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-upload-pack`))
+    const billingPush = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-receive-pack`, {
+      headers: { authorization: `Bearer session:${payer}` },
+    }))
+    const pushCertBody = `${pktLine("push-cert\n")}0000`
+    const badCert = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/git-receive-pack`, {
+      method: "POST",
+      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/x-git-receive-pack-request" },
+      body: pushCertBody,
+    }))
+    const noReportBody = `${pktLine(`${"0".repeat(40)} ${"1".repeat(40)} refs/heads/main\0side-band-64k\n`)}0000`
+    const missingReport = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/git-receive-pack`, {
+      method: "POST",
+      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/x-git-receive-pack-request" },
+      body: noReportBody,
+    }))
+    const oversized = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/git-receive-pack`, {
+      method: "POST",
+      headers: { authorization: `Bearer session:${owner}`, "content-length": "999999" },
+      body: "0000",
+    }))
+
+    const gitResult = try promise(() => withHttpBridge(handler, async (origin) =>
+      gitPushAndClone(`${origin}/git/${org}/${project}.git`, `session:${owner}`),
+    ))
+
+    const directTok = try promise(() => httpCall(handler, `${base}/api/v1/git/repo-token`, {
+      method: "POST",
+      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
+      body: JSON.stringify({ org, project }),
+    }))
+    const directConfirm = try promise(() => httpCall(handler, `${base}/api/v1/git/pushed`, {
+      method: "POST",
+      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
+      body: JSON.stringify({ org, project, thread: "main", sha: gitResult.sha }),
+    }))
+
+    const throttledHandler = try serveLocal(stubAreas, {
+      at: wrappedAt,
+      settle: cells.settle(),
+      clock,
+      credentials: stubCredentials,
+      git: {
+        apiUrl: endpoints.artifacts,
+        accountId,
+        namespace,
+        token: artifactsToken,
+        shareWindows: [{ limit: 1, windowMs: 60_000 }],
+        permits: d1PermitStore(mem.db),
+        clock,
+      },
+    })
+    const freshProject = ids.make("ProjectId")
+    try promise(() => twinJson(
+      `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/${namespace}/repos`,
+      { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ name: `${org}--${freshProject}` }) },
+    ))
+    const firstPermit = try promise(() => httpCall(throttledHandler, `${base}/api/v1/git/repo-token`, {
+      method: "POST",
+      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
+      body: JSON.stringify({ org, project: freshProject }),
+    }))
+    const secondPermit = try promise(() => httpCall(throttledHandler, `${base}/api/v1/git/repo-token`, {
+      method: "POST",
+      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
+      body: JSON.stringify({ org, project: freshProject }),
+    }))
+
+    try Effect.try(() => mem.close())
+    try Effect.try(() => {
+      assert.strictEqual(unauth.status, 401)
+      assert.ok(unauth.headers["www-authenticate"]?.includes("Basic"))
+      assert.strictEqual(billingPush.status, 403)
+      assert.strictEqual(badCert.status, 400)
+      assert.strictEqual(missingReport.status, 400)
+      assert.strictEqual(oversized.status, 413)
+      assert.strictEqual(gitResult.clonedContent, "from production git edge\n")
+      assert.ok(pushedEvents.length >= 1)
+      assert.strictEqual((pushedEvents[0] as { readonly type?: string }).type, "repo.pushed")
+      assert.strictEqual(directTok.status, 200)
+      assert.ok(typeof (directTok.body as { readonly token?: string })?.token === "string")
+      assert.strictEqual(directConfirm.status, 200)
+      assert.strictEqual((directConfirm.body as { readonly confirmed?: boolean })?.confirmed, true)
+      assert.strictEqual(firstPermit.status, 503)
+      assert.strictEqual(secondPermit.status, 503)
+      assert.ok(Number(secondPermit.headers["retry-after"]) >= 1)
+    })
+  }
+})
+
+it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists read models project every table idempotently, list each person's plan revenue against the cost of the calls recorded in that month, a deleted project's calls included and a paid month that began before the Free month ended carrying the calls made since, lowest margin first for staff, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+  provide startTwins(["clock"]) {
+    const { endpoints } = try Twins
+    const clock = twinClock(endpoints.clock)
+    const mem = memoryD1()
+    const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
+    const lists = d1ListsStore(mem.db)
+    const staffAudit = d1StaffAudit(mem.db)
+    const now = try clock.now
+
+    try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v2", slug: "alpha", status: "active", seq: 2, updatedAt: now }))
+    try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Stale v1", slug: "alpha", status: "draft", seq: 1, updatedAt: now - 1000 }))
+    try promise(() => lists.project({ kind: "activity", op: "upsert", orgId: org, projectId: project, eventId: "ev_1", actor: owner, eventKind: "push", summary: "pushed main", occurredAt: now }))
+    const loser = ids.make("PersonId")
+    const convert = ids.make("PersonId")
+    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: owner, period: 1, plan: "P20", revenueCents: 2000, startsAt: now - 1000, endsAt: now + 1000 }))
+    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: loser, period: 1, plan: "Free", revenueCents: 0, startsAt: now - 1000, endsAt: now + 1000 }))
+    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: convert, period: 0, plan: "Free", revenueCents: 0, startsAt: now - 5000, endsAt: now + 30 * 86_400_000 }))
+    try promise(() => lists.project({ kind: "margins", op: "upsert", personId: convert, period: 1, plan: "P20", revenueCents: 2000, startsAt: now - 3000, endsAt: now + 31 * 86_400_000 }))
+    try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_on_free", trace: "t4", phase: "Answered", size: "Medium", whose: convert, origin: "Turn", attempts: 1, input: 1_000_000, output: 0, cached: 0, openedAt: now - 4000, ended: now - 3990, kept: true, seq: 1 }))
+    try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_on_p20", trace: "t5", phase: "Answered", size: "Large", whose: convert, origin: "Turn", attempts: 1, input: 1_000_000, output: 0, cached: 0, openedAt: now - 2000, ended: now - 1990, kept: true, seq: 1 }))
+    try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_margin", trace: "t1", phase: "Answered", size: "Large", whose: loser, origin: "Turn", attempts: 1, input: 1_000_000, output: 100_000, cached: 0, openedAt: now, ended: now + 10, kept: true, seq: 1 }))
+    try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_deleted", trace: "t2", phase: "Answered", size: "Medium", whose: loser, origin: "Turn", attempts: 1, input: 1_000_000, output: 0, cached: 0, openedAt: now - 10, ended: now, kept: true, seq: 1 }))
+    try promise(() => lists.project({ kind: "calls", op: "forget", orgId: org, projectId: project, callId: "call_deleted", trace: "", phase: "Forgotten", size: "Tiny", whose: "", origin: "", attempts: 0, input: 0, output: 0, cached: 0, openedAt: 0, ended: 0, kept: false, seq: 2 }))
+    try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_lastmonth", trace: "t3", phase: "Answered", size: "Large", whose: owner, origin: "Turn", attempts: 1, input: 1_000_000, output: 0, cached: 0, openedAt: now + 2000, ended: now + 2010, kept: true, seq: 1 }))
+    try promise(() => lists.project({ kind: "orphans", op: "upsert", orphanId: "orp_1", resourceKind: "worker", resourceRef: "preview-stale-1", orgId: org, status: "detected", detectedAt: now, seq: 1, updatedAt: now }))
+
+    const handler = try serveLocal(stubAreas, {
+      at: cells.at,
+      settle: cells.settle(),
+      clock,
+      credentials: stubCredentials,
+      lists,
+      staffAudit,
+    })
+
+    const ownerProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const devMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${developer}` } }))
+    const billingMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${payer}` } }))
+    const ownerMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const staffMarginsAll = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const unopenedMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const opened = try promise(() => httpCall(handler, `${base}/api/v1/support/openings`, { method: "POST", headers: { authorization: `Bearer staff:${owner}`, "content-type": "application/json" }, body: JSON.stringify({ org, seen: "Account", why: "Checking a margin" }) }))
+    const opening = (opened.body as { readonly opening?: string }).opening ?? ""
+    const staffMarginsOrg = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
+    const callsOnAnAccountOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
+    const recordOpened = try promise(() => httpCall(handler, `${base}/api/v1/support/openings`, { method: "POST", headers: { authorization: `Bearer staff:${owner}`, "content-type": "application/json" }, body: JSON.stringify({ org, seen: "Record", why: "Explaining a margin" }) }))
+    const recordOpening = (recordOpened.body as { readonly opening?: string }).opening ?? ""
+    const callsOnARecordOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": recordOpening } }))
+    const marginRows = (staffMarginsAll.body as { readonly items: ReadonlyArray<{ readonly person: string; readonly revenueCents: number; readonly costCents: number; readonly marginCents: number }> }).items.map(({ person, revenueCents, costCents, marginCents }) => ({ person, revenueCents, costCents, marginCents }))
+    const ownerActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const devActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${developer}` } }))
+    const billingActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${payer}` } }))
+    const billingProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer session:${payer}` } }))
+    const ownerOrphans = try promise(() => httpCall(handler, `${base}/api/v1/lists/orphans`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const staffOrphans = try promise(() => httpCall(handler, `${base}/api/v1/lists/orphans`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const staffOrgProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
+    const outsiderProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer session:${outsider}` } }))
+    const badKind = try promise(() => httpCall(handler, `${base}/api/v1/lists/unknown?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
+
+    try promise(() => lists.project({ kind: "cells", op: "upsert", cellName: cellName({ kind: "org", org }), cellKind: "org", orgId: org, status: "active", machines: 4, outboxPending: 0, seq: 1, updatedAt: now }))
+    try promise(() => lists.project({ kind: "orgs", op: "upsert", orgId: org, name: "Acme", slug: "acme", status: "active", suspended: false, seq: 1, updatedAt: now }))
+
+    const ownerCells = try promise(() => httpCall(handler, `${base}/api/v1/lists/cells`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const staffCells = try promise(() => httpCall(handler, `${base}/api/v1/lists/cells?cell=${encodeURIComponent(cellName({ kind: "org", org }))}`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const ownerOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const staffOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer staff:${owner}` } }))
+
+
+    const shared = ids.make("ProjectId")
+    const purged = ids.make("ProjectId")
+    try promise(() => lists.project({ kind: "mine", op: "project", orgId: org, projectId: project, name: "Alpha v2", state: "Active", changedAt: now, seq: 2 }))
+    try promise(() => lists.project({ kind: "mine", op: "project", orgId: org, projectId: project, name: "Stale v1", state: "Provisioning", changedAt: now - 1000, seq: 1 }))
+    try promise(() => lists.project({ kind: "mine", op: "project", orgId: org, projectId: project, name: "Alpha v2", state: "Active", changedAt: now + 100, seq: 3 }))
+    try promise(() => lists.project({ kind: "mine", op: "project", orgId: org, projectId: shared, name: "Beta", state: "Active", changedAt: now - 500, seq: 1 }))
+    try promise(() => lists.project({ kind: "mine", op: "project", orgId: org, projectId: purged, name: "Gone", state: "Purged", changedAt: now, seq: 9 }))
+    const ownerMine = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const developerMine = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine?person=${owner}`, { headers: { authorization: `Bearer session:${developer}` } }))
+    const ownerShared = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine?project=${shared}`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const ownerPurged = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine?project=${purged}`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const otherMineWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${owner}:mine`)}`, { headers: { authorization: `Bearer session:${developer}` } }))
+    const mineSse = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${owner}:mine`)}`, { authorization: `Bearer session:${owner}` }))
+    try promise(() => lists.project({ kind: "mine", op: "project", orgId: org, projectId: shared, name: "Beta", state: "Purged", changedAt: now + 250, seq: 2 }))
+    const mineInvalidation = try promise(() => mineSse.next())
+    try promise(() => mineSse.close())
+    const ownerMineAfter = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const foundById = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const foundByProject = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?project=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const foundByName = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=ALPHA`, { headers: { authorization: `Bearer staff:${owner}` } }))
+
+    const sse = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:projects`)}`, { authorization: `Bearer session:${owner}` }))
+    try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v3", slug: "alpha", status: "active", seq: 3, updatedAt: now + 500 }))
+    const invalidation = try promise(() => sse.next())
+    try promise(() => sse.close())
+    const openings = try promise(() => listStaffOpenings(mem.db, org))
+
+    try Effect.try(() => mem.close())
+    try Effect.try(() => {
+      assert.strictEqual(ownerProjects.status, 200)
+      const projItems = (ownerProjects.body as { readonly items: ReadonlyArray<{ readonly name: string }> }).items
+      assert.strictEqual(projItems[0]?.name, "Alpha v2")
+      assert.deepStrictEqual([devMargins.status, billingMargins.status, ownerMargins.status, staffMarginsAll.status, unopenedMargins.status, opened.status, staffMarginsOrg.status], [403, 403, 403, 200, 403, 200, 200])
+      assert.deepStrictEqual(marginRows, [
+        { person: loser, revenueCents: 0, costCents: 1050, marginCents: -1050 },
+        { person: convert, revenueCents: 0, costCents: 300, marginCents: -300 },
+        { person: convert, revenueCents: 2000, costCents: 500, marginCents: 1500 },
+        { person: owner, revenueCents: 2000, costCents: 0, marginCents: 2000 },
+      ])
+      assert.deepStrictEqual([ownerActivity.status, devActivity.status, billingActivity.status, billingProjects.status], [200, 403, 403, 403])
+      assert.deepStrictEqual([ownerOrphans.status, staffOrphans.status, staffOrgProjects.status, outsiderProjects.status, badKind.status], [403, 200, 200, 403, 404])
+      assert.deepStrictEqual([ownerCells.status, staffCells.status, ownerOrgs.status, staffOrgs.status], [403, 200, 403, 200])
+      assert.strictEqual((staffCells.body as { readonly items: ReadonlyArray<{ readonly cell: string }> }).items[0]?.cell, cellName({ kind: "org", org }))
+      assert.strictEqual((staffOrgs.body as { readonly items: ReadonlyArray<{ readonly slug: string }> }).items[0]?.slug, "acme")
+      const alpha = { org, project, name: "Alpha v2", changedAt: now, state: "Active", access: "Owner" }
+      const beta = { org, project: shared, name: "Beta", changedAt: now - 500, state: "Active", access: "Owner" }
+      const items = (response: { readonly body: unknown }) => (response.body as { readonly items: unknown }).items
+      assert.deepStrictEqual(
+        [ownerMine.status, items(ownerMine), developerMine.status, items(developerMine), items(ownerShared), items(ownerPurged), otherMineWatch.status, mineSse.status, mineInvalidation?.[0], mineInvalidation?.[1]?.kind, items(ownerMineAfter)],
+        [200, [alpha, beta], 200, [], [beta], [], 403, 200, "list_invalidated", "mine", [alpha]],
+      )
+      assert.strictEqual(sse.status, 200)
+      assert.strictEqual(invalidation?.[0], "list_invalidated")
+      assert.strictEqual(invalidation?.[1]?.kind, "projects")
+      assert.deepStrictEqual(openings.map((each) => [each.id, each.seen, each.why]).toSorted(), [[opening, "Account", "Checking a margin"], [recordOpening, "Record", "Explaining a margin"]].toSorted())
+      assert.deepStrictEqual([callsOnAnAccountOpening.status, recordOpened.status, callsOnARecordOpening.status], [403, 200, 200])
+      assert.deepStrictEqual((callsOnARecordOpening.body as { readonly items: ReadonlyArray<{ readonly call: string }> }).items.map((row) => row.call).toSorted(), ["call_lastmonth", "call_margin", "call_on_free", "call_on_p20"])
+      const projectsIn = (response: { readonly body: unknown }) => (response.body as { readonly items: ReadonlyArray<{ readonly kind: string; readonly project: string; readonly name: string }> }).items.filter((row) => row.kind === "Project").map((row) => [row.project, row.name])
+      assert.deepStrictEqual([projectsIn(foundById), projectsIn(foundByProject), projectsIn(foundByName)], [[[project, "Alpha v2"]], [[project, "Alpha v2"]], [[project, "Alpha v2"]]])
+    })
+  }
+})
+
+it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the three platform sweeps and list projections idempotently (spec/identity/index.md, "Story: Delete a team")`, () => effect {
+  const mem = memoryD1()
+  const lists = d1ListsStore(mem.db)
+  const sent: Array<{ readonly cell: string; readonly type: string; readonly id: string }> = []
+  const fakeCells: Cells.Shape = {
+    command: (ref, cmd) => effect {
+      if (cmd.kind === "outside") sent.push({ cell: cellName(ref), type: cmd.type, id: cmd.id })
+      return { kind: "done", value: undefined, before: undefined, after: undefined, seq: 1 }
+    },
+    read: () => succeed(undefined),
+    watch: () => Stream.empty,
+  }
+  const now = 1_765_000_000_000
+  const results: Array<DispatchedSweep | undefined> = []
+  provide Cells = fakeCells, ListsService = { store: lists } {
+    for (const spec of controlSchedules) {
+      results.push(try dispatchScheduled(spec.cron, now, { orgs: [org] }))
+    }
+    const ackedIds: Array<string> = []
+    const retriedIds: Array<string> = []
+    const msg = (id: string, body: unknown): QueueMessageLike => ({
+      id,
+      body,
+      ack: () => ackedIds.push(id),
+      retry: () => retriedIds.push(id),
+    })
+    const summary = try dispatchQueue([
+      msg("m1", { kind: "cron", sweep: "daily_orphan_sweep", now }),
+      msg("m2", { kind: "list_projection", update: { kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Queued Proj", slug: "queued", status: "active", seq: 1, updatedAt: now } }),
+      msg("m3", { kind: "cell_event", cell: { kind: "org", org } as CellRef, type: "billing.sync", body: { ok: true }, id: "ev-sync-1" }),
+    ])
+    const rows = try promise(() => lists.query({ kind: "projects", orgId: org, limit: 10, offset: 0 }))
+    try Effect.try(() => mem.close())
+    try Effect.try(() => {
+      assert.strictEqual(results.length, 3)
+      assert.ok(results.every((r) => r !== undefined && r.delivered.length >= 1))
+      const types = new Set(sent.map((e) => e.type))
+      for (const expected of ["cron.orphan_sweep", "cron.purge_30d", "cron.cache_sweep", "billing.sync"]) {
+        assert.ok(types.has(expected), `missing dispatched event ${expected}`)
+      }
+      assert.deepStrictEqual(summary, { acked: 3, retried: 0 })
+      assert.deepStrictEqual(ackedIds, ["m1", "m2", "m3"])
+      assert.deepStrictEqual(retriedIds, [])
+      assert.strictEqual(rows[0]?.name, "Queued Proj")
+    })
+  }
+})
+
+it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail closed with zero dev fallback, StaffTokenClaims validates PersonId, and chunked oversized git pushes abort incrementally with 413 Connection: close (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine")`, () => effect {
+  provide startTwins(["clock", "email", "turnstile", "artifacts"]) {
+    const { endpoints } = try Twins
+    const clock = twinClock(endpoints.clock)
+    const mem = memoryD1()
+    const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
+    const auth = try makeAuth({
+      database: mem.db as never,
+      origin: base,
+      secret: authSecret,
+      clock,
+      endpoints,
+      secrets: {
+        CF_EMAIL_TOKEN: emailTwinToken,
+        CF_ACCOUNT_ID: "00000000000000000000000000000001",
+        EMAIL_FROM: "slop.tech <auth@slop.test>",
+        TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
+      },
+    })
+    try promise(() => ensureAuthSchema(auth, mem.db))
+    const creds = productionCredentials({
+      auth: () => Promise.resolve(auth),
+      clock,
+      secret: authSecret,
+      staffSecret,
+    })
+    const handler = try serveLocal(stubAreas, {
+      at: cells.at,
+      settle: cells.settle(),
+      clock,
+      credentials: creds,
+      auth: { handle: (req) => auth.handler(req) },
+      git: {
+        apiUrl: endpoints.artifacts,
+        accountId: "00000000000000000000000000000001",
+        namespace: "vibecloud",
+        token: "cf_twin_token",
+        pushBodyLimit: 1024,
+        permits: d1PermitStore(mem.db),
+        clock,
+      },
+    })
+
+    const sent = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX" },
+      body: JSON.stringify({ email: "stepup@vibecloud.test" }),
+    }))
+    const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
+    const messages = (inbox.messages ?? []) as ReadonlyArray<{ readonly links: ReadonlyArray<string> }>
+    const magicUrl = messages[0]?.links.find((l) => l.includes("/auth/magic-link/verify")) ?? ""
+    const verified = try promise(() => httpCall(handler, magicUrl, { method: "GET" }))
+    const cookie = cookiePair(verified.setCookies)
+    const sessionInfo = try promise(() => httpCall(handler, `${base}/auth/get-session`, { method: "GET", headers: { cookie } }))
+    const signedIn = ((sessionInfo.body as { readonly user?: { readonly id?: string } })?.user?.id ?? "") as PersonId
+    const now = try clock.now
+    const unconfiguredBundle = productionAuthBundle({ db: mem.db, clock, endpoints, secrets: {}, welcome: () => Promise.resolve() })
+    const unconfiguredAuthRes = try promise(() => authHandleGet(unconfiguredBundle.auth.handle, `${base}/auth/get-session`))
+    const forgedDevSecret = "vibecloud-dev-auth-secret-change-in-prod-0000"
+    const forgedStaff = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp: now + 60_000 }, forgedDevSecret))
+    const unconfiguredHandler = try serveLocal(stubAreas, {
+      at: cells.at,
+      settle: cells.settle(),
+      clock,
+      credentials: unconfiguredBundle.credentials,
+      auth: unconfiguredBundle.auth,
+    })
+    const forgedStaffRes = try promise(() => httpCall(unconfiguredHandler, `${base}/api/v1/tools/notes_jot`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${forgedStaff}`, "content-type": "application/json" },
+      body: JSON.stringify({ cell: cellName({ kind: "platform" }), text: "forged" }),
+    }))
+
+    const noStaffSecretBundle = productionAuthBundle({ db: mem.db, clock, endpoints, secrets: { AUTH_SECRET: authSecret }, welcome: () => Promise.resolve() })
+    const staffSignedWithAuthSecret = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp: now + 60_000 }, authSecret))
+    const staffNoFallbackHandler = try serveLocal(stubAreas, {
+      at: cells.at,
+      settle: cells.settle(),
+      clock,
+      credentials: noStaffSecretBundle.credentials,
+      auth: noStaffSecretBundle.auth,
+    })
+    const staffFallbackDenied = try promise(() => httpCall(staffNoFallbackHandler, `${base}/api/v1/tools/notes_jot`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${staffSignedWithAuthSecret}`, "content-type": "application/json" },
+      body: JSON.stringify({ cell: cellName({ kind: "platform" }), text: "fallback" }),
+    }))
+
+    const badPersonStaffToken = try promise(() => mintStaffToken({ person: "not-a-person-id" as PersonId, exp: now + 60_000 }, staffSecret))
+    const badPersonClaims = try promise(() => verifyStaffToken(badPersonStaffToken, staffSecret, now))
+
+    const chunkedRes = try promise(() => postChunkedBytes(
+      handler,
+      `${base}/git/${spaceOf(signedIn)}/${project}.git/git-receive-pack`,
+      { cookie, "content-type": "application/x-git-receive-pack-request" },
+      [600, 600],
+    ))
+
+    try Effect.try(() => mem.close())
+    try Effect.try(() => {
+      assert.strictEqual(sent.status, 200)
+      assert.strictEqual(unconfiguredAuthRes.status, 503)
+      assert.strictEqual(forgedStaffRes.status, 401)
+      assert.strictEqual(staffFallbackDenied.status, 401)
+      assert.strictEqual(badPersonClaims, undefined)
+      assert.strictEqual(chunkedRes.status, 413)
+      assert.strictEqual(chunkedRes.connection, "close")
+    })
+  }
+})
+
+effect function wholeStack(tag: string) {
+  const { endpoints } = try Twins
+  const dir = scratchDir()
+  const { db } = memoryD1()
+  const lists = d1ListsStore(db)
+  const namespace = `auth-${tag}-${ids.make("RunId")}`
+  const [accountId, bucket] = ["acc_vibecloud", "vibecloud-cache"]
+  try promise(() => sendHttp("POST", `${endpoints.cloudflare}/__control/zones`, { namespace, body: { id: "zone_vibecloud", name: "slop.tech", account: accountId } }))
+  try promise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { namespace, body: { account: accountId, name: bucket } }))
+  const routesMade = try promise(() => sendHttp("POST", `${endpoints.cloudflare}/client/v4/accounts/${accountId}/storage/kv/namespaces`, { namespace, headers: { authorization: "Bearer cf_twin_token" }, body: { title: "DispatchRoutes" } }))
+  const routes = (routesMade.json as { readonly result: { readonly id: string } }).result.id
+  const scripts = "vibecloud-apps"
+  const secrets = {
+    STRIPE_SECRET_KEY: "sk_test_twin",
+    STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
+    CLOUDFLARE_API_TOKEN: "cf_twin_token",
+    CLOUDFLARE_ACCOUNT_ID: accountId,
+    CLOUDFLARE_ZONE_ID: "zone_vibecloud",
+    CLOUDFLARE_DISPATCH_NAMESPACE: scripts,
+    CLOUDFLARE_ROUTES_NAMESPACE: routes,
+    PREVIEW_PASS_SECRET: previewPassSecret,
+    ARTIFACTS_API_TOKEN: "cf_twin_token",
+    CACHE_BUCKET: bucket,
+    R2_CACHE_BUCKET: bucket,
+    TWIN_NAMESPACE: namespace,
+  }
+  const stack = try inStack(areas, {
+    dir,
+    namespace,
+    policy: policiesFor("20"),
+    secrets,
+    projector: projectedNow(lists),
+    relay: (deliver) => toOwnProjects(() => lists, deliver),
+    around: (ref, runtime, _clock, command) => present(ref, listingMine(ref, runtime, () => lists, {
+      command,
+      read: (to, area, key) => effect { return (try firstFrame((try stack.cells.at(to)).watch(area, key, edgeViewer)))?.state },
+      forgetSignIns: () => succeed(true),
+    }), () => lists),
+  })
+  const clock = { now: sync(() => stack.clockNow() as Instant) }
+  const mailing = { CF_EMAIL_TOKEN: emailTwinToken, CF_ACCOUNT_ID: "00000000000000000000000000000001", EMAIL_FROM: "slop.tech <auth@slop.test>" }
+  const auth = try makeAuth({ database: db as never, origin: base, secret: authSecret, clock, endpoints, secrets: mailing })
+  try promise(() => ensureAuthSchema(auth, db))
+  const invites = d1Invites(db, endpoints, mailing)
+  const served = { at: stack.cells.at, settle: stack.cells.settle(), clock, lists, shares: d1Shares(db), staffAudit: d1StaffAudit(db), invites, providerInputs: { secrets, endpoints } }
+  const handler = try serveLocal(areas, { ...served, credentials: stubCredentials })
+  const production = try serveLocal(areas, { ...served, credentials: productionCredentials({ auth: () => Promise.resolve(auth), clock, secret: authSecret, staffSecret }) })
+  const commands = { command: (ref: CellRef, command: Command) => effect { return try (try stack.cells.at(ref)).command(command) } }
+  const mail = (person: PersonId) => `${person.toLowerCase()}@slop.test`
+
+  effect function account(email: string, person?: PersonId, name = email) {
+    const made = try promise(async () => (await auth.$context).internalAdapter.createUser({ ...(person === undefined ? {} : { id: person }), email, name, emailVerified: true }, { method: "magic-link" }))
+    const id = made.id as PersonId
+    try welcome(commands, clock, id)
+    try stack.cells.settle()
+    return id
+  }
+
+  effect function signUp(person: PersonId, name = mail(person)) {
+    try account(mail(person), person, name)
+    return spaceOf(person)
+  }
+
+  effect function inboxOf(email: string) {
+    const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
+    const messages = (inbox.messages ?? []) as ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly subject: string; readonly text: string; readonly links: ReadonlyArray<string> }>
+    return messages.filter((message) => message.to.includes(email))
+  }
+
+  effect function mailsTo(email: string) {
+    return (try inboxOf(email)).flatMap((message) => message.links)
+  }
+
+  effect function toolAs(credential: string, name: string, input: unknown, opening = "") {
+    const answered = try promise(() => httpCall(handler, `${base}/api/v1/tools/${name}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json", ...(opening === "" ? {} : { "x-vibecloud-opening": opening }) },
+      body: JSON.stringify(input),
+    }))
+    try stack.cells.settle()
+    return answered
+  }
+
+  effect function tool(name: string, person: PersonId, input: unknown) {
+    return try toolAs(`session:${person}`, name, input)
+  }
+
+  effect function list(credential: string, kind: string, org?: OrgId, also = "", opening = "") {
+    const answered = try promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}${org === undefined ? "" : `?org=${org}${also}`}`, { headers: { authorization: `Bearer ${credential}`, ...(opening === "" ? {} : { "x-vibecloud-opening": opening }) } }))
+    const items = (answered.body as { readonly items?: ReadonlyArray<Record<string, unknown>> } | undefined)?.items
+    return { status: answered.status, items: items ?? [] }
+  }
+
+  effect function openSupport(credential: string, org: OrgId, seen: string, why: string) {
+    const answered = try promise(() => httpCall(handler, `${base}/api/v1/support/openings`, { method: "POST", headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" }, body: JSON.stringify({ org, seen, why }) }))
+    return { status: answered.status, opening: (answered.body as { readonly opening?: string } | undefined)?.opening ?? "" }
+  }
+
+  effect function status(name: string, person: PersonId, input: unknown) {
+    return (try tool(name, person, input)).status
+  }
+
+  effect function stateOf<T>(ref: CellRef, area: string, key: string) {
+    const db = openDatabase(`${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`)
+    const kept = db.rows<{ readonly name: string }>("select name from sqlite_master where name = 'machine'").length > 0
+    const [row] = kept ? db.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, key) : []
+    db.close()
+    return row === undefined ? undefined : try Effect.orDie(Effect.try(() => JSON.parse(row.state) as T))
+  }
+
+  const accountOf = (person: PersonId) => stateOf<Account>({ kind: "person", person }, "billing", "")
+  const placeOf = (org: OrgId, person: PersonId) => effect {
+    const shared = try stateOf<{ readonly space: string; readonly owners: number; readonly members: number; readonly phase: string; readonly name: string }>({ kind: "org", org }, "identity", "~shared")
+    const own = try stateOf<{ readonly watched: string }>({ kind: "org", org }, "identity", person)
+    return { watched: own?.watched, space: shared?.space, owners: shared?.owners, members: shared?.members, phase: shared?.phase, name: shared?.name }
+  }
+
+  effect function reservedFor(email: string) {
+    const row = try promise(() => db.prepare("SELECT person FROM invited_people WHERE email = ?").bind(email).first<{ readonly person: string }>())
+    return row === null ? undefined : row.person as PersonId
+  }
+
+  effect function gatewayAs(org: OrgId) {
+    const answered = try promise(() => httpCall(handler, `${base}/api/v1/gateway/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer run:${org}:${ids.make("ProjectId")}:${ids.make("ContainerId")}`, "content-type": "application/json", "x-slop-call": ids.make("Call") },
+      body: JSON.stringify({ model: "Small", messages: [{ role: "user", content: "hi" }] }),
+    }))
+    return [answered.status, (answered.body as { readonly error?: { readonly code?: string } } | undefined)?.error?.code]
+  }
+
+  const cells = localCells({ at: stack.cells.at, settle: stack.cells.settle(), clock, credentials: stubCredentials })
+
+  effect function sweep(now: number) {
+    provide Cells = cells, ListsService = { store: lists } {
+      try dispatchSweep("thirty_day_purge", now)
+    }
+  }
+
+  effect function unused(org: OrgId, days: number) {
+    try commands.command({ kind: "org", org }, { kind: "outside", type: "cron.purge_30d", body: { days }, id: `unused:${org}:${ids.make("RunId")}` })
+    try stack.cells.settle()
+  }
+
+  effect function appleSays(type: string, org: OrgId) {
+    const signed = try promise(() => twinJson(`${endpoints.oauth.replace(/\/oauth\/?$/, "")}/__control/oauth/webhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type }),
+    }))
+    const answered = try promise(() => httpCall(handler, `${base}/hooks/apple-s2s`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ org, payload: signed.payload }),
+    }))
+    try stack.cells.settle()
+    return answered.status
+  }
+
+  const recordOf = (org: OrgId) => promise(() => lists.query({ kind: "record", orgId: org, limit: 200, offset: 0 }))
+
+  const appSeen: Array<string | null> = []
+  const preview = previewDispatch({ cloudflare: endpoints.cloudflare, namespace, account: accountId, scripts, routes, secret: previewPassSecret, control: base, now: () => stack.clockNow(), seen: appSeen })
+
+  effect function sharesKept(org: OrgId) {
+    const counted = try promise(() => db.prepare("SELECT (SELECT COUNT(*) FROM lists_shares WHERE org_id = ?) + (SELECT COUNT(*) FROM lists_share_grants WHERE org_id = ?) AS n").bind(org, org).first<{ readonly n: number }>())
+    return counted?.n ?? 0
+  }
+
+  return { stack, handler, production, preview, appSeen, sharesKept, clock, endpoints, lists, mail, account, signUp, inboxOf, mailsTo, toolAs, tool, status, list, openSupport, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
+}
+
+it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, its owners and members see who is in it with their addresses and nobody else does, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record, which says who acted, shows staff reads, also behind more than the newest 50 entries when read by area, and forgets entries after 12 months or with their purged space, which staff then cannot open, a suspended account changes nothing, each project it owns stops its pool, its container and its goals, and its run tokens reach no model until reinstated, when they go on again, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+  provide fullTwinLayer() {
+    const env = try wholeStack("team")
+    const [ada, bob, cy, fay] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
+    const signedUpAt = try env.clock.now
+    const own = try env.signUp(ada)
+    for (const person of [bob, cy, fay]) try env.signUp(person)
+    const freshAccount = try env.accountOf(ada)
+    const ownPlace = try env.placeOf(own, ada)
+    const ownInvite = try env.status("identity_invite", ada, { org: own, email: env.mail(bob) })
+
+    const team = ids.make("OrgId")
+    const nameless = try env.status("identity_makeSpace", ada, { org: ids.make("OrgId"), space: "Team" })
+    const made = try env.status("identity_makeSpace", ada, { org: team, space: "Team", name: "Studio" })
+    const madeAgain = try env.status("identity_makeSpace", bob, { org: team, space: "Team", name: "Mine" })
+    const ownAsTeam = try env.status("identity_makeSpace", bob, { org: spaceOf(bob), space: "Team", name: "Mine" })
+    const notAnAddress = try env.status("identity_invite", ada, { org: team, email: "nobody" })
+    const eve = `eve-${team.toLowerCase()}@slop.test`
+    const outsiderInvites = try env.status("identity_invite", fay, { org: team, email: eve })
+    const reservedByOutsider = try env.reservedFor(eve)
+    const eveInvited = try env.status("identity_invite", ada, { org: team, email: eve })
+    const evesPerson = try env.reservedFor(eve)
+    const takenSpaces = [
+      evesPerson === undefined ? 0 : try env.status("identity_makeSpace", fay, { org: spaceOf(evesPerson), space: "Team", name: "Taken" }),
+      try env.status("identity_makeSpace", fay, { org: spaceOf(cy), space: "Team", name: "Taken" }),
+    ]
+    const eveSignsUp = try env.account(eve)
+    const evesOwn = try env.placeOf(spaceOf(eveSignsUp), eveSignsUp)
+    const joined: Array<number> = []
+    for (const person of [bob, cy]) {
+      joined.push(try env.status("identity_invite", ada, { org: team, email: ` ${env.mail(person).toUpperCase()} ` }))
+      joined.push(try env.status("identity_signIn", person, { org: team, key: person, door: "Google" }))
+      joined.push(try env.status("identity_acceptInvite", person, { org: team, key: person }))
+    }
+    const newcomer = `dee-${team.toLowerCase()}@slop.test`
+    const awaited = try env.status("identity_invite", ada, { org: team, email: newcomer })
+    const peopleOf = (listed: { readonly status: number; readonly items: ReadonlyArray<Record<string, unknown>> }) => [listed.status, listed.items.map((item) => [item.watched, item.email])]
+    const awaitedPeople = peopleOf(try env.list(`session:${ada}`, "members", team))
+    const dee = try env.account(newcomer)
+    const othersAccept = try env.status("identity_acceptInvite", cy, { org: team, key: dee })
+    const deeJoins = [
+      try env.status("identity_signIn", dee, { org: team, key: dee, door: "Google" }),
+      try env.status("identity_acceptInvite", dee, { org: team, key: dee }),
+    ]
+    const mailed: Array<boolean> = []
+    for (const email of [env.mail(bob), env.mail(cy), newcomer]) mailed.push((try env.mailsTo(email)).some((link) => link.includes(`#signin?invite=${team}`)))
+    const full = try env.placeOf(team, ada)
+    const peopleSeen: Array<ReturnType<typeof peopleOf>> = []
+    for (const person of [bob, fay, eveSignsUp]) peopleSeen.push(peopleOf(try env.list(`session:${person}`, "members", team)))
+    const strangers = [
+      try env.status("identity_deleteAccount", cy, { org: team, key: bob }),
+      try env.status("identity_leave", cy, { org: team, key: bob }),
+      try env.status("identity_signOutOthers", cy, { org: own, key: ada }),
+      try env.status("identity_deleteAccount", cy, { org: own, key: ada }),
+    ]
+    const bobsSpaces = try env.list(`session:${bob}`, "spaces")
+    const lastOwnerLeaves = try env.status("identity_leave", ada, { org: team, key: ada })
+    const memberRemoves = try env.status("identity_remove", bob, { org: team, key: cy })
+    const removed = try env.status("identity_remove", ada, { org: team, key: cy })
+    const left = try env.status("identity_leave", bob, { org: team, key: bob })
+    const project = ids.make("ProjectId")
+    const created = try env.status("projects_create", ada, { org: own, project, origin: "Named", name: "Yoga" })
+    const memberReads = try env.status("projects_rename", bob, { org: own, project, newName: "Mine now" })
+    const after = [try env.placeOf(team, cy), try env.placeOf(team, bob), try env.placeOf(team, ada)]
+    const laterAccount = try env.accountOf(ada)
+
+    const shared = ids.make("OrgId")
+    const sharing = [
+      try env.status("identity_makeSpace", ada, { org: shared, space: "Team", name: "Shared" }),
+      try env.status("identity_invite", ada, { org: shared, email: env.mail(bob) }),
+      try env.status("identity_signIn", bob, { org: shared, key: bob, door: "Google" }),
+      try env.status("identity_acceptInvite", bob, { org: shared, key: bob }),
+      try env.status("identity_changeRole", ada, { org: shared, key: bob, role: "Owner" }),
+      try env.status("identity_invite", ada, { org: shared, email: env.mail(cy) }),
+    ]
+    const closedByBob = try env.status("identity_closeOrganization", bob, { org: shared, key: bob })
+    const afterClose = [try env.placeOf(shared, ada), try env.placeOf(shared, cy)]
+    const inviteInDeleted = try env.status("identity_invite", ada, { org: shared, email: env.mail(cy) })
+    const neverSeenInDeleted = try env.status("identity_invite", ada, { org: shared, email: env.mail(fay) })
+    const fayAccepts = try env.status("identity_acceptInvite", fay, { org: shared, key: fay })
+    const fayPlace = try env.placeOf(shared, fay)
+    const renamedWhileDeleted = try env.status("identity_renameOrganization", ada, { org: shared, key: ada, name: "Lab" })
+    const bobsWhileDeleted = try env.list(`session:${bob}`, "spaces")
+    const restoredByAda = try env.status("identity_restore", ada, { org: shared, key: ada })
+    const restored = try env.placeOf(shared, bob)
+
+    const emptyName = try env.status("identity_renameOrganization", ada, { org: shared, key: ada, name: " " })
+    const renamed = try env.status("identity_renameOrganization", ada, { org: shared, key: ada, name: "Lab" })
+    const bobsAfterRename = try env.list(`session:${bob}`, "spaces")
+    const staff = ids.make("PersonId")
+    const ownerRecord = try env.list(`session:${ada}`, "record", shared)
+    const unopenedRecord = try env.list(`staff:${staff}`, "record", shared)
+    const sharedOpening = try env.openSupport(`staff:${staff}`, shared, "Account", "Ada asked who changed a role")
+    const staffRecord = try env.list(`staff:${staff}`, "record", shared, "", sharedOpening.opening)
+    const recordAfterStaff = try env.list(`session:${ada}`, "record", shared)
+    const ownOpening = try env.openSupport(`staff:${staff}`, own, "Account", "Ada asked about her plan")
+    const supportRead = try env.list(`staff:${staff}`, "record", own, "", ownOpening.opening)
+    const supportReadAgain = try env.list(`staff:${staff}`, "record", own, "", ownOpening.opening)
+    const readAt = try env.clock.now
+    for (let n = 1; n <= 60; n++) try promise(() => env.lists.project(recordRow({ orgId: own, entry: `published-${n}`, area: "Publishing", who: `person:${ada}`, what: "publish", about: "yoga", at: readAt + n })))
+    const newestOfAll = try env.list(`session:${ada}`, "record", own)
+    const staffReads = try env.list(`session:${ada}`, "record", own, "&area=Staff")
+    const notAnArea = try env.list(`session:${ada}`, "record", own, "&area=Nobody")
+    const exported = [
+      try env.status("identity_exportRecord", ada, { org: shared, key: ada }),
+      try env.status("identity_exportRecord", dee, { org: team, key: dee }),
+    ]
+    const recordAfterExport = try env.list(`session:${ada}`, "record", shared)
+    const planned = ids.make("ProjectId")
+    const bobsProjects = [planned, ids.make("ProjectId")]
+    for (const project of bobsProjects) try env.status("projects_create", bob, { org: spaceOf(bob), project, origin: "Named", name: "Kept" })
+    const goal = "g1"
+    const plannedRef: CellRef = { kind: "project", org: spaceOf(bob), project: planned }
+    for (const [wire, msg] of [["buildsOpenSwarm", { needs: [] }], ["buildsRunSwarm", {}]] as const) {
+      try (try env.stack.cells.at(plannedRef)).command({ kind: "signal", signal: { id: `sig:${wire}:${goal}`, from: plannedRef, to: plannedRef, key: goal as InstanceKey, body: { kind: "wire", wire, msg }, cause: { cell: plannedRef, area: "test", key: "" as InstanceKey, seq: 1 } } })
+    }
+    try env.stack.cells.settle()
+    const stopsOf = () => Effect.forEach(bobsProjects, (project) => effect {
+      const at = { org: spaceOf(bob), project }
+      const pool = try env.stateOf<{ readonly stopped: boolean }>({ kind: "project", ...at }, "containers__pool", project)
+      const box = try env.stateOf<{ readonly stopped: boolean; readonly halted: boolean }>({ kind: "container", ...at, container: project as string as ContainerId }, "containers", project)
+      const goals = try env.stateOf<{ readonly suspended: boolean }>({ kind: "project", ...at }, "swarm", goal)
+      return [pool?.stopped, box?.stopped, box?.halted, goals?.suspended]
+    })
+    const beforeSuspension = try stopsOf()
+    const working = try env.gatewayAs(spaceOf(bob))
+    const teamSuspension = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: ownerOfSpace(shared), reason: "it sends spam" })
+    const suspended = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: bob, reason: "it sends spam" })
+    const unopenedAccount = try env.toolAs(`staff:${staff}`, "billing_readAccount", { person: bob })
+    const bobOpening = try env.openSupport(`staff:${staff}`, spaceOf(bob), "Account", "Bob asked why his account is paused")
+    const staffAccount = try env.toolAs(`staff:${staff}`, "billing_readAccount", { person: bob }, bobOpening.opening)
+    const bobPaused = try env.stateOf<{ readonly suspended: boolean; readonly pausedFor: string }>({ kind: "org", org: spaceOf(bob) }, "identity", bob)
+    const whileSuspended = [
+      try env.status("projects_create", bob, { org: spaceOf(bob), project: ids.make("ProjectId"), origin: "Named", name: "Blocked" }),
+      try env.status("identity_invite", bob, { org: shared, email: env.mail(cy) }),
+      (try env.list(`session:${bob}`, "spaces")).status,
+      try env.status("identity_exportRecord", bob, { org: shared, key: bob }),
+    ]
+    const stoppedWhileSuspended = try stopsOf()
+    const cutOff = try env.gatewayAs(spaceOf(bob))
+    const reinstated = try env.toolAs(`staff:${staff}`, "identity_reinstate", { person: bob })
+    const afterReinstate = try env.status("projects_create", bob, { org: spaceOf(bob), project: ids.make("ProjectId"), origin: "Named", name: "Back" })
+    const goingAgain = try stopsOf()
+    const workingAgain = try env.gatewayAs(spaceOf(bob))
+
+    const dormancyOf = (org: OrgId) => effect {
+      const shown = try env.stateOf<{ readonly dormantDays: number; readonly dormancyNoticed: boolean; readonly phase: string; readonly closedDormant: boolean }>({ kind: "org", org }, "identity", "~shared")
+      return [shown?.dormantDays, shown?.dormancyNoticed, shown?.phase, shown?.closedDormant]
+    }
+    try env.sweep(try env.clock.now)
+    const swept = [try dormancyOf(team), try dormancyOf(own)]
+    try env.unused(team, 364)
+    const noticed = try dormancyOf(team)
+    const noticeRecorded = (try env.list(`session:${ada}`, "record", team)).items.some((item) => `${item.area}:${item.what}` === "Team:sendDormancyNotice")
+    const keptBy = try env.status("identity_renameOrganization", ada, { org: team, key: ada, name: "Studio Two" })
+    const kept = try dormancyOf(team)
+    try env.unused(team, 365)
+    try env.unused(team, 30)
+    const closedUnused = try dormancyOf(team)
+    const memberSees = try env.placeOf(team, dee)
+    const restoredUnused = try env.status("identity_restore", ada, { org: team, key: ada })
+
+    const keptRecords = [(try env.recordOf(shared)).length > 0, (try env.recordOf(team)).length > 0]
+    const sharedClosed = try env.status("identity_closeOrganization", ada, { org: shared, key: ada })
+    try env.unused(shared, 30)
+    try env.sweep(try env.clock.now)
+    const purgedRecord = (try env.recordOf(shared)).length
+    const purgedOpening = (try env.openSupport(`staff:${staff}`, shared, "Account", "Answering a ticket")).status
+    const teamRecordWithinAYear = (try env.recordOf(team)).length > 0
+    try env.stack.advanceClock(366 * 86_400_000)
+    try env.sweep(try env.clock.now)
+    const teamRecordAfterAYear = (try env.recordOf(team)).length
+
+    const placesOf = (listed: { readonly items: ReadonlyArray<Record<string, unknown>> }) =>
+      listed.items.map((item) => [item.org, item.space, item.name, item.watched, item.phase]).sort()
+
+    try Effect.try(() => {
+      assert.deepStrictEqual(
+        [freshAccount?.plan, freshAccount?.periodStarts === signedUpAt || (freshAccount?.periodStarts ?? 0) > signedUpAt, (freshAccount?.periodEnds ?? 0) - (freshAccount?.periodStarts ?? 0)],
+        ["Free", true, 30 * 86_400_000],
+      )
+      assert.deepStrictEqual([ownPlace?.watched, ownPlace?.space, ownInvite], ["Owner", "Own", 409])
+      assert.deepStrictEqual([nameless, made, madeAgain, ownAsTeam, notAnAddress], [409, 200, 409, 400, 400])
+      assert.deepStrictEqual([outsiderInvites, reservedByOutsider, eveInvited, evesPerson !== undefined], [403, undefined, 200, true])
+      assert.deepStrictEqual([takenSpaces, eveSignsUp, evesOwn.space, evesOwn.watched], [[409, 409], evesPerson, "Own", "Owner"])
+      assert.deepStrictEqual(joined, [200, 200, 200, 200, 200, 200])
+      assert.ok(![ada, bob, cy, fay].includes(dee))
+      assert.deepStrictEqual([awaited, othersAccept, ...deeJoins], [200, 403, 200, 200])
+      assert.deepStrictEqual(mailed, [true, true, true])
+      assert.deepStrictEqual([full?.owners, full?.members, full?.name], [1, 3, "Studio"])
+      const invitedPeople = [["Owner", env.mail(ada)], ...[env.mail(bob), env.mail(cy)].sort().map((email) => ["Member", email]), ...[eve, newcomer].sort().map((email) => ["Invited", email])]
+      assert.deepStrictEqual(awaitedPeople, [200, invitedPeople])
+      assert.deepStrictEqual(peopleSeen, [[200, [["Owner", env.mail(ada)], ...[env.mail(bob), env.mail(cy), newcomer].sort().map((email) => ["Member", email]), ["Invited", eve]]], [403, []], [403, []]])
+      assert.deepStrictEqual([lastOwnerLeaves, memberRemoves, removed, left], [409, 403, 200, 200])
+      assert.deepStrictEqual([...after.map((place) => place.watched), after[2]?.members], ["Removed", "Removed", "Owner", 1])
+      assert.deepStrictEqual(laterAccount, freshAccount)
+      assert.deepStrictEqual([created, memberReads], [200, 403])
+      assert.deepStrictEqual(strangers, [403, 403, 403, 403])
+      assert.deepStrictEqual(placesOf(bobsSpaces), [[spaceOf(bob), "Own", "", "Owner", "Active"], [team, "Team", "Studio", "Member", "Active"]].sort())
+      assert.deepStrictEqual([...sharing, closedByBob], [200, 200, 200, 200, 200, 200, 200])
+      assert.deepStrictEqual([afterClose[0]?.phase, afterClose[0]?.watched, afterClose[1]?.watched, inviteInDeleted], ["Deleted", "Owner", "Outsider", 409])
+      assert.deepStrictEqual([neverSeenInDeleted, fayAccepts, fayPlace.watched, fayPlace.members], [409, 403, undefined, 0])
+      assert.deepStrictEqual(renamedWhileDeleted, 409)
+      assert.deepStrictEqual(placesOf(bobsWhileDeleted), [[spaceOf(bob), "Own", "", "Owner", "Active"], [shared, "Team", "Shared", "Owner", "Deleted"]].sort())
+      assert.deepStrictEqual([restoredByAda, restored.phase], [200, "Active"])
+      assert.deepStrictEqual([emptyName, renamed], [409, 200])
+      assert.deepStrictEqual(placesOf(bobsAfterRename), [[spaceOf(bob), "Own", "", "Owner", "Active"], [shared, "Team", "Lab", "Owner", "Active"]].sort())
+      assert.deepStrictEqual([ownerRecord.status, unopenedRecord.status, sharedOpening.status, staffRecord.status, supportReadAgain.status], [200, 403, 200, 200, 200])
+      assert.deepStrictEqual(ownerRecord.items.map((item) => `${item.area}:${item.what}:${item.who}`).sort(), [`People:acceptInvite:person:${bob}`, `People:changeRole:person:${ada}`, `People:invite:person:${ada}`, `People:invite:person:${ada}`, `Team:renameOrganization:person:${ada}`].sort())
+      assert.ok(recordAfterStaff.items.some((item) => item.area === "Staff" && item.who === `staff:${staff}`))
+      assert.deepStrictEqual([supportRead.status, newestOfAll.items.length, newestOfAll.items.some((item) => item.area === "Staff"), notAnArea.status], [200, 50, false, 400])
+      assert.deepStrictEqual(staffReads.items.map((item) => [item.area, item.who]), [["Staff", `staff:${staff}`]])
+      assert.deepStrictEqual([exported, recordAfterExport.items.length], [[200, 403], recordAfterStaff.items.length])
+      assert.deepStrictEqual([teamSuspension.status, suspended.status, whileSuspended, reinstated.status, afterReinstate], [409, 200, [403, 403, 200, 200], 200, 200])
+      assert.deepStrictEqual([unopenedAccount.status, bobOpening.status, staffAccount.status, (staffAccount.body as { readonly kind?: string } | undefined)?.kind, bobPaused?.suspended, bobPaused?.pausedFor], [403, 200, 200, "done", true, "it sends spam"])
+      assert.deepStrictEqual([beforeSuspension, stoppedWhileSuspended, goingAgain], [
+        [[false, undefined, undefined, false], [undefined, undefined, undefined, undefined]],
+        [[true, true, true, true], [true, true, true, undefined]],
+        [[false, false, false, false], [false, false, false, undefined]],
+      ])
+      assert.deepStrictEqual([working, cutOff, workingAgain], [[503, "gateway_unconfigured"], [403, "team_may_not_work"], [503, "gateway_unconfigured"]])
+      assert.deepStrictEqual(swept, [[1, false, "Active", false], [0, false, "Active", false]])
+      assert.deepStrictEqual([noticed, noticeRecorded], [[365, true, "Active", false], true])
+      assert.deepStrictEqual([keptBy, kept], [200, [0, false, "Active", false]])
+      assert.deepStrictEqual([closedUnused, memberSees.phase, restoredUnused], [[0, false, "Deleted", true], "Deleted", 200])
+      assert.deepStrictEqual([keptRecords, sharedClosed, purgedRecord, purgedOpening, teamRecordWithinAYear, teamRecordAfterAYear], [[true, true], 200, 0, 404, true, 0])
+    })
+    try env.stack.close()
+  }
+})
+
+it.live(`Keep my work mine & Delete my account: duplicating makes a private copy with the design and its stories and no versions, only the owner downloads the design and its stories, only the owner deletes and restores, and deleting the account is refused to the person while they are a team's last owner, Apple's notice of it waits until another owner is named, then leaves every team, deletes each project, cancels the plan and refuses the account afterwards, and 30 days later its own space is purged, its record gone and its projects' sharing forgotten (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
+  provide fullTwinLayer() {
+    const env = try wholeStack("mine")
+    const [ada, bob] = [ids.make("PersonId"), ids.make("PersonId")]
+    const org = try env.signUp(ada)
+    try env.signUp(bob)
+    const project = ids.make("ProjectId")
+    const at = { org, project }
+    const projectOf = (id: string) => env.stateOf<{ readonly name: string; readonly phase: string; readonly copied: boolean }>({ kind: "project", org, project: id as never }, "projects", id)
+    const documentOf = (id: string) => effect {
+      const read = try env.tool("design_readDocument", ada, { org, project: id })
+      const shown = (read.body as { readonly value: { readonly versions: number; readonly undo?: unknown; readonly doc: { readonly stories: ReadonlyArray<{ readonly title: string }> } } }).value
+      return { versions: shown.versions, undoable: shown.undo !== undefined, stories: shown.doc.stories.map((story) => story.title) }
+    }
+
+    const created = try env.status("projects_create", ada, { ...at, origin: "Named", name: "Yoga" })
+    const storied = try env.status("design_saveStory", ada, { ...at, story: { title: "Book a class", purpose: "A member books a class", steps: [{ text: "Pick a time", links: [] }] } })
+    const original = try documentOf(project)
+    const fresh = try projectOf(project)
+    const duplicated = try env.tool("projects_duplicate", ada, at)
+    const copy = (duplicated.body as { readonly value: { readonly project: string } }).value.project
+    const copied = try projectOf(copy)
+    const copiedDocument = try documentOf(copy)
+    const downloaded = try env.tool("design_download", ada, at)
+    const othersDownload = try env.status("design_download", bob, at)
+    const mine = try promise(() => httpCall(env.handler, `${base}/api/v1/lists/mine`, { headers: { authorization: `Bearer session:${ada}` } }))
+    const othersCopy = try env.status("projects_duplicate", bob, at)
+    const othersRemove = try env.status("projects_remove", bob, at)
+    const removed = try env.status("projects_remove", ada, at)
+    const deleted = (try projectOf(project))?.phase
+    const othersRestore = try env.status("projects_restore", bob, at)
+    const restored = try env.status("projects_restore", ada, at)
+    const back = (try projectOf(project))?.phase
+    const sharedBeforeDeleting = try env.status("review_invite", ada, { ...at, part: "Design", email: env.mail(bob), can: "CanView" })
+    const sharesBeforePurge = try env.sharesKept(org)
+    const [theirs, ours] = [ids.make("OrgId"), ids.make("OrgId")]
+    const joining = [
+      try env.status("identity_makeSpace", bob, { org: theirs, space: "Team", name: "Theirs" }),
+      try env.status("identity_invite", bob, { org: theirs, email: env.mail(ada) }),
+      try env.status("identity_signIn", ada, { org: theirs, key: ada, door: "Google" }),
+      try env.status("identity_acceptInvite", ada, { org: theirs, key: ada }),
+      try env.status("identity_makeSpace", ada, { org: ours, space: "Team", name: "Ours" }),
+      try env.status("identity_invite", ada, { org: ours, email: env.mail(bob) }),
+      try env.status("identity_signIn", bob, { org: ours, key: bob, door: "Google" }),
+      try env.status("identity_acceptInvite", bob, { org: ours, key: bob }),
+    ]
+
+    const checkout = try env.status("billing_startCheckout", ada, { person: ada, plan: "P20" })
+    const url = (try env.accountOf(ada))?.checkout ?? ""
+    const paid = try env.stack.http.post(url, undefined, { raw: "card=4242424242424242", headers: { "content-type": "application/x-www-form-urlencoded" } })
+    try env.stack.cells.settle()
+    const subscription = (try env.accountOf(ada))?.subscription ?? ""
+    const signedIn = try env.status("identity_signIn", ada, { org, key: ada, door: "Google" })
+    const lastOwnerGoes = try env.status("identity_deleteAccount", ada, { org, key: ada })
+    const appleDeletesLastOwner = try env.appleSays("account-delete", org)
+    const keptWhileHeld = (try env.list(`session:${ada}`, "spaces")).status
+    const handedOver = try env.status("identity_changeRole", ada, { org: ours, key: bob, role: "Owner" })
+    try env.sweep(try env.clock.now)
+    try env.stack.deliverAll()
+    try env.stack.cells.settle()
+    const gone = try env.status("identity_deleteAccount", ada, { org, key: ada })
+    try env.stack.deliverAll()
+    try env.stack.cells.settle()
+    const closed = try env.accountOf(ada)
+    const atStripe = try env.stack.fetchTwin<{ readonly status?: string }>("stripe", `/v1/subscriptions/${subscription}`, { headers: { authorization: "Bearer sk_test_twin" } })
+    const afterwards = [(try projectOf(project))?.phase, (try projectOf(copy))?.phase]
+    const leftTeams = [try env.placeOf(theirs, ada), try env.placeOf(ours, ada)]
+    const deletedCreates = try env.status("projects_create", ada, { org, project: ids.make("ProjectId"), origin: "Named", name: "Again" })
+    const ownRecordKept = (try env.recordOf(org)).length > 0
+    try env.stack.advanceClock(30 * 86_400_000)
+    try env.sweep(try env.clock.now)
+    try env.sweep((try env.clock.now) + 86_400_000)
+    const ownGone = [(try env.placeOf(org, ada)).phase, (try env.recordOf(org)).length, try env.sharesKept(org)]
+
+    try Effect.try(() => {
+      assert.deepStrictEqual([created, storied, fresh?.phase, duplicated.status], [200, 200, "Active", 200])
+      assert.deepStrictEqual(original, { versions: 2, undoable: true, stories: ["Book a class"] })
+      assert.deepStrictEqual([copied?.name, copied?.phase, copied?.copied, copiedDocument], ["Copy of Yoga", "Active", true, { versions: 1, undoable: false, stories: ["Book a class"] }])
+      const copyOfDesign = (downloaded.body as { readonly value: { readonly doc: { readonly stories: ReadonlyArray<{ readonly title: string }> } } }).value
+      assert.deepStrictEqual([downloaded.status, copyOfDesign.doc.stories.map((story) => story.title), othersDownload], [200, ["Book a class"], 403])
+      const listed = (mine.body as { readonly items: ReadonlyArray<{ readonly project: string; readonly access: string }> }).items
+      assert.deepStrictEqual(listed.map((item) => [item.project, item.access]).sort(), [[project, "Owner"], [copy, "Owner"]].sort())
+      assert.deepStrictEqual([othersCopy, othersRemove, removed, deleted, othersRestore, restored, back], [403, 403, 200, "Deleted", 403, 200, "Active"])
+      assert.deepStrictEqual([checkout, paid.status < 400, subscription !== "", signedIn, gone], [200, true, true, 200, 403])
+      assert.deepStrictEqual([closed?.closed, atStripe.json.status], [true, "canceled"])
+      assert.deepStrictEqual(afterwards, ["Deleted", "Deleted"])
+      assert.deepStrictEqual([joining, lastOwnerGoes, appleDeletesLastOwner, keptWhileHeld, handedOver], [[200, 200, 200, 200, 200, 200, 200, 200], 409, 202, 200, 200])
+      assert.deepStrictEqual(leftTeams.map((place) => [place.watched, place.owners, place.members]), [["Removed", 1, 0], ["Removed", 1, 0]])
+      assert.strictEqual(deletedCreates, 403)
+      assert.deepStrictEqual([sharedBeforeDeleting, sharesBeforePurge > 0, ownRecordKept, ownGone], [200, true, true, ["Purged", 0, 0]])
+    })
+    try env.stack.close()
+  }
+})
+
+it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now and never someone whose watch was refused, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored, a team deleted ends the access that came through it, Shared with me names an owner by the name they gave, or by their address without its domain, an invite-only preview sends a visitor to slop.tech for a pass that only the owner and those invited get, once and bound to their browser, the app never sees it, a change to who is invited makes kept passes no good, a change from a tenant's address is refused, staff take the preview down with a reason of at most 500 characters that the owner reads and is emailed, as for each takedown, and put it back, and a preview open to anyone gets a pass naming no one without signing in (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/design/index.md, "Story: Comment on an element"; spec/hosting/index.md, "Story: Open the preview")`, () => effect {
+  provide fullTwinLayer() {
+    const env = try wholeStack("share")
+    const [ada, bea, cal, dan] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
+    const org = try env.signUp(ada, "Ada Lovelace")
+    for (const person of [bea, cal, dan]) try env.signUp(person)
+    const project = ids.make("ProjectId")
+    const at = { org, project }
+    const created = try env.status("projects_create", ada, { ...at, origin: "Named", name: "Yoga" })
+    const thread: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
+    const change = {
+      screens: [{ name: "Home", html: `<main data-el="m"><h1 data-el="t">Yoga</h1></main>` }],
+      stories: [{ title: "Book a class", purpose: "A member books a class", behind: false, steps: [{ text: "Read the title", elements: ["t"] }] }],
+      removed: [],
+      comments: [],
+      summary: "Drew the home screen",
+    }
+    try (try env.stack.cells.at({ kind: "project", org, project })).command({ kind: "signal", signal: {
+      id: `sig:chatApplyDesign:${project}`,
+      from: thread,
+      to: { kind: "project", org, project },
+      key: "design" as InstanceKey,
+      body: { kind: "wire", wire: "chatApplyDesign", msg: { turn: 1, who: "Chat", base: 0, change } },
+      cause: { cell: thread, area: "chat", key: "design" as InstanceKey, seq: 1 },
+    } })
+    try env.stack.cells.settle()
+    const comment = { ...at, element: 3, text: "Make the title bigger" }
+    const send = { ...at, size: "Medium", text: "Make it purple" }
+
+    effect function visitWith(handler: (request: Request) => Promise<Response>, authorization: string, name: string, tool: string, input: unknown) {
+      const answered = try promise(() => httpCall(handler, `${base}/api/v1/tools/${tool}`, {
+        method: "POST",
+        headers: { authorization, "content-type": "application/json", ...(name === "" ? {} : { "x-reviewer-name": name }) },
+        body: JSON.stringify(input),
+      }))
+      try env.stack.cells.settle()
+      return answered.status
+    }
+    const visit = (link: string, name: string, tool: string, input: unknown) => visitWith(env.handler, `Bearer review:${link}`, name, tool, input)
+    effect function designLink(audience: string) {
+      const chosen = try env.tool("review_choose", ada, { ...at, part: "Design", audience })
+      return [chosen.status, (chosen.body as { readonly value?: { readonly design: { readonly link: string } } }).value?.design.link ?? ""] as const
+    }
+    const sharedWith = (person: PersonId) => effect {
+      const listed = try env.list(`session:${person}`, "shared")
+      return [listed.status, listed.items.map((item) => [item.project, item.owner, item.access])]
+    }
+    const granteesAs = (person: PersonId) => effect {
+      const listed = try env.list(`session:${person}`, "grantees", org, `&project=${project}`)
+      return [listed.status, listed.items.map(({ part, can, kind, name, address, account, needsPlan, members }) => [part, can, kind, name, address ?? "", account ?? false, needsPlan ?? false, members ?? 0]).sort((a, b) => String(a[4]).localeCompare(String(b[4])) || String(a[3]).localeCompare(String(b[3])))]
+    }
+    const hereIn = (event: readonly [string, Record<string, unknown>] | undefined) =>
+      (event?.[1].frame as { readonly state?: ReadonlyArray<Record<string, unknown>> } | undefined)?.state ?? []
+    const presenceOf = (event: readonly [string, Record<string, unknown>] | undefined) => hereIn(event).map((here) => String(here.name)).sort()
+
+    const privately = [try env.status("design_readDocument", bea, at), try visit("no-such-link", "Sam", "design_readDocument", at)]
+    const [opened, link] = try designLink("Anyone")
+    const usedBefore = (try env.accountOf(ada))?.used
+    const visiting = [
+      try visit(link, "", "design_readDocument", at),
+      try visit(link, "", "design_comment", comment),
+      try visit(link, "Sam", "design_comment", comment),
+      try visit(link, "Sam", "chat_send", send),
+      try visit(link, "Sam", "hosting_readHosting", at),
+      try visit(link, "Sam", "swarm_readGoal", { ...at, goal: "build-1" }),
+      try visit(link, "Sam", "projects_readProject", at),
+      try visit(link, "Sam", "design_readDocument", { org, project: ids.make("ProjectId") }),
+      try visit(link, "Sam", "design_readDocument", { org: ids.make("OrgId"), project }),
+      try visit(link, "Sam", "review_report", { ...at, part: "AppPreview", why: "It copies a shop" }),
+      try visit(link, "Sam", "review_report", { ...at, part: "Design", why: "It copies a shop" }),
+    ]
+    const throughProduction = [
+      try visitWith(env.production, `Bearer vc_rev_${link}`, "Lee", "design_comment", comment),
+      try visitWith(env.production, `Bearer vc_rev_${link}`, "L".repeat(61), "design_comment", comment),
+      try visitWith(env.production, `Bearer vc_rev_${link}`, "Lee", "design_readDocument", { org, project: ids.make("ProjectId") }),
+    ]
+    const usedAfter = (try env.accountOf(ada))?.used
+    const commented = ((try env.tool("design_readDocument", ada, at)).body as { readonly value: { readonly comments: ReadonlyArray<{ readonly author: string; readonly visitor: boolean }> } }).value.comments
+    const reports = try env.list(`staff:${ids.make("PersonId")}`, "reports")
+    const reportsByOwner = try env.list(`session:${ada}`, "reports")
+    const [closedStatus, closedLink] = try designLink("OnlyMe")
+    const whileOff = try visit(link, "Sam", "design_readDocument", at)
+    const [reopenedStatus, reopenedLink] = try designLink("Anyone")
+    const whileOn = try visit(link, "Sam", "design_readDocument", at)
+
+    const [invitedStatus] = try designLink("Invited")
+    const byLinkOnceInvited = try visit(link, "Sam", "design_readDocument", at)
+    const unlisted = try env.status("design_readDocument", dan, at)
+    const inviteBea = try env.status("review_invite", ada, { ...at, part: "Design", email: ` ${env.mail(bea).toUpperCase()} `, can: "CanEdit" })
+    const newcomer = `newcomer-${project.toLowerCase()}@slop.test`
+    const inviteNewcomer = try env.status("review_invite", ada, { ...at, part: "Design", email: newcomer, can: "CanView" })
+    const beaMailed = (try env.mailsTo(env.mail(bea))).some((mailed) => mailed.includes("#signin?for="))
+    const beaOnFree = [try env.status("design_readDocument", bea, at), try env.status("design_comment", bea, comment), try env.status("chat_send", bea, send)]
+    const namedOnFree = [try granteesAs(ada), (try granteesAs(bea))[0], (try granteesAs(dan))[0]]
+    try env.status("billing_startCheckout", bea, { person: bea, plan: "P20" })
+    const paid = try env.stack.http.post((try env.accountOf(bea))?.checkout ?? "", undefined, { raw: "card=4242424242424242", headers: { "content-type": "application/x-www-form-urlencoded" } })
+    try env.stack.cells.settle()
+    const beaOnAPlan = [paid.status < 400, (try env.accountOf(bea))?.plan, try env.status("chat_send", bea, send)]
+
+    const projectRef: CellRef = { kind: "project", org, project }
+    const appNamed = try env.status("hosting_claimName", ada, { ...at, name: "yoga" })
+    try Effect.tryPromise(async () => await putBundle({ bucket: `${env.endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache`, token: "", namespace: env.stack.namespace }, runBundle({ org, project }, ""), { files: [{ path: "menu.html", base64: btoa("<h1>Menu</h1>") }] }))
+    try (try env.stack.cells.at(projectRef)).command({ kind: "signal", signal: {
+      id: `sig:checksPassMainHosting:${project}`,
+      from: projectRef,
+      to: projectRef,
+      key: "" as InstanceKey,
+      body: { kind: "wire", wire: "checksPassMainHosting", msg: { runKey: "" } },
+      cause: { cell: projectRef, area: "checks", key: "" as InstanceKey, seq: 1 },
+    } })
+    try env.stack.cells.settle()
+    const previewAt = "https://yoga--preview.slop.tech"
+    const openPreview = (path: string, cookie = "") => promise(() => httpCall(env.preview, `${previewAt}${path}`, { headers: cookie === "" ? {} : { cookie } }))
+    const jarOf = (answered: { readonly setCookies: ReadonlyArray<string> }) => cookiePair(answered.setCookies.filter((cookie) => !/^[^=]+=;/.test(cookie)))
+    const ticketAs = (authorization: string, sentTo: string) => promise(() => httpCall(env.handler, sentTo, { headers: authorization === "" ? {} : { authorization } }))
+    const visitor = try openPreview("/menu")
+    const sentTo = visitor.headers.location ?? ""
+    const nonce = jarOf(visitor)
+    const [signedOut, danTicket, beaTicket, adaTicket] = [try ticketAs("", sentTo), try ticketAs(`Bearer session:${dan}`, sentTo), try ticketAs(`Bearer session:${bea}`, sentTo), try ticketAs(`Bearer session:${ada}`, sentTo)]
+    const backWith = (beaTicket.headers.location ?? "").slice(previewAt.length)
+    const exchanged = try openPreview(backWith, nonce)
+    const kept = jarOf(exchanged)
+    const served = try openPreview("/menu", `${kept}; theme=dark`)
+    const seenWhenServed = [...env.appSeen]
+    const replayed = try openPreview(backWith, kept)
+    const fromOrigin = (origin: string) => promise(() => httpCall(env.handler, `${base}/api/v1/tools/design_readDocument`, {
+      method: "POST",
+      headers: { authorization: `Bearer session:${ada}`, "content-type": "application/json", origin },
+      body: JSON.stringify(at),
+    }))
+    const origins = [(try fromOrigin(previewAt)).status, (try fromOrigin("https://yoga.slop.tech")).status, (try fromOrigin(base)).status]
+    const previewChosen = (try env.tool("review_choose", ada, { ...at, part: "AppPreview", audience: "Invited" })).status
+    const keptAfterChange = (try openPreview("/menu", kept)).status
+    const sentAgain = (try openPreview("/menu")).headers.location ?? ""
+    const afterChange = [(try ticketAs(`Bearer session:${bea}`, sentAgain)).status, (try ticketAs(`Bearer session:${dan}`, sentAgain)).status]
+    const previewStaff = `staff:${ids.make("PersonId")}`
+    const ownerTakesDown = try env.status("hosting_takeDown", ada, { ...at, part: "ThePreview", why: "mine" })
+    const reasonTooLong = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "x".repeat(501) })).status
+    const previewTakenDown = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "It copies a shop" })).status
+    const ownerTold = ((try env.tool("hosting_readHosting", ada, at)).body as { readonly value: { readonly takenDown: unknown } }).value.takenDown
+    const whileTakenDown = [(try openPreview("/menu")).status, (try ticketAs(`Bearer session:${ada}`, sentTo)).status, try env.status("hosting_publish", ada, at)]
+    const previewReinstated = (try env.toolAs(previewStaff, "hosting_reinstate", { ...at, part: "ThePreview" })).status
+    const afterReinstated = (try openPreview("/menu")).status
+    const openToAnyone = (try env.tool("review_choose", ada, { ...at, part: "AppPreview", audience: "Anyone" })).status
+    const anyoneTicket = try ticketAs("", sentTo)
+    const anyoneBack = (anyoneTicket.headers.location ?? "").slice(previewAt.length)
+    const seenBeforeOpen = env.appSeen.length
+    const anyoneReturns = try openPreview(anyoneBack)
+    const anyoneServed = (try openPreview("/menu")).status
+    const anyoneOpens = [openToAnyone, anyoneTicket.status, passBody(anyoneTicket.headers.location ?? ""), anyoneReturns.status, anyoneReturns.headers.location, anyoneServed, env.appSeen.length - seenBeforeOpen]
+    const invitedAgain = (try env.tool("review_choose", ada, { ...at, part: "AppPreview", audience: "Invited" })).status
+
+    const team = ids.make("OrgId")
+    const teamMade = try env.status("identity_makeSpace", ada, { org: team, space: "Team", name: "Crew" })
+    const teamInvited = try env.status("review_invite", ada, { ...at, part: "Design", grantee: team, can: "CanView" })
+    const notYetIn = [try env.status("design_readDocument", cal, at), try sharedWith(cal)]
+    const joined = [
+      try env.status("identity_invite", ada, { org: team, email: env.mail(cal) }),
+      try env.status("identity_signIn", cal, { org: team, key: cal, door: "Google" }),
+      try env.status("identity_acceptInvite", cal, { org: team, key: cal }),
+    ]
+    const calIn = [try env.status("design_readDocument", cal, at), try env.status("design_comment", cal, comment), try env.status("chat_send", cal, send), try sharedWith(cal)]
+    const named = try granteesAs(ada)
+
+    try designLink("Anyone")
+    const watchSub = `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "project", org, project })}/presence/here`)}`
+    const adaHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${ada}` }))
+    const adaAlone = presenceOf(try promise(() => adaHere.next()))
+    const beaRefused = try promise(() => httpCall(env.handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "project", org, project })}/nowhere/here`)}`, { headers: { authorization: `Bearer session:${bea}` } }))
+    const calHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${cal}` }))
+    const calSees = hereIn(try promise(() => calHere.next()))
+    const adaSeesCal = presenceOf(try promise(() => adaHere.next()))
+    const samHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer review:${link}`, "x-reviewer-name": "Sam" }))
+    const samSees = hereIn(try promise(() => samHere.next()))
+    const adaSeesSam = presenceOf(try promise(() => adaHere.next()))
+    try promise(() => samHere.close())
+    const adaSeesSamLeave = presenceOf(try promise(() => adaHere.next()))
+    try promise(() => calHere.close())
+    const adaSeesCalLeave = presenceOf(try promise(() => adaHere.next()))
+    try promise(() => adaHere.close())
+    const danHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${dan}` }))
+    try promise(() => danHere.close())
+
+    const staff = `staff:${ids.make("PersonId")}`
+    const takenDown = (try env.toolAs(staff, "review_takeDown", { ...at, part: "Design", why: "It copies a shop" })).status
+    const whileDown = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal), try env.status("design_readDocument", ada, at)]
+    const putBack = (try env.toolAs(staff, "review_putBack", { ...at, part: "Design" })).status
+    const afterPutBack = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal)]
+    const editorBefore = try env.status("hosting_readHosting", bea, at)
+    const previewDown = (try env.toolAs(staff, "review_takeDown", { ...at, part: "AppPreview", why: "It copies a shop" })).status
+    const editorWhilePreviewDown = [try env.status("hosting_readHosting", bea, at), try env.status("design_readDocument", bea, at), try env.status("hosting_readHosting", ada, at)]
+    const previewBack = (try env.toolAs(staff, "review_putBack", { ...at, part: "AppPreview" })).status
+    const editorAfter = try env.status("hosting_readHosting", bea, at)
+
+    const removed = try env.status("projects_remove", ada, at)
+    const whileDeleted = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal), try env.status("design_readDocument", ada, at)]
+    const restored = try env.status("projects_restore", ada, at)
+    const afterRestore = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal)]
+
+    const calRemoved = try env.status("identity_remove", ada, { org: team, key: cal })
+    const calOut = [try env.status("design_readDocument", cal, at), try sharedWith(cal)]
+    const strangerTeam = try env.status("review_invite", ada, { ...at, part: "Design", grantee: ids.make("OrgId"), can: "CanView" })
+    const calBack = [
+      try env.status("identity_invite", ada, { org: team, email: env.mail(cal) }),
+      try env.status("identity_acceptInvite", cal, { org: team, key: cal }),
+      try env.status("design_readDocument", cal, at),
+    ]
+    const teamDeleted = try env.status("identity_closeOrganization", ada, { org: team, key: ada })
+    const calAfterTeam = [try env.status("design_readDocument", cal, at), try sharedWith(cal)]
+    const beaAt = { org: spaceOf(bea), project: ids.make("ProjectId") }
+    const beaShares = [
+      try env.status("projects_create", bea, { ...beaAt, origin: "Named", name: "Pottery" }),
+      try env.status("review_invite", bea, { ...beaAt, part: "Design", email: env.mail(dan), can: "CanView" }),
+    ]
+    const danSeesBeas = try sharedWith(dan)
+
+    const adaToldWhy = (try env.inboxOf(env.mail(ada))).filter((mailed) => mailed.subject.endsWith("was taken down")).map((mailed) => [mailed.subject, mailed.text.split("\n")[2], mailed.links])
+
+    const [adaName, beaAddress, calName] = ["Ada Lovelace", env.mail(bea), env.mail(cal)]
+    try Effect.try(() => {
+      assert.deepStrictEqual([created, privately], [200, [403, 403]])
+      assert.deepStrictEqual([opened, link !== ""], [200, true])
+      assert.deepStrictEqual(visiting, [200, 409, 200, 403, 403, 403, 200, 403, 403, 403, 200])
+      assert.deepStrictEqual(throughProduction, [200, 409, 403])
+      assert.deepStrictEqual([usedBefore, usedAfter], [0, 0])
+      assert.deepStrictEqual(commented.map((c) => [c.author, c.visitor]), [["Sam", true], ["Lee", true]])
+      assert.deepStrictEqual([reports.status, reports.items.map(({ org: o, project: p, name, part, why, who }) => [o, p, name, part, why, who]), reportsByOwner.status], [200, [[org, project, "Yoga", "Design", "It copies a shop", `reviewer:${link}`]], 403])
+      assert.deepStrictEqual([closedStatus, closedLink, whileOff, reopenedStatus, reopenedLink, whileOn], [200, link, 403, 200, link, 200])
+      assert.deepStrictEqual([invitedStatus, byLinkOnceInvited, unlisted], [200, 403, 403])
+      assert.deepStrictEqual([inviteBea, inviteNewcomer, beaMailed, beaOnFree], [200, 200, true, [200, 200, 403]])
+      assert.deepStrictEqual(namedOnFree, [
+        [200, [["Design", "CanView", "Person", "", newcomer, false, false, 0], ["Design", "CanEdit", "Person", beaAddress, beaAddress, true, true, 0]]],
+        403,
+        403,
+      ])
+      assert.deepStrictEqual(beaOnAPlan, [true, "P20", 200])
+      assert.deepStrictEqual([teamMade, teamInvited, notYetIn], [200, 200, [403, [200, []]]])
+      assert.deepStrictEqual([joined, calIn], [[200, 200, 200], [200, 200, 403, [200, [[project, adaName, "CanView"]]]]])
+      assert.deepStrictEqual(named, [200, [
+        ["Design", "CanView", "Team", "Crew", "", false, false, 2],
+        ["Design", "CanView", "Person", "", newcomer, false, false, 0],
+        ["Design", "CanEdit", "Person", beaAddress, beaAddress, true, false, 0],
+      ]])
+      assert.deepStrictEqual([adaHere.status, adaAlone, beaRefused.text.startsWith("event: forbidden"), calHere.status, calSees, adaSeesCal], [200, [adaName], true, 200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }], [adaName, calName]])
+      assert.deepStrictEqual([samHere.status, samSees, adaSeesSam, adaSeesSamLeave, adaSeesCalLeave, danHere.status], [200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }, { kind: "Visitor", name: "Sam" }], [adaName, "Sam", calName], [adaName, calName], [adaName], 403])
+      assert.deepStrictEqual([editorBefore, previewDown, editorWhilePreviewDown, previewBack, editorAfter], [200, 200, [403, 200, 200], 200, 200])
+      assert.deepStrictEqual([takenDown, whileDown, putBack, afterPutBack], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
+      assert.deepStrictEqual([removed, whileDeleted, restored, afterRestore], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
+      assert.deepStrictEqual([calRemoved, calOut, strangerTeam], [200, [403, [200, []]], 409])
+      assert.deepStrictEqual([calBack, teamDeleted, calAfterTeam], [[200, 200, 200], 200, [403, [200, []]]])
+      assert.deepStrictEqual([beaShares, danSeesBeas], [[200, 200], [200, [[beaAt.project, bea.toLowerCase(), "CanView"]]]])
+      assert.deepStrictEqual([appNamed, visitor.status, new URL(sentTo).pathname, new URL(sentTo).searchParams.get("back"), nonce !== ""], [200, 302, "/api/v1/preview-ticket", "/menu", true])
+      assert.deepStrictEqual([signedOut.status, signedOut.headers.location?.startsWith("/signin?next="), danTicket.status, beaTicket.status, adaTicket.status], [302, true, 403, 302, 302])
+      assert.deepStrictEqual([exchanged.status, exchanged.headers.location, served.status, seenWhenServed, replayed.status], [302, "/menu", 200, ["theme=dark"], 403])
+      assert.deepStrictEqual(origins, [403, 403, 200])
+      assert.deepStrictEqual([previewChosen, keptAfterChange, afterChange], [200, 302, [302, 403]])
+      assert.deepStrictEqual([ownerTakesDown, reasonTooLong, previewTakenDown, ownerTold, whileTakenDown, previewReinstated, afterReinstated], [409, 400, 200, { preview: "It copies a shop", published: "" }, [410, 404, 409], 200, 302])
+      assert.deepStrictEqual(adaToldWhy, [
+        ["The app preview of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/app`]],
+        ["The shared link to the design of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/design`]],
+        ["The shared link to the app preview of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/app`]],
+      ])
+      assert.deepStrictEqual([anyoneOpens, invitedAgain], [[200, 302, { host: "yoga--preview.slop.tech", person: "" }, 302, "/menu", 200, 1], 200])
+    })
+    try env.stack.close()
+  }
+})

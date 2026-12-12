@@ -79,8 +79,8 @@ import {
   type RailwayConfig,
 } from "./railway.ts"
 import {
-  activationFor, approveCandidate, beginActivation, checkedCandidate, currentMainRevision, decodeCandidate, deferMainChecks,
-  finishActivation, readRelease, recordMainRevision, requestCandidate, requireCandidate,
+  activationFor, approveCandidate, beginActivation, checkedCandidate, currentMainRevision, Candidate, decodeCandidate, deferMainChecks, retainedRelease,
+  confirmStoppedRollback, resumedRollback, finishActivation, readRelease, recordMainRevision, requestCandidate, requireCandidate,
   DomainClaim, type DomainService, type PublicationCandidate, type PublicationWork,
 } from "./release.vibe"
 
@@ -324,6 +324,22 @@ effect function readHostingState(key: InstanceKey): App!! {
   return decodeState(decoded) catch () => initial
 }
 
+effect function hostedResources() {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return undefined
+  const rows = store.value.rows<{ readonly key: string; readonly state: string }>("select key, state from machine where area = 'hosting'")
+  const resources: Array<{ readonly key: string } & Pick<App, "production" | "engine" | "database" | "service" | "previewSecrets" | "productionSecrets">> = []
+  for (const row of rows) {
+    const parsed = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
+    const app = decodeState(parsed) catch () => undefined
+    if (!app) return undefined
+    if (row.key === "") continue
+    const { production, engine, database, service, previewSecrets, productionSecrets } = app
+    resources.push({ key: row.key, production, engine, database, service, previewSecrets, productionSecrets })
+  }
+  return resources
+}
+
 effect function withReleaseStore<A, E>(operation: A!E!CellStore, onMissing: A!E): A!E {
   const store = try Effect.serviceOption(CellStore)
   if (Option.isNone(store)) return try onMissing
@@ -335,7 +351,11 @@ effect function withReleaseStore<A, E>(operation: A!E!CellStore, onMissing: A!E)
 effect function releaseCandidateFor(
   key: InstanceKey,
   input: { readonly branch: number; readonly revisionId?: string; readonly sha?: string },
+  managed: boolean,
 ) {
+  if (managed && (key !== "" || input.branch !== 0 || !input.sha || !input.revisionId)) {
+    throw { kind: "NotAnInput" as const, issues: "Select the checked main revision before publishing" }
+  }
   const app = try readHostingState(key)
   return try withReleaseStore(requireCandidate(key, app, input), effect {
     if (input.revisionId !== undefined || input.sha !== undefined) {
@@ -861,7 +881,7 @@ const hostingJobs = [
       effect {
         const provider = try HostingProvider
         if (accepted.production > 0) {
-          provider.rollbackProduction(key || "app", accepted.production) catch () => undefined
+          try provider.rollbackProduction(key || "app", accepted.production)
         }
         return [] as ReadonlyArray<HostingEvent>
       },
@@ -958,39 +978,62 @@ const requireManagedApproval: Job<HostingEvent, App> = {
 
 const ActivationResult = Schema.Struct({ url: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\//))) })
 
+const PublicationJob = Schema.Struct({ ...Candidate.fields, generation: Schema.optional(Schema.Int), rollback: Schema.optional(Schema.Boolean), confirmedUrl: Schema.optional(Schema.String) })
+const readPublicationJob = Schema.decodeUnknownEffect(PublicationJob)
+
 function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> {
   return {
     name: "hosting_publish_verified_main",
-    when: (_accepted, event) => event.type === "queuePromotion",
-    prepare: ({ key, detail }) => effect {
+    when: (_accepted, event) => event.type === "queuePromotion" || event.type === "queueRollBack" || event.type === "restartProduction",
+    prepare: ({ key, detail, accepted, event, cell }) => effect {
+      if (event.type === "restartProduction") {
+        const confirmed = try resumedRollback(key)
+        return confirmed ? { kind: "run" as const, input: confirmed } : { kind: "skip" as const }
+      }
+      if (event.type === "queueRollBack") {
+        const candidate = try retainedRelease(key, event.version)
+        if (!work || !candidate || cell.kind !== "project" || candidate.source.org !== cell.org ||
+            candidate.source.project !== cell.project || key !== "") {
+          throw { kind: "NotAnInput" as const, issues: "No retained artifact for that release" }
+        }
+        const generation = try beginActivation(key, candidate, true, accepted.production)
+        return { kind: "run" as const, input: { ...candidate, generation, rollback: true } }
+      }
       const decoded = Schema.decodeUnknownOption(Schema.Struct({ authorizedRevision: Schema.Unknown }))(detail)
       if (work === undefined || Option.isNone(decoded)) throw { kind: "NotAnInput" as const, issues: "Tenant publication is unavailable" }
       const candidate = try (decodeCandidate(decoded.value.authorizedRevision)
         |> Effect.mapError(%, () => ({ kind: "NotAnInput" as const, issues: "Invalid release candidate" })))
-      try beginActivation(key, candidate)
-      return { kind: "run" as const, input: candidate }
+      const generation = try beginActivation(key, candidate, false, accepted.production)
+      return { kind: "run" as const, input: { ...candidate, generation } }
     },
     perform: (_key, _accepted, _idem, { input, lastAttempt }) => effect {
       if (work === undefined) throw { retryable: false }
-      const candidate = try (decodeCandidate(input) |> Effect.mapError(%, () => ({ retryable: false })))
-      const url = work.activate(candidate) catch effect (failure) => {
+      const candidate = try (readPublicationJob(input) |> Effect.mapError(%, () => ({ retryable: false })))
+      if (candidate.confirmedUrl) return { events: [], result: { url: candidate.confirmedUrl } }
+      const url = work.activate(candidate, candidate.generation ?? candidate.version, candidate.rollback === true) catch effect (failure) => {
         if (failure.retryable && !lastAttempt) throw failure
         return undefined
       }
       return { events: [], result: { url } }
     },
     complete: (key, input, raw) => effect {
-      const candidate = decodeCandidate(input) catch () => undefined
+      const candidate = readPublicationJob(input) catch () => undefined
       const result = Schema.decodeUnknownOption(ActivationResult)(raw)
-      if (candidate === undefined || Option.isNone(result) || (try activationFor(key, candidate)) !== "publishing") {
+      if (candidate === undefined || Option.isNone(result) || (try activationFor(key, candidate, candidate.generation)) !== "publishing") {
         return { kind: "stale" as const }
       }
       const app = try readHostingState(key)
       const authorized = app.checked[0] === candidate.version && app.requests.some((entry) =>
         entry.branch === 0 && entry.version === candidate.version && entry.given)
-      const checked = try finishActivation(key, candidate, result.value.url)
+      if (candidate.rollback && app.stopped && result.value.url) {
+        try confirmStoppedRollback(key, result.value.url)
+        return { kind: "accepted" as const, detail: undefined, events: [] }
+      }
+      const checked = try finishActivation(key, candidate, result.value.url, candidate.rollback === true)
       const events: HostingEvent[] = []
-      if (authorized && !app.stopped) events.push({ type: result.value.url === undefined ? "failPromote" : "promote", branch: 0 })
+      if (candidate.rollback) {
+        if (result.value.url && !app.stopped) events.push({ type: "rollBack", version: candidate.version })
+      } else if (authorized && !app.stopped) events.push({ type: result.value.url === undefined ? "failPromote" : "promote", branch: 0 })
       if (checked) events.push({ type: "passMainChecks" })
       return { kind: "accepted" as const, detail: { publishedRevision: true, checked }, events }
     },
@@ -1113,9 +1156,10 @@ const hostingHost = host<App, HostingEvent, Role, App, HostingDetail, HostingPro
 })
 
 schema ProjectRefInput { org: string; project: string; key?: string }
+schema ReadHostingInput { org: string; project: string; key?: string; inventory?: boolean }
 schema OpenPreviewInput { org: string; project: string; key?: string; thread: number }
 schema BranchInput { org: string; project: string; key?: string; branch: number; revisionId?: string; sha?: string }
-schema RollBackInput { org: string; project: string; key?: string; version: number }
+schema RollBackInput { org: string; project: string; key?: string; version: number; current?: number }
 schema RestoreToCopyInput { org: string; project: string; key?: string; point: number }
 schema BuilderFeeInput { org: string; project: string; key?: string; fee: "PostgresFee" | "ServiceFee" }
 schema DomainInput { org: string; project: string; key?: string; hostname: string; quotedMonthlyCents?: number }
@@ -1182,7 +1226,7 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
     removeDomain: toolRemoveDomain,
   },
   {
-    readHosting: ProjectRefInput,
+    readHosting: ReadHostingInput,
     readObservability: ProjectRefInput,
     openPreview: OpenPreviewInput,
     requestApproval: BranchInput,
@@ -1205,14 +1249,16 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
   {
     readHosting: {
       at: projectAt,
-      run: (_acting, input) =>
+      run: (acting, input) =>
         effect {
           const key = (input.key ?? "") as InstanceKey
           const app = try readHostingState(key)
           const release = try withReleaseStore(readRelease(key, app), Effect.succeed(undefined))
+          const inventory = input.inventory && key === "" && acting.role === "Owner" ? try hostedResources() : undefined
           const receipt = try withReleaseStore(domainFor(key), Effect.succeed(undefined))
           return {
             app,
+            ...(inventory ? { inventory } : {}),
             publication: !work || key !== "" ? "unavailable" : domains ? "platformAndCustom" : "platform",
             customDomainsAvailable: !!domains && domains !== "standalone" && key === "" && release?.production?.status === "live",
             ...(receipt ? { customDomain: domainView(receipt) } : {}),
@@ -1249,7 +1295,7 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
       at: projectAt,
       run: (acting, input, send) => effect {
         const key = (input.key ?? "") as InstanceKey
-        const candidate = try releaseCandidateFor(key, input)
+        const candidate = try releaseCandidateFor(key, input, domains !== "standalone")
         const requested = try send(
           key,
           { type: "requestApproval", branch: input.branch },
@@ -1264,7 +1310,7 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
       at: projectAt,
       run: (acting, input, send) => effect {
         const key = (input.key ?? "") as InstanceKey
-        const candidate = try releaseCandidateFor(key, input)
+        const candidate = try releaseCandidateFor(key, input, domains !== "standalone")
         const approved = try send(key, { type: "approve", branch: input.branch }, roleOf(acting),
           candidate === undefined ? undefined : { authorizedRevision: candidate })
         if (candidate !== undefined) try withReleaseStore(approveCandidate(key, candidate), Effect.void)
@@ -1280,7 +1326,7 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
       at: projectAt,
       run: (acting, input, send) => effect {
         const key = (input.key ?? "") as InstanceKey
-        const candidate = try releaseCandidateFor(key, input)
+        const candidate = try releaseCandidateFor(key, input, domains !== "standalone")
         return candidate === undefined
           ? try send(key, { type: "promote", branch: input.branch }, roleOf(acting))
           : try send(key, { type: "queuePromotion", branch: input.branch }, roleOf(acting), { authorizedRevision: candidate })
@@ -1288,18 +1334,29 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
     },
     rollBack: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "rollBack", version: input.version }, roleOf(acting)),
+      run: (acting, input, send) => effect {
+        const key = (input.key ?? "") as InstanceKey
+        if (domains === "standalone") return try send(key, { type: "rollBack", version: input.version }, roleOf(acting))
+        const app = try readHostingState(key)
+        if (!work || key !== "" || input.current !== app.production) {
+          throw { kind: "NotAnInput" as const, issues: "Refresh the live release before switching" }
+        }
+        return try send(key, { type: "queueRollBack", version: input.version }, roleOf(acting))
+      },
     },
     restoreToCopy: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "restoreToCopy", point: input.point }, roleOf(acting)),
+      run: (acting, input, send) => effect {
+        if (domains !== "standalone") throw { kind: "NotAnInput" as const, issues: "No restorable database is bound to this deployment" }
+        return try send((input.key ?? "") as InstanceKey, { type: "restoreToCopy", point: input.point }, roleOf(acting))
+      },
     },
     swapIn: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "swapIn" }, roleOf(acting)),
+      run: (acting, input, send) => effect {
+        if (domains !== "standalone") throw { kind: "NotAnInput" as const, issues: "No restorable database is bound to this deployment" }
+        return try send((input.key ?? "") as InstanceKey, { type: "swapIn" }, roleOf(acting))
+      },
     },
     acceptDomainFee: {
       at: projectAt,
@@ -1583,22 +1640,16 @@ export const hosting: AreaModule<"hosting"> = defineArea(hostingArea)
 const CheckedMainWire = Schema.Struct({ checked: Schema.optional(RevisionChecksSchema) })
 
 export function hostingWithPublication(work?: PublicationWork, domains?: DomainService): AreaModule<"hosting"> {
-  const legacyJobs = hostingHost.jobs.filter((job) => job !== ensureReadyThreadPushedJob).map((job) => {
+  const managedJobs = hostingHost.jobs.filter((job) => job !== ensureReadyThreadPushedJob &&
+    job.name !== "hosting_deploy_production" && job.name !== "hosting_rollback_production").map((job) => {
     if (job.name === "hosting_manage_domain") return manageDomain(domains)
     if (job.name === "hosting_deploy_preview") return makeDeployPreviewJob(work)
-    if (job.name !== "hosting_deploy_production") return job
-    return {
-      ...job,
-      prepare: ({ detail }: { readonly detail: unknown }) => Effect.succeed(
-        Schema.is(Schema.Struct({ publishedRevision: Schema.Literal(true) }))(detail)
-          ? { kind: "skip" as const } : { kind: "run" as const, input: undefined },
-      ),
-    }
+    return job
   })
   return defineArea({
   ...hostingArea,
   tools: hostingTools(domains, work),
-  hosts: [{ ...hostingHost, lens: hostingLens(work), jobs: [...legacyJobs, recordCheckedRevision, requireManagedApproval, publishManagedRevision(work)] }],
+  hosts: [{ ...hostingHost, lens: hostingLens(work), jobs: [...managedJobs, recordCheckedRevision, requireManagedApproval, publishManagedRevision(work)] }],
   accepts: [
     ...hostingAccepts.filter((rule) => rule.wire.name !== acceptChecksPassMainHosting.name),
     accept<HostingEvent, Role, HostingDetail, typeof ThreadPushWire.Type>(

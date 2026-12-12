@@ -1,0 +1,272 @@
+// spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Pay for a domain"
+import type { Endpoints } from "@vc/kit"
+import { isPaid, plans, priceOf, type PaidPlan } from "../gen/billing__prices.effect.vibe"
+import { encodeForm } from "./crypto.ts"
+
+export error BillingProviderError {
+  readonly message: string
+  readonly retryable: boolean
+}
+
+export interface Mail {
+  readonly to: string
+  readonly subject: string
+  readonly text: string
+  readonly idempotencyKey: string
+}
+
+export interface Checkout {
+  readonly session: string
+  readonly url: string
+}
+
+export interface OrderPayment {
+  readonly person: string
+  readonly order: string
+  readonly name: string
+  readonly amount: number
+  readonly customer: string
+  readonly idempotencyKey: string
+}
+
+export service BillingProviders {
+  static readonly key = "@vc/billing/BillingProviders"
+  planPrice(plan: PaidPlan): string!BillingProviderError
+  closeCheckout(session: string): boolean!BillingProviderError
+  openCheckout(input: { readonly person: string; readonly price: string; readonly customer: string; readonly idempotencyKey: string }): Checkout!BillingProviderError
+  openPortal(input: { readonly customer: string; readonly idempotencyKey: string }): string!BillingProviderError
+  customerEmail(customer: string): (string | undefined)!BillingProviderError
+  sendEmail(mail: Mail): void!BillingProviderError
+  cancelSubscription(subscription: string): void!BillingProviderError
+  endAtPeriodEnd(input: { readonly subscription: string; readonly idempotencyKey: string }): void!BillingProviderError
+  openOrderCheckout(input: OrderPayment & { readonly back: string; readonly expiresAt: number }): Checkout!BillingProviderError
+  chargeRenewal(input: OrderPayment): void!BillingProviderError
+  refundPayment(input: { readonly payment: string; readonly idempotencyKey: string }): void!BillingProviderError
+}
+
+export const stripeApiVersion = "2025-03-31.basil"
+
+export function lookupKeyOf(plan: PaidPlan): string {
+  return `slop_${plan.toLowerCase()}`
+}
+
+export const paidPlans: ReadonlyArray<PaidPlan> = plans.filter(isPaid)
+const portalSettings = "slop-plans-1"
+
+const planNames: Readonly<Record<PaidPlan, string>> = { P20: "slop.tech $20 a month", P100: "slop.tech $100 a month", P200: "slop.tech $200 a month" }
+
+function trimmed(url: string): string {
+  return url.replace(/\/+$/, "")
+}
+
+export function billingProvidersLayer(
+  secrets: Readonly<Record<string, string>>,
+  endpoints: Endpoints,
+): Layer.Layer<BillingProviders> {
+  const stripeBase = trimmed(endpoints.stripe)
+  const emailBase = trimmed(endpoints.email)
+  const apiKey = secrets.STRIPE_SECRET_KEY ?? ""
+  const origin = trimmed(secrets.VC_ORIGIN ?? "https://slop.tech")
+  const accountId = secrets.CF_ACCOUNT_ID ?? "00000000000000000000000000000001"
+  const emailToken = secrets.CF_EMAIL_TOKEN ?? secrets.CF_API_TOKEN ?? ""
+  const emailFrom = secrets.EMAIL_FROM ?? "slop.tech <billing@slop.tech>"
+  const namespaced: Record<string, string> = secrets.TWIN_NAMESPACE !== undefined && secrets.TWIN_NAMESPACE !== "" ? { "x-vibestack-namespace": secrets.TWIN_NAMESPACE } : {}
+
+  return Layer.effect(
+    BillingProviders,
+    effect {
+      const http = try HttpClient.HttpClient
+
+      effect function answered(method: "GET" | "POST" | "DELETE", path: string, fields: Readonly<Record<string, string | number | undefined>>, idempotencyKey?: string): { readonly status: number; readonly json: unknown }!BillingProviderError {
+        if (stripeBase === "" || apiKey === "") throw new BillingProviderError({ message: "stripe is not configured", retryable: false })
+        const headers: Record<string, string> = { ...namespaced, authorization: `Bearer ${apiKey}`, "stripe-version": stripeApiVersion }
+        if (idempotencyKey !== undefined) headers["idempotency-key"] = idempotencyKey
+        const request = method === "GET"
+          ? HttpClientRequest.get(`${stripeBase}${path}`) |> HttpClientRequest.setHeaders(%, headers)
+          : method === "DELETE"
+          ? HttpClientRequest.delete(`${stripeBase}${path}`) |> HttpClientRequest.setHeaders(%, headers)
+          : HttpClientRequest.post(`${stripeBase}${path}`)
+            |> HttpClientRequest.setHeaders(%, headers)
+            |> HttpClientRequest.bodyText(%, encodeForm(fields), "application/x-www-form-urlencoded")
+        const response = http.execute(request) catch effect () => {
+          throw new BillingProviderError({ message: `stripe ${path} unreachable`, retryable: true })
+        }
+        const json = response.json catch () => ({})
+        return { status: response.status, json }
+      }
+
+      function failed(path: string, status: number) {
+        return new BillingProviderError({ message: `stripe ${path} failed (${status})`, retryable: status >= 500 || status === 429 })
+      }
+
+      effect function stripe<T>(method: "GET" | "POST", path: string, fields: Readonly<Record<string, string | number | undefined>> = {}, idempotencyKey?: string): T!BillingProviderError {
+        const { status, json } = try answered(method, path, fields, idempotencyKey)
+        if (status >= 400) throw failed(path, status)
+        return json as T
+      }
+
+      effect function found<T>(path: string): (T | undefined)!BillingProviderError {
+        const { status, json } = try answered("GET", path, {})
+        if (status === 404) return undefined
+        if (status >= 400) throw failed(path, status)
+        return json as T
+      }
+
+      effect function ensureProduct(plan: PaidPlan) {
+        const product = lookupKeyOf(plan)
+        const existing = try found(`/v1/products/${encodeURIComponent(product)}`)
+        if (existing === undefined) try stripe("POST", "/v1/products", { id: product, name: planNames[plan] }, `product-${product}`)
+        return product
+      }
+
+      effect function checkoutStatus(session: string) {
+        const read = try found<{ readonly status?: string }>(`/v1/checkout/sessions/${encodeURIComponent(session)}`)
+        return read?.status
+      }
+
+      effect function planPrice(plan: PaidPlan) {
+        const lookupKey = lookupKeyOf(plan)
+        const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string }> }>("GET", `/v1/prices?active=true&lookup_keys[]=${encodeURIComponent(lookupKey)}`)
+        const existing = listed.data?.[0]?.id
+        if (existing !== undefined) return existing
+        const product = try ensureProduct(plan)
+        const made = try stripe<{ readonly id: string }>("POST", "/v1/prices", {
+          currency: "usd",
+          unit_amount: priceOf(plan),
+          "recurring[interval]": "month",
+          lookup_key: lookupKey,
+          product,
+        }, `price-${lookupKey}`)
+        return made.id
+      }
+
+      effect function portalConfiguration() {
+        const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string; readonly metadata?: { readonly slop?: string } }> }>("GET", "/v1/billing_portal/configurations?active=true&limit=100")
+        const existing = listed.data?.find((each) => each.metadata?.slop === portalSettings)?.id
+        if (existing !== undefined) return existing
+        const products: Record<string, string> = {}
+        for (const [i, plan] of paidPlans.entries()) {
+          products[`features[subscription_update][products][${i}][prices][0]`] = try planPrice(plan)
+          products[`features[subscription_update][products][${i}][product]`] = lookupKeyOf(plan)
+        }
+        const made = try stripe<{ readonly id: string }>("POST", "/v1/billing_portal/configurations", {
+          "features[invoice_history][enabled]": "true",
+          "features[payment_method_update][enabled]": "true",
+          "features[subscription_cancel][enabled]": "true",
+          "features[subscription_cancel][mode]": "at_period_end",
+          "features[subscription_update][enabled]": "true",
+          "features[subscription_update][default_allowed_updates][0]": "price",
+          "features[subscription_update][proration_behavior]": "always_invoice",
+          "features[subscription_update][schedule_at_period_end][conditions][0][type]": "decreasing_item_amount",
+          ...products,
+          "metadata[slop]": portalSettings,
+        }, `portal-${portalSettings}`)
+        return made.id
+      }
+
+      return {
+        planPrice,
+        effect closeCheckout(session) {
+          const status = try checkoutStatus(session)
+          if (status === "complete") return false
+          if (status !== "open") return true
+          const closed = try answered("POST", `/v1/checkout/sessions/${encodeURIComponent(session)}/expire`, {})
+          if (closed.status < 400) return true
+          if (closed.status >= 500 || closed.status === 429) throw failed("checkout expire", closed.status)
+          return (try checkoutStatus(session)) !== "complete"
+        },
+        effect openCheckout(input) {
+          const session = try stripe<{ readonly id: string; readonly url: string }>("POST", "/v1/checkout/sessions", {
+            mode: "subscription",
+            "line_items[0][price]": input.price,
+            "line_items[0][quantity]": 1,
+            customer: input.customer === "" ? undefined : input.customer,
+            client_reference_id: input.person,
+            "metadata[person]": input.person,
+            "subscription_data[metadata][person]": input.person,
+            success_url: `${origin}/plan?checkout=done`,
+            cancel_url: `${origin}/plan`,
+          }, input.idempotencyKey)
+          return { session: session.id, url: session.url }
+        },
+        effect openPortal(input) {
+          const configuration = try portalConfiguration()
+          const session = try stripe<{ readonly url: string }>("POST", "/v1/billing_portal/sessions", {
+            customer: input.customer,
+            configuration,
+            return_url: `${origin}/plan`,
+          }, input.idempotencyKey)
+          return session.url
+        },
+        effect cancelSubscription(subscription) {
+          const { status } = try answered("DELETE", `/v1/subscriptions/${encodeURIComponent(subscription)}`, {}, `cancel-${subscription}`)
+          if (status >= 400 && status !== 404) throw failed("subscription cancel", status)
+        },
+        effect endAtPeriodEnd(input) {
+          try stripe<unknown>("POST", `/v1/subscriptions/${encodeURIComponent(input.subscription)}`, { cancel_at_period_end: "true" }, input.idempotencyKey)
+        },
+        effect openOrderCheckout(input) {
+          const session = try stripe<{ readonly id: string; readonly url: string }>("POST", "/v1/checkout/sessions", {
+            mode: "payment",
+            "payment_method_types[0]": "card",
+            customer: input.customer,
+            "line_items[0][quantity]": 1,
+            "line_items[0][price_data][currency]": "usd",
+            "line_items[0][price_data][unit_amount]": input.amount,
+            "line_items[0][price_data][product_data][name]": `${input.name}, one year`,
+            "payment_intent_data[setup_future_usage]": "off_session",
+            "payment_intent_data[metadata][person]": input.person,
+            "payment_intent_data[metadata][order]": input.order,
+            billing_address_collection: "required",
+            "phone_number_collection[enabled]": "true",
+            client_reference_id: input.person,
+            "metadata[person]": input.person,
+            "metadata[order]": input.order,
+            success_url: `${origin}${input.back}?checkout=done`,
+            cancel_url: `${origin}${input.back}`,
+            expires_at: input.expiresAt,
+          }, input.idempotencyKey)
+          return { session: session.id, url: session.url }
+        },
+        effect chargeRenewal(input) {
+          const customer = try found<{ readonly invoice_settings?: { readonly default_payment_method?: string | null } }>(`/v1/customers/${encodeURIComponent(input.customer)}`)
+          const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string }> }>("GET", `/v1/payment_methods?customer=${encodeURIComponent(input.customer)}&type=card`)
+          const method = customer?.invoice_settings?.default_payment_method ?? listed.data?.[0]?.id
+          if (method === undefined || method === null) throw new BillingProviderError({ message: "the customer has no card kept for renewals", retryable: false })
+          const { status } = try answered("POST", "/v1/payment_intents", {
+            amount: input.amount,
+            currency: "usd",
+            customer: input.customer,
+            payment_method: method,
+            off_session: "true",
+            confirm: "true",
+            description: `${input.name}, one more year`,
+            "metadata[person]": input.person,
+            "metadata[order]": input.order,
+            "metadata[renewal]": "true",
+          }, input.idempotencyKey)
+          if (status >= 400 && status !== 402) throw failed("payment_intents", status)
+        },
+        effect refundPayment(input) {
+          try stripe<unknown>("POST", "/v1/refunds", { payment_intent: input.payment, reason: "requested_by_customer" }, input.idempotencyKey)
+        },
+        effect customerEmail(customer) {
+          const read = try found<{ readonly email?: string | null }>(`/v1/customers/${encodeURIComponent(customer)}`)
+          return typeof read?.email === "string" && read.email !== "" ? read.email : undefined
+        },
+        effect sendEmail(mail) {
+          if (emailBase === "" || emailToken === "") throw new BillingProviderError({ message: "email is not configured", retryable: false })
+          const request = HttpClientRequest.post(`${emailBase}/client/v4/accounts/${encodeURIComponent(accountId)}/email/send`)
+            |> HttpClientRequest.setHeaders(%, { ...namespaced, authorization: `Bearer ${emailToken}`, "idempotency-key": mail.idempotencyKey })
+            |> HttpClientRequest.bodyText(%, JSON.stringify({ from: emailFrom, to: [mail.to], subject: mail.subject, text: mail.text }), "application/json")
+          const response = http.execute(request) catch effect () => {
+            throw new BillingProviderError({ message: "email unreachable", retryable: true })
+          }
+          if (response.status < 200 || response.status >= 300) {
+            throw new BillingProviderError({ message: `email failed (${response.status})`, retryable: response.status >= 500 || response.status === 429 })
+          }
+        },
+      }
+    },
+  ) |> Layer.provide(%, FetchHttpClient.layer)
+}

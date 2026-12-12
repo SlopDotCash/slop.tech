@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-06T11:42:24.238Z",
+  "request": {
+    "method": "GET",
+    "url": "https://www.googleapis.com/oauth2/v3/certs",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json; charset=UTF-8",
+    "headers": {
+      "age": "54",
+      "alt-svc": "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000",
+      "cache-control": "public, max-age=20507, must-revalidate, no-transform",
+      "content-encoding": "gzip",
+      "content-length": "739",
+      "content-type": "application/json; charset=UTF-8",
+      "date": "Sun, 06 Dec 2026 11:41:30 GMT",
+      "expires": "Sun, 06 Dec 2026 17:23:17 GMT",
+      "server": "scaffolding on HTTPServer2",
+      "vary": "Origin,X-Origin,Referer",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "SAMEORIGIN",
+      "x-xss-protection": "0"
+    },
+    "body": {
+      "keys": [
+        {
+          "n": "[REDACTED]",
+          "kty": "[REDACTED]",
+          "alg": "[REDACTED]",
+          "kid": "[REDACTED]",
+          "e": "[REDACTED]",
+          "use": "[REDACTED]"
+        },
+        {
+          "kty": "[REDACTED]",
+          "e": "[REDACTED]",
+          "alg": "[REDACTED]",
+          "n": "[REDACTED]",
+          "use": "[REDACTED]",
+          "kid": "[REDACTED]"
+        }
+      ]
+    }
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "keys": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "alg": {
+                "kind": "string"
+              },
+              "e": {
+                "kind": "string"
+              },
+              "kid": {
+                "kind": "string"
+              },
+              "kty": {
+                "kind": "string"
+              },
+              "n": {
+                "kind": "string"
+              },
+              "use": {
+                "kind": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

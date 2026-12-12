@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-06T11:42:25.288Z",
+  "request": {
+    "method": "GET",
+    "url": "https://appleid.apple.com/auth/keys",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json;charset=UTF-8",
+    "headers": {
+      "access-control-allow-origin": "*",
+      "cache-control": "no-store",
+      "connection": "keep-alive",
+      "content-length": "1449",
+      "content-type": "application/json;charset=UTF-8",
+      "date": "Sun, 06 Dec 2026 11:42:25 GMT",
+      "pragma": "no-cache",
+      "server": "Apple"
+    },
+    "body": {
+      "keys": [
+        {
+          "kty": "[REDACTED]",
+          "kid": "[REDACTED]",
+          "use": "[REDACTED]",
+          "alg": "[REDACTED]",
+          "n": "[REDACTED]",
+          "e": "[REDACTED]"
+        },
+        {
+          "kty": "[REDACTED]",
+          "kid": "[REDACTED]",
+          "use": "[REDACTED]",
+          "alg": "[REDACTED]",
+          "n": "[REDACTED]",
+          "e": "[REDACTED]"
+        },
+        {
+          "kty": "[REDACTED]",
+          "kid": "[REDACTED]",
+          "use": "[REDACTED]",
+          "alg": "[REDACTED]",
+          "n": "[REDACTED]",
+          "e": "[REDACTED]"
+        }
+      ]
+    }
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "keys": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "alg": {
+                "kind": "string"
+              },
+              "e": {
+                "kind": "string"
+              },
+              "kid": {
+                "kind": "string"
+              },
+              "kty": {
+                "kind": "string"
+              },
+              "n": {
+                "kind": "string"
+              },
+              "use": {
+                "kind": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,8 +1,12 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
+import { snapshotHost } from "@repo/cli";
 import { join } from "node:path";
-import { assert, vi } from "vitest";
+import { promisify } from "node:util";
+import { assert, expect, vi } from "vitest";
 import { Schema } from "effect";
 
 const BoatCommand = Schema.Struct({
@@ -43,9 +47,181 @@ export function packWorkspace(prepare: string, command: string) {
   }
 }
 
+export const localFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init);
+
+export function githubApp() {
+  return generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+}
+
+const snapshotSecret = "dedicated-local-snapshot-host-key-for-j13";
+const snapshotOrigin = "https://project-snapshot.example";
+const snapshotIdentity = { key: "", id: "verified-production-source" };
+
+export const snapshotBindings = (org: string, project: string) => JSON.stringify({
+  [org + "/" + project]: {
+    origin: snapshotOrigin, secret: snapshotSecret,
+    resources: [{ ...snapshotIdentity, sqlite: true, files: true, postgres: false, service: false }],
+  },
+});
+
+async function openSnapshot(root: string, project: { readonly org: string; readonly project: string }) {
+  const dir = realpathSync(root);
+  const sqlite = join(dir, "sales.sqlite");
+  const db = new DatabaseSync(sqlite);
+  try {
+    db.exec("CREATE TABLE orders(number INTEGER PRIMARY KEY, total INTEGER); INSERT INTO orders VALUES (7,1499)");
+  } finally {
+    db.close();
+  }
+  const files = join(dir, "store");
+  mkdirSync(files);
+  writeFileSync(join(files, "receipt.txt"), "order seven");
+  const config = join(dir, "snapshot.json");
+  writeFileSync(config, JSON.stringify({ ...project, resources: [{ ...snapshotIdentity, sqlite, files }] }), { mode: 0o600 });
+  const server = await snapshotHost(config, snapshotSecret);
+  await new Promise<void>((accept, reject) => server.once("error", reject).listen(0, "127.0.0.1", accept));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing snapshot endpoint");
+  return { url: "http://127.0.0.1:" + address.port, close: () => new Promise<void>((accept, reject) => server.close((err) => err ? reject(err) : accept())) };
+}
+
+export function gitWorkspace(root: string, archivePath: string, repositoryCommand: string, tenant?: { readonly org: string; readonly project: string }) {
+  const work = join(root, "project");
+  const mirror = join(root, "mirror.git");
+  const archive = join(root, "download.tar.gz");
+  const git = (...args: string[]) => execFileSync("git", ["-C", work, ...args], { encoding: "utf8" }).trim();
+  mkdirSync(work);
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Author");
+  git("config", "user.email", "author@example.org");
+  git("config", "commit.gpgsign", "false");
+  function commit(file: string, value: string) {
+    writeFileSync(join(work, file), value);
+    git("add", file);
+    git("commit", "-q", "-m", value);
+    return git("rev-parse", "HEAD");
+  }
+  const base = commit("index.html", "first");
+  const changed = commit("index.html", "coupon");
+  git("branch", "draft");
+  git("tag", "initial", base);
+  const head = commit("timezone.txt", "UTC");
+  git("init", "--bare", "-q", mirror);
+  const run = async (env: Readonly<Record<string, string>>) => {
+    const command = repositoryCommand.replace(archivePath, archive);
+    const host = tenant && env.SLOP_TASK.includes(snapshotOrigin) ? await openSnapshot(root, tenant) : undefined;
+    try {
+      const { stdout } = await promisify(execFile)("sh", ["-c", command], { cwd: root, encoding: "utf8", env: {
+        PATH: process.env.PATH,
+        ...env,
+        SLOP_TASK: host ? env.SLOP_TASK.replace(snapshotOrigin, host.url) : env.SLOP_TASK,
+        SLOP_REPO_URL: work,
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "url." + mirror + ".insteadOf",
+        GIT_CONFIG_VALUE_0: "https://github.com/tidewater/exit-app.git",
+      } });
+      return stdout;
+    } finally {
+      await host?.close();
+    }
+  };
+  const recover = (selection: unknown, thread: string) =>
+    run({ SLOP_BRANCH: "thread/" + thread, SLOP_TASK: JSON.stringify({ ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(selection), kind: "recover" }) });
+  return {
+    base, head, changed, run, archive, archivePath, repositoryCommand,
+    currentMain: () => git("rev-parse", "main"),
+    mirrorMain: () => git("-C", mirror, "rev-parse", "refs/heads/main"),
+    mirrorExists: () => !!git("-C", mirror, "branch", "--list", "main"),
+    renameDefault: (branch: string) => git("branch", "-m", branch),
+    advanceDraft: () => git("branch", "-f", "draft", head),
+    changeMirror: () => git("-C", mirror, "tag", "unrelated", head),
+    repairMirror: () => git("-C", mirror, "tag", "-d", "unrelated"),
+    mergeThread(branch: string) {
+      git("checkout", "-q", "-b", branch, "main");
+      const change = commit("feature.txt", branch);
+      git("checkout", "-q", "--detach", "main");
+      git("merge", "-q", "--no-ff", "-m", "Merged " + branch, change);
+      const merged = git("rev-parse", "HEAD");
+      git("push", "-q", mirror, branch, merged + ":refs/heads/main");
+      return { change, merged };
+    },
+    diverge() {
+      git("checkout", "-q", "main");
+      const update = commit("local.txt", "independent");
+      git("checkout", "-q", "--detach", "main");
+      return update;
+    },
+    async verifyRecovery(undo: unknown, restore: unknown) {
+      const first = await recover(undo, "undo");
+      assert.equal(await recover(undo, "undo"), first);
+      await recover(restore, "restore");
+      assert.equal(git("show", "thread/undo:index.html"), "first");
+      assert.equal(git("show", "thread/undo:timezone.txt"), "UTC");
+      assert.equal(git("rev-parse", "thread/restore^{tree}"), git("rev-parse", base + "^{tree}"));
+      assert.equal(git("rev-parse", "thread/restore^"), head);
+      assert.equal(git("rev-parse", "main"), head);
+    },
+    verifySource(bytes: Uint8Array) {
+      const manifest = execFileSync("tar", ["-xzOf", "-", "./manifest.json"], { input: bytes, encoding: "utf8" });
+      const { resources } = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ resources: Schema.Record(Schema.String, Schema.String) })))(manifest);
+      assert.equal(resources.databases, "excluded");
+      assert.equal(resources.fileStore, "excluded");
+      assert.isFalse(execFileSync("tar", ["-tzf", "-"], { input: bytes, encoding: "utf8" }).includes(".env.example"));
+    },
+    verifyDownload(bytes: Uint8Array, digest: string) {
+      assert.equal(createHash("sha256").update(bytes).digest("hex"), digest);
+      const out = join(root, "unpacked");
+      mkdirSync(out);
+      execFileSync("tar", ["-xzf", "-", "-C", out], { input: bytes });
+      const bundle = join(out, "repo/history.bundle");
+      const clone = join(root, "clone");
+      git("clone", "-q", bundle, clone);
+      assert.equal(git("-C", clone, "rev-parse", "origin/draft"), changed);
+      assert.equal(git("-C", clone, "rev-parse", "initial"), base);
+      assert.equal(git("-C", mirror, "rev-parse", "refs/heads/main"), head);
+      assert.equal(readFileSync(join(out, "source/index.html"), "utf8"), "first");
+      assert.equal(readFileSync(join(out, ".env.example"), "utf8"), "");
+      const manifest = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+        commit: Schema.String, files: Schema.Array(Schema.Struct({ path: Schema.String, size: Schema.Int, sha256: Schema.String })),
+      })))(readFileSync(join(out, "manifest.json"), "utf8"));
+      assert.equal(manifest.commit, base);
+      for (const file of manifest.files) {
+        const data = readFileSync(join(out, file.path));
+        assert.equal(data.length, file.size);
+        assert.equal(createHash("sha256").update(data).digest("hex"), file.sha256);
+      }
+      const restored = new DatabaseSync(":memory:");
+      try {
+        restored.exec(readFileSync(join(out, "data/0/sqlite.sql"), "utf8"));
+        assert.equal(restored.prepare("SELECT total FROM orders WHERE number = 7").get()?.total, 1499);
+      } finally {
+        restored.close();
+      }
+      assert.equal(readFileSync(join(out, "data/0/files/receipt.txt"), "utf8"), "order seven");
+      assert.isFalse(execFileSync("tar", ["-xzOf", "-"], { input: bytes }).includes(snapshotSecret));
+      writeFileSync(archive, "tampered");
+    },
+    async conflict(undo: unknown) {
+      const next = commit("index.html", "conflicting work");
+      await expect(recover(undo, "stale")).rejects.toMatchObject({ code: 1 });
+      assert.equal(git("branch", "--list", "thread/stale"), "");
+      return next;
+    },
+  };
+}
+
 export function stubBoatRevision(
   sha: string,
-  repository?: { readonly accountId: string; readonly name: string },
+  repository?: {
+    readonly accountId: string;
+    readonly name: string;
+    readonly workspace?: ReturnType<typeof gitWorkspace>;
+    readonly publicKey?: string;
+  },
   duringFirstCheck?: (commandsSent: number) => Promise<void>,
 ) {
   const commands: Array<typeof BoatCommand.Type> = [];
@@ -59,7 +235,10 @@ export function stubBoatRevision(
     tokens: unknown[];
     failNextCommand: boolean;
     typeError?: string;
-  } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false };
+    moveDraft?: boolean;
+    dropMirrorConfirmation: boolean;
+    mirrorAttempts: number;
+  } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0 };
   const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
   let onCheck = duringFirstCheck;
   const upstreamFetch = globalThis.fetch;
@@ -72,13 +251,15 @@ export function stubBoatRevision(
     }
     if (hostname === "api.cloudflare.com" && repository !== undefined && path.includes("/artifacts/")) {
       if (path.endsWith("/tokens")) {
-        tokens.push(await request.json());
+        const input = await request.json();
+        tokens.push(input);
+        const { scope } = Schema.decodeUnknownSync(Schema.Struct({ scope: Schema.Literals(["read", "write"]) }))(input);
         return Response.json({
           success: true,
           result: {
             id: "test-token",
-            plaintext: "scoped-read-token",
-            scope: "read",
+            plaintext: "scoped-" + scope + "-token",
+            scope,
             expires_at: new Date(Date.now() + 120_000).toISOString(),
           },
         });
@@ -93,14 +274,32 @@ export function stubBoatRevision(
         },
       });
     }
+    if (repository?.workspace && hostname === "api.github.com") {
+      if (path === "/app/installations/1/access_tokens" && repository.publicKey) {
+        const [header, payload, signature] = (request.headers.get("authorization") ?? "").slice("Bearer ".length).split(".");
+        assert.isTrue(verify("RSA-SHA256", Buffer.from(header + "." + payload), repository.publicKey, Buffer.from(signature ?? "", "base64url")));
+        const scope = Schema.decodeUnknownSync(Schema.Struct({ repositories: Schema.optional(Schema.Array(Schema.String)) }))(await request.json());
+        return Response.json({ token: scope.repositories ? "github_repo" : "github_project" });
+      }
+      if (path === "/repos/tidewater/exit-app" && request.headers.get("authorization") === "Bearer github_repo") {
+        return Response.json({ full_name: "tidewater/exit-app", private: true });
+      }
+      assert.equal(request.headers.get("authorization"), "Bearer github_project");
+      if (path.endsWith("/branches")) {
+        const hasHistory = path.includes("/busy/") || (path.includes("/exit-app/") && repository.workspace.mirrorExists());
+        return Response.json(hasHistory ? [{ name: "main" }] : []);
+      }
+      return Response.json({ full_name: path.slice("/repos/".length), private: true });
+    }
     if (hostname !== "boat.example") return upstreamFetch(input, init);
     const id = /\/sandboxes\/([^/]+)/.exec(path)?.[1];
     const box = id && sandboxes.get(id);
     if (id && !box) return Response.json({ error: "not_found" }, { status: 404 });
     if (path.endsWith("/files/download-url")) {
-      return Response.json({ url: "https://boat.example/download", method: "GET", path: "/tmp/slop-dist.bin" });
+      return Response.json({ url: "https://boat.example/download", method: "GET", path: repository?.workspace?.archivePath ?? "/tmp/slop-dist.bin" });
     }
     if (path === "/download") {
+      if (repository?.workspace) return new Response(readFileSync(repository.workspace.archive));
       if (observations.artifact) return new Response(observations.artifact);
       const html = Buffer.from("<h1>Built source</h1>");
       const index = Buffer.from(JSON.stringify({ sha: observations.sha, files: [{ path: "/index.html", size: html.length }] }));
@@ -111,6 +310,30 @@ export function stubBoatRevision(
     if (box && path.endsWith("/commands")) {
       const command = Schema.decodeUnknownSync(BoatCommand)(await request.json());
       commands.push(command);
+      if (repository?.workspace && command.env?.SLOP_TASK) {
+        assert.isTrue(command.command.endsWith(repository.workspace.repositoryCommand));
+        const task = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ kind: Schema.String })))(command.env.SLOP_TASK);
+        assert.equal(command.env.SLOP_REPO_AUTH, task.kind === "reconcile" ? "scoped-write-token" : "scoped-read-token");
+        if (command.env.SLOP_MIRROR_AUTH) assert.equal(atob(command.env.SLOP_MIRROR_AUTH), "x-access-token:github_repo");
+        try {
+          if (task.kind === "sync") {
+            observations.mirrorAttempts += 1;
+            if (observations.moveDraft) {
+              observations.moveDraft = false;
+              repository.workspace.advanceDraft();
+            }
+          }
+          const stdout = await repository.workspace.run(command.env);
+          if (task.kind === "sync" && observations.dropMirrorConfirmation) {
+            observations.dropMirrorConfirmation = false;
+            return Response.json({ success: false, exitCode: 1, stdout: "" });
+          }
+          return Response.json({ success: true, exitCode: 0, stdout });
+        } catch (error) {
+          if (!(error instanceof Error && "stdout" in error && error.stdout)) throw error;
+          return Response.json({ success: false, exitCode: 1, stdout: error.stdout });
+        }
+      }
       box.remainingSeconds -= command.timeoutSeconds;
       if (observations.failNextCommand || box.remainingSeconds <= 0) {
         observations.failNextCommand = false;

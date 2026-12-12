@@ -1,0 +1,456 @@
+import type { Controls, Twin } from "./twin.vibe"
+import { type Json, bearer, bodyJson, deliver, header, hmacHex, iso, query, randomToken, reply, segments } from "./boat.vibe"
+
+export const emailWebhookSecret = "whsec_email_twin"
+export const emailTwinToken = "cf_twin_token"
+
+export interface StoredEmail {
+  readonly id: string
+  readonly account: string
+  readonly from: string
+  readonly to: ReadonlyArray<string>
+  readonly cc: ReadonlyArray<string>
+  readonly bcc: ReadonlyArray<string>
+  readonly replyTo: string | null
+  readonly subject: string
+  readonly text: string
+  readonly html: string
+  readonly headers: Readonly<Record<string, string>>
+  readonly links: ReadonlyArray<string>
+  readonly codes: ReadonlyArray<string>
+  readonly status: "sent" | "bounced" | "suppressed" | "partial"
+  readonly delivered: ReadonlyArray<string>
+  readonly permanentBounces: ReadonlyArray<{ readonly address: string; readonly reason: string }>
+  readonly sentAt: string
+  readonly namespace: string
+}
+
+interface Suppression {
+  readonly address: string
+  readonly reason: string
+  readonly httpStatus: number | undefined
+  readonly createdAt: string
+}
+
+interface InboundRecord {
+  readonly id: string
+  readonly from: string
+  readonly to: string
+  readonly subject: string
+  readonly text: string
+  readonly html: string
+  readonly replyTo: string | null
+  readonly inReplyTo: string | null
+  readonly dmarc: "pass" | "fail"
+  readonly spf: "pass" | "fail"
+  readonly dkim: "pass" | "fail"
+  readonly authenticationResults: string
+  readonly receivedAt: string
+  readonly delivered: boolean
+  readonly status: number
+}
+
+interface RememberedEmail {
+  readonly fingerprint: string
+  readonly response: HttpServerResponse.HttpServerResponse
+}
+
+interface EmailWorld {
+  readonly controls: Controls
+  readonly tokens: Set<string>
+  readonly messages: Array<StoredEmail>
+  readonly byId: Map<string, StoredEmail>
+  readonly suppressed: Map<string, Suppression>
+  readonly inbounds: Array<InboundRecord>
+  readonly remembered: Map<string, RememberedEmail>
+  readonly recentSends: Array<number>
+  readonly hook: { url: string | undefined }
+  readonly limit: { maxPerMinute: number }
+}
+
+const accountPattern = /^[A-Za-z0-9_-]{1,64}$/
+const defaultRateLimit = 100
+const rateWindowMs = 60_000
+
+function stringOf(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined
+}
+
+function addressFrom(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    if (trimmed === "") return undefined
+    const bracket = /<([^<>@\s]+@[^<>@\s]+)>/.exec(trimmed)
+    return (bracket?.[1] ?? trimmed).trim()
+  }
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    return stringOf((value as Json).email) ?? stringOf((value as Json).address)
+  }
+  return undefined
+}
+
+function addressesFrom(value: unknown): ReadonlyArray<string> {
+  if (value === undefined || value === null) return []
+  const raw = Array.isArray(value) ? value : [value]
+  const out: Array<string> = []
+  for (const item of raw) {
+    const parsed = addressFrom(item)
+    if (parsed !== undefined) out.push(parsed)
+  }
+  return out
+}
+
+function headersOf(value: unknown): Readonly<Record<string, string>> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === "string") out[k.toLowerCase()] = v
+  }
+  return out
+}
+
+function extractLinks(text: string, html: string): ReadonlyArray<string> {
+  const combined = `${text}\n${html}`
+  const found = combined.match(/https?:\/\/[^\s"'<>)]+/g) ?? []
+  const unique: Array<string> = []
+  for (const raw of found) {
+    const cleaned = raw.replace(/[.,;:!?]+$/, "")
+    if (cleaned !== "" && !unique.includes(cleaned)) unique.push(cleaned)
+  }
+  return unique
+}
+
+function extractCodes(text: string, html: string): ReadonlyArray<string> {
+  const withoutUrls = `${text}\n${html}`.replace(/https?:\/\/[^\s"'<>)]+/g, " ")
+  const stripped = withoutUrls.replace(/<[^>]+>/g, " ")
+  const paired = stripped.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/g) ?? []
+  const digits = stripped.match(/\b\d{6,8}\b/g) ?? []
+  const unique: Array<string> = []
+  for (const code of [...paired, ...digits]) {
+    if (!unique.includes(code)) unique.push(code)
+  }
+  return unique
+}
+
+function cfError(status: number, code: number, message: string, extraHeaders?: Readonly<Record<string, string>>) {
+  return reply({ success: false, errors: [{ code, message }], messages: [], result: null }, status, extraHeaders)
+}
+
+function cfOk(result: unknown, status = 200) {
+  return reply({ success: true, errors: [], messages: [], result }, status)
+}
+
+function builtInBounceReason(address: string): string | undefined {
+  const lower = address.toLowerCase()
+  if (lower.startsWith("bounce@") || lower.endsWith("@bounce.invalid")) return "hard_bounce"
+  if (lower.startsWith("suppressed@") || lower.endsWith("@suppressed.invalid")) return "suppressed"
+  return undefined
+}
+
+function normalizeBodies(input: Json): { readonly text: string; readonly html: string } {
+  let text = typeof input.text === "string" ? input.text : ""
+  let html = typeof input.html === "string" ? input.html : ""
+  if (Array.isArray(input.content)) {
+    for (const part of input.content) {
+      if (typeof part !== "object" || part === null) continue
+      const rec = part as Json
+      if (rec.type === "text/plain" && typeof rec.value === "string" && text === "") text = rec.value
+      if (rec.type === "text/html" && typeof rec.value === "string" && html === "") html = rec.value
+    }
+  }
+  return { text, html }
+}
+
+function authFlag(value: unknown, fallback: "pass" | "fail"): "pass" | "fail" {
+  return value === "fail" ? "fail" : value === "pass" ? "pass" : fallback
+}
+
+function checkRateLimit(world: EmailWorld, now: number): number | undefined {
+  const cutoff = now - rateWindowMs
+  while (world.recentSends.length > 0 && world.recentSends[0] <= cutoff) world.recentSends.shift()
+  if (world.recentSends.length >= world.limit.maxPerMinute) {
+    const oldest = world.recentSends[0] ?? now
+    return Math.max(1, Math.ceil((oldest + rateWindowMs - now) / 1000))
+  }
+  world.recentSends.push(now)
+  return undefined
+}
+
+effect function emitEmailWebhook(world: EmailWorld, body: string, extraHeaders: Readonly<Record<string, string>>, overrideUrl?: string) {
+  const target = overrideUrl ?? world.hook.url ?? (try world.controls.webhookUrl("email"))
+  const sec = Math.floor((try world.controls.now) / 1000)
+  const signature = `t=${sec},v1=${hmacHex(emailWebhookSecret, `${sec}.${body}`)}`
+  return try deliver(target, body, {
+    "x-email-routing-signature": signature,
+    "x-vibestack-namespace": world.controls.namespace,
+    ...extraHeaders,
+  })
+}
+
+effect function sendEmail(world: EmailWorld, request: HttpServerRequest.HttpServerRequest, account: string) {
+  if (!accountPattern.test(account)) return try cfError(400, 7003, `Invalid account identifier: ${account}`)
+  const token = bearer(request)
+  if (token === undefined) return try cfError(401, 9106, "Missing Authorization header")
+  if (!world.tokens.has(token)) return try cfError(403, 10000, "Authentication error")
+  const now = try world.controls.now
+  const retryAfter = checkRateLimit(world, now)
+  if (retryAfter !== undefined) return try cfError(429, 971, "Rate limit exceeded", { "retry-after": String(retryAfter) })
+
+  const input = try bodyJson(request)
+  const fingerprint = JSON.stringify({ account, input })
+  const idemKey = header(request, "idempotency-key")
+  if (idemKey !== undefined) {
+    const seen = world.remembered.get(idemKey)
+    if (seen !== undefined) {
+      if (seen.fingerprint !== fingerprint) return try cfError(409, 10049, `Idempotency-Key '${idemKey}' was already used with a different payload`)
+      return HttpServerResponse.setHeader(seen.response, "idempotent-replayed", "true")
+    }
+  }
+
+  const from = addressFrom(input.from)
+  const to = addressesFrom(input.to)
+  const cc = addressesFrom(input.cc)
+  const bcc = addressesFrom(input.bcc)
+  const replyTo = addressFrom(input.reply_to ?? input.replyTo) ?? null
+  const subject = stringOf(input.subject)
+  const bodies = normalizeBodies(input)
+  if (from === undefined) return try cfError(400, 10001, "Missing required field: from")
+  if (to.length === 0) return try cfError(400, 10002, "Missing required field: to")
+  if (subject === undefined) return try cfError(400, 10003, "Missing required field: subject")
+  if (bodies.text === "" && bodies.html === "") return try cfError(400, 10004, "Email must include text or html content")
+
+  const delivered: Array<string> = []
+  const permanentBounces: Array<{ readonly address: string; readonly reason: string }> = []
+  let rejectStatus: number | undefined = undefined
+  for (const recipient of [...to, ...cc, ...bcc]) {
+    const lower = recipient.toLowerCase()
+    const entry = world.suppressed.get(lower)
+    const builtin = builtInBounceReason(lower)
+    if (entry !== undefined) {
+      permanentBounces.push({ address: recipient, reason: entry.reason })
+      if (entry.httpStatus !== undefined) rejectStatus = entry.httpStatus
+    } else if (builtin !== undefined) {
+      permanentBounces.push({ address: recipient, reason: builtin })
+    } else {
+      delivered.push(recipient)
+    }
+  }
+
+  const status: StoredEmail["status"] =
+    permanentBounces.length === 0
+      ? "sent"
+      : delivered.length > 0
+        ? "partial"
+        : permanentBounces.every((b) => b.reason === "suppressed" || b.reason === "manual")
+          ? "suppressed"
+          : "bounced"
+
+  const id = `msg_${randomToken(12)}`
+  const sentAt = iso(now)
+  const stored: StoredEmail = {
+    id,
+    account,
+    from,
+    to,
+    cc,
+    bcc,
+    replyTo,
+    subject,
+    text: bodies.text,
+    html: bodies.html,
+    headers: headersOf(input.headers),
+    links: extractLinks(bodies.text, bodies.html),
+    codes: extractCodes(bodies.text, bodies.html),
+    status,
+    delivered,
+    permanentBounces,
+    sentAt,
+    namespace: world.controls.namespace,
+  }
+  world.messages.push(stored)
+  world.byId.set(id, stored)
+
+  if (permanentBounces.length > 0) {
+    const bounceBody = JSON.stringify({ type: "email.bounced", id, account, from, subject, permanent_bounces: permanentBounces, timestamp: sentAt })
+    try emitEmailWebhook(world, bounceBody, { "x-cloudflare-email-event": "email.bounced" })
+  }
+
+  const response =
+    rejectStatus !== undefined && delivered.length === 0
+      ? try cfError(rejectStatus, 10042, `Recipient suppressed: ${permanentBounces.map((b) => b.address).join(", ")}`)
+      : try cfOk({ id, delivered, permanent_bounces: permanentBounces, queued: [], status, sent_at: sentAt })
+
+  if (idemKey !== undefined) {
+    const tagged = HttpServerResponse.setHeader(response, "idempotency-key", idemKey)
+    world.remembered.set(idemKey, { fingerprint, response: tagged })
+    return tagged
+  }
+  return response
+}
+
+effect function handleInbound(world: EmailWorld, request: HttpServerRequest.HttpServerRequest) {
+  if (request.method === "GET") return try reply({ ok: true, namespace: world.controls.namespace, inbounds: world.inbounds })
+  const input = try bodyJson(request)
+  const from = addressFrom(input.from)
+  const to = addressFrom(input.to)
+  const subject = stringOf(input.subject) ?? "(no subject)"
+  if (from === undefined || to === undefined) return try reply({ ok: false, error: "from and to are required" }, 400)
+  const text = typeof input.text === "string" ? input.text : ""
+  const html = typeof input.html === "string" ? input.html : ""
+  const replyTo = addressFrom(input.reply_to ?? input.replyTo) ?? null
+  const inReplyTo = stringOf(input.in_reply_to ?? input.inReplyTo) ?? null
+  const dmarc = authFlag(input.dmarc, "pass")
+  const spf = authFlag(input.spf, "pass")
+  const dkim = authFlag(input.dkim, dmarc)
+  const now = try world.controls.now
+  const receivedAt = iso(now)
+  const id = `inb_${randomToken(12)}`
+  const messageId = `<${id}@slop.test>`
+  const authenticationResults = `cloudflare.com; dmarc=${dmarc}; spf=${spf}; dkim=${dkim}`
+  const allHeaders: Readonly<Record<string, string>> = {
+    ...headersOf(input.headers),
+    from,
+    to,
+    subject,
+    "message-id": messageId,
+    "authentication-results": authenticationResults,
+    ...(replyTo !== null ? { "reply-to": replyTo } : {}),
+    ...(inReplyTo !== null ? { "in-reply-to": inReplyTo } : {}),
+  }
+  const raw = [
+    `From: ${from}`,
+    `To: ${to}`,
+    `Subject: ${subject}`,
+    ...(replyTo !== null ? [`Reply-To: ${replyTo}`] : []),
+    ...(inReplyTo !== null ? [`In-Reply-To: ${inReplyTo}`] : []),
+    `Message-ID: ${messageId}`,
+    `Date: ${new Date(now).toUTCString()}`,
+    `Authentication-Results: ${authenticationResults}`,
+    "",
+    text,
+  ].join("\r\n")
+  const payload = { id, from, to, subject, text, html, replyTo, inReplyTo, raw, headers: allHeaders, auth: { dmarc, spf, dkim }, receivedAt }
+  const delivery = try emitEmailWebhook(
+    world,
+    JSON.stringify(payload),
+    {
+      "x-cloudflare-email-event": "email.inbound",
+      "x-cloudflare-email-dmarc": dmarc,
+      "x-cloudflare-email-spf": spf,
+      "x-cloudflare-email-dkim": dkim,
+    },
+    stringOf(input.webhookUrl ?? input.url),
+  )
+  world.inbounds.push({ id, from, to, subject, text, html, replyTo, inReplyTo, dmarc, spf, dkim, authenticationResults, receivedAt, delivered: delivery.delivered, status: delivery.status })
+  return try reply({ ok: true, id, delivered: delivery.delivered, status: delivery.status, dmarc, spf, dkim, authenticationResults, payload })
+}
+
+effect function handleEmailControl(world: EmailWorld, request: HttpServerRequest.HttpServerRequest, action: string) {
+  if (action === "messages" && request.method === "GET") {
+    const params = query(request)
+    const toFilter = params.get("to")?.toLowerCase()
+    const subjectFilter = params.get("subject")?.toLowerCase()
+    const limitParam = Number(params.get("limit") ?? "")
+    const filtered = world.messages.filter((m) => {
+      if (toFilter !== undefined && toFilter !== "") {
+        const all = [...m.to, ...m.cc, ...m.bcc].map((a) => a.toLowerCase())
+        if (!all.some((a) => a === toFilter || a.includes(toFilter))) return false
+      }
+      if (subjectFilter !== undefined && subjectFilter !== "" && !m.subject.toLowerCase().includes(subjectFilter)) return false
+      return true
+    })
+    const sliced = Number.isInteger(limitParam) && limitParam > 0 ? filtered.slice(-limitParam) : filtered
+    return try reply({ ok: true, namespace: world.controls.namespace, count: sliced.length, messages: sliced })
+  }
+  if (action === "suppress") {
+    if (request.method === "GET") return try reply({ ok: true, namespace: world.controls.namespace, suppressed: [...world.suppressed.values()] })
+    if (request.method === "POST") {
+      const input = try bodyJson(request)
+      const raw = stringOf(input.email) ?? stringOf(input.address)
+      if (raw === undefined) return try reply({ ok: false, error: "email is required" }, 400)
+      const lower = raw.toLowerCase()
+      if (input.remove === true) {
+        world.suppressed.delete(lower)
+        return try reply({ ok: true, removed: lower, suppressed: [...world.suppressed.values()] })
+      }
+      const httpStatus = typeof input.httpStatus === "number" && Number.isInteger(input.httpStatus) ? input.httpStatus : typeof input.status === "number" && Number.isInteger(input.status) ? input.status : undefined
+      const entry: Suppression = { address: lower, reason: stringOf(input.reason) ?? "hard_bounce", httpStatus, createdAt: iso(try world.controls.now) }
+      world.suppressed.set(lower, entry)
+      return try reply({ ok: true, entry, suppressed: [...world.suppressed.values()] })
+    }
+  }
+  if (action === "inbound" && (request.method === "GET" || request.method === "POST")) return try handleInbound(world, request)
+  if (action === "webhook") {
+    if (request.method === "GET") return try reply({ ok: true, url: world.hook.url ?? (try world.controls.webhookUrl("email")) ?? null })
+    if (request.method === "POST") {
+      const url = stringOf((try bodyJson(request)).url)
+      if (url !== undefined) world.hook.url = url
+      return try reply({ ok: true, url: world.hook.url ?? (try world.controls.webhookUrl("email")) ?? null })
+    }
+  }
+  if (action === "rate-limit" && request.method === "POST") {
+    const input = try bodyJson(request)
+    if (typeof input.maxPerMinute !== "number" || !Number.isInteger(input.maxPerMinute) || input.maxPerMinute < 1) {
+      return try reply({ ok: false, error: "maxPerMinute must be a positive integer" }, 400)
+    }
+    world.limit.maxPerMinute = input.maxPerMinute
+    world.recentSends.length = 0
+    return try reply({ ok: true, maxPerMinute: world.limit.maxPerMinute })
+  }
+  if (action === "tokens" && request.method === "POST") {
+    const token = stringOf((try bodyJson(request)).token)
+    if (token === undefined) return try reply({ ok: false, error: "token is required" }, 400)
+    world.tokens.add(token)
+    return try reply({ ok: true, tokens: world.tokens.size })
+  }
+  return try reply({ ok: false, error: `Unknown email control action: ${action}` }, 404)
+}
+
+export const email: Twin = {
+  name: "email",
+  start: (controls: Controls) => effect {
+    const world: EmailWorld = {
+      controls,
+      tokens: new Set<string>([emailTwinToken]),
+      messages: [],
+      byId: new Map(),
+      suppressed: new Map(),
+      inbounds: [],
+      remembered: new Map(),
+      recentSends: [],
+      hook: { url: undefined },
+      limit: { maxPerMinute: defaultRateLimit },
+    }
+
+    effect function answer(request: HttpServerRequest.HttpServerRequest, path: string) {
+      const parts = segments(path)
+      if (parts[0] === "__twin") return try handleEmailControl(world, request, parts.slice(1).join("/"))
+      if (parts[0] === "client" && parts[1] === "v4" && parts[2] === "accounts" && parts.length >= 6 && parts[4] === "email") {
+        const account = parts[3]
+        if (request.method === "POST" && parts[5] === "send" && parts.length === 6) return try sendEmail(world, request, account)
+        if (request.method === "GET" && parts[5] === "messages" && parts.length === 7) {
+          const token = bearer(request)
+          if (token === undefined) return try cfError(401, 9106, "Missing Authorization header")
+          if (!world.tokens.has(token)) return try cfError(403, 10000, "Authentication error")
+          const stored = world.byId.get(parts[6])
+          if (stored === undefined || stored.account !== account) return try cfError(404, 10044, `Message ${parts[6]} not found`)
+          return try cfOk(stored)
+        }
+      }
+      return try cfError(404, 7000, `No route for ${request.method} ${path}`)
+    }
+
+    return {
+      answer,
+      control: (request, action) => handleEmailControl(world, request, action),
+      snapshot: () => effect {
+        return {
+          namespace: controls.namespace,
+          messages: world.messages.length,
+          suppressed: [...world.suppressed.keys()],
+          inbounds: world.inbounds.length,
+        }
+      },
+    }
+  },
+}

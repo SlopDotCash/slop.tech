@@ -42,6 +42,7 @@ import { may } from "../../shell/may.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
+import { SourceHistoryPanel } from "./SourceHistoryPanel.tsx"
 
 const EnvName = Schema.Literals(["Production", "Previews", "Both"])
 type EnvScope = Schema.Schema.Type<typeof EnvName>
@@ -337,19 +338,19 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   const [localSecrets, setLocalSecrets] = useState<ReadonlyArray<SecretRow> | undefined>(undefined)
   const [removeSecretTarget, setRemoveSecretTarget] = useState<SecretRow | undefined>(undefined)
   const [localContainers, setLocalContainers] = useState<ReadonlyArray<ContainerRow> | undefined>(undefined)
-  const [githubSyncOverride, setGithubSyncOverride] = useState<boolean | undefined>(undefined)
   const [githubRepo, setGithubRepo] = useState(live?.githubRepo ?? "")
-  const [exportArchive, setExportArchive] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
 
   const autoMerge = autoMergeOverride ?? live?.autoMerge ?? false
   const maxParallel = maxParallelOverride ?? live?.maxParallel ?? 8
   const secrets = localSecrets ?? live?.secrets ?? []
   const containers = localContainers ?? live?.containers
-  const cloneUrl = live?.cloneUrl ?? (live !== undefined && live.provisioned > 0
-    ? `${window.location.origin}/git/${encodeURIComponent(where.org)}/${encodeURIComponent(projectId)}.git`
-    : undefined)
-  const githubSync = githubSyncOverride ?? live?.mirrored ?? false
+  const cloneUrl = live?.cloneUrl && /^https:\/\/[a-zA-Z0-9.-]+(:\d+)?\/[a-zA-Z0-9_/-]+\.git$/.test(live.cloneUrl)
+    ? live.cloneUrl
+    : live !== undefined && live.provisioned > 0
+      ? `${window.location.origin}/git/${encodeURIComponent(where.org)}/${encodeURIComponent(projectId)}.git`
+      : undefined
+  const githubSync = live?.mirrored ?? false
   const newName = nameDraft?.trim()
   const canRename = active && canBuild && !busy && !!newName && newName !== projectName
 
@@ -370,8 +371,9 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
     setBusy(true)
     const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...input }))
     setBusy(false)
-    if (outcome.kind === "failed" || outcome.value.kind === "refused") {
-      toast({ title: "Could not save change", variant: "danger" })
+    if (outcome.kind === "failed" || outcome.value.kind !== "done") {
+      const reply = outcome.kind === "ok" ? outcome.value : undefined
+      toast({ title: reply?.kind === "refused" && reply.why.kind === "NotAnInput" ? reply.why.issues : "Could not save change", variant: "danger" })
       return false
     }
     after?.()
@@ -467,46 +469,35 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
         </TabsContent>
 
         <TabsContent value="code" className="flex flex-col gap-4 pt-2">
-          {cloneUrl
-            ? <CodeBlock code={`git clone ${cloneUrl}`} filename="Clone repository" copyable />
-            : <span role="status">Setting up repository…</span>}
-          <Card className="gap-4">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex flex-col gap-0.5">
-                <Label htmlFor="settings-github-sync">Sync to GitHub</Label>
-                <span className="text-xs text-muted-foreground">Mirror commits and review changes in GitHub pull requests.</span>
+          {canBuild || role === "Billing" ? cloneUrl
+            ? <CodeBlock code={`slop login --url ${window.location.origin}\ngit clone ${cloneUrl} --config credential.helper= --config 'credential.helper=!slop git-credential'`} filename="Clone repository" copyable />
+            : <span role="status">Setting up repository…</span> : <Alert variant="info">You need clone access to view source history.</Alert>}
+          {canBuild ? (
+            <Card className="gap-4">
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex flex-col gap-0.5">
+                  <Label htmlFor="settings-github-sync">Sync to GitHub</Label>
+                  <span className="text-xs text-muted-foreground">Use a private, empty repository connected to this project’s GitHub App. Checks sync branches and tags without overwriting history.</span>
+                </div>
+                <Switch
+                  id="settings-github-sync"
+                  checked={githubSync}
+                  disabled={!active || busy || (!githubSync && !githubRepo.trim())}
+                  onCheckedChange={(checked) => void runTool(checked ? "projects_startMirror" : "projects_stopMirror", checked ? { repo: githubRepo.trim() } : {}, checked ? "GitHub sync enabled" : "GitHub sync paused")}
+                />
               </div>
-              <Switch
-                id="settings-github-sync"
-                checked={githubSync}
-                disabled={!canBuild || busy}
-                onCheckedChange={(checked) => void runTool(checked ? "projects_startMirror" : "projects_stopMirror", { repo: githubRepo.trim() || undefined }, checked ? "GitHub sync enabled" : "GitHub sync paused", () => setGithubSyncOverride(checked))}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="settings-github-repo">GitHub repository</Label>
-              <Input id="settings-github-repo" placeholder="acme/harbor" value={githubRepo} disabled={!canBuild} onChange={(e) => setGithubRepo(e.target.value)} className="font-mono" />
-            </div>
-          </Card>
-          <Card className="gap-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex flex-col gap-0.5">
-                <CardTitle>Export archive</CardTitle>
-                <span className="text-xs text-muted-foreground">Download your repository and deploy directly to your own Cloudflare account.</span>
-              </div>
-              {canBuild ? (
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => void runTool("projects_exportProject", {}, "Export archive ready", () => setExportArchive(`${projectId}-export.tar.gz`))}>
-                  Export
-                </Button>
+              {githubSync && live?.githubRepo && /^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(live.githubRepo) ? (
+                <a className="self-start text-sm underline" href={`https://github.com/${live.githubRepo}/pulls`} target="_blank" rel="noreferrer">Review on GitHub</a>
               ) : null}
-            </div>
-            {exportArchive ? (
-              <div className="flex flex-col gap-2 pt-2">
-                <Badge variant="success" dot className="w-fit">{exportArchive}</Badge>
-                <CodeBlock code="pnpm cli deploy" copyable />
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="settings-github-repo">GitHub repository</Label>
+                <Input id="settings-github-repo" placeholder="acme/harbor" value={githubSync ? live?.githubRepo ?? githubRepo : githubRepo} disabled={!active || githubSync || busy} onChange={(e) => setGithubRepo(e.target.value)} className="font-mono" />
               </div>
-            ) : null}
-          </Card>
+            </Card>
+          ) : null}
+          {active && (canBuild || role === "Billing") ? (
+            <SourceHistoryPanel key={where.org + "/" + projectId} where={where} project={projectId} canBuild={canBuild} />
+          ) : null}
         </TabsContent>
 
         {canManage ? (

@@ -3,10 +3,10 @@ export { makeProjectsProviderLayer } from "./setup.vibe";
 export { canRestore, parseState as parseProject, retentionDays } from "../gen/projects.ts";
 export {
   ProjectsProvider,
+  projectOperations,
   buildProjectExportFiles,
   hmacSha256Hex,
   mirrorRefusalMessage,
-  sanitizeRepoName,
   verifyArtifactsSignature,
   verifyArtifactsWebhook,
   verifyGitHubSignature,
@@ -14,6 +14,5 @@ export {
   type ArtifactsRepoInfo,
   type MintedRepoToken,
   type MirrorCheckResult,
-  type ProjectExportBundle,
   type ProjectsProviderShape,
 } from "./providers.ts";

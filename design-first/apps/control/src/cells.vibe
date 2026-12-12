@@ -1,0 +1,19 @@
+// spec/identity/index.md, "Story: Work as a team"
+import type { Acting, CellRef, Command, Frame, InstanceKey, Reply } from "@vc/kit"
+
+export type Forbidden = { readonly kind: "Forbidden" }
+
+export service Cells {
+  command(ref: CellRef, command: Command): Reply!!
+  read(ref: CellRef, area: string, key: InstanceKey, viewer: Acting): (Frame | undefined)!!
+  readonly watch: (ref: CellRef, area: string, key: InstanceKey, viewer: Acting) => Stream.Stream<Frame, Forbidden>
+}
+
+export function sure<A>(f: () => A): A!! {
+  return Effect.orDie(Effect.try(f))
+}
+
+export effect function firstFrame(frames: Stream.Stream<Frame, Forbidden>) {
+  const head = Stream.runHead(frames) catch () => Option.none<Frame>()
+  return Option.getOrUndefined(head)
+}

@@ -1,0 +1,112 @@
+import path from "node:path";
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import { providers } from "@alchemy.run/cloudflare/Providers";
+import * as Test from "@alchemy.run/test/Vitest";
+import * as Alchemy from "alchemy";
+import * as Effect from "effect/Effect";
+import { expect } from "vitest";
+import { resolveStage } from "vibestack/alchemy";
+import { dispatch } from "./dispatch.ts";
+
+const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
+
+const DispatchStack = Alchemy.Stack(
+  "DispatchWorkerdTest",
+  { providers: providers(), state: Alchemy.localState() },
+  Effect.gen(function* () {
+    const routes = yield* Cloudflare.KV.Namespace("DispatchRoutes", {});
+    const tenant = yield* dispatch({ name: "DispatchTenant", entry: "tenant-worker.ts" });
+    const gateway = yield* dispatch({
+      name: "DispatchGateway",
+      entry: "test-worker.ts",
+      routes,
+      env: { TENANT: tenant },
+    });
+    return { url: gateway.url };
+  }),
+);
+
+const { test, beforeAll, afterAll, deploy, destroy } = Test.make({ providers: providers(), dev: true, sidecar: false, stage });
+
+const stack = beforeAll(deploy(DispatchStack));
+afterAll(destroy(DispatchStack));
+
+const gatewayUrl = Effect.gen(function* () {
+  const outputs = yield* stack;
+  if (!outputs?.url) throw new Error("Missing local workerd Dispatch URL");
+  return outputs.url;
+});
+
+const put = (url: string, key: string, record: unknown) =>
+  Effect.promise(() =>
+    fetch(`${url}/__test/route`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key, record }),
+    }),
+  );
+
+const visit = (url: string, host: string, path = "/", headers: Record<string, string> = {}) =>
+  Effect.promise(() => fetch(`${url}${path}`, { headers: { "x-test-host": host, ...headers } }));
+
+test(`Publish and go back: the Dispatch Worker boots in local workerd with its routes namespace and tenant Worker, routes the published and preview addresses, refuses old thread addresses, strips platform cookies, and serves a connected domain once it is Active (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own")`, Effect.gen(function* () {
+  const url = yield* gatewayUrl;
+  expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
+
+  const health = yield* Effect.promise(() => fetch(`${url}/__test/health`).then((r) => r.json()));
+  expect(health).toEqual({ ok: true, hasKv: true, hasTenant: true });
+
+  const app = {
+    org: "org_acme",
+    project: "prj_recipe",
+    preview: "tenant-recipe-preview",
+    published: "tenant-recipe-published",
+    audience: "Anyone",
+    epoch: 1,
+    previewDown: false,
+    publishedState: "answers",
+  };
+  yield* put(url, "name:recipe", { name: "recipe", app: "org_acme/prj_recipe" });
+  yield* put(url, "named:org_acme/prj_recipe", { name: "recipe", app: "org_acme/prj_recipe" });
+  yield* put(url, "app:org_acme/prj_recipe", app);
+
+  const previewRes = yield* visit(url, "recipe--preview.slop.tech", "/hello", {
+    "x-vibecloud-org": "spoofed-org",
+    cookie: "vc_session=secret; theme=dark",
+  });
+  const previewJson = yield* Effect.promise(() => previewRes.json() as Promise<Record<string, unknown>>);
+  expect(previewRes.status).toBe(200);
+  expect(previewJson).toEqual({
+    ok: true,
+    tenant: "workerd-tenant",
+    method: "GET",
+    pathname: "/hello",
+    forwardedHost: "recipe--preview.slop.tech",
+    vibecloudEnv: "preview",
+    spoofedOrg: null,
+    cookie: "theme=dark",
+  });
+
+  const publishedRes = yield* visit(url, "recipe.slop.tech", "/menu");
+  const publishedJson = yield* Effect.promise(() => publishedRes.json() as Promise<Record<string, unknown>>);
+  expect([publishedRes.status, publishedJson.vibecloudEnv]).toEqual([200, "production"]);
+
+  const thread = yield* visit(url, "recipe--t42.slop.tech");
+  expect(thread.status).toBe(400);
+
+  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", app: "org_acme/prj_recipe", standing: "setting_up" });
+  const settingUp = yield* visit(url, "recipes.acme.example", "/menu");
+  expect(settingUp.status).toBe(404);
+  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", app: "org_acme/prj_recipe", standing: "active" });
+  const customRes = yield* visit(url, "recipes.acme.example", "/menu");
+  const customJson = yield* Effect.promise(() => customRes.json() as Promise<Record<string, unknown>>);
+  expect(customRes.status).toBe(200);
+  expect(customJson.forwardedHost).toBe("recipes.acme.example");
+  expect(customJson.vibecloudEnv).toBe("production");
+
+  const telemetry = yield* Effect.promise(() =>
+    fetch(`${url}/__test/telemetry`).then((r) => r.json() as Promise<{ readonly usage: ReadonlyArray<unknown>; readonly logs: ReadonlyArray<unknown> }>),
+  );
+  expect(telemetry.usage.length).toBeGreaterThanOrEqual(3);
+  expect(telemetry.logs.length).toBeGreaterThanOrEqual(3);
+}));

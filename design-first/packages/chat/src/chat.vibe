@@ -1,0 +1,649 @@
+// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
+import { CellStore, Clock, HelperChange, Peers, Progress, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, host, ids, keptId, keptIdsIn, replyOf, samePage, sendTrace, shownBy } from "@vc/kit"
+import type { Acting, CellRef, ChangeStep, ChangeStory, GenMachine, TurnMessage, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
+import type { Sender as Signed } from "../gen/_machine.ts"
+import * as Chat from "../gen/chat.effect.vibe"
+import type { Conversation, Event, RefusedAnswerWhy, Sender, Turn, Why } from "../gen/chat.effect.vibe"
+import { Schemas as SizeSchemas, modelOf } from "../gen/models__sizes.effect.vibe"
+import { senderOf } from "./sender.auth.vibe"
+
+const area = "chat"
+export const chatKey = "chat" as InstanceKey
+const progressEvery = 500
+const remembered = 20
+
+export interface Proof {
+  readonly state: Conversation
+  readonly event: Event
+}
+
+schema DraftStep {
+  readonly id?: number
+  readonly text: string
+  readonly links?: ReadonlyArray<number>
+}
+
+schema StoryDraft {
+  readonly title: string
+  readonly purpose: string
+  readonly steps: ReadonlyArray<DraftStep>
+}
+
+export interface ChatDetail {
+  readonly draft?: StoryDraft
+}
+
+export const chatMachine: GenMachine<Conversation, Event, Signed<Sender>, Proof> = {
+  module: area,
+  initial: Chat.initial,
+  apply: (current, event, by) =>
+    Chat.apply(current, event as never, by as never)
+      |> Effect.map(%, (state) => ({ state: state as unknown as Conversation, event }))
+      |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
+  decodeEvent: Chat.decodeEvent,
+  decodeState: Chat.decodeState,
+}
+
+const decodeConversation = Schema.decodeUnknownOption(Schema.fromJsonString(Chat.Schemas.Conversation))
+const decodeTurn = Schema.decodeUnknownOption(Schema.fromJsonString(Chat.Schemas.Turn))
+
+function liveAt(store: SqlDriver, key: InstanceKey): Conversation | undefined {
+  const [row] = store.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, key)
+  return row === undefined ? undefined : Option.getOrElse(decodeConversation(row.state), () => Chat.initial)
+}
+
+function conversationAt(store: SqlDriver, key: InstanceKey): Conversation {
+  const live = liveAt(store, key)
+  if (live === undefined) return Chat.initial
+  const finished = store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'turn' order by cast(id as integer)", area)
+  return { ...live, done: finished.flatMap((each) => Option.toArray(decodeTurn(each.body))) }
+}
+
+const chatLens: Lens<Conversation, Proof, ChatDetail | undefined> = {
+  load: (key) => effect {
+    return conversationAt(try CellStore, key)
+  },
+  write: (key, proof, detail) => effect {
+    const store = try CellStore
+    store.run(
+      "insert into machine (area, key, state, seq) values (?, ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
+      area, key, JSON.stringify({ ...proof.state, done: [] }),
+    )
+    const [kept] = store.rows<{ readonly n: number }>("select count(*) as n from row where area = ? and kind = 'turn'", area)
+    for (const [i, turn] of proof.state.done.entries()) {
+      if (i >= (kept?.n ?? 0)) store.run("insert into row (area, kind, id, body) values (?, 'turn', ?, ?)", area, String(i), JSON.stringify(turn))
+    }
+    if (detail?.draft === undefined) return
+    store.run(
+      "insert into row (area, kind, id, body) values (?, 'draft', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+      area, String(proof.state.next - 1), JSON.stringify(detail.draft),
+    )
+  },
+}
+
+function draftOf(store: SqlDriver, turn: number): StoryDraft | undefined {
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'draft' and id = ?", area, String(turn))
+  return row === undefined ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(StoryDraft))(row.body))
+}
+
+function conversationIn(store: SqlDriver): Conversation {
+  return conversationAt(store, chatKey)
+}
+
+function liveIn(store: SqlDriver): Conversation {
+  return liveAt(store, chatKey) ?? Chat.initial
+}
+
+export service ChatGateway {
+  reach(): Reach!never
+}
+
+interface Reach {
+  readonly base: string
+  readonly key: string
+  readonly kept: boolean
+}
+
+function projectOf(cell: CellRef): { readonly org: OrgId; readonly project: ProjectId } | undefined {
+  return cell.kind === "project" ? { org: cell.org, project: cell.project } : undefined
+}
+
+function holdOf(cell: CellRef, turn: number): string {
+  const at = projectOf(cell)
+  return at === undefined ? "" : `${at.org}/${at.project}/turn-${turn}`
+}
+
+function turnIn(c: Conversation, id: number): Turn | undefined {
+  return [...c.done, c.current, ...c.queue].find((t) => t.id === id)
+}
+
+const instructions = [
+  "You design apps for people who do not write code, on slop.tech.",
+  "The design is a set of screens, each a whole HTML page, and the stories the app serves, each made of steps linked to the elements that carry them out.",
+  "To change the design, call change_design once with the whole new design: every screen and story you keep, by its id, with what is new given no id.",
+  "Name in removed every id you drop on purpose; an id you neither keep nor remove makes the design refuse the change.",
+  "Every element a step or comment can point at has data-el: its id if it is kept, or a new name of your choosing.",
+  "When the request only comments on elements, change only those elements and what their steps need.",
+  "Earlier messages in this conversation were carried out already; do only what the last message asks.",
+  "When you need to know more before changing anything, ask one short question in plain words and do not call change_design.",
+  "Write the summary in plain words for the person: what changed, by screen and story. Never show code, HTML or your reasoning.",
+].join("\n")
+
+function documentOf(shown: Shown): string {
+  return JSON.stringify({
+    screens: shown.screens,
+    stories: shown.doc.stories.map((s) => ({ id: s.id, title: s.title, purpose: s.purpose, behind: s.behind, steps: s.steps.map((p) => ({ id: p.id, text: p.text, elements: p.links })) })),
+  })
+}
+
+function askedFor(turn: Turn, shown: Shown, draft: StoryDraft | undefined): string {
+  const comments = shown.comments
+    .filter((c) => turn.comments.includes(c.id))
+    .map((c) => `- on element ${c.element}: ${c.text}`)
+  const story = shown.doc.stories.find((s) => s.id === turn.story)
+  const lines = [
+    turn.text,
+    comments.length === 0 ? "" : `Comments to carry out:\n${comments.join("\n")}`,
+    turn.cause === "StoryEdit" && draft !== undefined && turn.story >= 1 ? `Save story ${turn.story} as this and change the design to match it, in the same change:\n${JSON.stringify(draft)}` : "",
+    turn.cause === "StoryEdit" && draft !== undefined && turn.story < 1 ? `Add this new story, given no id, and change the design to match it, in the same change:\n${JSON.stringify(draft)}` : "",
+    turn.cause === "StoryEdit" && draft !== undefined ? "A step's links are the ids of the elements the person linked it to: link that step to exactly those kept elements. Link a step with no links to the elements that carry it out." : "",
+    turn.cause === "StoryUpdate" ? `Change the design to do what story ${turn.story}${story === undefined ? "" : ` "${story.title}"`} says, and mark it no longer behind.` : "",
+  ]
+  return lines.filter((line) => line !== "").join("\n\n")
+}
+
+const changeTool = functionTool("change_design", "Change the design and its stories together, as one new version.", HelperChange)
+
+function promptFor(c: Conversation, turn: Turn, shown: Shown, draft: StoryDraft | undefined): ReadonlyArray<Readonly<Record<string, unknown>>> {
+  const before = c.done.filter((t) => t.id < turn.id && t.text !== "" && (t.phase === "Applied" || t.phase === "AskedBack")).slice(-remembered).flatMap((t) => [
+    { role: "user", content: t.text },
+    ...(t.reply === "" ? [] : [{ role: "assistant", content: t.reply }]),
+  ])
+  return [
+    { role: "system", content: `${instructions}\n\nThe design now:\n${documentOf(shown)}` },
+    ...before,
+    { role: "user", content: askedFor(turn, shown, draft) },
+  ]
+}
+
+const contentOf = (tally: Tally) => tally.choices[0]?.content.trim() ?? ""
+
+const changeCallOf = (tally: Tally) => tally.choices[0]?.tools.find((tool) => tool.name === "change_design")
+
+const decodeText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.String))
+
+function summarySoFar(tally: Tally): string {
+  const written = /"summary"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(changeCallOf(tally)?.arguments ?? "")?.[1]
+  return written === undefined ? "" : Option.getOrElse(decodeText(`"${written.replace(/\\u[0-9a-fA-F]{0,3}$/, "")}"`), () => "").trim()
+}
+
+const replySoFar = (tally: Tally) => {
+  const said = contentOf(tally)
+  return said !== "" ? said : summarySoFar(tally)
+}
+
+interface Asked {
+  readonly stopped: boolean
+  readonly tally: Tally | undefined
+  readonly status: number
+  readonly record: Event
+}
+
+type Outcome =
+  | { readonly kind: "answer"; readonly change: HelperChange; readonly base: number; readonly reply: string; readonly screens: ReadonlyArray<number>; readonly stories: ReadonlyArray<number> }
+  | { readonly kind: "askBack"; readonly reply: string }
+  | { readonly kind: "refused"; readonly why: RefusedAnswerWhy; readonly told: string }
+  | { readonly kind: "failed"; readonly why: Why }
+  | { readonly kind: "stopped" }
+
+const decodeChange = Schema.decodeUnknownOption(Schema.fromJsonString(HelperChange))
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+function parsed(text: string): unknown {
+  return Option.getOrElse(decodeJson(text), () => ({}))
+}
+
+function sameStory(was: Shown["doc"]["stories"][number], story: ChangeStory): boolean {
+  return was.title === story.title && was.purpose === story.purpose && was.behind === story.behind && was.steps.length === story.steps.length &&
+    was.steps.every((step, i) => step.id === story.steps[i]?.id && step.text === story.steps[i]?.text && step.links.map(String).join() === story.steps[i]?.elements.join())
+}
+
+const unnamed = -1
+
+function touchedBy(shown: Shown, change: HelperChange): { readonly screens: Array<number>; readonly stories: Array<number> } {
+  const screens = change.screens.flatMap((screen) => {
+    const was = shown.screens.find((s) => s.id === screen.id)
+    return was !== undefined && was.name === screen.name && samePage(was.html, screen.html) ? [] : [screen.id ?? unnamed]
+  })
+  const stories = change.stories.flatMap((story) => {
+    const was = shown.doc.stories.find((s) => s.id === story.id)
+    return was !== undefined && sameStory(was, story) ? [] : [story.id ?? unnamed]
+  })
+  return {
+    screens: [...screens, ...shown.screens.filter((s) => change.removed.includes(s.id)).map((s) => s.id)],
+    stories: [...stories, ...shown.doc.stories.filter((s) => change.removed.includes(s.id)).map((s) => s.id)],
+  }
+}
+
+function fits(shown: Shown, change: HelperChange): boolean {
+  const had = [
+    ...shown.screens.map((s) => s.id),
+    ...shown.doc.elements.map((e) => e.id),
+    ...shown.doc.stories.flatMap((s) => [s.id, ...s.steps.map((p) => p.id)]),
+  ]
+  const kept = [
+    ...change.screens.flatMap((s) => [...(s.id === undefined ? [] : [s.id]), ...keptIdsIn(s.html)]),
+    ...change.stories.flatMap((s) => [...(s.id === undefined ? [] : [s.id]), ...s.steps.flatMap((p) => (p.id === undefined ? [] : [p.id]))]),
+  ]
+  return Chat.fitsShown(had, kept, [...change.removed])
+}
+
+function linkedAsWritten(saved: ChangeStep, step: DraftStep): boolean {
+  if (step.links === undefined || step.links.length === 0) return true
+  const kept = new Set(saved.elements.flatMap((element) => keptId(element) ?? []))
+  const linked = new Set(step.links)
+  return kept.size === linked.size && [...linked].every((id) => kept.has(id))
+}
+
+function savedAsWritten(story: ChangeStory, draft: StoryDraft): boolean {
+  return story.title.trim() === draft.title.trim() && story.purpose.trim() === draft.purpose.trim() &&
+    story.steps.length === draft.steps.length &&
+    draft.steps.every((step, i) => {
+      const saved = story.steps[i]
+      return saved !== undefined && saved.id === step.id && saved.text.trim() === step.text.trim() && linkedAsWritten(saved, step)
+    })
+}
+
+function keepsDraft(change: HelperChange, turn: Turn, draft: StoryDraft | undefined): boolean {
+  if (turn.cause !== "StoryEdit" || draft === undefined) return true
+  const saved = turn.story >= 1 ? change.stories.filter((s) => s.id === turn.story) : change.stories.filter((s) => s.id === undefined)
+  return saved.some((story) => savedAsWritten(story, draft))
+}
+
+function judged(asked: Asked, turn: Turn, shown: Shown, draft: StoryDraft | undefined): Outcome {
+  const tally = asked.tally
+  if (asked.stopped) return { kind: "stopped" }
+  if (tally === undefined) return { kind: "failed", why: "Unreachable" }
+  if (asked.status === 404 || asked.status === 429 || asked.status >= 500) return { kind: "failed", why: "Busy" }
+  if (asked.status >= 300 || tally.failed) return { kind: "failed", why: "Unreachable" }
+  const called = changeCallOf(tally)
+  const said = contentOf(tally)
+  if (called === undefined) return said === "" ? { kind: "refused", why: "Malformed", told: "The answer had neither a change nor a question." } : { kind: "askBack", reply: said }
+  const change = decodeChange(called.arguments)
+  if (Option.isNone(change)) return { kind: "refused", why: "Malformed", told: "change_design was not called with a whole change." }
+  const touched = touchedBy(shown, change.value)
+  if (!fits(shown, change.value)) return { kind: "refused", why: "DroppedIds", told: "The design refused the change: it drops an id it does not name as removed, names an id the design does not have, or uses an id twice." }
+  if (!Chat.within(turn, [...touched.screens], [...touched.stories])) return { kind: "refused", why: "OutOfScope", told: "The change goes past what was asked: change only the commented elements, and save the story being edited with it." }
+  if (!keepsDraft(change.value, turn, draft)) return { kind: "refused", why: "NotAsWritten", told: `Save the story exactly as the person wrote it, with this title, purpose and steps in this order, each step linked as its links say: ${JSON.stringify(draft)}` }
+  const reply = change.value.summary.trim() !== "" ? change.value.summary.trim() : said !== "" ? said : "Changed the design."
+  return { kind: "answer", change: change.value, base: shown.version, reply, screens: touched.screens, stories: touched.stories }
+}
+
+effect function opening(turn: Turn, index: number, body: Readonly<Record<string, unknown>>): (string | undefined)!never!(CellStore | Clock | Progress) {
+  const store = try CellStore
+  const live = liveIn(store)
+  if (!Chat.runs(live, turn.id, "Asked")) return undefined
+  const known = live.current.calls[index]
+  if (known !== undefined) return known
+  const call = ids.make("Call")
+  try (try Progress).report([{ type: "open", turn: turn.id, call, request: JSON.stringify(body), began: try (try Clock).now } satisfies Event])
+  return liveIn(store).current.calls.includes(call) ? call : undefined
+}
+
+effect function asking(turn: Turn, index: number, body: Readonly<Record<string, unknown>>, reach: Reach): (Asked | undefined)!never!(CellStore | Clock | Progress) {
+  const clock = try Clock
+  const store = try CellStore
+  const progress = try Progress
+  const call = try opening(turn, index, body)
+  if (call === undefined) return undefined
+  const began = try clock.now
+  let shownAt = began
+  let shown = ""
+  let streamed: Tally | undefined = undefined
+  const watch = (tally: Tally) => effect {
+    streamed = tally
+    const now = try clock.now
+    if (now - shownAt < progressEvery) return
+    if (!Chat.runs(liveIn(store), turn.id, "Asked")) throw { retryable: false }
+    const said = replySoFar(tally)
+    if (said === shown) return
+    shownAt = now
+    shown = said
+    try progress.report([{ type: "progress", turn: turn.id, reply: said } satisfies Event])
+  }
+  const asked = ask(reach.base, reach.key, attemptOf(call, 1), modelOf(turn.modelSize), body, watch) catch () => undefined
+  const ended = try clock.now
+  const stopped = !Chat.runs(liveIn(store), turn.id, "Asked")
+  const tally = asked?.tally
+  const written = tally ?? streamed
+  const ending = stopped ? "Stopped" : asked !== undefined && asked.status < 300 && !asked.tally.failed ? "Answered" : "Failed"
+  const record: Event = {
+    type: "record",
+    turn: turn.id,
+    call,
+    ending,
+    response: written === undefined ? "{}" : JSON.stringify(replyOf(written)),
+    input: written?.usage.input ?? 0,
+    output: written?.usage.output ?? 0,
+    cached: written?.usage.cached ?? 0,
+    began,
+    ended: Math.max(began, ended),
+  }
+  return { stopped, tally, status: asked?.status ?? 0, record }
+}
+
+function repairBody(body: Readonly<Record<string, unknown>>, asked: Asked, why: string): Readonly<Record<string, unknown>> {
+  const tally = asked.tally
+  const called = tally === undefined ? undefined : changeCallOf(tally)
+  const messages = body.messages as ReadonlyArray<unknown>
+  const answered = called === undefined
+    ? [{ role: "assistant", content: tally === undefined ? "" : contentOf(tally) }, { role: "user", content: why }]
+    : [
+        { role: "assistant", content: contentOf(tally as Tally), tool_calls: [{ id: called.id, type: "function", function: { name: called.name, arguments: called.arguments } }] },
+        { role: "tool", tool_call_id: called.id, content: `${why} Call change_design again with the whole change.` },
+      ]
+  return { ...body, messages: [...messages, ...answered] }
+}
+
+function ending(turn: Turn, outcome: Outcome): ReadonlyArray<Event> {
+  switch (outcome.kind) {
+    case "answer": return [{ type: "answer", turn: turn.id, change: JSON.stringify(outcome.change), base: outcome.base, reply: outcome.reply, screens: [...outcome.screens], stories: [...outcome.stories], comments: [...turn.comments] }]
+    case "askBack": return [{ type: "askBack", turn: turn.id, reply: outcome.reply }]
+    case "refused": return [{ type: "giveUp", turn: turn.id, why: outcome.why }]
+    case "failed": return [{ type: "giveUp", turn: turn.id, why: outcome.why }]
+    case "stopped": return []
+  }
+}
+
+effect function leftOpen(c: Conversation, turn: number): ReadonlyArray<Event>!never!Clock {
+  const now = try (try Clock).now
+  return Chat.callsOf(c, turn).filter((call) => c.unrecorded.includes(call)).map((call) => ({
+    type: "record", turn, call, ending: "Stopped", response: "{}", input: 0, output: 0, cached: 0, began: now, ended: now,
+  } satisfies Event))
+}
+
+const chatJobs: ReadonlyArray<Job<Event, Proof, ChatGateway | CellStore | Clock | Progress | Peers>> = [
+  {
+    name: "ask",
+    when: (proof, event) => event.type === "decide" && event.granted && Chat.runs(proof.state, event.turn, "Asked"),
+    perform: (_key, proof) => effect {
+      const turn = proof.state.current
+      const store = try CellStore
+      if (!Chat.runs(liveIn(store), turn.id, "Asked")) return try leftOpen(conversationIn(store), turn.id)
+      const reach = try (try ChatGateway).reach()
+      if (reach.base === "" || reach.key === "" || !reach.kept) return [{ type: "giveUp", turn: turn.id, why: "Unreachable" } satisfies Event]
+      const shown = try shownBy(try Peers)
+      const draft = draftOf(store, turn.id)
+      const body = { messages: promptFor(proof.state, turn, shown, draft), tools: [changeTool], tool_choice: "auto" }
+      const first = try asking(turn, 0, body, reach)
+      if (first === undefined) return []
+      const firstOutcome = judged(first, turn, shown, draft)
+      if (firstOutcome.kind !== "refused") return [first.record, ...ending(turn, firstOutcome)]
+      try (try Progress).report([first.record, { type: "repair", turn: turn.id } satisfies Event])
+      const repaired = { ...turn, repairs: 1 }
+      const second = try asking(repaired, 1, repairBody(body, first, firstOutcome.told), reach)
+      if (second === undefined) return []
+      return [second.record, ...ending(repaired, judged(second, repaired, shown, draft))]
+    },
+  },
+]
+
+function finished(proof: Proof, before: Conversation): Turn | undefined {
+  return proof.state.done.length > before.done.length ? Chat.finishedNow(before, proof.state) : undefined
+}
+
+function personAt(who: string) {
+  return { cell: { kind: "person", person: who } as CellRef, key: "" as InstanceKey }
+}
+
+const chatEmits = [
+  emit<Proof, unknown, { readonly org: string; readonly project: string; readonly turn: number; readonly hold: string; readonly size: Turn["modelSize"]; readonly who: string }>(
+    Chat.emitChatReserveBilling.instance,
+    (proof, before, _detail, _key, from) => {
+      const was = before as Conversation
+      const now = proof.state.current
+      const at = projectOf(from)
+      if (at === undefined || !Chat.runs(proof.state, now.id, "Reserving") || (was.busy && was.current.id === now.id)) return undefined
+      return { org: at.org, project: at.project, turn: now.id, hold: holdOf(from, now.id), size: now.modelSize, who: now.who }
+    },
+    (msg) => personAt(msg.who),
+  ),
+  emit<Proof, unknown, { readonly hold: string; readonly who: string }>(
+    Chat.emitChatCommitBilling.instance,
+    (proof, before, _detail, _key, from) => {
+      const turn = finished(proof, before as Conversation)
+      return turn?.phase === "Applied" ? { hold: holdOf(from, turn.id), who: turn.who } : undefined
+    },
+    (msg) => personAt(msg.who),
+  ),
+  emit<Proof, unknown, { readonly hold: string; readonly who: string }>(
+    Chat.emitChatReleaseBilling.instance,
+    (proof, before, _detail, _key, from) => {
+      const event = proof.event
+      if (event.type === "decide") {
+        const late = turnIn(proof.state, event.turn)
+        return event.granted && late !== undefined && !Chat.runs(proof.state, event.turn, "Asked") ? { hold: holdOf(from, event.turn), who: late.who } : undefined
+      }
+      const turn = finished(proof, before as Conversation)
+      return turn === undefined || turn.phase === "Applied" ? undefined : { hold: holdOf(from, turn.id), who: turn.who }
+    },
+    (msg) => personAt(msg.who),
+  ),
+  emit<Proof, unknown, { readonly call: string; readonly size: Turn["modelSize"]; readonly whose: string; readonly trace: string; readonly request: unknown; readonly at: number }>(
+    Chat.emitChatAskModels.instance,
+    (proof, _before, _detail, _key, from) => {
+      const event = proof.event
+      const turn = event.type === "open" ? turnIn(proof.state, event.turn) : undefined
+      const at = projectOf(from)
+      if (event.type !== "open" || turn === undefined || at === undefined) return undefined
+      return { call: event.call, size: turn.modelSize, whose: turn.who, trace: sendTrace(at.project, turn.id), request: parsed(event.request), at: event.began }
+    },
+    (msg, from) => ({ cell: from, key: msg.call as InstanceKey }),
+  ),
+  emit<Proof, unknown, { readonly call: string; readonly ending: string; readonly response: unknown; readonly input: number; readonly output: number; readonly cached: number; readonly at: number }>(
+    Chat.emitChatSettleModels.instance,
+    (proof) => {
+      const event = proof.event
+      if (event.type !== "record") return undefined
+      return { call: event.call, ending: event.ending, response: parsed(event.response), input: event.input, output: event.output, cached: event.cached, at: event.ended }
+    },
+    (msg, from) => ({ cell: from, key: msg.call as InstanceKey }),
+  ),
+  emit<Proof, unknown, TurnMessage>(
+    Chat.emitChatApplyDesign.instance,
+    (proof) => {
+      const event = proof.event
+      if (event.type !== "answer") return undefined
+      const change = Option.getOrUndefined(decodeChange(event.change))
+      return change === undefined ? undefined : { turn: event.turn, who: turnIn(proof.state, event.turn)?.who ?? "", base: event.base, change: { ...change, comments: event.comments } }
+    },
+    (_msg, from) => ({ cell: from, key: "design" as InstanceKey }),
+  ),
+  emit<Proof, unknown, { readonly turn: number }>(
+    Chat.emitChatRejectDesign.instance,
+    (proof) => (proof.event.type === "answer" ? { turn: proof.event.turn } : undefined),
+    (_msg, from) => ({ cell: from, key: "design" as InstanceKey }),
+  ),
+]
+
+schema PromptMessage {
+  readonly who: string
+  readonly text: string
+}
+
+const DecideMessage = Schema.Struct({ turn: Schema.Number, granted: Schema.Boolean, refusal: Chat.Schemas.Why })
+
+schema LandMessage {
+  readonly turn: number
+  readonly revision: number
+  readonly screens: ReadonlyArray<number>
+  readonly stories: ReadonlyArray<number>
+}
+
+const chatAccepts = [
+  accept(
+    Chat.acceptProjectsPromptChat.instance,
+    PromptMessage,
+    (m) => ({ event: { type: "prompt", who: m.who, text: m.text } satisfies Event, detail: undefined }),
+    () => succeed(senderOf("Projects")),
+  ),
+  accept(
+    Chat.acceptBillingDecideChat.instance,
+    DecideMessage,
+    (m) => ({ event: { type: "decide", turn: m.turn, granted: m.granted, refusal: m.refusal } satisfies Event, detail: undefined }),
+    () => succeed(senderOf("Billing")),
+  ),
+  accept(
+    Chat.acceptDesignSettleChat.instance,
+    LandMessage,
+    (m) => ({ event: { type: "land", turn: m.turn, revision: m.revision, screens: [...m.screens], stories: [...m.stories] } satisfies Event, detail: undefined }),
+    () => succeed(senderOf("Design")),
+  ),
+]
+
+const SendInput = Schema.Struct({
+  org: Schema.String,
+  project: Schema.String,
+  text: Schema.String,
+  size: SizeSchemas.Size,
+  comments: Schema.optional(Schema.Array(Schema.Number)),
+  cause: Schema.optional(Chat.Schemas.Cause),
+  story: Schema.optional(Schema.Number),
+  draft: Schema.optional(StoryDraft),
+})
+
+schema TurnAt {
+  readonly org: string
+  readonly project: string
+  readonly turn: number
+}
+
+schema ConversationAt {
+  readonly org: string
+  readonly project: string
+}
+
+const onProject = (input: { readonly org: string; readonly project: string }) => ({
+  cell: { kind: "project" as const, org: input.org as OrgId, project: input.project as ProjectId },
+  key: chatKey,
+})
+
+const notAPerson: ToolError = { kind: "NotPermitted", needs: "Build" }
+
+function misfitOf(shown: Shown, comments: ReadonlyArray<number>, cause: Turn["cause"], story: number, draft: StoryDraft | undefined): string | undefined {
+  const open = shown.comments.map((c) => c.id)
+  const stale = comments.filter((id) => !open.includes(id))
+  if (stale.length > 0) return `comments ${stale.join(", ")} are not open on this design`
+  if (cause === "StoryEdit" && draft === undefined) return "a story edit carries its draft"
+  if (story >= 1 && !shown.doc.stories.some((s) => s.id === story)) return `the design has no story ${story}`
+  return undefined
+}
+
+function scopeOf(shown: Shown, comments: ReadonlyArray<number>): Array<number> {
+  const elements = shown.comments.filter((c) => comments.includes(c.id)).map((c) => c.element)
+  const screens = new Set(shown.doc.elements.filter((e) => elements.includes(e.id)).map((e) => e.screen))
+  const onScreens = new Set(shown.doc.elements.filter((e) => screens.has(e.screen)).map((e) => e.id))
+  const stories = shown.doc.stories.filter((s) => s.steps.some((p) => p.links.some((l) => onScreens.has(l)))).map((s) => s.id)
+  return [...screens, ...stories]
+}
+
+effect function stepped(send: SendIn, event: Event, detail?: ChatDetail) {
+  const done = try send(chatKey, event, senderOf("Person"), detail)
+  return (done.after as Proof).state
+}
+
+effect function personOf(acting: Acting): string!ToolError {
+  if (acting.principal.kind !== "person") throw notAPerson
+  return acting.principal.person
+}
+
+const chatTools = bindTools(
+  {
+    send: Chat.toolSend.instance,
+    stop: Chat.toolStop.instance,
+    cancel: Chat.toolCancel.instance,
+    readConversation: Chat.toolReadConversation.instance,
+  },
+  { send: SendInput, stop: TurnAt, cancel: TurnAt, readConversation: ConversationAt },
+  {
+    send: {
+      at: onProject,
+      run: (acting, input, send) => effect {
+        const who = try personOf(acting)
+        const peers = Option.getOrUndefined(try Effect.serviceOption(Peers))
+        const shown = peers === undefined ? undefined : try shownBy(peers)
+        const comments = [...new Set(input.comments ?? [])]
+        const cause = input.cause ?? "Message"
+        const story = cause === "Message" ? 0 : input.story ?? 0
+        const draft = cause === "StoryEdit" ? input.draft : undefined
+        const misfit = shown === undefined ? undefined : misfitOf(shown, comments, cause, story, draft)
+        if (misfit !== undefined) throw { kind: "NotAnInput", issues: misfit } satisfies ToolError
+        const event: Event = {
+          type: "send",
+          who,
+          text: input.text.trim(),
+          modelSize: input.size,
+          cause,
+          story,
+          comments,
+          scope: shown === undefined ? [] : scopeOf(shown, comments),
+        }
+        return try stepped(send, event, draft === undefined ? undefined : { draft })
+      },
+    },
+    stop: {
+      at: onProject,
+      run: (acting, input, send) => effect {
+        try personOf(acting)
+        return try stepped(send, { type: "stop", turn: input.turn })
+      },
+    },
+    cancel: {
+      at: onProject,
+      run: (acting, input, send) => effect {
+        try personOf(acting)
+        return try stepped(send, { type: "cancel", turn: input.turn })
+      },
+    },
+    readConversation: {
+      at: onProject,
+      run: () => effect {
+        const store = try Effect.serviceOption(CellStore)
+        return Option.isSome(store) ? conversationIn(store.value) : Chat.initial
+      },
+    },
+  },
+)
+
+function withoutBodies(event: Event): Event {
+  switch (event.type) {
+    case "open": return { ...event, request: "" }
+    case "record": return { ...event, response: "" }
+    case "answer": return { ...event, change: "" }
+    case "progress": return { ...event, reply: "" }
+    default: return event
+  }
+}
+
+export const chat = defineArea({
+  name: area,
+  hosts: [
+    host(chatMachine, {
+      cell: "project",
+      lens: chatLens,
+      self: succeed(senderOf("Helper")),
+      reads: () => "Build",
+      jobs: chatJobs,
+      redact: withoutBodies,
+    }),
+  ],
+  tools: chatTools,
+  emits: chatEmits,
+  accepts: chatAccepts,
+  listens: [],
+  webhooks: [],
+  secrets: ["GATEWAY_CHAT_KEY"],
+  providers: (secrets, endpoints) =>
+    Layer.succeed(ChatGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_CHAT_KEY ?? "", kept: endpoints.r2 !== "" }) }),
+})

@@ -6,7 +6,6 @@ import { makeProjectsProviderLayer } from "./setup.vibe"
 import {
   ProjectsProvider,
   type ProjectsProviderShape,
-  mirrorRefusalMessage,
   verifyArtifactsWebhook,
   verifyGitHubWebhook,
 } from "./providers.ts"
@@ -71,10 +70,17 @@ schema RenameProjectInput {
   newName: string
 }
 
+const snapshotDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+const MirrorReservation = Schema.fromJsonString(Schema.Struct({
+  repo: Schema.NonEmptyString, snapshot: snapshotDigest, ticket: Schema.NonEmptyString,
+}))
+
 const StartMirrorInput = Schema.Struct({
   org: Schema.String,
   project: Schema.String,
-  target: gen.Schemas.Target,
+  target: Schema.optional(gen.Schemas.Target),
+  snapshot: Schema.optional(snapshotDigest),
+  ticket: Schema.optional(Schema.NonEmptyString),
   repo: Schema.optional(Schema.String),
 })
 
@@ -113,6 +119,7 @@ const StoredProjectMeta = Schema.Struct({
   createdAt: Schema.Number,
   retryAt: Schema.optional(Schema.Number),
   importRepo: Schema.optional(Schema.NonEmptyString),
+  githubRepo: Schema.optional(Schema.NonEmptyString),
   importRevision: Schema.optional(SourceRevisionSchema),
   importError: Schema.optional(Schema.String),
 })
@@ -144,6 +151,7 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
       ...detail,
       name: accepted.name !== "" ? accepted.name : (detail?.name ?? existing?.name ?? ""),
       createdAt: existing?.createdAt ?? detail?.createdAt ?? Date.now(),
+      githubRepo: accepted.mirrored ? detail?.githubRepo ?? existing?.githubRepo : undefined,
     }
     store.run(
       "insert into row (area, kind, id, body) values ('projects', 'meta', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
@@ -239,22 +247,12 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider>> = [
   provision("provision_step_3_preview", 2, (provider, cell) => provider.preparePreviewEnvironment(cell.project)),
   provision("provision_step_4_container", 3, (provider, cell) => provider.prepareFirstContainer(cell.project)),
   {
-    name: "export_project_archive",
-    when: (_accepted, event) => event.type === "exportProject",
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.uploadExportArchive(key as string)
-      return []
-    },
-  },
-  {
     name: "purge_project_resources",
     when: (_accepted, event) => event.type === "purge",
-    perform: (key, _accepted, _idem, { cell }) => effect {
+    perform: (_key, _accepted, _idem, { cell }) => effect {
       if (cell.kind !== "project") throw { retryable: false }
       const provider = try ProjectsProvider
       try provider.deleteArtifactsRepo(cell)
-      try provider.deleteExportArchive(key as string)
       return []
     },
   },
@@ -279,7 +277,7 @@ const projectTools = bindTools(
     cloneRepository: ProjectRefInput,
     startMirror: StartMirrorInput,
     stopMirror: ProjectRefInput,
-    exportProject: ProjectRefInput,
+    exportProject: Schema.Struct({ org: Schema.String, project: Schema.String, selected: Schema.optional(SourceRevisionSchema.fields.sha), scope: Schema.optional(Schema.Literals(["source", "complete"])) }),
     remove: RemoveProjectInput,
     restore: ProjectRefInput,
   },
@@ -332,14 +330,37 @@ const projectTools = bindTools(
     },
     startMirror: {
       at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
-      run: (acting, input, send) => effect {
+      run: (acting, input, send, read) => effect {
         const actor = requireBuilder(acting)
         if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
-        if (!gen.takesMirror(input.target)) {
-          const reason = mirrorRefusalMessage(input.repo ?? input.project, input.target)
-          void reason
+        if (!input.target) throw { kind: "NotAnInput", issues: "GitHub access was not verified." } satisfies ToolError
+        const key = input.project as InstanceKey
+        const storage = try Effect.serviceOption(CellStore)
+        if (Option.isNone(storage)) throw { kind: "Rejected", event: "startMirror" } satisfies ToolError
+        const store = storage.value
+        const [row] = store.rows<{ readonly body: string }>(
+          "select body from row where area = 'projects' and kind = 'mirror_setup' and id = ?", key)
+        const prior = row ? Option.getOrUndefined(Schema.decodeUnknownOption(MirrorReservation)(row.body)) : undefined
+        if (row && !prior) throw { kind: "Rejected", event: "startMirror" } satisfies ToolError
+        if (prior && prior.repo !== input.repo) throw {
+          kind: "NotAnInput", issues: "Finish connecting " + prior.repo + " before switching repositories.",
+        } satisfies ToolError
+        if (input.snapshot) {
+          const current = gen.parseState((try read).state)
+          if (input.target === "HasHistory" && !prior) throw {
+            kind: "NotAnInput", issues: input.repo + " already has history. Choose an empty or new repository.",
+          } satisfies ToolError
+          if (!input.repo || !current || !gen.canStartMirror(current, prior && input.target === "HasHistory" ? "EmptyRepository" : input.target, actor)) {
+            throw { kind: "Rejected", event: "startMirror" } satisfies ToolError
+          }
+          if (prior && (prior.snapshot === input.snapshot || input.target === "HasHistory")) return { ...prior, resumed: true }
+          const claim = { repo: input.repo, snapshot: input.snapshot, ticket: ids.make("IdemKey") }
+          store.run("insert into row (area, kind, id, body) values ('projects', 'mirror_setup', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", key, JSON.stringify(claim))
+          return { ...claim, resumed: false }
         }
-        const stepped = try send(input.project as InstanceKey, { type: "startMirror", target: input.target } satisfies Event, actor)
+        if (prior?.ticket !== input.ticket) throw { kind: "Rejected", event: "startMirror" } satisfies ToolError
+        const stepped = try send(key, { type: "startMirror", target: input.target } satisfies Event, actor, { githubRepo: input.repo })
+        if (prior) store.run("delete from row where area = 'projects' and kind = 'mirror_setup' and id = ?", key)
         return stepped.after
       },
     },
@@ -560,9 +581,10 @@ export const projects = defineArea({
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_ACCOUNT_ID",
     "CLOUDFLARE_DISPATCH_NAMESPACE",
-    "GITHUB_INSTALLATION_TOKEN",
+    "GITHUB_INSTALLATIONS",
+    "GITHUB_APP_ID",
+    "GITHUB_APP_PRIVATE_KEY",
     "GITHUB_WEBHOOK_SECRET",
-    "EXPORT_BUCKET",
     "CACHE_GATEWAY_URL",
     "VC_ORIGIN",
     "BOAT_API_KEY",

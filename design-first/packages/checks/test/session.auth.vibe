@@ -1,0 +1,15 @@
+// spec/checks/index.md, "Story: Check every change"
+import { ids, verifiedFrom } from "@vc/kit"
+import type { Acting, OrgId, PersonId } from "@vc/kit"
+
+export function builderOf(
+  org: OrgId,
+  role: Acting["role"] = "Editor",
+  person: PersonId = ids.make("PersonId"),
+): Acting {
+  return {
+    principal: verifiedFrom({ kind: "session", person, via: "web" }),
+    org,
+    role,
+  }
+}

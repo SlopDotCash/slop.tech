@@ -1,0 +1,1748 @@
+// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Watch each person's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Share the design"; spec/cache/index.md, "Story: Never install twice"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"
+import { assert, it } from "@effect/vitest"
+import { ProviderInputs, cellName, ids, putBundle, runBundle, spaceOf } from "@vc/kit"
+import type { AppAt, CellRef, Command, InstanceKey, Instant, NativeJob, NativeRequest, NativeResponse, PersonId, Signal } from "@vc/kit"
+import { fullTwinLayer, inStack, onMain, openDatabase, pushBranch, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
+import { Twins } from "@vc/twins"
+import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
+import type { Goal } from "@vc/swarm"
+import { signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
+import type { BuildView } from "@vc/builds"
+import type { Conversation, Turn } from "@vc/chat"
+import type { DocumentView, Download } from "@vc/design"
+import { CallRecords, callsBucket, makeCallRecords } from "@vc/models"
+import { areas } from "../src/areas.vibe"
+import { edgeViewer, memoryStaffAudit, welcome, type Credentials } from "../src/edge.auth.vibe"
+import { d1Shares, productionCredentials } from "../src/credentials.auth.vibe"
+import { memoryPermitStore } from "../src/git.vibe"
+import { Cells, firstFrame } from "../src/cells.vibe"
+import { ListsService, d1ListsStore, listingMine, toOwnProjects } from "../src/lists.vibe"
+import { localCells } from "../src/local.vibe"
+import { dispatchSweep, projectedNow } from "../src/scheduled.vibe"
+import { serveLocal } from "../src/local.vibe"
+import { policiesFor } from "../src/policies.vibe"
+import { generated, listedNames } from "./registry.ts"
+import { memoryD1 } from "./d1.ts"
+import { stubCredentials } from "./stub.vibe"
+
+module node {
+  import { createHash } from "node:crypto"
+  import { rmSync } from "node:fs"
+  import { tmpdir } from "node:os"
+  import { join } from "node:path"
+  import { fileURLToPath } from "node:url"
+  import type { StackExecutionContext, WorkerFetchHandler } from "@vc/harness"
+  import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
+
+  /** @throws {never} */
+  export function makeControlProxy(getHandler: () => ((req: Request) => Promise<Response>) | undefined): WorkerFetchHandler {
+    return (request) => {
+      const handler = getHandler()
+      if (handler === undefined) return Promise.resolve(new Response("control not ready", { status: 503 }))
+      return handler(request)
+    }
+  }
+
+  export interface BeforeAsk { run: (() => Promise<unknown>) | undefined; skip?: number }
+
+  /** @throws {never} */
+  export function makeGatewayProxy(twin: string, before: BeforeAsk): WorkerFetchHandler {
+    return async (request) => {
+      const url = new URL(request.url)
+      const run = before.run
+      if (run !== undefined && url.pathname.endsWith("/chat/completions")) {
+        if ((before.skip ?? 0) > 0) {
+          before.skip = (before.skip ?? 0) - 1
+        } else {
+          before.run = undefined
+          await run()
+        }
+      }
+      const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer()
+      return fetch(`${twin}${url.pathname}${url.search}`, { method: request.method, headers: request.headers, body })
+    }
+  }
+
+  /** @throws {never} */
+  export function boxBinPath(bin: URL): string {
+    return `${fileURLToPath(bin)}:${process.env.PATH ?? ""}`
+  }
+
+  /** @throws {never} */
+  export function dropWorkspaces(containers: ReadonlyArray<string>): void {
+    for (const container of containers) rmSync(join(tmpdir(), `vc-workspace-${container}`), { recursive: true, force: true })
+  }
+
+  /** @throws {never} */
+  export function sha256Of(bytes: Uint8Array | string): string {
+    return createHash("sha256").update(bytes).digest("hex")
+  }
+
+  export interface Forwarded { readonly cookie: string | null; readonly auth: string | null }
+
+  /** @throws {never} */
+  export function makeDispatch(opts: {
+    readonly cloudflareUrl: string
+    readonly namespace: string
+    readonly accountId: string
+    readonly dispatchNamespace: string
+    readonly routes: () => string
+    readonly forwarded: Array<Forwarded>
+  }): WorkerFetchHandler {
+    const twin = (path: string, init: RequestInit = {}) =>
+      fetch(`${opts.cloudflareUrl}${path}`, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers).entries()), "x-vibestack-namespace": opts.namespace } })
+    const env: DispatchEnv = {
+      DISPATCHER: {
+        get: (script) => ({
+          fetch: async (request) => {
+            opts.forwarded.push({ cookie: request.headers.get("cookie"), auth: request.headers.get("authorization") })
+            const headers = new Headers(request.headers)
+            headers.delete("host")
+            const served = await twin(`/__control/serve/${encodeURIComponent(opts.accountId)}/${encodeURIComponent(opts.dispatchNamespace)}/${encodeURIComponent(script)}${new URL(request.url).pathname}`, { method: request.method, headers })
+            return new Response(await served.text(), { status: served.status, headers: { "content-type": served.headers.get("content-type") ?? "text/plain" } })
+          },
+        }),
+      },
+      ROUTES: {
+        get: async (key) => {
+          const found = await twin(`/client/v4/accounts/${encodeURIComponent(opts.accountId)}/storage/kv/namespaces/${encodeURIComponent(opts.routes())}/values/${encodeURIComponent(key)}`, { headers: { authorization: "Bearer cf_twin_token" } })
+          return found.ok ? found.text() : null
+        },
+      },
+    }
+    return (request, ctx) => handleDispatch(request, env, ctx)
+  }
+
+  /** @throws {never} */
+  export function makeCacheWorker(opts: { readonly r2Url: string; readonly bucket: string; readonly namespace: string }): WorkerFetchHandler {
+    return async (request: Request, ctx: StackExecutionContext): Promise<Response> => {
+      const url = new URL(request.url)
+      const orgHeader = request.headers.get("x-vc-org") ?? "public"
+      if (url.pathname === "/health") {
+        return Response.json({ ok: true })
+      }
+      const match = /^\/v8\/artifacts\/([a-z0-9_-]+)$/i.exec(url.pathname)
+      if (match === null) return Response.json({ error: "not found" }, { status: 404 })
+      const hash = match[1] ?? ""
+      const objectUrl = `${opts.r2Url}/${encodeURIComponent(opts.bucket)}/${encodeURIComponent(orgHeader)}/${encodeURIComponent(hash)}`
+      if (request.method === "PUT") {
+        const bytes = new Uint8Array(await request.arrayBuffer())
+        const digest = sha256Of(bytes)
+        const putRes = await fetch(objectUrl, {
+          method: "PUT",
+          headers: {
+            "x-vibestack-namespace": opts.namespace,
+            "content-type": "application/octet-stream",
+            "x-amz-meta-sha256": digest,
+          },
+          body: bytes,
+        })
+        ctx.waitUntil(Promise.resolve())
+        return Response.json({ stored: putRes.ok, digest, bytes: bytes.byteLength }, { status: putRes.ok ? 201 : 500 })
+      }
+      const getRes = await fetch(objectUrl, { method: "GET", headers: { "x-vibestack-namespace": opts.namespace } })
+      if (!getRes.ok) return Response.json({ error: "miss" }, { status: 404 })
+      const bytes = new Uint8Array(await getRes.arrayBuffer())
+      return new Response(bytes, { status: 200, headers: { "content-type": "application/octet-stream", "x-vc-sha256": sha256Of(bytes) } })
+    }
+  }
+}
+import { boxBinPath, sha256Of, dropWorkspaces, makeCacheWorker, makeControlProxy, makeDispatch, makeGatewayProxy, type BeforeAsk } from node
+
+const dayMs = 24 * 60 * 60 * 1000
+
+const j1Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"; spec/cache/index.md, "Story: Never install twice"`
+const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Publish and go back"; spec/web/index.md, "Story: Create the app, follow its build and publish it"`
+const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"`
+const j11Cite = `spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/hosting/index.md, "Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan"`
+const j12Cite = `spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"`
+const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever"; spec/identity/index.md, "Story: Delete my account"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/index.md, "Purging the project takes its preview and published app away for good"`
+
+effect function check(condition: boolean, message: string) {
+  try Effect.try(() => assert.isTrue(condition, message))
+}
+
+effect function same(actual: unknown, expected: unknown) {
+  try Effect.try(() => assert.deepStrictEqual(actual, expected))
+}
+
+effect function expectStatus(
+  res: { readonly status: number; readonly json?: unknown; readonly text?: string },
+  expected: number,
+  label: string,
+) {
+  try check(res.status === expected, `${label}: expected ${expected}, got ${res.status} (${JSON.stringify(res.json ?? res.text)})`)
+}
+
+function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, msg: unknown, seq: number): Signal {
+  return {
+    id: `sig:${wire}:${seq}`,
+    from,
+    to,
+    key,
+    body: { kind: "wire", wire, msg },
+    cause: { cell: from, area: "e2e", key, seq },
+  }
+}
+
+function dbPathFor(dir: string, ref: CellRef): string {
+  return `${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`
+}
+
+effect function openFullStack(tag: string, runner = false) {
+  const { endpoints } = try Twins
+  const dir = scratchDir()
+  const namespace = `e2e-${tag}-${ids.make("RunId")}`
+  const accountId = "acc_vibecloud"
+  const zoneId = "zone_vibecloud"
+  const dispatchNamespace = "vibecloud-apps"
+  const cacheBucket = "vibecloud-cache"
+  const staffLog = memoryStaffAudit()
+  const forwarded: Array<{ readonly cookie: string | null; readonly auth: string | null }> = []
+  const flags = { settling: true }
+  const routes = { id: "" }
+  const listsDb = memoryD1().db
+  const lists = d1ListsStore(listsDb)
+
+  try Effect.tryPromise(() =>
+    sendHttp("POST", `${endpoints.cloudflare}/__control/zones`, {
+      namespace,
+      body: { id: zoneId, name: "slop.tech", account: accountId },
+    }),
+  )
+  const routesMade = try Effect.tryPromise(() =>
+    sendHttp("POST", `${endpoints.cloudflare}/client/v4/accounts/${accountId}/storage/kv/namespaces`, {
+      namespace,
+      headers: { authorization: "Bearer cf_twin_token" },
+      body: { title: "DispatchRoutes" },
+    }),
+  )
+  routes.id = (routesMade.json as { readonly result: { readonly id: string } }).result.id
+  try Effect.tryPromise(() =>
+    sendHttp("POST", `${endpoints.r2}/__control/buckets`, {
+      namespace,
+      body: { account: accountId, name: cacheBucket },
+    }),
+  )
+
+  const staffAudit = staffLog.audit
+  let localHandler: ((req: globalThis.Request) => Promise<globalThis.Response>) | undefined = undefined
+  const controlProxy = makeControlProxy(() => localHandler)
+
+  const dispatchWorker = makeDispatch({
+    cloudflareUrl: endpoints.cloudflare,
+    namespace,
+    accountId,
+    dispatchNamespace,
+    routes: () => routes.id,
+    forwarded,
+  })
+  const cacheWorker = makeCacheWorker({ r2Url: endpoints.r2, bucket: cacheBucket, namespace })
+  const runnerServer = runner ? try promise(() => startWorkerHttpServer(controlProxy)) : undefined
+  const runSecret = "e2e-run-secret"
+
+  const secrets: Readonly<Record<string, string>> = {
+    BOAT_API_KEY: "boat_twin_e2e_key",
+    RUNNERS_API_TOKEN: "runners_twin_e2e_key",
+    RUNNERS_URL: endpoints.runners,
+    BOAT_WEBHOOK_SECRET: "whsec_boat_e2e",
+    CLOUDFLARE_API_TOKEN: "cf_twin_token",
+    CLOUDFLARE_ACCOUNT_ID: accountId,
+    CLOUDFLARE_ZONE_ID: zoneId,
+    CLOUDFLARE_DISPATCH_NAMESPACE: dispatchNamespace,
+    CLOUDFLARE_ROUTES_NAMESPACE: routes.id,
+    STRIPE_SECRET_KEY: "sk_test_twin",
+    STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
+    EMAIL_WEBHOOK_SECRET: "whsec_email_twin",
+    ARTIFACTS_API_TOKEN: "cf_twin_token",
+    ARTIFACTS_NAMESPACE: "vibecloud",
+    ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_e2e",
+    R2_CACHE_BUCKET: cacheBucket,
+    CACHE_BUCKET: cacheBucket,
+    CALLS_BUCKET: callsBucket,
+    GATEWAY_CHAT_KEY: "inf_twin_chat",
+    REGISTRAR_USERNAME: "slop-twin",
+    REGISTRAR_TOKEN: "registrar_twin_token",
+    CF_EMAIL_TOKEN: "cf_twin_token",
+    TWIN_NAMESPACE: namespace,
+    ...(runnerServer === undefined ? {} : { AUTH_SECRET: runSecret, VC_ORIGIN: runnerServer.url, GATEWAY_BUILD_KEY: "inf_twin_build" }),
+  }
+  try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: callsBucket } }))
+
+  const stack = try inStack(areas, {
+    dir,
+    namespace,
+    policy: policiesFor("20"),
+    control: controlProxy,
+    dispatch: dispatchWorker,
+    cache: cacheWorker,
+    secrets,
+    projector: projectedNow(lists),
+    relay: (deliver) => toOwnProjects(() => lists, deliver),
+    around: (ref, runtime, _clock, command) => listingMine(ref, runtime, () => lists, {
+      command,
+      read: (to, area, key) => effect { return (try firstFrame((try stack.cells.at(to)).watch(area, key, edgeViewer)))?.state },
+      forgetSignIns: () => succeed(true),
+    }),
+  })
+
+  const clock = { now: sync(() => stack.clockNow() as Instant) }
+  const settling = try Semaphore.make(1)
+  const settle = Semaphore.withPermit(settling, stack.cells.settle())
+  const production = productionCredentials({ auth: () => Promise.reject(new Error("no sign-in in this journey")), clock, secret: runSecret })
+  const credentials: Credentials.Shape = runner
+    ? { evidence: (request) => ((request.headers["authorization"] ?? "").startsWith("Bearer vc_run_") ? production.evidence(request) : stubCredentials.evidence(request)) }
+    : stubCredentials
+  localHandler = try serveLocal(areas, {
+    at: stack.cells.at,
+    settle: effect {
+      if (flags.settling) try settle
+    },
+    clock,
+    credentials,
+    shares: d1Shares(listsDb),
+    staffAudit,
+    lists,
+    providerInputs: { secrets, endpoints },
+    ...(runner ? { git: { apiUrl: endpoints.artifacts, accountId, namespace: "vibecloud", token: "cf_twin_token", permits: memoryPermitStore(), clock } } : {}),
+  })
+  const closeRunner = runnerServer === undefined ? Effect.void : promise(() => runnerServer.close())
+
+  effect function readMachineState<T>(ref: CellRef, area: string, key: InstanceKey) {
+    const db = openDatabase(dbPathFor(dir, ref))
+    const rows = db.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, key)
+    db.close()
+    const row = rows[0]
+    if (row === undefined) return undefined
+    return try Effect.try(() => JSON.parse(row.state) as T)
+  }
+
+  effect function stepMachine(ref: CellRef, moduleName: string, key: InstanceKey, events: ReadonlyArray<unknown>) {
+    const rt = try stack.cells.at(ref)
+    const db = openDatabase(dbPathFor(dir, ref))
+    const jobId = `e2e-${ids.make("IdemKey")}`
+    db.run(
+      "insert into outbox (id, kind, target, body, due, attempts) values (?, 'job', ?, '{}', 0, 0)",
+      jobId,
+      JSON.stringify({ module: moduleName, key, job: "e2e" }),
+    )
+    db.close()
+    try rt.command({ kind: "jobDone", job: jobId, events })
+    try stack.cells.settle()
+  }
+
+  effect function signUp(person: PersonId) {
+    const commands = { command: (ref: CellRef, command: Command) => effect { return try (try stack.cells.at(ref)).command(command) } }
+    try welcome(commands, clock, person)
+    try stack.cells.settle()
+    return spaceOf(person)
+  }
+
+  effect function apiTool(name: string, asToken: string, body: unknown, idem?: string) {
+    return try stack.fetchControl<{ readonly kind?: string; readonly value?: unknown; readonly why?: { readonly kind?: string; readonly url?: string } }>(
+      `/api/v1/tools/${encodeURIComponent(name)}`,
+      {
+        method: "POST",
+        body,
+        headers: {
+          authorization: `Bearer ${asToken}`,
+          ...(idem === undefined ? {} : { "idempotency-key": idem }),
+        },
+      },
+    )
+  }
+
+  effect function sweep() {
+    provide Cells = localCells({ at: stack.cells.at, settle: stack.cells.settle(), clock, credentials: stubCredentials }), ListsService = { store: lists }, ProviderInputs = { secrets, endpoints } {
+      try dispatchSweep("thirty_day_purge", try clock.now)
+    }
+    try stack.cells.settle()
+  }
+
+  const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: "cf_twin_token" }
+
+  return { stack, endpoints, dir, namespace, staffLog, forwarded, flags, lists, repos, settle, closeRunner, readMachineState, stepMachine, signUp, apiTool, sweep }
+}
+
+type FullStack = Effect.Success<ReturnType<typeof openFullStack>>
+
+effect function builtFromMain(env: FullStack, at: AppAt, runKey: string, page: string) {
+  try promise(async () => await putBundle({ bucket: `${env.stack.endpoints.r2}/vibecloud-cache`, token: "", namespace: env.stack.namespace }, runBundle(at, runKey), { commit: sha256Of(page).slice(0, 40), files: [{ path: "index.html", base64: btoa(page) }] }))
+}
+
+interface ChangeShape {
+  readonly screens: ReadonlyArray<{ readonly id?: number; readonly name: string; readonly html: string }>
+  readonly stories: ReadonlyArray<{ readonly id?: number; readonly title: string; readonly purpose: string; readonly behind: boolean; readonly steps: ReadonlyArray<{ readonly id?: number; readonly text: string; readonly elements: ReadonlyArray<string> }> }>
+  readonly comments?: ReadonlyArray<number>
+}
+
+function changeReply(summary: string, change: ChangeShape) {
+  return { kind: "tool_use", name: "change_design", input: { summary, removed: [], ...change } }
+}
+
+function keptChange(download: Download, edit: (html: string) => string): ChangeShape {
+  return {
+    screens: download.screens.map((s) => ({ id: s.id, name: s.name, html: edit(s.html) })),
+    stories: download.doc.stories.map((s) => ({ id: s.id, title: s.title, purpose: s.purpose, behind: s.behind, steps: s.steps.map((p) => ({ id: p.id, text: p.text, elements: p.links.map(String) })) })),
+  }
+}
+
+effect function scripted(env: FullStack, replies: ReadonlyArray<unknown>) {
+  try expectStatus(try promise(() => sendHttp("POST", `${env.endpoints.llm}/__twin/script`, { body: { reset: true, replies } })), 200, "the gateway twin took its script")
+}
+
+effect function valueOf<T>(env: FullStack, as: string, name: string, body: unknown) {
+  const answered = try env.apiTool(name, as, body)
+  try expectStatus(answered, 200, name)
+  return answered.json.value as T
+}
+
+effect function chatted(env: FullStack, as: string, at: { readonly org: string; readonly project: string }, input: Readonly<Record<string, unknown>>, replies: ReadonlyArray<unknown>) {
+  try scripted(env, replies)
+  try valueOf<Conversation>(env, as, "chat_send", { ...at, size: "Medium", text: "", ...input })
+  try env.stack.cells.settle()
+  const kept = try valueOf<Conversation>(env, as, "chat_readConversation", at)
+  return kept.done[kept.done.length - 1] as Turn
+}
+
+const shownTurn = (turn: Turn) => ({ phase: turn.phase, why: turn.why, revision: turn.revision, screens: turn.screens, stories: turn.stories })
+
+
+it.live(`Journey 1: First app checked and previewed — project create, 10-stage Boat checks of main, the app built from main published on Dispatch, and R2 cache (${j1Cite})`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const env = try openFullStack("j1")
+      const project = ids.make("ProjectId")
+      const owner = ids.make("PersonId")
+      const org = try env.signUp(owner)
+
+      const manifest = try env.stack.fetchControl<{ readonly tools: ReadonlyArray<{ readonly name: string }> }>("/api/v1/tools")
+      try same(manifest.status, 200)
+      try same(manifest.json.tools.map((t) => t.name).sort(), listedNames((try promise(() => generated())).tools))
+
+      const created = try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Yoga Studio", prompt: "Yoga class booking" })
+      try expectStatus(created, 200, "j1 projects_create")
+
+      const projRef: CellRef = { kind: "project", org, project }
+      const projRt = try env.stack.cells.at(projRef)
+      try pushBranch(env.repos, { org, project }, "main", { "index.html": "<h1>Yoga Studio</h1>" }, false)
+      try projRt.command({
+        kind: "outside",
+        type: "repo.pushed",
+        id: "j1-push-1",
+        body: { id: "j1-push-1", org, project, thread: "refs/heads/main", sha: "a".repeat(40), via: "edge" },
+      })
+      for (let round = 0; round < 15; round++) {
+        try env.stack.cells.settle()
+        const probe = try env.apiTool("checks_readChecks", `session:${owner}`, { org, project })
+        const probeRun = (probe.json.value as { readonly run?: { readonly result?: string } })?.run
+        if (probeRun?.result === "Passed" || probeRun?.result === "Failed") break
+      }
+
+      const checked = try env.apiTool("checks_readChecks", `session:${owner}`, { org, project })
+      try same(checked.status, 200)
+      const run = (checked.json.value as { readonly run: { readonly result: string; readonly position: number } }).run
+      try same(run.result, "Passed")
+      try same(run.position, 10)
+
+      const hosted = try env.apiTool("hosting_readHosting", `session:${owner}`, { org, project })
+      const app = (hosted.json.value as { readonly app: { readonly preview: number; readonly published: number } }).app
+      try same([app.preview, app.published], [1, 0])
+
+      const named = try env.apiTool("hosting_claimName", `session:${owner}`, { org, project, name: "yoga" })
+      try same((named.json.value as { readonly named: boolean }).named, true)
+      const privatePreview = try env.stack.fetchDispatch("yoga--preview.slop.tech", "/index.html")
+      try same(privatePreview.status, 403)
+      try expectStatus(try env.apiTool("hosting_publish", `session:${owner}`, { org, project }), 200, "j1 hosting_publish")
+      const publishedRes = try env.stack.fetchDispatch("yoga.slop.tech", "/index.html", {
+        headers: { cookie: "vc_session=secret; theme=dark", authorization: "Bearer vc_run_secret" },
+      })
+      try same(publishedRes.status, 200)
+      try same(publishedRes.text, "<h1>Yoga Studio</h1>")
+      try same(env.forwarded[0], { cookie: "theme=dark", auth: null })
+
+      const putCache = try env.stack.fetchCache<{ readonly stored: boolean }>("/v8/artifacts/hash-j1", {
+        method: "PUT",
+        raw: "compiled-artifact-j1",
+        headers: { "x-vc-org": org },
+      })
+      try same(putCache.status, 201)
+      const getCache = try env.stack.fetchCache("/v8/artifacts/hash-j1", { headers: { "x-vc-org": org } })
+      try same(getCache.status, 200)
+      try same(getCache.text, "compiled-artifact-j1")
+      const crossOrg = try env.stack.fetchCache("/v8/artifacts/hash-j1", { headers: { "x-vc-org": ids.make("OrgId") } })
+      try same(crossOrg.status, 404)
+      try env.stack.close()
+    }
+  },
+)
+
+it.live(`Journey 2: First app in the browser — prompt project, checked versions become the preview, publish, publish again and go back (${j2Cite})`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const env = try openFullStack("j2")
+      const project = ids.make("ProjectId")
+      const owner = ids.make("PersonId")
+      const org = try env.signUp(owner)
+
+      const mine = effect {
+        const listed = try env.stack.fetchControl<{ readonly items: ReadonlyArray<Record<string, unknown>> }>("/api/v1/lists/mine", { headers: { authorization: `Bearer session:${owner}` } })
+        return listed.json.items.map(({ project: at, name, state, access }) => ({ at, name, state, access }))
+      }
+      env.flags.settling = false
+      const created = try env.apiTool("projects_create", `session:${owner}`, {
+        org, project, origin: "Prompted", name: "Kayak Rental", prompt: "Kayak rental with deposits",
+      })
+      try same(created.status, 200)
+      try (try env.stack.cells.at({ kind: "project", org, project })).pump
+      try same((try mine).map(({ at, state, access }) => ({ at, state, access })), [{ at: project, state: "Provisioning", access: "Owner" }])
+      env.flags.settling = true
+      try env.stack.cells.settle()
+      try same((try mine).map(({ at, state, access }) => ({ at, state, access })), [{ at: project, state: "Active", access: "Owner" }])
+      try same((try env.apiTool("projects_rename", `session:${owner}`, { org, project, newName: "Kayak Hire" })).status, 200)
+      try same(try mine, [{ at: project, name: "Kayak Hire", state: "Active", access: "Owner" }])
+
+      const projRef: CellRef = { kind: "project", org, project }
+      const projRt = try env.stack.cells.at(projRef)
+      const read = effect {
+        const res = try env.apiTool("hosting_readHosting", `session:${owner}`, { org, project })
+        const app = (res.json.value as { readonly app: { readonly preview: number; readonly published: number; readonly previous: number } }).app
+        return [app.preview, app.published, app.previous]
+      }
+      const passMain = (seq: number) => effect {
+        try builtFromMain(env, { org, project }, `main-${seq}`, `<h1>Kayak Hire version ${seq}</h1>`)
+        try projRt.command({ kind: "signal", signal: wireSignal(projRef, projRef, "" as InstanceKey, "checksPassMainHosting", { runKey: `main-${seq}`, billed: 0, reused: 0 }, seq) })
+        try env.stack.cells.settle()
+      }
+
+      const native = (body: NativeRequest, as = owner) => env.stack.fetchControl<NativeResponse>("/api/v1/native", {
+        method: "POST", body, headers: { authorization: "Bearer session:" + as, "idempotency-key": ids.make("IdemKey") },
+      })
+      const details = (body: NativeRequest) => effect {
+        const response = try native(body)
+        try expectStatus(response, 200, "native " + body.action)
+        if (!("job" in response.json)) return try die(new Error("no build returned"))
+        return response.json
+      }
+      const runner = (action: string, body: unknown) => env.stack.fetchTwin("runners", "/__control/" + action, { method: "POST", body })
+      try expectStatus(try runner("tokens", { token: "runners_twin_e2e_key" }), 201, "signing host")
+      try passMain(1)
+      const draft = { org, project, target: "android", appId: "tech.slop.kayak", action: "build", version: 1 } as const
+      try expectStatus(try native(draft, ids.make("PersonId")), 403, "native owner access")
+      const initial = (try details(draft)).job
+      const selected = (job: NativeJob) => ({ ...draft, target: job.target, ref: job.ref, jobId: job.id })
+      try same(initial.ref, sha256Of("<h1>Kayak Hire version 1</h1>").slice(0, 40))
+      try expectStatus(try runner("advance", { id: initial.id, to: "failed" }), 200, "signing failure")
+      const retry = { ...selected(initial), action: "retry" } as const
+      const retried = (try details(retry)).job
+      try check(retried.id !== initial.id, "Retry should start a new build")
+      try same((try details(retry)).job.id, retried.id)
+      const destinations = [
+        ["android", ".apk", ".aab", "PlayClosedTesting"], ["ios", ".app.zip", ".ipa", "TestFlightExternal"],
+        ["macos", ".dmg", ".pkg", "MacAppStore"], ["windows", ".msi", ".msix", "MicrosoftStore"],
+        ["linux", ".AppImage", ".snap", "SnapCandidate"],
+      ] as const
+      for (const [target, previewFile, storeFile, track] of destinations) {
+        const started = target === "android" ? retried : (try details({ ...draft, target })).job
+        try expectStatus(try runner("advance", { id: started.id, to: "succeeded" }), 200, "finish " + target)
+        const choice = selected(started)
+        const ready = (try details({ ...choice, action: "refresh" })).job
+        const preview = ready.artifacts.find((item) => item.name.endsWith(previewFile))
+        const store = ready.artifacts.find((item) => item.name.endsWith(storeFile))
+        if (!preview || !store) return try die(new Error("missing " + target + " package"))
+        const session = (try details({ ...choice, action: "preview", checksum: preview.sha256 })).job.preview
+        if (!session) return try die(new Error("missing device preview"))
+        try same(session.artifactUrl, preview.url)
+        const history = try native({ org, project, target, action: "history" })
+        try expectStatus(history, 200, "find prior builds")
+        if (!("jobs" in history.json)) return try die(new Error("no build history"))
+        try same(history.json.jobs.map((item) => item.id), target === "android" ? [retried.id, initial.id] : [started.id])
+        try same(history.json.jobs[0]?.preview?.id, session.id)
+        const stop = { ...choice, action: "stop", sessionId: session.id } as const
+        if (target === "android") try expectStatus(try native({ ...stop, jobId: initial.id }), 409, "stop only this job's session")
+        try same((try details(stop)).job.preview, undefined)
+        if (target !== "android" && target !== "ios") {
+          const downloaded = try native({ ...choice, action: "download", checksum: preview.sha256 })
+          try expectStatus(downloaded, 200, "download " + target)
+          try same(sha256Of(downloaded.bytes), preview.sha256)
+        }
+        const submit = { ...choice, action: "submit", track, checksum: store.sha256 } as const
+        try expectStatus(try native({ ...submit, checksum: preview.sha256 }), 409, "cannot submit the preview")
+        const receipt = (try details(submit)).receipts?.[0]
+        if (!receipt) return try die(new Error("missing store receipt"))
+        try same([receipt.track, receipt.status], [track, "submitted"])
+        try same((try details(submit)).receipts, [receipt])
+        if (target === "android") {
+          try expectStatus(try runner("review", { id: receipt.id, status: "rejected", reason: "Listing incomplete" }), 200, "listing rejected")
+          const corrected = { ...submit, rejected: receipt.id }
+          const next = (try details(corrected)).receipts?.[0]
+          if (!next || next.id === receipt.id) return try die(new Error("missing resubmission"))
+          try expectStatus(try native(corrected), 409, "stale rejection must not resubmit")
+          try expectStatus(try runner("review", { id: next.id, status: "released" }), 200, "release confirmed")
+        }
+      }
+      try expectStatus(try env.apiTool("hosting_publish", `session:${owner}`, { org, project }), 200, "j2 first publish")
+      try same(try read, [1, 1, 0])
+      try passMain(2)
+      try same(try read, [2, 1, 0])
+      try expectStatus(try native(draft), 403, "superseded preview")
+      const older = try details({ ...selected(retried), action: "refresh" })
+      try same(older.receipts?.map((item) => item.status), ["released", "rejected"])
+      try expectStatus(try env.apiTool("hosting_publish", `session:${owner}`, { org, project }), 200, "j2 second publish")
+      try same(try read, [2, 2, 1])
+      try expectStatus(try env.apiTool("hosting_goBack", `session:${owner}`, { org, project }), 200, "j2 go back")
+      try same(try read, [2, 1, 0])
+      try env.stack.close()
+    }
+  },
+)
+
+it.live(`Give a goal and let it run (${j7Cite})`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const env = try openFullStack("j7")
+      const project = ids.make("ProjectId")
+      const owner = ids.make("PersonId")
+      const org = try env.signUp(owner)
+      try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Tide Tables", prompt: "Tide tables for the harbour" }), 200, "j7 projects_create")
+      const projRt = try env.stack.cells.at({ kind: "project", org, project })
+      let base = { org, project, goal: "build-1" }
+      const goal = effect {
+        const read = try env.apiTool("swarm_readGoal", `session:${owner}`, base)
+        return read.json.value as Goal
+      }
+      const stages = (g: Goal) => g.numbers.map((task) => g.tasks[task]?.stage)
+      const settleUntil = (done: (g: Goal) => boolean) => effect {
+        for (let round = 0; round < 40; round++) {
+          try env.stack.cells.settle()
+          const now = try goal
+          if (done(now)) return now
+        }
+        return try goal
+      }
+      const asRun = (task: number, g: Goal, tool: string, input: Record<string, unknown> = {}) =>
+        env.apiTool(tool, `run:${org}:${project}:${g.tasks[task]?.container ?? ""}`, { ...base, task, ...input })
+      const handIn = (task: number, g: Goal) => effect {
+        try pushBranch(env.repos, { org, project }, `task/${base.goal}/${task}`, { [`task-${task}.txt`]: `task ${task}\n` }, false)
+        try expectStatus(try asRun(task, g, "swarm_report", { activity: "Testing" }), 200, `j7 report ${task}`)
+        try expectStatus(try asRun(task, g, "swarm_handIn"), 200, `j7 handIn ${task}`)
+      }
+      const boat = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_twin_e2e_key" }, env.endpoints))
+      const taskSandboxes = BoatProvider.use((b) => b.listSandboxes({ role: "task", project }))
+        |> Effect.provide(%, boat)
+        |> Effect.map(%, (all) => all.map((s) => s.labels?.container ?? "").sort())
+
+      const projRef: CellRef = { kind: "project", org, project }
+      let sent = 0
+      const toGoal = (wire: string, msg: unknown) => effect {
+        sent += 1
+        try projRt.command({ kind: "signal", signal: wireSignal(projRef, projRef, base.goal as InstanceKey, wire, msg, 700 + sent) })
+      }
+      const plan = (needs: ReadonlyArray<ReadonlyArray<number>>) => effect {
+        for (const each of needs) try toGoal("buildsOpenSwarm", { needs: each })
+        try toGoal("buildsRunSwarm", {})
+      }
+
+      try plan([[], []])
+      const planned = try settleUntil((g) => stages(g).every((stage) => stage === "Working"))
+      try same([planned.phase, stages(planned)], ["Running", ["Working", "Working"]])
+      const containers = planned.numbers.map((task) => planned.tasks[task]?.container ?? "")
+      try same(try taskSandboxes, [...containers].sort())
+
+      try handIn(0, planned)
+      const first = try settleUntil((g) => g.tasks[0]?.stage === "Merged")
+      try same(stages(first), ["Merged", "Working"])
+
+      try expectStatus(try env.stack.fetchTwin("boat", "/__twin/fail", { method: "POST", body: { route: "/commands", status: 403, times: 1 } }), 200, "j7 a check Boat refuses to run is cut off")
+      try handIn(1, first)
+      const repaired = try settleUntil((g) => g.tasks[1]?.repairs === 1 && g.tasks[1]?.stage === "Working")
+      try same([stages(repaired), repaired.tasks[1]?.container], [["Merged", "Working"], containers[1]])
+
+      try handIn(1, repaired)
+      const finished = try settleUntil((g) => g.phase === "Done")
+      try same(
+        [finished.phase, finished.checked, stages(finished), finished.numbers.map((task) => finished.tasks[task]?.repairs ?? 0).reduce((a, b) => a + b, 0)],
+        ["Done", true, ["Merged", "Merged"], 1],
+      )
+      const hosted = try env.apiTool("hosting_readHosting", `session:${owner}`, { org, project })
+      try check((hosted.json.value as { readonly app: { readonly preview: number } }).app.preview >= 1, "the merged goal's checked main becomes the preview")
+      try same([try onMain(env.repos, { org, project }, "task-0.txt"), try onMain(env.repos, { org, project }, "task-1.txt")], ["task 0\n", "task 1\n"])
+      try env.stack.cells.settle()
+      try same(try taskSandboxes, [])
+
+      base = { org, project, goal: "build-2" }
+      try plan([[], []])
+      const again = try settleUntil((g) => stages(g).every((stage) => stage === "Working"))
+      try same(try taskSandboxes, again.numbers.map((task) => again.tasks[task]?.container ?? "").sort())
+      try toGoal("buildsStopSwarm", {})
+      const stopped = try settleUntil((g) => stages(g).every((stage) => stage === "Ended"))
+      try env.stack.cells.settle()
+      try same([stopped.phase, stages(stopped), try taskSandboxes], ["Stopped", ["Ended", "Ended"], []])
+      try env.stack.close()
+    }
+  },
+)
+
+const buildsCite = `spec/builds/index.md, "Story: Create the app"`
+const stopCite = `spec/builds/index.md, "Story: Stop a build"`
+
+interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
+
+it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const twins = try Twins
+      const beforeAsk: BeforeAsk = { run: undefined }
+      const gateway = try promise(() => startWorkerHttpServer(makeGatewayProxy(twins.endpoints.llm.replace(/\/+$/, ""), beforeAsk)))
+      provide Twins = { ...twins, endpoints: { ...twins.endpoints, llm: gateway.url } } {
+        const env = try openFullStack("builds", true)
+        const owner = ids.make("PersonId")
+        const org = try env.signUp(owner)
+        const project = ids.make("ProjectId")
+        const as = `session:${owner}`
+        const at = { org, project }
+        const projRef: CellRef = { kind: "project", org, project }
+        const address = `${owner}@tables.test`
+        const read = <T>(name: string, body: unknown) => valueOf<T>(env, as, name, body)
+        const calls = effect { return (try read<AccountView>("billing_readAccount", { person: owner })).calls }
+        const shown = effect { return try read<BuildView>("builds_readBuild", at) }
+        const traced = (trace: string) => effect {
+          const db = openDatabase(dbPathFor(env.dir, projRef))
+          const rows = db.rows<{ readonly state: string }>("select state from machine where area = 'models'")
+          db.close()
+          const seen = try Effect.try(() => rows.map((row) => JSON.parse(row.state) as CallSeen))
+          return seen.filter((call) => call.trace === trace).map((call) => `${call.origin} ${call.whose === owner ? "the person" : call.whose} ${call.phase}`).sort()
+        }
+        const moves = (number: number) => effect {
+          const db = openDatabase(dbPathFor(env.dir, projRef))
+          const rows = db.rows<{ readonly event: string }>("select event from log where area = 'builds' order by rowid")
+          db.close()
+          const events = try Effect.try(() => rows.map((row) => JSON.parse(row.event) as { readonly type: string; readonly number?: number; readonly task?: number; readonly progress?: string }))
+          return events.filter((event) => event.type === "move" && event.number === number).map((event) => `${event.task} ${event.progress}`)
+        }
+        const kept = effect {
+          const state = try env.readMachineState<BuildView["builds"]>(projRef, "builds", "builds" as InstanceKey)
+          return { builds: state ?? (try shown).builds, outOfDate: false } satisfies BuildView
+        }
+        const until = (done: (view: BuildView) => boolean) => effect {
+          for (let round = 0; round < 1200; round++) {
+            try env.settle
+            const now = try kept
+            if (done(now)) return now
+            try sleep("250 millis")
+          }
+          return try kept
+        }
+        const builtUntil = (number: number) => effect {
+          try until((now) => now.builds.current.number === number && !["Planning", "Building", "Checking"].includes(now.builds.current.stage))
+          return try shown
+        }
+        const containersOf = (goal: string) => effect {
+          const state = try env.readMachineState<Goal>(projRef, "swarm", goal as InstanceKey)
+          return state === undefined ? [] : state.numbers.map((task) => state.tasks[task]?.container ?? "")
+        }
+        const boat = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_twin_e2e_key" }, env.endpoints))
+        const taskSandboxes = BoatProvider.use((b) => b.listSandboxes({ role: "task", project }))
+          |> Effect.provide(%, boat)
+          |> Effect.map(%, (all) => all.map((sandbox) => sandbox.labels?.container ?? "").sort())
+        const goalEnded = (goal: string) => effect {
+          for (let round = 0; round < 400; round++) {
+            try env.settle
+            const state = try env.readMachineState<Goal>(projRef, "swarm", goal as InstanceKey)
+            const left = try taskSandboxes
+            if (state !== undefined && state.phase === "Stopped" && left.length === 0) return [state.phase, left]
+            try sleep("250 millis")
+          }
+          const state = try env.readMachineState<Goal>(projRef, "swarm", goal as InstanceKey)
+          return [state?.phase ?? "", try taskSandboxes]
+        }
+        const mails = effect {
+          const inbox = try promise(() => sendHttp<{ readonly messages?: ReadonlyArray<{ readonly subject: string }> }>("GET", `${env.endpoints.email}/__twin/messages?to=${encodeURIComponent(address)}`, { namespace: env.namespace }))
+          return (inbox.json.messages ?? []).map((message) => message.subject)
+        }
+        const gate = { open: (): void => undefined }
+        const held = () => new Promise<unknown>((resolve) => {
+          gate.open = () => resolve(undefined)
+        })
+        const viewOf = (view: BuildView) => {
+          const b = view.builds.current
+          return {
+            stage: b.stage, why: b.why, kind: b.kind, asked: b.asked, repaired: b.repaired,
+            steps: Object.values(b.steps).map((step) => [step.title, step.state]),
+            rules: b.rules.map((rule) => [rule.story, rule.text, rule.quint !== "", rule.proves, rule.state]),
+            outOfDate: view.outOfDate,
+          }
+        }
+        const helper = (path: string, content: string, said: string) => [
+          { kind: "tool_use", name: "write_file", input: { path, content } },
+          { kind: "text", text: said },
+        ]
+        const rule = (text: string, proves: boolean) => ({ text, quint: `pure def ${proves ? "alwaysKept" : "sometimesDone"}(s: State): bool = true`, proves })
+        try expectStatus(try promise(() => sendHttp("POST", `${env.endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxBinPath(new URL("../../box/bin", import.meta.url)) } } })), 200, "the box runs slop.tech's runner")
+
+        try scripted(env, [changeReply("Made a booking screen and a bookings screen, with a story each.", {
+          screens: [
+            { name: "Home", html: `<main data-el="home"><h1 data-el="title">Tables</h1><button data-el="book">Book a table</button></main>` },
+            { name: "Bookings", html: `<main data-el="list"><h1>My bookings</h1><button data-el="cancel">Cancel my booking</button></main>` },
+          ],
+          stories: [
+            { title: "Book a table", purpose: "As a guest I want to book a table so that I have a seat", behind: false, steps: [{ text: "Press Book a table", elements: ["book"] }] },
+            { title: "Cancel a booking", purpose: "As a guest I want to cancel my booking so that the table is free again", behind: false, steps: [{ text: "Press Cancel my booking", elements: ["cancel"] }] },
+          ],
+        })])
+        try expectStatus(try env.apiTool("projects_create", as, { ...at, origin: "Prompted", name: "Tables", prompt: "A table booking app" }), 200, "builds projects_create")
+        try env.settle
+        const design = try read<Download>("design_download", at)
+        const [book = 0, cancel = 0] = design.doc.stories.map((story) => story.id)
+        const cancelButton = design.doc.stories[1]?.steps[0]?.links[0] ?? 0
+        const beforeBuild = try shown
+
+        const unnamed = (try env.apiTool("builds_create", as, at)).status
+        try expectStatus(try env.apiTool("hosting_claimName", as, { ...at, name: "tables" }), 200, "the app is named")
+        try env.settle
+        const named = (try shown).builds.app
+        const forgotten = openDatabase(dbPathFor(env.dir, projRef))
+        forgotten.run("delete from machine where area = 'builds'")
+        forgotten.close()
+        const unknownName = [(try shown).builds.app, (try env.apiTool("builds_create", as, at)).status]
+        const claimedAgain = (try env.apiTool("hosting_claimName", as, { ...at, name: "tables" })).status
+        try env.settle
+        const learned = (try shown).builds.app
+
+        const freeCalls = try calls
+        try read<unknown>("builds_create", at)
+        try env.settle
+        const onFree = [viewOf(try shown), try calls, try traced("build-1")]
+
+        const customer = try promise(() => sendHttp<{ readonly id: string }>("POST", `${env.endpoints.stripe}/v1/customers`, {
+          namespace: env.namespace,
+          raw: `email=${encodeURIComponent(address)}&name=Ada`,
+          headers: { authorization: "Bearer sk_test_twin", "content-type": "application/x-www-form-urlencoded" },
+        }))
+        const monthStart = Math.floor(env.stack.clockNow() / 1000)
+        const subscription = { id: "sub_tables", customer: customer.json.id, status: "active", metadata: { person: owner }, items: { data: [{ current_period_start: monthStart, current_period_end: monthStart + 30 * 86400, price: { product: "slop_p20" } }] } }
+        const paid = JSON.stringify({ id: "evt_tables_created", type: "customer.subscription.created", api_version: stripeApiVersion, data: { object: subscription } })
+        const signature = try Effect.promise(() => signStripePayload("whsec_stripe_twin", monthStart, paid))
+        try expectStatus(try env.stack.deliverWebhook("stripe", paid, { "stripe-signature": signature }), 200, "the plan is paid")
+        try env.settle
+        const paidCalls = try calls
+
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: book, needs: [], brief: "Make booking a table work.", rules: [rule("Two bookings never take the same table at the same time", true)] },
+            { story: cancel, needs: [3], brief: "Make cancelling a booking work.", rules: [rule("A booking can be cancelled", false)] },
+          ] } },
+        ])
+        try read<unknown>("builds_create", at)
+        const unplanned = try builtUntil(2)
+        try env.settle
+        const unplannedCalls = try calls
+        const unplannedTrace = try traced("build-2")
+        const unplannedGoal = try env.readMachineState<Goal>(projRef, "swarm", "build-2" as InstanceKey)
+        const failedMails = try mails
+
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: book, needs: [], brief: "Make booking a table work.", rules: [rule("Two bookings never take the same table at the same time", true)] },
+            { story: cancel, needs: [0], brief: "Make cancelling a booking work.", rules: [rule("A booking can be cancelled", false)] },
+          ] } },
+          ...helper("book.txt", "book\n", "Booking works."),
+          ...helper("book.txt", "book a table\n", "Booking works now."),
+          ...helper("cancel.txt", "cancel\n", "Cancelling works."),
+        ])
+        beforeAsk.skip = 2
+        beforeAsk.run = () => sendHttp("POST", `${env.endpoints.boat}/__twin/fail`, { namespace: env.namespace, body: { route: "/commands", status: 403, times: 1 } })
+        try read<unknown>("builds_create", at)
+        const holding = try calls
+        const working = try until((now) => now.builds.current.number === 3 && Object.values(now.builds.current.steps).some((step) => step.state === "Working"))
+        const [firstHelper = ""] = try containersOf("build-3")
+        const asOther = (try env.apiTool("builds_readBrief", `run:${org}:${project}:${ids.make("ContainerId")}`, { ...at, goal: "build-3", task: 0 })).status
+        const asHolder = (try env.apiTool("builds_readBrief", `run:${org}:${project}:${firstHelper}`, { ...at, goal: "build-3", task: 0 })).json.value
+        const created = try builtUntil(3)
+        try env.settle
+        const builtMain = [try onMain(env.repos, at, "book.txt"), try onMain(env.repos, at, "cancel.txt")]
+        try expectStatus(try env.apiTool("review_choose", as, { ...at, part: "AppPreview", audience: "Anyone" }), 200, "the preview is opened to anyone")
+        try env.settle
+        const previewed = effect {
+          const opened = [try env.stack.fetchDispatch("tables--preview.slop.tech", "/book.txt"), try env.stack.fetchDispatch("tables--preview.slop.tech", "/cancel.txt")]
+          return opened.map((answer) => `${answer.status} ${answer.text}`)
+        }
+        const createdPreview = try previewed
+        const createdCalls = try calls
+        const createdTrace = try traced("build-3")
+        const createdMoves = try moves(3)
+        const readyMails = try mails
+
+        try read<unknown>("design_editText", { ...at, element: cancelButton, words: "Cancel this booking" })
+        const changed = (try shown).outOfDate
+        try read<unknown>("design_undo", at)
+        const undone = (try shown).outOfDate
+        try read<unknown>("design_redo", at)
+        const redone = (try shown).outOfDate
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: cancel, needs: [], brief: "Cancelling now says Cancel this booking.", rules: [rule("A booking can be cancelled", false)] },
+          ] } },
+          ...helper("cancel.txt", "cancel this booking\n", "Cancelling says so now."),
+        ])
+        try read<unknown>("builds_update", at)
+        const updated = try builtUntil(4)
+        const updatedCalls = try calls
+        const updatedPreview = try previewed
+        const updatedTrace = try traced("build-4")
+
+        try read<unknown>("design_deleteStory", { ...at, story: cancel })
+        const storyTakenOut = (try shown).outOfDate
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: 0, needs: [], brief: "Cancelling a booking was taken out of the design: take it out of the app.", rules: [] },
+          ] } },
+          ...helper("cancel.txt", "", "Cancelling is gone."),
+        ])
+        try read<unknown>("builds_update", at)
+        const trimmed = try builtUntil(5)
+        const trimmedCalls = try calls
+        const [trimmedHelper = ""] = try containersOf("build-5")
+        const trimmedBrief = (try env.apiTool("builds_readBrief", `run:${org}:${project}:${trimmedHelper}`, { ...at, goal: "build-5", task: 0 })).json.value
+
+        try read<unknown>("design_editText", { ...at, element: cancelButton, words: "Cancel" })
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: 0, needs: [], brief: "The bookings screen's button now says Cancel.", rules: [] },
+          ] } },
+          ...helper("bookings.txt", "cancel\n", "The button says Cancel."),
+        ])
+        try expectStatus(try env.stack.fetchTwin("cloudflare", "/__twin/fail", { method: "POST", body: { route: "-preview", status: 403, times: 1 } }), 200, "hosting refuses the preview upload")
+        try read<unknown>("builds_update", at)
+        try until((now) => now.builds.current.number === 6 && now.builds.current.merged && now.builds.current.stage === "Checking")
+        try env.stack.advanceClock(1000)
+        const awaiting = try until((now) => now.builds.current.number === 6 && now.builds.current.waited > 0)
+        const stopWhileFinishing = (try env.apiTool("builds_stop", as, at)).status
+        try env.stack.advanceClock(31 * 60_000)
+        const expired = try until((now) => now.builds.current.number === 6 && now.builds.current.stage !== "Checking")
+        try env.settle
+        const expiredCalls = try calls
+        const expiredMails = try mails
+        const expiredMain = try onMain(env.repos, at, "bookings.txt")
+
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: 0, needs: [], brief: "The bookings screen's button now says Cancel now.", rules: [] },
+          ] } },
+          ...helper("bookings.txt", "cancel now\n", "The button says Cancel now."),
+          ...helper("bookings.txt", "cancel now\n", "The button says Cancel now."),
+          ...helper("bookings.txt", "cancel now\n", "The button says Cancel now."),
+        ])
+        try expectStatus(try env.stack.fetchTwin("boat", "/__twin/fail", { method: "POST", body: { route: "/commands", status: 403, times: 3, named: "merge-" } }), 200, "Boat refuses every merge")
+        try read<unknown>("builds_update", at)
+        const unmerged = try builtUntil(7)
+        try env.settle
+        const unmergedCalls = try calls
+        const unmergedMain = try onMain(env.repos, at, "bookings.txt")
+        const unmergedGoal = try env.readMachineState<Goal>(projRef, "swarm", "build-7" as InstanceKey)
+        const staffFailures = try env.stack.fetchControl<{ readonly items: ReadonlyArray<{ readonly project: string; readonly trace: string; readonly why: string; readonly who: string }> }>("/api/v1/lists/failures", { headers: { authorization: `Bearer staff:${ids.make("PersonId")}` } })
+        const failuresForOwner = (try env.stack.fetchControl("/api/v1/lists/failures", { headers: { authorization: `Bearer ${as}` } })).status
+
+        const previewBefore = try previewed
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: 0, needs: [], brief: "Booking says Book in two.", rules: [] },
+            { story: 0, needs: [0], brief: "The bookings screen says so too.", rules: [] },
+          ] } },
+          ...helper("book.txt", "book in two\n", "Booking says Book in two."),
+          ...helper("bookings.txt", "book in two\n", "The bookings screen says so."),
+          ...helper("bookings.txt", "book in two\n", "The bookings screen says so."),
+          ...helper("bookings.txt", "book in two\n", "The bookings screen says so."),
+        ])
+        try expectStatus(try env.stack.fetchTwin("boat", "/__twin/fail", { method: "POST", body: { route: "/sandboxes", status: 403, times: 3, named: "chk-build-8task-1-" } }), 200, "Boat refuses every check of the second step")
+        try read<unknown>("builds_update", at)
+        const halfBuilt = try builtUntil(8)
+        try env.settle
+        const halfBuiltGoal = try env.readMachineState<Goal>(projRef, "swarm", "build-8" as InstanceKey)
+        const halfBuiltOutcome = [viewOf(halfBuilt).stage, try calls, try onMain(env.repos, at, "book.txt"), halfBuiltGoal?.phase, halfBuiltGoal?.tasks[0]?.stage, try previewed]
+
+        try scripted(env, [
+          { kind: "tool_use", name: "plan_app", input: { steps: [
+            { story: 0, needs: [], brief: "Booking says Book in three.", rules: [] },
+          ] } },
+          ...helper("book.txt", "book in three\n", "Booking says Book in three."),
+        ])
+        try expectStatus(try env.stack.fetchTwin("boat", "/__twin/fail", { method: "POST", body: { route: "/sandboxes", status: 503, times: 1, named: "chk-build-9main-0" } }), 200, "Boat has no machine for the checks on the result yet")
+        try read<unknown>("builds_update", at)
+        try until((now) => now.builds.current.number === 9 && now.builds.current.stage === "Checking")
+        try read<unknown>("builds_stop", at)
+        try env.settle
+        try env.stack.advanceClock(60_000)
+        try env.settle
+        const stoppedResult = try env.readMachineState<{ readonly result: string }>(projRef, "checks", "build-9/main-0" as InstanceKey)
+        const stoppedChecking = [viewOf(try shown).stage, try calls, try onMain(env.repos, at, "book.txt"), stoppedResult?.result, try previewed]
+
+        try read<unknown>("design_editText", { ...at, element: design.doc.stories[0]?.steps[0]?.links[0] ?? 0, words: "Book now" })
+        env.flags.settling = false
+        try read<unknown>("builds_update", at)
+        try read<unknown>("builds_stop", at)
+        env.flags.settling = true
+        try env.settle
+        const stopped = [viewOf(try shown), try calls, try traced("build-10")]
+
+        const blocked = (number: number) => effect {
+          try scripted(env, [
+            { kind: "tool_use", name: "plan_app", input: { steps: [
+              { story: book, needs: [], brief: "Booking now says Book now.", rules: [rule("Two bookings never take the same table at the same time", true)] },
+            ] } },
+            ...helper("book.txt", "book now\n", "Booking says so now."),
+          ])
+          beforeAsk.skip = 1
+          beforeAsk.run = held
+          try read<unknown>("builds_update", at)
+          return try until((now) => now.builds.current.number === number && Object.values(now.builds.current.steps).some((step) => step.state === "Working"))
+        }
+        const whileBuilding = try blocked(11)
+        try read<unknown>("builds_stop", at)
+        try env.settle
+        const stoppedBuilding = [viewOf(try shown).stage, try calls]
+        gate.open()
+        const stoppedGoal = try goalEnded("build-11")
+
+        const beforeDelete = try blocked(12)
+        try expectStatus(try env.apiTool("projects_remove", as, at), 200, "the project is deleted mid-build")
+        try env.settle
+        const deleted = [(try kept).builds.current.stage, try calls]
+        gate.open()
+        const deletedGoal = try goalEnded("build-12")
+
+        const used: Array<string> = []
+        for (const goal of ["build-3", "build-4", "build-5", "build-6", "build-7", "build-8", "build-9", "build-11", "build-12"]) used.push(...(try containersOf(goal)))
+        dropWorkspaces(used)
+        try env.closeRunner
+        try promise(() => gateway.close())
+        try env.stack.close()
+
+        const bookRule = [book, "Two bookings never take the same table at the same time", true, true]
+        const cancelRule = [cancel, "A booking can be cancelled", true, false]
+        try same([beforeBuild.outOfDate, beforeBuild.builds.current.stage, unnamed, named, unknownName, claimedAgain, learned], [false, "NotStarted", 409, "tables", ["", 409], 200, "tables"])
+        try same(onFree, [{ stage: "Refused", why: "NotOnPlan", kind: "Create", asked: [book, cancel], repaired: false, steps: [], rules: [], outOfDate: false }, freeCalls, []])
+        try same([viewOf(unplanned), unplannedCalls, unplannedTrace, unplannedGoal?.count ?? 0, failedMails], [
+          { stage: "Failed", why: "Unplanned", kind: "Create", asked: [book, cancel], repaired: false, steps: [], rules: [], outOfDate: false },
+          paidCalls, ["BuildPlan the person Answered"], 0, ["Your app could not be built"],
+        ])
+        try same([holding, working.builds.current.stage], [paidCalls - 25, "Building"])
+        try same([asOther, (asHolder as string).startsWith("Make booking a table work.")], [403, true])
+        try same(viewOf(created), {
+          stage: "PreviewReady", why: "NoReason", kind: "Create", asked: [book, cancel], repaired: true,
+          steps: [["Book a table", "Done"], ["Cancel a booking", "Done"]],
+          rules: [[...bookRule, "Proved"], [...cancelRule, "Tested"]],
+          outOfDate: false,
+        })
+        try same([createdCalls, createdTrace, readyMails, builtMain], [paidCalls - 25, ["BuildPlan the person Answered", ...Array.from({ length: 6 }, () => "Run the person Answered")], ["Your app could not be built", "Your app is ready"], ["book a table\n", "cancel\n"]])
+        try check(createdMoves.indexOf("0 Repairing") > createdMoves.indexOf("0 Working") && createdMoves.lastIndexOf("0 Done") > createdMoves.indexOf("0 Repairing"), `the first step is tidied up and then done: ${createdMoves.join(", ")}`)
+        try same([changed, undone, redone], [true, false, true])
+        try same(viewOf(updated), {
+          stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [cancel], repaired: false,
+          steps: [["Cancel a booking", "Done"]],
+          rules: [[...cancelRule, "Tested"]],
+          outOfDate: false,
+        })
+        try same([updated.builds.rules.map((r) => [r.story, r.state]), trimmed.builds.rules.map((r) => [r.story, r.state])], [[[cancel, "Tested"], [book, "Proved"]], [[book, "Proved"]]])
+        try same([updatedCalls, updatedTrace], [paidCalls - 30, ["BuildPlan the person Answered", "Run the person Answered", "Run the person Answered"]])
+        try same([createdPreview, updatedPreview], [["200 book a table\n", "200 cancel\n"], ["200 book a table\n", "200 cancel this booking\n"]])
+        try same([storyTakenOut, viewOf(trimmed), trimmedCalls, trimmedBrief], [true, { stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [], repaired: false, steps: [["", "Done"]], rules: [], outOfDate: false }, paidCalls - 35, "Cancelling a booking was taken out of the design: take it out of the app."])
+        try same([staffFailures.status, staffFailures.json.items.map((row) => [row.project, row.trace, row.why, row.who]), failuresForOwner], [200, [[project, "build-7", "Broken", owner], [project, "build-6", "Broken", owner], [project, "build-2", "Unplanned", owner]], 403])
+        try same([awaiting.builds.current.stage, awaiting.builds.current.merged, stopWhileFinishing, viewOf(expired).stage, viewOf(expired).why, expiredCalls, expiredMails.filter((subject) => subject === "Your app could not be built").length, expiredMain], ["Checking", true, 409, "Failed", "Broken", paidCalls - 35, 2, "cancel\n"])
+        try same([viewOf(unmerged).stage, viewOf(unmerged).why, unmergedCalls, unmergedMain, unmergedGoal?.phase, unmergedGoal?.tasks[0]?.repairs], ["Failed", "Broken", paidCalls - 35, "cancel\n", "Failed", 2])
+        try same(halfBuiltOutcome, ["Failed", paidCalls - 35, "book in two\n", "Failed", "Merged", previewBefore])
+        try same(stoppedChecking, ["Stopped", paidCalls - 35, "book in three\n", "Cancelled", previewBefore])
+        try same(stopped, [{ stage: "Stopped", why: "NoReason", kind: "Update", asked: [book], repaired: false, steps: [], rules: [], outOfDate: true }, paidCalls - 35, []])
+        try same([whileBuilding.builds.current.stage, stoppedBuilding, stoppedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])
+        try same([beforeDelete.builds.current.stage, deleted, deletedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])
+      }
+    }
+  },
+  600_000,
+)
+
+interface DomainView {
+  readonly standing: string
+  readonly bare: string
+  readonly purchase: string
+  readonly owner: string
+  readonly expires: number
+  readonly reminded: number
+  readonly renews: boolean
+  readonly renewalFailed: boolean
+  readonly registrant: { readonly name: string; readonly phone: string }
+}
+
+interface DomainRead {
+  readonly domain: DomainView
+  readonly whatToDo: string
+  readonly record?: { readonly type: string; readonly name: string; readonly value: string }
+  readonly forward?: { readonly from: string; readonly to: string; readonly how: string }
+  readonly kept: ReadonlyArray<{ readonly host: string; readonly bare: string; readonly renews: boolean }>
+  readonly notBought: ReadonlyArray<{ readonly name: string; readonly because: string }>
+}
+
+interface AccountView {
+  readonly account: Account
+  readonly calls: number
+}
+
+it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, cancelling from Plan and billing asks Stripe to end the plan at the end of the paid month, once, while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan resumes it (${j11Cite})`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const env = try openFullStack("j11")
+      const project = ids.make("ProjectId")
+      const owner = ids.make("PersonId")
+      const org = try env.signUp(owner)
+      try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Plan App", prompt: "An app to keep up" }), 200, "j11 projects_create")
+      const projRef: CellRef = { kind: "project", org, project }
+      const app = `${org}/${project}`
+      const form = { "content-type": "application/x-www-form-urlencoded" }
+      const stripeKey = { ...form, authorization: "Bearer sk_test_twin" }
+
+      effect function account() {
+        const read = try env.apiTool("billing_readAccount", `session:${owner}`, { person: owner })
+        try expectStatus(read, 200, "j11 billing_readAccount")
+        return read.json.value as AccountView
+      }
+      effect function sent(size: "Medium" | "Large") {
+        const download = try valueOf<Download>(env, `session:${owner}`, "design_download", { org, project })
+        const change = download.screens.length === 0
+          ? { screens: [{ name: "Home", html: `<main data-el="home"><h1 data-el="title">Keep up</h1></main>` }], stories: [] }
+          : keptChange(download, (html) => html.replace("Keep up", "Keep up!"))
+        const turn = try chatted(env, `session:${owner}`, { org, project }, { text: "Make the home screen", size }, [changeReply("Changed the home screen.", change)])
+        return [turn.phase, turn.why, (try account()).calls]
+      }
+      effect function pay(url: string) {
+        const answered = try env.stack.http.post(url, undefined, { raw: "card=4242424242424242", headers: form })
+        try env.stack.cells.settle()
+        return answered.status
+      }
+      effect function opened(plan: "P20" | "P100") {
+        try expectStatus(try env.apiTool("billing_startCheckout", `session:${owner}`, { person: owner, plan }), 200, `j11 startCheckout ${plan}`)
+        try env.stack.cells.settle()
+        const url = (try account()).account.checkout
+        try check(url !== "", "j11 Checkout opened")
+        return url
+      }
+      effect function fromStripe(id: string, type: string, object: unknown) {
+        const body = JSON.stringify({ id, type, api_version: stripeApiVersion, data: { object } })
+        const signature = try Effect.promise(() => signStripePayload("whsec_stripe_twin", Math.floor(env.stack.clockNow() / 1000), body))
+        try expectStatus(try env.stack.deliverWebhook("stripe", body, { "stripe-signature": signature }), 200, `j11 ${type}`)
+        try env.stack.cells.settle()
+      }
+      const published = () => env.stack.fetchDispatch<{ readonly error?: string }>("keepup.slop.tech", "/index.html", { headers: { accept: "application/json" } })
+      const refusal = (answered: { readonly status: number; readonly json?: { readonly error?: string } }) => [answered.status, answered.status === 200 ? "answers" : answered.json?.error]
+
+      const free = try account()
+      const freeLarge = try sent("Large")
+      const freeMedium = try sent("Medium")
+
+      const monthStart = Math.floor(env.stack.clockNow() / 1000)
+      const monthEnd = monthStart + 30 * 86400
+      const early = { id: "sub_early", customer: "cus_early", status: "active", metadata: { person: owner }, items: { data: [{ current_period_start: monthStart, current_period_end: monthEnd, price: { product: "slop_p20" } }] } }
+      try fromStripe("evt_early_deleted", "customer.subscription.deleted", { ...early, status: "canceled", ended_at: monthEnd })
+      try fromStripe("evt_early_created", "customer.subscription.created", early)
+      const endedFirst = try account()
+      try env.stack.advanceClock(31 * dayMs)
+      try env.stack.cells.settle()
+      const secondFree = try account()
+
+      const abandoned = try opened("P20")
+      const replaced = try opened("P20")
+      try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: `checkout/sessions/${(try account()).account.session}`, status: 404, times: 1 } }), 200, "j11 Stripe no longer finds the open Checkout")
+      const checkoutUrl = try opened("P20")
+      const abandonedPaid = try pay(abandoned)
+      const firstPaid = try pay(checkoutUrl)
+      const subscribed = try account()
+      const paidLarge = try sent("Large")
+      const subscriptions = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<unknown> }>("stripe", `/v1/subscriptions?customer=${subscribed.account.customer}`, { headers: stripeKey })
+
+      const deliveries = env.stack.cells.webhookDeliveries().filter((d) => d.vendor === "stripe" && d.body.includes("customer.subscription.created"))
+      const first = deliveries[0]
+      try check(first !== undefined, "j11 the subscription reached slop.tech")
+      const once = try account()
+      if (first !== undefined) try env.stack.deliverWebhook("stripe", first.body, first.headers)
+      const twice = try account()
+
+      const projRt = try env.stack.cells.at(projRef)
+      try builtFromMain(env, { org, project }, "main-1", "<h1>Keep up</h1>")
+      try projRt.command({ kind: "signal", signal: wireSignal(projRef, projRef, "" as InstanceKey, "checksPassMainHosting", { runKey: "main-1", billed: 0, reused: 0 }, 1) })
+      try env.stack.cells.settle()
+      try same(((try env.apiTool("hosting_claimName", `session:${owner}`, { org, project, name: "keepup" })).json.value as { readonly named: boolean }).named, true)
+      try expectStatus(try env.apiTool("hosting_publish", `session:${owner}`, { org, project }), 200, "j11 hosting_publish")
+      const live = try published()
+
+      const other = ids.make("PersonId")
+      try env.signUp(other)
+      const otherStart = Math.floor(env.stack.clockNow() / 1000)
+      const otherSub = { id: "sub_other", customer: "cus_other", status: "active", metadata: { person: other }, items: { data: [{ current_period_start: otherStart, current_period_end: otherStart + 30 * 86400, price: { product: "slop_p20" } }] } }
+      try fromStripe("evt_other_created", "customer.subscription.created", otherSub)
+      try fromStripe("evt_other_deleted", "customer.subscription.deleted", { ...otherSub, status: "canceled", ended_at: otherStart })
+
+      const spent = try account()
+      try env.stack.advanceClock(31 * dayMs)
+      try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
+      try env.stack.cells.settle()
+      const renewed = try account()
+      try fromStripe("evt_upgrade_failed", "invoice.payment_failed", { billing_reason: "subscription_update", parent: { subscription_details: { subscription: renewed.account.subscription, metadata: { person: owner } } }, lines: { data: [] } })
+      const upgradeFailed = try account()
+
+      const failing = try env.stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/payment_methods/pm_card_chargeCustomerFail/attach", { method: "POST", raw: `customer=${renewed.account.customer}`, headers: stripeKey })
+      try env.stack.fetchTwin("stripe", `/v1/subscriptions/${renewed.account.subscription}`, { method: "POST", raw: `default_payment_method=${failing.json.id}`, headers: stripeKey })
+      try env.stack.advanceClock(31 * dayMs)
+      try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
+      try env.stack.cells.settle()
+      const failed = try account()
+
+      try env.stack.fetchTwin("stripe", "/v1/products", { method: "POST", raw: "id=slop_p200&name=slop.tech%20%24200%20a%20month", headers: stripeKey })
+      const largest = try env.stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/prices", { method: "POST", raw: "currency=usd&unit_amount=20000&recurring[interval]=month&lookup_key=slop_p200&product=slop_p200", headers: stripeKey })
+      const lastLarge = try sent("Large")
+      try expectStatus(try env.apiTool("billing_openPortal", `session:${owner}`, { person: owner }), 200, "j11 openPortal")
+      try env.stack.cells.settle()
+      const portal = (try account()).account.portal
+      const upgraded = try env.stack.http.post(portal, undefined, { raw: `action=switch&price=${largest.json.id}`, headers: form })
+      try check(upgraded.status === 303, `j11 upgraded in the portal: ${upgraded.status}`)
+      try env.stack.cells.settle()
+      const larger = try account()
+
+      try expectStatus(try env.apiTool("billing_cancelPlan", `session:${owner}`, { person: owner }), 200, "j11 cancelPlan")
+      try env.stack.cells.settle()
+      const ending = try account()
+      const cancelledTwice = (try env.apiTool("billing_cancelPlan", `session:${owner}`, { person: owner })).status
+
+      try env.stack.advanceClock(31 * dayMs)
+      try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
+      try env.stack.cells.settle()
+      const lapsed = try account()
+      const stillLive = try published()
+      const otherLapsed = try env.readMachineState<Account>({ kind: "person", person: other }, "billing", "" as InstanceKey)
+
+      try env.stack.advanceClock(31 * dayMs)
+      try env.stack.cells.settle()
+      try env.stack.deliverAll()
+      const graceOver = try account()
+      const paused = try published()
+
+      const resumedPaid = try pay(try opened("P100"))
+      try env.stack.deliverAll()
+      const again = try account()
+      const resumed = try published()
+
+      try same(
+        [free.account.plan, free.calls, freeLarge, freeMedium],
+        ["Free", 10, ["Failed", "NotOnPlan", 10], ["Applied", "NoReason", 9]],
+      )
+      try same([endedFirst.account.plan, endedFirst.account.subscription, endedFirst.account.ended, endedFirst.calls], ["Free", "", ["sub_early"], 9])
+      try same([secondFree.account.plan, secondFree.account.period, secondFree.calls], ["Free", 1, 10])
+      try same([abandonedPaid, firstPaid, subscriptions.json.data.length], [409, 303, 1])
+      try same(
+        [subscribed.account.plan, subscribed.calls, subscribed.account.subscription !== "", subscribed.account.session, paidLarge],
+        ["P20", 300, true, "", ["Applied", "NoReason", 297]],
+      )
+      try same(twice, once)
+      try same(refusal(live), [200, "answers"])
+      try same([checkoutUrl !== replaced, upgradeFailed.account.pastDue], [true, false])
+      try same([spent.calls, renewed.account.plan, renewed.account.period, renewed.calls, renewed.account.periodEnds > spent.account.periodEnds], [297, "P20", spent.account.period + 1, 300, true])
+      try same([failed.account.plan, failed.account.pastDue, failed.account.period, failed.calls], ["P20", true, renewed.account.period, 300])
+      try same([lastLarge, larger.account.plan, larger.account.next, larger.calls], [["Applied", "NoReason", 297], "P200", "P200", 4997])
+      try same([ending.account.plan, ending.account.ending, cancelledTwice], ["P200", true, 409])
+      try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, lapsed.account.ended.length], ["Free", "", true, false, 2])
+      try same(refusal(stillLive), [200, "answers"])
+      try same([otherLapsed?.plan, otherLapsed?.appsPaused, otherLapsed?.paused], ["Free", true, []])
+      try same([graceOver.account.reminded, graceOver.account.appsPaused, graceOver.account.paused], [3, true, [app]])
+      try same(refusal(paused), [503, "app_paused"])
+      try same([resumedPaid, again.account.plan, again.calls, again.account.appsPaused, again.account.paused], [303, "P100", 2000, false, []])
+      try same(refusal(resumed), [200, "answers"])
+      try env.stack.close()
+    }
+  },
+)
+
+it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only support view audit, and org suspend/reinstate (${j12Cite})`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const env = try openFullStack("j12")
+      const owner = ids.make("PersonId")
+      const staff = ids.make("PersonId")
+      const org = try env.signUp(owner)
+      const margins = try env.stack.fetchControl("/api/v1/lists/margins", { headers: { authorization: `Bearer staff:${staff}` } })
+      try expectStatus(margins, 200, "j12 lists margins")
+
+      const support = try env.apiTool("identity_openSupportView", `staff:${staff}`, { org, key: owner })
+      try expectStatus(support, 200, "j12 identity_openSupportView")
+      const opened = try env.stack.fetchControl<{ readonly opening?: string }>("/api/v1/support/openings", { method: "POST", body: { org, seen: "Account", why: "Answering a ticket" }, headers: { authorization: `Bearer staff:${staff}` } })
+      try expectStatus(opened, 200, "j12 support opening")
+      try check(env.staffLog.openings.length === 1 && env.staffLog.openings[0]?.why === "Answering a ticket", "staff support opening must record one audit entry with its reason")
+
+      try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { person: owner, reason: "it sends spam" }), 200, "j12 identity_suspend")
+
+      try expectStatus(try env.apiTool("identity_reinstate", `staff:${staff}`, { person: owner }), 200, "j12 identity_reinstate")
+      try env.stack.close()
+    }
+  },
+)
+
+it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 30 days, deleting the account deletes its projects, and 30 days later they are purged with their build helpers' logs and their name is free again (${j13Cite})`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const env = try openFullStack("j13")
+      const project = ids.make("ProjectId")
+      const owner = ids.make("PersonId")
+      const next = ids.make("PersonId")
+      const org = try env.signUp(owner)
+      const nextOrg = try env.signUp(next)
+      const phaseOf = effect {
+        const kept = try env.readMachineState<{ readonly phase: string }>({ kind: "project", org, project }, "projects", project as unknown as InstanceKey)
+        return kept?.phase
+      }
+
+      try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Exit App", prompt: "Portable app" }), 200, "j13 projects_create")
+      try expectStatus(try env.apiTool("hosting_claimName", `session:${owner}`, { org, project, name: "exit-app" }), 200, "j13 hosting_claimName")
+      const host = "www.exit-app.example"
+      const connected = (answered: { readonly json: { readonly value?: unknown } }) => (answered.json.value as { readonly connected?: boolean } | undefined)?.connected
+      const domainMine = try env.apiTool("hosting_connectDomain", `session:${owner}`, { org, project, host })
+      try expectStatus(try env.apiTool("projects_remove", `session:${owner}`, { org, project }), 200, "j13 projects_remove")
+      try env.stack.advanceClock(10 * dayMs)
+      try expectStatus(try env.apiTool("projects_restore", `session:${owner}`, { org, project }), 200, "j13 projects_restore")
+      const restored = try phaseOf
+
+      const helperTask = { org, project, trace: "goal-exit", task: 0 }
+      const helperRuns = effect {
+        provide makeCallRecords({}, env.endpoints) {
+          return try (try CallRecords).helperRuns(helperTask)
+        }
+      }
+      provide makeCallRecords({}, env.endpoints) {
+        const records = try CallRecords
+        for (const part of ["exec", "egress"] as const) try records.putHelper({ ...helperTask, attempt: 0, run: "lse_exit" }, part, "[]")
+      }
+      try promise(() => env.lists.noteHelperLogs({ org, project }))
+      const loggedRuns = try helperRuns
+
+      try expectStatus(try env.apiTool("identity_signIn", `session:${owner}`, { org, key: owner, door: "Google" }), 200, "j13 identity_signIn")
+      try expectStatus(try env.apiTool("identity_deleteAccount", `session:${owner}`, { org, key: owner }), 200, "j13 identity_deleteAccount")
+      try env.stack.cells.settle()
+      const deleted = try phaseOf
+      const nameTaken = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: ids.make("ProjectId"), name: "exit-app" })
+      const domainTaken = try env.apiTool("hosting_connectDomain", `session:${next}`, { org: nextOrg, project: ids.make("ProjectId"), host })
+      try env.stack.advanceClock(31 * dayMs)
+      try env.stack.cells.settle()
+      const purged = try phaseOf
+      const runsAtPurge = try helperRuns
+      try env.sweep()
+      const purgedRuns = try helperRuns
+      const laterProject = ids.make("ProjectId")
+      try expectStatus(try env.apiTool("projects_create", `session:${next}`, { org: nextOrg, project: laterProject, origin: "Prompted", name: "Next App", prompt: "Another app" }), 200, "j13 next projects_create")
+      const nameFree = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: laterProject, name: "exit-app" })
+      const domainFree = try env.apiTool("hosting_connectDomain", `session:${next}`, { org: nextOrg, project: laterProject, host })
+      const refusal = (answered: { readonly json: { readonly value?: unknown } }) => (answered.json.value as { readonly refusal?: string } | undefined)?.refusal
+      try same([restored, deleted, purged, refusal(nameTaken), refusal(nameFree)], ["Active", "Deleted", "Purged", "Taken", "Free"])
+      try same([connected(domainMine), connected(domainTaken), connected(domainFree)], [true, false, true])
+      try same([loggedRuns.length, runsAtPurge.length, purgedRuns.length], [1, 1, 0])
+      try env.stack.close()
+    }
+  },
+)
+
+it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"): a name no one can own is refused; a whole domain connects its www name with the one record shown and how to forward the whole name, goes Setting up then Active, the published app answers on it through dispatch and the app's own address sends visitors there; a bought name is checked again and registers nothing before its one-off Checkout is paid, is registered in the buyer's name with the phone as the registry takes it and its records set, goes Active with nothing to add and its whole name forwards; a name whose price changed before paying is not bought and says why, with nothing paid; a registration the registry refuses is refunded in full without being asked and says why; taken off its app the bought domain is kept for its buyer, who puts it on another app, switches its renewal off and on and gets its transfer code; a domain its buyer moved to another company is let go with no reminder and nothing charged; a renewal reminder with the registrar's renewal price, changed since the purchase, goes to the buyer 30 days before the domain ends; a day before the end it renews from the kept card at that price; a declined renewal and a declined try again are marked, and a domain that reaches its end unrenewed is let go`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const env = try openFullStack("domains")
+      const owner = ids.make("PersonId")
+      const org = try env.signUp(owner)
+      const project = ids.make("ProjectId")
+      const other = ids.make("ProjectId")
+      const session = `session:${owner}`
+      const form = { "content-type": "application/x-www-form-urlencoded" }
+      const buyer = "card=4242424242424242&email=ada%40example.com&name=Ada%20Lovelace&phone=%2B442071234567&line1=1%20High%20St&city=London&state=London&postal_code=N1%201AA&country=GB"
+      const at = { org, project }
+      const elsewhere = { org, project: other }
+
+      effect function tool<T>(name: string, body: unknown) {
+        const answered = try env.apiTool(name, session, body)
+        try expectStatus(answered, 200, name)
+        try env.stack.cells.settle()
+        return answered.json.value as T
+      }
+      effect function account() {
+        return (try tool<AccountView>("billing_readAccount", { person: owner })).account
+      }
+      effect function pay(url: string) {
+        const answered = try env.stack.http.post(url, undefined, { raw: buyer, headers: form })
+        try env.stack.cells.settle()
+        return answered.status
+      }
+      effect function domainOf(where: { readonly org: string; readonly project: string }) {
+        return try tool<DomainRead>("hosting_readDomain", where)
+      }
+      effect function activate(host: string) {
+        try env.stack.fetchTwin("cloudflare", "/__control/script", { method: "POST", body: { activateHostname: host } })
+        try env.stack.advanceClock(2 * 60_000)
+        try env.stack.deliverAll()
+      }
+      effect function pass(ms: number) {
+        for (const step of [ms, 60_000, 60_000, 60_000]) {
+          try env.stack.advanceClock(step)
+          try env.stack.deliverAll()
+          try env.stack.cells.settle()
+        }
+      }
+      effect function registrarHolds() {
+        const held = try env.stack.fetchTwin<{ readonly domains: ReadonlyArray<{ readonly domainName: string; readonly locked: boolean; readonly authCode: string; readonly expireDate: string; readonly contacts: { readonly registrant: { readonly firstName: string; readonly lastName: string; readonly email: string; readonly phone: string } }; readonly records: ReadonlyArray<{ readonly host: string; readonly type: string; readonly answer: string }> }> }>("registrar", "/__control/domains")
+        return held.json.domains
+      }
+      effect function registrarOrders() {
+        const held = try env.stack.fetchTwin<{ readonly orders: ReadonlyArray<{ readonly domainName: string; readonly kind: string; readonly totalPaid: number }> }>("registrar", "/__control/orders")
+        return held.json.orders.map((order) => `${order.kind} ${order.domainName} ${order.totalPaid}`)
+      }
+      const ordersOf = (a: Account, about: string) => a.orders.filter((order) => order.about === about)
+      const orderOf = (a: Account, about: string) => ordersOf(a, about)[0]
+      const visit = (host: string) => env.stack.fetchDispatch<{ readonly error?: string }>(host, "/menu?table=4", { headers: { accept: "application/json" } })
+      const declineNextCharge = () => env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: "payment_intents", status: 402, code: "generic_decline", times: 1 } })
+
+      try tool("billing_startCheckout", { person: owner, plan: "P20" })
+      try pay((try account()).checkout)
+      try expectStatus(try env.apiTool("projects_create", session, { ...at, origin: "Prompted", name: "Shopfront", prompt: "A shop front" }), 200, "domains projects_create")
+      const projRef: CellRef = { kind: "project", org, project }
+      try builtFromMain(env, at, "main-1", "<h1>Shopfront</h1>")
+      try (try env.stack.cells.at(projRef)).command({ kind: "signal", signal: wireSignal(projRef, projRef, "" as InstanceKey, "checksPassMainHosting", { runKey: "main-1", billed: 0, reused: 0 }, 1) })
+      try env.stack.cells.settle()
+      try tool("hosting_claimName", { ...at, name: "shopfront" })
+      try tool("hosting_publish", at)
+
+      const suffix = try tool<{ readonly connected: boolean; readonly whatToDo: string }>("hosting_connectDomain", { ...at, host: "co.uk" })
+      const connected = try tool<{ readonly connected: boolean; readonly host: string; readonly record: unknown; readonly forward?: { readonly from: string; readonly to: string } }>("hosting_connectDomain", { ...at, host: "Mine.Example" })
+      const settingUp = try domainOf(at)
+      const beforeSeen = try visit("www.mine.example")
+      try activate("www.mine.example")
+      const active = try domainOf(at)
+      const answered = try visit("www.mine.example")
+      const whole = try visit("mine.example")
+      const address = try visit("shopfront.slop.tech")
+      const hostnames = try env.stack.fetchTwin<{ readonly result: ReadonlyArray<{ readonly hostname: string }> }>("cloudflare", "/client/v4/zones/zone_vibecloud/custom_hostnames", { headers: { authorization: "Bearer cf_twin_token" } })
+      try tool("hosting_disconnectDomain", { ...at, host: "mine.example" })
+      try env.stack.advanceClock(60_000)
+      try env.stack.deliverAll()
+      const disconnected = try domainOf(at)
+      const addressAgain = try visit("shopfront.slop.tech")
+
+      const offers = (try tool<{ readonly offers: ReadonlyArray<{ readonly name: string; readonly price: number; readonly available: boolean }> }>("hosting_searchDomains", { ...at, query: "shopfront" })).offers
+      const bought = try tool<{ readonly bought: boolean; readonly host: string }>("hosting_buyDomain", { ...at, name: "shopfront.com", price: 1200 })
+      const unpaid = try domainOf(at)
+      const opened = orderOf(try account(), "www.shopfront.com")
+      const checkout = (try env.stack.fetchTwin<{ readonly created: number; readonly expires_at: number }>("stripe", `/v1/checkout/sessions/${opened?.session ?? ""}`, { headers: { authorization: "Bearer sk_test_twin" } })).json
+      const heldBeforePaying = try registrarHolds()
+      const paidStatus = try pay(opened?.checkout ?? "")
+      try env.stack.deliverAll()
+      const registered = try domainOf(at)
+      const holds = try registrarHolds()
+      try activate("www.shopfront.com")
+      const boughtActive = try domainOf(at)
+      const servedBought = try visit("www.shopfront.com")
+      const wholeBought = try visit("shopfront.com")
+
+      try expectStatus(try env.apiTool("projects_create", session, { ...elsewhere, origin: "Prompted", name: "Otherfront", prompt: "Another shop" }), 200, "domains second projects_create")
+      try env.stack.fetchTwin("registrar", "/__control/price", { method: "POST", body: { domainName: "pricey.com", purchasePrice: 15 } })
+      const repriced = try tool<{ readonly bought: boolean }>("hosting_buyDomain", { ...elsewhere, name: "pricey.com", price: 1200 })
+      try env.stack.deliverAll()
+      const priceChanged = try domainOf(elsewhere)
+      const repricedOrder = orderOf(try account(), "www.pricey.com")
+      try env.stack.fetchTwin("registrar", "/__control/refuse", { method: "POST", body: { domainName: "otherfront.com" } })
+      try tool("hosting_buyDomain", { ...elsewhere, name: "otherfront.com", price: 1200 })
+      const refusedOrder = orderOf(try account(), "www.otherfront.com")
+      try pay(refusedOrder?.checkout ?? "")
+      try env.stack.deliverAll()
+      try env.stack.cells.settle()
+      const refunded = orderOf(try account(), "www.otherfront.com")
+      const refundedDomain = try domainOf(elsewhere)
+      const refundEvents = try Effect.try(() => env.stack.cells.webhookDeliveries()
+        .filter((d) => d.vendor === "stripe" && d.body.includes("\"charge.refunded\""))
+        .map((d) => (JSON.parse(d.body) as { readonly data: { readonly object: { readonly amount: number; readonly amount_refunded: number; readonly payment_intent: string } } }).data.object))
+
+      try tool("hosting_disconnectDomain", { ...at, host: "www.shopfront.com" })
+      try env.stack.advanceClock(60_000)
+      try env.stack.deliverAll()
+      const kept = try domainOf(at)
+      const connectKept = try tool<{ readonly connected: boolean; readonly whatToDo: string }>("hosting_connectDomain", { ...at, host: "shopfront.com" })
+      const used = try tool<{ readonly used: boolean }>("hosting_useDomain", { ...elsewhere, host: "shopfront.com" })
+      try activate("www.shopfront.com")
+      const movedOn = try domainOf(elsewhere)
+      try tool("hosting_setRenewal", { ...elsewhere, host: "shopfront.com", on: false })
+      const renewalOff = (try domainOf(elsewhere)).domain.renews
+      try tool("hosting_setRenewal", { ...elsewhere, host: "shopfront.com", on: true })
+      const renewalOn = (try domainOf(elsewhere)).domain.renews
+      const tooSoon = try tool<{ readonly code: string; readonly whatToDo: string }>("hosting_moveOutDomain", { ...elsewhere, host: "shopfront.com" })
+      const stillLocked = (try registrarHolds()).find((held) => held.domainName === "shopfront.com")?.locked
+      const boughtNet = try tool<{ readonly bought: boolean }>("hosting_buyDomain", { ...at, name: "shopfront.net", price: 1400 })
+      try pay(orderOf(try account(), "www.shopfront.net")?.checkout ?? "")
+      try env.stack.deliverAll()
+      const netRegistered = (try domainOf(at)).domain.purchase
+      try env.stack.fetchTwin("registrar", "/__control/transferOut", { method: "POST", body: { domainName: "shopfront.net" } })
+      try env.stack.fetchTwin("registrar", "/__control/price", { method: "POST", body: { domainName: "shopfront.com", renewalPrice: 14 } })
+
+      const ends = registered.domain.expires
+      try pass(345 * dayMs)
+      const reminded = try domainOf(elsewhere)
+      const movingOut = try tool<{ readonly host: string; readonly name: string; readonly code: string }>("hosting_moveOutDomain", { ...elsewhere, host: "shopfront.com" })
+      const unlocked = (try registrarHolds()).find((held) => held.domainName === "shopfront.com")
+      const mails = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly subject: string; readonly text: string }> }>("email", "/__twin/messages?subject=renews")
+      const movedAway = try domainOf(at)
+      const netOrders = ordersOf(try account(), "www.shopfront.net").map((order) => [order.stage, order.renewal])
+
+      try pass(39 * dayMs / 2)
+      const renewed = try domainOf(elsewhere)
+      const renewals = ordersOf(try account(), "www.shopfront.com").filter((order) => order.renewal)
+
+      try declineNextCharge()
+      try pass(renewed.domain.expires - dayMs - (ends - dayMs / 2) + dayMs / 4)
+      const declined = try domainOf(elsewhere)
+      try declineNextCharge()
+      try tool("hosting_renewAgain", { ...elsewhere, host: "www.shopfront.com" })
+      try env.stack.deliverAll()
+      try env.stack.cells.settle()
+      const declinedAgain = try domainOf(elsewhere)
+      const declinedOrders = ordersOf(try account(), "www.shopfront.com").filter((order) => order.renewal).map((order) => order.stage)
+      try pass(dayMs)
+      const lapsed = try domainOf(elsewhere)
+
+      try same(suffix, { connected: false, whatToDo: "Enter a domain such as example.com." })
+      try same([connected.connected, connected.host, connected.forward?.from, connected.forward?.to, settingUp.domain.standing, settingUp.domain.bare, settingUp.record], [true, "www.mine.example", "mine.example", "www.mine.example", "SettingUp", "mine.example", { type: "CNAME", name: "www", value: "origin.slop.tech" }])
+      try same([beforeSeen.status, beforeSeen.json?.error], [404, "domain_setting_up"])
+      try same([active.domain.standing, answered.status], ["Active", 200])
+      try same([whole.status, address.status, address.headers["location"]], [404, 302, "https://www.mine.example/menu?table=4"])
+      try same(hostnames.json.result.map((h) => h.hostname).filter((h) => h.endsWith("mine.example")), ["www.mine.example"])
+      try same([disconnected.domain.standing, addressAgain.status], ["NoDomain", 200])
+      try check(offers.some((offer) => offer.name === "shopfront.com" && offer.price === 1200 && offer.available), `shopfront.com is offered at $12 a year: ${JSON.stringify(offers)}`)
+      try same([bought.bought, bought.host, unpaid.domain.purchase, unpaid.domain.standing, unpaid.record], [true, "www.shopfront.com", "Paying", "SettingUp", undefined])
+      try same([opened?.stage, opened?.amount, opened?.renewal, opened?.name, checkout.expires_at - checkout.created, heldBeforePaying], ["Open", 1200, false, "shopfront.com", 31 * 60, []])
+      try same([paidStatus, registered.domain.purchase, registered.domain.owner, registered.domain.registrant.name, registered.domain.expires > 0, registered.forward], [303, "Registered", owner, "", true, undefined])
+      try same(holds.map((held) => [held.domainName, held.contacts.registrant.firstName, held.contacts.registrant.lastName, held.contacts.registrant.email, held.contacts.registrant.phone, held.records.map((r) => `${r.type} ${r.host} ${r.answer}`)]), [["shopfront.com", "Ada", "Lovelace", "ada@example.com", "+44.2071234567", ["CNAME www origin.slop.tech", "ANAME  origin.slop.tech"]]])
+      try same([boughtActive.domain.standing, servedBought.status, wholeBought.status, wholeBought.headers["location"]], ["Active", 200, 302, "https://www.shopfront.com/menu?table=4"])
+      try same([repriced.bought, priceChanged.domain.standing, priceChanged.notBought.map((n) => [n.name, n.because]), repricedOrder], [true, "NoDomain", [["pricey.com", "PriceChanged"]], undefined])
+      try same([refunded?.stage, refundedDomain.domain.standing, refundedDomain.domain.purchase, refundedDomain.notBought.map((n) => [n.name, n.because]).sort(), (try registrarHolds()).length], ["Refunded", "NoDomain", "NotBought", [["otherfront.com", "NotRegistered"], ["pricey.com", "PriceChanged"]], 1])
+      try same(refundEvents.map((charge) => [charge.amount, charge.amount_refunded, charge.payment_intent]), [[1200, 1200, refunded?.payment]])
+      try same([kept.domain.standing, kept.kept.map((k) => [k.host, k.bare, k.renews]), connectKept], ["NoDomain", [["www.shopfront.com", "shopfront.com", true]], { connected: false, whatToDo: "You bought this domain here. Use it on this app from your domains instead." }])
+      try same([used.used, movedOn.domain.standing, movedOn.domain.purchase, movedOn.kept, renewalOff, renewalOn], [true, "Active", "Registered", [], false, true])
+      try same([tooSoon.code, tooSoon.whatToDo, stillLocked], ["", "The domain registrar will not let this domain move yet. A domain can move 60 days after it was registered or last moved; nothing changed.", true])
+      try same([movingOut.host, movingOut.name, movingOut.code === unlocked?.authCode, movingOut.code !== "", unlocked?.locked], ["www.shopfront.com", "shopfront.com", true, true, false])
+      try same([reminded.domain.reminded, mails.json.messages.map((m) => [m.to, m.subject, m.text.includes("$14.00")])], [1, [[["ada@example.com"], `shopfront.com renews on ${new Date(ends).toISOString().slice(0, 10)}`, true]]])
+      try same([renewed.domain.purchase, renewed.domain.expires, renewed.domain.reminded, renewed.domain.renewalFailed, renewals.map((order) => [order.stage, order.amount])], ["Registered", ends + 365 * dayMs, 0, false, [["Paid", 1400]]])
+      try same(try registrarOrders(), ["registration shopfront.com 12", "registration shopfront.net 14", "renewal shopfront.com 14"])
+      try same([boughtNet.bought, netRegistered, movedAway.domain.standing, movedAway.domain.purchase, netOrders], [true, "Registered", "NoDomain", "NotBought", [["Paid", false]]])
+      try same([declined.domain.purchase, declined.domain.expires, declined.domain.renewalFailed, declinedAgain.domain.renewalFailed, declinedOrders], ["Registered", ends + 365 * dayMs, true, true, ["Paid", "Ended", "Ended"]])
+      try same([lapsed.domain.standing, lapsed.domain.purchase, lapsed.kept], ["NoDomain", "NotBought", []])
+      try env.stack.close()
+    }
+  },
+)
+
+it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version naming the screen and story it added, and another person's project made from a prompt gets its own answer; a send with two element comments makes one call record, which staff can read, lands as one version touching the screen and the story, marks both comments done and no other, even when the answer names another open comment and not its own, and uses one call, while a send carrying a comment that is not open is refused; a failed call lands nothing and uses nothing, and a question back uses nothing (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit whose answer saves another title than the person wrote is asked again once, for free, and lands with its design change as one version, and a new story saved as a send lands with its design change as one version naming the id the design gave it; a change the design refuses fails as overtaken and uses nothing, and so does a change whose design someone edited by hand while the helper wrote, which keeps the hand edit; a send stopped while its calls are held and a waiting send cancelled use nothing (spec/chat/index.md, "Story: Stop or cancel a send"); a story saved by hand is behind the design until "Update design" sends it, which lands as one version with the story caught up and uses one call; a send stopped while the helper writes lands nothing and uses nothing, and its call is recorded as stopped with what the helper had written and the tokens it used; a visitor on a review link cannot read the conversation; the eleventh send on Free is refused before any call is made; and a send made as the account closes is refused because the account is closed`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const twins = try Twins
+      const beforeAsk: BeforeAsk = { run: undefined }
+      const gateway = try promise(() => startWorkerHttpServer(makeGatewayProxy(twins.endpoints.llm.replace(/\/+$/, ""), beforeAsk)))
+      provide Twins = { ...twins, endpoints: { ...twins.endpoints, llm: gateway.url } } {
+        const env = try openFullStack("chat")
+        const project = ids.make("ProjectId")
+        const owner = ids.make("PersonId")
+        const org = try env.signUp(owner)
+        const as = `session:${owner}`
+        const at = { org, project }
+        const projRef: CellRef = { kind: "project", org, project }
+        const read = <T>(name: string, body: unknown) => valueOf<T>(env, as, name, body)
+        const calls = effect { return (try read<AccountView>("billing_readAccount", { person: owner })).calls }
+        const recordOf = (call: string | undefined) => env.readMachineState<{ readonly phase: string; readonly origin: string }>(projRef, "models", (call ?? "") as InstanceKey)
+        const recordsOf = (turn: Turn) => Effect.forEach(turn.calls, (call) => recordOf(call) |> Effect.map(%, (r) => r?.phase))
+        const prompt = "A booking app for a yoga studio"
+
+        try scripted(env, [changeReply("Made a home screen and a story for booking a class.", {
+          screens: [{ name: "Home", html: `<main data-el="home"><h1 data-el="title">Yoga Studio</h1><button data-el="book">Book a class</button></main>` }],
+          stories: [{ title: "Book a class", purpose: "As a member I want to book a class so that I have a place", behind: false, steps: [{ text: "Press Book a class", elements: ["book"] }] }],
+        })])
+        try expectStatus(try env.apiTool("projects_create", as, { ...at, origin: "Prompted", name: "Yoga", prompt }), 200, "chat projects_create")
+        try env.stack.cells.settle()
+        const started = try read<Conversation>("chat_readConversation", at)
+        const firstDesign = try read<Download>("design_download", at)
+        const [page, title, book] = firstDesign.doc.elements.map((e) => e.id)
+        const home = firstDesign.screens[0]?.id ?? 0
+        const story = firstDesign.doc.stories[0]
+        const step = story?.steps[0]?.id ?? 0
+        const afterPrompt = try calls
+
+        const other = ids.make("PersonId")
+        const otherAt = { org: try env.signUp(other), project: ids.make("ProjectId") }
+        try scripted(env, [changeReply("Made a class list.", {
+          screens: [{ name: "Classes", html: `<main data-el="list"><h1>Classes</h1></main>` }],
+          stories: [],
+        })])
+        try expectStatus(try env.apiTool("projects_create", `session:${other}`, { ...otherAt, origin: "Prompted", name: "Gym", prompt: "A class list for a gym" }), 200, "chat other projects_create")
+        try env.stack.cells.settle()
+        const otherDesign = try valueOf<Download>(env, `session:${other}`, "design_download", otherAt)
+
+        try read<DocumentView>("design_comment", { ...at, element: title, text: "Call it Sunrise Yoga" })
+        const commented = try read<DocumentView>("design_comment", { ...at, element: book, text: "Say book your class" })
+        const comments = commented.comments.map((c) => c.id)
+        const unsent = (try read<DocumentView>("design_comment", { ...at, element: page, text: "Softer colours" })).comments.map((c) => c.id).filter((id) => !comments.includes(id))
+        const staleSend = try env.apiTool("chat_send", as, { ...at, size: "Medium", text: "", comments: [...comments, 999] })
+        const byComments = try chatted(env, as, at, { comments }, [changeReply("Renamed the studio and the booking button on Home, and the booking story follows.", {
+          screens: [{ id: home, name: "Home", html: (firstDesign.screens[0]?.html ?? "").replace("Yoga Studio", "Sunrise Yoga").replace("Book a class", "Book your class") }],
+          stories: [{ id: story?.id, title: "Book a class", purpose: story?.purpose ?? "", behind: false, steps: [{ id: step, text: "Press Book your class", elements: [String(book)] }] }],
+          comments: unsent,
+        })])
+        const afterComments = try read<DocumentView>("design_readDocument", at)
+        const commentCalls = try recordsOf(byComments)
+        const afterCommentSend = try calls
+        const staffRead = try env.stack.fetchControl<{ readonly call?: string; readonly state?: { readonly phase?: string; readonly origin?: string } }>(
+          `/api/v1/calls/${byComments.calls[0] ?? ""}?reason=${encodeURIComponent("explain a send")}`,
+          { headers: { authorization: `Bearer staff:${ids.make("PersonId")}` } },
+        )
+
+        const failed = try chatted(env, as, at, { text: "Add a schedule screen" }, [{ kind: "error", status: 500, message: "upstream down" }])
+        const asked = try chatted(env, as, at, { text: "Add a schedule" }, [{ kind: "text", text: "Which days should the schedule show?" }])
+        const afterNothing = [(try read<DocumentView>("design_readDocument", at)).versions, try calls, try recordsOf(failed)]
+
+        const edited = try read<Download>("design_download", at)
+        const draft = { title: "Book a yoga class", purpose: story?.purpose ?? "", steps: [{ id: step, text: "Press Book your class", links: [book] }] }
+        const savedAs = (savedTitle: string) => changeReply("Saved the story and named the button after it.", {
+          ...keptChange(edited, (html) => html.replace("Book your class", "Book a yoga class")),
+          stories: [{ id: story?.id, title: savedTitle, purpose: draft.purpose, behind: false, steps: [{ id: step, text: "Press Book your class", elements: [String(book)] }] }],
+        })
+        const storyEdit = try chatted(env, as, at, { text: "Save my story and match the screen", cause: "StoryEdit", story: story?.id, draft }, [savedAs("Book a class"), savedAs(draft.title)])
+        const afterEdit = try read<Download>("design_download", at)
+        const editedVersions = (try read<DocumentView>("design_readDocument", at)).versions
+        const afterEditCalls = try calls
+        const editCalls = try recordsOf(storyEdit)
+
+        const newDraft = { title: "Cancel a class", purpose: "As a member I want to cancel a class so that my place is freed", steps: [{ text: "Press Cancel" }] }
+        const newStory = try chatted(env, as, at, { cause: "StoryEdit", draft: newDraft }, [changeReply("Added a cancel button and the story for cancelling a class.", {
+          ...keptChange(afterEdit, (html) => html.replace("</main>", `<button data-el="cancel">Cancel</button></main>`)),
+          stories: [...keptChange(afterEdit, (html) => html).stories, { title: newDraft.title, purpose: newDraft.purpose, behind: false, steps: [{ text: "Press Cancel", elements: ["cancel"] }] }],
+        })])
+        const afterNew = try read<Download>("design_download", at)
+        const added = afterNew.doc.stories.find((s) => s.title === newDraft.title)
+        const afterNewCalls = [(try read<DocumentView>("design_readDocument", at)).versions, try calls]
+
+        const overtaking = keptChange(afterNew, (html) => html)
+        const overtaken = try chatted(env, as, at, { text: "Link the step to the footer" }, [changeReply("Linked the step to the footer.", {
+          ...overtaking,
+          stories: overtaking.stories.map((s) => ({ ...s, steps: s.steps.map((p) => ({ ...p, elements: [...p.elements, "999"] })) })),
+        })])
+        const afterOvertaken = [(try read<DocumentView>("design_readDocument", at)).versions, try calls]
+
+        const beforeHand = try read<Download>("design_download", at)
+        beforeAsk.run = () => {
+          env.flags.settling = false
+          return Effect.runPromise(read<DocumentView>("design_editText", { ...at, element: title, words: "Sunrise Yoga Studio" })).finally(() => {
+            env.flags.settling = true
+          })
+        }
+        const byHand = try chatted(env, as, at, { text: "Make the title friendlier" }, [changeReply("Made the title friendlier.", keptChange(beforeHand, (html) => html.replace(/Sunrise Yoga[^<]*/, "Hello Yoga")))])
+        const handKept = (try read<Download>("design_download", at)).screens[0]?.html ?? ""
+        const afterHand = [(try read<DocumentView>("design_readDocument", at)).versions, try calls, handKept.includes("Sunrise Yoga Studio"), handKept.includes("Hello Yoga")]
+
+        try scripted(env, [changeReply("Never lands.", keptChange(afterNew, (html) => html))])
+        env.flags.settling = false
+        const running = try read<Conversation>("chat_send", { ...at, size: "Medium", text: "Make it purple" })
+        const waiting = try read<Conversation>("chat_send", { ...at, size: "Medium", text: "Make it green" })
+        const waited = waiting.queue.map((t) => t.id)
+        try read<Conversation>("chat_cancel", { ...at, turn: waiting.queue[0]?.id ?? 0 })
+        const stopped = try read<Conversation>("chat_stop", { ...at, turn: running.current.id })
+        env.flags.settling = true
+        try env.stack.cells.settle()
+        const afterStop = try read<Conversation>("chat_readConversation", at)
+        const ended = afterStop.done.slice(-2).map((t) => [t.id, t.phase, t.calls.length])
+        const afterStopCalls = try calls
+
+        const behind = (try read<Download>("design_download", at)).doc.stories.find((s) => s.title === newDraft.title)
+        const savedByHand = try read<DocumentView>("design_saveStory", { ...at, story: {
+          id: behind?.id, title: behind?.title ?? "", purpose: behind?.purpose ?? "",
+          steps: [...(behind?.steps ?? []).map((p) => ({ id: p.id, text: p.text, links: p.links })), { text: "See the class is cancelled", links: [] }],
+        } })
+        const toUpdate = try read<Download>("design_download", at)
+        const caughtUp = keptChange(toUpdate, (html) => html.replace("</main>", `<p data-el="cancelled">Class cancelled</p></main>`))
+        const updated = try chatted(env, as, at, { cause: "StoryUpdate", story: behind?.id }, [changeReply("Added a note that the class is cancelled, and the cancelling story is caught up.", {
+          ...caughtUp,
+          stories: caughtUp.stories.map((s) => (s.id === behind?.id ? { ...s, behind: false, steps: s.steps.map((p) => (p.elements.length === 0 ? { ...p, elements: ["cancelled"] } : p)) } : s)),
+        })])
+        const afterUpdate = try read<DocumentView>("design_readDocument", at)
+        const afterUpdateCalls = try calls
+
+        const writing = try read<Download>("design_download", at)
+        beforeAsk.run = () => {
+          env.flags.settling = false
+          return Effect.runPromise(effect {
+            const live = try read<Conversation>("chat_readConversation", at)
+            try read<Conversation>("chat_stop", { ...at, turn: live.current.id })
+            try promise(() => sendHttp("POST", twins.endpoints.clock.replace(/\/clock$/, "/__control/clock"), { namespace: env.namespace, body: { advance: 1000 } }))
+          }).finally(() => {
+            env.flags.settling = true
+          })
+        }
+        const stoppedWriting = try chatted(env, as, at, { text: "Round the buttons" }, [changeReply("Rounded the buttons.", keptChange(writing, (html) => html))])
+        const stoppedCall = try env.readMachineState<{ readonly phase: string; readonly response: string; readonly output: number }>(projRef, "models", (stoppedWriting.calls[0] ?? "") as InstanceKey)
+        const afterStoppedWriting = [(try read<DocumentView>("design_readDocument", at)).versions, try calls]
+
+        try expectStatus(try env.apiTool("review_choose", as, { ...at, part: "Design", audience: "Anyone" }), 200, "chat review_choose")
+        const sharing = (try env.apiTool("review_readSharing", as, at)).json.value as { readonly design: { readonly link: string } }
+        const visitorReads = try env.apiTool("chat_readConversation", `review:${sharing.design.link}`, at)
+
+        const polished: Array<string> = []
+        for (let n = 1; n <= 5; n++) {
+          const now = try read<Download>("design_download", at)
+          polished.push((try chatted(env, as, at, { text: `Polish ${n}` }, [changeReply(`Polished the home screen, pass ${n}.`, keptChange(now, (html) => html.replace(/Sunrise Yoga[^<]*/, `Sunrise Yoga ${n}`)))])).phase)
+        }
+        const spentVersions = (try read<DocumentView>("design_readDocument", at)).versions
+        const now = try read<Download>("design_download", at)
+        const eleventh = try chatted(env, as, at, { text: "One more" }, [changeReply("One more.", keptChange(now, (html) => html))])
+        const last = try read<Conversation>("chat_readConversation", at)
+        const lastCalls = try calls
+
+        try expectStatus(try env.apiTool("identity_signIn", as, { org, key: owner, door: "Google" }), 200, "chat identity_signIn")
+        env.flags.settling = false
+        try read<Conversation>("chat_send", { ...at, size: "Medium", text: "One last change" })
+        try expectStatus(try env.apiTool("identity_deleteAccount", as, { org, key: owner }), 200, "chat identity_deleteAccount")
+        env.flags.settling = true
+        try env.stack.cells.settle()
+        const closing = (try firstFrame((try env.stack.cells.at(projRef)).watch("chat", "chat" as InstanceKey, edgeViewer)))?.state as Conversation | undefined
+        const closed = closing?.done[closing.done.length - 1]
+
+        try same(started.done.map((t) => [t.id, t.text, t.cause, t.phase, t.revision]), [[1, prompt, "Message", "Applied", 1]])
+        try same(shownTurn(started.done[0] as Turn), { phase: "Applied", why: "NoReason", revision: 1, screens: [home], stories: [story?.id ?? 0] })
+        try same([firstDesign.screens.map((s) => s.name), firstDesign.doc.elements.length, story?.title, afterPrompt], [["Home"], 3, "Book a class", 9])
+        try same(otherDesign.screens.map((s) => s.name), ["Classes"])
+        try same(shownTurn(byComments), { phase: "Applied", why: "NoReason", revision: 2, screens: [home], stories: [story?.id ?? 0] })
+        try same([staleSend.status, unsent.length], [400, 1])
+        try same([afterComments.versions, afterComments.comments.map((c) => [c.state, c.turn]), commentCalls, afterCommentSend], [3, [["Done", 2], ["Done", 2], ["Open", 0]], ["Answered"], 8])
+        try same([staffRead.status, staffRead.json.call, staffRead.json.state?.phase, staffRead.json.state?.origin], [200, byComments.calls[0], "Answered", "Turn"])
+        try same([shownTurn(failed), shownTurn(asked), asked.reply], [
+          { phase: "Failed", why: "Busy", revision: -1, screens: [], stories: [] },
+          { phase: "AskedBack", why: "NoReason", revision: -1, screens: [], stories: [] },
+          "Which days should the schedule show?",
+        ])
+        try same(afterNothing, [3, 8, ["Failed"]])
+        try same([shownTurn(storyEdit), storyEdit.repairs, editCalls, afterEdit.doc.stories[0]?.title, editedVersions, afterEditCalls], [{ phase: "Applied", why: "NoReason", revision: 3, screens: [home], stories: [story?.id ?? 0] }, 1, ["Answered", "Answered"], "Book a yoga class", 4, 7])
+        try same([shownTurn(newStory), newStory.story, newStory.cause, afterNew.doc.stories.map((s) => s.title), added?.steps.map((p) => p.text), afterNewCalls], [
+          { phase: "Applied", why: "NoReason", revision: 4, screens: [home], stories: [added?.id ?? 0] }, 0, "StoryEdit", ["Book a yoga class", "Cancel a class"], ["Press Cancel"], [5, 6],
+        ])
+        try same([shownTurn(overtaken), afterOvertaken], [{ phase: "Failed", why: "Overtaken", revision: -1, screens: [], stories: [story?.id ?? 0, added?.id ?? 0] }, [5, 6]])
+        try same([running.current.phase, waited, stopped.current.id, ended, afterStopCalls], [
+          "Reserving", [running.current.id + 1], 0,
+          [[running.current.id + 1, "Cancelled", 0], [running.current.id, "Stopped", 0]], 6,
+        ])
+        try same([shownTurn(byHand), afterHand], [{ phase: "Failed", why: "Overtaken", revision: -1, screens: [home], stories: [] }, [6, 6, true, false]])
+        try same([behind?.behind, savedByHand.doc.stories.find((s) => s.id === behind?.id)?.behind, shownTurn(updated), updated.cause, afterUpdate.doc.stories.find((s) => s.id === behind?.id)?.behind, afterUpdate.versions, afterUpdateCalls], [
+          false, true, { phase: "Applied", why: "NoReason", revision: 7, screens: [home], stories: [behind?.id ?? 0] }, "StoryUpdate", false, 8, 5,
+        ])
+        try same([shownTurn(stoppedWriting).phase, stoppedWriting.calls.length, stoppedCall?.phase, stoppedCall?.response.includes("Rounded the buttons."), (stoppedCall?.output ?? 0) > 0, afterStoppedWriting], ["Stopped", 1, "Stopped", true, true, [8, 5]])
+        try same(visitorReads.status, 403)
+        try same([polished, spentVersions], [Array.from({ length: 5 }, () => "Applied"), 13])
+        try same([eleventh.id, eleventh.phase, eleventh.why, eleventh.calls, lastCalls, last.busy, last.queue.length], [18, "Failed", "OutOfCalls", [], 0, false, 0])
+        try same([closed?.text, closed?.phase, closed?.why, closed?.calls, closing?.busy], ["One last change", "Failed", "Closed", [], false])
+        try env.stack.close()
+      }
+      try promise(() => gateway.close())
+    }
+  },
+)

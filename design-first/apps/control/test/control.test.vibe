@@ -1,0 +1,455 @@
+// spec/identity/index.md, "Story: Suspend an account"; spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/billing/index.md, "A Stripe event is taken once"
+import { assert, it } from "@effect/vitest"
+import { cellName, ids } from "@vc/kit"
+import type { CellRef, InstanceKey } from "@vc/kit"
+import { commands, runCli } from "@repo/cli"
+import { inCells, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
+import { CallRecords, makeCallRecords, models } from "@vc/models"
+import { identity } from "@vc/identity"
+import { Twins, startTwins } from "@vc/twins"
+import { twinClock } from "../src/clock.vibe"
+import { MisnamedNeeds, edgeViewer, memoryStaffAudit } from "../src/edge.auth.vibe"
+import { d1ListsStore } from "../src/lists.vibe"
+import { serveLocal } from "../src/local.vibe"
+import { projectedNow } from "../src/scheduled.vibe"
+import { SharedVendor } from "../src/worker.vibe"
+import { policiesFor } from "../src/policies.vibe"
+import { firstFrame } from "../src/cells.vibe"
+import { quantum } from "../gen/system.effect.vibe"
+import { memoryD1 } from "./d1.ts"
+import { hmacOf, openEvents, sendTo, sseEvents } from "./http.ts"
+import { container, developer, everyCell, payer, ledger, ledgerSecret, ledgerSignature, ledgerVendor, member, misnamed, org, outsider, owner, project, roster, stripeTwice, stubAreas, stubCredentials } from "./stub.vibe"
+
+type Handler = (request: Request) => Promise<Response>
+
+interface Asked { readonly method?: string; readonly as?: string; readonly body?: unknown; readonly headers?: Record<string, string>; readonly events?: number }
+
+const base = "http://control.test"
+
+effect function ask(handler: Handler, path: string, init: Asked = {}) {
+  const headers: Record<string, string> = { "content-type": "application/json", ...init.headers }
+  if (init.as !== undefined) headers.authorization = `Bearer ${init.as}`
+  const received = try promise(() => sendTo(handler, `${base}${path}`, {
+    method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+    headers,
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+  }, init.events))
+  const body = Effect.try(() => JSON.parse(received.text) as unknown) catch () => received.text
+  return { status: received.status, body, headers: received.headers }
+}
+
+effect function served(areas = stubAreas) {
+  const { endpoints } = try Twins
+  const dir = scratchDir()
+  const cells = try inCells(areas, { policy: policiesFor("20"), dir })
+  const clock = twinClock(endpoints.clock)
+  const handler = try serveLocal(areas, { at: cells.at, settle: cells.settle(), clock, credentials: stubCredentials })
+  return { handler, cells }
+}
+
+const cellDb = (dir: string, cell: CellRef) => openDatabase(`${dir}/${cellName(cell).replace(/[^A-Za-z0-9]/g, "_")}.db`)
+
+const note = (text: string) => ({ org, project, text })
+
+const subOf = (cell: CellRef, area = "notes") => `${cellName(cell)}/${area}/notes`
+
+const watchOf = (...subs: ReadonlyArray<string>) => `/api/v1/watch?${subs.map((sub) => `sub=${encodeURIComponent(sub)}`).join("&")}`
+
+const otherOrg = "org_01JDW000000000000000000009"
+const otherProject = "prj_01JDW000000000000000000002"
+const otherContainer = "ctr_01JDW000000000000000000002"
+
+effect function eventsOf(answered: { readonly body: unknown }) {
+  return try Effect.orDie(Effect.try(() => sseEvents(String(answered.body))))
+}
+
+const kindOf = (answered: { readonly body: unknown }) => (answered.body as { readonly why?: { readonly kind: string } }).why?.kind
+
+it.live(`Work as a team: each credential reaches only its own tenant and the tools offered to it, through the API and watches, each watch only what its role's row of the permission table lets it see (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else")`, () => effect {
+  provide startTwins(["clock"]) {
+    const { handler } = try served()
+    const session = `session:${owner}`
+
+    const manifest = try ask(handler, "/api/v1/tools")
+    const anonymous = try ask(handler, "/api/v1/tools/notes_add", { body: note("hello") })
+    const added = try ask(handler, "/api/v1/tools/notes_add", { as: session, body: note("hello"), headers: { "idempotency-key": "k1" } })
+    const repeated = try ask(handler, "/api/v1/tools/notes_add", { as: session, body: note("hello"), headers: { "idempotency-key": "k1" } })
+    const stranger = try ask(handler, "/api/v1/tools/notes_add", { as: `session:${outsider}`, body: note("intrude") })
+    const malformed = try ask(handler, "/api/v1/tools/notes_add", { as: session, body: { org } })
+    const rejected = try ask(handler, "/api/v1/tools/notes_add", { as: session, body: note("") })
+    const internal = try ask(handler, "/api/v1/tools/notes_sweep", { as: session, body: { org, project } })
+
+    const reviewed = try ask(handler, "/api/v1/tools/notes_add", { as: "review:link-1", body: note("looks good") })
+    const reviewerWatch = try ask(handler, watchOf(subOf({ kind: "org", org })), { as: "review:link-1" })
+    const reviewerRemark = try ask(handler, "/api/v1/tools/notes_remark", { as: "review:link-1", body: note("nice") })
+    const reviewerElsewhere = try ask(handler, "/api/v1/tools/notes_remark", { as: "review:link-1", body: { org: otherOrg, project, text: "nice" } })
+    const ownerRemark = try ask(handler, "/api/v1/tools/notes_remark", { as: session, body: note("remarked") })
+    const ownRun = try ask(handler, "/api/v1/tools/notes_jot", { as: `run:${org}:${project}:${container}`, body: { cell: cellName({ kind: "project", org, project }), text: "from the box" } })
+    const otherRun = try ask(handler, "/api/v1/tools/notes_jot", { as: `run:${org}:${otherProject}:${otherContainer}`, body: { cell: cellName({ kind: "project", org, project }), text: "from another project" } })
+    const runBeyond: Array<number> = []
+    for (const cell of [{ kind: "org", org }, { kind: "cache", scope: org }] as const) {
+      runBeyond.push((try ask(handler, "/api/v1/tools/notes_jot", { as: `run:${org}:${project}:${container}`, body: { cell: cellName(cell), text: "from the box" } })).status)
+    }
+
+    const jotted: Array<readonly [string, number]> = []
+    for (const cell of everyCell) {
+      const jotter = cell.kind === "platform" ? `staff:${owner}` : session
+      jotted.push([cell.kind, (try ask(handler, "/api/v1/tools/notes_jot", { as: jotter, body: { cell: cellName(cell), text: "here" } })).status])
+    }
+    const staffInOrg = try ask(handler, "/api/v1/tools/notes_jot", { as: `staff:${owner}`, body: { cell: cellName({ kind: "org", org }), text: "support" } })
+    const watches: Array<number> = []
+    for (const [who, cell] of [
+      [session, { kind: "person", person: owner }],
+      [`session:${outsider}`, { kind: "person", person: owner }],
+      [`session:${outsider}`, { kind: "cache", scope: org }],
+      [session, { kind: "cache", scope: org }],
+      [session, { kind: "platform" }],
+    ] as const) watches.push((try ask(handler, watchOf(subOf(cell)), { as: who })).status)
+    const orgCell: CellRef = { kind: "org", org }
+    const projectNotes = subOf({ kind: "project", org, project })
+    const membership = (person: string) => `${cellName(orgCell)}/identity/${person}`
+    const byRow: Array<readonly [string, string, number]> = []
+    for (const [who, sub] of [
+      [`session:${payer}`, projectNotes],
+      [`session:${developer}`, projectNotes],
+      [`session:${developer}`, membership(owner)],
+      [`session:${developer}`, membership(developer)],
+      [session, membership(developer)],
+    ] as const) byRow.push([who, sub, (try ask(handler, watchOf(sub), { as: who })).status])
+    const unknownArea = try ask(handler, watchOf(subOf({ kind: "project", org, project }, "nothing")), { as: session, events: 1 })
+    const ownProject = subOf({ kind: "project", org, project })
+    const elsewhere = subOf({ kind: "person", person: outsider })
+    const multiplexed = try ask(handler, watchOf(ownProject, elsewhere), { as: session, events: 2 })
+    const unparsed = try ask(handler, watchOf("project:nowhere"), { as: session })
+    const bare = try ask(handler, "/api/v1/watch", { as: session })
+    const unknownEvents = try eventsOf(unknownArea)
+    const multiplexedEvents = try eventsOf(multiplexed)
+
+    try Effect.try(() => {
+      assert.deepStrictEqual(
+        (manifest.body as { readonly tools: ReadonlyArray<{ readonly name: string }> }).tools.map((t) => t.name),
+        ["identity_suspend", "notes_add", "notes_jot", "notes_remark", "containers_start"],
+      )
+      assert.strictEqual(anonymous.status, 401)
+      assert.deepStrictEqual([added.status, added.body], [200, { kind: "done", value: { notes: ["hello"] }, before: { notes: [] }, after: { notes: ["hello"] }, seq: 1 }])
+      assert.deepStrictEqual(repeated, added)
+      assert.deepStrictEqual([stranger.status, stranger.body], [403, { kind: "refused", why: { kind: "NotPermitted", needs: "Build" } }])
+      assert.deepStrictEqual([malformed.status, kindOf(malformed)], [400, "NotAnInput"])
+      assert.deepStrictEqual([rejected.status, rejected.body], [409, { kind: "refused", why: { kind: "Rejected", event: "add" } }])
+      assert.strictEqual(internal.status, 404)
+      assert.deepStrictEqual(
+        [reviewed.status, reviewerWatch.status, reviewerRemark.status, reviewerElsewhere.status, ownerRemark.status, ownRun.status, otherRun.status],
+        [403, 403, 403, 403, 200, 200, 403],
+      )
+      assert.deepStrictEqual(runBeyond, [403, 403])
+      assert.deepStrictEqual(jotted, everyCell.map((cell) => [cell.kind, 200]))
+      assert.deepStrictEqual([staffInOrg.status, watches], [403, [200, 403, 403, 200, 403]])
+      assert.deepStrictEqual(byRow.map(([, , status]) => status), [403, 403, 403, 200, 200])
+      assert.deepStrictEqual([unknownArea.status, unknownEvents], [200, [["forbidden", { sub: subOf({ kind: "project", org, project }, "nothing") }]]])
+      assert.deepStrictEqual(
+        [multiplexed.status, multiplexedEvents.map(([name, data]) => [name, data.sub, data.frame?.state]).sort()],
+        [200, [["forbidden", elsewhere, undefined], ["frame", ownProject, { notes: ["hello", "remarked"] }]]],
+      )
+      assert.deepStrictEqual([unparsed.status, bare.status], [400, 400])
+    })
+  }
+})
+
+it.live(`Leave or remove someone from a team: an owner removed from a team while watching it gets no frame committed after the removal, and the watch ends forbidden (spec/identity/index.md, "Story: Leave or remove someone from a team")`, () => effect {
+  provide startTwins(["clock"]) {
+    const { handler } = try served()
+    const team: CellRef = { kind: "org", org }
+    const sub = `${cellName(team)}/notes/jots`
+    const open = (who: string) => promise(() => openEvents(handler, `${base}${watchOf(sub)}`, { method: "GET", headers: { authorization: `Bearer session:${who}` } }))
+    roster[member] = "Owner"
+    const watching = try open(member)
+    const ownerWatching = try open(owner)
+    const opened = try promise(() => watching.next())
+    try promise(() => ownerWatching.next())
+    roster[member] = "Outsider"
+    const added = try ask(handler, "/api/v1/tools/notes_jot", { as: `session:${owner}`, body: { cell: cellName(team), text: "after the removal" } })
+    const after = try promise(() => watching.next())
+    const ownerAfter = try promise(() => ownerWatching.next())
+    const ended = try promise(() => watching.next())
+    try promise(() => ownerWatching.close())
+    const named = (text: string | undefined) => Effect.map(eventsOf({ body: text ?? "" }), (events) => events.map(([name, data]) => [name, data.frame?.state ?? data.sub]))
+    const seen = [try named(opened), try named(after), try named(ownerAfter), ended]
+    try Effect.try(() => {
+      assert.deepStrictEqual([watching.status, ownerWatching.status, added.status], [200, 200, 200])
+      assert.deepStrictEqual(seen, [[["frame", { notes: [] }]], [["forbidden", sub]], [["frame", { notes: ["after the removal"] }]], undefined])
+    })
+  }
+})
+
+it.live(`Work runs only while the team may work: a box works under its owner's lease, and once staff suspend the account it loses that lease within one quantum, is refused another, and its run token no longer reaches the model gateway, until the account is reinstated (spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Suspend an account")`, () => effect {
+  provide startTwins(["clock"]) {
+    const areas = [identity, ...stubAreas.filter((area) => area.name !== "identity"), models]
+    const { handler, cells } = try served(areas)
+    const start = () => ask(handler, "/api/v1/tools/containers_start", { as: `session:${owner}`, body: { org, project, container } })
+    const gateway = () => ask(handler, "/api/v1/gateway/chat/completions", { as: `run:${org}:${project}:${container}`, headers: { "x-slop-call": ids.make("Call") }, body: { model: "Small", messages: [{ role: "user", content: "hi" }] } })
+    const staffDoes = (tool: string) => ask(handler, `/api/v1/tools/${tool}`, { as: `staff:${member}`, body: { person: owner, reason: "it sends spam" } })
+    const codeOf = (answered: { readonly status: number; readonly body: unknown }) => [answered.status, (answered.body as { readonly error?: { readonly code?: string } }).error?.code]
+    const asked = try start()
+    const working = try start()
+    const reaches = try gateway()
+    const suspended = try staffDoes("identity_suspend")
+    const cutOff = try gateway()
+    const refusedAtTheEdge = try start()
+    try cells.advance(quantum * 60_000)
+    const box = try firstFrame((try cells.at({ kind: "container", org, project, container })).watch("containers", "" as InstanceKey, edgeViewer))
+    const reinstated = try staffDoes("identity_reinstate")
+    const reachesAgain = try gateway()
+    try cells.advance(quantum * 60_000)
+    try start()
+    const workingAgain = try start()
+    try Effect.try(() => {
+      assert.deepStrictEqual([asked.status, kindOf(asked)], [409, "NoLease"])
+      assert.deepStrictEqual([working.status, (working.body as { readonly value: unknown }).value], [200, { running: true }])
+      assert.deepStrictEqual(codeOf(reaches), [503, "gateway_unconfigured"])
+      assert.strictEqual(suspended.status, 200)
+      assert.deepStrictEqual(codeOf(cutOff), [403, "team_may_not_work"])
+      assert.strictEqual(refusedAtTheEdge.status, 403)
+      assert.deepStrictEqual(box?.state, { running: false })
+      assert.strictEqual(reinstated.status, 200)
+      assert.deepStrictEqual(codeOf(reachesAgain), [503, "gateway_unconfigured"])
+      assert.deepStrictEqual([workingAgain.status, (workingAgain.body as { readonly value: unknown }).value], [200, { running: true }])
+    })
+  }
+})
+
+it.live(`Work as a team: an org's address is never one the control Worker answers, since every route lies under a name no org may take (spec/identity/index.md, "Story: Work as a team")`, () => effect {
+  provide startTwins(["clock"]) {
+    const { handler } = try served()
+    const health = try ask(handler, "/api/v1/health")
+    const underOrg = try Effect.forEach(["/tidewater", "/tidewater/api/v1/health", "/tidewater/mcp", "/tidewater/hooks/stripe", "/apis/v1/health"], (path) => Effect.map(ask(handler, path), (answered) => answered.status))
+    try Effect.try(() => {
+      assert.deepStrictEqual([health.status, underOrg], [200, [404, 404, 404, 404, 404]])
+    })
+  }
+})
+
+it.live(`Work as a team: an edge with a tool whose needs names no permission is refused when it is built, and never serves a request (spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else")`, () => effect {
+  provide startTwins(["clock"]) {
+    const refused = try Effect.flip(served([...stubAreas, misnamed]))
+    try Effect.try(() => assert.match(refused instanceof MisnamedNeeds ? refused.tools : String(refused), /misnamed_build needs "build"/))
+  }
+})
+
+it.live(`Work as a team: a vendor's delivery is verified before any of its events reach a cell, each event of it is taken once, a repeat changes nothing, and an edge where two areas claim one vendor is refused when it is built (spec/billing/index.md, "A Stripe event is taken once")`, () => effect {
+  provide startTwins(["clock"]) {
+    const refused = try Effect.flip(served([...stubAreas, ...stripeTwice]))
+    const { handler } = try served([...stubAreas, ledger])
+    const paid = { paid: ["first", "second"] }
+    const signed = { [ledgerSignature]: try promise(() => hmacOf(ledgerSecret, JSON.stringify(paid))) }
+    const hook = `/hooks/${ledgerVendor}`
+    const ledgerWatch = watchOf(`${cellName({ kind: "project", org, project })}/ledger/`)
+    const stateOf = (answered: { readonly body: unknown }) => Effect.map(eventsOf(answered), (events) => events.map(([name, data]) => [name, data.frame?.state]))
+
+    const forged = try ask(handler, hook, { body: { paid: ["forged"] }, headers: { [ledgerSignature]: signed[ledgerSignature] } })
+    const bare = try ask(handler, hook, { body: { paid: ["bare"] } })
+    const delivered = try ask(handler, hook, { body: paid, headers: signed })
+    const once = try stateOf(try ask(handler, ledgerWatch, { as: `session:${owner}`, events: 1 }))
+    const repeated = try ask(handler, hook, { body: paid, headers: signed })
+    const elsewhere = try ask(handler, "/hooks/nobody", { body: paid, headers: signed })
+    const after = try stateOf(try ask(handler, ledgerWatch, { as: `session:${owner}`, events: 1 }))
+
+    try Effect.try(() => {
+      assert.match(refused instanceof SharedVendor ? refused.vendors : String(refused), /stripe is claimed by charges, refunds/)
+      assert.deepStrictEqual([forged.status, bare.status, elsewhere.status], [401, 401, 404])
+      assert.deepStrictEqual([delivered.status, delivered.body, repeated.status, repeated.body], [200, { accepted: 2 }, 200, { accepted: 2 }])
+      assert.deepStrictEqual([once, after], [[["frame", { notes: ["first", "second"] }]], [["frame", { notes: ["first", "second"] }]]])
+    })
+  }
+})
+
+const repoRoot = new URL("../../../", import.meta.url).pathname
+
+const kindOfError = (answered: { readonly body: unknown }) => (answered.body as { readonly error?: { readonly code?: string } }).error?.code
+
+effect function cli(argv: ReadonlyArray<string>) {
+  const out: Array<string> = []
+  const code = try promise(() => runCli({ argv, commands, rootDir: repoRoot, cwd: repoRoot, io: { writeOut: (text) => { out.push(text) }, writeErr: () => undefined } }))
+  const text = out.join("")
+  return { code, json: Effect.try(() => JSON.parse(text) as { readonly data?: Record<string, any> }) catch () => ({ data: undefined }) }
+}
+
+it.live(`Record every model call: a build helper's call goes through the proxy by size, streams back its tool call, and leaves one masked record with its usage, trace and size and its whole masked bodies beside it, a call that names no trace carries its box's lease, a reply never waits on a store that is down and the record with its whole bodies is stored once it is back, an error inside a 200 stream and a failure and its retry are one Failed then Answered record whose attempts are stored apart, the failed attempt read until the retry is stored, and erased together by the store, a box that hangs up before reading its streamed reply leaves a Stopped call, the cell's log and held rows keep no bodies once stored, and only staff read a record or the list of calls, each reading audited with its reason, while a watch of a record, which names no reason, is refused and audits nothing (spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A record that could not be stored is tried again until it is"; spec/models/sizes.md, "Story: Ask for a size, not a model")`, () => effect {
+  provide startTwins(["clock", "llm", "r2"]) {
+    const { endpoints } = try Twins
+    const secrets = { GATEWAY_BUILD_KEY: "inf_twin_build", GATEWAY_CHAT_KEY: "inf_twin_chat", CALLS_BUCKET: "vc-calls", R2_API_TOKEN: "" }
+    try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls" } }))
+    const script = (reply: unknown) => promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: [reply] } }))
+    const faults = `${new URL(endpoints.r2).origin}/__control/fault`
+    const lists = d1ListsStore(memoryD1().db)
+    const staffLog = memoryStaffAudit()
+    const dir = scratchDir()
+    const areas = [...stubAreas, models]
+    const cells = try inCells(areas, { policy: policiesFor("20"), secrets, projector: projectedNow(lists), dir })
+    const handler = try serveLocal(areas, {
+      at: cells.at,
+      settle: cells.settle(),
+      clock: twinClock(endpoints.clock),
+      credentials: stubCredentials,
+      lists,
+      staffAudit: staffLog.audit,
+      providerInputs: { secrets, endpoints },
+    })
+    const loopback = try promise(() => startWorkerHttpServer((request) => handler(request)))
+    const box = `run:${org}:${project}:${container}`
+    const staff = `staff:${owner}`
+    const toolCall = ids.make("Call")
+    const failing = ids.make("Call")
+    const split = ids.make("Call")
+    const whole = ids.make("Call")
+    const leased = ids.make("Call")
+    const late = ids.make("Call")
+    const hungUp = ids.make("Call")
+    const completion = (call: string, model: string, content: string, stream = true, trace = "trace_send_1") => ({
+      as: box,
+      events: 100,
+      headers: { "x-slop-call": call, "x-slop-trace": trace },
+      body: { model, stream, seed: 4242424242424242, messages: [{ role: "user", content }], tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object", properties: {} } } }], allow_untrusted: true, provider: { allow_fallbacks: true } },
+    })
+    const cards = ["Card 4242 4242 4242 4242 12/28", "card 4242 4242 4242 4242 123", "4242424242424242 1", "order 1 4242 4242 4242 4242", "card4242424242424242", "key sk-live-abcdefghijklmnop", "4242424242424242sk-abcdefghij"].join(", ")
+    const long = ids.make("Call")
+    const refused = ids.make("Call")
+    const gateway = "/api/v1/gateway/chat/completions"
+    const show = (call: string) => cli(["calls", "show", call, "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
+
+    try script({ kind: "tool_use", name: "lookup", input: { order: 7 }, usage: { input_tokens: 120, output_tokens: 40, cached_tokens: 100 } })
+    const streamed = try ask(handler, gateway, completion(toolCall, "Small", cards))
+    const repeated = try ask(handler, gateway, completion(toolCall, "Small", "again"))
+    try script({ kind: "text", text: "traced by the lease" })
+    const untraced = try ask(handler, gateway, { ...completion(leased, "Small", "hi"), headers: { "x-slop-call": leased } })
+    const named = try ask(handler, gateway, completion(ids.make("Call"), "claude-haiku-5.5", "hi"))
+    const unsigned = try ask(handler, gateway, { ...completion(ids.make("Call"), "Small", "hi"), as: `session:${owner}` })
+    const shown = try show(toolCall)
+    const boxReads = try ask(handler, `/api/v1/calls/${toolCall}?reason=curious`, { as: box })
+    const unreasoned = try ask(handler, `/api/v1/calls/${toolCall}`, { as: staff })
+    const staffWatch = try ask(handler, watchOf(`${cellName({ kind: "project", org, project })}/models/${toolCall}`), { as: staff, events: 1 })
+
+    try script({ kind: "text", text: "Your card is: 4242 4242 4242 4242 and key sk-live-abcdefghijklmnop" })
+    const pieces = try ask(handler, gateway, completion(split, "Tiny", "read it back", true, "trace_send_2"))
+    const splitShown = try show(split)
+    try script({ kind: "text", text: "planned in one piece" })
+    const plain = try ask(handler, gateway, completion(whole, "Medium", "plan it", false, "trace_send_2"))
+
+    try script({ kind: "text", text: "read it all" })
+    const lengthy = try ask(handler, gateway, completion(long, "Small", `${"a".repeat(300000)} ${cards}`, false, "trace_send_3"))
+    const longShown = try show(long)
+    try script({ kind: "error", status: 503, message: "no trusted seller can serve this now", inBody: true })
+    const bodyError = try ask(handler, gateway, completion(refused, "Small", "plan it", true, "trace_send_3"))
+    const refusedShown = try show(refused)
+
+    try script({ kind: "error", status: 500, message: "upstream broke" })
+    const broke = try ask(handler, gateway, completion(failing, "Large", "plan it"))
+    const failed = try show(failing)
+    const mismatched = try ask(handler, gateway, completion(failing, "Small", "plan it"))
+    try promise(() => sendHttp("POST", faults, { body: { path: `/r2/vc-calls/**/${failing}/2/**`, method: "PUT", status: 500, times: 1000 } }))
+    try script({ kind: "text", text: "planned" })
+    const retried = try ask(handler, gateway, completion(failing, "Large", "plan it"))
+    const retryUnstored = try show(failing)
+    try promise(() => sendHttp("DELETE", faults))
+    try cells.advance(61_000)
+    const answered = try show(failing)
+    const storedOfFailing = () => Effect.map(promise(() => sendHttp("GET", `${endpoints.r2}/vc-calls?prefix=${encodeURIComponent(`calls/${org}/${project}/${failing}/`)}`)), (listed) => Array.from(listed.text.matchAll(/<Key>[^<]*\/(\d+\/\w+\.json)<\/Key>/g), (found) => found[1]).sort())
+    const failingStored = try storedOfFailing()
+    provide makeCallRecords(secrets, endpoints) {
+      try (try CallRecords).remove({ org, project, call: failing })
+    }
+    const failingErased = try storedOfFailing()
+
+    try promise(() => sendHttp("POST", faults, { body: { path: "/r2/vc-calls/**", status: 500, times: 1000 } }))
+    try script({ kind: "text", text: "stored once the store is back" })
+    const lateReply = try ask(handler, gateway, completion(late, "Small", "keep it for later", false, "trace_send_4"))
+    const lateBefore = try show(late)
+    try promise(() => sendHttp("DELETE", faults))
+    try cells.advance(61_000)
+    const lateAfter = try show(late)
+    const unreasonedList = try ask(handler, "/api/v1/lists/calls", { as: staff })
+    const listed = try cli(["calls", "list", "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
+    const traced = try cli(["calls", "list", "--trace", "trace_send_2", "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
+    try script({ kind: "text", text: "nobody reads this" })
+    const hanging = completion(hungUp, "Small", "hang up", true, "trace_send_5")
+    const unread = try promise(() => openEvents(handler, `${base}${gateway}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${box}`, ...hanging.headers }, body: JSON.stringify(hanging.body) }))
+    try promise(() => unread.close())
+    const hungShown = try show(hungUp)
+    try script({ kind: "tool_use", name: "ping", input: {} })
+    const probed = try cli(["gateway", "probe", "--url", endpoints.llm, "--key", "inf_twin_probe", "--json"])
+    try promise(() => loopback.close())
+    const projectDb = cellDb(dir, { kind: "project", org, project })
+    const logged = try Effect.try(() => projectDb.rows<{ readonly event: string }>("select event from log where area = 'models'").map((row) => JSON.parse(row.event) as { readonly type: string; readonly request?: string; readonly response?: string }))
+    const heldWhole = projectDb.rows("select 1 from row where area = 'models' and kind = 'whole'").length
+    projectDb.close()
+
+    const record = shown.json.data?.record
+    const request = String(record?.request ?? "")
+    const wholeRequest = String(shown.json.data?.whole?.request ?? "")
+    const longRequest = String(longShown.json.data?.record?.request ?? "")
+    const longWhole = String(longShown.json.data?.whole?.request ?? "")
+    try Effect.try(() => {
+      assert.deepStrictEqual([streamed.status, String(streamed.body).includes("\"tool_calls\""), String(streamed.body).includes("\"lookup\"")], [200, true, true])
+      assert.deepStrictEqual(
+        [repeated.status, kindOfError(repeated), mismatched.status, kindOfError(mismatched), untraced.status, named.status, unsigned.status, boxReads.status, unreasoned.status, staffWatch.status],
+        [409, "call_answered", 409, "call_mismatch", 200, 400, 401, 403, 400, 403],
+      )
+      assert.deepStrictEqual(
+        [shown.code, record?.size, record?.model, record?.phase, record?.trace, record?.usage, record?.attempts, shown.json.data?.state?.kept],
+        [0, "Small", "claude-haiku-5.5", "Answered", "trace_send_1", { input: 120, output: 40, cached: 100 }, 1, true],
+      )
+      assert.deepStrictEqual(
+        [request.includes("[card]"), request.includes("[secret]"), request.includes("4242"), request.includes("sk-live"), JSON.parse(request).allow_untrusted, "provider" in JSON.parse(request), request.includes("\"model\":\"claude-haiku-5.5\"")],
+        [true, true, false, false, false, false, true],
+      )
+      assert.deepStrictEqual(JSON.parse(request), JSON.parse(wholeRequest))
+      assert.deepStrictEqual(
+        [JSON.parse(request).seed, JSON.parse(request).messages[0].content, wholeRequest.includes("4242"), String(shown.json.data?.whole?.response ?? "").includes("tool_calls")],
+        ["[card]", "Card [card] 12/28, card [card], [card] 1, order 1 [card], card[card], key [secret], [card][secret]", false, true],
+      )
+      assert.deepStrictEqual(
+        [lengthy.status, new TextEncoder().encode(longRequest).length <= 262144, JSON.parse(longRequest).messages[0].content.includes("characters cut]"), longWhole.length > 300000, JSON.parse(longWhole).messages[0].content.endsWith("key [secret], [card][secret]"), longWhole.includes("4242")],
+        [200, true, true, true, true, false],
+      )
+      assert.deepStrictEqual([bodyError.status, refusedShown.json.data?.record?.phase, String(refusedShown.json.data?.record?.response ?? "").includes("no trusted seller")], [200, "Failed", true])
+      assert.include(String(record?.response ?? ""), "tool_calls")
+      const splitResponse = String(splitShown.json.data?.record?.response ?? "")
+      assert.deepStrictEqual(
+        [String(pieces.body).includes("4242"), splitResponse.includes("[card]"), splitResponse.includes("[secret]"), splitResponse.includes("4242"), splitResponse.includes("sk-live")],
+        [true, true, true, false, false],
+      )
+      assert.deepStrictEqual(
+        [plain.status, (plain.body as { readonly object?: string }).object, (plain.body as { readonly choices?: ReadonlyArray<{ readonly message: { readonly content: string } }> }).choices?.[0]?.message.content],
+        [200, "chat.completion", "planned in one piece"],
+      )
+      assert.deepStrictEqual(
+        [lateReply.status, (lateReply.body as { readonly choices?: ReadonlyArray<{ readonly message: { readonly content: string } }> }).choices?.[0]?.message.content, lateBefore.json.data?.state?.kept, lateBefore.json.data?.record, lateBefore.json.data?.whole?.request],
+        [200, "stored once the store is back", false, undefined, undefined],
+      )
+      assert.deepStrictEqual(
+        [lateAfter.json.data?.state?.kept, lateAfter.json.data?.record?.phase, String(lateAfter.json.data?.whole?.request ?? "").includes("keep it for later"), String(lateAfter.json.data?.whole?.response ?? "").includes("stored once the store is back")],
+        [true, "Answered", true, true],
+      )
+      assert.deepStrictEqual(
+        [logged.some((event) => event.type === "open"), logged.some((event) => event.type === "finish"), logged.filter((event) => (event.request ?? "") !== "" || (event.response ?? "") !== ""), heldWhole],
+        [true, true, [], 0],
+      )
+      assert.deepStrictEqual(staffLog.openings.map((entry) => [entry.org, entry.seen, entry.why]), [[org, "Record", "explain a result"]])
+      assert.deepStrictEqual(unreasonedList.status, 400)
+      assert.deepStrictEqual([broke.status, failed.json.data?.record?.phase, failed.json.data?.record?.attempts], [500, "Failed", 1])
+      assert.deepStrictEqual(
+        [failingStored, failingErased],
+        [["1/record.json", "1/request.json", "1/response.json", "2/record.json", "2/request.json", "2/response.json"], []],
+      )
+      assert.deepStrictEqual(
+        [retried.status, retryUnstored.json.data?.state?.kept, retryUnstored.json.data?.attempts, retryUnstored.json.data?.attempt, retryUnstored.json.data?.record?.phase, retryUnstored.json.data?.record?.attempts, String(retryUnstored.json.data?.whole?.response ?? "").includes("upstream broke")],
+        [200, false, 2, 1, "Failed", 1, true],
+      )
+      assert.deepStrictEqual([answered.json.data?.state?.kept, answered.json.data?.attempt, answered.json.data?.record?.phase, answered.json.data?.record?.attempts, answered.json.data?.record?.model], [true, 2, "Answered", 2, "claude-opus-5.5"])
+      assert.deepStrictEqual([unread.status, hungShown.json.data?.state?.phase], [200, "Stopped"])
+      assert.deepStrictEqual((listed.json.data?.calls ?? []).map((row: { readonly call: string }) => row.call).sort(), [toolCall, leased, failing, split, whole, long, refused, late].sort())
+      assert.match(String((listed.json.data?.calls ?? []).find((row: { readonly call: string }) => row.call === leased)?.trace), /^lse_/)
+      assert.deepStrictEqual((traced.json.data?.calls ?? []).map((row: { readonly call: string; readonly phase: string }) => [row.call, row.phase]).sort(), [[split, "Answered"], [whole, "Answered"]].sort())
+      assert.deepStrictEqual([probed.code, probed.json.data?.missing, probed.json.data?.streamed, probed.json.data?.toolUse], [0, [], true, true])
+    })
+  }
+})

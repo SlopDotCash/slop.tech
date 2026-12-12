@@ -1,0 +1,72 @@
+// spec/delivery/index.md, "Story: A message between cells is applied once"
+import type { CellRef, IdemKey, InstanceKey, Reply } from "./kit.ts"
+import { Transport } from "./services.ts"
+import { ids } from "./ids.ts"
+import { sameValue } from "./store.ts"
+
+interface RemoteArgs<S, Ev extends { readonly type: string }, By, Proof, MachineId, MachineShape> {
+  readonly tag: Context.Key<MachineId, MachineShape>
+  readonly cell: CellRef
+  readonly area: string
+  readonly key: InstanceKey
+  readonly decodeState: (raw: unknown) => S!unknown
+  readonly apply: (current: S, event: Ev, by: By) => Proof!unknown
+  readonly toolFor: (event: Ev) => string
+}
+
+function inputOf(cell: CellRef, key: InstanceKey, event: { readonly type: string }) {
+  const { kind: _kind, ...within } = cell
+  const { type: _type, ...fields } = event
+  return { ...within, key, ...fields }
+}
+
+export function remoteMachine<S, Ev extends { readonly type: string }, By, Proof, MachineId, MachineShape>(args: RemoteArgs<S, Ev, By, Proof, MachineId, MachineShape>) {
+  return Layer.effect(args.tag, effect {
+    const transport = try Transport
+    const decode = (raw: unknown) => orDie(args.decodeState(raw))
+    const current = try SubscriptionRef.make<S | undefined>(undefined)
+    const first = try Deferred.make<S>()
+    const frames = transport.watch(args.cell, args.area, args.key)
+      |> Stream.mapEffect(%, (frame) => decode(frame.state))
+      |> Stream.runForEach(%, (state) => effect {
+        try SubscriptionRef.set(current, state)
+        try Deferred.succeed(first, state)
+      })
+    fork.scoped Effect.catchCause(frames, (cause) => Deferred.die(first, Cause.squash(cause)))
+    try Deferred.await(first)
+
+    effect function get() {
+      const state = try SubscriptionRef.get(current)
+      return state as S
+    }
+
+    effect function send(event: Ev, by?: By | ((state: S) => boolean)) {
+      const who = typeof by === "function" ? undefined as By : by as By
+      const before = try get()
+      const reply: Reply = transport.tool(args.toolFor(event), inputOf(args.cell, args.key, event), ids.make("Idem") as unknown as IdemKey) catch (why) => ({ kind: "refused", why })
+      if (reply.kind === "done") {
+        const decodedBefore = reply.before === undefined ? before : try decode(reply.before)
+        const proof = try orDie(args.apply(decodedBefore, event, who))
+        const after = reply.after === undefined ? proof : try decode(reply.after)
+        if (!sameValue(proof, after)) try die(new Error(`the cell took ${event.type} to a state this machine does not reach`))
+        try SubscriptionRef.set(current, after as S)
+        return proof
+      }
+      if (reply.kind === "refused" && reply.why.kind === "Rejected") {
+        try args.apply(before, event, who)
+        return try die(new Error(`the cell refused ${event.type}, which this machine accepts`))
+      }
+      if (reply.kind === "refused") throw reply.why
+      return try die(new Error(`the cell answered ${event.type} with ${reply.kind}`))
+    }
+
+    const changes = SubscriptionRef.changes(current) |> Stream.filter(%, (state): state is S => state !== undefined)
+    const machine = {
+      changes,
+      get,
+      send,
+      receive: (input: unknown) => send(input as Ev),
+    }
+    return machine as unknown as MachineShape
+  })
+}

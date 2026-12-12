@@ -78,6 +78,7 @@ async function startRealShapeServer() {
   const containerId = ids.make("ContainerId")
   const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown> }> = []
   const watchRequests: Array<string> = []
+  const historyRequests: Array<Record<string, unknown>> = []
   const watchers = new Map<string, Set<ServerResponse>>()
   let seq = 1
 
@@ -171,10 +172,22 @@ async function startRealShapeServer() {
       }
       return
     }
+    if (path === "/api/v1/git/history") {
+      const input = await readJsonBody(req)
+      historyRequests.push(input)
+      if (input.kind === "compare") return writeJson(req, res, 200, {
+        kind: "compare", tree: "e".repeat(40), diff: "-due date", stats: "1 deletion", truncated: false,
+      })
+      return writeJson(req, res, 200, { kind: "history", branch: input.branch, head: "d".repeat(40), branches: [input.branch], commits: [] })
+    }
     if (path.startsWith("/api/v1/tools/")) {
       const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
       const input = await readJsonBody(req)
       toolCalls.push({ tool, input })
+      if (tool === "projects_exportProject") {
+        const value = { sha: input.selected, digest: "b".repeat(64), size: 1024, expires: Date.now() + 600_000, filename: "todo.tar.gz", href: "/api/v1/git/archive?grant=todo" }
+        return writeJson(req, res, 200, { kind: "done", value, seq: ++seq })
+      }
 
       if (tool === "projects_create") {
         const projectId = textOf(input.project)
@@ -272,7 +285,7 @@ async function startRealShapeServer() {
     }
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
-  return { orgId, personId, containerId, baseUrl, projects, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, watchRequests, publish, invalidateList, close }
+  return { orgId, personId, containerId, baseUrl, projects, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, watchRequests, historyRequests, publish, invalidateList, close }
 }
 
 const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -626,6 +639,26 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await page.shows("Build complete")
   await page.shows("All 10 stages passed")
   await page.shows("Mark a task complete.")
+  const reviewUndo = async (branch: string) => {
+    await clickButton("Undo this change")
+    await page.shows("Undo in a new thread")
+    assert.deepStrictEqual(srv.historyRequests.at(-1), { org: srv.orgId, project: projectId, kind: "compare", branch, head: next, selected: next, action: "undo" })
+    await clickButton("Cancel")
+    assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_startThread").length, 1)
+  }
+  await reviewUndo("thread/" + threadId)
+  await clickButton("Export this revision")
+  await clickButton("Export source")
+  await page.shows("Download todo.tar.gz")
+  assert.deepStrictEqual(srv.toolCalls.find((c) => c.tool === "projects_exportProject")?.input, { org: srv.orgId, project: projectId, selected: next, scope: "source" })
+  await clickButton("Hide export")
+  const mirror = (mirrored: boolean) => srv.publish(`project:${srv.orgId}/${projectId}/projects/${projectId}`,
+    { phase: "Active", provisioned: 4, running: 0, waiting: 0, mirrored }, [{ kind: "project_meta", name: "Simple todo app", githubRepo: "acme/todo" }])
+  act(() => mirror(true))
+  await vi.waitFor(() => assert.isNotNull(document.querySelector('a[href="https://github.com/acme/todo/pulls"]')))
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Merge for release"))
+  act(() => mirror(false))
+  await page.shows("Merge for release")
   visit("Plan")
   await page.shows("Mark a task complete.")
   assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/prd/plan-tasks`)
@@ -664,6 +697,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   act(() => checked(next, {}, true))
   await page.shows("Ready for release review")
   assert.strictEqual(releaseLink()?.search, "?revision=" + next)
+  await reviewUndo("main")
   const bell = document.querySelector<HTMLButtonElement>('header button[aria-label*="waiting on you" i]') ?? assert.fail("No project notifications")
   act(() => bell.click())
   const notice = await vi.waitFor(() => document.querySelector<HTMLAnchorElement>(`a[href$="/build/${threadId}?revision=${next}"]`) ?? assert.fail("Missing release review notice"))

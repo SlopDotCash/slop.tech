@@ -1,0 +1,386 @@
+// spec/delivery/index.md, "Story: A message between cells is applied once"
+import { CellStore, Clock, Courier, Projector, ProviderInputs, answeredOutside, cellName, cellsOf, serveCell } from "@vc/kit"
+import type { Acting, AreaModule, BoundTool, CellRef, CellRuntime, ClockShape, Command, CourierShape, IdemKey, Instant, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, ToolError, TransportShape } from "@vc/kit"
+import { DEFAULT_NAMESPACE, NAMESPACE_HEADER, Twins } from "@vc/twins"
+import { openDatabase, scratchDir } from "./sqlite.ts"
+import type { Database } from "./sqlite.ts"
+import { sendHttp, sha256Digest, startWebhookServer, toUtf8Bytes, type LoopbackServer, type WebhookDeliveryRecord, type WebhookResult } from "./http.ts"
+
+export const webhookVendors = [
+  "stripe",
+  "boat",
+  "artifacts",
+  "email",
+  "oauth",
+] as const
+
+export interface InFlight {
+  readonly signal: Signal
+  readonly reply: Deferred.Deferred<Reply> | undefined
+}
+
+interface Waiting {
+  readonly reply: Deferred.Deferred<Reply>
+  readonly fiber: Fiber.Fiber<unknown, unknown>
+  readonly from: string
+}
+
+interface Live {
+  readonly ref: CellRef
+  readonly db: Database
+  readonly runtime: CellRuntime
+  readonly pumps: Set<Fiber.Fiber<void>>
+}
+
+export interface CellsOptions {
+  readonly schedule?: "eager" | "manual"
+  readonly dir?: string
+  readonly policy?: Policies
+  readonly namespace?: string
+  readonly secrets?: Readonly<Record<string, string>>
+  readonly webhooks?: boolean
+  readonly maxSettleRounds?: number
+  readonly around?: (ref: CellRef, runtime: CellRuntime, clock: ClockShape, command: (to: CellRef, command: Command) => boolean!!) => CellRuntime
+  readonly projector?: ProjectorShape
+  readonly relay?: (deliver: CourierShape["deliver"]) => CourierShape["deliver"]
+}
+
+const minute = 60_000
+const day = 24 * 60 * minute
+const quantum = 10
+const boatStartsPerDay = 1_000
+
+export const defaultPolicy: Policies = {
+  lease: { quantumMs: quantum * minute, renewAtFraction: 0.5, mayWork: () => succeed(true) },
+  permits: {
+    buckets: {
+      boatStart: [{ limit: boatStartsPerDay, windowMs: day }],
+      cloudflare: [{ limit: 1_200, windowMs: 5 * minute }],
+    },
+  },
+}
+
+schema Now { now: number }
+
+effect function asked(url: string, namespace: string, body?: unknown) {
+  const response = try Effect.tryPromise(() =>
+    sendHttp(body === undefined ? "GET" : "POST", url, {
+      namespace,
+      ...(body === undefined ? {} : { body }),
+    }),
+  )
+  return try Schema.decodeUnknownEffect(Now)(response.json)
+}
+
+function fileOf(dir: string, ref: CellRef) {
+  return `${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`
+}
+
+function headersRecord(headers: Headers): Record<string, string> {
+  const out: Record<string, string> = {}
+  headers.forEach((value, key) => {
+    out[key.toLowerCase()] = value
+  })
+  return out
+}
+
+const twinDefaultSecrets: Readonly<Record<string, string>> = {
+  STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
+  BOAT_WEBHOOK_SECRET: "whsec_boat_twin",
+  ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_twin",
+  EMAIL_WEBHOOK_SECRET: "whsec_email_twin",
+}
+
+function resolveSecrets(areas: ReadonlyArray<AreaModule<string>>, overrides?: Readonly<Record<string, string>>) {
+  const defaults = Object.fromEntries(
+    areas.flatMap((area) => area.secrets.map((name) => [name, twinDefaultSecrets[name] ?? `twin-${name}`] as const)),
+  )
+  return { ...defaults, ...(overrides ?? {}) }
+}
+
+effect function verifyWithAmbient<A, E>(run: A!E, defaultClock: ClockShape, defaultInputs: ProviderInputsShape) {
+  const ambientClock = try Effect.serviceOption(Clock)
+  const ambientInputs = try Effect.serviceOption(ProviderInputs)
+  return (run
+    |> Effect.provideService(%, Clock, Option.isSome(ambientClock) ? ambientClock.value : defaultClock)
+    |> Effect.provideService(%, ProviderInputs, Option.isSome(ambientInputs) ? ambientInputs.value : defaultInputs)) catch () => undefined
+}
+
+effect function pumpCounted(pumping: Map<string, number>, served: Live) {
+  const name = cellName(served.ref)
+  pumping.set(name, (pumping.get(name) ?? 0) + 1)
+  try ensuring(served.runtime.pump, sync(() => pumping.set(name, (pumping.get(name) ?? 1) - 1)))
+}
+
+export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options: CellsOptions = {}) {
+  const { endpoints, webhookTo } = try Twins
+  const namespace = options.namespace ?? DEFAULT_NAMESPACE
+  const secrets = resolveSecrets(areas, options.secrets)
+  const manual = options.schedule === "manual"
+  const dir = options.dir ?? scratchDir()
+  const policy = options.policy ?? defaultPolicy
+  const defs = try orDie(Effect.try(() => cellsOf(areas)))
+  const tools = new Map<string, BoundTool>(areas.flatMap((area) => area.tools.map((tool) => [tool.instance.fullName, tool] as const)))
+  const hooks = new Map(areas.flatMap((area) => area.webhooks.map((hook) => [hook.vendor, hook] as const)))
+  const live = new Map<string, Live>()
+  const net: InFlight[] = []
+  const waiting = new Map<string, Waiting>()
+  const arrivals = new Map<string, Deferred.Deferred<void>>()
+  const deliveries: Array<WebhookDeliveryRecord> = []
+  const clockRef = { lastMs: Date.now() }
+
+  const now = asked(`${endpoints.clock}/now`, namespace)
+    |> Effect.map(%, (answer) => {
+      clockRef.lastMs = answer.now
+      return answer.now as Instant
+    })
+    |> Effect.orDie(%)
+  const clock = { now }
+  try now
+
+  const delivering = (signal: Signal) => effect {
+    if (!manual) {
+      const target = try cell(signal.to)
+      return try target.runtime.command({ kind: "signal", signal })
+    }
+    const reply = try Deferred.make<Reply>()
+    const fiber = try Effect.withFiber((current) => succeed(current))
+    waiting.set(signal.id, { reply, fiber, from: cellName(signal.from) })
+    net.push({ signal, reply })
+    const arrived = arrivals.get(signal.id)
+    if (arrived !== undefined) try Deferred.succeed(arrived, undefined)
+    return try Deferred.await(reply)
+  }
+  const courier = { deliver: options.relay?.(delivering) ?? delivering }
+
+  effect function open(ref: CellRef): Live!! {
+    const db = openDatabase(fileOf(dir, ref))
+    const serving = serveCell(defs[ref.kind], ref as never, policy)
+      |> Effect.provideService(%, CellStore, db)
+      |> Effect.provideService(%, Courier, courier)
+      |> Effect.provideService(%, Clock, clock)
+      |> Effect.provideService(%, ProviderInputs, { secrets, endpoints })
+    const served = try (options.projector === undefined ? serving : Effect.provideService(serving, Projector, options.projector))
+    const reach = (to: CellRef, command: Command) => cell(to) |> Effect.flatMap(%, (other) => other.runtime.command(command)) |> Effect.map(%, (reply) => reply.kind !== "refused")
+    const runtime = options.around?.(ref, served, clock, reach) ?? served
+    const opened: Live = { ref, db, runtime, pumps: new Set() }
+    live.set(cellName(ref), opened)
+    return opened
+  }
+
+  effect function cell(ref: CellRef): Live!! {
+    return live.get(cellName(ref)) ?? (try open(ref))
+  }
+
+  effect function dueIn(served: Live) {
+    const at = try now
+    return served.db.rows<{ readonly id: string; readonly kind: string }>("select id, kind from outbox where due <= ?", at)
+  }
+
+  effect function pumpOnce(served: Live) {
+    const expected = (try dueIn(served)).filter((row) => row.kind === "signal" && !waiting.has(row.id)).map((row) => row.id)
+    const arrived = expected.map((id) => {
+      const signal = Deferred.makeUnsafe<void>()
+      arrivals.set(id, signal)
+      return signal
+    })
+    const fiber = fork.detached served.runtime.pump
+    served.pumps.add(fiber)
+    if (arrived.length === 0) try Fiber.join(fiber)
+    else try.race [Fiber.join(fiber), Effect.forEach(arrived, (signal) => Deferred.await(signal), { discard: true })]
+    for (const id of expected) arrivals.delete(id)
+  }
+
+  const pumping = new Map<string, number>()
+  const pumpedElsewhere = (served: Live) => (pumping.get(cellName(served.ref)) ?? 0) > 0
+
+  effect function settle() {
+    if (manual) {
+      for (const served of [...live.values()]) try pumpOnce(served)
+      return
+    }
+    const maxRounds = Math.max(1, options.maxSettleRounds ?? 200)
+    for (let round = 0; round < maxRounds; round++) {
+      const busy: Live[] = []
+      for (const served of live.values()) if (!pumpedElsewhere(served) && (try dueIn(served)).length > 0) busy.push(served)
+      if (busy.length === 0) return
+      for (const served of busy) try pumpCounted(pumping, served)
+    }
+    const remaining: string[] = []
+    for (const served of live.values()) {
+      const due = pumpedElsewhere(served) ? [] : try dueIn(served)
+      if (due.length > 0) remaining.push(`${cellName(served.ref)}(${due.length})`)
+    }
+    if (remaining.length > 0) {
+      try die(new Error(`inCells settle() did not converge after ${maxRounds} rounds; pending outbox work remains in: ${remaining.join(", ")}`))
+    }
+  }
+
+  effect function deliver(index: number) {
+    const [entry] = net.splice(index, 1)
+    if (entry === undefined) return try die(new Error(`nothing is in flight at ${index}`))
+    const target = try cell(entry.signal.to)
+    const reply = try target.runtime.command({ kind: "signal", signal: entry.signal })
+    const held = waiting.get(entry.signal.id)
+    if (held !== undefined && held.reply === entry.reply) {
+      waiting.delete(entry.signal.id)
+      try Deferred.succeed(held.reply, reply)
+      try Fiber.await(held.fiber)
+    }
+    try settle()
+  }
+
+  effect function deliverAll() {
+    while (net.length > 0) try deliver(0)
+    try settle()
+  }
+
+  effect function repeat(index: number) {
+    const entry = net[index]
+    if (entry === undefined) return try die(new Error(`nothing is in flight at ${index}`))
+    net.push({ signal: entry.signal, reply: undefined })
+  }
+
+  effect function crash(ref: CellRef) {
+    const name = cellName(ref)
+    const served = live.get(name)
+    if (served === undefined) return
+    for (const fiber of served.pumps) try Fiber.interrupt(fiber)
+    for (const [id, held] of waiting) if (held.from === name) waiting.delete(id)
+    served.db.close()
+    live.delete(name)
+    try open(ref)
+  }
+
+  effect function syncAlarms(movedNow: number) {
+    clockRef.lastMs = movedNow
+    for (const served of [...live.values()]) {
+      const alarm = served.db.alarm()
+      if (alarm !== undefined && alarm <= movedNow) try served.runtime.command({ kind: "alarm", now: movedNow as Instant })
+    }
+    try settle()
+  }
+
+  effect function advance(ms: number) {
+    const controlUrl = endpoints.clock.replace(/\/clock$/, "/__control/clock")
+    const moved = try orDie(asked(controlUrl, namespace, { advance: ms }))
+    try syncAlarms(moved.now)
+    return moved.now as Instant
+  }
+
+  effect function setClock(at: number) {
+    const controlUrl = endpoints.clock.replace(/\/clock$/, "/__control/clock")
+    const moved = try orDie(asked(controlUrl, namespace, { at }))
+    try syncAlarms(moved.now)
+    return moved.now as Instant
+  }
+
+  effect function receiveWebhook(vendor: string, headers: Headers, body: string | Uint8Array): WebhookResult!! {
+    const bytes = toUtf8Bytes(body)
+    const text = new TextDecoder().decode(bytes)
+    const at = try now
+    const ns = headers.get(NAMESPACE_HEADER) ?? namespace
+    const owner = hooks.get(vendor)
+    if (owner === undefined) {
+      const result: WebhookResult = { status: 404, accepted: 0, error: `no webhook for ${vendor}` }
+      deliveries.push({ vendor, status: 404, accepted: 0, namespace: ns, at, error: result.error, headers: headersRecord(headers), body: text })
+      return result
+    }
+    const events = try verifyWithAmbient(owner.verify(headers, bytes), clock, { secrets, endpoints })
+    if (events === undefined) {
+      const result: WebhookResult = { status: 401, accepted: 0, error: "unsigned" }
+      deliveries.push({ vendor, status: 401, accepted: 0, namespace: ns, at, error: result.error, headers: headersRecord(headers), body: text })
+      return result
+    }
+    const delivery = sha256Digest(vendor, bytes)
+    for (const [index, event] of events.entries()) {
+      const target = try cell(event.cell)
+      try target.runtime.command({ kind: "outside", type: event.type, body: event.body, id: `${delivery}/${index}` })
+    }
+    try settle()
+    const result: WebhookResult = { status: 200, accepted: events.length }
+    deliveries.push({ vendor, status: 200, accepted: events.length, namespace: ns, at, headers: headersRecord(headers), body: text })
+    return result
+  }
+
+  let webhookServer: LoopbackServer | undefined
+  const wantWebhooks = options.webhooks === true || (options.webhooks !== false && hooks.size > 0)
+  if (wantWebhooks) {
+    webhookServer = try orDie(
+      Effect.tryPromise(() =>
+        startWebhookServer(namespace, (vendor, headers, body) => Effect.runPromise(receiveWebhook(vendor, headers, body))),
+      ),
+    )
+  }
+
+  effect function registerTwinWebhooks() {
+    if (webhookServer === undefined) return
+    const allVendors = new Set<string>([...webhookVendors, ...hooks.keys()])
+    for (const vendor of allVendors) {
+      try webhookTo(vendor, `${webhookServer.url}/hooks/${vendor}`, namespace)
+    }
+  }
+  try registerTwinWebhooks()
+
+  effect function close() {
+    if (webhookServer !== undefined) {
+      const server = webhookServer
+      webhookServer = undefined
+      try orDie(Effect.tryPromise(() => server.close()))
+    }
+    for (const served of [...live.values()]) {
+      for (const fiber of served.pumps) try Fiber.interrupt(fiber)
+      served.db.close()
+    }
+    live.clear()
+  }
+
+  const ambientScope = try Effect.serviceOption(Scope.Scope)
+  if (Option.isSome(ambientScope)) {
+    try Scope.addFinalizer(ambientScope.value, close())
+  }
+
+  function transport(acting: Acting): TransportShape {
+    return {
+      tool: (fullName: string, input: unknown, idem: IdemKey) => effect {
+        const bound = tools.get(fullName)
+        if (bound === undefined) throw { kind: "NotAnInput", issues: `no tool ${fullName}` } satisfies ToolError
+        const decoded = Schema.decodeUnknownEffect(bound.input as Schema.Codec<unknown, unknown>)(input) catch effect (error) => {
+          throw { kind: "NotAnInput", issues: String(error) } satisfies ToolError
+        }
+        const target = try cell(bound.handler.at(decoded).cell)
+        const reply = try (target.runtime.command({ kind: "tool", tool: fullName, acting, input, idem }) |> Effect.flatMap(%, (done) => answeredOutside(bound, input, done)) |> Effect.provideService(%, ProviderInputs, { secrets, endpoints }))
+        try settle()
+        if (reply.kind === "refused") throw reply.why
+        return reply
+      },
+      watch: (ref, area, key) => Stream.unwrap(cell(ref) |> Effect.map(%, (served) => served.runtime.watch(area, key, acting))),
+    }
+  }
+
+  return {
+    namespace,
+    endpoints,
+    secrets,
+    clock,
+    clockNow: () => clockRef.lastMs,
+    webhookUrl: webhookServer?.url,
+    webhookDeliveries: (): ReadonlyArray<WebhookDeliveryRecord> => deliveries,
+    clearWebhookDeliveries: () => {
+      deliveries.length = 0
+    },
+    registerTwinWebhooks,
+    receiveWebhook,
+    at: (ref: CellRef) => cell(ref) |> Effect.map(%, (served) => served.runtime),
+    inFlight: (): ReadonlyArray<Signal> => net.map((entry) => entry.signal),
+    deliver,
+    deliverAll,
+    repeat,
+    crash,
+    advance,
+    setClock,
+    settle,
+    transport,
+    close,
+  }
+}

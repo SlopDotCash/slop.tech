@@ -19,7 +19,10 @@ const Production = Schema.Struct({
   url: Schema.String,
   status: Schema.Literals(["live", "stopped"]),
 })
+const Archived = Schema.Struct({ ...Revision.fields, version: Schema.Int })
 schema Release {
+  history?: ReadonlyArray<Archived>
+  rollback?: { readonly release: Archived; readonly status: "publishing" | "failed" }
   candidate?: Candidate
   approval?: Approval
   production?: Production
@@ -60,7 +63,7 @@ export type ReleaseCandidate = typeof Candidate.Type
 export type ReleaseAction = "requestApproval" | "approve" | "promote"
 export interface ReleaseProject { readonly org: OrgId; readonly project: ProjectId }
 
-const hostingChanges = new Set(["tool:hosting_requestApproval", "tool:hosting_approve", "tool:hosting_promote", "tool:hosting_addDomain", "tool:hosting_removeDomain"])
+const hostingChanges = new Set(["tool:hosting_rollBack", "tool:hosting_requestApproval", "tool:hosting_approve", "tool:hosting_promote", "tool:hosting_addDomain", "tool:hosting_removeDomain"])
 const hostingTopic = (project: ReleaseProject) => `hosting:${project.org}/${project.project}`
 export const refreshHosting = (project: ReleaseProject) => notifyInvalidation(hostingTopic(project))
 type Refresh = "idle" | "publishing" | "retry"
@@ -71,7 +74,7 @@ function availableRelease(hosting: typeof ReadHosting.Type | undefined): Hosting
   if (hosting?.publication === "unavailable" || hosting?.app?.stopped || release.production?.status === "stopped"
     || release.candidate.version <= (release.production?.version ?? 0)
     || (release.approval && !sameRelease(release.approval, release.candidate))) {
-    return release.production ? { production: release.production } : undefined
+    return release.production ? { production: release.production, history: release.history, rollback: release.rollback } : undefined
   }
   return release
 }
@@ -99,9 +102,7 @@ export function watchHosting(project: ReleaseProject) {
       const hosting = Option.getOrUndefined(Schema.decodeUnknownOption(ReadHosting)(reply.value))
       const release = availableRelease(hosting)
       const domain = Option.getOrUndefined(Schema.decodeUnknownOption(DomainInfoSchema)(reply.value))
-      const approval = release?.approval
-      const publishing = approval?.status === "publishing" && !sameRelease(release?.production, approval)
-      return [{ publication: hosting?.publication, release, domain, previews }, publishing ? "publishing" : "idle"] as const
+      return [{ publication: hosting?.publication, release, domain, previews }, releasePending(release) ? "publishing" : "idle"] as const
     })
   })
 }
@@ -125,6 +126,11 @@ export function releaseAsk(href: string) {
   if (!href.startsWith(prefix)) return undefined
   const pathname = href.split(/[?#]/, 1)[0] ?? ""
   return ids.parse("AskId", pathname.slice(prefix.length))
+}
+
+export function releasePending(release: HostingRelease | undefined) {
+  const approval = release?.approval
+  return release?.rollback?.status === "publishing" || (approval?.status === "publishing" && !sameRelease(release?.production, approval))
 }
 
 export function sameRelease(left: typeof Revision.Type | undefined, right: typeof Revision.Type) {

@@ -1,0 +1,630 @@
+import { it } from "@effect/vitest"
+import { DEFAULT_NAMESPACE, NAMESPACE_HEADER, startTwins, Twins } from "../src/index.ts"
+import { emailTwinToken, emailWebhookSecret } from "../src/email.vibe"
+import { oauthTwinCallback, oauthTwinClients } from "../src/oauth.vibe"
+import { stripeTestCards, stripeWebhookSecret } from "../src/stripe.vibe"
+
+module node {
+  import { createHmac, createPublicKey, sign as signWith, verify as verifyWith } from "node:crypto"
+  import { createServer } from "node:http"
+  import { deepStrictEqual } from "node:assert"
+  import { createEmulatorControlClient } from "vibestack/emulate"
+
+  export interface HttpResult {
+    readonly status: number
+    readonly headers: Readonly<Record<string, string>>
+    readonly text: string
+    readonly json: any
+  }
+
+  export async function http(
+    method: string,
+    url: string,
+    options: { readonly body?: unknown; readonly raw?: string; readonly headers?: Readonly<Record<string, string>> } = {},
+  ): Promise<HttpResult> {
+    const headers: Record<string, string> = { ...(options.headers ?? {}) }
+    const payload =
+      options.raw !== undefined
+        ? options.raw
+        : options.body === undefined
+          ? undefined
+          : JSON.stringify(options.body)
+    if (options.raw === undefined && options.body !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+      headers["content-type"] = "application/json"
+    }
+    const response = await fetch(url, { method, headers, body: payload, redirect: "manual" })
+    const text = await response.text()
+    return { status: response.status, headers: Object.fromEntries(response.headers.entries()), text, json: jsonOf(text) }
+  }
+
+  export interface Delivery {
+    readonly path: string
+    readonly headers: Readonly<Record<string, string>>
+    readonly body: string
+    readonly json: any
+  }
+
+  export interface WebhookInbox {
+    readonly url: string
+    readonly deliveries: Array<Delivery>
+    readonly close: () => Promise<void>
+  }
+
+  export function webhookInbox(): Promise<WebhookInbox> {
+    const deliveries: Array<Delivery> = []
+    const server = createServer((req, res) => {
+      const chunks: Array<Buffer> = []
+      req.on("data", (chunk: Buffer) => chunks.push(chunk))
+      req.on("end", () => {
+        const body = Buffer.concat(chunks).toString("utf8")
+        const headers: Record<string, string> = {}
+        for (const [k, v] of Object.entries(req.headers)) {
+          if (typeof v === "string") headers[k.toLowerCase()] = v
+        }
+        deliveries.push({ path: req.url ?? "/", headers, body, json: jsonOf(body) })
+        res.statusCode = 200
+        res.end("ok")
+      })
+    })
+    return new Promise((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address()
+        const port = typeof address === "object" && address !== null ? address.port : 0
+        resolve({
+          url: `http://127.0.0.1:${port}/webhook`,
+          deliveries,
+          close: () => new Promise<void>((done) => server.close(() => done())),
+        })
+      })
+    })
+  }
+
+  /** @throws {never} */
+  export function hmac(secret: string, body: string): string {
+    return createHmac("sha256", secret).update(body).digest("hex")
+  }
+
+  /** @throws {never} */
+  export function verifySignedHeader(secret: string, headerValue: string | undefined, body: string): boolean {
+    if (headerValue === undefined) return false
+    const parts = Object.fromEntries(headerValue.split(",").map((pair) => pair.split("=")))
+    const t = parts.t
+    const v1 = parts.v1
+    return typeof t === "string" && typeof v1 === "string" && v1 === hmac(secret, `${t}.${body}`)
+  }
+
+  /** @throws {never} */
+  export function appleClientSecret(privateKey: string, keyId: string, claims: Readonly<Record<string, unknown>>): string {
+    const head = Buffer.from(JSON.stringify({ alg: "ES256", kid: keyId })).toString("base64url")
+    const body = Buffer.from(JSON.stringify(claims)).toString("base64url")
+    const sig = signWith("sha256", Buffer.from(`${head}.${body}`), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")
+    return `${head}.${body}.${sig}`
+  }
+
+  /** @throws {never} */
+  export function verifyRs256Jwt(token: string, keys: ReadonlyArray<Readonly<Record<string, string>>>): Readonly<Record<string, unknown>> | undefined {
+    try {
+      const [head, body, sig] = token.split(".")
+      if (head === undefined || body === undefined || sig === undefined) return undefined
+      const header = JSON.parse(Buffer.from(head, "base64url").toString("utf8")) as { readonly kid?: string }
+      const jwk = keys.find((k) => k.kid === header.kid)
+      if (jwk === undefined) return undefined
+      const pub = createPublicKey({ key: jwk as any, format: "jwk" })
+      const ok = verifyWith("RSA-SHA256", Buffer.from(`${head}.${body}`), pub, Buffer.from(sig, "base64url"))
+      if (!ok) return undefined
+      return JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as Readonly<Record<string, unknown>>
+    } catch {
+      return undefined
+    }
+  }
+
+  export function assertSame(actual: unknown, expected: unknown): void {
+    deepStrictEqual(actual, expected)
+  }
+
+  /** @throws {never} */
+  export function controlClient(origin: string, namespace = "default") {
+    return createEmulatorControlClient(origin, namespace)
+  }
+
+  /** @throws {never} */
+  export function jsonOf(text: string): any {
+    try {
+      return JSON.parse(text)
+    } catch {
+      return undefined
+    }
+  }
+}
+import { appleClientSecret, assertSame, controlClient, http, jsonOf, verifyRs256Jwt, verifySignedHeader, webhookInbox } from node
+
+const promise = <A>(work: () => Promise<A>) => Effect.tryPromise(work)
+const same = (actual: unknown, expected: unknown) => Effect.try(() => assertSame(actual, expected))
+const formBody = (fields: Readonly<Record<string, string>>) => new URLSearchParams(fields).toString()
+
+it.live(`Sign in and stay signed in: email emulator sends magic links and pairing codes, enforces auth/rate-limits/suppressions/idempotency, isolates namespaces and honors FaultArmory (spec/identity/index.md, "Story: Sign in and stay signed in")`, () => effect {
+  provide startTwins(["email", "clock"]) {
+    try scoped(effect {
+      const { endpoints } = try Twins
+      const origin = endpoints.email.replace(/\/email$/, "")
+      const inbox = try acquireRelease(promise(() => webhookInbox()), (s) => Effect.orDie(promise(() => s.close())))
+      const nsA = { [NAMESPACE_HEADER]: "email-ns-a" }
+      const nsB = { [NAMESPACE_HEADER]: "email-ns-b" }
+      const auth = { authorization: `Bearer ${emailTwinToken}` }
+      const sendUrl = `${endpoints.email}/client/v4/accounts/acc_1/email/send`
+
+      const noAuth = try promise(() => http("POST", sendUrl, { body: { from: "noreply@vibecloud.test", to: "ada@example.test", subject: "Hi", text: "Hello" } }))
+      const badAuth = try promise(() => http("POST", sendUrl, { headers: { authorization: "Bearer wrong_token" }, body: { from: "noreply@vibecloud.test", to: "ada@example.test", subject: "Hi", text: "Hello" } }))
+      try same([noAuth.status, noAuth.json.errors[0].code, badAuth.status, badAuth.json.errors[0].code], [401, 9106, 403, 10000])
+
+      try promise(() => http("POST", `${origin}/__control/webhooks`, { headers: nsA, body: { twin: "email", url: inbox.url } }))
+
+      const magic = try promise(() => http("POST", sendUrl, {
+        headers: { ...auth, ...nsA, "idempotency-key": "magic-1" },
+        body: {
+          from: "VibeCloud <auth@vibecloud.test>",
+          to: ["ada@example.test"],
+          subject: "Your sign-in link",
+          text: "Open https://vibecloud.test/auth/magic?token=tok_abc123 to sign in. Pairing code: ABCD-7890 or 849201.",
+        },
+      }))
+      const replay = try promise(() => http("POST", sendUrl, {
+        headers: { ...auth, ...nsA, "idempotency-key": "magic-1" },
+        body: {
+          from: "VibeCloud <auth@vibecloud.test>",
+          to: ["ada@example.test"],
+          subject: "Your sign-in link",
+          text: "Open https://vibecloud.test/auth/magic?token=tok_abc123 to sign in. Pairing code: ABCD-7890 or 849201.",
+        },
+      }))
+      const conflict = try promise(() => http("POST", sendUrl, {
+        headers: { ...auth, ...nsA, "idempotency-key": "magic-1" },
+        body: {
+          from: "VibeCloud <auth@vibecloud.test>",
+          to: ["ada@example.test"],
+          subject: "Different subject",
+          text: "Different body",
+        },
+      }))
+
+      const msgsA = try promise(() => http("GET", `${endpoints.email}/__control/messages?to=ada@example.test`, { headers: nsA }))
+      const msgsViaRoot = try promise(() => http("GET", `${origin}/__control/email/messages?to=ada@example.test`, { headers: nsA }))
+      const msgsB = try promise(() => http("GET", `${endpoints.email}/__control/messages?to=ada@example.test`, { headers: nsB }))
+      const fetched = try promise(() => http("GET", `${endpoints.email}/client/v4/accounts/acc_1/email/messages/${String(magic.json.result.id)}`, { headers: { ...auth, ...nsA } }))
+      const fetchedInB = try promise(() => http("GET", `${endpoints.email}/client/v4/accounts/acc_1/email/messages/${String(magic.json.result.id)}`, { headers: { ...auth, ...nsB } }))
+
+      try same(
+        {
+          magic: [magic.status, magic.json.success, magic.json.result.status, magic.json.result.delivered],
+          replay: [replay.status, replay.json.result.id === magic.json.result.id, replay.headers["idempotent-replayed"]],
+          conflict: conflict.status,
+          extractedLinks: msgsA.json.messages[0].links,
+          extractedCodes: msgsA.json.messages[0].codes,
+          viaRootCount: msgsViaRoot.json.count,
+          nsBCount: msgsB.json.count,
+          fetched: [fetched.status, fetched.json.result.id === magic.json.result.id, fetchedInB.status],
+        },
+        {
+          magic: [200, true, "sent", ["ada@example.test"]],
+          replay: [200, true, "true"],
+          conflict: 409,
+          extractedLinks: ["https://vibecloud.test/auth/magic?token=tok_abc123"],
+          extractedCodes: ["ABCD-7890", "849201"],
+          viaRootCount: 1,
+          nsBCount: 0,
+          fetched: [200, true, 404],
+        },
+      )
+
+      try promise(() => http("POST", `${endpoints.email}/__control/suppress`, {
+        headers: nsA,
+        body: { email: "bounced@example.test", reason: "hard_bounce" },
+      }))
+      try promise(() => http("POST", `${endpoints.email}/__control/suppress`, {
+        headers: nsA,
+        body: { email: "hardreject@example.test", reason: "complaint", httpStatus: 422 },
+      }))
+      const partial = try promise(() => http("POST", sendUrl, {
+        headers: { ...auth, ...nsA },
+        body: { from: "noreply@vibecloud.test", to: ["ok@example.test", "bounced@example.test"], subject: "Mixed", text: "Hello" },
+      }))
+      const rejected = try promise(() => http("POST", sendUrl, {
+        headers: { ...auth, ...nsA },
+        body: { from: "noreply@vibecloud.test", to: ["hardreject@example.test"], subject: "Blocked", text: "Nope" },
+      }))
+      const bounceDeliveries = inbox.deliveries.filter((d) => d.headers["x-cloudflare-email-event"] === "email.bounced")
+      try same(
+        {
+          partial: [partial.status, partial.json.result.status, partial.json.result.delivered, (partial.json.result.permanent_bounces as ReadonlyArray<{ readonly address: string }>).map((b) => b.address)],
+          rejected: [rejected.status, rejected.json.errors[0].code],
+          bounceHooks: bounceDeliveries.length,
+          bounceSigValid: bounceDeliveries.every((d) => verifySignedHeader(emailWebhookSecret, d.headers["x-email-routing-signature"], d.body)),
+        },
+        {
+          partial: [200, "partial", ["ok@example.test"], ["bounced@example.test"]],
+          rejected: [422, 10042],
+          bounceHooks: 2,
+          bounceSigValid: true,
+        },
+      )
+
+      try promise(() => http("POST", `${endpoints.email}/__control/rate-limit`, { headers: nsB, body: { maxPerMinute: 2 } }))
+      const r1 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "1", text: "1" } }))
+      const r2 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "2", text: "2" } }))
+      const r3 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "3", text: "3" } }))
+      try promise(() => http("POST", `${origin}/__control/clock`, { headers: nsB, body: { advance: 61_000 } }))
+      const r4 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "4", text: "4" } }))
+
+      const clientA = controlClient(origin, "email-ns-a")
+      try promise(() => clientA.armFault({ method: "POST", path: "/email/client/v4/**", status: 503, remaining: 1 }))
+      const faultedA = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsA }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "F", text: "F" } }))
+      const unaffectedB = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "5", text: "5" } }))
+      try same(
+        [r1.status, r2.status, r3.status, Number(r3.headers["retry-after"]) > 0, r4.status, faultedA.status, unaffectedB.status],
+        [200, 200, 429, true, 200, 503, 200],
+      )
+    })
+  }
+})
+
+it.live(`Choose a plan: stripe emulator covers products, prices and their lookup keys, coupons, subscriptions, subscription checkout, clock billing cycles, the billing portal switching and cancelling a plan, PM detach, SetupIntents, SCA 3DS, disputes and namespace isolation (spec/billing/index.md, "Story: Choose a plan")`, () => effect {
+  provide startTwins(["stripe", "clock"]) {
+    try scoped(effect {
+      const { endpoints } = try Twins
+      const origin = endpoints.stripe.replace(/\/stripe$/, "")
+      const inbox = try acquireRelease(promise(() => webhookInbox()), (s) => Effect.orDie(promise(() => s.close())))
+      const nsA = { [NAMESPACE_HEADER]: "billing-a" }
+      const nsB = { [NAMESPACE_HEADER]: "billing-b" }
+      const auth = { authorization: "Bearer sk_test_w2_billing" }
+      const postForm = (path: string, fields: Readonly<Record<string, string>>, extra: Readonly<Record<string, string>> = {}) =>
+        promise(() => http("POST", `${endpoints.stripe}${path}`, {
+          raw: formBody(fields),
+          headers: { ...auth, ...nsA, "content-type": "application/x-www-form-urlencoded", ...extra },
+        }))
+      const getApi = (path: string, extra: Readonly<Record<string, string>> = {}) =>
+        promise(() => http("GET", `${endpoints.stripe}${path}`, { headers: { ...auth, ...nsA, ...extra } }))
+      const delApi = (path: string, extra: Readonly<Record<string, string>> = {}) =>
+        promise(() => http("DELETE", `${endpoints.stripe}${path}`, { headers: { ...auth, ...nsA, ...extra } }))
+
+      try promise(() => http("POST", `${origin}/__control/webhooks`, { headers: nsA, body: { twin: "stripe", url: inbox.url } }))
+
+      const prod = try postForm("/v1/products", { name: "slop.tech plan", description: "Monthly plan" })
+      const prods = try getApi("/v1/products")
+      const price = try postForm("/v1/prices", {
+        product: String(prod.json.id),
+        currency: "usd",
+        unit_amount: "2000",
+        "recurring[interval]": "month",
+        nickname: "Plan Monthly",
+      })
+      const prices = try getApi(`/v1/prices?product=${String(prod.json.id)}`)
+      const coupon = try postForm("/v1/coupons", { id: "LAUNCH25", percent_off: "25", duration: "once", name: "Launch 25% off" })
+      const promo = try postForm("/v1/promotion_codes", { coupon: "LAUNCH25", code: "WELCOME25" })
+      const dupPromo = try postForm("/v1/promotion_codes", { coupon: "LAUNCH25", code: "WELCOME25" })
+      try same(
+        {
+          prod: [prod.status, prods.json.data.length],
+          price: [price.status, price.json.unit_amount, price.json.type, prices.json.data.length],
+          coupon: [coupon.status, coupon.json.id, coupon.json.percent_off],
+          promo: [promo.status, promo.json.code, dupPromo.status],
+        },
+        {
+          prod: [200, 1],
+          price: [200, 2000, "recurring", 1],
+          coupon: [200, "LAUNCH25", 25],
+          promo: [200, "WELCOME25", 400],
+        },
+      )
+
+      const cust = try postForm("/v1/customers", { email: "team@example.test", name: "Team Owner" })
+      const setup = try postForm("/v1/setup_intents", { customer: String(cust.json.id), usage: "off_session" })
+      const setupConfirmed = try postForm(`/v1/setup_intents/${String(setup.json.id)}/confirm`, { payment_method: "pm_card_visa" })
+      const pmId = String(setupConfirmed.json.payment_method)
+      const portal = try postForm("/v1/billing_portal/sessions", { customer: String(cust.json.id), return_url: "https://vibecloud.test/billing" })
+      const portalHtml = try promise(() => http("GET", String(portal.json.url), { headers: nsA }))
+      const detached = try postForm(`/v1/payment_methods/${pmId}/detach`, {})
+      const detachAgain = try postForm(`/v1/payment_methods/${pmId}/detach`, {})
+      try same(
+        {
+          setup: [setup.status, setup.json.status, setupConfirmed.status, setupConfirmed.json.status],
+          portal: [portal.status, portalHtml.status, portalHtml.text.includes("Billing Portal")],
+          detach: [detached.status, detached.json.customer, detachAgain.status],
+        },
+        {
+          setup: [200, "requires_payment_method", 200, "succeeded"],
+          portal: [200, 200, true],
+          detach: [200, null, 400],
+        },
+      )
+
+      const subSession = try postForm("/v1/checkout/sessions", {
+        mode: "subscription",
+        customer: String(cust.json.id),
+        success_url: "https://vibecloud.test/billing?session_id={CHECKOUT_SESSION_ID}",
+        "line_items[0][price]": String(price.json.id),
+        "line_items[0][quantity]": "2",
+        "discounts[0][promotion_code]": "WELCOME25",
+      })
+      const checkedOut = try promise(() => http("POST", String(subSession.json.url), {
+        raw: `card=${stripeTestCards.visa}`,
+        headers: { ...nsA, "content-type": "application/x-www-form-urlencoded" },
+      }))
+      const completedSession = try getApi(`/v1/checkout/sessions/${String(subSession.json.id)}`)
+      const subId = String(completedSession.json.subscription)
+      const inv1 = try getApi(`/v1/invoices/${String(completedSession.json.invoice)}`)
+      try same(
+        {
+          checkout: [subSession.status, subSession.json.amount_subtotal, subSession.json.amount_total, checkedOut.status],
+          completed: [completedSession.json.status, completedSession.json.payment_status, subId.startsWith("sub_")],
+          inv1: [inv1.json.status, inv1.json.subtotal, inv1.json.total, inv1.json.paid],
+        },
+        {
+          checkout: [200, 4000, 3000, 303],
+          completed: ["complete", "paid", true],
+          inv1: ["paid", 4000, 3000, true],
+        },
+      )
+
+      const updatedSub = try postForm(`/v1/subscriptions/${subId}`, { quantity: "3" }, { "idempotency-key": "seat-up-1" })
+      const updatedReplay = try postForm(`/v1/subscriptions/${subId}`, { quantity: "3" }, { "idempotency-key": "seat-up-1" })
+      const updatedConflict = try postForm(`/v1/subscriptions/${subId}`, { quantity: "4" }, { "idempotency-key": "seat-up-1" })
+      try promise(() => http("POST", `${origin}/__control/clock`, { headers: nsA, body: { advance: 31 * 86_400 * 1000 } }))
+      const cycle2 = try promise(() => http("POST", `${endpoints.stripe}/__control/advance-billing-cycle`, { headers: nsA, body: {} }))
+      const inv2 = try getApi(`/v1/invoices/${String(cycle2.json.processed[0].invoice)}`)
+
+      const badCard = try postForm("/v1/payment_methods/pm_card_chargeCustomerFail/attach", { customer: String(cust.json.id) })
+      try postForm(`/v1/subscriptions/${subId}`, { default_payment_method: String(badCard.json.id) })
+      try promise(() => http("POST", `${origin}/__control/clock`, { headers: nsA, body: { advance: 31 * 86_400 * 1000 } }))
+      const cycle3 = try promise(() => http("POST", `${endpoints.stripe}/__control/advance-billing-cycle`, { headers: nsA, body: {} }))
+      const inv3Id = String(cycle3.json.processed[0].invoice)
+      const subPastDue = try getApi(`/v1/subscriptions/${subId}`)
+      const goodCard = try postForm("/v1/payment_methods/pm_card_visa/attach", { customer: String(cust.json.id) })
+      const paidInv3 = try postForm(`/v1/invoices/${inv3Id}/pay`, { payment_method: String(goodCard.json.id) })
+      const subRecovered = try getApi(`/v1/subscriptions/${subId}`)
+      const planProduct = try postForm("/v1/products", { id: "slop_p100", name: "slop.tech $100 a month" })
+      const sameProduct = try postForm("/v1/products", { id: "slop_p100", name: "slop.tech $100 a month" })
+      const planFields = { currency: "usd", unit_amount: "10000", "recurring[interval]": "month", lookup_key: "slop_p100", product: "slop_p100" }
+      const planPrice = try postForm("/v1/prices", planFields)
+      const sameKey = try postForm("/v1/prices", planFields)
+      const byKey = try getApi("/v1/prices?active=true&lookup_keys[]=slop_p100")
+      const planPortal = try postForm("/v1/billing_portal/sessions", { customer: String(cust.json.id), return_url: "https://vibecloud.test/plan" })
+      const portalForm = (fields: string) => promise(() => http("POST", String(planPortal.json.url), { raw: fields, headers: { ...nsA, "content-type": "application/x-www-form-urlencoded" } }))
+      const switched = try portalForm(`action=switch&price=${String(planPrice.json.id)}`)
+      const subSwitched = try getApi(`/v1/subscriptions/${subId}`)
+      const cancelledAtEnd = try portalForm("action=cancel")
+      const subEnding = try getApi(`/v1/subscriptions/${subId}`)
+      const subInvoices = try getApi(`/v1/invoices?subscription=${subId}`)
+      const openSession = try postForm("/v1/checkout/sessions", { mode: "subscription", customer: String(cust.json.id), success_url: "https://vibecloud.test/plan", "line_items[0][price]": String(planPrice.json.id), "line_items[0][quantity]": "1" })
+      const expired = try postForm(`/v1/checkout/sessions/${String(openSession.json.id)}/expire`, {})
+      const expiredAgain = try postForm(`/v1/checkout/sessions/${String(openSession.json.id)}/expire`, {})
+      const expiredPaid = try promise(() => http("POST", String(openSession.json.url), { raw: `card=${stripeTestCards.visa}`, headers: { ...nsA, "content-type": "application/x-www-form-urlencoded" } }))
+      const line = subInvoices.json.data[0].lines.data[0]
+      try same(
+        {
+          shape: [typeof subEnding.json.items.data[0].current_period_end, subEnding.json.current_period_end, subInvoices.json.data.length, subInvoices.json.data[0].subscription, subInvoices.json.data[0].parent.subscription_details.subscription, line.price, line.pricing.price_details.product, line.parent.subscription_item_details.subscription],
+          expire: [expired.status, expired.json.status, expiredAgain.status, expiredPaid.status],
+        },
+        {
+          shape: ["number", undefined, 3, undefined, subId, undefined, price.json.product, subId],
+          expire: [200, "expired", 400, 409],
+        },
+      )
+      try same(
+        {
+          product: [planProduct.status, planProduct.json.id, sameProduct.status, planPrice.json.product],
+          lookup: [planPrice.status, planPrice.json.lookup_key, sameKey.status, byKey.json.data.length, byKey.json.data[0].id],
+          portal: [switched.status, switched.headers.location, subSwitched.json.items.data[0].price.lookup_key, cancelledAtEnd.status, subEnding.json.cancel_at_period_end, subEnding.json.status],
+        },
+        {
+          product: [200, "slop_p100", 400, "slop_p100"],
+          lookup: [200, "slop_p100", 400, 1, planPrice.json.id],
+          portal: [303, "https://vibecloud.test/plan", "slop_p100", 303, true, "active"],
+        },
+      )
+      const canceled = try delApi(`/v1/subscriptions/${subId}`)
+
+      try same(
+        {
+          quantity: [updatedSub.json.items.data[0].quantity, updatedReplay.headers["idempotent-replayed"], updatedConflict.status],
+          cycle2: [cycle2.json.processed[0].status, inv2.json.status, inv2.json.subtotal, inv2.json.total],
+          cycle3: [cycle3.json.processed[0].status, subPastDue.json.status],
+          recovered: [paidInv3.status, paidInv3.json.paid, subRecovered.json.status],
+          canceled: [canceled.status, canceled.json.status],
+        },
+        {
+          quantity: [3, "true", 400],
+          cycle2: ["active", "paid", 6000, 6000],
+          cycle3: ["past_due", "past_due"],
+          recovered: [200, true, "active"],
+          canceled: [200, "canceled"],
+        },
+      )
+
+      const scaPm = try postForm("/v1/payment_methods/pm_card_authenticationRequired/attach", { customer: String(cust.json.id) })
+      const offSessionSca = try postForm("/v1/payment_intents", {
+        amount: "1500",
+        currency: "usd",
+        customer: String(cust.json.id),
+        payment_method: String(scaPm.json.id),
+        confirm: "true",
+        off_session: "true",
+      })
+      const onSessionSca = try postForm("/v1/payment_intents", {
+        amount: "1500",
+        currency: "usd",
+        customer: String(cust.json.id),
+        payment_method: String(scaPm.json.id),
+        confirm: "true",
+      })
+      const completed3ds = try promise(() => http("POST", `${endpoints.stripe}/__control/complete-3ds`, {
+        headers: nsA,
+        body: { payment_intent: String(onSessionSca.json.id), outcome: "succeed" },
+      }))
+      const disputeCreated = try promise(() => http("POST", `${endpoints.stripe}/__control/dispute`, {
+        headers: nsA,
+        body: { payment_intent: String(onSessionSca.json.id), reason: "fraudulent" },
+      }))
+      const disputeRead = try getApi(`/v1/disputes/${String(disputeCreated.json.dispute.id)}`)
+      const disputeClosed = try promise(() => http("POST", `${endpoints.stripe}/__control/dispute`, {
+        headers: nsA,
+        body: { dispute: String(disputeCreated.json.dispute.id), action: "close", status: "won" },
+      }))
+
+      const nsBSeesCust = try promise(() => http("GET", `${endpoints.stripe}/v1/customers/${String(cust.json.id)}`, { headers: { ...auth, ...nsB } }))
+      const clientA = controlClient(origin, "billing-a")
+      try promise(() => clientA.armFault({ method: "GET", path: "/stripe/v1/products", status: 429, retryAfter: 15, remaining: 1 }))
+      const throttledA = try getApi("/v1/products")
+      const okB = try promise(() => http("GET", `${endpoints.stripe}/v1/products`, { headers: { ...auth, ...nsB } }))
+
+      const hookTypes = inbox.deliveries.map((d) => String(d.json?.type ?? ""))
+      const allSigned = inbox.deliveries.every((d) => verifySignedHeader(stripeWebhookSecret, d.headers["stripe-signature"], d.body))
+
+      try same(
+        {
+          offSessionSca: [offSessionSca.status, offSessionSca.json.error.code],
+          onSessionSca: [onSessionSca.status, onSessionSca.json.status, onSessionSca.json.next_action?.type],
+          completed3ds: [completed3ds.status, completed3ds.json.payment_intent.status],
+          dispute: [disputeCreated.status, disputeRead.json.status, disputeClosed.json.dispute.status],
+          isolation: [nsBSeesCust.status, throttledA.status, throttledA.headers["retry-after"], okB.status],
+          allSigned,
+          hasEvents: [
+            "setup_intent.succeeded",
+            "payment_method.detached",
+            "customer.subscription.created",
+            "customer.subscription.updated",
+            "customer.subscription.deleted",
+            "invoice.paid",
+            "invoice.payment_failed",
+            "payment_intent.requires_action",
+            "charge.dispute.created",
+            "charge.dispute.closed",
+          ].every((t) => hookTypes.includes(t)),
+        },
+        {
+          offSessionSca: [402, "authentication_required"],
+          onSessionSca: [200, "requires_action", "use_stripe_sdk"],
+          completed3ds: [200, "succeeded"],
+          dispute: [200, "needs_response", "won"],
+          isolation: [404, 429, "15", 200],
+          allSigned: true,
+          hasEvents: true,
+        },
+      )
+    })
+  }
+})
+
+it.live(`Work as a team: oauth emulator keeps each namespace's Google sign-ins apart, sends Apple server-to-server consent-revoked and account-delete signed webhooks, namespace isolation and FaultArmory (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
+  provide startTwins(["oauth", "clock"]) {
+    try scoped(effect {
+      const { endpoints } = try Twins
+      const origin = endpoints.oauth.replace(/\/oauth$/, "")
+      const inbox = try acquireRelease(promise(() => webhookInbox()), (s) => Effect.orDie(promise(() => s.close())))
+      const nsA = { [NAMESPACE_HEADER]: "oauth-ns-a" }
+      const nsB = { [NAMESPACE_HEADER]: "oauth-ns-b" }
+      const back = oauthTwinCallback
+
+      try promise(() => http("POST", `${endpoints.oauth}/__control/script`, {
+        headers: nsA,
+        body: { provider: "google", user: { id: "9001", email: "new@example.test", name: "Brand New" } },
+      }))
+      try promise(() => http("POST", `${origin}/__control/oauth/script`, {
+        headers: nsB,
+        body: { provider: "google", user: { id: "9002", email: "vet@example.test", name: "Long Time" } },
+      }))
+
+      const googleSignIn = (ns: Readonly<Record<string, string>>, state: string) => effect {
+        const authorized = try promise(() => http("GET", `${endpoints.oauth}/google/o/oauth2/v2/auth?client_id=vc-web&redirect_uri=${encodeURIComponent(back)}&response_type=code&scope=openid%20email&state=${state}`, { headers: ns }))
+        const code = new URL(authorized.headers.location).searchParams.get("code") ?? ""
+        const token = try promise(() => http("POST", `${endpoints.oauth}/google/token`, {
+          raw: formBody({ grant_type: "authorization_code", code, client_id: "vc-web", client_secret: oauthTwinClients.google.secret, redirect_uri: back }),
+          headers: { ...ns, "content-type": "application/x-www-form-urlencoded" },
+        }))
+        return String(token.json.access_token)
+      }
+      const userinfo = (ns: Readonly<Record<string, string>>, token: string) => promise(() => http("GET", `${endpoints.oauth}/google/v1/userinfo`, { headers: { ...ns, authorization: `Bearer ${token}` } }))
+      const tokenA = try googleSignIn(nsA, "a1")
+      const tokenB = try googleSignIn(nsB, "b1")
+      const userA = try userinfo(nsA, tokenA)
+      const userB = try userinfo(nsB, tokenB)
+      const crossNsToken = try userinfo(nsB, tokenA)
+
+      try same(
+        {
+          userA: [userA.status, userA.json.sub, userA.json.email, userA.json.name],
+          userB: [userB.status, userB.json.sub, userB.json.email, userB.json.name],
+          crossNs: crossNsToken.status,
+        },
+        {
+          userA: [200, "9001", "new@example.test", "Brand New"],
+          userB: [200, "9002", "vet@example.test", "Long Time"],
+          crossNs: 401,
+        },
+      )
+
+      try promise(() => http("POST", `${origin}/__control/webhooks`, { headers: nsA, body: { twin: "oauth", url: inbox.url } }))
+      const appleClient = oauthTwinClients.apple
+      const nowSec = Math.floor((try promise(() => http("GET", `${endpoints.clock}/now`, { headers: nsA }))).json.now / 1000)
+      const secret = appleClientSecret(appleClient.privateKey, appleClient.keyId, {
+        iss: appleClient.teamId,
+        iat: nowSec,
+        exp: nowSec + 600,
+        aud: "https://appleid.apple.com",
+        sub: appleClient.id,
+      })
+      const appleAuth = try promise(() => http("GET", `${endpoints.oauth}/apple/auth/authorize?client_id=app.vibecloud&redirect_uri=${encodeURIComponent(back)}&response_type=code&response_mode=form_post&scope=name%20email&state=ap1`, { headers: nsA }))
+      const appleCode = appleAuth.text.match(/name="code" value="([^"]*)"/)?.[1] ?? ""
+      const appleTok = try promise(() => http("POST", `${endpoints.oauth}/apple/auth/token`, {
+        raw: formBody({ grant_type: "authorization_code", code: appleCode, client_id: "app.vibecloud", client_secret: secret, redirect_uri: back }),
+        headers: { ...nsA, "content-type": "application/x-www-form-urlencoded" },
+      }))
+      const appleKeys = try promise(() => http("GET", `${endpoints.oauth}/apple/auth/keys`, { headers: nsA }))
+      const idClaims = verifyRs256Jwt(String(appleTok.json.id_token), appleKeys.json.keys)
+      const sub = String(idClaims?.sub ?? "")
+
+      const consentHook = try promise(() => http("POST", `${endpoints.oauth}/__control/webhook`, {
+        headers: nsA,
+        body: { type: "consent-revoked", sub },
+      }))
+      const deleteHook = try promise(() => http("POST", `${origin}/__control/oauth/webhook`, {
+        headers: nsA,
+        body: { type: "account-delete", sub },
+      }))
+      const refreshAfterRevoke = try promise(() => http("POST", `${endpoints.oauth}/apple/auth/token`, {
+        raw: formBody({ grant_type: "refresh_token", refresh_token: String(appleTok.json.refresh_token), client_id: "app.vibecloud", client_secret: secret }),
+        headers: { ...nsA, "content-type": "application/x-www-form-urlencoded" },
+      }))
+
+      const d0Claims = verifyRs256Jwt(String(inbox.deliveries[0]?.json?.payload ?? ""), appleKeys.json.keys)
+      const d1Claims = verifyRs256Jwt(String(inbox.deliveries[1]?.json?.payload ?? ""), appleKeys.json.keys)
+      const d0Events = d0Claims?.events !== undefined ? jsonOf(String(d0Claims.events)) : undefined
+      const d1Events = d1Claims?.events !== undefined ? jsonOf(String(d1Claims.events)) : undefined
+
+      const clientA = controlClient(origin, "oauth-ns-a")
+      try promise(() => clientA.armFault({ method: "GET", path: "/oauth/google/v1/*", status: 503, remaining: 1 }))
+      const faultedA = try userinfo(nsA, tokenA)
+      const okB = try userinfo(nsB, tokenB)
+
+      try same(
+        {
+          consentHook: [consentHook.status, consentHook.json.delivered, consentHook.json.revokedTokens >= 1],
+          deleteHook: [deleteHook.status, deleteHook.json.delivered],
+          refreshAfterRevoke: [refreshAfterRevoke.status, refreshAfterRevoke.json.error],
+          d0: [d0Claims?.iss, d0Claims?.aud, d0Events?.type, d0Events?.sub],
+          d1: [d1Claims?.iss, d1Events?.type, d1Events?.sub],
+          faultArmory: [faultedA.status, okB.status],
+          defaultNs: DEFAULT_NAMESPACE,
+        },
+        {
+          consentHook: [200, true, true],
+          deleteHook: [200, true],
+          refreshAfterRevoke: [400, "invalid_grant"],
+          d0: ["https://appleid.apple.com", "app.vibecloud", "consent-revoked", sub],
+          d1: ["https://appleid.apple.com", "account-delete", sub],
+          faultArmory: [503, 200],
+          defaultNs: "default",
+        },
+      )
+    })
+  }
+})

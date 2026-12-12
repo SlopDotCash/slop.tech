@@ -1,0 +1,234 @@
+// spec/identity/index.md, "Story: Work as a team"; spec/system/index.md, "Story: Work runs only while the team may work"
+import { Twins, startTwins } from "@vc/twins"
+import type { Acting, AreaModule, CellKind, CellRef, ContainerId, Endpoints, Evidence, GenMachine, Instant, InstanceKey, LeaseId, Listener, OrgId, PersonId, ProjectId, ThreadId, ToolInstance } from "@vc/kit"
+import { bindTools, cellName, defineArea, host, ids, parseCellName, wholeState } from "@vc/kit"
+import { decodeState as decodeOrg, initial as orgInitial } from "../gen/identity.effect.vibe"
+import type { Org, Role } from "../gen/identity.effect.vibe"
+import type { Credentials } from "../src/edge.auth.vibe"
+import { needsNothing } from "../src/edge.auth.vibe"
+import { hmacOf } from "./http.ts"
+
+const fixed = (prefix: string, n: number) => `${prefix}01JDW${String(n).padStart(21, "0")}`
+
+export const org = fixed("org_", 1) as OrgId
+export const project = fixed("prj_", 1) as ProjectId
+export const thread = fixed("thr_", 1) as ThreadId
+export const container = fixed("ctr_", 1) as ContainerId
+export const owner = fixed("per_", 1) as PersonId
+export const outsider = fixed("per_", 2) as PersonId
+export const member = fixed("per_", 3) as PersonId
+export const payer = fixed("per_", 4) as PersonId
+export const developer = fixed("per_", 5) as PersonId
+export const notesKey = "notes" as InstanceKey
+const jotsKey = "jots" as InstanceKey
+
+const wholeKey = "" as InstanceKey
+export const roster: Record<string, Role> = { [owner]: "Owner", [payer]: "Member", [developer]: "Member" }
+const rejected = { kind: "Rejected" as const }
+
+export const everyCell: ReadonlyArray<CellRef> = [
+  { kind: "org", org },
+  { kind: "project", org, project },
+  { kind: "thread", org, project, thread },
+  { kind: "container", org, project, container },
+  { kind: "person", person: owner },
+  { kind: "cache", scope: org },
+  { kind: "platform" },
+]
+
+const tool = (fullName: string, needs: string, surfaces: ToolInstance["surfaces"]): ToolInstance => ({
+  name: fullName.split("_")[1] ?? fullName, fullName, does: { tag: "Unmodeled", value: "a stub" }, as: [`stub ${fullName}`], needs, surfaces,
+})
+
+const personOf = (viewer: Acting) => match (viewer.principal) {
+  when { kind: "person", let person }: person as string;
+  default: undefined;
+}
+
+schema Suspension { readonly type: "suspend" }
+
+const standing = wholeState<Org, Org>(decodeOrg, orgInitial)
+
+const members = host<Org, Suspension, unknown, Org>(
+  { module: "identity", initial: orgInitial, apply: (current) => succeed({ ...current, suspended: true }), decodeEvent: (raw) => Schema.decodeUnknownEffect(Suspension)(raw), decodeState: decodeOrg },
+  {
+    cell: "org",
+    self: succeed(undefined),
+    reads: (key, viewer) => (personOf(viewer) === key ? needsNothing : "ManageMembers"),
+    lens: {
+      load: (key) => key === wholeKey ? standing.load(key) : succeed({ ...orgInitial, members: 2, hasAccount: true, watched: roster[key] ?? "Outsider" }),
+      write: (key, accepted) => standing.write(key, accepted, undefined),
+    },
+  },
+)
+
+schema OrgInput { readonly org: string }
+schema ProjectInput { readonly org: string; readonly project: string }
+schema NoteInput { readonly org: string; readonly project: string; readonly text: string }
+const JotInput = Schema.Struct({ cell: Schema.Literals(everyCell.map(cellName)), text: Schema.String })
+class BoxInput extends Schema.Class<BoxInput>("BoxInput")({ org: Schema.String, project: Schema.String, container: Schema.String }) {}
+
+const identity = defineArea({
+  name: "identity",
+  hosts: [members],
+  tools: bindTools(
+    { suspend: { ...tool("identity_suspend", needsNothing, ["Web"]), as: ["Staff"] } },
+    { suspend: OrgInput },
+    { suspend: { at: (input) => ({ cell: { kind: "org", org: input.org as OrgId }, key: wholeKey }), run: (acting, _input, send) => Effect.map(send(wholeKey, { type: "suspend" }, acting.principal), ({ after }) => after) } },
+  ),
+  emits: [], accepts: [], listens: [], webhooks: [], secrets: [], providers: () => Layer.empty,
+})
+
+schema Notes { readonly notes: ReadonlyArray<string> }
+schema Added { readonly type: "add"; readonly text: string }
+
+const noted: GenMachine<Notes, Added, unknown, Notes> = {
+  module: "notes",
+  initial: { notes: [] },
+  apply: (current, event) => event.text === "" ? fail(rejected) : succeed({ notes: [...current.notes, event.text] }),
+  decodeEvent: (raw) => Schema.decodeUnknownEffect(Added)(raw),
+  decodeState: (raw) => Schema.decodeUnknownEffect(Notes)(raw),
+}
+
+const wakeAt = (note: string | undefined) => (note?.startsWith("wake at ") ? Number(note.slice("wake at ".length)) : undefined)
+
+const later = (state: Notes, _last: Instant, now: Instant) => {
+  const due = wakeAt(state.notes.at(-1))
+  if (due !== undefined) return now >= due ? { events: [{ type: "add" as const, text: `woke at ${now}` }] } : { events: [], next: due as Instant }
+  return match (state.notes.at(-1)) {
+    when "later": { events: [{ type: "add" as const, text: "tick" }], next: now };
+    when "when": { events: [{ type: "add" as const, text: `at ${now}` }], next: now };
+    default: { events: [] };
+  }
+}
+
+const kinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "person", "cache", "platform"]
+
+const projectAt = (input: { readonly org: string; readonly project: string }) =>
+  ({ cell: { kind: "project", org: input.org as OrgId, project: input.project as ProjectId }, key: notesKey }) satisfies { readonly cell: CellRef; readonly key: InstanceKey }
+
+const notes = defineArea({
+  name: "notes",
+  hosts: kinds.map((cell) => host(noted, { cell, self: succeed("notes"), reads: () => (cell === "person" ? needsNothing : "Build"), ...(cell === "project" ? { clock: later } : {}) })),
+  tools: bindTools(
+    {
+      add: tool("notes_add", "Build", ["Web", "Run"]),
+      jot: tool("notes_jot", needsNothing, ["Web", "Run"]),
+      remark: tool("notes_remark", "Comment", ["Web"]),
+      sweep: tool("notes_sweep", needsNothing, []),
+    },
+    { add: NoteInput, jot: JotInput, remark: NoteInput, sweep: ProjectInput },
+    {
+      add: { at: projectAt, run: (acting, input, send) => Effect.map(send(notesKey, { type: "add", text: input.text }, acting.principal), ({ after }) => after) },
+      jot: {
+        at: (input) => ({ cell: parseCellName(input.cell) ?? { kind: "platform" }, key: jotsKey }),
+        run: (acting, input, send) => Effect.map(send(jotsKey, { type: "add", text: input.text }, acting.principal), ({ after }) => after),
+      },
+      remark: { at: projectAt, run: (acting, input, send) => Effect.map(send(notesKey, { type: "add", text: input.text }, acting.principal), ({ after }) => after) },
+      sweep: { at: projectAt, run: () => succeed({ swept: true }) },
+    },
+  ),
+  emits: [], accepts: [], listens: [], webhooks: [], secrets: [], providers: () => Layer.empty,
+})
+
+schema Box { readonly running: boolean }
+const BoxEvent = Schema.Union([Schema.Struct({ type: Schema.Literal("start") }), Schema.Struct({ type: Schema.Literal("stop") })])
+
+const boxes = host<Box, typeof BoxEvent.Type, unknown, Box>(
+  {
+    module: "containers",
+    initial: { running: false },
+    apply: (_current, event) => succeed({ running: event.type === "start" }),
+    decodeEvent: (raw) => Schema.decodeUnknownEffect(BoxEvent)(raw),
+    decodeState: (raw) => Schema.decodeUnknownEffect(Box)(raw),
+  },
+  { cell: "container", self: succeed("containers"), reads: () => "Build", lease: { gated: ["start"], onEnd: (state) => state.running ? [{ type: "stop" }] : [] } },
+)
+
+const containers = defineArea({
+  name: "containers",
+  hosts: [boxes],
+  tools: bindTools(
+    { start: tool("containers_start", "Build", ["Web"]) },
+    { start: BoxInput },
+    {
+      start: {
+        at: (input) => ({ cell: { kind: "container", org: input.org as OrgId, project: input.project as ProjectId, container: input.container as ContainerId }, key: wholeKey }),
+        run: (acting, _input, send) => Effect.map(send(wholeKey, { type: "start" }, acting.principal), ({ after }) => after),
+      },
+    },
+  ),
+  emits: [], accepts: [], listens: [], webhooks: [], secrets: [], providers: () => Layer.empty,
+})
+
+export const stubAreas: ReadonlyArray<AreaModule<string>> = [identity, notes, containers]
+
+export const misnamed = defineArea({
+  name: "misnamed",
+  hosts: [],
+  tools: bindTools(
+    { build: tool("misnamed_build", "build", ["Web"]) },
+    { build: ProjectInput },
+    { build: { at: projectAt, run: () => succeed({ built: true }) } },
+  ),
+  emits: [], accepts: [], listens: [], webhooks: [], secrets: [], providers: () => Layer.empty,
+})
+
+const unsigned = { vendor: "stripe", verify: () => Effect.fail({ kind: "Unsigned" as const }) }
+
+export const ledgerVendor = "stubpay"
+export const ledgerSecret = "whsec_stub_ledger"
+export const ledgerSignature = "x-stubpay-signature"
+
+schema Paid { readonly paid: ReadonlyArray<string> }
+schema Receipt { readonly text: string }
+
+const notSigned = { kind: "Unsigned" as const }
+
+const receipts: Listener<Added, string, undefined, Receipt> = {
+  type: "stubpay.paid",
+  decode: Receipt,
+  event: (receipt) => [{ event: { type: "add", text: receipt.text }, detail: undefined }],
+  sender: () => succeed(ledgerVendor),
+}
+
+effect function paidIn(headers: Headers, body: Uint8Array) {
+  const expected = try promise(() => hmacOf(ledgerSecret, body))
+  if (headers.get(ledgerSignature) !== expected) throw notSigned
+  const raw = Effect.try(() => JSON.parse(new TextDecoder().decode(body)) as unknown) catch () => undefined
+  const paid = try Effect.mapError(Schema.decodeUnknownEffect(Paid)(raw), () => notSigned)
+  const cell: CellRef = { kind: "project", org, project }
+  return paid.paid.map((text) => ({ cell, type: receipts.type, body: { text } }))
+}
+
+export const ledger = defineArea({
+  name: "ledger",
+  hosts: [host({ ...noted, module: "ledger" }, { cell: "project", self: succeed("ledger"), reads: () => "Build" })],
+  tools: [], emits: [], accepts: [], listens: [receipts], webhooks: [{ vendor: ledgerVendor, verify: paidIn }], secrets: [], providers: () => Layer.empty,
+})
+
+export const stripeTwice = ["charges", "refunds"].map((name) => defineArea({
+  name, hosts: [], tools: [], emits: [], accepts: [], listens: [], webhooks: [unsigned], secrets: [], providers: () => Layer.empty,
+}))
+
+function evidenceOf(credential: string, name = "", opening = ""): Evidence | undefined {
+  const [kind = "", ...parts] = credential.split(":")
+  const person = ids.parse("PersonId", parts.at(-1))
+  if (kind === "session" && person !== undefined) return { kind, person, via: "web" }
+  if (kind === "staff" && person !== undefined) return { kind: "access", person, ...(opening === "" ? {} : { opening }) }
+  if (kind === "review") return { kind, link: parts.join(":"), ...(name === "" ? {} : { name }) }
+  const [runOrg, runProject, runContainer] = [ids.parse("OrgId", parts[0]), ids.parse("ProjectId", parts[1]), ids.parse("ContainerId", parts[2])]
+  if (kind === "run" && runOrg !== undefined && runProject !== undefined && runContainer !== undefined) {
+    return { kind: "runToken", org: runOrg, project: runProject, container: runContainer, lease: fixed("lse_", 1) as LeaseId, trusted: false }
+  }
+  return undefined
+}
+
+export const stubCredentials: Credentials.Shape = {
+  evidence: (request) => succeed(evidenceOf((request.headers["authorization"] ?? "").replace(/^Bearer /, ""), request.headers["x-reviewer-name"]?.trim(), request.headers["x-vibecloud-opening"]?.trim())),
+}
+
+export effect function clockTwin(scope: Scope.Scope): Endpoints!! {
+  const twins = try Effect.orDie(Layer.buildWithScope(startTwins(["clock"]), scope))
+  return Context.get(twins, Twins).endpoints
+}

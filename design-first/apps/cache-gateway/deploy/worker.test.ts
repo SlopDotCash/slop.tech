@@ -1,0 +1,127 @@
+import path from "node:path";
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import { providers } from "@alchemy.run/cloudflare/Providers";
+import * as Test from "@alchemy.run/test/Vitest";
+import * as Alchemy from "alchemy";
+import * as Effect from "effect/Effect";
+import { expect } from "vitest";
+import { resolveStage } from "vibestack/alchemy";
+import { mintCacheToken, sha256Hex } from "../src/crypto.ts";
+import { cacheGateway } from "./cache-gateway.ts";
+
+const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
+const testAuthSecret = "vibecloud-cache-workerd-test-secret-0123456789";
+
+const CacheGatewayStack = Alchemy.Stack(
+  "CacheGatewayWorkerdTest",
+  { providers: providers(), state: Alchemy.localState() },
+  Effect.gen(function* () {
+    const bucket = yield* Cloudflare.R2.Bucket("CacheBucket", {});
+    const db = yield* Cloudflare.D1.Database("CacheDb", {});
+    const kv = yield* Cloudflare.KV.Namespace("CacheKv", {});
+    const worker = yield* cacheGateway({
+      bucket,
+      db,
+      kv,
+      env: { AUTH_SECRET: testAuthSecret },
+    });
+    return { url: worker.url };
+  }),
+);
+
+const { test, beforeAll, afterAll, deploy, destroy } = Test.make({ providers: providers(), dev: true, sidecar: false, stage });
+
+const stack = beforeAll(deploy(CacheGatewayStack));
+afterAll(destroy(CacheGatewayStack));
+
+const gatewayUrl = Effect.gen(function* () {
+  const outputs = yield* stack;
+  if (!outputs?.url) throw new Error("Missing local workerd CacheGateway URL");
+  return outputs.url;
+});
+
+test(`Never install twice: CacheGateway boots in local workerd with real R2, D1, and KV bindings, enforces org-scoped Turbo remote cache integrity, and runs sweeps cleanly (spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "A cached entry's content always matches the hash recorded when it was written")`, Effect.gen(function* () {
+  const url = yield* gatewayUrl;
+  expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
+
+  const health = yield* Effect.promise(() => fetch(`${url}/health`).then(async (r) => ({ status: r.status, body: await r.json() })));
+  expect(health).toEqual({ status: 200, body: { ok: true, service: "cache-gateway" } });
+
+  const status = yield* Effect.promise(() => fetch(`${url}/v8/artifacts/status`).then(async (r) => ({ status: r.status, body: await r.json() })));
+  expect(status).toEqual({ status: 200, body: { status: "enabled" } });
+
+  const unauth = yield* Effect.promise(() => fetch(`${url}/v8/artifacts/abc123?teamId=org_alpha`));
+  expect(unauth.status).toBe(401);
+
+  const alphaToken = yield* Effect.promise(() =>
+    mintCacheToken(testAuthSecret, { kind: "run", orgId: "org_alpha", projectId: "prj_1", trusted: true }),
+  );
+  const betaToken = yield* Effect.promise(() =>
+    mintCacheToken(testAuthSecret, { kind: "run", orgId: "org_beta", projectId: "prj_2", trusted: true }),
+  );
+  const sweeperToken = yield* Effect.promise(() =>
+    mintCacheToken(testAuthSecret, { kind: "sweeper" }),
+  );
+
+  const payload = new TextEncoder().encode("compiled-turborepo-artifact-payload");
+  const digest = yield* Effect.promise(() => sha256Hex(payload));
+
+  const put = yield* Effect.promise(() =>
+    fetch(`${url}/v8/artifacts/hash-001?teamId=org_alpha`, {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${alphaToken}`,
+        "content-type": "application/octet-stream",
+        "x-content-sha256": digest,
+        "x-artifact-duration": "412",
+      },
+      body: payload,
+    }).then(async (r) => ({ status: r.status, body: (await r.json()) as { readonly sha256?: string } })),
+  );
+  expect(put.status).toBe(200);
+  expect(put.body.sha256).toBe(digest);
+
+  const head = yield* Effect.promise(() =>
+    fetch(`${url}/v8/artifacts/hash-001?teamId=org_alpha`, {
+      method: "HEAD",
+      headers: { authorization: `Bearer ${alphaToken}` },
+    }),
+  );
+  expect(head.status).toBe(200);
+  expect(head.headers.get("x-content-sha256")).toBe(digest);
+
+  const fetched = yield* Effect.promise(() =>
+    fetch(`${url}/v8/artifacts/hash-001?teamId=org_alpha`, {
+      headers: { authorization: `Bearer ${alphaToken}` },
+    }).then(async (r) => ({ status: r.status, text: await r.text(), sha: r.headers.get("x-content-sha256") })),
+  );
+  expect(fetched).toEqual({ status: 200, text: "compiled-turborepo-artifact-payload", sha: digest });
+
+  const crossOrg = yield* Effect.promise(() =>
+    fetch(`${url}/v8/artifacts/hash-001?teamId=org_alpha`, {
+      headers: { authorization: `Bearer ${betaToken}` },
+    }),
+  );
+  expect(crossOrg.status).toBe(403);
+
+  const usage = yield* Effect.promise(() =>
+    fetch(`${url}/v1/usage/org_alpha`, {
+      headers: { authorization: `Bearer ${alphaToken}` },
+    }).then(async (r) => ({ status: r.status, body: (await r.json()) as { readonly ok?: boolean; readonly entryCount?: number; readonly bytesUsed?: number } })),
+  );
+  expect(usage.status).toBe(200);
+  expect(usage.body.ok).toBe(true);
+  expect(usage.body.entryCount).toBe(1);
+  expect(usage.body.bytesUsed).toBe(payload.byteLength);
+
+  const sweep = yield* Effect.promise(() =>
+    fetch(`${url}/v1/sweep`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${sweeperToken}` },
+    }).then(async (r) => ({ status: r.status, body: (await r.json()) as { readonly ok?: boolean; readonly expiredCount?: number; readonly metering?: ReadonlyArray<unknown> } })),
+  );
+  expect(sweep.status).toBe(200);
+  expect(sweep.body.ok).toBe(true);
+  expect(sweep.body.expiredCount).toBe(0);
+  expect(sweep.body.metering?.length).toBe(1);
+}));

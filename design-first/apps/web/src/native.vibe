@@ -1,0 +1,40 @@
+// spec/builds/index.md, "Story: Create the app"; spec/web/index.md, "Story: Create the app, follow its build and publish it"
+import { NativeResponse, type NativeRequest, ids } from "@vc/kit"
+import { defaultFetch, installerFrom, readCsrfCookie } from "./shell/browser.ts"
+import type { HttpOptions } from "./transport.vibe"
+
+export error DeliveryFailed { reason: string }
+schema FailureMessage { readonly error: string }
+
+service NativeTransport {
+  readonly url: string
+  readonly fetch: typeof globalThis.fetch
+}
+
+export const nativeTransport = (options: HttpOptions) => Layer.succeed(NativeTransport, {
+  url: (options.baseUrl ?? "").replace(/\/+$/, "") + "/api/v1/native",
+  fetch: options.fetch ?? defaultFetch,
+})
+
+export effect function delivery(input: NativeRequest) {
+  const server = try NativeTransport
+  const unavailable = () => new DeliveryFailed({ reason: "No response from the signing host. Check its status before trying again." })
+  const response = try Effect.tryPromise({
+    try: () => server.fetch(server.url, {
+      method: "POST", credentials: "include", redirect: "error",
+      headers: { "content-type": "application/json", "idempotency-key": ids.make("IdemKey"), "x-csrf-token": readCsrfCookie() ?? "" },
+      body: JSON.stringify(input),
+    }),
+    catch: unavailable,
+  })
+  if (input.action === "download" && response.ok && response.headers.get("content-type")?.startsWith("application/octet-stream")) {
+    const file = try Effect.tryPromise({ try: () => installerFrom(response, input.checksum), catch: unavailable })
+    if (!file) throw new DeliveryFailed({ reason: "The installer did not match the checked build. Download it again." })
+    return { file }
+  }
+  const raw = try Effect.tryPromise({ try: () => response.json(), catch: unavailable })
+  const result = Schema.decodeUnknownOption(NativeResponse)(raw)
+  if (response.ok && Option.isSome(result)) return { value: result.value }
+  const failure = Schema.decodeUnknownOption(FailureMessage)(raw)
+  throw new DeliveryFailed({ reason: Option.isSome(failure) ? failure.value.error : "Could not verify this package." })
+}

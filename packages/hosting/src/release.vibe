@@ -8,7 +8,7 @@ const revisionFields = {
   version: Schema.Int.check(Schema.isGreaterThan(0)),
 }
 const CheckedRevision = Schema.Struct(revisionFields)
-const Candidate = Schema.Struct({ ...revisionFields, artifact: RevisionArtifactSchema })
+export const Candidate = Schema.Struct({ ...revisionFields, artifact: RevisionArtifactSchema })
 
 export type PublicationCandidate = typeof Candidate.Type
 
@@ -21,6 +21,9 @@ schema ReleaseRef {
 schema Activation {
   release: ReleaseRef
   status: "publishing" | "failed"
+  rollback?: boolean
+  confirmedUrl?: string
+  generation?: number
 }
 
 schema ProductionReceipt {
@@ -54,7 +57,7 @@ export interface DomainService {
 }
 
 export interface PublicationWork {
-  readonly activate: (candidate: PublicationCandidate) => string!{ readonly retryable: boolean }
+  readonly activate: (candidate: PublicationCandidate, generation: number, rollback: boolean) => string!{ readonly retryable: boolean }
   readonly registerPreview?: (target: PreviewRouteTarget) => string!{ readonly retryable: boolean }
   readonly issuePreview?: (target: Pick<PreviewRouteTarget, "thread" | "threadId" | "sha" | "scriptName"> & { readonly registration: string }) => string!{ readonly retryable: boolean }
 }
@@ -69,7 +72,7 @@ const sameSource = Schema.toEquivalence(SourceRevisionSchema)
 
 export const decodeCandidate = Schema.decodeUnknownEffect(Candidate)
 
-type ReleaseKind = "currentMainRevision" | "checkedCandidate" | "passkeyApproval" | "activation" | "production" | "deferredChecks"
+type ReleaseKind = "generation" | "shipped" | "currentMainRevision" | "checkedCandidate" | "passkeyApproval" | "activation" | "production" | "deferredChecks"
 
 effect function stored(key: InstanceKey, kind: ReleaseKind) {
   const store = try CellStore
@@ -101,10 +104,32 @@ export effect function recordMainRevision(key: InstanceKey, version: number, sou
   try keep(key, "currentMainRevision", { source, version })
 }
 
+export effect function checkedSource(key: InstanceKey) {
+  const main = try currentMainRevision(key)
+  const checked = Schema.decodeUnknownOption(StoredCandidate)(try stored(key, "checkedCandidate"))
+  return Option.isSome(main) && Option.isSome(checked) && main.value.version === checked.value.version &&
+    sameSource(main.value.source, checked.value.source) ? { ...checked.value.source, scriptName: checked.value.artifact.scriptName } : undefined
+}
+
+function archiveId(key: InstanceKey, version: number) {
+  return JSON.stringify([key, version]) as InstanceKey
+}
+
+export effect function retainedRelease(key: InstanceKey, version: number) {
+  const archived = Schema.decodeUnknownOption(StoredCandidate)(try stored(archiveId(key, version), "shipped"))
+  return Option.isSome(archived) && archived.value.version === version ? archived.value : undefined
+}
+
 export effect function checkedCandidate(key: InstanceKey, app: App, checked: RevisionChecks | undefined) {
   if (checked === undefined || checked.source.ref !== "refs/heads/main" || checked.outcome.kind !== "passed") return false
   const current = try currentMainRevision(key)
   if (Option.isNone(current) || !sameSource(current.value.source, checked.source) || current.value.version !== app.checked[0]) return false
+  const previous = Schema.decodeUnknownOption(StoredCandidate)(try stored(key, "checkedCandidate"))
+  const production = Schema.decodeUnknownOption(StoredProduction)(try stored(key, "production"))
+  if (Option.isSome(previous) && Option.isSome(production) && app.production === previous.value.version &&
+      sameRelease(releaseRef(previous.value), production.value.release)) {
+    try keep(archiveId(key, app.production), "shipped", previous.value)
+  }
   try keep(key, "checkedCandidate", { ...current.value, artifact: checked.outcome.artifact })
   return true
 }
@@ -142,9 +167,9 @@ export effect function approveCandidate(key: InstanceKey, candidate: Publication
   try keep(key, "passkeyApproval", releaseRef(candidate))
 }
 
-export effect function activationFor(key: InstanceKey, candidate: PublicationCandidate) {
+export effect function activationFor(key: InstanceKey, candidate: PublicationCandidate, generation?: number) {
   const activation = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
-  return Option.isSome(activation) && sameRelease(activation.value.release, releaseRef(candidate)) ? activation.value.status : undefined
+  return Option.isSome(activation) && (generation === undefined || activation.value.generation === generation) && sameRelease(activation.value.release, releaseRef(candidate)) ? activation.value.status : undefined
 }
 
 export effect function requestCandidate(key: InstanceKey, candidate: PublicationCandidate) {
@@ -154,31 +179,52 @@ export effect function requestCandidate(key: InstanceKey, candidate: Publication
   }
 }
 
-export effect function beginActivation(key: InstanceKey, candidate: PublicationCandidate): void!ToolError!CellStore {
+export effect function beginActivation(key: InstanceKey, candidate: PublicationCandidate, rollback: boolean, current: number): number!ToolError!CellStore {
   const approval = Schema.decodeUnknownOption(StoredReleaseRef)(try stored(key, "passkeyApproval"))
   const release = releaseRef(candidate)
-  if (Option.isNone(approval) || !sameRelease(approval.value, release)) {
+  if (!rollback && (Option.isNone(approval) || !sameRelease(approval.value, release))) {
     throw { kind: "NotPermitted" as const, needs: "Passkey" }
   }
-  if ((try activationFor(key, candidate)) === "publishing") {
+  const pending = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
+  if (Option.isSome(pending) && pending.value.status === "publishing") {
     throw { kind: "NotAnInput" as const, issues: "This revision is already publishing" }
   }
-  try keep(key, "activation", { release, status: "publishing" })
+  const previous = Number((try stored(key, "generation")) ?? 0)
+  const generation = Math.max(current + 1, candidate.version, previous + 1)
+  if (!Number.isSafeInteger(generation)) throw { kind: "NotAnInput" as const, issues: "Invalid release sequence" }
+  try keep(key, "generation", generation)
+  try keep(key, "activation", { release, status: "publishing", generation, rollback })
+  return generation
 }
 
-export effect function finishActivation(key: InstanceKey, candidate: PublicationCandidate, url: string | undefined) {
+export effect function confirmStoppedRollback(key: InstanceKey, confirmedUrl: string) {
+  const pending = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
+  if (Option.isSome(pending) && pending.value.rollback) try keep(key, "activation", { ...pending.value, confirmedUrl })
+}
+
+export effect function resumedRollback(key: InstanceKey) {
+  const pending = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
+  if (Option.isNone(pending) || !pending.value.rollback || !pending.value.confirmedUrl) return undefined
+  const { release, generation, confirmedUrl } = pending.value
+  const candidate = try retainedRelease(key, release.version)
+  if (!candidate || !sameRelease(releaseRef(candidate), release)) return undefined
+  return { ...candidate, rollback: true, generation, confirmedUrl }
+}
+
+export effect function finishActivation(key: InstanceKey, candidate: PublicationCandidate, url: string | undefined, rollback: boolean) {
   const store = try CellStore
   const checks = Schema.decodeUnknownOption(StoredChecks)(try stored(key, "deferredChecks"))
   const main = try currentMainRevision(key)
   const release = releaseRef(candidate)
   const approval = Schema.decodeUnknownOption(StoredReleaseRef)(try stored(key, "passkeyApproval"))
-  if (Option.isSome(approval) && sameRelease(approval.value, release)) {
+  if (Option.isSome(approval) && sameRelease(approval.value, release) && !rollback) {
     store.run("delete from row where area = 'hosting' and kind = 'passkeyApproval' and id = ?", key)
   }
   if (url === undefined) {
-    try keep(key, "activation", { release, status: "failed" })
+    try keep(key, "activation", { release, status: "failed", rollback })
   } else {
     store.run("delete from row where area = 'hosting' and kind = 'activation' and id = ?", key)
+    try keep(archiveId(key, candidate.version), "shipped", candidate)
     try keep(key, "production", { release, url })
   }
   if (Option.isNone(checks)) return undefined
@@ -190,10 +236,19 @@ export effect function finishActivation(key: InstanceKey, candidate: Publication
 export effect function readRelease(key: InstanceKey, app: App) {
   const candidate = try currentCandidate(key, app)
   const production = Schema.decodeUnknownOption(StoredProduction)(try stored(key, "production"))
-  const productionFields = Option.isNone(production) ? {} : {
+  const pending = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
+  const history = []
+  for (const version of app.shipped) {
+    if (version === app.production) continue
+    const retained = try retainedRelease(key, version)
+    if (retained) history.push(releaseRef(retained))
+  }
+  const productionFields = Option.isNone(production) ? undefined : {
+    history,
+    ...(Option.isSome(pending) && pending.value.rollback ? { rollback: pending.value } : {}),
     production: { ...production.value.release, url: production.value.url, status: app.stopped ? "stopped" as const : "live" as const },
   }
-  if (candidate === undefined || candidate.version <= app.production) return Option.isNone(production) ? undefined : productionFields
+  if (candidate === undefined || candidate.version <= app.production) return productionFields
   const release = releaseRef(candidate)
   const activation = try activationFor(key, candidate)
   const request = app.requests.find((record) => record.branch === 0 && record.version === candidate.version)

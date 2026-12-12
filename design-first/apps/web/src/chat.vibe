@@ -1,0 +1,126 @@
+// spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Nothing is sent until Send, and only one send at a time waits for the server to take it"; spec/web/index.md, "A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"
+import { type IdemKey, ids, type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
+import { Schemas as ChatSchemas, toolCancel, toolReadConversation, toolSend, toolStop } from "../gen/chat.effect.vibe"
+import { type Conversation, initial, type Turn } from "../gen/chat.effect.vibe"
+import type { Doc } from "../gen/design.effect.vibe"
+import type { Size } from "../gen/models__sizes.effect.vibe"
+import { type Asking, type Draft, keptStory, Machine } from "../gen/web.effect.vibe"
+import { writtenStory } from "./design.vibe"
+import { type NotLoaded, read } from "./lists.vibe"
+import { asked, reasonOf, Refused } from "./transport.vibe"
+
+const chatKey = "chat" as InstanceKey
+
+export service ChatViews {
+  readonly answered: Set<(project: ProjectId, talk: Conversation) => void>
+  readonly latest: Map<ProjectId, Conversation>
+  readonly pending: Map<string, IdemKey>
+}
+
+export const chatViews = Layer.effect(ChatViews, sync(() => ({ answered: new Set<(project: ProjectId, talk: Conversation) => void>(), latest: new Map<ProjectId, Conversation>(), pending: new Map<string, IdemKey>() })))
+
+const notOlder = (was: Conversation | undefined, now: Conversation) =>
+  was === undefined || now.next > was.next || (now.next === was.next && now.done.length >= was.done.length)
+
+effect function heard(project: ProjectId, talk: Conversation) {
+  const views = try ChatViews
+  if (!notOlder(views.latest.get(project), talk)) return []
+  for (const other of [...views.latest.keys()]) if (other !== project) views.latest.delete(other)
+  views.latest.set(project, talk)
+  try endedIn(project, talk)
+  return [talk]
+}
+
+effect function endedIn(project: ProjectId, talk: Conversation) {
+  const machine = try Machine
+  const now = try machine.get()
+  const followed = now.draft.sending === 0 ? now.sent : [...now.sent, now.draft.sending]
+  for (const turn of followed) {
+    const ended = talk.done.find((t) => t.id === turn)
+    if (ended !== undefined) try Effect.ignore(machine.send({ type: "sendEnded", project, turn, finish: ended.phase, text: ended.text }))
+  }
+}
+
+effect function answers(project: ProjectId) {
+  const views = try ChatViews
+  return Stream.callback<Conversation>((queue) => effect {
+    const listener = (to: ProjectId, talk: Conversation) => {
+      if (to === project) Queue.offerUnsafe(queue, talk)
+    }
+    views.answered.add(listener)
+    try Effect.addFinalizer(() => sync(() => views.answered.delete(listener)))
+  })
+}
+
+const frames = (org: OrgId, project: ProjectId) =>
+  Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "project", org, project }, "chat", chatKey))))
+
+export function chatOf(org: OrgId, project: ProjectId): Stream.Stream<Conversation, NotLoaded, Transport | Machine | ChatViews> {
+  const loaded = frames(org, project) |> Stream.mapEffect(%, () => read(toolReadConversation.instance.fullName, { org, project }, ChatSchemas.Conversation))
+  return Stream.merge(loaded, Stream.unwrap(answers(project)))
+    |> Stream.mapEffect(%, (talk) => heard(project, talk))
+    |> Stream.flatMap(%, (each) => Stream.fromIterable(each))
+}
+
+const unknownShape = new Refused({ reason: "The conversation came back in a shape this page does not know. Reload to see it." })
+
+effect function told(project: ProjectId, value: unknown) {
+  const views = try ChatViews
+  const talk = try Effect.mapError(Schema.decodeUnknownEffect(ChatSchemas.Conversation)(value), () => unknownShape)
+  for (const listener of [...views.answered]) listener(project, talk)
+  return talk
+}
+
+interface Said {
+  readonly typed: string
+  readonly text: string
+  readonly cause: Turn["cause"]
+  readonly story: number
+}
+
+effect function sending(org: OrgId, project: ProjectId, asking: Asking, chipCount: number, said: Said, input: Readonly<Record<string, unknown>>) {
+  const machine = try Machine
+  const views = try ChatViews
+  const transport = try Transport
+  try Effect.mapError(machine.send({ type: "startSend", project, asking, chipCount }), () => new Refused({ reason: "Wait for your last send to go out." }))
+  const body = { org, project, text: said.text, cause: said.cause, story: said.story, ...input }
+  const key = JSON.stringify(body)
+  const idem = views.pending.get(key) ?? ids.make("IdemKey")
+  views.pending.set(key, idem)
+  const outcome = try Effect.result(effect {
+    const reply = try Effect.mapError(transport.tool(toolSend.instance.fullName, body, idem), (why) => new Refused({ reason: reasonOf(why) }))
+    views.pending.delete(key)
+    if (reply.kind === "refused") throw new Refused({ reason: reasonOf(reply.why) })
+    const talk = try told(project, reply.kind === "done" ? reply.value : undefined)
+    return talk.next - 1
+  })
+  if (Result.isFailure(outcome)) {
+    try Effect.ignore(machine.send({ type: "sendRefused", project }))
+    throw outcome.failure
+  }
+  try Effect.ignore(machine.send({ type: "sendTaken", project, turn: outcome.success, text: said.typed }))
+  const latest = views.latest.get(project)
+  if (latest !== undefined) try endedIn(project, latest)
+}
+
+export effect function sendMessage(org: OrgId, project: ProjectId, size: Size, chips: ReadonlyArray<number>) {
+  const machine = try Machine
+  const now = try machine.get()
+  return try sending(org, project, "AskingMessage", chips.length, { typed: now.typed, text: now.typed.trim(), cause: "Message", story: 0 }, { size, comments: chips })
+}
+
+export const sendStory = (org: OrgId, project: ProjectId, size: Size, doc: Doc, draft: Draft) =>
+  sending(org, project, "AskingStory", 0, { typed: "", text: "", cause: "StoryEdit", story: keptStory(doc, draft) }, { size, draft: writtenStory(doc, draft) })
+
+export const updateStory = (org: OrgId, project: ProjectId, size: Size, story: number) =>
+  sending(org, project, "AskingUpdate", 0, { typed: "", text: "", cause: "StoryUpdate", story }, { size })
+
+effect function settled(org: OrgId, project: ProjectId, fullName: string, turn: number) {
+  const reply = try asked(fullName, { org, project, turn })
+  return try told(project, reply.value)
+}
+
+export const stopSend = (org: OrgId, project: ProjectId, turn: number) => settled(org, project, toolStop.instance.fullName, turn)
+export const cancelSend = (org: OrgId, project: ProjectId, turn: number) => settled(org, project, toolCancel.instance.fullName, turn)
+
+export const talkOf = (org: OrgId, project: ProjectId, canRead: boolean) => canRead ? chatOf(org, project) : Stream.succeed(initial)

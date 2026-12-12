@@ -240,6 +240,14 @@ text. Clearing the search shows every changed file. In Preview, switching
 between desktop, tablet and mobile widths keeps the same verified app
 running. On narrow screens the tablet preview scrolls within the panel.
 
+**Undo this change** compares the completed thread commit against its
+current branch, or main after merging. A builder reviews the inverse before
+opening a new thread. Undo and Restore from [History](../projects/) follow
+the same hand-in path. Git recomputes the reviewed tree against the expected
+tip before creating the new branch. The thread runs the usual checks and
+shows a preview for the new commit. It leaves conversations, approvals,
+production, databases and secrets alone.
+
 ```quint
 pure def canHandIn(t: Thread, by: Actor): bool =
   by == Agent and t.stage == Working and t.agents > 0 and t.subagents == 0 and t.commands == 0

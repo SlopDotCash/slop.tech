@@ -1,0 +1,230 @@
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"
+import { assert, it } from "@effect/vitest"
+import { Clock, ProviderInputs, ids, spaceOf, type Acting, type CellRef, type IdemKey, type OrgId, type PersonId } from "@vc/kit"
+import { inCells, scratchDir } from "@vc/harness"
+import { Twins, startTwins } from "@vc/twins"
+import { makeHeaders } from "../src/codec.ts"
+import { fetchTwinAppleS2sJwt } from "./helpers.ts"
+import {
+  IdentityProviders,
+  identity,
+  identityProvidersLayer,
+  type Org,
+} from "../src/index.ts"
+import { driver } from "./drivers/identity.ts"
+
+function personActing(role: Acting["role"], org: OrgId, person: PersonId): Acting {
+  const principal = role === "Staff"
+    ? ({ kind: "staff", person } as unknown as Acting["principal"])
+    : ({
+        kind: "person",
+        person,
+        via: "web",
+      } as unknown as Acting["principal"])
+  return { principal, org, role }
+}
+
+it.live(`Sign in, work as a team, delete a team, suspend and support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/export/suspend/reinstate work end-to-end, the owner deletes the team, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+  provide startTwins(["clock", "email", "turnstile", "oauth"]) {
+    const twins = try Twins
+    const env = try inCells([identity], {
+      dir: scratchDir(),
+      secrets: {
+        CF_ACCOUNT_ID: "acct-twin",
+        CF_EMAIL_TOKEN: "tok-email",
+        EMAIL_FROM: "noreply@slop.tech",
+        TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
+      },
+    })
+    const org = ids.make("OrgId")
+    const ownerPerson = ids.make("PersonId")
+    const staffPerson = ids.make("PersonId")
+    const orgCell: CellRef = { kind: "org", org }
+    const owner = personActing("Owner", org, ownerPerson)
+    const staff = personActing("Staff", org, staffPerson)
+    const rt = try env.at(orgCell)
+
+    const signedIn = try rt.command({
+      kind: "tool",
+      tool: "identity_signIn",
+      acting: owner,
+      input: { org, key: ownerPerson, door: "Google" },
+      idem: "id-signin-1" as IdemKey,
+    })
+    const sentLink = try rt.command({
+      kind: "tool",
+      tool: "identity_sendLink",
+      acting: owner,
+      input: { org, key: ownerPerson },
+      idem: "id-sendlink-1" as IdemKey,
+    })
+    try env.settle()
+
+    const linkSignIn = try rt.command({
+      kind: "tool",
+      tool: "identity_signInByLink",
+      acting: owner,
+      input: { org, key: ownerPerson },
+      idem: "id-linkin-1" as IdemKey,
+    })
+    const passkeyAdded = try rt.command({
+      kind: "tool",
+      tool: "identity_addPasskey",
+      acting: owner,
+      input: { org, key: ownerPerson },
+      idem: "id-pk-1" as IdemKey,
+    })
+    const invited = try rt.command({
+      kind: "tool",
+      tool: "identity_invite",
+      acting: owner,
+      input: { org, key: ownerPerson, email: "ada@slop.test" },
+      idem: "id-inv-1" as IdemKey,
+    })
+    const accepted = try rt.command({
+      kind: "tool",
+      tool: "identity_acceptInvite",
+      acting: personActing("Invited", org, ownerPerson),
+      input: { org, key: ownerPerson },
+      idem: "id-acc-1" as IdemKey,
+    })
+    const changed = try rt.command({
+      kind: "tool",
+      tool: "identity_changeRole",
+      acting: owner,
+      input: { org, key: ownerPerson, role: "Owner" },
+      idem: "id-role-1" as IdemKey,
+    })
+    const exported = try rt.command({
+      kind: "tool",
+      tool: "identity_exportRecord",
+      acting: owner,
+      input: { org, key: ownerPerson },
+      idem: "id-exp-1" as IdemKey,
+    })
+    const support = try rt.command({
+      kind: "tool",
+      tool: "identity_openSupportView",
+      acting: staff,
+      input: { org, key: ownerPerson },
+      idem: "id-sup-1" as IdemKey,
+    })
+    const ownRt = try env.at({ kind: "org", org: spaceOf(ownerPerson) })
+    const madeOwn = try ownRt.command({
+      kind: "tool",
+      tool: "identity_makeSpace",
+      acting: { principal: owner.principal },
+      input: { org: spaceOf(ownerPerson), space: "Own" },
+      idem: "id-own-1" as IdemKey,
+    })
+    const teamSuspended = try rt.command({
+      kind: "tool",
+      tool: "identity_suspend",
+      acting: staff,
+      input: { person: ownerPerson, reason: "it sends spam" },
+      idem: "id-susp-0" as IdemKey,
+    })
+    const noReason = try ownRt.command({
+      kind: "tool",
+      tool: "identity_suspend",
+      acting: staff,
+      input: { person: ownerPerson, reason: "   " },
+      idem: "id-susp-none" as IdemKey,
+    })
+    const suspended = try ownRt.command({
+      kind: "tool",
+      tool: "identity_suspend",
+      acting: staff,
+      input: { person: ownerPerson, reason: " it sends spam " },
+      idem: "id-susp-1" as IdemKey,
+    })
+    const reinstated = try ownRt.command({
+      kind: "tool",
+      tool: "identity_reinstate",
+      acting: staff,
+      input: { person: ownerPerson },
+      idem: "id-rein-1" as IdemKey,
+    })
+    const closed = try rt.command({
+      kind: "tool",
+      tool: "identity_closeOrganization",
+      acting: owner,
+      input: { org, key: ownerPerson, reason: "winding down" },
+      idem: "id-close-1" as IdemKey,
+    })
+
+    const providerOut = try (effect {
+      const p = try IdentityProviders
+      const tsPass = try p.verifyTurnstile("XXXX.DUMMY.TOKEN.XXXX")
+      const authUrl = try p.oauthAuthorizeUrl("google", "cid-1", "https://app.vibecloud.test/cb", "s1")
+      return { tsPass, authUrl }
+    } |> Effect.provide(%, identityProvidersLayer({
+      CF_ACCOUNT_ID: "acct-twin",
+      CF_EMAIL_TOKEN: "tok-email",
+      EMAIL_FROM: "noreply@slop.tech",
+      TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
+    }, twins.endpoints)))
+
+    const signedJwt = try promise(() => fetchTwinAppleS2sJwt(twins.endpoints.oauth, "consent-revoked"))
+    const signatureAt = signedJwt.lastIndexOf(".") + 1
+    const tamperedJwt = `${signedJwt.slice(0, signatureAt)}${signedJwt[signatureAt] === "A" ? "B" : "A"}${signedJwt.slice(signatureAt + 1)}`
+    const s2sOk = try (
+      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), JSON.stringify({ org, payload: signedJwt }))
+        |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })
+        |> Effect.provideService(%, Clock, env.clock)
+    )
+    const s2sFakeHeader = try (
+      env.receiveWebhook("apple-s2s", makeHeaders({ "x-apple-s2s-signature": "sig-valid", "content-type": "application/json" }), JSON.stringify({ org, type: "sign-out" }))
+        |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })
+        |> Effect.provideService(%, Clock, env.clock)
+    )
+    const s2sTampered = try (
+      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), JSON.stringify({ org, payload: tamperedJwt }))
+        |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })
+        |> Effect.provideService(%, Clock, env.clock)
+    )
+    const s2sFailClosed = try (
+      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), JSON.stringify({ org, payload: signedJwt }))
+        |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: { ...twins.endpoints, oauth: "" } })
+        |> Effect.provideService(%, Clock, env.clock)
+    )
+    try env.advance(360_000)
+    const s2sStale = try (
+      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), JSON.stringify({ org, payload: signedJwt }))
+        |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })
+        |> Effect.provideService(%, Clock, env.clock)
+    )
+
+    try promise(() => Promise.resolve(driver.reset()))
+    const d1 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "signIn", door: "Apple" }, "Owner")))
+    const d2 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "invite", forMe: true }, "Owner")))
+    const d3 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "acceptInvite" }, "Invited")))
+    const obs = try promise(() => Promise.resolve(driver.observe("org-a")))
+
+    try Effect.try(() => {
+      assert.strictEqual(signedIn.kind, "done")
+      assert.strictEqual(sentLink.kind, "done")
+      assert.strictEqual(linkSignIn.kind, "done")
+      assert.strictEqual(passkeyAdded.kind, "done")
+      assert.strictEqual(invited.kind, "done")
+      assert.strictEqual(accepted.kind, "done")
+      assert.strictEqual(changed.kind, "done")
+      assert.strictEqual(exported.kind, "done")
+      assert.strictEqual(support.kind, "done")
+      assert.deepStrictEqual([madeOwn.kind, teamSuspended.kind, noReason.kind, suspended.kind], ["done", "refused", "refused", "done"])
+      assert.strictEqual(suspended.kind === "done" ? (suspended.value as Org).pausedFor : "", "it sends spam")
+      assert.strictEqual(reinstated.kind, "done")
+      assert.strictEqual((reinstated.kind === "done" ? (reinstated.value as Org).suspended : true), false)
+      assert.strictEqual(closed.kind, "done")
+      assert.strictEqual(providerOut.tsPass.success, true)
+      assert.ok(providerOut.authUrl.includes("/google/o/oauth2/v2/auth"))
+      assert.strictEqual(s2sOk.status, 200)
+      assert.strictEqual(s2sFakeHeader.status, 401)
+      assert.strictEqual(s2sTampered.status, 401)
+      assert.strictEqual(s2sFailClosed.status, 401)
+      assert.strictEqual(s2sStale.status, 401)
+      assert.deepStrictEqual([d1, d2, d3], ["accepted", "accepted", "accepted"])
+      assert.strictEqual(obs.members, 1)
+    })
+  }
+})

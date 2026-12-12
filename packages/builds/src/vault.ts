@@ -1,11 +1,12 @@
-import type { OrgId, ProjectId, SqlDriver } from "@vc/kit";
+// spec/builds/index.md, "Story: Build for every screen"
+import { Schema } from "effect";
+import type { OrgId, ProjectId, SqlDriver, SourceRevision } from "@vc/kit";
 import type { Platform, ReleaseTrack, StoreTarget } from "../gen/builds.ts";
+import type { NativeJob, NativeReceipt } from "./native.ts";
 
-export type BuildsWebhookVendor = "appstore" | "play" | "runners" | "devices";
+export type BuildsWebhookVendor = "runners" | "devices";
 
 export const BUILDS_WEBHOOK_SECRET_ENV: Readonly<Record<BuildsWebhookVendor, string>> = {
-  appstore: "APPSTORE_WEBHOOK_SECRET",
-  play: "PLAY_WEBHOOK_SECRET",
   runners: "RUNNERS_WEBHOOK_SECRET",
   devices: "DEVICES_WEBHOOK_SECRET",
 };
@@ -22,7 +23,7 @@ export function validSecretValue(raw: string | undefined): string | undefined {
 
 /** @throws {never} */
 export function configureBuildsWebhookSecrets(secrets: Readonly<Record<string, string>>): void {
-  for (const vendor of ["appstore", "play", "runners", "devices"] as const) {
+  for (const vendor of ["runners", "devices"] as const) {
     const value = validSecretValue(secrets[BUILDS_WEBHOOK_SECRET_ENV[vendor]]);
     if (value !== undefined) configuredWebhookSecrets.set(vendor, value);
   }
@@ -38,15 +39,89 @@ export function clearBuildsWebhookSecrets(): void {
   configuredWebhookSecrets.clear();
 }
 
-export interface OrgSigningKey {
-  readonly platform: Platform;
-  readonly kind: "asc_p8" | "play_service_account" | "apple_developer_id" | "azure_artifact_signing";
-  readonly secret: string;
-  readonly kid?: string;
-  readonly iss?: string;
-  readonly azureTenantId?: string;
-  readonly azureClientId?: string;
-  readonly updatedAt: number;
+export const KeyKind = Schema.Literals(["asc_p8", "play_service_account", "apple_developer_id", "azure_artifact_signing", "snapcraft"]);
+const SigningKey = Schema.Struct({
+  platform: Schema.Literals(["Web", "WebApp", "Ios", "Android", "MacOs", "Windows", "Linux"]),
+  kind: KeyKind,
+  secret: Schema.NonEmptyString,
+  kid: Schema.optional(Schema.String), iss: Schema.optional(Schema.String),
+  azureTenantId: Schema.optional(Schema.String), azureClientId: Schema.optional(Schema.String),
+  updatedAt: Schema.Int,
+});
+export type OrgSigningKey = typeof SigningKey.Type;
+
+interface Cipher {
+  setAAD(data: Uint8Array): unknown;
+  update(data: Uint8Array): Uint8Array;
+  final(): Uint8Array;
+}
+
+export interface SigningVault {
+  readonly master: string;
+  readonly createCipheriv: (algorithm: "aes-256-gcm", key: Uint8Array, iv: Uint8Array) => Cipher & { getAuthTag(): Uint8Array };
+  readonly createDecipheriv: (algorithm: "aes-256-gcm", key: Uint8Array, iv: Uint8Array) => Cipher & { setAuthTag(tag: Uint8Array): unknown };
+  readonly createPrivateKey: (pem: string) => { readonly asymmetricKeyType?: string; readonly asymmetricKeyDetails?: { readonly namedCurve?: string } };
+}
+
+const encoder = new TextEncoder();
+const serviceAccount = Schema.fromJsonString(Schema.Struct({
+  type: Schema.Literal("service_account"), client_email: Schema.NonEmptyString, private_key: Schema.NonEmptyString,
+}));
+
+/** @throws {never} */
+export function validCredential(vault: SigningVault | undefined, platform: Platform, secret: string): boolean {
+  if (!vault) return false;
+  try {
+    if (platform === "Ios" || platform === "MacOs") {
+      const key = vault.createPrivateKey(secret);
+      return key.asymmetricKeyType === "ec" && key.asymmetricKeyDetails?.namedCurve === "prime256v1";
+    }
+    if (platform === "Android") {
+      const account = Schema.decodeUnknownOption(serviceAccount)(secret);
+      return account._tag === "Some" && vault.createPrivateKey(account.value.private_key).asymmetricKeyType === "rsa";
+    }
+    return (platform === "Windows" || platform === "Linux") && secret.trim() !== "";
+  } catch {
+    return false;
+  }
+}
+
+/** @throws {never} */
+export function sealSigningKey(vault: SigningVault | undefined, org: OrgId, key: OrgSigningKey): string | undefined {
+  if (!vault || !/^[0-9a-f]{64}$/i.test(vault.master)) return undefined;
+  try {
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const cipher = vault.createCipheriv("aes-256-gcm", Schema.decodeUnknownSync(Schema.Uint8ArrayFromHex)(vault.master), nonce);
+    cipher.setAAD(encoder.encode(orgKeyId(org, key.platform)));
+    const encrypted = [...cipher.update(encoder.encode(JSON.stringify(key))), ...cipher.final()];
+    return Schema.encodeSync(Schema.Uint8ArrayFromBase64)(new Uint8Array([...nonce, ...cipher.getAuthTag(), ...encrypted]));
+  } catch {
+    return undefined;
+  }
+}
+
+/** @throws {never} */
+export function leaseSigningKey(vault: SigningVault | undefined, org: OrgId, platform: Platform, sealed?: string): OrgSigningKey | undefined {
+  if (!vault || !sealed) return undefined;
+  try {
+    const encrypted = Schema.decodeUnknownSync(Schema.Uint8ArrayFromBase64)(sealed);
+    const cipher = vault.createDecipheriv("aes-256-gcm", Schema.decodeUnknownSync(Schema.Uint8ArrayFromHex)(vault.master), encrypted.subarray(0, 12));
+    cipher.setAAD(encoder.encode(orgKeyId(org, platform)));
+    cipher.setAuthTag(encrypted.subarray(12, 28));
+    const plaintext = new Uint8Array([...cipher.update(encrypted.subarray(28)), ...cipher.final()]);
+    const key = Schema.decodeUnknownSync(Schema.fromJsonString(SigningKey))(new TextDecoder().decode(plaintext));
+    return key.platform === platform ? key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+interface Submission extends NativeReceipt {
+  readonly jobId: string;
+  readonly clientReference: string;
+  readonly sha256: string;
+  readonly track: ReleaseTrack;
+  readonly build: number;
 }
 
 export interface TargetMetadata {
@@ -58,9 +133,14 @@ export interface TargetMetadata {
   appStoreAppId?: string;
   betaGroupId?: string;
   packageName?: string;
-  repo?: string;
-  ref?: string;
-  r2Bucket?: string;
+  sealed?: string;
+  activeRef?: string;
+  activeVersion?: string;
+  waitingSource?: SourceRevision & { readonly scriptName: string };
+  candidate?: NativeJob;
+  receipts?: Submission[];
+  streamUrl?: string;
+  failure?: string;
   releaseTrack?: ReleaseTrack;
   activeJobId?: string;
   latestBuildId?: string;
@@ -70,6 +150,8 @@ export interface TargetMetadata {
   latestArtifactKey?: string;
   activeNotaryId?: string;
   activeVersionId?: string;
+  submissionJob?: string;
+  submissionDigest?: string;
   activeSubmissionId?: string;
   publishedFeedUrl?: string;
   publishedDownloadUrl?: string;
@@ -91,6 +173,11 @@ export interface TargetMetadataView {
   readonly appStoreAppId?: string;
   readonly packageName?: string;
   readonly releaseTrack?: ReleaseTrack;
+  readonly activeRef?: string;
+  readonly candidate?: NativeJob;
+  readonly receipts: readonly Submission[];
+  readonly streamUrl?: string;
+  readonly failure?: string;
   readonly activeJobId?: string;
   readonly latestBuildId?: string;
   readonly latestBuildVersion?: string;
@@ -117,13 +204,12 @@ function targetId(org: OrgId, project: ProjectId, key: string): string {
 }
 
 export class BuildVault {
-  private readonly orgKeys = new Map<string, OrgSigningKey>();
+  private readonly orgKeys = new Map<string, string>();
   private readonly targets = new Map<string, TargetMetadata>();
-  private readonly cellIndex = new Map<string, { readonly org: OrgId; readonly project: ProjectId; readonly key: string }>();
 
   /** @throws {never} */
-  storeOrgKey(org: OrgId, key: OrgSigningKey): void {
-    this.orgKeys.set(orgKeyId(org, key.platform), key);
+  storeOrgKey(org: OrgId, platform: Platform, sealed: string): void {
+    this.orgKeys.set(orgKeyId(org, platform), sealed);
   }
 
   /** @throws {never} */
@@ -132,7 +218,7 @@ export class BuildVault {
   }
 
   /** @throws {never} */
-  leaseOrgKey(org: OrgId, platform: Platform): OrgSigningKey | undefined {
+  encryptedKey(org: OrgId, platform: Platform): string | undefined {
     return this.orgKeys.get(orgKeyId(org, platform));
   }
 
@@ -192,16 +278,6 @@ export class BuildVault {
   }
 
   /** @throws {never} */
-  indexExternal(vendor: string, externalId: string, org: OrgId, project: ProjectId, key: string): void {
-    this.cellIndex.set(`${vendor}:${externalId}`, { org, project, key });
-  }
-
-  /** @throws {never} */
-  resolveExternal(vendor: string, externalId: string): { readonly org: OrgId; readonly project: ProjectId; readonly key: string } | undefined {
-    return this.cellIndex.get(`${vendor}:${externalId}`);
-  }
-
-  /** @throws {never} */
   view(org: OrgId, project: ProjectId, key: string): TargetMetadataView {
     const meta = this.target(org, project, key);
     return {
@@ -213,6 +289,11 @@ export class BuildVault {
       appStoreAppId: meta.appStoreAppId,
       packageName: meta.packageName,
       releaseTrack: meta.releaseTrack,
+      activeRef: meta.activeRef,
+      candidate: meta.candidate,
+      receipts: [...meta.receipts ?? []],
+      streamUrl: meta.streamUrl,
+      failure: meta.failure,
       activeJobId: meta.activeJobId,
       latestBuildId: meta.latestBuildId,
       latestBuildVersion: meta.latestBuildVersion,
@@ -235,7 +316,6 @@ export class BuildVault {
   reset(): void {
     this.orgKeys.clear();
     this.targets.clear();
-    this.cellIndex.clear();
     configuredWebhookSecrets.clear();
   }
 }

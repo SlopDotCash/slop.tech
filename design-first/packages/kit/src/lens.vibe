@@ -1,0 +1,63 @@
+import type { InstanceKey, Lens } from "./kit.ts"
+import { CellStore, CurrentArea } from "./services.ts"
+import { fromJson, toJson } from "./store.ts"
+
+const sharedKey = "~shared"
+
+const keyedAlone = new WeakSet<object>()
+
+export function loadsOnlyItsKey(lens: object) {
+  return keyedAlone.has(lens)
+}
+
+effect function stored(key: string) {
+  const store = try CellStore
+  const area = try CurrentArea
+  const [row] = store.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, key)
+  return row === undefined ? undefined : fromJson(row.state)
+}
+
+effect function keep(key: string, state: unknown) {
+  const store = try CellStore
+  const area = try CurrentArea
+  store.run(
+    "insert into machine (area, key, state, seq) values (?, ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
+    area, key, toJson(state),
+  )
+}
+
+effect function decoded<S>(key: string, decode: (raw: unknown) => S!unknown, initial: S) {
+  const raw = try stored(key)
+  return raw === undefined ? initial : try orDie(decode(raw))
+}
+
+export function wholeState<S, Proof>(decodeState: (raw: unknown) => S!unknown, initial: S): Lens<S, Proof, void> {
+  const lens: Lens<S, Proof, void> = {
+    load: (key: InstanceKey) => decoded(key, decodeState, initial),
+    write: (key: InstanceKey, accepted: Proof) => keep(key, accepted),
+  }
+  keyedAlone.add(lens)
+  return lens
+}
+
+export function lifted<S, Shared, Own, Proof>(defs: {
+  readonly view: (shared: Shared, own: Own) => S
+  readonly split: (state: S) => { readonly shared: Shared; readonly own: Own }
+  readonly decodeShared: (raw: unknown) => Shared!unknown
+  readonly decodeOwn: (raw: unknown) => Own!unknown
+  readonly initial: S
+}): Lens<S, Proof, void> {
+  const start = defs.split(defs.initial)
+  return {
+    load: (key: InstanceKey) => effect {
+      const shared = try decoded(sharedKey, defs.decodeShared, start.shared)
+      const own = try decoded(key, defs.decodeOwn, start.own)
+      return defs.view(shared, own)
+    },
+    write: (key: InstanceKey, accepted: Proof) => effect {
+      const parts = defs.split(accepted as unknown as S)
+      try keep(sharedKey, parts.shared)
+      try keep(key, parts.own)
+    },
+  }
+}

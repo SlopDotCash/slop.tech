@@ -1,5 +1,5 @@
 // spec/builds/index.md, "Story: Try it on a device I don't own"
-import { type InstanceKey, Transport } from "@vc/kit"
+import { type InstanceKey, NativeReceiptStatus, NativeTrack, Transport } from "@vc/kit"
 import { callTool } from "../../transport.vibe"
 import { deviceTargets, type TargetId } from "./frames.ts"
 import type { ReleaseProject } from "./release.vibe"
@@ -17,11 +17,77 @@ schema DeviceMetadata {
   org: string
   project: string
   key: string
+  streamUrl?: string
   activeDeviceSessionId?: SessionId
   lastDeviceSeconds?: Count
   lastRecordingUrl?: string
 }
-schema DeviceReceipt { state: DeviceState; platform: string; deviceAvailable: boolean; metadata: DeviceMetadata }
+schema DeviceReceipt { state: DeviceState; platform: string; deviceAvailable: boolean; metadata: DeviceMetadata; browserUrl?: string }
+
+export type Track = typeof NativeTrack.Type
+const Submission = Schema.Struct({
+  id: Schema.String,
+  jobId: Schema.String,
+  sha256: Schema.String,
+  clientReference: Schema.String,
+  track: NativeTrack,
+  build: Count,
+  status: NativeReceiptStatus,
+  url: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+})
+export schema PackageFile {
+  appId: string
+  revision: string
+  platform: string
+  version: string
+  sha256: string
+  build: Count
+}
+export schema Target {
+  platform: string
+  revision?: string
+  checklistTotal: Count
+  hasOrgKey: boolean
+  eligibleTracks: Array<NativeTrack>
+  canPublish: boolean
+  previewFile?: PackageFile
+  storeFile?: PackageFile
+  state: {
+    added: boolean
+    hasKey: boolean
+    unsigned: boolean
+    todo: Count
+    build: string
+    started: Count
+    waiting: boolean
+    paused: boolean
+    submission: string
+    sent: Count
+    track: NativeTrack
+    sending: boolean
+    requestedTrack: NativeTrack
+    publishing: boolean
+    download: Count
+  }
+  metadata: {
+    key: string
+    org: string
+    project: string
+    platform?: string
+    bundleId?: string
+    packageName?: string
+    activeRef?: string
+    activeSubmissionId?: string
+    receipts: Array<Submission>
+    lastRejectionReason?: string
+    failure?: string
+    invitedTesterEmails: Array<string>
+    activeTesterEmails: Array<string>
+    publishedDownloadUrl?: string
+    publishedFeedUrl?: string
+  }
+}
 
 export function watchDevice(project: ReleaseProject, key: TargetId) {
   return Stream.unwrap(effect {
@@ -29,17 +95,17 @@ export function watchDevice(project: ReleaseProject, key: TargetId) {
     const cell = { kind: "project" as const, ...project }
     const { target, device } = deviceTargets[key]
     const builds = transport.watch(cell, "builds", key as InstanceKey)
-    const frames = device === "browser"
-      ? Stream.merge(builds, Stream.drop(Stream.ignore(transport.watch(cell, "hosting", "" as InstanceKey)), 1))
-      : builds
+    const frames = Stream.merge(builds, Stream.drop(Stream.ignore(transport.watch(cell, "hosting", "" as InstanceKey)), 1))
     return frames |> Stream.mapEffect(%, () => effect {
       const reply = try Effect.retry(callTool("builds_readTarget", { ...project, key, target }), { times: 1 })
-      const result = Schema.decodeUnknownOption(DeviceReceipt)(reply.kind === "done" ? reply.value : undefined)
+      const raw = reply.kind === "done" ? reply.value : undefined
+      const result = Schema.decodeUnknownOption(DeviceReceipt)(raw)
       if (Option.isNone(result)) return undefined
       const { state, metadata } = result.value
       if (metadata.org !== project.org || metadata.project !== project.project || metadata.key !== key) return undefined
       if (result.value.platform !== target || (state.device !== "NoDevice" && state.platform !== target)) return undefined
-      return result.value
+      const native = device === "browser" ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(Target)(raw))
+      return { ...result.value, native }
     })
   })
 }

@@ -1,0 +1,184 @@
+// spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team"
+import { assert, it } from "@effect/vitest"
+import { cellsOf, ids, spaceOf, type CellKind, type CellRef, type IdemKey } from "@vc/kit"
+import { inCells, scratchDir } from "@vc/harness"
+import { Twins, startTwins } from "@vc/twins"
+import { areas } from "../src/areas.vibe"
+import { twinClock } from "../src/clock.vibe"
+import { serveLocal } from "../src/local.vibe"
+import { policiesFor } from "../src/policies.vibe"
+import { edge } from "../src/worker.vibe"
+import { sendTo } from "./http.ts"
+import { generated, listedNames } from "./registry.ts"
+import { owner, stubCredentials } from "./stub.vibe"
+
+const hostingCellKinds: ReadonlyArray<CellKind> = ["org", "project", "container", "cache"]
+const allCellKinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "person", "cache", "platform"]
+
+type Handler = (request: Request) => Promise<Response>
+
+effect function ask(handler: Handler, path: string, init: { readonly method?: string; readonly as?: string; readonly body?: unknown; readonly headers?: Record<string, string> } = {}) {
+  const headers: Record<string, string> = { "content-type": "application/json", ...init.headers }
+  if (init.as !== undefined) headers.authorization = `Bearer ${init.as}`
+  const received = try promise(() => sendTo(handler, `http://control.test${path}`, {
+    method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+    headers,
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+  }))
+  const body = Effect.try(() => JSON.parse(received.text) as unknown) catch () => received.text
+  return { status: received.status, body, headers: received.headers }
+}
+
+it.live(`Work runs only while the team may work: every area with a spec composes cleanly, binding and serving exactly its generated tools, wires and machines, with zero duplicate tools, zero duplicate webhook vendors, zero duplicate outside listeners, matched emit/accept wire pairs, valid provider layers, and every cell kind live in the Control API (spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
+  provide startTwins(["clock", "stripe", "email", "turnstile", "oauth"]) {
+    const { endpoints } = try Twins
+    const defs = try Effect.try(() => cellsOf(areas))
+    const gen = try promise(() => generated())
+    const edgeApp = try edge(areas)
+
+    const fullNames = areas.flatMap((a) => a.tools.map((t) => t.instance.fullName))
+    const seenTools = new Set<string>()
+    const duplicateTools: Array<string> = []
+    for (const name of fullNames) {
+      if (seenTools.has(name)) duplicateTools.push(name)
+      seenTools.add(name)
+    }
+
+    const emitMap = new Map<string, { readonly from: string; readonly to: string; readonly area: string }>()
+    const acceptMap = new Map<string, { readonly from: string; readonly to: string; readonly area: string }>()
+    const duplicateEmits: Array<string> = []
+    const duplicateAccepts: Array<string> = []
+    for (const area of areas) {
+      for (const e of area.emits) {
+        if (emitMap.has(e.wire.name)) duplicateEmits.push(`${e.wire.name} (${emitMap.get(e.wire.name)?.area}, ${area.name})`)
+        emitMap.set(e.wire.name, { from: e.wire.from, to: e.wire.to, area: area.name })
+      }
+      for (const a of area.accepts) {
+        if (acceptMap.has(a.wire.name)) duplicateAccepts.push(`${a.wire.name} (${acceptMap.get(a.wire.name)?.area}, ${area.name})`)
+        acceptMap.set(a.wire.name, { from: a.wire.from, to: a.wire.to, area: area.name })
+      }
+    }
+    const unmatchedEmits = [...emitMap.keys()].filter((name) => !acceptMap.has(name))
+    const unmatchedAccepts = [...acceptMap.keys()].filter((name) => !emitMap.has(name))
+    const mismatchedEndpoints = [...emitMap.entries()]
+      .filter(([name, e]) => {
+        const a = acceptMap.get(name)
+        return a !== undefined && (a.from !== e.from || a.to !== e.to)
+      })
+      .map(([name]) => name)
+
+    const vendorOwners = new Map<string, Array<string>>()
+    for (const area of areas) {
+      for (const hook of area.webhooks) {
+        vendorOwners.set(hook.vendor, [...(vendorOwners.get(hook.vendor) ?? []), area.name])
+      }
+    }
+    const duplicateVendors = [...vendorOwners.entries()].filter(([, owners]) => owners.length > 1)
+
+    const providerLayers = areas.map((area) => {
+      const secrets = Object.fromEntries(area.secrets.map((name) => [name, `twin-${name}`] as const))
+      return { name: area.name, layer: area.providers(secrets, endpoints) }
+    })
+
+    const cells = try inCells(areas, { policy: policiesFor("20"), dir: scratchDir() })
+    const clock = twinClock(endpoints.clock)
+    const handler = try serveLocal(areas, { at: cells.at, settle: cells.settle(), clock, credentials: stubCredentials })
+
+    const health = try ask(handler, "/api/v1/health")
+    const listedTools = try ask(handler, "/api/v1/tools")
+    const manifestTools = ((listedTools.body as { readonly tools?: ReadonlyArray<{ readonly name: string; readonly inputSchema?: { readonly type?: string } }> }).tools ?? [])
+
+    const person = ids.make("PersonId")
+    const org = spaceOf(person)
+    const project = ids.make("ProjectId")
+    const thread = ids.make("ThreadId")
+    const container = ids.make("ContainerId")
+    const cellRefs: ReadonlyArray<CellRef> = [
+      { kind: "org", org },
+      { kind: "project", org, project },
+      { kind: "thread", org, project, thread },
+      { kind: "container", org, project, container },
+      { kind: "person", person },
+      { kind: "cache", scope: org },
+      { kind: "platform" },
+    ]
+    const bootedCells: Array<CellKind> = []
+    for (const ref of cellRefs) {
+      const rt = try cells.at(ref)
+      try rt.command({ kind: "alarm", now: try clock.now })
+      bootedCells.push(ref.kind)
+    }
+
+    const orgRt = try cells.at({ kind: "org", org })
+    const staffActing = { principal: ({ kind: "staff", person } as unknown as { readonly kind: "staff"; readonly person: typeof person } & never), org, role: "Staff" as const }
+    const ownerActing = { principal: ({ kind: "person", person, via: "web" } as unknown as { readonly kind: "person"; readonly person: typeof person; readonly via: "web" } & never), org, role: "Owner" as const }
+    const madeOwn = try orgRt.command({
+      kind: "tool",
+      tool: "identity_makeSpace",
+      acting: { principal: ownerActing.principal },
+      input: { org, space: "Own" },
+      idem: "comp-own-1" as IdemKey,
+    })
+    const signedIn = try orgRt.command({
+      kind: "tool",
+      tool: "identity_signIn",
+      acting: ownerActing,
+      input: { org, key: person, door: "Google" },
+      idem: "comp-signin-1" as IdemKey,
+    })
+    const suspended = try orgRt.command({
+      kind: "tool",
+      tool: "identity_suspend",
+      acting: staffActing,
+      input: { person, reason: "it sends spam" },
+      idem: "comp-susp-1" as IdemKey,
+    })
+    const reinstated = try orgRt.command({
+      kind: "tool",
+      tool: "identity_reinstate",
+      acting: staffActing,
+      input: { person },
+      idem: "comp-rein-1" as IdemKey,
+    })
+    try cells.settle()
+
+    const staffSuspendHttp = try ask(handler, "/api/v1/tools/identity_suspend", {
+      as: `staff:${owner}`,
+      body: { person, reason: "it sends spam" },
+    })
+    const staffNonStaffWriteHttp = try ask(handler, "/api/v1/tools/billing_startCheckout", {
+      as: `staff:${owner}`,
+      body: { person: owner, plan: "P20" },
+    })
+
+    try Effect.try(() => {
+      assert.ok(edgeApp !== undefined)
+      assert.deepStrictEqual(areas.map((a) => a.name).sort(), gen.areas)
+      assert.strictEqual(duplicateTools.length, 0, `duplicate tools: ${duplicateTools.join(", ")}`)
+      assert.deepStrictEqual([...fullNames].sort(), gen.tools.map((t) => t.fullName).sort())
+      assert.strictEqual(duplicateEmits.length, 0, `duplicate emits: ${duplicateEmits.join(", ")}`)
+      assert.strictEqual(duplicateAccepts.length, 0, `duplicate accepts: ${duplicateAccepts.join(", ")}`)
+      assert.strictEqual(unmatchedEmits.length, 0, `unmatched emits: ${unmatchedEmits.join(", ")}`)
+      assert.strictEqual(unmatchedAccepts.length, 0, `unmatched accepts: ${unmatchedAccepts.join(", ")}`)
+      assert.strictEqual(mismatchedEndpoints.length, 0, `mismatched wire endpoints: ${mismatchedEndpoints.join(", ")}`)
+      assert.deepStrictEqual([...emitMap.keys()].sort(), gen.wires.filter((w) => w.side === "Emit").map((w) => w.name).sort())
+      assert.deepStrictEqual([...acceptMap.keys()].sort(), gen.wires.filter((w) => w.side === "Accept").map((w) => w.name).sort())
+      assert.strictEqual(duplicateVendors.length, 0, `duplicate webhook vendors: ${JSON.stringify(duplicateVendors)}`)
+      assert.strictEqual(providerLayers.length, areas.length)
+      for (const kind of hostingCellKinds) {
+        assert.ok(defs[kind].hosts.length > 0, `domain cell kind ${kind} has no hosts`)
+      }
+      assert.deepStrictEqual(allCellKinds.flatMap((kind) => defs[kind].hosts.map((h) => h.module)).sort(), gen.machines)
+      assert.deepStrictEqual(health.body, { ok: true })
+      assert.strictEqual(listedTools.status, 200)
+      assert.deepStrictEqual(manifestTools.map((t) => t.name).sort(), listedNames(gen.tools))
+      assert.ok(manifestTools.every((t) => t.inputSchema?.type === "object"), "every tool inputSchema must be object")
+      assert.deepStrictEqual(bootedCells, allCellKinds)
+      assert.deepStrictEqual([madeOwn.kind, signedIn.kind], ["done", "done"])
+      assert.strictEqual(suspended.kind, "done")
+      assert.strictEqual(reinstated.kind, "done")
+      assert.strictEqual(staffSuspendHttp.status, 200)
+      assert.strictEqual(staffNonStaffWriteHttp.status, 403)
+    })
+  }
+})

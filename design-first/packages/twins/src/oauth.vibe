@@ -1,0 +1,621 @@
+import type { Controls, Twin } from "./twin.vibe"
+import { type Json, bodyJson, bodyText, deliver, header, origin, query, randomFrom, randomToken, reply, sameText, segments, sha256Base64url, signingKey, escapeHtml, fromBase64, utf8 } from "./boat.vibe"
+
+module node {
+  import { createECDH, createHash, createPrivateKey, createPublicKey, verify } from "node:crypto"
+
+  export interface EcKeyPair {
+    readonly privateKey: string
+    readonly publicKey: string
+  }
+
+  export function seededEcKey(seed: string): EcKeyPair {
+    const d = createHash("sha256").update(seed).digest()
+    const ecdh = createECDH("prime256v1")
+    ecdh.setPrivateKey(d)
+    const point = ecdh.getPublicKey()
+    const key = createPrivateKey({ key: { kty: "EC", crv: "P-256", d: d.toString("base64url"), x: point.subarray(1, 33).toString("base64url"), y: point.subarray(33, 65).toString("base64url") }, format: "jwk" })
+    return { privateKey: key.export({ format: "pem", type: "pkcs8" }).toString(), publicKey: createPublicKey(key).export({ format: "pem", type: "spki" }).toString() }
+  }
+
+  /** @throws {never} */
+  export function p256PublicKey(pem: string): string | undefined {
+    try {
+      const key = createPublicKey(pem)
+      if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") return undefined
+      return key.export({ format: "pem", type: "spki" }).toString()
+    } catch {
+      return undefined
+    }
+  }
+
+  export interface Signed {
+    readonly header: Readonly<Record<string, unknown>>
+    readonly claims: Readonly<Record<string, unknown>>
+  }
+
+  /** @throws {never} */
+  export function verifiedEs256(token: string, publicKey: string): Signed | undefined {
+    try {
+      const [head = "", body = "", signature = "", ...extra] = token.split(".")
+      if (extra.length > 0 || head === "" || body === "" || signature === "") return undefined
+      const header = JSON.parse(Buffer.from(head, "base64url").toString("utf8")) as Record<string, unknown>
+      if (header.alg !== "ES256") return undefined
+      const ok = verify("sha256", Buffer.from(`${head}.${body}`), { key: publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url"))
+      if (!ok) return undefined
+      const claims = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as unknown
+      return typeof claims === "object" && claims !== null && !Array.isArray(claims) ? { header, claims: claims as Record<string, unknown> } : undefined
+    } catch {
+      return undefined
+    }
+  }
+}
+import { p256PublicKey, seededEcKey, verifiedEs256 } from node
+
+type Provider = "google" | "apple"
+
+export interface Person {
+  readonly id: string
+  readonly email: string
+  readonly name: string
+  readonly emailVerified: boolean
+}
+
+export const oauthPeople: Readonly<Record<Provider, Person>> = {
+  google: { id: "110000000000000000001", email: "ada@example.com", name: "Ada Lovelace", emailVerified: true },
+  apple: { id: "000123.ada0001.0001", email: "ada@privaterelay.appleid.com", name: "Ada Lovelace", emailVerified: true },
+}
+
+export interface SecretClient {
+  readonly id: string
+  readonly secret: string
+  readonly redirectUris: ReadonlyArray<string>
+}
+
+export interface AppleClient {
+  readonly id: string
+  readonly teamId: string
+  readonly keyId: string
+  readonly privateKey: string
+  readonly publicKey: string
+  readonly redirectUris: ReadonlyArray<string>
+}
+
+export const oauthTwinCallback = "https://vibecloud.test/auth/callback"
+
+const appleKey = seededEcKey("vibecloud oauth twin apple sign-in key")
+
+export const oauthTwinClients: { readonly google: SecretClient; readonly apple: AppleClient } = {
+  google: { id: "vc-web", secret: "GOCSPX-twin-google-client-secret", redirectUris: [oauthTwinCallback] },
+  apple: { id: "app.vibecloud", teamId: "TWINTEAM01", keyId: "TWINKEY001", privateKey: appleKey.privateKey, publicKey: appleKey.publicKey, redirectUris: [oauthTwinCallback] },
+}
+
+type Registered =
+  | { readonly kind: "secret"; readonly secret: string; readonly redirectUris: ReadonlyArray<string>; readonly limitedInput: boolean }
+  | { readonly kind: "apple"; readonly teamId: string; readonly keyId: string; readonly publicKey: string; readonly redirectUris: ReadonlyArray<string> }
+
+interface Grant {
+  readonly provider: Provider
+  readonly person: Person
+  readonly clientId: string
+  readonly redirectUri: string
+  readonly scope: string
+  readonly nonce: string | undefined
+  readonly challenge: string | undefined
+  readonly method: string
+  readonly offline: boolean
+  readonly expiresAt: number
+}
+
+interface Holder {
+  readonly provider: Provider
+  readonly person: Person
+  readonly scope: string
+  readonly clientId: string
+}
+
+interface Access extends Holder {
+  readonly expiresAt: number
+  readonly refresh: string | undefined
+}
+
+interface DeviceCode {
+  readonly clientId: string
+  readonly scope: string
+  readonly userCode: string
+  readonly expiresAt: number
+  polledAt: number | undefined
+  outcome: "pending" | "denied" | Person
+}
+
+interface Scripted {
+  readonly provider: Provider | undefined
+  readonly person: Person | undefined
+  readonly deny: boolean
+}
+
+schema Registration { provider: "google" | "apple"; client_id: string; client_secret?: string; redirect_uris?: Array<string>; type?: "web" | "limited_input"; team_id?: string; key_id?: string; public_key?: string }
+
+schema Script {
+  provider?: "google" | "apple"
+  user?: {
+    id?: string
+    email?: string
+    name?: string
+    emailVerified?: boolean
+  }
+  deny?: boolean
+}
+
+const appleAudience = "https://appleid.apple.com"
+const appleSecretLifetime = 15_777_000
+const deviceInterval = 5
+const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
+
+function isProvider(value: string): value is Provider {
+  return value === "google" || value === "apple"
+}
+
+function given(value: unknown): string | undefined {
+  return typeof value === "string" && value !== "" ? value : undefined
+}
+
+function formDecoded(text: string): string {
+  return new URLSearchParams(`v=${text}`).get("v") ?? text
+}
+
+function basicClient(authorization: string | undefined): { readonly id: string; readonly secret: string } | undefined {
+  if (authorization === undefined || !authorization.startsWith("Basic ")) return undefined
+  const decoded = utf8(fromBase64(authorization.slice(6).trim()))
+  const colon = decoded.indexOf(":")
+  if (colon <= 0) return undefined
+  return { id: formDecoded(decoded.slice(0, colon)), secret: formDecoded(decoded.slice(colon + 1)) }
+}
+
+function joined(params: Readonly<Record<string, string | undefined>>): string {
+  return new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => e[1] !== undefined)).toString()
+}
+
+function withQuery(url: string, params: Readonly<Record<string, string | undefined>>): string {
+  return `${url}${url.includes("?") ? "&" : "?"}${joined(params)}`
+}
+
+function formPost(title: string, action: string, fields: Readonly<Record<string, string | undefined>>): string {
+  const inputs = Object.entries(fields).filter((e): e is [string, string] => e[1] !== undefined).map(([k, v]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(v)}">`).join("")
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body onload="document.forms[0].submit()"><form method="post" action="${escapeHtml(action)}">${inputs}<noscript><button type="submit">Continue</button></noscript></form></body></html>`
+}
+
+const responseModes = ["query", "fragment", "form_post"] as const
+type ResponseMode = (typeof responseModes)[number]
+
+function responseMode(asked: string | null): ResponseMode | undefined {
+  return asked === null ? "query" : responseModes.find((mode) => mode === asked)
+}
+
+function responseModeAsked(provider: Provider, params: URLSearchParams, scope: string): { readonly mode: ResponseMode } | string {
+  const responseType = params.get("response_type")
+  if (responseType === null) return "Required parameter is missing: response_type"
+  if (responseType !== "code") return `Invalid response_type: ${responseType}. The oauth twin serves response_type=code only`
+  const mode = responseMode(params.get("response_mode"))
+  if (mode === undefined) return `Invalid response_mode: ${params.get("response_mode")}. Use one of ${responseModes.join(", ")}`
+  if (provider === "apple" && mode !== "form_post" && /\b(name|email)\b/.test(scope)) return "response_mode must be form_post when name or email scope is requested."
+  return { mode }
+}
+
+function authorizationResponse(provider: Provider, mode: ResponseMode, redirectUri: string, fields: Readonly<Record<string, string | undefined>>) {
+  if (mode === "form_post") return HttpServerResponse.html(formPost(provider === "apple" ? "Sign in with Apple" : "Sign in with Google", redirectUri, fields))
+  return HttpServerResponse.redirect(mode === "fragment" ? `${redirectUri}#${joined(fields)}` : withQuery(redirectUri, fields), { status: 302 })
+}
+
+function page(title: string, body: string, status = 200) {
+  return HttpServerResponse.text(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body>${body}</body></html>`, { status, contentType: "text/html; charset=utf-8" })
+}
+
+function absolute(url: string): URL | undefined {
+  return URL.canParse(url) ? new URL(url) : undefined
+}
+
+function loopback(host: string): boolean {
+  return host === "localhost" || host === "127.0.0.1" || host === "[::1]"
+}
+
+function redirectProblem(provider: Provider, uri: string): string | undefined {
+  const url = absolute(uri)
+  if (url === undefined || url.hash !== "" || (url.protocol !== "https:" && url.protocol !== "http:")) return `${uri} is not an absolute http or https URL without a fragment`
+  if (provider === "apple" && (url.protocol !== "https:" || loopback(url.hostname) || url.hostname.startsWith("[") || /^[\d.]+$/.test(url.hostname))) return `Apple takes only https return URLs on a domain name, not ${uri}`
+  if (provider === "google" && url.protocol !== "https:" && !loopback(url.hostname)) return `Google takes only https redirect URIs, or http on localhost, not ${uri}`
+  return undefined
+}
+
+function proves(client: Registered, clientId: string, secret: string, now: number): boolean {
+  if (client.kind === "secret") return sameText(secret, client.secret)
+  const signed = verifiedEs256(secret, client.publicKey)
+  if (signed === undefined) return false
+  const { iss, sub, aud, iat, exp } = signed.claims
+  const seconds = Math.floor(now / 1000)
+  return signed.header.kid === client.keyId && iss === client.teamId && sub === clientId && aud === appleAudience
+    && typeof iat === "number" && typeof exp === "number" && iat <= seconds + 60 && exp > seconds && exp - iat <= appleSecretLifetime
+}
+
+function issuer(base: string, provider: Provider) {
+  return `${base}/oauth/${provider}`
+}
+
+function discovery(base: string, provider: Provider) {
+  const iss = issuer(base, provider)
+  if (provider === "apple") {
+    return {
+      issuer: iss, authorization_endpoint: `${iss}/auth/authorize`, token_endpoint: `${iss}/auth/token`, revocation_endpoint: `${iss}/auth/revoke`, jwks_uri: `${iss}/auth/keys`,
+      response_types_supported: ["code"], response_modes_supported: [...responseModes], subject_types_supported: ["pairwise"],
+      id_token_signing_alg_values_supported: ["RS256"], scopes_supported: ["openid", "email", "name"], token_endpoint_auth_methods_supported: ["client_secret_post"],
+      claims_supported: ["aud", "email", "email_verified", "exp", "iat", "is_private_email", "iss", "nonce", "nonce_supported", "real_user_status", "sub", "transfer_sub"],
+    }
+  }
+  return {
+    issuer: iss, authorization_endpoint: `${iss}/o/oauth2/v2/auth`, device_authorization_endpoint: `${iss}/device/code`, token_endpoint: `${iss}/token`,
+    userinfo_endpoint: `${iss}/v1/userinfo`, revocation_endpoint: `${iss}/revoke`, jwks_uri: `${iss}/oauth2/v3/certs`,
+    response_types_supported: ["code"],
+    response_modes_supported: [...responseModes], subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"],
+    scopes_supported: ["openid", "email", "profile"], token_endpoint_auth_methods_supported: ["client_secret_post", "client_secret_basic"],
+    claims_supported: ["aud", "email", "email_verified", "exp", "family_name", "given_name", "iat", "iss", "name", "picture", "sub"],
+    code_challenge_methods_supported: ["plain", "S256"], authorization_response_iss_parameter_supported: true, grant_types_supported: ["authorization_code", "refresh_token", deviceGrant],
+  }
+}
+
+function idClaims(provider: "google" | "apple", base: string, holder: Holder, accessToken: string, seconds: number, nonce: string | undefined) {
+  const person = holder.person
+  const common = { iss: issuer(base, provider), aud: holder.clientId, sub: person.id, email: person.email, email_verified: person.emailVerified, at_hash: sha256Base64url(accessToken).slice(0, 22), iat: seconds, ...(nonce === undefined ? {} : { nonce }) }
+  if (provider === "apple") return { ...common, exp: seconds + 600, is_private_email: person.email.endsWith("privaterelay.appleid.com"), auth_time: seconds, nonce_supported: true }
+  return { ...common, azp: holder.clientId, exp: seconds + 3600, name: person.name, given_name: person.name.split(" ")[0], family_name: person.name.split(" ").slice(1).join(" "), picture: `https://lh3.googleusercontent.com/a/${person.id}` }
+}
+
+interface AppleNotification {
+  readonly jti: string
+  readonly type: string
+  readonly sub: string
+  readonly aud: string
+  readonly payload: string
+  readonly delivered: boolean
+  readonly status: number
+}
+
+interface OAuthControlWorld {
+  readonly controls: Controls
+  readonly key: ReturnType<typeof signingKey>
+  readonly tokens: Map<string, Access>
+  readonly refreshes: Map<string, Holder>
+  readonly script: Array<Scripted>
+  readonly clients: Map<string, Registered>
+  readonly hook: { url: string | undefined }
+  readonly notifications: Array<AppleNotification>
+}
+
+effect function registerOAuthClient(world: OAuthControlWorld, request: HttpServerRequest.HttpServerRequest) {
+  const input = try Schema.decodeUnknownEffect(Registration)(try bodyJson(request))
+  const refuse = (description: string) => reply({ error: "invalid_registration", error_description: description }, 400)
+  const redirectUris = input.redirect_uris ?? []
+  const problem = redirectUris.map((uri) => redirectProblem(input.provider, uri)).find((p) => p !== undefined)
+  if (problem !== undefined) return try refuse(problem)
+  if (input.provider !== "google" && redirectUris.length === 0) return try refuse(`a ${input.provider} client needs at least one redirect URI`)
+  if (input.provider === "apple") {
+    const publicKey = input.public_key === undefined ? undefined : p256PublicKey(input.public_key)
+    if (input.team_id === undefined || input.key_id === undefined || publicKey === undefined) return try refuse("an Apple client needs team_id, key_id and public_key, the PEM of the P-256 key that signs its client secrets")
+    world.clients.set(`apple ${input.client_id}`, { kind: "apple", teamId: input.team_id, keyId: input.key_id, publicKey, redirectUris })
+  } else {
+    if (input.client_secret === undefined) return try refuse(`a ${input.provider} client needs a client_secret`)
+    world.clients.set(`${input.provider} ${input.client_id}`, { kind: "secret", secret: input.client_secret, redirectUris, limitedInput: input.provider === "google" && input.type === "limited_input" })
+  }
+  return try reply({ provider: input.provider, client_id: input.client_id, redirect_uris: redirectUris })
+}
+
+effect function enqueueOAuthScript(world: OAuthControlWorld, request: HttpServerRequest.HttpServerRequest) {
+  const input = try Schema.decodeUnknownEffect(Script)(try bodyJson(request))
+  const provider = input.provider
+  const basePerson = oauthPeople[provider ?? "google"]
+  const u = input.user
+  const person: Person | undefined =
+    u === undefined
+      ? undefined
+      : {
+          id: u.id ?? basePerson.id,
+          email: u.email ?? basePerson.email,
+          name: u.name ?? basePerson.name,
+          emailVerified: u.emailVerified ?? basePerson.emailVerified,
+        }
+  world.script.push({ provider, person, deny: input.deny === true })
+  return try reply({ queued: world.script.length })
+}
+
+function revokeAppleSubject(world: OAuthControlWorld, sub: string): number {
+  let removed = 0
+  for (const [token, held] of world.tokens) {
+    if (held.provider === "apple" && held.person.id === sub) {
+      world.tokens.delete(token)
+      removed += 1
+    }
+  }
+  for (const [token, held] of world.refreshes) {
+    if (held.provider === "apple" && held.person.id === sub) {
+      world.refreshes.delete(token)
+      removed += 1
+    }
+  }
+  return removed
+}
+
+effect function handleOAuthWebhook(world: OAuthControlWorld, request: HttpServerRequest.HttpServerRequest) {
+  if (request.method === "GET") {
+    return try reply({ ok: true, url: world.hook.url ?? (try world.controls.webhookUrl("oauth")) ?? null, notifications: world.notifications })
+  }
+  const input = try bodyJson(request)
+  const url = given(input.url)
+  if (url !== undefined) world.hook.url = url
+  const eventType = given(input.type)
+  if (eventType === undefined) {
+    return try reply({ ok: true, url: world.hook.url ?? (try world.controls.webhookUrl("oauth")) ?? null, notifications: world.notifications })
+  }
+  const allowed = ["consent-revoked", "account-delete", "email-disabled", "email-enabled"]
+  if (!allowed.includes(eventType)) {
+    return try reply({ ok: false, error: `Unsupported Apple notification type: ${eventType}` }, 400)
+  }
+  const sub = given(input.sub) ?? oauthPeople.apple.id
+  const aud = given(input.aud) ?? given(input.client_id) ?? oauthTwinClients.apple.id
+  const email = given(input.email)
+  const seconds = Math.floor((try world.controls.now) / 1000)
+  const jti = `apple_evt_${randomToken(10)}`
+  const eventsPayload = JSON.stringify({
+    type: eventType,
+    sub,
+    event_time: seconds,
+    ...(email !== undefined ? { email, is_private_email: email.endsWith("privaterelay.appleid.com") } : {}),
+  })
+  const signed = try Effect.orDie(Effect.try(() => world.key.sign({ iss: appleAudience, aud, iat: seconds, jti, events: eventsPayload })))
+  const revokedTokens = eventType === "consent-revoked" || eventType === "account-delete" ? revokeAppleSubject(world, sub) : 0
+  const target = world.hook.url ?? (try world.controls.webhookUrl("oauth"))
+  const delivery = try deliver(target, JSON.stringify({ payload: signed }), {
+    "x-apple-notification-type": eventType,
+    "x-vibestack-namespace": world.controls.namespace,
+  })
+  const record: AppleNotification = { jti, type: eventType, sub, aud, payload: signed, delivered: delivery.delivered, status: delivery.status }
+  world.notifications.push(record)
+  return try reply({ ok: true, ...record, revokedTokens })
+}
+
+effect function handleOAuthControl(world: OAuthControlWorld, request: HttpServerRequest.HttpServerRequest, action: string) {
+  if (action === "clients" && request.method === "POST") return try registerOAuthClient(world, request)
+  if (action === "script" && request.method === "POST") return try enqueueOAuthScript(world, request)
+  if (action === "webhook" && (request.method === "GET" || request.method === "POST")) return try handleOAuthWebhook(world, request)
+  return try reply({ ok: false, error: `Unknown oauth control action: ${action}` }, 404)
+}
+
+export const oauth: Twin = {
+  name: "oauth",
+  start: (controls: Controls) => effect {
+    const key = signingKey(`twin-${randomToken(4)}`)
+    const grants = new Map<string, Grant>()
+    const tokens = new Map<string, Access>()
+    const refreshes = new Map<string, Holder>()
+    const devices = new Map<string, DeviceCode>()
+    const script: Array<Scripted> = []
+    const hook = { url: undefined as string | undefined }
+    const notifications: Array<AppleNotification> = []
+    const clients = new Map<string, Registered>([
+      ["google vc-web", { kind: "secret", secret: oauthTwinClients.google.secret, redirectUris: oauthTwinClients.google.redirectUris, limitedInput: false }],
+      ["apple app.vibecloud", { kind: "apple", teamId: oauthTwinClients.apple.teamId, keyId: oauthTwinClients.apple.keyId, publicKey: oauthTwinClients.apple.publicKey, redirectUris: oauthTwinClients.apple.redirectUris }],
+    ])
+    const controlWorld: OAuthControlWorld = { controls, key, tokens, refreshes, script, clients, hook, notifications }
+
+    function clientOf(provider: Provider, clientId: string): Registered | undefined {
+      return clients.get(`${provider} ${clientId}`)
+    }
+
+    function next(provider: Provider): Scripted {
+      const index = script.findIndex((s) => s.provider === undefined || s.provider === provider)
+      if (index < 0) return { provider, person: undefined, deny: false }
+      return script.splice(index, 1)[0]
+    }
+
+    effect function authorize(request: HttpServerRequest.HttpServerRequest, provider: Provider, base: string) {
+      const params = query(request)
+      const clientId = params.get("client_id")
+      if (clientId === null) return HttpServerResponse.text("Missing client_id", { status: 400 })
+      const client = clientOf(provider, clientId)
+      if (client === undefined) return HttpServerResponse.text(provider === "google" ? "Error 401: invalid_client. The OAuth client was not found." : "invalid_client", { status: provider === "google" ? 401 : 400 })
+      const state = params.get("state") ?? undefined
+      const redirectUri = params.get("redirect_uri") ?? undefined
+      if (redirectUri === undefined) return HttpServerResponse.text(provider === "apple" ? "invalid_request: Invalid web redirect url." : "Error 400: invalid_request. Missing required parameter: redirect_uri", { status: 400 })
+      if (!client.redirectUris.includes(redirectUri)) return HttpServerResponse.text(provider === "apple" ? "invalid_request: Invalid web redirect url." : `Error 400: redirect_uri_mismatch. ${redirectUri} is not a redirect URI registered for ${clientId}.`, { status: 400 })
+      const scope = params.get("scope") ?? ""
+      const mode = responseModeAsked(provider, params, scope)
+      if (typeof mode !== "object") return HttpServerResponse.text(provider === "apple" ? `invalid_request: ${mode}` : `Error 400: invalid_request. ${mode}`, { status: 400 })
+      const answer = (fields: Readonly<Record<string, string | undefined>>) => authorizationResponse(provider, mode.mode, redirectUri, provider === "google" ? { ...fields, iss: issuer(base, provider) } : fields)
+      const chosen = next(provider)
+      if (chosen.deny) return answer({ error: provider === "apple" ? "user_cancelled_authorize" : "access_denied", error_description: "The user has denied your application access.", state })
+      const person = chosen.person ?? oauthPeople[provider]
+      const code = `4/0A${randomFrom("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", 60)}`
+      grants.set(code, {
+        provider, person, clientId, redirectUri, scope, nonce: params.get("nonce") ?? undefined, challenge: params.get("code_challenge") ?? undefined, method: params.get("code_challenge_method") ?? "plain",
+        offline: provider === "apple" || (provider === "google" && params.get("access_type") === "offline"), expiresAt: (try controls.now) + 10 * 60 * 1000,
+      })
+      const user = provider === "apple" && mode.mode === "form_post" && /\b(name|email)\b/.test(scope) ? JSON.stringify({ name: { firstName: person.name.split(" ")[0], lastName: person.name.split(" ").slice(1).join(" ") }, email: person.email }) : undefined
+      return answer({ code, state, user })
+    }
+
+    effect function issue(provider: Provider, base: string, holder: Holder, nonce: string | undefined, refresh: "new" | "none" | string) {
+      const now = try controls.now
+      const refreshToken = refresh === "new" ? `1//${randomToken(24)}` : refresh === "none" ? undefined : refresh
+      if (refreshToken !== undefined) refreshes.set(refreshToken, holder)
+      const accessToken = provider === "google" ? `ya29.${randomToken(40)}` : `a${randomToken(16)}.0.${randomToken(8)}`
+      tokens.set(accessToken, { ...holder, expiresAt: now + 3600 * 1000, refresh: refreshToken })
+      const claims = idClaims(provider, base, holder, accessToken, Math.floor(now / 1000), nonce)
+      const idToken = /\bopenid\b/.test(holder.scope) || provider === "apple" ? try Effect.orDie(Effect.try(() => key.sign(claims))) : undefined
+      const handedRefresh = refresh === "new" ? { refresh_token: refreshToken } : {}
+      const handedId = idToken === undefined ? {} : { id_token: idToken }
+      if (provider === "apple") return try reply({ access_token: accessToken, token_type: "Bearer", expires_in: 3600, ...handedRefresh, ...handedId })
+      return try reply({ access_token: accessToken, expires_in: 3599, token_type: "Bearer", scope: holder.scope, ...handedRefresh, ...handedId })
+    }
+
+    function forget(token: string, provider: Provider, clientId: string | undefined): boolean {
+      const access = tokens.get(token)
+      const refreshed = refreshes.get(token)
+      const holder = access ?? refreshed
+      if (holder === undefined || holder.provider !== provider || (clientId !== undefined && holder.clientId !== clientId)) return false
+      const refresh = access?.refresh ?? (refreshed === undefined ? undefined : token)
+      tokens.delete(token)
+      if (refresh !== undefined) {
+        refreshes.delete(refresh)
+        for (const [other, held] of tokens) if (held.refresh === refresh) tokens.delete(other)
+      }
+      return true
+    }
+
+    effect function exchange(request: HttpServerRequest.HttpServerRequest, provider: Provider, base: string) {
+      const type = header(request, "content-type") ?? ""
+      const input: Json = type.includes("application/json") ? try bodyJson(request) : Object.fromEntries(new URLSearchParams(try bodyText(request)))
+      const refuse = (error: string, description: string, status = 400) =>
+        reply(provider === "apple" && error !== "invalid_grant" ? { error } : { error, error_description: description }, status)
+      const grantType = String(input.grant_type ?? "")
+      const served = grantType === "authorization_code" || grantType === "refresh_token" || (provider === "google" && grantType === deviceGrant)
+      if (!served) return try refuse("unsupported_grant_type", `Invalid grant_type: ${grantType}`)
+      const basic = basicClient(header(request, "authorization"))
+      const clientId = given(input.client_id) ?? basic?.id
+      const clientSecret = given(input.client_secret) ?? basic?.secret
+      if (clientId === undefined) return try refuse(provider === "google" ? "invalid_request" : "invalid_client", "Could not determine client ID from request.")
+      if (clientSecret === undefined) return try refuse("invalid_client", "The client_secret is missing.")
+      const client = clientOf(provider, clientId)
+      if (client === undefined) return try refuse("invalid_client", "The OAuth client was not found.", provider === "google" ? 401 : 400)
+      const now = try controls.now
+      if (!proves(client, clientId, clientSecret, now)) return try refuse("invalid_client", "Unauthorized", provider === "google" ? 401 : 400)
+
+      if (grantType === "refresh_token") {
+        const holder = refreshes.get(String(input.refresh_token ?? ""))
+        if (holder === undefined || holder.provider !== provider) return try refuse("invalid_grant", provider === "apple" ? "The token has expired or has been revoked." : "Token has been expired or revoked.")
+        if (holder.clientId !== clientId) return try refuse(provider === "apple" ? "invalid_grant" : "unauthorized_client", provider === "apple" ? `client_id mismatch. The token was not issued to ${clientId}.` : "Unauthorized")
+        return try issue(provider, base, holder, undefined, String(input.refresh_token))
+      }
+
+      if (grantType === deviceGrant) {
+        const deviceCode = String(input.device_code ?? "")
+        const device = devices.get(deviceCode)
+        if (device === undefined || device.clientId !== clientId) return try refuse("invalid_grant", "Bad Request")
+        if (device.expiresAt <= now) {
+          devices.delete(deviceCode)
+          return try refuse("expired_token", "Bad Request")
+        }
+        const polledAt = device.polledAt
+        device.polledAt = now
+        if (polledAt !== undefined && now - polledAt < deviceInterval * 1000) return try refuse("slow_down", "Forbidden", 403)
+        if (device.outcome === "pending") return try refuse("authorization_pending", "Precondition Required", 428)
+        devices.delete(deviceCode)
+        if (device.outcome === "denied") return try refuse("access_denied", "Forbidden", 403)
+        return try issue(provider, base, { provider, person: device.outcome, scope: device.scope, clientId }, undefined, "new")
+      }
+
+      const redirectUri = given(input.redirect_uri)
+      if (redirectUri === undefined) return try refuse("invalid_request", "Missing parameter: redirect_uri")
+      const code = String(input.code ?? "")
+      const grant = grants.get(code)
+      grants.delete(code)
+      if (grant === undefined || grant.provider !== provider || grant.expiresAt <= now) return try refuse("invalid_grant", provider === "apple" ? "The code has expired or has been revoked." : "The code passed is incorrect or expired.")
+      if (clientId !== grant.clientId) return try refuse(provider === "google" ? "invalid_client" : "invalid_grant", provider === "apple" ? `client_id mismatch. The code was not issued to ${clientId}.` : "The client_id does not match the code.")
+      if (redirectUri !== grant.redirectUri) return try refuse(provider === "google" ? "redirect_uri_mismatch" : "invalid_grant", "The redirect_uri does not match the code.")
+      if (grant.challenge !== undefined) {
+        const verifier = String(input.code_verifier ?? "")
+        const derived = grant.method === "S256" ? sha256Base64url(verifier) : verifier
+        if (derived !== grant.challenge) return try refuse("invalid_grant", "The code_verifier does not match the code_challenge.")
+      }
+      return try issue(provider, base, { provider, person: grant.person, scope: grant.scope, clientId: grant.clientId }, grant.nonce, grant.offline ? "new" : "none")
+    }
+
+    effect function deviceCode(request: HttpServerRequest.HttpServerRequest, base: string) {
+      const input = Object.fromEntries(new URLSearchParams(try bodyText(request)))
+      const clientId = given(input.client_id)
+      if (clientId === undefined) return try reply({ error: "invalid_request", error_description: "Missing required parameter: client_id" }, 400)
+      const client = clientOf("google", clientId)
+      if (client === undefined) return try reply({ error: "invalid_client", error_description: "The OAuth client was not found." }, 401)
+      if (client.kind !== "secret" || !client.limitedInput) return try reply({ error: "invalid_client", error_description: "Invalid client type." }, 401)
+      const letters = "BCDFGHJKLMNPQRSTVWXZ"
+      const userCode = `${randomFrom(letters, 4)}-${randomFrom(letters, 4)}`
+      const code = `AH-1Ng${randomFrom("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", 60)}`
+      devices.set(code, { clientId, scope: input.scope ?? "", userCode, expiresAt: (try controls.now) + 1800 * 1000, polledAt: undefined, outcome: "pending" })
+      return try reply({ device_code: code, user_code: userCode, expires_in: 1800, interval: deviceInterval, verification_url: `${issuer(base, "google")}/device` })
+    }
+
+    effect function approveDevice(request: HttpServerRequest.HttpServerRequest) {
+      const entered = (query(request).get("user_code") ?? "").trim().toUpperCase()
+      if (entered === "") return page("Connect a device", `<form method="get"><label>Enter the code shown on your device <input name="user_code" autocomplete="off"></label><button type="submit">Next</button></form>`)
+      const now = try controls.now
+      const device = [...devices.values()].find((d) => d.userCode === entered && d.outcome === "pending" && d.expiresAt > now)
+      if (device === undefined) return page("Connect a device", "<p>Invalid code. Check the code and try again.</p>", 400)
+      const chosen = next("google")
+      device.outcome = chosen.deny ? "denied" : chosen.person ?? oauthPeople.google
+      return page("Connect a device", chosen.deny ? "<p>You denied access.</p>" : "<p>Success. You can return to your device.</p>")
+    }
+
+    effect function revoke(request: HttpServerRequest.HttpServerRequest, provider: "google" | "apple") {
+      const input = Object.fromEntries(new URLSearchParams(try bodyText(request)))
+      if (provider === "google") {
+        const token = query(request).get("token") ?? input.token ?? ""
+        if (!forget(token, "google", undefined)) return try reply({ error: "invalid_token" }, 400)
+        return try reply({})
+      }
+      const basic = basicClient(header(request, "authorization"))
+      const clientId = given(input.client_id) ?? basic?.id
+      const clientSecret = given(input.client_secret) ?? basic?.secret
+      const client = clientId === undefined ? undefined : clientOf("apple", clientId)
+      if (clientId === undefined || clientSecret === undefined || client === undefined || !proves(client, clientId, clientSecret, try controls.now)) return try reply({ error: "invalid_client" }, 400)
+      if (given(input.token) === undefined) return try reply({ error: "invalid_request" }, 400)
+      forget(input.token, "apple", clientId)
+      return HttpServerResponse.empty({ status: 200 })
+    }
+
+    effect function bearerOf(request: HttpServerRequest.HttpServerRequest, provider: Provider) {
+      const value = header(request, "authorization") ?? ""
+      const token = value.replace(/^(bearer|token)\s+/i, "")
+      const access = tokens.get(token)
+      if (access === undefined || access.provider !== provider || access.expiresAt <= (try controls.now)) return undefined
+      return access
+    }
+
+    effect function userinfo(request: HttpServerRequest.HttpServerRequest) {
+      const access = try bearerOf(request, "google")
+      if (access === undefined) return try reply({ error: "invalid_request", error_description: "Invalid Credentials" }, 401, { "www-authenticate": 'Bearer realm="https://accounts.google.com/", error="invalid_token"' })
+      const person = access.person
+      return try reply({ sub: person.id, name: person.name, given_name: person.name.split(" ")[0], family_name: person.name.split(" ").slice(1).join(" "), picture: `https://lh3.googleusercontent.com/a/${person.id}`, email: person.email, email_verified: person.emailVerified })
+    }
+
+    effect function answer(request: HttpServerRequest.HttpServerRequest, path: string) {
+      const base = origin(request)
+      const parts = segments(path)
+      if (parts[0] === "__twin") return try handleOAuthControl(controlWorld, request, parts.slice(1).join("/"))
+      const [first = "", ...rest] = parts
+      if (!isProvider(first)) return try reply({ error: "not_found", error_description: `No provider ${first}; the oauth twin serves google and apple` }, 404)
+      const route = rest.join("/")
+      const method = request.method
+      if (method === "GET" && route === ".well-known/openid-configuration") return try reply(discovery(base, first))
+      if (method === "GET" && (route === "oauth2/v3/certs" || route === "auth/keys")) return try reply({ keys: [key.jwk] })
+      if (method === "GET" && ((first === "google" && route === "o/oauth2/v2/auth") || (first === "apple" && route === "auth/authorize"))) return try authorize(request, first, base)
+      if (method === "POST" && ((first === "google" && route === "token") || (first === "apple" && route === "auth/token"))) return try exchange(request, first, base)
+      if (method === "POST" && first === "google" && route === "device/code") return try deviceCode(request, base)
+      if (method === "GET" && first === "google" && route === "device") return try approveDevice(request)
+      if (method === "GET" && first === "google" && route === "v1/userinfo") return try userinfo(request)
+      if (method === "POST" && first === "google" && route === "revoke") return try revoke(request, "google")
+      if (method === "POST" && first === "apple" && route === "auth/revoke") return try revoke(request, "apple")
+      return try reply({ error: "not_found", error_description: `No route ${method} ${path}` }, 404)
+    }
+
+    return {
+      answer,
+      control: (request, action) => handleOAuthControl(controlWorld, request, action),
+      snapshot: () => effect {
+        return {
+          namespace: controls.namespace,
+          clients: clients.size,
+          activeTokens: tokens.size,
+          scripted: script.length,
+          notifications: notifications.length,
+        }
+      },
+    }
+  },
+}

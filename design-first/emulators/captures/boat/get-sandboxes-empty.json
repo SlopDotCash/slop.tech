@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-06T11:42:26.015Z",
+  "request": {
+    "method": "GET",
+    "url": "https://boat.dev/api/v1/sandboxes?name=__nonexistent_parity_probe__",
+    "headers": {
+      "authorization": "[REDACTED]"
+    }
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json;charset=utf-8",
+    "headers": {
+      "access-control-allow-credentials": "[REDACTED]",
+      "access-control-allow-headers": "Content-Type, Authorization, X-Ascii-Confirm-Delete, X-Box-Org, X-Boat-Org, If-None-Match",
+      "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+      "access-control-allow-origin": "http://localhost:1420/",
+      "access-control-expose-headers": "ETag, RateLimit-Policy, RateLimit, Retry-After",
+      "access-control-max-age": "86400",
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a65b06f3e99da6a0-EWR",
+      "content-encoding": "gzip",
+      "content-type": "application/json;charset=utf-8",
+      "date": "Sun, 06 Dec 2026 11:42:26 GMT",
+      "ratelimit": "\"ip\";r=9990;t=60",
+      "ratelimit-policy": "\"ip\";q=10000;w=60",
+      "server": "cloudflare",
+      "via": "1.1 Caddy"
+    },
+    "body": {
+      "ok": true,
+      "type": "sandbox.list",
+      "sandboxes": [],
+      "pageInfo": {
+        "nextCursor": null,
+        "hasMore": false,
+        "limit": 100
+      }
+    }
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "ok": {
+          "kind": "boolean"
+        },
+        "pageInfo": {
+          "kind": "object",
+          "fields": {
+            "hasMore": {
+              "kind": "boolean"
+            },
+            "limit": {
+              "kind": "number"
+            },
+            "nextCursor": {
+              "kind": "null"
+            }
+          }
+        },
+        "sandboxes": {
+          "kind": "array",
+          "item": {
+            "kind": "unknown"
+          },
+          "empty": true
+        },
+        "type": {
+          "kind": "string"
+        }
+      }
+    }
+  }
+}

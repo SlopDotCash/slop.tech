@@ -1,0 +1,109 @@
+// spec/design/index.md, "A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids"; spec/design/index.md, "Story: Start a copy of a design"
+import type { Change, Doc, Element, Event, Screen, Story } from "../gen/design.effect.vibe"
+import { Schemas } from "../gen/design.effect.vibe"
+import { keptId, sanitise, scan } from "@vc/kit"
+import type { ChangeStep, DesignChange, TurnMessage } from "@vc/kit"
+import { sha256 } from "./digest.ts"
+
+export const Id = Schema.Int.check(Schema.isGreaterThan(0)).annotate({ description: "An id the design already gave, as readDocument shows it" })
+
+export schema RejectionMessage {
+  readonly turn: number
+}
+
+export const SeedMessage = Schema.Struct({
+  who: Schema.String,
+  note: Schema.String,
+  doc: Schemas.Doc,
+  next: Schema.Number,
+  pages: Schema.Record(Schema.String, Schema.String),
+}).check(Schema.makeFilter((m) => m.doc.screens.every((s) => Object.hasOwn(m.pages, s.page)), { description: "every screen's page is in pages" }))
+
+export interface DesignDetail {
+  readonly pages?: Readonly<Record<string, string>>
+  readonly who?: string
+  readonly note?: string
+}
+
+export interface Pages {
+  readonly pages: Readonly<Record<string, string>>
+  readonly page: string
+}
+
+export function pageOf(html: string): Pages {
+  const clean = sanitise(html)
+  const page = sha256(clean)
+  return { page, pages: { [page]: clean } }
+}
+
+function distinctIds(ids: ReadonlyArray<number>): Array<number> {
+  return [...new Set(ids)]
+}
+
+interface Named {
+  readonly name: string
+  readonly tokens: ReadonlyMap<string, ReadonlyArray<number>>
+}
+
+export function changeOf(change: DesignChange, base: number): { readonly change: Change; readonly pages: Readonly<Record<string, string>> } {
+  let fresh = 0
+  const next = () => {
+    fresh += 1
+    return -fresh
+  }
+  const pages: Record<string, string> = {}
+  const screens: Array<Screen> = []
+  const elements: Array<Element> = []
+  const named: Array<Named> = []
+  for (const each of change.screens) {
+    const id = each.id ?? next()
+    const { page, pages: stored } = pageOf(each.html)
+    Object.assign(pages, stored)
+    screens.push({ id, name: each.name, page })
+    const found = scan(stored[page] ?? "")
+    const ids = found.map((f) => keptId(f.token) ?? next())
+    const tokens = new Map<string, Array<number>>()
+    found.forEach((f, i) => {
+      elements.push({ id: ids[i], screen: id, inside: distinctIds(f.inside.map((j) => ids[j])) })
+      if (keptId(f.token) === undefined && f.token !== "") tokens.set(f.token, [...(tokens.get(f.token) ?? []), ids[i]])
+    })
+    named.push({ name: each.name, tokens })
+  }
+  const linked = (step: ChangeStep, token: string): ReadonlyArray<number> => {
+    const id = keptId(token)
+    if (id !== undefined) return [id]
+    const on = step.screen === undefined ? named.filter((s) => s.tokens.has(token)) : named.filter((s) => s.name === step.screen).slice(0, 1)
+    return (on.length === 1 ? on[0].tokens.get(token) : undefined) ?? [next()]
+  }
+  const stories: Array<Story> = change.stories.map((story) => ({
+    id: story.id ?? next(),
+    title: story.title,
+    purpose: story.purpose,
+    behind: story.behind,
+    steps: story.steps.map((step) => ({ id: step.id ?? next(), text: step.text, links: distinctIds(step.elements.flatMap((token) => linked(step, token))) })),
+  }))
+  const doc: Doc = { screens, elements, stories }
+  return { change: { doc, removed: distinctIds(change.removed), fresh, comments: distinctIds(change.comments), base }, pages }
+}
+
+export function turnEvent(message: TurnMessage): { readonly event: Event; readonly detail: DesignDetail } {
+  const { change, pages } = changeOf(message.change, message.base)
+  return {
+    event: { type: "applyTurn", turn: message.turn, change },
+    detail: { pages, who: message.who, note: message.change.summary },
+  }
+}
+
+export function rejectionEvent(message: RejectionMessage): { readonly event: Event; readonly detail: DesignDetail } {
+  return { event: { type: "rejectTurn", turn: message.turn }, detail: {} }
+}
+
+export function seedEvent(message: typeof SeedMessage.Type): { readonly event: Event; readonly detail: DesignDetail } {
+  const cleaned = new Map(Object.entries(message.pages).map(([key, html]) => [key, pageOf(html)] as const))
+  const pageFor = (key: string) => cleaned.get(key)?.page ?? key
+  const copy: Doc = { ...message.doc, screens: message.doc.screens.map((s) => ({ ...s, page: pageFor(s.page) })) }
+  return {
+    event: { type: "seedFrom", copy, counter: message.next },
+    detail: { pages: Object.assign({}, ...[...cleaned.values()].map((p) => p.pages)), who: message.who, note: message.note },
+  }
+}

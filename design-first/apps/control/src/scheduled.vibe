@@ -1,0 +1,193 @@
+// spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Delete a team"; spec/billing/index.md, "Story: Watch each person's margin"; spec/review/index.md, "Story: Share the design"
+import type { CellRef, OrgId, ProjectorShape } from "@vc/kit"
+import { MarginRow } from "@vc/billing"
+import { CallIndexRow } from "@vc/models"
+import { BuildRow, MineRow, RecordRow, ReportRow, SharesRow, SpaceRow, cellName } from "@vc/kit"
+import { Cells } from "./cells.vibe"
+import { ListsService, carryOutHeldDeletions, eraseLogsOfPurged, type ListProjectionUpdate, type ListsStore } from "./lists.vibe"
+
+export type SweepKind =
+  | "daily_orphan_sweep"
+  | "thirty_day_purge"
+  | "cache_ttl_lru_sweep"
+
+export interface CronScheduleSpec {
+  readonly cron: string
+  readonly sweep: SweepKind
+  readonly eventType: string
+  readonly bucketMs: number
+}
+
+export const controlSchedules: ReadonlyArray<CronScheduleSpec> = [
+  { cron: "0 3 * * *", sweep: "daily_orphan_sweep", eventType: "cron.orphan_sweep", bucketMs: 24 * 60 * 60 * 1000 },
+  { cron: "15 3 * * *", sweep: "thirty_day_purge", eventType: "cron.purge_30d", bucketMs: 24 * 60 * 60 * 1000 },
+  { cron: "30 * * * *", sweep: "cache_ttl_lru_sweep", eventType: "cron.cache_sweep", bucketMs: 60 * 60 * 1000 },
+]
+
+export const controlCrons: ReadonlyArray<string> = controlSchedules.map((spec) => spec.cron)
+
+export interface ScheduledTargets {
+  readonly orgs?: ReadonlyArray<OrgId>
+}
+
+export interface DispatchedSweep {
+  readonly sweep: SweepKind
+  readonly eventType: string
+  readonly bucket: number
+  readonly delivered: ReadonlyArray<{ readonly cell: string; readonly id: string }>
+}
+
+function scheduleForCron(cron: string): CronScheduleSpec | undefined {
+  return controlSchedules.find((spec) => spec.cron === cron)
+}
+
+function scheduleForSweep(sweep: SweepKind): CronScheduleSpec {
+  return controlSchedules.find((spec) => spec.sweep === sweep) ?? controlSchedules[0]!
+}
+
+effect function spacesToSweep(sweep: SweepKind, now: number): ReadonlyArray<OrgId>!!(Cells) {
+  const lists = try Effect.serviceOption(ListsService)
+  if (sweep !== "thirty_day_purge" || Option.isNone(lists)) return []
+  const store = lists.value.store
+  try carryOutHeldDeletions()
+  try eraseLogsOfPurged()
+  Effect.tryPromise(() => store.forgetExpired(now)) catch effect (cause) => {
+    try (Effect.logWarning("expired list rows could not be forgotten") |> Effect.annotateLogs(%, { cause: String(cause) }))
+  }
+  return Effect.tryPromise(() => store.spacesToSweep()) catch effect (cause) => {
+    try (Effect.logWarning("the spaces to sweep could not be read") |> Effect.annotateLogs(%, { cause: String(cause) }))
+    return [] as ReadonlyArray<OrgId>
+  }
+}
+
+function targetsForSweep(sweep: SweepKind, orgs: ReadonlyArray<OrgId>): ReadonlyArray<CellRef> {
+  if (sweep === "daily_orphan_sweep") return [{ kind: "platform" }]
+  if (sweep === "thirty_day_purge") return [{ kind: "platform" }, ...orgs.map((org): CellRef => ({ kind: "org", org }))]
+  if (sweep === "cache_ttl_lru_sweep") {
+    return [{ kind: "cache", scope: "public" }, ...orgs.map((org): CellRef => ({ kind: "cache", scope: org }))]
+  }
+  return [{ kind: "platform" }, ...orgs.map((org): CellRef => ({ kind: "org", org }))]
+}
+
+export effect function dispatchSweep(
+  sweep: SweepKind,
+  now: number,
+  targets: ScheduledTargets = {},
+): DispatchedSweep!!(Cells) {
+  const spec = scheduleForSweep(sweep)
+  const cells = try Cells
+  const bucket = Math.floor(now / spec.bucketMs)
+  const recipients = targetsForSweep(sweep, targets.orgs ?? (try spacesToSweep(sweep, now)))
+  const delivered: Array<{ readonly cell: string; readonly id: string }> = []
+  for (const ref of recipients) {
+    const name = cellName(ref)
+    const id = `cron:${spec.sweep}:${bucket}:${name}`
+    try cells.command(ref, {
+      kind: "outside",
+      type: spec.eventType,
+      body: { sweep: spec.sweep, now, bucket, target: name },
+      id,
+    })
+    delivered.push({ cell: name, id })
+  }
+  return { sweep: spec.sweep, eventType: spec.eventType, bucket, delivered }
+}
+
+export effect function dispatchScheduled(
+  cron: string,
+  now: number,
+  targets: ScheduledTargets = {},
+): (DispatchedSweep | undefined)!!(Cells) {
+  const spec = scheduleForCron(cron)
+  if (spec === undefined) return undefined
+  return try dispatchSweep(spec.sweep, now, targets)
+}
+
+export type ControlQueuePayload =
+  | { readonly kind: "cron"; readonly sweep: SweepKind; readonly now: number; readonly targets?: ScheduledTargets }
+  | { readonly kind: "list_projection"; readonly update: ListProjectionUpdate }
+  | { readonly kind: "cell_event"; readonly cell: CellRef; readonly type: string; readonly body: unknown; readonly id: string }
+
+export interface QueueBinding {
+  readonly send: (body: unknown) => Promise<void>
+}
+
+export function isQueueBinding(value: unknown): value is QueueBinding {
+  return typeof value === "object" && value !== null && "send" in value && typeof value.send === "function"
+}
+
+const ProjectedRow = Schema.Union([CallIndexRow, MarginRow, SpaceRow, RecordRow, MineRow, SharesRow, ReportRow, BuildRow])
+
+function projectorOver(send: (update: ListProjectionUpdate) => Promise<void>): ProjectorShape {
+  return {
+    project: (row) => effect {
+      const update = Schema.decodeUnknownEffect(ProjectedRow)(row) catch effect () => { throw { retryable: false } }
+      try Effect.tryPromise({ try: () => send(update), catch: () => ({ retryable: true }) })
+    },
+  }
+}
+
+export function queued(binding: QueueBinding): ProjectorShape {
+  return projectorOver((update) => binding.send({ kind: "list_projection", update } satisfies ControlQueuePayload))
+}
+
+export function projectedNow(store: ListsStore): ProjectorShape {
+  return projectorOver((update) => store.project(update))
+}
+
+export interface QueueMessageLike<Body = unknown> {
+  readonly id: string
+  readonly body: Body
+  readonly ack: () => void
+  readonly retry: () => void
+}
+
+export interface QueueDispatchSummary {
+  readonly acked: number
+  readonly retried: number
+}
+
+function isControlPayload(value: unknown): value is ControlQueuePayload {
+  if (typeof value !== "object" || value === null || !("kind" in value)) return false
+  const kind = (value as { readonly kind?: unknown }).kind
+  return kind === "cron" || kind === "list_projection" || kind === "cell_event"
+}
+
+error QueueStepFailed { cause: unknown }
+
+export effect function dispatchQueue(
+  messages: ReadonlyArray<QueueMessageLike>,
+): QueueDispatchSummary!!(Cells) {
+  const cells = try Cells
+  const lists = try Effect.serviceOption(ListsService)
+  let acked = 0
+  let retried = 0
+  for (const message of messages) {
+    if (!isControlPayload(message.body)) {
+      message.ack()
+      acked += 1
+      continue
+    }
+    const payload = message.body
+    const outcome = try Effect.result(effect {
+      if (payload.kind === "cron") {
+        try dispatchSweep(payload.sweep, payload.now, payload.targets)
+        return
+      }
+      if (payload.kind === "list_projection") {
+        if (Option.isNone(lists)) throw new QueueStepFailed({ cause: "lists service unavailable" })
+        try Effect.tryPromise({ try: () => lists.value.store.project(payload.update), catch: (cause) => new QueueStepFailed({ cause }) })
+        return
+      }
+      try cells.command(payload.cell, { kind: "outside", type: payload.type, body: payload.body, id: payload.id })
+    })
+    if (Result.isSuccess(outcome)) {
+      message.ack()
+      acked += 1
+    } else {
+      message.retry()
+      retried += 1
+    }
+  }
+  return { acked, retried }
+}

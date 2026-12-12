@@ -1,25 +1,26 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/review/index.md, "Story: Comment and approve as a client"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
 import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, signStripePayload, trialLength, type Registrar, type Wallet } from "@vc/billing"
-import { builds } from "@vc/builds"
-import { ChatProviders, chatWithAdmission, makeChatProviders } from "@vc/chat"
+import { buildsWithSource, NativeJob, nativeArtifact } from "@vc/builds"
+import { archivePath, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
 import { checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { checkCustomHostname, ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
 import { identity } from "@vc/identity"
-import { projects } from "@vc/projects"
+import { hmacSha256Hex, projects } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
-import { advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
+import { ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
 import type { CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
-import { Twins, startTwins } from "@vc/twins"
+import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
 import { areas as defaultAreas } from "../src/areas.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
 import { ensureAuthSchema, makeAuth } from "../src/auth.vibe"
 import { membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
 import { attachmentReader, stageAttachments } from "../src/attachments.vibe"
+import { nativeBuilds, publicDownload, signingVault } from "../src/native.vibe"
 import { sandboxRegistrar } from "../src/registration.vibe"
 import { d1ListsStore } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
@@ -27,7 +28,7 @@ import { pilotFixture } from "./registrar.fixture.vibe"
 import { d1FromBridge } from "../src/db.vibe"
 import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } from "../src/edge.auth.vibe"
 import { memoryPermitStore } from "../src/git.vibe"
-import { serveLocal } from "../src/local.vibe"
+import { dispatchLocalQueue, serveLocal, type Local } from "../src/local.vibe"
 import { firstFrame, type Cells } from "../src/cells.vibe"
 import { generationAdmission, policiesFor, projectAdmission } from "../src/policies.vibe"
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
@@ -36,7 +37,7 @@ import { customerDomains, tenantPublication } from "../src/revision.publish.vibe
 import { productionAreas, restoreProjectPolicy } from "../src/revision.policy.vibe"
 import { sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
-import { packWorkspace, stubBoatRevision } from "./revision.fixture.ts"
+import { gitWorkspace, githubApp, localFetch, packWorkspace, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { stubCredentials } from "./stub.vibe"
 
 module node {
@@ -76,18 +77,24 @@ module node {
   }
 
   /** @throws {never} */
+  export function downloadRequest(url: string) {
+    return new Request(url)
+  }
+
+  /** @throws {never} */
   export function attachmentBucket(url: string) {
     return {
-      put: async (key: string, body: Uint8Array, checksum: { readonly sha256: string }) => {
-        if (sha256Of(body) !== checksum.sha256) return undefined
-        const response = await fetch(`${url}/${key}`, { method: "PUT", body: new Uint8Array(body) })
-        return response.ok ? { size: body.byteLength } : undefined
+      put: async (key: string, body: Uint8Array | string | ReadableStream<Uint8Array>, checksum?: { readonly sha256?: string }) => {
+        const bytes = body instanceof Uint8Array ? new Uint8Array(body) : new Uint8Array(await new Response(body).arrayBuffer())
+        if (checksum?.sha256 && sha256Of(bytes) !== checksum.sha256) return undefined
+        const response = await fetch(`${url}/${key}`, { method: "PUT", body: bytes })
+        return response.ok ? { size: bytes.byteLength } : undefined
       },
       get: async (key: string) => {
         const response = await fetch(`${url}/${key}`)
         if (!response.ok) return undefined
         const bytes = await response.arrayBuffer()
-        return { size: bytes.byteLength, arrayBuffer: async () => bytes }
+        return { size: bytes.byteLength, arrayBuffer: async () => bytes, text: async () => new TextDecoder().decode(bytes), body: new Response(bytes).body }
       },
     }
   }
@@ -176,7 +183,7 @@ module node {
     }
   }
 }
-import { attachmentBucket, makeCacheWorker, makeControlProxy, makeDispatchWorker, publishedRoute, signEmailWebhook } from node
+import { attachmentBucket, downloadRequest, makeCacheWorker, makeControlProxy, makeDispatchWorker, publishedRoute, sha256Of, signEmailWebhook } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 const minuteMs = 60 * 1000
@@ -231,14 +238,19 @@ function askIdFrom(body: unknown): string {
   return /\/approve\/(ask_[0-9A-Z]{26})\?/.exec(url)?.[1] ?? ""
 }
 
-effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1> | { readonly dir: string; readonly registrar: Registrar }) {
+effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1> | { readonly dir: string; readonly registrar: Registrar }, source?: { readonly org: string; readonly project: string; readonly key: string }) {
   const { endpoints } = try Twins
   const dir = registry && "dir" in registry ? registry.dir : scratchDir()
   const namespace = `e2e-${tag}-${ids.make("RunId")}`
   const accountId = "00000000000000000000000000000001"
-  const areas = registry ? defaultAreas.map((area) => area.name === "billing"
+  const native = buildsWithSource({
+    checked: (org, project) => Effect.succeed({ id: "checked-main", org, project, ref: "refs/heads/main", sha: "c".repeat(40), scriptName: "harbor" }),
+    checkedFiles: async () => [{ path: "index.html", base64: "PGgxPkFwcDwvaDE+" }],
+    vault: signingVault("a0".repeat(32)),
+  })
+  const areas = defaultAreas.map((area) => area.name === "builds" ? native : registry && area.name === "billing"
     ? billingWithRegistrar("registrar" in registry ? registry.registrar : sandboxRegistrar(registry.db, accountId, "cf_twin_token", { endpoint: endpoints.cloudflare, namespace }))
-    : area) : defaultAreas
+    : area)
   const zoneId = "zone_vibecloud"
   const dispatchNamespace = "vibecloud-apps"
   const cacheBucket = "vibecloud-cache"
@@ -298,6 +310,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     GITHUB_WEBHOOK_SECRET: "whsec_github_e2e",
     APPSTORE_WEBHOOK_SECRET: "whsec_appstore_e2e",
     PLAY_WEBHOOK_SECRET: "whsec_play_e2e",
+    RUNNERS_API_TOKEN: "local-runner-token",
     RUNNERS_WEBHOOK_SECRET: "whsec_runners_twin",
     DEVICES_WEBHOOK_SECRET: "whsec_devices_e2e",
     R2_CACHE_BUCKET: cacheBucket,
@@ -319,15 +332,30 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
   flags.deployedAt = stack.clockNow()
 
   const clock = { now: sync(() => stack.clockNow() as Instant) }
-  const handler = try serveLocal(areas, {
+  const merges: unknown[] = []
+  const local: Local = {
+    mergeQueue: { send: async body => { merges.push(body) } },
+    fetch: localFetch,
     at: stack.cells.at,
     settle: stack.cells.settle(),
     clock,
     credentials: stubCredentials,
     reviewLinks,
     staffAudit,
-    providerInputs: { secrets, endpoints },
-  })
+    providerInputs: source ? {
+      secrets: { ...secrets, SNAPSHOT_BINDINGS: try Effect.try(() => snapshotBindings(source.org, source.project)), BOAT_API_KEY: "boat_fixture", GITHUB_APP_ID: "test", GITHUB_APP_PRIVATE_KEY: source.key, GITHUB_INSTALLATIONS: JSON.stringify({
+        [source.org + "/" + source.project + "/tidewater/exit-app"]: "1",
+        [source.org + "/" + source.project + "/tidewater/busy"]: "1",
+        [source.org + "/" + source.project + "/tidewater/another"]: "1",
+      }) },
+      endpoints: { ...endpoints, boat: "https://boat.example/api/v1" },
+    } : { secrets, endpoints },
+    ...(source ? { git: { apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture", permits: memoryPermitStore(), clock } } : {}),
+  }
+  const handler = try serveLocal(areas, local)
+  const processMerge = (index: number) => dispatchLocalQueue(local, [{
+    id: "delivery-" + index, body: merges[index], ack: () => undefined, retry: () => undefined,
+  }])
   localHandler = handler
 
   effect function readMachineState<T>(ref: CellRef, area: string, key: InstanceKey) {
@@ -413,6 +441,28 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     return second
   }
 
+  effect function nativePackage(owner: PersonId, coord: { org: OrgId; project: string; key: string }, purpose: "store" | "preview", unsigned = false) {
+    try (try Twins).webhookTo("runners", stack.urls.webhooks + "/hooks/runners")
+    const start = try apiTool("builds_startBuild", "session:" + owner, { ...coord, revision: "c".repeat(40), version: "1.2.0" })
+    try expectStatus(start, 200, "start native build")
+    const running = try apiTool("builds_readTarget", "session:" + owner, coord)
+    const started = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({ activeJobId: Schema.String }) }))(running.json.value)
+    for (const to of unsigned ? ["running", "succeeded"] : ["running", "signing", "succeeded"]) {
+      const response = try Effect.promise(() => sendHttp("POST", endpoints.clock.replace(/\/clock$/, "") + "/__control/runners/advance", { body: { id: started.metadata.activeJobId, to } }))
+      try same(response.status, 200)
+    }
+    const ready = try apiTool("builds_readTarget", "session:" + owner, coord)
+    const result = try Schema.decodeUnknownEffect(Schema.Struct({
+      platform: Schema.String,
+      metadata: Schema.Struct({ candidate: NativeJob, bundleId: Schema.optional(Schema.String), packageName: Schema.optional(Schema.String), latestBuildVersion: Schema.String }),
+    }))(ready.json.value)
+    const job = result.metadata.candidate
+    const file = nativeArtifact(job, purpose)
+    if (!file) return try Effect.die("No platform package returned")
+    return { ...coord, build: job.build, revision: job.ref, sha256: file.sha256, version: result.metadata.latestBuildVersion,
+      platform: result.platform, appId: result.metadata.bundleId ?? result.metadata.packageName }
+  }
+
   effect function mcpCall(asToken: string, body: unknown, sessionId?: string) {
     return try stack.fetchControl<{
       readonly result?: { readonly tools?: ReadonlyArray<{ readonly name: string }>; readonly structuredContent?: unknown; readonly isError?: boolean }
@@ -426,11 +476,11 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     })
   }
 
-  return { stack, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, watchRows, mcpCall }
+  return { stack, processMerge, merges, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, nativePackage, watchRows, mcpCall }
 }
 
 const revisionTwinLayer = startTwins(["boat"])
-const leasedRevisionTwins = startTwins(["clock", "cloudflare", "devices", "artifacts", "r2"])
+const leasedRevisionTwins = startTwins(["clock", "cloudflare", "devices", "artifacts", "r2", "runners"])
 
 it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () =>
   effect {
@@ -657,7 +707,55 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
   }
 })
 
-for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
+effect function deliverCheckedWindows(cells: Effect.Success<ReturnType<typeof inCells>>, bucket: unknown, org: OrgId, project: string, person: PersonId, revision: string) {
+  const session = cells.transport(releaseOwner(org, person))
+  const coord = { org, project, key: "windows" }
+  effect function target() {
+    const result = try session.tool("builds_readTarget", coord, ids.make("IdemKey"))
+    if (result.kind !== "done") return try Effect.die("Expected a packaging target")
+    return result.value
+  }
+  try session.tool("builds_addTarget", { ...coord, target: "Windows", bundleId: "app.tidewater" }, ids.make("IdemKey"))
+  try session.tool("builds_shipUnsigned", coord, ids.make("IdemKey"))
+  try session.tool("builds_startBuild", { ...coord, revision, version: "1.0.0" }, ids.make("IdemKey"))
+  const active = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({ activeJobId: Schema.String }) }))(try target())
+  const url = cells.endpoints.clock.replace(/\/clock$/, "/__control/runners/advance")
+  for (const to of ["running", "succeeded"]) {
+    const response = try promise(() => sendHttp("POST", url, { body: { id: active.metadata.activeJobId, to } }))
+    try same(response.status, 200)
+  }
+  try cells.advance(15_000)
+  const ready = try Schema.decodeUnknownEffect(Schema.Struct({ previewFile: Schema.Struct({
+    sha256: Schema.String, appId: Schema.String, platform: Schema.String, build: Schema.Int, version: Schema.String, revision: Schema.String,
+  }) }))(try target())
+  try same(ready.previewFile.revision, revision)
+  const approval = { ...coord, ...ready.previewFile, listed: true }
+  const idem = ids.make("IdemKey")
+  const challenge = try Effect.result(session.tool("builds_publishDownload", approval, idem))
+  if (!Result.isFailure(challenge) || challenge.failure.kind !== "NeedsBrowser") return try Effect.die("Expected download approval")
+  const ask = ids.parse("AskId", new URL(challenge.failure.url, "https://slop.test").pathname.split("/").at(-1))
+  if (ask === undefined) return try Effect.die("Invalid passkey challenge")
+  const approved = cells.transport(releaseOwner(org, person, { ask, at: try cells.clock.now }))
+  try approved.tool("builds_publishDownload", approval, idem)
+  const released = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({
+    publishedDownloadUrl: Schema.String, publishedFeedUrl: Schema.String,
+  }) }))(try target())
+  effect function download(href: string) {
+    const result = try Effect.provideService(publicDownload(bucket), HttpServerRequest.HttpServerRequest, HttpServerRequest.fromWeb(downloadRequest(href)))
+    if (!result) return try Effect.die("Download escaped the worker route")
+    return HttpServerResponse.toWeb(result)
+  }
+  const installer = try download(released.metadata.publishedDownloadUrl)
+  const bytes = try promise(() => installer.arrayBuffer())
+  try same([installer.status, sha256Of(new Uint8Array(bytes))], [200, ready.previewFile.sha256])
+  const feed = try download(released.metadata.publishedFeedUrl)
+  const payload = try promise(() => feed.json())
+  const parsed = try Schema.decodeUnknownEffect(Schema.Struct({ platforms: Schema.Record(Schema.String, Schema.Struct({ url: Schema.String, sha256: Schema.String })) }))(payload)
+  try same(parsed.platforms["windows-x86_64"], { url: released.metadata.publishedDownloadUrl, sha256: ready.previewFile.sha256 })
+  try same((try download(released.metadata.publishedDownloadUrl + ".private")).status, 404)
+}
+
+for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
   effect {
     provide leasedRevisionTwins {
       const { endpoints } = try Twins
@@ -679,9 +777,11 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
           apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture",
           permits: memoryPermitStore(), clock: { now: Effect.sync(() => Date.now() as Instant) },
         }
+        const secrets = { RUNNERS_API_TOKEN: "local-runner-token", CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud", CACHE_BUCKET: "vc-cache" }
+        const bucket = attachmentBucket(`${endpoints.r2}/${secrets.CACHE_BUCKET}`)
         const work = makeLeasedRevisionWork({
           apiKey: "boat_fixture", endpoints: { ...endpoints, boat: "https://boat.example/api/v1" },
-        }, git, dispatch)
+        }, git, dispatch, undefined, bucket)
         const dir = scratchDir()
         const orgSlug = `org-${org.slice(4).toLowerCase()}`
         const projectSlug = `prj-${project.slice(4).toLowerCase()}`
@@ -700,10 +800,10 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
         const target = stage === "production" ? "production" as const
           : { stage: "staging" as const, ...(stage === "smoke" ? { smoke: { org, project, sha, hostname } } : {}) }
         const hosting = hostingWithPublication(tenantPublication(routes, target), stage === "production" ? domains : undefined)
+        const builds = nativeBuilds(bucket, { endpoints, secrets: { ...secrets, VC_ORIGIN: "https://slop.tech" } })
         const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects]
         let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
         const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) })
-        const secrets = { CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud", CACHE_BUCKET: "vc-cache" }
         try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: accountId, name: secrets.CACHE_BUCKET } }))
         const cells = try inCells(active, {
           dir, namespace, policy: policiesFor("20"), webhooks: false,
@@ -765,6 +865,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/ind
           if (tenant === undefined) return try Effect.die("Expected immutable worker for the checked out revision")
           const served = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/serve/${accountId}/${dispatch.dispatchNamespace}/${tenant.name}/`, { namespace }))
           try same([served.status, served.text], [200, "<h1>Built source</h1>"])
+          if (stage === "production") try deliverCheckedWindows(cells, bucket, org, project, person, sha)
           const browser = (target: "Web" | "WebApp") => ({ org, project, key: target === "Web" ? "web" : "pwa", device: "browser", target })
           const browserAvailable = (target: "Web" | "WebApp") => effect {
             const result = try session.tool("builds_readTarget", browser(target), ids.make("IdemKey"))
@@ -1543,7 +1644,6 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       const project = ids.make("ProjectId")
       const owner = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
-      const projRef: CellRef = { kind: "project", org, project }
       const developer = ids.make("PersonId")
       try env.seatMember(org, developer, "Developer")
       const iosDevice = { org, project, key: "ios", device: "ios", target: "Ios" }
@@ -1556,21 +1656,13 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
         return [state?.machinePaid, state?.machineProviderMilli, state?.trialCredit]
       }
 
-      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "ios", target: "Ios", bundleId: "app.vibe.ios", repo: "acme/ios" }), 200, "j6 ios addTarget")
-      try expectStatus(try env.apiTool("builds_addKey", `session:${owner}`, { org, project, key: "ios", platform: "Ios", secret: "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----" }), 200, "j6 ios addKey")
+      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "ios", target: "Ios", bundleId: "app.vibe.ios" }), 200, "j6 ios addTarget")
+      try expectStatus(try env.apiTool("builds_addKey", `session:${owner}`, { org, project, key: "ios", platform: "Ios", kid: "key", iss: "issuer", secret: makeP8Key("key", "issuer").privateKey }), 200, "j6 ios addKey")
       for (let i = 0; i < 4; i++) {
         try expectStatus(try env.apiTool("builds_completeItem", `session:${owner}`, { org, project, key: "ios" }), 200, `j6 ios completeItem ${i}`)
       }
-      try expectStatus(try env.apiTool("builds_startBuild", `session:${owner}`, { org, project, key: "ios" }), 200, "j6 ios startBuild")
-
-      try (try Twins).webhookTo("runners", `${env.stack.urls.webhooks}/hooks/runners`)
-      const runner = try env.apiTool("builds_readTarget", `session:${owner}`, { org, project, key: "ios" })
-      const started = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({ activeJobId: Schema.String }) }))(runner.json.value)
+      const ios = try env.nativePackage(owner, { org, project, key: "ios" }, "store")
       const root = env.endpoints.clock.replace(/\/clock$/, "")
-      for (const to of ["running", "signing", "succeeded"]) {
-        const response = try Effect.promise(() => sendHttp("POST", `${root}/__control/runners/advance`, { body: { id: started.metadata.activeJobId, to } }))
-        try same(response.status, 200)
-      }
       const idem = ids.make("IdemKey")
       try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice, idem), 200, "j6 ios openDevice")
       try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice, idem), 200, "j6 retry ios openDevice")
@@ -1581,16 +1673,15 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       try advanceDevice(11 * minuteMs)
       try same(try usage(), [120, 100000, 380])
       try expectStatus(try env.apiTool("builds_inviteTester", `session:${owner}`, { org, project, key: "ios", email: "qa@vibe.test" }), 200, "j6 ios inviteTester")
-      try env.apiPasskeyTool("builds_submitForReview", owner, { org, project, key: "ios", track: "TestFlightExternal", versionString: "1.0.0" })
+      try env.apiPasskeyTool("builds_submitForReview", owner, { ...ios, track: "TestFlightExternal" })
 
       try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "android", target: "Android", packageName: "app.vibe.android" }), 200, "j6 android addTarget")
-      try expectStatus(try env.apiTool("builds_addKey", `session:${owner}`, { org, project, key: "android", platform: "Android", secret: "{\"type\":\"service_account\"}" }), 200, "j6 android addKey")
+      try expectStatus(try env.apiTool("builds_addKey", `session:${owner}`, { org, project, key: "android", platform: "Android", secret: playServiceAccount() }), 200, "j6 android addKey")
       for (let i = 0; i < 3; i++) {
         try expectStatus(try env.apiTool("builds_completeItem", `session:${owner}`, { org, project, key: "android" }), 200, `j6 android completeItem ${i}`)
       }
-      try expectStatus(try env.apiTool("builds_startBuild", `session:${owner}`, { org, project, key: "android" }), 200, "j6 android startBuild")
-      try env.stepMachine(projRef, "builds", "android" as InstanceKey, [{ type: "beginSigning" }, { type: "finishBuild" }])
-      try env.apiPasskeyTool("builds_submitForReview", owner, { org, project, key: "android", track: "GooglePlay", versionString: "1.0.0" })
+      const androidPackage = try env.nativePackage(owner, { org, project, key: "android" }, "store")
+      try env.apiPasskeyTool("builds_submitForReview", owner, { ...androidPackage, track: "GooglePlay" })
 
       const iosRead = (try env.apiTool("builds_readTarget", `session:${owner}`, { org, project, key: "ios" })).json.value as {
         readonly state: { readonly submission: string; readonly device: string }
@@ -1781,20 +1872,18 @@ it.live(`Journey 10: Desktop Tauri macOS and Windows build — Notary v2, unsign
       const project = ids.make("ProjectId")
       const owner = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
-      const projRef: CellRef = { kind: "project", org, project }
+      try Effect.promise(() => sendHttp("POST", env.endpoints.r2 + "/__control/buckets", { body: { name: "vc-releases" } }))
 
-      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "macos", target: "MacOs", bundleId: "app.vibe.mac", r2Bucket: "vibecloud-cache" }), 200, "j10 mac addTarget")
-      try expectStatus(try env.apiTool("builds_addKey", `session:${owner}`, { org, project, key: "macos", platform: "MacOs", secret: "macos-notary-p12" }), 200, "j10 mac addKey")
+      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "macos", target: "MacOs", bundleId: "app.vibe.mac" }), 200, "j10 mac addTarget")
+      try expectStatus(try env.apiTool("builds_addKey", `session:${owner}`, { org, project, key: "macos", platform: "MacOs", kid: "key", iss: "issuer", secret: makeP8Key("key", "issuer").privateKey }), 200, "j10 mac addKey")
       try expectStatus(try env.apiTool("builds_completeItem", `session:${owner}`, { org, project, key: "macos" }), 200, "j10 mac completeItem")
-      try expectStatus(try env.apiTool("builds_startBuild", `session:${owner}`, { org, project, key: "macos" }), 200, "j10 mac startBuild")
-      try env.stepMachine(projRef, "builds", "macos" as InstanceKey, [{ type: "beginSigning" }, { type: "finishBuild" }])
-      try env.apiPasskeyTool("builds_publishDownload", owner, { org, project, key: "macos", listed: true, version: "1.2.0" })
+      const macosPackage = try env.nativePackage(owner, { org, project, key: "macos" }, "preview")
+      try env.apiPasskeyTool("builds_publishDownload", owner, { ...macosPackage, listed: true })
 
-      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "win", target: "Windows", r2Bucket: "vibecloud-cache" }), 200, "j10 win addTarget")
+      try expectStatus(try env.apiTool("builds_addTarget", `session:${owner}`, { org, project, key: "win", target: "Windows", bundleId: "app.vibe.win" }), 200, "j10 win addTarget")
       try expectStatus(try env.apiTool("builds_shipUnsigned", `session:${owner}`, { org, project, key: "win" }), 200, "j10 win shipUnsigned")
-      try expectStatus(try env.apiTool("builds_startBuild", `session:${owner}`, { org, project, key: "win" }), 200, "j10 win startBuild")
-      try env.stepMachine(projRef, "builds", "win" as InstanceKey, [{ type: "finishBuild" }])
-      try env.apiPasskeyTool("builds_publishDownload", owner, { org, project, key: "win", listed: true, version: "1.2.0" })
+      const winPackage = try env.nativePackage(owner, { org, project, key: "win" }, "preview", true)
+      try env.apiPasskeyTool("builds_publishDownload", owner, { ...winPackage, listed: true })
 
       const macRead = (try env.apiTool("builds_readTarget", `session:${owner}`, { org, project, key: "macos" })).json.value as {
         readonly state: { readonly download: number; readonly listed: boolean }
@@ -2223,41 +2312,189 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
 it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal + empty sync, export archive, 30-day delete/restore, and org close/purge (${j13Cite})`, () =>
   effect {
     provide fullTwinLayer() {
-      const env = try openFullStack("j13")
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
-      const owner = ids.make("PersonId")
-      try env.seatMember(org, owner, "Owner")
+      const signing = try Effect.try(githubApp)
+      const env = try openFullStack("j13", undefined, { org, project, key: signing.privateKey })
+      const workspace = try Effect.try(() => gitWorkspace(env.dir, archivePath, repositoryCommand, { org, project }))
+      const { restore } = try Effect.try(() => stubBoatRevision(workspace.head, {
+        accountId: "00000000000000000000000000000001", name: artifactsRepoName({ org, project }), workspace, publicKey: signing.publicKey,
+      }))
+      try ensuring(effect {
+        const owner = ids.make("PersonId")
+        try env.seatMember(org, owner, "Owner")
 
-      try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Exit App", prompt: "Portable app" }), 200, "j13 projects_create")
+        try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Exit App", prompt: "Portable app" }), 200, "j13 projects_create")
 
-      const refusedMirror = try env.apiTool("projects_startMirror", `session:${owner}`, { org, project, target: "HasHistory", repo: "tidewater/busy" })
-      try expectStatus(refusedMirror, 409, "j13 refusedMirror")
+        const headers = { authorization: "Bearer session:" + owner }
+        const history = (input: object) => env.stack.fetchControl("/api/v1/git/history", { method: "POST", headers, body: { org, project, ...input } })
+        const release = "release/東京+v2"
+        try Effect.try(() => workspace.renameDefault(release))
+        const imported = try Schema.decodeUnknownEffect(SourceHistory)((try history({ kind: "history" })).json)
+        try same([imported.branch, imported.head], [release, workspace.head])
+        const restoreImport = try Schema.decodeUnknownEffect(SourceComparison)((try history({
+          kind: "compare", branch: release, selected: workspace.base, head: imported.head, action: "restore",
+        })).json)
+        const initial = try env.apiTool("projects_exportProject", "session:" + owner, { org, project, scope: "source" })
+        try expectStatus(initial, 200, "export imported default branch")
+        try same((try Schema.decodeUnknownEffect(ExportReceipt)(initial.json.value)).sha, imported.head)
+        try Effect.try(() => workspace.renameDefault("main"))
 
-      const okMirror = try env.apiTool("projects_startMirror", `session:${owner}`, { org, project, target: "EmptyRepository", repo: "tidewater/exit-app" })
-      try expectStatus(okMirror, 200, "j13 okMirror")
+        const refusedMirror = try env.apiTool("projects_startMirror", `session:${owner}`, { org, project, target: "EmptyRepository", repo: "tidewater/busy" })
+        try expectStatus(refusedMirror, 409, "j13 refusedMirror")
 
-      const exported = try env.apiTool("projects_exportProject", `session:${owner}`, { org, project })
-      try expectStatus(exported, 200, "j13 exportProject")
+        const okMirror = try env.apiTool("projects_startMirror", `session:${owner}`, { org, project, repo: "tidewater/exit-app" })
+        try expectStatus(okMirror, 200, "j13 okMirror")
+        try expectStatus(try env.apiTool("chat_setAutoMerge", "session:" + owner, { org, project, thread: ids.make("ThreadId"), allowed: true }), 409, "mirrored projects are reviewed on GitHub")
 
-      try env.apiPasskeyTool("projects_remove", owner, { org, project })
-      const restored = try env.apiTool("projects_restore", `session:${owner}`, { org, project })
-      try expectStatus(restored, 200, "j13 projects_restore")
+        const page = try Schema.decodeUnknownEffect(SourceHistory)((try history({ kind: "history" })).json)
+        try same([page.head, page.commits.map((commit) => commit.sha)], [workspace.head, [workspace.head, workspace.changed, workspace.base]])
+        const undo = { branch: "main", selected: workspace.changed, head: workspace.head, action: "undo" }
+        const revert = { ...undo, selected: workspace.base, action: "restore" }
+        const compared = try Schema.decodeUnknownEffect(SourceComparison)((try history({ ...undo, kind: "compare" })).json)
+        const previous = try Schema.decodeUnknownEffect(SourceComparison)((try history({ ...revert, kind: "compare" })).json)
+        try same(restoreImport.tree, previous.tree)
+        try check(compared.diff.includes("+first") && !compared.diff.includes("timezone.txt"), "undo preserves unrelated later edits")
+        const reviewed = { ...undo, tree: compared.tree }
+        try Effect.tryPromise(() => workspace.verifyRecovery(reviewed, { ...revert, tree: previous.tree }))
+        const member = ids.make("PersonId")
+        try env.seatMember(org, member, "Billing")
+        try expectStatus(try env.apiTool("projects_exportProject", "session:" + member, { org, project }), 403, "billing cannot export")
+        const developer = ids.make("PersonId")
+        try env.seatMember(org, developer, "Developer")
+        const source = try env.apiTool("projects_exportProject", "session:" + developer, { org, project, scope: "source" })
+        try expectStatus(source, 200, "builder source export")
+        const sourceReceipt = try Schema.decodeUnknownEffect(ExportReceipt)(source.json.value)
+        const copy = try env.stack.fetchControl(sourceReceipt.href, { headers: { authorization: "Bearer session:" + developer } })
+        try expectStatus(copy, 200, "source archive")
+        try Effect.try(() => workspace.verifySource(copy.bytes))
+        try expectStatus(try env.apiTool("projects_exportProject", "session:" + developer, { org, project, scope: "complete" }), 403, "a builder cannot export production data")
+        const exported = try env.apiTool("projects_exportProject", "session:" + owner, { org, project, selected: workspace.base, scope: "complete" })
+        try expectStatus(exported, 200, "j13 exportProject")
+        const receipt = try Schema.decodeUnknownEffect(ExportReceipt)(exported.json.value)
+        try expectStatus(try env.stack.fetchControl(receipt.href, { headers: { authorization: "Bearer session:" + member } }), 403, "a shared download link is not a credential")
+        const download = try env.stack.fetchControl(receipt.href, { headers })
+        try expectStatus(download, 200, "verified download")
+        try same(download.headers["x-content-sha256"], receipt.digest)
+        try expectStatus(try env.stack.fetchControl(receipt.href + "0", { headers }), 403, "tampered grant")
+        try Effect.try(() => workspace.verifyDownload(download.bytes, receipt.digest))
+        try expectStatus(try env.stack.fetchControl(receipt.href, { headers }), 409, "tampered bytes")
+        const head = try Effect.tryPromise(() => workspace.conflict(reviewed))
+        try expectStatus(try history({ ...undo, head, kind: "compare" }), 409, "conflicting undo")
+        try expectStatus(try history({ ...undo, kind: "compare" }), 409, "stale source")
+        const attached = { org, project, key: "second-app" }
+        try expectStatus(try env.apiTool("hosting_acceptBuilderFee", "session:" + owner, { ...attached, fee: "PostgresFee" }), 200, "accept database fee")
+        try expectStatus(try env.apiTool("hosting_askForPostgres", "session:" + owner, attached), 200, "provision database")
+        try expectStatus(try env.apiTool("projects_exportProject", "session:" + owner, { org, project, scope: "complete" }), 409, "missing snapshot blocks complete export")
+        try expectStatus(try env.apiTool("projects_exportProject", "session:" + owner, { org, project, scope: "source" }), 200, "source remains available")
 
-      try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
-      const reopened = try env.apiTool("identity_restore", `session:${owner}`, { org, key: owner })
-      try expectStatus(reopened, 200, "j13 identity_restore")
+        try env.apiPasskeyTool("projects_remove", owner, { org, project })
+        try expectStatus(try env.stack.fetchControl(receipt.href, { headers }), 409, "inactive project")
+        const restored = try env.apiTool("projects_restore", `session:${owner}`, { org, project })
+        try expectStatus(restored, 200, "j13 projects_restore")
+        try env.stack.advanceClock(11 * 60 * 1000)
+        try expectStatus(try env.stack.fetchControl(receipt.href, { headers }), 410, "expired grant")
 
-      try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
-      try env.stack.advanceClock(31 * dayMs)
-      const orgRead = try env.apiTool("identity_readOrg", `staff:${owner}`, { org, key: owner })
-      try expectStatus(orgRead, 200, "j13 identity_readOrg")
-      const orgFinal = try env.readMachineState<{ readonly phase: string }>(
-        { kind: "org", org },
-        "identity",
-        owner as unknown as InstanceKey,
-      )
-      try same(orgFinal?.phase, "Purged")
+        try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
+        const reopened = try env.apiTool("identity_restore", `session:${owner}`, { org, key: owner })
+        try expectStatus(reopened, 200, "j13 identity_restore")
+
+        try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
+        try env.stack.advanceClock(31 * dayMs)
+        const orgRead = try env.apiTool("identity_readOrg", `staff:${owner}`, { org, key: owner })
+        try expectStatus(orgRead, 200, "j13 identity_readOrg")
+        const orgFinal = try env.readMachineState<{ readonly phase: string }>(
+          { kind: "org", org },
+          "identity",
+          owner as unknown as InstanceKey,
+        )
+        try same(orgFinal?.phase, "Purged")
+      }, Effect.sync(() => restore()))
+      try env.stack.close()
+    }
+  },
+)
+
+it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j13Cite})`, () =>
+  effect {
+    provide fullTwinLayer() {
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const signing = try Effect.try(githubApp)
+      const env = try openFullStack("j13-sync", undefined, { org, project, key: signing.privateKey })
+      const workspace = try Effect.try(() => gitWorkspace(env.dir, archivePath, repositoryCommand))
+      const { observations, restore } = try Effect.try(() => stubBoatRevision(workspace.head, {
+        accountId: "00000000000000000000000000000001", name: artifactsRepoName({ org, project }), workspace, publicKey: signing.publicKey,
+      }))
+      try ensuring(effect {
+        const owner = ids.make("PersonId")
+        try env.seatMember(org, owner, "Owner")
+        const session = "session:" + owner
+        const repo = "tidewater/exit-app"
+        try expectStatus(try env.apiTool("projects_create", session, { org, project, origin: "Prompted", name: "Sync App", prompt: "Portable app" }), 200, "create")
+        const operation = ids.make("IdemKey")
+        const connect = () => env.apiTool("projects_startMirror", session, { org, project, repo }, operation)
+        try expectStatus(try env.apiTool("projects_startMirror", session, { org, project, repo, selected: "bad" }), 409, "invalid mirror input")
+        try same(try Effect.try(workspace.mirrorExists), false)
+        observations.moveDraft = true
+        try expectStatus(try connect(), 409, "source branch moved before first sync")
+        try same(try Effect.try(workspace.mirrorExists), false)
+        observations.dropMirrorConfirmation = true
+        try expectStatus(try connect(), 409, "lost push confirmation")
+        try same(try Effect.try(workspace.mirrorMain), workspace.head)
+        try expectStatus(try env.apiTool("projects_startMirror", session, { org, project, repo: "tidewater/another" }), 409, "reserved destination")
+        try same(observations.mirrorAttempts, 2)
+        try Effect.try(workspace.changeMirror)
+        try expectStatus(try connect(), 409, "unrelated tag refuses adoption")
+        try Effect.try(workspace.repairMirror)
+        try expectStatus(try connect(), 200, "verify a previously completed push")
+        try expectStatus(try connect(), 200, "repeat the confirmed operation")
+        try same(observations.mirrorAttempts, 4)
+        const thread = ids.make("ThreadId")
+        const admit = projectAdmission({
+          read: (ref, area, key, viewer) => effect {
+            return try firstFrame((try env.stack.cells.at(ref)).watch(area, key, viewer))
+          },
+        })
+        try same(try admit({ org, project }, "infrastructure", owner, undefined, "merge"), "mirrored")
+        try expectStatus(try env.apiTool("chat_mergeThread", session, { org, project, thread }), 409, "merge on GitHub")
+        const merge = (ref: string) => effect {
+          const { change, merged } = try Effect.try(() => workspace.mergeThread(ref))
+          const deliver = (installation = 1, secret = "whsec_github_e2e") => effect {
+            const raw = JSON.stringify({
+              action: "closed", installation: { id: installation }, repository: { private: true, full_name: repo },
+              pull_request: { merged: true, base: { ref: "main" }, head: { ref, sha: change, repo: { full_name: repo } }, merge_commit_sha: merged },
+            })
+            const signature = try promise(() => hmacSha256Hex(secret, raw))
+            return try env.stack.fetchControl("/hooks/github", {
+              method: "POST", raw, headers: { "content-type": "application/json", "x-github-event": "pull_request", "x-hub-signature-256": "sha256=" + signature },
+            })
+          }
+          return { deliver, merged }
+        }
+        const first = try merge("thread/" + ids.make("ThreadId"))
+        try expectStatus(try first.deliver(1, "wrong"), 401, "unsigned merge")
+        try same((try first.deliver(2)).json, { accepted: 0 })
+        try same(try Effect.try(workspace.currentMain), workspace.head)
+        try same(env.merges.length, 0)
+        try same((try first.deliver()).json, { accepted: 1 })
+        try same(env.merges.length, 1)
+        try same(try Effect.try(workspace.currentMain), workspace.head)
+        try same(try env.processMerge(0), { acked: 1, retried: 0 })
+        try same(try Effect.try(workspace.currentMain), first.merged)
+        try same(try env.processMerge(0), { acked: 1, retried: 0 })
+        try same((try first.deliver()).json, { accepted: 1 })
+        try same(try env.processMerge(1), { acked: 1, retried: 0 })
+        const second = try merge("thread/" + ids.make("ThreadId"))
+        const local = try Effect.try(workspace.diverge)
+        try same((try second.deliver()).json, { accepted: 1 })
+        try same(try env.processMerge(2), { acked: 0, retried: 1 })
+        try same(try Effect.try(workspace.currentMain), local)
+        try expectStatus(try env.apiTool("projects_stopMirror", session, { org, project }), 200, "disconnect")
+        try same(try env.processMerge(2), { acked: 1, retried: 0 })
+        try same((try second.deliver()).json, { accepted: 0 })
+        try same(try Effect.try(workspace.currentMain), local)
+      }, Effect.sync(() => restore()))
       try env.stack.close()
     }
   },

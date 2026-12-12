@@ -9,6 +9,7 @@ import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
+import { nativeTarget } from "./native-target.ts"
 import { App } from "../src/App.tsx"
 import { clearHomeDraft, saveHomeDraft } from "../src/attachments.ts"
 import { makeHttpLists } from "../src/lists.vibe"
@@ -141,6 +142,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let expireCheckout = false
   let releaseCandidate = { revisionId: "verified-main-push", sha: "b".repeat(40), branch: 0, version: 13 }
   const releaseAsk = ids.make("AskId")
+  let packageAsk = ids.make("AskId")
+  let packageRequest: ToolRecord | undefined
+  let verifiedPackage = false
   let releaseIdem: ToolRecord["idem"]
   let assertedRelease = false
   let replaceOnAssertion = false
@@ -334,6 +338,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         },
       ],
     },
+    "project:tidewater/harbor/builds/linux": { platform: "Linux", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/builds/ios": { platform: "Ios", added: true, device: "Live", paused: false, idle: 480, keptRecordings: 1 },
     "project:tidewater/harbor/builds/android": { platform: "Android", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/builds/macos": { platform: "MacOs", added: true, device: "Live", paused: false, idle: 0, keptRecordings: 0 },
@@ -507,7 +512,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
               releaseStatus = undefined
               releaseCandidate = { revisionId: "new-main-push", sha: "c".repeat(40), branch: 0, version: 14 }
             }
-          } else if (ask === deletionAsk && deletionIdem !== undefined) deletionApproved = true
+          } else if (ask === packageAsk && packageRequest?.idem !== undefined) verifiedPackage = true
+          else if (ask === deletionAsk && deletionIdem !== undefined) deletionApproved = true
           else if (ask === closeAsk && closeIdem !== undefined) closeApproved = true
           else if (ask === checkoutAsk && checkoutIdem !== undefined) approvedCheckout = true
           else return writeJson(req, res, 403, { error: "no approval" })
@@ -723,6 +729,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           publish(`org:${organizationId}/identity/mara`, { ...value, name: organization?.name, role })
           return writeJson(req, res, 200, { kind: "done", seq, value })
         }
+        if (tool === "projects_exportProject") {
+          const value = { sha: "a".repeat(40), digest: "b".repeat(64), size: 2048, expires: Date.now() + 600_000, filename: "harbor-export.tar.gz", href: "/api/v1/git/archive?grant=two" }
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value })
+        }
         if (tool === "builds_readTarget") {
           const { org, project, key, target } = body
           if (typeof org !== "string" || typeof project !== "string" || typeof key !== "string" || typeof target !== "string") {
@@ -730,7 +740,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           }
           const state = scenes[`project:${org}/${project}/builds/${key}`]
           const metadata = { org, project, key, ...devices.get(key) }
-          return writeJson(req, res, 200, { kind: "done", seq, value: { state, metadata, platform: target, deviceAvailable: key !== "android" } })
+          return writeJson(req, res, 200, { kind: "done", seq, value: { ...nativeTarget(key, target, state, metadata), deviceAvailable: key !== "android" } })
         }
 
         if (options.checkoutOrg && tool === "hosting_readHosting" && body.org === options.checkoutOrg && body.project === domainProject) {
@@ -844,6 +854,20 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         }
 
         if (options.stepUpTools?.has(tool)) {
+          if (tool === "builds_submitForReview" || tool === "builds_publishDownload") {
+            if (!ask) {
+              packageAsk = ids.make("AskId")
+              packageRequest = { tool, input: body, idem }
+              verifiedPackage = false
+              return writeJson(req, res, 403, { kind: "refused", why: { kind: "NeedsBrowser", url: `/approve/${packageAsk}` } })
+            }
+            if (verifiedPackage && ask === packageAsk && packageRequest?.tool === tool && idem === packageRequest.idem &&
+                JSON.stringify(body) === JSON.stringify(packageRequest.input)) {
+              verifiedPackage = false
+              return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: {} })
+            }
+            return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
+          }
           return writeJson(req, res, 403, { kind: "refused", why: { kind: "NeedsBrowser", url: "/approve/ask-cap" } })
         }
 
@@ -1537,11 +1561,20 @@ it(`Journey 5 — A limit hits: live SSE window fills to 100%, Vendor Terms matr
   await billingRole.close()
 }, journeyTimeout)
 
-it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/PWA targets, checklists, TestFlight, hosted device session idle timer, and desktop release (spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
-  const page = await mountLoopback("/tidewater/harbor/ship/ios")
+it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA targets, checklists, TestFlight, hosted device session idle timer, and desktop release (spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
+  const page = await mountLoopback("/tidewater/harbor/ship/ios", { stepUpTools: new Set(["builds_submitForReview", "builds_publishDownload"]) })
+  const approve = async (tool: string) => {
+    const request = await vi.waitFor(() => page.srv.toolCalls.filter((row) => row.tool === tool).at(-1) ?? assert.fail("Missing package approval"))
+    assert.isUndefined(request.ask)
+    await clickButton("Approve with passkey")
+    const approved = await vi.waitFor(() => page.srv.toolCalls.find((row) => row.tool === tool && row.idem === request.idem && row.ask) ?? assert.fail("Missing approved package"))
+    assert.deepStrictEqual(approved, { ...request, ask: approved.ask })
+    assert.deepStrictEqual(page.stepUps, [])
+  }
   await page.shows("Reused from your organization")
   await page.shows("Demo account missing (Guideline 2.1)")
   await page.shows("Idle 8m of 10m")
+  assert.isNotNull(document.querySelector('a[href="https://devices.slop.example/preview/ios"]'))
   assert.isNotNull(document.querySelector('a[href="https://r2.slop.example/rec-1.mp4"]'))
   const project = { org: "tidewater", project: "harbor" }
   const stops = () => page.srv.toolCalls.filter((c) => c.tool === "builds_endRun").map((c) => c.input)
@@ -1563,12 +1596,30 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/PWA targets, che
   await page.shows("Build this target before starting a device test")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try on Android"))
   await clickButton("Submit to Google Play")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_submitForReview")))
+  await vi.waitFor(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "builds_submitForReview")?.input,
+    { ...project, key: "android", platform: "Android", build: 3, revision: "3".repeat(40), version: "1.0.3", appId: "com.tidewater.harbor", sha256: "c".repeat(64), track: "GooglePlay" }))
+  await approve("builds_submitForReview")
 
+  const stale = "b".repeat(40)
+  act(() => navigate("/tidewater/harbor/ship/android?revision=" + stale))
+  await page.shows("Review current Android build")
   await clickButton("macOS")
+  await page.shows("Review current macOS build")
+  assert.strictEqual(new URLSearchParams(window.location.search).get("revision"), stale)
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Release download"))
+  const current = document.querySelector<HTMLAnchorElement>('main a[href="/tidewater/harbor/ship/macos"]') ?? assert.fail("Missing current Mac release")
+  act(() => current.click())
   await page.shows("https://releases.slop.example/harbor/macos/latest.json")
   await clickButton("Release download")
   await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_publishDownload")))
+  await approve("builds_publishDownload")
+
+  await clickButton("Linux")
+  await page.shows("Submit to Snap Store")
+  await clickButton("Submit to Snap candidate")
+  await vi.waitFor(() => assert.deepStrictEqual(page.srv.toolCalls.filter((c) => c.tool === "builds_submitForReview").at(-1)?.input,
+    { ...project, key: "linux", platform: "Linux", build: 3, revision: "3".repeat(40), version: "1.0.3", appId: "com.tidewater.harbor", sha256: "c".repeat(64), track: "SnapCandidate" }))
+  await approve("builds_submitForReview")
 
   await clickButton("Windows")
   await page.shows("https://releases.slop.example/harbor/windows/latest.json")
@@ -1602,13 +1653,12 @@ it(`Journey 7 — Out and about: notification channels, approval policy, HTTP 40
     value: { get: fakePasskeyAssertion },
   })
   try {
-    const page = await mountLoopback("/account/notifications", { stepUpTools: new Set(["builds_publishDownload"]) })
+    const page = await mountLoopback("/account/notifications", { stepUpTools: new Set(["approvals_setSpendLimit"]) })
     await page.shows("K7M-4QD")
     await clickButton("Approvals")
     await page.shows("Production deploys")
 
-    act(() => navigate("/tidewater/harbor/ship/macos"))
-    await clickButton("Release download")
+    await clickButton("Save")
     await vi.waitFor(() => assert.deepStrictEqual(page.stepUps, ["/approve/ask-cap"]))
     await page.lands("/approve/ask-cap")
     await page.shows("Raise the Fieldnotes cap from $5 to $20")
@@ -2058,9 +2108,10 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   const page = await mountLoopback("/tidewater/harbor/settings/code", { projectListReady: projectList.promise })
   try {
     await page.shows("git clone https://slop.example/tidewater/harbor.git")
-    await clickButton("Export")
+    await clickButton("Export source")
     await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "projects_exportProject")))
     await page.shows("harbor-export.tar.gz")
+    assert.equal(document.querySelector("a[download]")?.getAttribute("href"), "/api/v1/git/archive?grant=two")
     assert.notInclude(page.text(), "Fieldnotes")
   } finally {
     projectList.resolve()
@@ -2316,8 +2367,10 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   assert.notInclude(page.text(), "Deploy to production")
 
   await clickButton("Roll back")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "hosting_rollBack")))
-  await page.shows("Rolled back to v11")
+  await vi.waitFor(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "hosting_rollBack")?.input,
+    { org: "tidewater", project: "harbor", version: 11, current: 13 }))
+  await page.shows("Requested v11. Customer data stays unchanged.")
+  assert.notInclude(page.text(), "Rolled back to v11")
 
   page.srv.enableDomains()
   await clickButton("Refresh")

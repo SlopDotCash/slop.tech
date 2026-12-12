@@ -1,0 +1,204 @@
+// spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Wire and tool bindings for projects"
+import { assert, it } from "@effect/vitest"
+import { Clock, ProviderInputs, ids, openRepo, repoName } from "@vc/kit"
+import type { CellRef, InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import { fullTwinLayer, inCells, sendHttp, toWebHeaders } from "@vc/harness"
+import {
+  ProjectsProvider,
+  hmacSha256Hex,
+  makeProjectsProviderLayer,
+  projects,
+} from "../src/index.ts"
+import type { Project } from "../gen/projects.effect.vibe"
+import { driver as projectsDriver } from "./drivers/projects.ts"
+import { memberActing, staffActing } from "./helpers.auth.ts"
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const startPrompt = `spec/projects/index.md, "Story: Start a project from a prompt"`
+const keepWork = `spec/projects/index.md, "Story: Keep my work mine"`
+const wireProjects = `spec/projects/index.md, "Story: Wire and tool bindings for projects"`
+
+effect function readProject(
+  cells: Effect.Success<ReturnType<typeof inCells>>,
+  ref: CellRef,
+  key: string,
+) {
+  const runtime = try cells.at(ref)
+  const frames = try (runtime.watch("projects", key as InstanceKey, staffActing()) |> Stream.take(%, 1) |> Stream.runCollect(%))
+  return frames[0]!.state as Project
+}
+
+it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 steps via Artifacts/R2/Cloudflare, renames, soft-deletes, restores within 30d, and purges after 30d (${startPrompt}; ${keepWork}; ${wireProjects})`, () =>
+  effect {
+    const accountId = "0123456789abcdef0123456789abcdef"
+    const cells = try inCells([projects], {
+      schedule: "eager",
+      namespace: `proj-full-${ids.make("IdemKey")}`,
+      secrets: {
+        CLOUDFLARE_ACCOUNT_ID: accountId,
+        ARTIFACTS_NAMESPACE: "vibecloud",
+        CACHE_BUCKET: "vc-cache",
+      },
+    })
+    try ensuring(effect {
+      const artToken = "cf_art_test_token"
+      const artTokenRes = try Effect.tryPromise(() =>
+        sendHttp("POST", `${cells.endpoints.artifacts}/__control/tokens`, {
+          body: { token: artToken, accounts: [accountId] },
+        }),
+      )
+      try Effect.try(() => assert.strictEqual(artTokenRes.status, 200))
+
+      const bucketCache = try Effect.tryPromise(() =>
+        sendHttp("POST", `${cells.endpoints.r2}/__control/buckets`, {
+          body: { name: "vc-cache", account: accountId },
+        }),
+      )
+      try Effect.try(() => assert.strictEqual(bucketCache.status, 200))
+
+      const providerLayer = try Effect.try(() =>
+        makeProjectsProviderLayer(
+          {
+            CLOUDFLARE_ACCOUNT_ID: accountId,
+            ARTIFACTS_API_TOKEN: artToken,
+            ARTIFACTS_NAMESPACE: "vibecloud",
+            CACHE_BUCKET: "vc-cache",
+          },
+          cells.endpoints,
+        ),
+      )
+
+      const demo = { org: ids.make("OrgId"), project: ids.make("ProjectId") }
+      try (ProjectsProvider.use((p) => p.createArtifactsRepo(demo)) |> Effect.provide(%, providerLayer))
+      const opened = try Effect.tryPromise(() => openRepo({ apiUrl: cells.endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: artToken }, demo, "read"))
+      try Effect.try(() => assert.include(opened.remote, repoName(demo)))
+
+      const org: OrgId = ids.make("OrgId")
+      const project: ProjectId = ids.make("ProjectId")
+      const ref: CellRef = { kind: "project", org, project }
+      const ownerPerson = ids.make("PersonId")
+      const owner = memberActing(org, "Owner", ownerPerson)
+      const editor = memberActing(org, "Editor")
+
+      const readRes = try cells.transport(editor).tool("projects_readProject", { org, project }, ids.make("IdemKey"))
+      try Effect.try(() => assert.strictEqual(readRes.kind, "done"))
+
+      const created = try cells.transport(owner).tool(
+        "projects_create",
+        { org, project, origin: "Prompted", name: "Recipes", prompt: "Build a recipe box app" },
+        ids.make("IdemKey"),
+      )
+      try Effect.try(() => assert.strictEqual(created.kind, "done"))
+
+      const afterCreate = try readProject(cells, ref, project)
+      try Effect.try(() => {
+        assert.strictEqual(afterCreate.fromPrompt, true)
+        assert.isAtLeast(afterCreate.provisioned, 0)
+      })
+
+      const pCells = try inCells([projects], {
+        schedule: "eager",
+        namespace: `proj-step4-${ids.make("IdemKey")}`,
+        secrets: {
+          CLOUDFLARE_ACCOUNT_ID: accountId,
+          ARTIFACTS_API_TOKEN: artToken,
+          ARTIFACTS_NAMESPACE: "vibecloud",
+          CACHE_BUCKET: "vc-cache",
+        },
+      })
+      try ensuring(effect {
+        const p2: ProjectId = ids.make("ProjectId")
+        const ref2: CellRef = { kind: "project", org, project: p2 }
+        try pCells.transport(owner).tool("projects_create", { org, project: p2, origin: "Prompted", name: "Recipes" }, ids.make("IdemKey"))
+        try pCells.settle()
+        const activeProj = try readProject(pCells, ref2, p2)
+        try Effect.try(() => {
+          assert.strictEqual(activeProj.phase, "Active")
+          assert.strictEqual(activeProj.provisioned, 4)
+        })
+
+        try pCells.transport(editor).tool("projects_rename", { org, project: p2, newName: "Recipe box" }, ids.make("IdemKey"))
+        const renamed = try readProject(pCells, ref2, p2)
+        try Effect.try(() => assert.strictEqual(renamed.name, "Recipe box"))
+
+        const editorRemoved = try (pCells.transport(editor).tool("projects_remove", { org, project: p2 }, ids.make("IdemKey")) |> Effect.flip(%))
+        try Effect.try(() => assert.deepStrictEqual(editorRemoved, { kind: "NotPermitted", needs: "DeleteProject" }))
+
+        const removed = try pCells.transport(owner).tool("projects_remove", { org, project: p2 }, ids.make("IdemKey"))
+        try Effect.try(() => assert.strictEqual(removed.kind, "done"))
+        const deletedProj = try readProject(pCells, ref2, p2)
+        try Effect.try(() => assert.strictEqual(deletedProj.phase, "Deleted"))
+
+        try pCells.advance(10 * DAY_MS)
+        const restored = try pCells.transport(owner).tool("projects_restore", { org, project: p2 }, ids.make("IdemKey"))
+        try Effect.try(() => assert.strictEqual(restored.kind, "done"))
+        const restoredProj = try readProject(pCells, ref2, p2)
+        try Effect.try(() => assert.strictEqual(restoredProj.phase, "Active"))
+
+        try pCells.transport(owner).tool("projects_remove", { org, project: p2 }, ids.make("IdemKey"))
+        try pCells.advance(30 * DAY_MS)
+        const purged = try readProject(pCells, ref2, p2)
+        try Effect.try(() => {
+          assert.strictEqual(purged.phase, "Purged")
+          assert.strictEqual(purged.provisioned, 0)
+        })
+      }, pCells.close())
+    }, cells.close())
+  } |> Effect.provide(%, fullTwinLayer(["artifacts", "r2", "cloudflare", "clock"])),
+)
+
+it.live(`Keep my work mine & Wire bindings: verifies Artifacts HMAC webhooks and the conformance driver (${keepWork}; ${wireProjects})`, () =>
+  effect {
+    const cells = try inCells([projects], { schedule: "manual", namespace: `proj-hooks-${ids.make("IdemKey")}` })
+    try ensuring(effect {
+      const org: OrgId = ids.make("OrgId")
+      const project: ProjectId = ids.make("ProjectId")
+
+      const artBody = JSON.stringify({ org, project, repository: { name: "demo" }, data: { ref: "refs/heads/main", after: "abc123" } })
+      const nowSec = Math.floor((try cells.clock.now) / 1000)
+      const artTs = String(nowSec)
+      const staleTs = String(nowSec - 301)
+      const artSecret = "whsec_live_artifacts_test"
+      const webhookInputs = { secrets: { ARTIFACTS_WEBHOOK_SECRET: artSecret }, endpoints: cells.endpoints }
+      const artSig = try Effect.tryPromise(() => hmacSha256Hex(artSecret, `${artTs}.${artBody}`))
+      const artStaleSig = try Effect.tryPromise(() => hmacSha256Hex(artSecret, `${staleTs}.${artBody}`))
+      const artBad = try (
+        cells.receiveWebhook("artifacts", try Effect.try(() => toWebHeaders({ "x-artifacts-signature": `t=${artTs},v1=deadbeef` })), artBody)
+          |> Effect.provideService(%, ProviderInputs, webhookInputs)
+          |> Effect.provideService(%, Clock, cells.clock)
+      )
+      const artFailClosed = try cells.receiveWebhook("artifacts", try Effect.try(() => toWebHeaders({ "x-artifacts-signature": `t=${artTs},v1=${artSig}` })), artBody)
+      const artStale = try (
+        cells.receiveWebhook("artifacts", try Effect.try(() => toWebHeaders({ "x-artifacts-signature": `t=${staleTs},v1=${artStaleSig}` })), artBody)
+          |> Effect.provideService(%, ProviderInputs, webhookInputs)
+          |> Effect.provideService(%, Clock, cells.clock)
+      )
+      const artGood = try (
+        cells.receiveWebhook("artifacts", try Effect.try(() => toWebHeaders({ "x-artifacts-signature": `t=${artTs},v1=${artSig}` })), artBody)
+          |> Effect.provideService(%, ProviderInputs, webhookInputs)
+          |> Effect.provideService(%, Clock, cells.clock)
+      )
+
+      try Effect.try(() => {
+        assert.strictEqual(artBad.status, 401)
+        assert.strictEqual(artFailClosed.status, 401)
+        assert.strictEqual(artStale.status, 401)
+        assert.strictEqual(artGood.status, 200)
+      })
+
+      try Effect.tryPromise(() => Promise.resolve(projectsDriver.reset()))
+      const d1 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "create", origin: "Prompted", name: "Recipes" }, "Owner")))
+      const d2 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
+      const d3 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
+      const d4 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
+      const d5 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
+      const d6 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "startWork" }, "Editor")))
+      const observed = try Effect.tryPromise(() => Promise.resolve(projectsDriver.observe("p1")))
+      try Effect.try(() => {
+        assert.deepStrictEqual([d1, d2, d3, d4, d5, d6], Array(6).fill("accepted"))
+        assert.strictEqual(observed.phase, "Active")
+        assert.deepStrictEqual([observed.fromPrompt, observed.name], [true, "Recipes"])
+      })
+    }, cells.close())
+  } |> Effect.provide(%, fullTwinLayer(["artifacts", "r2", "cloudflare", "clock"])),
+)
