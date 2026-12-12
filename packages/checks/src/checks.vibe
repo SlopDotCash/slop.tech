@@ -602,6 +602,15 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
   },
 }
 
+effect function completeRevision(key: InstanceKey, result: unknown) {
+  const current = try currentRevision(key)
+  const report = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
+  if (Option.isNone(current) || Option.isNone(report) || !sameRevision(current.value, report.value.source)) {
+    return { kind: "stale" as const }
+  }
+  return { kind: "accepted" as const, detail: report.value }
+}
+
 const openFailureJob: Job<ChecksEvent, Run> = {
   name: "checks_open_failure",
   when: (accepted: Run, event: ChecksEvent) =>
@@ -611,7 +620,9 @@ const openFailureJob: Job<ChecksEvent, Run> = {
     input: Option.getOrNull(Schema.decodeUnknownOption(RevisionChecksSchema)(detail)),
   }),
   perform: (_key, _run, _idem, { input }) => Effect.succeed({ events: [{ type: "openInThread" as const }], result: input }),
-  complete: (_key, _input, result) => Effect.succeed({ kind: "accepted" as const, detail: result }),
+  complete: (key, _input, result) => result === null
+    ? Effect.succeed({ kind: "accepted" as const, detail: result })
+    : completeRevision(key, result),
 }
 
 const collectLeasedChecks: Job<ChecksEvent, Run> = {
@@ -633,14 +644,7 @@ const collectLeasedChecks: Job<ChecksEvent, Run> = {
     }
     return { events, result: report }
   },
-  complete: (key, _input, result) => effect {
-    const current = try currentRevision(key)
-    const report = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
-    if (Option.isNone(current) || Option.isNone(report) || !sameRevision(current.value, report.value.source)) {
-      return { kind: "stale" as const }
-    }
-    return { kind: "accepted" as const, detail: report.value }
-  },
+  complete: (key, _input, result) => completeRevision(key, result),
 }
 
 const checksHost = host<Run, ChecksEvent, unknown, Run, unknown, ChecksRunner>(checksMachine, {

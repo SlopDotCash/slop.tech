@@ -59,6 +59,7 @@ export function stubBoatRevision(
     tokens: unknown[];
     failNextCommand: boolean;
     typeError?: string;
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source";
   } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false };
   const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
   let onCheck = duringFirstCheck;
@@ -125,7 +126,16 @@ export function stubBoatRevision(
           .map((stage) => stage === "types" && !ok ? { stage, ok, summary: observations.typeError } : { stage, ok: true });
         const stderr = ["generation", "simulation", "types", "proof", "tests", "explore"]
           .map((phase) => `  ${phase} 0.05s`).join("\n");
+        if (observations.failure === "invalidReport") {
+          return Response.json({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: stderr + "\nTS2307" });
+        }
         return Response.json({ success: ok, exitCode: ok ? 0 : 1, stdout: JSON.stringify({ ok, results }), stderr });
+      }
+      if (command.command.includes("SLOP_PACK") && observations.failure) {
+        if (observations.failure === "transport") return Response.json({ error: "refused" }, { status: 403 });
+        return Response.json({
+          success: false, exitCode: 1, timedOut: observations.failure === "timeout", egressBlocked: observations.failure === "network",
+        });
       }
       return Response.json({ success: true, exitCode: 0 });
     }

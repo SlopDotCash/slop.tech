@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"
-import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
+import { BoatProvider, makeBoatProviderLayer, type BoatCommandResult } from "@vc/containers"
 import type { Endpoints, SourceRevision } from "@vc/kit"
 import type { BuiltRevision } from "@vc/hosting"
 import { assetLimits, assetPath, downloadManifest, InvalidManifest } from "./revision.platform.ts"
@@ -14,9 +14,22 @@ export interface RevisionBuildConfig {
   readonly apiKey: string
 }
 
-export error RevisionBuildFailed { readonly retryable: boolean; readonly stage: "sandbox" | "checkout" | "build" | "artifact" }
+export error RevisionBuildFailed {
+  readonly retryable: boolean
+  readonly stage: "sandbox" | "checkout" | "build" | "artifact"
+  readonly issue?: "network" | "timeout" | "invalidReport"
+}
+
+export function commandIssue(command: BoatCommandResult): "network" | "timeout" | "invalidReport" | undefined {
+  if (command.timedOut) return "timeout"
+  if (command.egressBlocked || command.blockedHost) return "network"
+  if (command.refusalReason || command.exitCode === null || !Number.isSafeInteger(command.exitCode) ||
+      command.exitCode < 0 || command.exitCode >= 126 || command.success !== (command.exitCode === 0)) return "invalidReport"
+  return undefined
+}
 
 const manifestPath = "/tmp/slop-dist.bin"
+const artifactFailure = 65
 const sourcePath = ".slop-source"
 export const revisionSeconds = {
   ready: 60, bootstrap: 180, checkout: 90, restore: 600, generate: 480, verify: 600,
@@ -91,7 +104,7 @@ export const prepareWorkspace = [
 
 const webBuildCommand = [
   "if test -f apps/app/package.json; then",
-  "  rm -rf -- apps/app/dist",
+  `  rm -rf -- apps/app/dist || exit ${artifactFailure}`,
   '  if node -e \'process.exit(typeof require("./apps/app/package.json").scripts?.["build:web"] === "string" ? 0 : 1)\'; then',
   "    pnpm --dir apps/app run build:web",
   "    if test -f apps/app/dist/web/index.html; then export SLOP_DIST=apps/app/dist/web; else export SLOP_DIST=apps/app/dist; fi",
@@ -100,7 +113,7 @@ const webBuildCommand = [
   "    export SLOP_DIST=apps/app/dist",
   "  fi",
   "else",
-  "  rm -rf -- dist",
+  `  rm -rf -- dist || exit ${artifactFailure}`,
   "  pnpm build",
   "  export SLOP_DIST=dist",
   "fi",
@@ -149,14 +162,17 @@ SLOP_PACK`
 }
 
 function buildCommand(restored: boolean): string {
+  const unchanged = `git diff --quiet HEAD || exit ${artifactFailure}`
   return [
     "set -eu",
     revisionEnvironment,
-    restored ? "git diff --quiet HEAD" : [restoreDependencies, "pnpm --if-present run gen", prepareWorkspace].join("\n"),
+    restored ? unchanged : [restoreDependencies, "pnpm --if-present run gen", prepareWorkspace].join("\n"),
     webBuildCommand,
-    "git diff --quiet HEAD",
-    `rm -f -- ${manifestPath}`,
+    unchanged,
+    `rm -f -- ${manifestPath} || exit ${artifactFailure}`,
+    "(",
     packCommand(manifestPath),
+    `) || exit ${artifactFailure}`,
   ].join("\n")
 }
 
@@ -192,8 +208,10 @@ export effect function buildRevisionInSandbox(
   const boat = try BoatProvider
   const command = buildCommand(restored)
   const built = try (boat.execCommand({ sandboxId, command, cwd: sourcePath, timeoutSeconds: revisionSeconds.build })
-    |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "build" })))
-  if (!built.success || built.exitCode !== 0) throw new RevisionBuildFailed({ retryable: built.timedOut, stage: "build" })
+    |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
+  const issue = commandIssue(built)
+  if (issue) throw new RevisionBuildFailed({ retryable: built.timedOut, stage: "build", issue })
+  if (!built.success) throw new RevisionBuildFailed({ retryable: false, stage: built.exitCode === artifactFailure ? "artifact" : "build" })
   const assets = try Effect.tryPromise({
     try: () => downloadManifest({ apiUrl: config.endpoints.boat, apiKey: config.apiKey }, sandboxId, manifestPath, revision.sha),
     catch: (error) => new RevisionBuildFailed({ retryable: !(error instanceof InvalidManifest), stage: "artifact" }),
