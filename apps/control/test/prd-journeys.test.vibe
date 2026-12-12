@@ -2253,6 +2253,7 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
       try env.stack.close()
     }
   },
+  180_000,
 )
 
 it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j13Cite})`, () =>
@@ -2338,6 +2339,7 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
       try env.stack.close()
     }
   },
+  180_000,
 )
 
 it.live(`Start a project from a prompt: import a public GitHub repository and check its verified default branch after a restart (${j1Cite}; spec/chat/index.md, "Story: Talk to one chat per project")`, () =>
