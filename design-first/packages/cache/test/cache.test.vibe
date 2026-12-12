@@ -1,9 +1,10 @@
 // spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses"; spec/cache/index.md, "Story: Wire and tool bindings for cache"
 import { assert, it } from "@effect/vitest"
+import { generateKeyPairSync, sign } from "node:crypto"
 import { ids } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp } from "@vc/harness"
-import { box, cache, CacheR2, createBoxCache, makeCacheR2Layer } from "../src/index.ts"
+import { box, cache, CacheR2, canonicalManifestPayload, createBoxCache, makeCacheR2Layer } from "../src/index.ts"
 import type { Entry } from "../gen/cache.effect.vibe"
 import { driver as cacheDriver } from "./drivers/cache.ts"
 import { memberActing, platformActing, runActing, staffActing } from "./helpers.auth.ts"
@@ -139,18 +140,23 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, accepts checks
       )
       try Effect.try(() => assert.strictEqual(createBucketRes.status, 200))
 
-      const r2Layer = try Effect.try(() => makeCacheR2Layer({ CACHE_BUCKET: "vc-cache" }, cells.endpoints))
+      const keys = try Effect.try(() => generateKeyPairSync("ed25519"))
+      const r2Layer = try Effect.try(() => makeCacheR2Layer({
+        CACHE_BUCKET: "vc-cache", CACHE_TRUSTED_PUBLIC_KEY: keys.publicKey.export({ format: "jwk" }).x ?? "",
+      }, cells.endpoints))
       const payload = try Effect.try(() => new TextEncoder().encode("compiled-artifact-bytes"))
-      const uploaded = try (CacheR2.use((r2) => r2.put({
-        namespace: org,
-        kind: "BuildOutput",
-        hash: "build-ttl",
-        bytes: payload,
-        writer: "TrustedRun",
-      })) |> Effect.provide(%, r2Layer))
+      const entry = { namespace: org, kind: "BuildOutput", hash: "build-ttl", writer: "TrustedRun" }
+      const uploaded = try (CacheR2.use((r2) => r2.put({ ...entry, bytes: payload })) |> Effect.provide(%, r2Layer))
       try Effect.try(() => assert.strictEqual(uploaded.sizeBytes, payload.byteLength))
 
-      const fetched = try (CacheR2.use((r2) => r2.get(org, "BuildOutput", "build-ttl", uploaded.sha256)) |> Effect.provide(%, r2Layer))
+      const read = Effect.provide(CacheR2.use((r2) => r2.get(org, entry.kind, entry.hash, uploaded.sha256)), r2Layer)
+      const unsigned = try read
+      try Effect.try(() => assert.strictEqual(unsigned?.trusted, false))
+      const manifestSignature = try Effect.try(() => sign(null, Buffer.from(canonicalManifestPayload({
+        ...entry, sha256: uploaded.sha256, sizeBytes: payload.byteLength, signedAt: 0,
+      })), keys.privateKey).toString("base64url"))
+      try (CacheR2.use((r2) => r2.put({ ...entry, bytes: payload, manifestSignature })) |> Effect.provide(%, r2Layer))
+      const fetched = try read
       try Effect.try(() => {
         assert.isDefined(fetched)
         assert.strictEqual(fetched!.sha256, uploaded.sha256)
@@ -163,7 +169,10 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, accepts checks
         ids.make("IdemKey"),
       )
 
-      try cells.advance(14 * DAY_MS)
+      for (let half = 0; half < 27; half++) try cells.advance(DAY_MS / 2)
+      const nearly = try readEntry(cells, orgRef, uploaded.key)
+      try Effect.try(() => assert.deepStrictEqual([nearly.phase, nearly.unused], ["Cached", 13]))
+      try cells.advance(DAY_MS / 2)
       try cells.settle()
       const expired = try readEntry(cells, orgRef, uploaded.key)
       try Effect.try(() => {
