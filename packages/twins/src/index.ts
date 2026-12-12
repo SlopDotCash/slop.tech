@@ -28,3 +28,4 @@ export const startTwins = (which: ReadonlyArray<TwinName> = twinNames, port?: nu
 export { DEFAULT_NAMESPACE, NAMESPACE_COOKIE, NAMESPACE_HEADER, Twins } from "./server.vibe";
 export type { Call, FaultRule, FaultRuleInput, RecordedRequest, RequestLogFilter } from "./server.vibe";
 export type { Controls, Running, Twin } from "./twin.vibe";
+export { r2TwinKeys, r2TwinSecrets } from "./r2.vibe";

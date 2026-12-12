@@ -9,7 +9,7 @@ import { appCheckScript } from "@vc/checks"
 import { fullTwinLayer, inCells, memorySql, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { initial as orgInitial } from "@vc/identity"
 import { CallRecords, makeCallRecords } from "@vc/models"
-import { DEFAULT_NAMESPACE, Twins } from "@vc/twins"
+import { DEFAULT_NAMESPACE, Twins, r2TwinSecrets } from "@vc/twins"
 import { memberOf } from "./session.auth.vibe"
 
 import {
@@ -638,7 +638,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
         GATEWAY_BUILD_KEY: "inf_twin_build",
         CALLS_BUCKET: "vc-calls",
         R2_CACHE_BUCKET: "vibecloud-cache",
-        R2_API_TOKEN: "",
+        ...r2TwinSecrets,
         ARTIFACTS_API_TOKEN: artifactsToken,
         CLOUDFLARE_ACCOUNT_ID: accountId,
         ARTIFACTS_NAMESPACE: "vibecloud",

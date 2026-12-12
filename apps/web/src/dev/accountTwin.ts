@@ -102,10 +102,12 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     const a = accountOf(who.id)
     const plan = text(input.plan)
     if (tool === "billing_readAccount") return { value: viewOf(a), seq: 0 }
-    if (tool === "billing_startCheckout" && isPaidPlan(plan) && canStartCheckout(a, plan, "Person")) {
-      setAccount(who.id, startCheckout(a, plan, "Person"))
+    const back = text(input.back)
+    if (tool === "billing_startCheckout" && isPaidPlan(plan) && canStartCheckout(a, plan, back, "Person")) {
+      const started = startCheckout(a, plan, back, "Person")
+      setAccount(who.id, started)
       const session = `cs_${ids.make("IdemKey").slice(-12)}`
-      later(() => setAccount(who.id, opened(accountOf(who.id), session, `http://slop.localhost/__stripe/checkout/${session}`, "Platform")))
+      later(() => setAccount(who.id, opened(accountOf(who.id), session, `http://slop.localhost/__stripe/checkout/${session}`, started.session, "Platform")))
       return { value: viewOf(accountOf(who.id)), seq: next() }
     }
     if (tool === "billing_cancelPlan" && canCancelPlan(a, "Person")) {
@@ -132,7 +134,7 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       const sub = `sub_${ids.make("IdemKey").slice(-12)}`
       const customer = `cus_${id.slice(-12)}`
       if (canSubscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe")) setAccount(id, subscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe"))
-      return "/plan?checkout=done"
+      return `${a.back === "" ? "/plan" : a.back}?checkout=done`
     }
     return url.startsWith("http://slop.localhost/__stripe/portal/") ? "/plan" : url
   }

@@ -51,11 +51,11 @@ function Dot({ label }: { readonly label: string }) {
   return <span role="img" aria-label={label} className="size-2 shrink-0 rounded-full bg-primary" />
 }
 
-function Short({ work, account }: { readonly work: Work; readonly account: Account }) {
+function Short({ project, work, account }: { readonly project: string; readonly work: Work; readonly account: Account }) {
   return (
     <p className="text-sm text-muted-foreground">
       {`Needs ${usesSaid(costOf(work, "Large"))}. You have ${leftSaid(callsLeft(account))}. `}
-      <Link to={to.place("pricing")}>See plans</Link>
+      <Link to={to.plansFrom(project)}>See plans</Link>
     </p>
   )
 }
@@ -76,7 +76,7 @@ export function PrimaryAction({ place, view, account, shown, onOpen }: { readonl
   const primary = primaryNow(view)
   if (primary === "NoAction" || (primary === "CreateTheApp" && (shown?.view.doc.screens.length ?? 0) === 0)) return null
   const dot = dotOn(primary) ? <Dot label="Something new to do" /> : null
-  if (account !== undefined && seePlansFor(account, primary)) return <Button asChild size="sm"><Link to={to.place("pricing")}>See plans</Link></Button>
+  if (account !== undefined && seePlansFor(account, primary)) return <Button asChild size="sm"><Link to={to.plansFrom(place.project)}>See plans</Link></Button>
   if (primary === "OpenTheApp") return <Button asChild size="sm" variant="outline"><a href={`https://${addressesOf(view).answers}`} target="_blank" rel="noreferrer"><Icon name="arrow" />Open app</a></Button>
   if (primary === "BuildingIt") return <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "app")}>{primarySaid.BuildingIt}</Link></Button>
   const filled = primary === "PublishIt" || (account !== undefined && heldFor(account, primary))
@@ -401,12 +401,12 @@ export function AppPane({ place, view, failed, shown, account, canEdit, gate, on
             {!canEdit ? null : account !== undefined && seePlansFor(account, "CreateTheApp") ? (
               <div className="flex flex-col gap-2">
                 <p>App builds come with the paid plans. Your design and stories stay yours to keep working on.</p>
-                <div><Button asChild size="lg"><Link to={to.place("pricing")}>See plans</Link></Button></div>
+                <div><Button asChild size="lg"><Link to={to.plansFrom(place.project)}>See plans</Link></Button></div>
               </div>
             ) : (
               <div className="flex flex-col gap-2">
                 <div><Button size="lg" variant={account !== undefined && heldFor(account, "CreateTheApp") ? "primary" : "outline"} disabled={account === undefined || !heldFor(account, "CreateTheApp")} onClick={() => onOpen("create")}>{costSaid("CreateApp")}</Button></div>
-                {account !== undefined && !heldFor(account, "CreateTheApp") ? <Short work="CreateApp" account={account} /> : null}
+                {account !== undefined && !heldFor(account, "CreateTheApp") ? <Short project={place.project} work="CreateApp" account={account} /> : null}
               </div>
             )}
           </section>
@@ -498,7 +498,7 @@ export function AppDialogs({ place, view, shown, account, viewer, name, open, on
           <>
             {held === "" ? null : <p className="text-sm text-muted-foreground">{`${held}.slop.tech is already this app's. Another address lets that one go.`}</p>}
             <p className="text-sm text-muted-foreground">It is built from your design and stories as they are now. The calls are set aside while it builds and used only when the preview is ready.</p>
-            {account !== undefined && !granted ? <Short work="CreateApp" account={account} /> : null}
+            {account !== undefined && !granted ? <Short project={place.project} work="CreateApp" account={account} /> : null}
           </>
         )}
         runtime={place.runtime}
@@ -560,7 +560,7 @@ function UpdateApp({ place, view, account, viewer, onClose, onDone }: { readonly
             </div>
           ) : <p>The design went back to an earlier version than the app was built from.</p>}
           <p className="text-sm text-muted-foreground">Helpers build only what changed, then check it. Your published app stays as it is until you publish.</p>
-          {account !== undefined && !held ? <Short work="UpdateApp" account={account} /> : null}
+          {account !== undefined && !held ? <Short project={place.project} work="UpdateApp" account={account} /> : null}
           <div className="flex justify-end gap-2">
             <DialogClose asChild><Button type="button" variant="ghost">Cancel</Button></DialogClose>
             <Button loading={busy} disabled={busy || !held} onClick={() => void go()}>{costSaid("UpdateApp")}</Button>

@@ -270,7 +270,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
           {toldOfPlans ? (
             <Alert variant="info" className="m-2">
               <span>You can view and comment. With a paid plan you can edit this project and use its chat. </span>
-              <Link to={to.place("pricing")}>See plans</Link>
+              <Link to={to.plansFrom(place.project)}>See plans</Link>
             </Alert>
           ) : null}
           {canEdit && view !== undefined ? <BuildNotice place={place} view={view} onApp={pane === "app"} onOpen={setAppDialog} /> : null}

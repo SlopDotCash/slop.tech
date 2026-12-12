@@ -4,7 +4,7 @@ import { cellName, ids, ownerOfSpace, putBundle, recordRow, runBundle, spaceOf, 
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import type { Account } from "@vc/billing"
 import { mintRunToken } from "@vc/containers"
-import { Twins, startTwins } from "@vc/twins"
+import { Twins, r2TwinKeys, r2TwinSecrets, startTwins } from "@vc/twins"
 import {
   controlSchedules,
   d1ListsStore,
@@ -922,6 +922,7 @@ effect function wholeStack(tag: string) {
     ARTIFACTS_API_TOKEN: "cf_twin_token",
     CACHE_BUCKET: bucket,
     R2_CACHE_BUCKET: bucket,
+    ...r2TwinSecrets,
     TWIN_NAMESPACE: namespace,
   }
   const stack = try inStack(areas, {
@@ -1497,7 +1498,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
 
     const projectRef: CellRef = { kind: "project", org, project }
     const appNamed = try env.status("hosting_claimName", ada, { ...at, name: "yoga" })
-    try Effect.tryPromise(async () => await putBundle({ bucket: `${env.endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache`, token: "", namespace: env.stack.namespace }, runBundle({ org, project }, ""), { files: [{ path: "menu.html", base64: btoa("<h1>Menu</h1>") }] }))
+    try Effect.tryPromise(async () => await putBundle({ bucket: `${env.endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache`, keys: r2TwinKeys, namespace: env.stack.namespace }, runBundle({ org, project }, ""), { files: [{ path: "menu.html", base64: btoa("<h1>Menu</h1>") }] }))
     try (try env.stack.cells.at(projectRef)).command({ kind: "signal", signal: {
       id: `sig:checksPassMainHosting:${project}`,
       from: projectRef,

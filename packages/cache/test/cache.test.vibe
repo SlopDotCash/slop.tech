@@ -1,8 +1,9 @@
 // spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses"; spec/cache/index.md, "Story: Wire and tool bindings for cache"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { ids, sendS3 } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp } from "@vc/harness"
+import { r2TwinKeys, r2TwinSecrets } from "@vc/twins"
 import { box, cache, createBoxCache } from "../src/index.ts"
 import type { Entry } from "../gen/cache.effect.vibe"
 import { driver as cacheDriver } from "./drivers/cache.ts"
@@ -124,7 +125,7 @@ it.live(`Never install twice & Keep my cache mine: stores org-private and public
 it.live(`Forget what nobody uses: expires entries at 14d/30d TTL counted across half-day wakes, accepts the checks store and restore wires with the sender each names, and removes blobs from R2 twin (${forgetUnused}; ${wireAndTool})`, () =>
   effect {
     const namespace = `cache-ttl-${ids.make("IdemKey")}`
-    const cells = try inCells([cache], { schedule: "manual", namespace, secrets: { R2_CACHE_BUCKET: "vc-cache", TWIN_NAMESPACE: namespace } })
+    const cells = try inCells([cache], { schedule: "manual", namespace, secrets: { R2_CACHE_BUCKET: "vc-cache", TWIN_NAMESPACE: namespace, ...r2TwinSecrets } })
     try ensuring(effect {
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
@@ -139,8 +140,9 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL counted across 
       try Effect.try(() => assert.strictEqual(createBucketRes.status, 200))
 
       const blob = `checks/${org}/${project}/${"a".repeat(40)}/tests-0011223344556677.json`
-      const blobUrl = `${cells.endpoints.r2.replace(/\/+$/, "")}/vc-cache/${blob}`
-      const put = try Effect.tryPromise(() => sendHttp("PUT", blobUrl, { namespace, body: { output: "tests passed" } }))
+      const store = { bucket: `${cells.endpoints.r2.replace(/\/+$/, "")}/vc-cache`, keys: r2TwinKeys, namespace }
+      const blobUrl = `${store.bucket}/${blob}`
+      const put = try Effect.tryPromise(() => sendS3(store, "PUT", blobUrl, JSON.stringify({ output: "tests passed" }), { "content-type": "application/json" }))
       try Effect.try(() => assert.strictEqual(put.status, 200))
 
       const runtime = try cells.at(orgRef)
@@ -175,7 +177,7 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL counted across 
       try cells.advance(DAY_MS / 2)
       try cells.settle()
       const expired = try readEntry(cells, orgRef, blob)
-      const gone = try Effect.tryPromise(() => sendHttp("GET", blobUrl, { namespace }))
+      const gone = try Effect.tryPromise(() => sendS3(store, "GET", blobUrl))
       try Effect.try(() => {
         assert.strictEqual(expired.phase, "Expired")
         assert.strictEqual(expired.unused, 14)

@@ -58,8 +58,8 @@ export effect function leaveFor(person: PersonId, url: (view: AccountView) => st
   try away.go(found.value.value)
 }
 
-export effect function choosePlan(person: PersonId, plan: PaidPlan) {
-  try asked(toolStartCheckout.instance.fullName, { person, plan })
+export effect function choosePlan(person: PersonId, plan: PaidPlan, back: string) {
+  try asked(toolStartCheckout.instance.fullName, { person, plan, back })
   try leaveFor(person, (view) => checkoutFor(view.account, plan))
 }
 

@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
-import type { BundleStore, RepoAt } from "@vc/kit";
+import { sendS3, type BundleStore, type RepoAt } from "@vc/kit";
 import type { Stage, Trigger } from "../gen/checks.ts";
 
 export type App =
@@ -223,17 +223,9 @@ export function unpacked(packed: string, batch: ReadonlyArray<SiteFile>): Readon
   return files.length === batch.length && files.every((file, index) => file.path === batch[index]?.path) ? files : undefined;
 }
 
-function headersOf(store: BundleStore, extra: Readonly<Record<string, string>> = {}): Record<string, string> {
-  return {
-    ...(store.token === "" ? {} : { authorization: `Bearer ${store.token}` }),
-    ...(store.namespace === undefined ? {} : { "x-vibestack-namespace": store.namespace }),
-    ...extra,
-  };
-}
-
 /** @throws {Error} */
 export async function lookupStage(store: BundleStore, entry: string): Promise<CacheProbe> {
-  const response = await fetch(`${store.bucket}/${entry}`, { method: "HEAD", headers: headersOf(store) });
+  const response = await sendS3(store, "HEAD", `${store.bucket}/${entry}`);
   if (response.status === 404) return { hit: false, trusted: false };
   if (!response.ok) throw new Error(`the stage cache refused a lookup (${response.status})`);
   return { hit: response.headers.get("x-amz-meta-passed") === "true", trusted: response.headers.get("x-amz-meta-trusted") === "true" };
@@ -241,11 +233,7 @@ export async function lookupStage(store: BundleStore, entry: string): Promise<Ca
 
 /** @throws {Error} */
 export async function keepStage(store: BundleStore, entry: string, trusted: boolean, body: string): Promise<KeptStage> {
-  const response = await fetch(`${store.bucket}/${entry}`, {
-    method: "PUT",
-    headers: headersOf(store, { "content-type": "application/json", "x-amz-meta-trusted": String(trusted), "x-amz-meta-passed": "true" }),
-    body,
-  });
+  const response = await sendS3(store, "PUT", `${store.bucket}/${entry}`, body, { "content-type": "application/json", "x-amz-meta-trusted": String(trusted), "x-amz-meta-passed": "true" });
   if (!response.ok) throw new Error(`the stage cache refused a write (${response.status})`);
   const hashed = await sha256(body);
   return { digest: hashed.slice(0, 6).reduce((sum, byte) => sum * 256 + byte, 0), bytes: new TextEncoder().encode(body).byteLength };

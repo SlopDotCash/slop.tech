@@ -77,7 +77,7 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
     case "shared":
       return <SharedView key={route.link} runtime={runtime} org={route.org} project={route.project} link={route.link} />
     case "place":
-      if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} /></Shell> : <PublicLayout viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} /></PublicLayout>
+      if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} from={route.from} /></Shell> : <PublicLayout viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} from={undefined} /></PublicLayout>
       if (route.place === "privacy") return <PublicLayout viewer={viewer}><Privacy viewer={viewer} /></PublicLayout>
       return viewer ? <Shell runtime={runtime} viewer={viewer}><AccountPlace runtime={runtime} viewer={viewer} place={route.place} /></Shell> : signIn
     case "staff":

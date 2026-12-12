@@ -159,7 +159,7 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, v
         </ul>
       ) : null}
       {unloaded}
-      {blocked && account !== undefined ? <OutOfCalls account={account} offer={offer} size={size} /> : null}
+      {blocked && account !== undefined ? <OutOfCalls project={place.project} account={account} offer={offer} size={size} /> : null}
       <form className="flex flex-col gap-2" onSubmit={(event) => void submit(event)}>
         <Label htmlFor="chat-input" className="sr-only">Message</Label>
         <Textarea
@@ -192,7 +192,7 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, v
   )
 }
 
-function OutOfCalls({ account, offer, size }: { readonly account: Account; readonly offer: Offer; readonly size: Size }) {
+function OutOfCalls({ project, account, offer, size }: { readonly project: string; readonly account: Account; readonly offer: Offer; readonly size: Size }) {
   const back = account.periodEnds > 0 ? `They come back on ${dayText(account.periodEnds)}.` : "They come back at the start of next month."
   const title = offer === "AccountClosed" ? "Your account is closed"
     : offer === "TooFewAtThisSize" ? `Not enough calls left for ${size}`
@@ -204,7 +204,7 @@ function OutOfCalls({ account, offer, size }: { readonly account: Account; reado
         <strong>{title}</strong>
         <span className="text-xs text-muted-foreground">{more}</span>
       </div>
-      {offer === "AccountClosed" ? null : <Button asChild size="sm" variant="outline"><Link to={to.place("pricing")}>See plans</Link></Button>}
+      {offer === "AccountClosed" ? null : <Button asChild size="sm" variant="outline"><Link to={to.plansFrom(project)}>See plans</Link></Button>}
     </div>
   )
 }
@@ -236,7 +236,7 @@ function SizePicker({ place, account, size }: { readonly place: Place; readonly 
         {plan === "Free" ? (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => navigate(to.place("pricing"))}><Icon name="arrow" />See plans</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => navigate(to.plansFrom(place.project))}><Icon name="arrow" />See plans</DropdownMenuItem>
           </>
         ) : null}
       </DropdownMenuContent>

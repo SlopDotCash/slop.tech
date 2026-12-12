@@ -394,7 +394,12 @@ function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRunt
       {org?.suspended === true && org.pausedFor !== "" ? <Alert variant="warn">{`Paused: ${org.pausedFor}`}</Alert> : null}
       <Block title="Plan">
         {account.kind === "failed" ? <Unloaded why={account.error} retry={account.retry} subject="The plan" /> : account.kind === "waiting" ? <Waiting /> : (
-          <p>{`${planSaid(account.value.account.plan)}. ${(account.value.allowance - account.value.calls).toLocaleString("en-US")} of ${account.value.allowance.toLocaleString("en-US")} calls used this month.`}</p>
+          <>
+            <p>{`${planSaid(account.value.account.plan)}. ${(account.value.allowance - account.value.calls).toLocaleString("en-US")} of ${account.value.allowance.toLocaleString("en-US")} calls used this month.`}</p>
+            {account.value.account.orders.filter((order) => order.stage === "Unrefunded").map((order) => (
+              <Alert key={order.id} variant="warn">{`Stripe refused to refund $${(order.amount / 100).toFixed(2)} paid for ${order.name}. Refund payment ${order.payment} in Stripe's dashboard.`}</Alert>
+            ))}
+          </>
         )}
       </Block>
       <Block title="Paid against cost">

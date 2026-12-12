@@ -1,9 +1,9 @@
 // spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { assert, it } from "@effect/vitest"
-import { dropBundle, ids, putBundle, runBundle, versionBundle } from "@vc/kit"
+import { dropBundle, ids, putBundle, runBundle, sendS3, versionBundle } from "@vc/kit"
 import type { Acting, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
 import { inCells, scratchDir, sendHttp } from "@vc/harness"
-import { Twins, startTwins } from "@vc/twins"
+import { Twins, r2TwinKeys, r2TwinSecrets, startTwins } from "@vc/twins"
 import { appKey, appScripts, hosting, readRoute, routeKeys } from "../src/index.ts"
 import type { CloudflareConfig } from "../src/index.ts"
 import type { App } from "../gen/hosting.ts"
@@ -65,6 +65,7 @@ effect function hostingCells(label: string) {
       CLOUDFLARE_ROUTES_NAMESPACE: config.routes,
       TWIN_NAMESPACE: namespace,
       R2_CACHE_BUCKET: "vibecloud-cache",
+      ...r2TwinSecrets,
     },
   })
   return { cells, config, endpoints, namespace }
@@ -91,8 +92,7 @@ effect function value<T>(cells: Cells, acting: Acting, tool: string, input: Reco
 effect function passMain(cells: Cells, ref: CellRef, seq: number) {
   const { endpoints } = try Twins
   if (ref.kind !== "project") return
-  const store = { bucket: `${endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache`, token: "", namespace: cells.namespace }
-  try Effect.tryPromise(() => putBundle(store, runBundle(ref, `main-${seq}`), { files: [{ path: "index.html", base64: btoa(`<h1>${ref.org} version ${seq}</h1>`) }] }))
+  try Effect.tryPromise(() => putBundle(storeOf(endpoints.r2, cells.namespace), runBundle(ref, `main-${seq}`), { files: [{ path: "index.html", base64: btoa(`<h1>${ref.org} version ${seq}</h1>`) }] }))
   const runtime = try cells.at(ref)
   try runtime.command({
     kind: "signal",
@@ -107,6 +107,8 @@ effect function passMain(cells: Cells, ref: CellRef, seq: number) {
   })
   try cells.settle()
 }
+
+const storeOf = (r2: string, namespace: string) => ({ bucket: `${r2.replace(/\/+$/, "")}/vibecloud-cache`, keys: r2TwinKeys, namespace })
 
 effect function scriptTags(endpoints: { readonly cloudflare: string }, config: CloudflareConfig, script: string) {
   const res = try Effect.tryPromise(() =>
@@ -131,8 +133,9 @@ effect function builtKeys(cells: Cells, ref: CellRef) {
   const { endpoints } = try Twins
   if (ref.kind !== "project") return []
   const prefix = `previews/${ref.org}/${ref.project}/`
-  const res = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache?${new URLSearchParams({ prefix }).toString()}`, { namespace: cells.namespace }))
-  return Array.from(res.text.matchAll(/<Key>([^<]*)<\/Key>/g), (found) => (found[1] ?? "").slice(prefix.length)).sort()
+  const store = storeOf(endpoints.r2, cells.namespace)
+  const text = try Effect.tryPromise(async () => (await sendS3(store, "GET", `${store.bucket}?${new URLSearchParams({ prefix }).toString()}`)).text())
+  return Array.from(text.matchAll(/<Key>([^<]*)<\/Key>/g), (found) => (found[1] ?? "").slice(prefix.length)).sort()
 }
 
 effect function scriptsOf(org: OrgId, project: ProjectId) {
@@ -258,7 +261,7 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
 
       for (const seq of [3, 4, 5]) try passMain(cells, ref, seq)
       const keptBuilt = try builtKeys(cells, ref)
-      try Effect.tryPromise(() => dropBundle({ bucket: `${endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache`, token: "", namespace: cells.namespace }, versionBundle(ref, 5)))
+      try Effect.tryPromise(() => dropBundle(storeOf(endpoints.r2, cells.namespace), versionBundle(ref, 5)))
       try value(cells, owner, "hosting_publish", at)
       try cells.settle()
       const unbuilt = try value<Read>(cells, owner, "hosting_readHosting", at)

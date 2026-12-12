@@ -1,6 +1,7 @@
 // spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/cache/index.md, "Story: Never install twice"; spec/identity/index.md, "Story: Sign in and stay signed in"
 import { assert, it } from "@effect/vitest"
-import { NAMESPACE_HEADER, Twins, startTwins } from "../src/index.ts"
+import { signS3 } from "@vc/kit"
+import { NAMESPACE_HEADER, Twins, r2TwinKeys, startTwins } from "../src/index.ts"
 import { artifactsWebhookSecret } from "../src/artifacts.vibe"
 import { base64, discard, run, scratch, utf8 } from "../src/boat.vibe"
 import { cloudflareTwinToken } from "../src/cloudflare.vibe"
@@ -426,7 +427,7 @@ it.live(`Start a project from a prompt & Keep my work mine: artifacts emits sign
   }
 })
 
-it.live(`Never install twice: r2 emulates bucket CRUD, scoped temp credentials, S3 presigned PUT/GET/HEAD/DELETE with namespace clock expiry, namespace isolation and FaultArmory (spec/cache/index.md, "Story: Never install twice"; spec/projects/index.md, "Story: Keep my work mine")`, () => effect {
+it.live(`Never install twice: r2 emulates bucket CRUD, scoped temp credentials, S3 presigned PUT/GET/HEAD/DELETE with namespace clock expiry, S3 requests taken only when signed with SigV4 by a key it knows, never unsigned, with a bearer token or a wrong signature, namespace isolation and FaultArmory (spec/cache/index.md, "Story: Never install twice"; spec/projects/index.md, "Story: Keep my work mine")`, () => effect {
   provide startTwins(["r2", "clock"]) {
     try scoped(effect {
       const { endpoints } = try Twins
@@ -468,7 +469,16 @@ it.live(`Never install twice: r2 emulates bucket CRUD, scoped temp credentials, 
       const getRes = try promise(() => http("GET", getUrl))
       const notModified = try promise(() => http("GET", getUrl, { headers: { "if-none-match": headRes.headers["etag"] ?? "" } }))
       const partial = try promise(() => http("GET", getUrl, { headers: { range: "bytes=2-5" } }))
-      const listXml = try promise(() => http("GET", `${r2}/vc-cache?list-type=2&prefix=org_1/`))
+      const signed = (method: string, url: string, keys: { readonly id: string; readonly secret: string } = r2TwinKeys) => promise(async () => {
+        const made = await signS3(keys, method, url)
+        return http(method, made.url, { headers: made.headers })
+      })
+      const unsigned = try promise(() => http("GET", `${r2}/vc-cache?list-type=2&prefix=org_1/`))
+      const bearer = try promise(() => http("GET", `${r2}/vc-cache?list-type=2&prefix=org_1/`, { headers: { authorization: `Bearer ${cloudflareTwinToken}` } }))
+      const wrongSecret = try signed("GET", `${r2}/vc-cache?list-type=2&prefix=org_1/`, { id: r2TwinKeys.id, secret: "not-the-secret" })
+      const unknownKey = try signed("GET", `${r2}/vc-cache?list-type=2&prefix=org_1/`, { id: "nobody", secret: r2TwinKeys.secret })
+      try same([unsigned.status, bearer.status, wrongSecret.status, unknownKey.status], [403, 403, 403, 403])
+      const listXml = try signed("GET", `${r2}/vc-cache?list-type=2&prefix=org_1/`)
       const nonEmptyDel = try call("DELETE", `${restBase}/buckets/vc-cache`)
       try same(
         { head: [headRes.status, headRes.headers["x-amz-meta-org"], headRes.headers["content-length"]], get: [getRes.status, getRes.text], notMod: notModified.status, partial: [partial.status, partial.text], listed: listXml.text.includes("<Key>org_1/artifact.bin</Key>"), nonEmptyDel: [nonEmptyDel.status, asObj(asArr(asObj(nonEmptyDel.json).errors)[0]).code] },
@@ -479,8 +489,8 @@ it.live(`Never install twice: r2 emulates bucket CRUD, scoped temp credentials, 
       const expiredGet = try promise(() => http("GET", getUrl))
       try same([expiredGet.status, expiredGet.text.includes("Request has expired")], [403, true])
 
-      const delObj = try promise(() => http("DELETE", `${r2}/vc-cache/org_1/artifact.bin`))
-      const goneObj = try promise(() => http("GET", `${r2}/vc-cache/org_1/artifact.bin`))
+      const delObj = try signed("DELETE", `${r2}/vc-cache/org_1/artifact.bin`)
+      const goneObj = try signed("GET", `${r2}/vc-cache/org_1/artifact.bin`)
       const emptyDel = try call("DELETE", `${restBase}/buckets/vc-cache`)
       try same([delObj.status, goneObj.status, emptyDel.status], [204, 404, 200])
 

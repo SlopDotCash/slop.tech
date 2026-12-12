@@ -761,7 +761,9 @@ receipts and Keep my plan open Stripe's portal. Cancel plan takes two clicks
 and no visit to Stripe: it asks once in its dialog, says what stays, and its
 confirmation cancels the plan at the end of the paid month. Choosing a paid
 plan with none yet opens the Checkout the platform opened for it; back from
-Stripe, the new calls are shown. A signed-out person who chooses a paid plan
+Stripe, the person is in the project they came to Pricing from, or else in
+Plan and billing, with the new calls shown. Pricing reached from a project
+offers a way back to it by its name. A signed-out person who chooses a paid plan
 signs in and comes back to Pricing with that plan ready to go on to its
 Checkout. If Stripe's page has not opened after half a minute, the person is
 told it did not open. If the account cannot be read, Pricing and Plan and
@@ -817,7 +819,7 @@ pure def checkoutFor(account: B::Account, plan: Pr::Plan): str =
   if (account.asked == plan and account.checkout != "") account.checkout else ""
 
 pure def lawCheckoutOnlyWhereBillingStartsOne(account: B::Account, plan: Pr::Plan): bool =
-  choiceOn(account, true, plan) == Checkout implies B::canStartCheckout(account, plan, B::Person)
+  choiceOn(account, true, plan) == Checkout implies B::canStartCheckout(account, plan, "", B::Person)
 
 pure def lawThePortalOnlyForACustomer(account: B::Account, plan: Pr::Plan): bool =
   choiceOn(account, true, plan) == Portal implies B::canOpenPortal(account, B::Person)

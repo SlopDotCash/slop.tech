@@ -828,13 +828,15 @@ it('Run out of free calls and choose a plan (spec/web/index.md, "Story: Send fro
 
   await click("a", "See plans")
   await lands("/pricing")
+  await find("a", "Back to A small shop that sells house")
   await click("button", "Choose $20")
   await vi.waitFor(() => assert.lengthOf(left, 1), wait)
-  act(() => navigate(twin.stripe(left[0] ?? "")))
-  await lands("/billing")
+  const back = twin.stripe(left[0] ?? "")
+  assert.strictEqual(back, `${at}?checkout=done`)
+  act(() => navigate(back))
+  await lands(at)
   await shows("300 calls left")
 
-  act(() => navigate(at))
   await click("button", "Medium")
   const sizes = await vi.waitFor(() => [...document.querySelectorAll('[role="menuitemradio"]')].map((item) => [item.textContent?.match(/^(Tiny|Small|Medium|Large)/)?.[0], item.hasAttribute("data-disabled")]), wait)
   assert.deepStrictEqual(sizes, [["Tiny", false], ["Small", false], ["Medium", false], ["Large", false]])

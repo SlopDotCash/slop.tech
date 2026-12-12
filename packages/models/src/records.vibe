@@ -1,5 +1,5 @@
 // spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A deleted project's calls are forgotten"; spec/models/index.md, "Only staff read a record, and each opening of one is recorded once"; spec/models/index.md, "Only what masking leaves alone is kept"
-import type { Endpoints } from "@vc/kit"
+import { s3KeysOf, signS3, type Endpoints, type S3Keys } from "@vc/kit"
 import type { Call } from "../gen/models.effect.vibe"
 import { Schemas } from "../gen/models.effect.vibe"
 import { Schemas as SizeSchemas, modelOf } from "../gen/models__sizes.effect.vibe"
@@ -110,14 +110,27 @@ function failed(status: number): Failure {
   return { retryable: status === 429 || status >= 500 }
 }
 
+export interface CallsStore {
+  readonly bucket: string
+  readonly keys: S3Keys
+}
+
+export function callsStoreOf(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): CallsStore | undefined {
+  const keys = s3KeysOf(secrets)
+  return endpoints.r2 === "" || keys === undefined ? undefined : { bucket: `${endpoints.r2.replace(/\/+$/, "")}/${secrets.CALLS_BUCKET ?? callsBucket}`, keys }
+}
+
+type Method = "GET" | "PUT" | "DELETE"
+
 export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
-  const bucket = `${endpoints.r2.replace(/\/+$/, "")}/${secrets.CALLS_BUCKET ?? callsBucket}`
-  const token = secrets.R2_API_TOKEN ?? ""
-  const signed = (request: HttpClientRequest.HttpClientRequest) =>
-    token === "" ? request : HttpClientRequest.setHeader(request, "authorization", `Bearer ${token}`)
-  effect function sent(request: HttpClientRequest.HttpClientRequest): HttpClientResponse.HttpClientResponse!Failure {
+  const store = callsStoreOf(secrets, endpoints)
+  const bucket = store?.bucket ?? ""
+  effect function sent(method: Method, url: string, body?: string): HttpClientResponse.HttpClientResponse!Failure {
+    if (store === undefined) throw { retryable: false }
+    const signed = try Effect.promise(() => signS3(store.keys, method, url, body))
+    const request = HttpClientRequest.make(method)(signed.url) |> HttpClientRequest.setHeaders(%, signed.headers)
     provide FetchHttpClient.layer {
-      const answered = Effect.timeoutOption(HttpClient.execute(signed(request)), storeWithin) catch effect () => { throw { retryable: true } }
+      const answered = Effect.timeoutOption(HttpClient.execute(body === undefined ? request : HttpClientRequest.bodyText(request, body, "application/json")), storeWithin) catch effect () => { throw { retryable: true } }
       if (Option.isNone(answered)) throw { retryable: true }
       return answered.value
     }
@@ -131,11 +144,11 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
   const helperAt = (place: HelperPlace, part: HelperPart) =>
     objectAt(`${helperFolder(place)}${place.attempt}/${place.run}/${part}.json`)
   effect function erased(key: string) {
-    const response = try sent(HttpClientRequest.delete(objectAt(key)))
+    const response = try sent("DELETE", objectAt(key))
     if (response.status >= 300 && response.status !== 404) throw failed(response.status)
   }
   effect function listed(prefix: string): Listing!Failure {
-    const response = try sent(HttpClientRequest.get(`${bucket}?${new URLSearchParams({ prefix })}`))
+    const response = try sent("GET", `${bucket}?${new URLSearchParams({ prefix })}`)
     if (response.status === 404) return { keys: [], more: false }
     if (response.status >= 300) throw failed(response.status)
     const xml = response.text catch effect () => { throw { retryable: true } }
@@ -151,22 +164,22 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
   }
   return Layer.succeed(CallRecords, {
     put: (stored) => effect {
-      const response = try sent(HttpClientRequest.put(at({ ...stored, attempt: stored.attempts })) |> HttpClientRequest.bodyText(%, JSON.stringify(stored), "application/json"))
+      const response = try sent("PUT", at({ ...stored, attempt: stored.attempts }), JSON.stringify(stored))
       if (response.status >= 300) throw failed(response.status)
     },
     get: (place) => effect {
-      const response = try sent(HttpClientRequest.get(at(place)))
+      const response = try sent("GET", at(place))
       if (response.status === 404) return undefined
       if (response.status >= 300) throw failed(response.status)
       const body = response.json catch effect () => { throw { retryable: false } }
       return Schema.decodeUnknownEffect(storedCall)(body) catch effect () => { throw { retryable: false } }
     },
     putWhole: (place, part, text) => effect {
-      const response = try sent(HttpClientRequest.put(wholeAt(place, part)) |> HttpClientRequest.bodyText(%, text, "application/json"))
+      const response = try sent("PUT", wholeAt(place, part), text)
       if (response.status >= 300) throw failed(response.status)
     },
     getWhole: (place, part) => effect {
-      const response = try sent(HttpClientRequest.get(wholeAt(place, part)))
+      const response = try sent("GET", wholeAt(place, part))
       if (response.status === 404) return undefined
       if (response.status >= 300) throw failed(response.status)
       return response.text catch effect () => { throw { retryable: true } }
@@ -179,11 +192,11 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
       return attempts.filter((attempt) => parts.every((part) => objects.has(`${attempt}/${part}.json`))).sort((a, b) => b - a)
     },
     putHelper: (place, part, text) => effect {
-      const response = try sent(HttpClientRequest.put(helperAt(place, part)) |> HttpClientRequest.bodyText(%, text, "application/json"))
+      const response = try sent("PUT", helperAt(place, part), text)
       if (response.status >= 300) throw failed(response.status)
     },
     getHelper: (place, part) => effect {
-      const response = try sent(HttpClientRequest.get(helperAt(place, part)))
+      const response = try sent("GET", helperAt(place, part))
       if (response.status === 404) return undefined
       if (response.status >= 300) throw failed(response.status)
       return response.text catch effect () => { throw { retryable: true } }

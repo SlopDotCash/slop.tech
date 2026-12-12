@@ -33,7 +33,7 @@ export service BillingProviders {
   static readonly key = "@vc/billing/BillingProviders"
   planPrice(plan: PaidPlan): string!BillingProviderError
   closeCheckout(session: string): boolean!BillingProviderError
-  openCheckout(input: { readonly person: string; readonly price: string; readonly customer: string; readonly idempotencyKey: string }): Checkout!BillingProviderError
+  openCheckout(input: { readonly person: string; readonly price: string; readonly customer: string; readonly back: string; readonly idempotencyKey: string }): Checkout!BillingProviderError
   openPortal(input: { readonly customer: string; readonly idempotencyKey: string }): string!BillingProviderError
   customerEmail(customer: string): (string | undefined)!BillingProviderError
   sendEmail(mail: Mail): void!BillingProviderError
@@ -42,6 +42,8 @@ export service BillingProviders {
   openOrderCheckout(input: OrderPayment & { readonly back: string; readonly expiresAt: number }): Checkout!BillingProviderError
   chargeRenewal(input: OrderPayment): void!BillingProviderError
   refundPayment(input: { readonly payment: string; readonly idempotencyKey: string }): void!BillingProviderError
+  refundSubscription(subscription: string): void!BillingProviderError
+  scheduledPlan(schedule: string): (PaidPlan | undefined)!BillingProviderError
 }
 
 export const stripeApiVersion = "2025-03-31.basil"
@@ -54,6 +56,27 @@ export const paidPlans: ReadonlyArray<PaidPlan> = plans.filter(isPaid)
 const portalSettings = "slop-plans-1"
 
 const planNames: Readonly<Record<PaidPlan, string>> = { P20: "slop.tech $20 a month", P100: "slop.tech $100 a month", P200: "slop.tech $200 a month" }
+
+export function planOf(product: string | undefined): PaidPlan | undefined {
+  return paidPlans.find((plan) => lookupKeyOf(plan) === product)
+}
+
+interface Phase {
+  readonly start_date?: number
+  readonly items?: ReadonlyArray<{ readonly price?: { readonly product?: string } | string }>
+}
+
+interface Schedule {
+  readonly status?: string
+  readonly current_phase?: { readonly end_date?: number } | null
+  readonly phases?: ReadonlyArray<Phase>
+}
+
+function nextPhaseOf(schedule: Schedule): Phase | undefined {
+  const ends = schedule.current_phase?.end_date
+  if (schedule.status !== "active" || ends === undefined) return undefined
+  return schedule.phases?.find((phase) => phase.start_date !== undefined && phase.start_date >= ends)
+}
 
 function trimmed(url: string): string {
   return url.replace(/\/+$/, "")
@@ -110,6 +133,12 @@ export function billingProvidersLayer(
         if (status === 404) return undefined
         if (status >= 400) throw failed(path, status)
         return json as T
+      }
+
+      effect function refunded(payment: string, idempotencyKey: string) {
+        const { status, json } = try answered("POST", "/v1/refunds", { payment_intent: payment, reason: "requested_by_customer" }, idempotencyKey)
+        const code = (json as { readonly error?: { readonly code?: string } }).error?.code
+        if (status >= 400 && code !== "charge_already_refunded") throw failed("refunds", status)
       }
 
       effect function ensureProduct(plan: PaidPlan) {
@@ -184,8 +213,8 @@ export function billingProvidersLayer(
             client_reference_id: input.person,
             "metadata[person]": input.person,
             "subscription_data[metadata][person]": input.person,
-            success_url: `${origin}/plan?checkout=done`,
-            cancel_url: `${origin}/plan`,
+            success_url: `${origin}${input.back === "" ? "/plan" : input.back}?checkout=done`,
+            cancel_url: `${origin}${input.back === "" ? "/plan" : input.back}`,
           }, input.idempotencyKey)
           return { session: session.id, url: session.url }
         },
@@ -206,6 +235,9 @@ export function billingProvidersLayer(
           try stripe<unknown>("POST", `/v1/subscriptions/${encodeURIComponent(input.subscription)}`, { cancel_at_period_end: "true" }, input.idempotencyKey)
         },
         effect openOrderCheckout(input) {
+          const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string; readonly url: string; readonly metadata?: { readonly order?: string } }> }>("GET", `/v1/checkout/sessions?${new URLSearchParams({ customer: input.customer, status: "open", limit: "100" })}`)
+          const open = listed.data?.find((each) => each.metadata?.order === input.order)
+          if (open !== undefined) return { session: open.id, url: open.url }
           const session = try stripe<{ readonly id: string; readonly url: string }>("POST", "/v1/checkout/sessions", {
             mode: "payment",
             "payment_method_types[0]": "card",
@@ -225,7 +257,7 @@ export function billingProvidersLayer(
             success_url: `${origin}${input.back}?checkout=done`,
             cancel_url: `${origin}${input.back}`,
             expires_at: input.expiresAt,
-          }, input.idempotencyKey)
+          }, `${input.idempotencyKey}-${input.expiresAt}`)
           return { session: session.id, url: session.url }
         },
         effect chargeRenewal(input) {
@@ -247,8 +279,21 @@ export function billingProvidersLayer(
           }, input.idempotencyKey)
           if (status >= 400 && status !== 402) throw failed("payment_intents", status)
         },
-        effect refundPayment(input) {
-          try stripe<unknown>("POST", "/v1/refunds", { payment_intent: input.payment, reason: "requested_by_customer" }, input.idempotencyKey)
+        refundPayment: (input) => refunded(input.payment, input.idempotencyKey),
+        effect refundSubscription(subscription) {
+          const invoices = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string }> }>("GET", `/v1/invoices?${new URLSearchParams({ subscription, status: "paid", limit: "100" })}`)
+          for (const invoice of invoices.data ?? []) {
+            const payments = try stripe<{ readonly data?: ReadonlyArray<{ readonly status?: string; readonly payment?: { readonly payment_intent?: string | null } }> }>("GET", `/v1/invoice_payments?${new URLSearchParams({ invoice: invoice.id, limit: "100" })}`)
+            for (const each of payments.data ?? []) {
+              const intent = each.payment?.payment_intent
+              if (each.status === "paid" && typeof intent === "string") try refunded(intent, `refund-${invoice.id}-${intent}`)
+            }
+          }
+        },
+        effect scheduledPlan(schedule) {
+          const read = try found<Schedule>(`/v1/subscription_schedules/${encodeURIComponent(schedule)}?expand[]=phases.items.price`)
+          const price = read === undefined ? undefined : nextPhaseOf(read)?.items?.[0]?.price
+          return typeof price === "object" ? planOf(price.product) : undefined
         },
         effect customerEmail(customer) {
           const read = try found<{ readonly email?: string | null }>(`/v1/customers/${encodeURIComponent(customer)}`)

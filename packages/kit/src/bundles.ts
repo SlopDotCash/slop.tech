@@ -1,5 +1,6 @@
 import { Option, Schema } from "effect"
 import type { Endpoints, OrgId, ProjectId } from "./kit.ts"
+import { type S3Keys, s3KeySecrets, s3KeysOf, signS3 } from "./s3.ts"
 
 const AppFile = Schema.Struct({ path: Schema.String, base64: Schema.String })
 const AppBundle = Schema.Struct({ files: Schema.Array(AppFile) })
@@ -9,7 +10,7 @@ export type AppBundle = typeof AppBundle.Type
 
 export interface BundleStore {
   readonly bucket: string
-  readonly token: string
+  readonly keys: S3Keys
   readonly namespace?: string
 }
 
@@ -30,17 +31,19 @@ export class BundleRefused extends Error {
   }
 }
 
-export const bundleStoreSecrets: ReadonlyArray<string> = ["R2_TOKEN", "R2_CACHE_BUCKET", "TWIN_NAMESPACE"]
+export const bundleStoreSecrets: ReadonlyArray<string> = [...s3KeySecrets, "R2_CACHE_BUCKET", "TWIN_NAMESPACE"]
 
 /** @throws {never} */
 export function bundleStoreOf(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): BundleStoreWiring {
-  if (endpoints.r2 === "") return { kind: "unwired", missing: ["VC_ENDPOINTS.r2"] }
+  const keys = s3KeysOf(secrets)
+  const missing = [...(endpoints.r2 === "" ? ["VC_ENDPOINTS.r2"] : []), ...(keys === undefined ? s3KeySecrets : [])]
+  if (keys === undefined || missing.length > 0) return { kind: "unwired", missing }
   const namespace = secrets.TWIN_NAMESPACE ?? ""
   return {
     kind: "wired",
     store: {
       bucket: `${endpoints.r2.replace(/\/+$/, "")}/${encodeURIComponent(secrets.R2_CACHE_BUCKET ?? "vibecloud-cache")}`,
-      token: secrets.R2_TOKEN ?? "",
+      keys,
       ...(namespace === "" ? {} : { namespace }),
     },
   }
@@ -60,12 +63,14 @@ export function versionBundle(app: AppAt, version: number): string {
   return `${folderOf(app)}versions/${version}.json`
 }
 
-function headersOf(store: BundleStore, extra: Readonly<Record<string, string>> = {}): Record<string, string> {
-  return {
-    ...(store.token === "" ? {} : { authorization: `Bearer ${store.token}` }),
-    ...(store.namespace === undefined ? {} : { "x-vibestack-namespace": store.namespace }),
-    ...extra,
-  }
+/** @throws {never} */
+export async function sendS3(store: BundleStore, method: string, url: string, body?: string | Uint8Array<ArrayBuffer>, extra: Readonly<Record<string, string>> = {}): Promise<Response> {
+  const signed = await signS3(store.keys, method, url, body, extra)
+  return fetch(signed.url, {
+    method,
+    headers: { ...signed.headers, ...(store.namespace === undefined ? {} : { "x-vibestack-namespace": store.namespace }) },
+    ...(body === undefined ? {} : { body }),
+  })
 }
 
 function refusedBy(status: number, what: string): BundleRefused {
@@ -74,13 +79,13 @@ function refusedBy(status: number, what: string): BundleRefused {
 
 /** @throws {BundleRefused} */
 export async function putBundle(store: BundleStore, key: string, bundle: AppBundle): Promise<void> {
-  const response = await fetch(`${store.bucket}/${key}`, { method: "PUT", headers: headersOf(store, { "content-type": "application/json" }), body: JSON.stringify(bundle) })
+  const response = await sendS3(store, "PUT", `${store.bucket}/${key}`, JSON.stringify(bundle), { "content-type": "application/json" })
   if (!response.ok) throw refusedBy(response.status, "keeping the built app")
 }
 
 /** @throws {BundleRefused} */
 export async function getBundle(store: BundleStore, key: string): Promise<AppBundle | undefined> {
-  const response = await fetch(`${store.bucket}/${key}`, { headers: headersOf(store) })
+  const response = await sendS3(store, "GET", `${store.bucket}/${key}`)
   if (response.status === 404) return undefined
   if (!response.ok) throw refusedBy(response.status, "reading the built app")
   const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(AppBundle))(await response.text())
@@ -92,7 +97,7 @@ const listRounds = 50
 
 async function dropUnder(store: BundleStore, prefix: string, keeps: ReadonlySet<string>): Promise<void> {
   for (let round = 0; round < listRounds; round++) {
-    const listed = await fetch(`${store.bucket}?${new URLSearchParams({ prefix }).toString()}`, { headers: headersOf(store) })
+    const listed = await sendS3(store, "GET", `${store.bucket}?${new URLSearchParams({ prefix }).toString()}`)
     if (listed.status === 404) return
     if (!listed.ok) throw refusedBy(listed.status, "listing the built app")
     const keys = Array.from((await listed.text()).matchAll(/<Key>([^<]*)<\/Key>/g), (found) => found[1] ?? "").filter((key) => key !== "" && !keeps.has(key))
@@ -104,7 +109,7 @@ async function dropUnder(store: BundleStore, prefix: string, keeps: ReadonlySet<
 
 /** @throws {BundleRefused} */
 export async function dropBundle(store: BundleStore, key: string): Promise<void> {
-  const dropped = await fetch(`${store.bucket}/${key}`, { method: "DELETE", headers: headersOf(store) })
+  const dropped = await sendS3(store, "DELETE", `${store.bucket}/${key}`)
   if (!dropped.ok && dropped.status !== 404) throw refusedBy(dropped.status, "deleting the built app")
 }
 

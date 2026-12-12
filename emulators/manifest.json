@@ -109,8 +109,8 @@
         "packages/twins/src/r2.vibe"
       ],
       "status": "unverified",
-      "contractHash": "c7a7437a85af4f8f135f54ae33026dca415a69f219a10c754db71f247d980ab5",
-      "notes": "Cloudflare R2 S3-compatible object storage and presigned URL emulator for logs, uploads, and build artifacts (mounted at /r2)."
+      "contractHash": "735b74f10201cfa6fb350321a16f85d958edbb811de607dba54cf731e1bef8c6",
+      "notes": "Cloudflare R2 S3-compatible object storage and presigned URL emulator for logs, uploads, and build artifacts; an S3 request is taken only when signed with AWS SigV4 by its access key (r2_twin_key) or a temporary credential, never unsigned or with a bearer token (mounted at /r2)."
     },
     {
       "service": "stripe",
@@ -122,8 +122,8 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "538232f9598b93513e0cd7919388cb3d745a57a840559e2ee8b39d61901733b7",
-      "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire (at the expires_at asked, 30 minutes to 24 hours out), PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and HMAC-signed webhook emulator (mounted at /stripe)."
+      "contractHash": "c2fc65a8a91ddb169f6599aba3370735c163abef4cabd38f3b6263e26ab8b150",
+      "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire (at the expires_at asked, 30 minutes to 24 hours out), PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and puts off a move to a cheaper plan to the period end through a subscription schedule when that configuration says so, Checkout Session, invoice payment and subscription schedule reads, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
       "service": "turnstile",

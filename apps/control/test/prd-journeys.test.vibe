@@ -3,10 +3,10 @@ import { assert, it } from "@effect/vitest"
 import { ProviderInputs, cellName, ids, putBundle, runBundle, spaceOf } from "@vc/kit"
 import type { AppAt, CellRef, Command, InstanceKey, Instant, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inStack, onMain, openDatabase, pushBranch, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
-import { Twins } from "@vc/twins"
+import { Twins, r2TwinKeys, r2TwinSecrets } from "@vc/twins"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import type { Goal } from "@vc/swarm"
-import { signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
+import { billingClock, signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
 import type { BuildView } from "@vc/builds"
 import type { Conversation, Turn } from "@vc/chat"
 import type { DocumentView, Download } from "@vc/design"
@@ -33,6 +33,8 @@ module node {
   import { fileURLToPath } from "node:url"
   import type { StackExecutionContext, WorkerFetchHandler } from "@vc/harness"
   import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
+  import { sendS3 } from "@vc/kit"
+  import { r2TwinKeys } from "@vc/twins"
 
   /** @throws {never} */
   export function makeControlProxy(getHandler: () => ((req: Request) => Promise<Response>) | undefined): WorkerFetchHandler {
@@ -125,23 +127,16 @@ module node {
       const match = /^\/v8\/artifacts\/([a-z0-9_-]+)$/i.exec(url.pathname)
       if (match === null) return Response.json({ error: "not found" }, { status: 404 })
       const hash = match[1] ?? ""
-      const objectUrl = `${opts.r2Url}/${encodeURIComponent(opts.bucket)}/${encodeURIComponent(orgHeader)}/${encodeURIComponent(hash)}`
+      const store = { bucket: `${opts.r2Url}/${encodeURIComponent(opts.bucket)}`, keys: r2TwinKeys, namespace: opts.namespace }
+      const objectUrl = `${store.bucket}/${encodeURIComponent(orgHeader)}/${encodeURIComponent(hash)}`
       if (request.method === "PUT") {
         const bytes = new Uint8Array(await request.arrayBuffer())
         const digest = sha256Of(bytes)
-        const putRes = await fetch(objectUrl, {
-          method: "PUT",
-          headers: {
-            "x-vibestack-namespace": opts.namespace,
-            "content-type": "application/octet-stream",
-            "x-amz-meta-sha256": digest,
-          },
-          body: bytes,
-        })
+        const putRes = await sendS3(store, "PUT", objectUrl, bytes, { "content-type": "application/octet-stream", "x-amz-meta-sha256": digest })
         ctx.waitUntil(Promise.resolve())
         return Response.json({ stored: putRes.ok, digest, bytes: bytes.byteLength }, { status: putRes.ok ? 201 : 500 })
       }
-      const getRes = await fetch(objectUrl, { method: "GET", headers: { "x-vibestack-namespace": opts.namespace } })
+      const getRes = await sendS3(store, "GET", objectUrl)
       if (!getRes.ok) return Response.json({ error: "miss" }, { status: 404 })
       const bytes = new Uint8Array(await getRes.arrayBuffer())
       return new Response(bytes, { status: 200, headers: { "content-type": "application/octet-stream", "x-vc-sha256": sha256Of(bytes) } })
@@ -259,6 +254,7 @@ effect function openFullStack(tag: string, runner = false) {
     R2_CACHE_BUCKET: cacheBucket,
     CACHE_BUCKET: cacheBucket,
     CALLS_BUCKET: callsBucket,
+    ...r2TwinSecrets,
     GATEWAY_CHAT_KEY: "inf_twin_chat",
     REGISTRAR_USERNAME: "slop-twin",
     REGISTRAR_TOKEN: "registrar_twin_token",
@@ -366,7 +362,7 @@ effect function openFullStack(tag: string, runner = false) {
 type FullStack = Effect.Success<ReturnType<typeof openFullStack>>
 
 effect function builtFromMain(env: FullStack, at: AppAt, runKey: string, page: string) {
-  try promise(async () => await putBundle({ bucket: `${env.stack.endpoints.r2}/vibecloud-cache`, token: "", namespace: env.stack.namespace }, runBundle(at, runKey), { files: [{ path: "index.html", base64: btoa(page) }] }))
+  try promise(async () => await putBundle({ bucket: `${env.stack.endpoints.r2}/vibecloud-cache`, keys: r2TwinKeys, namespace: env.stack.namespace }, runBundle(at, runKey), { files: [{ path: "index.html", base64: btoa(page) }] }))
 }
 
 interface ChangeShape {
@@ -1046,7 +1042,7 @@ interface AccountView {
   readonly calls: number
 }
 
-it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, cancelling from Plan and billing asks Stripe to end the plan at the end of the paid month, once, while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan resumes it (${j11Cite})`, () =>
+it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, two Checkouts asked for at once show only one, Checkout gives 300 calls at every size and lands back on Plan and billing, a second subscription paid beside the first is cancelled and refunded, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, a smaller one waits for the end of the month and Keep my plan stops it, cancelling from Plan and billing asks Stripe to end the plan at the end of the paid month, once, while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan chosen from the project resumes it and lands back in the project (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j11")
@@ -1075,10 +1071,11 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       effect function pay(url: string) {
         const answered = try env.stack.http.post(url, undefined, { raw: "card=4242424242424242", headers: form })
         try env.stack.cells.settle()
-        return answered.status
+        try env.stack.deliverAll()
+        return [answered.status, answered.headers.location ?? ""] as const
       }
-      effect function opened(plan: "P20" | "P100") {
-        try expectStatus(try env.apiTool("billing_startCheckout", `session:${owner}`, { person: owner, plan }), 200, `j11 startCheckout ${plan}`)
+      effect function opened(plan: "P20" | "P100", back = "") {
+        try expectStatus(try env.apiTool("billing_startCheckout", `session:${owner}`, { person: owner, plan, back }), 200, `j11 startCheckout ${plan}`)
         try env.stack.cells.settle()
         const url = (try account()).account.checkout
         try check(url !== "", "j11 Checkout opened")
@@ -1110,12 +1107,24 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const abandoned = try opened("P20")
       const replaced = try opened("P20")
       try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: `checkout/sessions/${(try account()).account.session}`, status: 404, times: 1 } }), 200, "j11 Stripe no longer finds the open Checkout")
-      const checkoutUrl = try opened("P20")
+      for (const asked of [0, 1]) try expectStatus(try env.apiTool("billing_startCheckout", `session:${owner}`, { person: owner, plan: "P20" }, `j11-at-once-${asked}`), 200, "j11 startCheckout at once")
+      try env.stack.cells.settle()
+      const checkoutUrl = (try account()).account.checkout
+      const openCheckouts = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly url: string }> }>("stripe", "/v1/checkout/sessions?status=open", { headers: stripeKey })
+      const unshown = openCheckouts.json.data.filter((session) => session.url !== checkoutUrl).map((session) => session.url)
       const abandonedPaid = try pay(abandoned)
       const firstPaid = try pay(checkoutUrl)
       const subscribed = try account()
       const paidLarge = try sent("Large")
-      const subscriptions = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<unknown> }>("stripe", `/v1/subscriptions?customer=${subscribed.account.customer}`, { headers: stripeKey })
+      const unshownPaid = try Effect.forEach(unshown, (url) => pay(url))
+      const beside = try account()
+      const subscriptions = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly id: string; readonly status: string; readonly latest_invoice: string | null; readonly metadata: { readonly person?: string } }> }>("stripe", "/v1/subscriptions?limit=100", { headers: stripeKey })
+      const strays = subscriptions.json.data.filter((sub) => sub.metadata.person === owner && sub.id !== subscribed.account.subscription)
+      const strayRefunds = try Effect.forEach(strays, (sub) => effect {
+        const payments = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly payment: { readonly payment_intent: string } }> }>("stripe", `/v1/invoice_payments?invoice=${sub.latest_invoice ?? ""}`, { headers: stripeKey })
+        const intent = payments.json.data[0]?.payment.payment_intent ?? ""
+        return env.stack.cells.webhookDeliveries().some((d) => d.vendor === "stripe" && d.body.includes("refund.created") && d.body.includes(intent))
+      })
 
       const deliveries = env.stack.cells.webhookDeliveries().filter((d) => d.vendor === "stripe" && d.body.includes("customer.subscription.created"))
       const first = deliveries[0]
@@ -1164,6 +1173,15 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try check(upgraded.status === 303, `j11 upgraded in the portal: ${upgraded.status}`)
       try env.stack.cells.settle()
       const larger = try account()
+      const smaller = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly id: string }> }>("stripe", "/v1/prices?lookup_keys[]=slop_p100&active=true", { headers: stripeKey })
+      const downgraded = try env.stack.http.post(portal, undefined, { raw: `action=switch&price=${smaller.json.data[0]?.id ?? ""}`, headers: form })
+      try env.stack.cells.settle()
+      try env.stack.deliverAll()
+      const moving = try account()
+      const keptPlan = try env.stack.http.post(portal, undefined, { raw: `action=switch&price=${largest.json.id}`, headers: form })
+      try env.stack.cells.settle()
+      try env.stack.deliverAll()
+      const kept = try account()
 
       try expectStatus(try env.apiTool("billing_cancelPlan", `session:${owner}`, { person: owner }), 200, "j11 cancelPlan")
       try env.stack.cells.settle()
@@ -1183,7 +1201,7 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const graceOver = try account()
       const paused = try published()
 
-      const resumedPaid = try pay(try opened("P100"))
+      const resumedPaid = try pay(try opened("P100", `/p/${project}/design`))
       try env.stack.deliverAll()
       const again = try account()
       const resumed = try published()
@@ -1194,7 +1212,8 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       )
       try same([endedFirst.account.plan, endedFirst.account.subscription, endedFirst.account.ended, endedFirst.calls], ["Free", "", ["sub_early"], 9])
       try same([secondFree.account.plan, secondFree.account.period, secondFree.calls], ["Free", 1, 10])
-      try same([abandonedPaid, firstPaid, subscriptions.json.data.length], [409, 303, 1])
+      try same([abandonedPaid[0], firstPaid[0], firstPaid[1].endsWith("/plan?checkout=done"), unshown.length, unshownPaid.map((paid) => paid[0])], [409, 303, true, 1, [303]])
+      try same([beside.account.plan, beside.account.subscription, beside.calls, strays.map((sub) => sub.status), strayRefunds], ["P20", subscribed.account.subscription, 297, ["canceled"], [true]])
       try same(
         [subscribed.account.plan, subscribed.calls, subscribed.account.subscription !== "", subscribed.account.session, paidLarge],
         ["P20", 300, true, "", ["Applied", "NoReason", 297]],
@@ -1205,13 +1224,14 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try same([spent.calls, renewed.account.plan, renewed.account.period, renewed.calls, renewed.account.periodEnds > spent.account.periodEnds], [297, "P20", spent.account.period + 1, 300, true])
       try same([failed.account.plan, failed.account.pastDue, failed.account.period, failed.calls], ["P20", true, renewed.account.period, 300])
       try same([lastLarge, larger.account.plan, larger.account.next, larger.calls], [["Applied", "NoReason", 297], "P200", "P200", 4997])
+      try same([downgraded.status, moving.account.plan, moving.account.next, moving.calls, keptPlan.status, kept.account.plan, kept.account.next], [303, "P200", "P100", 4997, 303, "P200", "P200"])
       try same([ending.account.plan, ending.account.ending, cancelledTwice], ["P200", true, 409])
-      try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, lapsed.account.ended.length], ["Free", "", true, false, 2])
+      try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, lapsed.account.ended.length], ["Free", "", true, false, 3])
       try same(refusal(stillLive), [200, "answers"])
       try same([otherLapsed?.plan, otherLapsed?.appsPaused, otherLapsed?.paused], ["Free", true, []])
       try same([graceOver.account.reminded, graceOver.account.appsPaused, graceOver.account.paused], [3, true, [app]])
       try same(refusal(paused), [503, "app_paused"])
-      try same([resumedPaid, again.account.plan, again.calls, again.account.appsPaused, again.account.paused], [303, "P100", 2000, false, []])
+      try same([resumedPaid[0], resumedPaid[1].endsWith(`/p/${project}/design?checkout=done`), again.account.plan, again.calls, again.account.appsPaused, again.account.paused], [303, true, "P100", 2000, false, []])
       try same(refusal(resumed), [200, "answers"])
       try env.stack.close()
     }
@@ -1242,7 +1262,7 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
   },
 )
 
-it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 30 days, deleting the account deletes its projects, and 30 days later they are purged with their build helpers' logs and their name is free again (${j13Cite})`, () =>
+it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 30 days, deleting the account deletes its projects and ends its plan with no reminder and no new month or wake for its billing, and 30 days later they are purged with their build helpers' logs and their name is free again (${j13Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j13")
@@ -1279,11 +1299,11 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
 
       const helperTask = { org, project, trace: "goal-exit", task: 0 }
       const helperRuns = effect {
-        provide makeCallRecords({}, env.endpoints) {
+        provide makeCallRecords(r2TwinSecrets, env.endpoints) {
           return try (try CallRecords).helperRuns(helperTask)
         }
       }
-      provide makeCallRecords({}, env.endpoints) {
+      provide makeCallRecords(r2TwinSecrets, env.endpoints) {
         const records = try CallRecords
         for (const part of ["exec", "egress"] as const) try records.putHelper({ ...helperTask, attempt: 0, run: "lse_exit" }, part, "[]")
       }
@@ -1291,6 +1311,7 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       const loggedRuns = try helperRuns
 
       try expectStatus(try env.apiTool("identity_signIn", `session:${owner}`, { org, key: owner, door: "Google" }), 200, "j13 identity_signIn")
+      const paidAccount = try env.readMachineState<Account>({ kind: "person", person: owner }, "billing", "" as InstanceKey)
       try expectStatus(try env.apiTool("identity_deleteAccount", `session:${owner}`, { org, key: owner }), 200, "j13 identity_deleteAccount")
       try env.stack.cells.settle()
       const deleted = try phaseOf
@@ -1299,6 +1320,12 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       try env.stack.advanceClock(31 * dayMs)
       try env.stack.cells.settle()
       const purged = try phaseOf
+      const closedAccount = try env.readMachineState<Account>({ kind: "person", person: owner }, "billing", "" as InstanceKey)
+      const now = env.stack.clockNow() as Instant
+      const closedClock = closedAccount === undefined ? undefined : billingClock(closedAccount, now, now)
+      try env.stack.deliverAll()
+      const reminders = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<unknown> }>("email", "/__twin/messages?subject=pause%20in")
+      const ended = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<unknown> }>("email", "/__twin/messages?subject=plan%20has%20ended")
       const runsAtPurge = try helperRuns
       try env.sweep()
       const purgedRuns = try helperRuns
@@ -1310,12 +1337,16 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       try same([restored, deleted, purged, refusal(nameTaken), refusal(nameFree)], ["Active", "Deleted", "Purged", "Taken", "Free"])
       try same([connected(domainMine), connected(domainTaken), connected(domainFree)], [true, false, true])
       try same([loggedRuns.length, runsAtPurge.length, purgedRuns.length], [1, 1, 0])
+      try same(
+        [paidAccount?.plan, closedAccount?.closed, closedAccount?.plan, closedAccount?.subscription, closedAccount?.lapsedAt, closedAccount?.period, closedAccount?.periodEnds, closedClock?.events, closedClock?.next, reminders.json.messages.length, ended.json.messages.length],
+        ["P20", true, "Free", "", -1, paidAccount?.period, paidAccount?.periodEnds, [], undefined, 0, 0],
+      )
       try env.stack.close()
     }
   },
 )
 
-it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"): connecting a domain on Free is refused; a name no one can own is refused; a whole domain connects its www name with the one record shown, made for this connect, and how to forward the whole name; a record left pointing at slop.tech's shared address does not make it Active; it goes Setting up then Active, the published app answers on it through dispatch and the app's own address sends visitors there; a bought name is checked again and registers nothing before its one-off Checkout is paid, is registered in the buyer's name with the phone as the registry takes it and its records set, goes Active with nothing to add and its whole name forwards; a name whose price changed before paying is not bought and says why, with nothing paid; a registration the registry refuses is refunded in full without being asked and says why; taken off its app the bought domain is kept for its buyer, who puts it on another app, switches its renewal off and on and gets its transfer code; a domain its buyer moved to another company is let go with no reminder and nothing charged; a renewal reminder with the registrar's renewal price, changed since the purchase, goes to the buyer 30 days before the domain ends; five days before the end it renews from the kept card at that price; a declined renewal and a declined try again are marked and each emails the buyer, the Platform tries again three days before the end without being asked and renews it, and a domain whose renewal is switched off and that reaches its end unrenewed is let go`, () =>
+it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"): connecting a domain on Free is refused; a name no one can own is refused; a whole domain connects its www name with the one record shown, made for this connect, and how to forward the whole name; a record left pointing at slop.tech's shared address does not make it Active; it goes Setting up then Active, the published app answers on it through dispatch and the app's own address sends visitors there; a bought name is checked again and registers nothing before its one-off Checkout is paid, is registered in the buyer's name with the phone as the registry takes it and its records set, goes Active with nothing to add and its whole name forwards; a name whose price changed before paying is not bought and says why, with nothing paid; a registration the registry refuses is refunded in full without being asked and says why; a refund already made in Stripe's dashboard while billing tries again counts as made, a refund Stripe refuses is marked for staff and does not hold up the next one; taken off its app the bought domain is kept for its buyer, who puts it on another app, switches its renewal off and on and gets its transfer code; a domain its buyer moved to another company is let go with no reminder and nothing charged; a renewal reminder with the registrar's renewal price, changed since the purchase, goes to the buyer 30 days before the domain ends; five days before the end it renews from the kept card at that price; a declined renewal and a declined try again are marked and each emails the buyer, the Platform tries again three days before the end without being asked and renews it, and a domain whose renewal is switched off and that reaches its end unrenewed is let go`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("domains")
@@ -1435,6 +1466,24 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
         .filter((d) => d.vendor === "stripe" && d.body.includes("\"charge.refunded\""))
         .map((d) => (JSON.parse(d.body) as { readonly data: { readonly object: { readonly amount: number; readonly amount_refunded: number; readonly payment_intent: string } } }).data.object))
 
+      const third = { org, project: ids.make("ProjectId") }
+      try expectStatus(try env.apiTool("projects_create", session, { ...third, origin: "Prompted", name: "Thirdfront", prompt: "A third shop" }), 200, "domains third projects_create")
+      effect function refusedAndPaid(name: string, refundFails?: { readonly status: number; readonly code: string }) {
+        try env.stack.fetchTwin("registrar", "/__control/refuse", { method: "POST", body: { domainName: name } })
+        try tool("hosting_buyDomain", { ...third, name, price: 1200 })
+        if (refundFails !== undefined) try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: "refunds", ...refundFails, times: 1 } })
+        try pay(orderOf(try account(), `www.${name}`)?.checkout ?? "")
+        try env.stack.deliverAll()
+        try env.stack.cells.settle()
+        return orderOf(try account(), `www.${name}`)
+      }
+      const refundWaits = try refusedAndPaid("dashboard.com", { status: 503, code: "api_error" })
+      try env.stack.fetchTwin("stripe", "/__twin/webhook", { method: "POST", body: { type: "charge.refunded", payment_intent: refundWaits?.payment ?? "" } })
+      try pass(10 * 60_000)
+      const refundedInDashboard = orderOf(try account(), "www.dashboard.com")
+      const refundRefused = try refusedAndPaid("disputed.com", { status: 400, code: "charge_disputed" })
+      const refundAfter = try refusedAndPaid("after.com")
+
       try tool("hosting_disconnectDomain", { ...at, host: "www.shopfront.com" })
       try env.stack.advanceClock(60_000)
       try env.stack.deliverAll()
@@ -1507,6 +1556,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try same([repriced.bought, priceChanged.domain.standing, priceChanged.notBought.map((n) => [n.name, n.because]), repricedOrder], [true, "NoDomain", [["pricey.com", "PriceChanged"]], undefined])
       try same([refunded?.stage, refundedDomain.domain.standing, refundedDomain.domain.purchase, refundedDomain.notBought.map((n) => [n.name, n.because]).sort(), (try registrarHolds()).length], ["Refunded", "NoDomain", "NotBought", [["otherfront.com", "NotRegistered"], ["pricey.com", "PriceChanged"]], 1])
       try same(refundEvents.map((charge) => [charge.amount, charge.amount_refunded, charge.payment_intent]), [[1200, 1200, refunded?.payment]])
+      try same([refundWaits?.stage, refundedInDashboard?.stage, refundRefused?.stage, refundAfter?.stage], ["Refunding", "Refunded", "Unrefunded", "Refunded"])
       try same([kept.domain.standing, kept.kept.map((k) => [k.host, k.bare, k.renews]), connectKept], ["NoDomain", [["www.shopfront.com", "shopfront.com", true]], { connected: false, whatToDo: "You bought this domain here. Use it on this app from your domains instead." }])
       try same([used.used, movedOn.domain.standing, movedOn.domain.purchase, movedOn.kept, renewalOff, renewalOn], [true, "Active", "Registered", [], false, true])
       try same([tooSoon.code, tooSoon.whatToDo, stillLocked], ["", "The domain registrar will not let this domain move yet. A domain can move 60 days after it was registered or last moved; nothing changed.", true])

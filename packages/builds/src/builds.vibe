@@ -1,5 +1,5 @@
 // spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/builds/index.md, "Story: Wire and tool bindings for builds"
-import { CellStore, Clock, Peers, Progress, Projector, accept, ask, attemptOf, bindTools, defineArea, emit, functionTool, gatewayBase, host, ids, replyOf, shownBy } from "@vc/kit"
+import { CellStore, Clock, Peers, Progress, Projector, accept, ask, attemptOf, bindTools, defineArea, emit, functionTool, gatewayBase, host, ids, replyOf, s3KeySecrets, s3KeysOf, shownBy } from "@vc/kit"
 import type { Acting, BuildRow, CellRef, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Builds from "../gen/builds.effect.vibe"
@@ -606,7 +606,7 @@ export const builds = defineArea({
   accepts: buildsAccepts,
   listens: [],
   webhooks: [],
-  secrets: ["GATEWAY_BUILD_KEY"],
+  secrets: ["GATEWAY_BUILD_KEY", ...s3KeySecrets],
   providers: (secrets, endpoints) =>
-    Layer.succeed(BuildsGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_BUILD_KEY ?? "", kept: endpoints.r2 !== "" }) }),
+    Layer.succeed(BuildsGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_BUILD_KEY ?? "", kept: endpoints.r2 !== "" && s3KeysOf(secrets) !== undefined }) }),
 })

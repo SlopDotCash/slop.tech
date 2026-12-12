@@ -13,5 +13,7 @@ export { readied } from "./ready.vibe";
 export type { BoatAt, BoatCommand, BoatOneOff, BoatRan } from "./boat.ts";
 export { RepoRefused, dropRepo, headOf, makeRepo, openRepo, readRepoFile, repoStoreOf, repoStoreSecrets } from "./artifacts.ts";
 export type { OpenedRepo, RepoAt, RepoStore, RepoStoreWiring } from "./artifacts.ts";
-export { BundleRefused, bundleStoreOf, bundleStoreSecrets, dropBundle, dropBundles, dropVersionsBut, getBundle, putBundle, runBundle, versionBundle } from "./bundles.ts";
+export { BundleRefused, bundleStoreOf, bundleStoreSecrets, dropBundle, dropBundles, dropVersionsBut, getBundle, putBundle, runBundle, sendS3, versionBundle } from "./bundles.ts";
 export type { AppAt, AppBundle, AppFile, BundleStore, BundleStoreWiring } from "./bundles.ts";
+export { canonicalPath, canonicalQuery, s3KeySecrets, s3KeysOf, s3Signature, signS3 } from "./s3.ts";
+export type { S3Keys, S3Signed, S3Signing } from "./s3.ts";

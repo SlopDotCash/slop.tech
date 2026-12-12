@@ -2,7 +2,7 @@
 import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId, Tally } from "@vc/kit"
 import { Clock, ProviderInputs, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart } from "@vc/kit"
 import type { Call, CallPlace, Size } from "@vc/models"
-import { CallRecords, makeCallRecords, mayReadRecord, modelOf, modelsMachine, parts, sizeNamed, whole } from "@vc/models"
+import { CallRecords, callsStoreOf, makeCallRecords, mayReadRecord, modelOf, modelsMachine, parts, sizeNamed, whole } from "@vc/models"
 import { buildsKey, buildsMachine, goalOf } from "@vc/builds"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, platformActing, runTask, teamWorks } from "./edge.auth.vibe"
@@ -124,7 +124,7 @@ export effect function proxyCompletion(request: Request) {
   if (call === undefined || trace === undefined) return gatewayError(400, "invalid_request", "x-slop-call is a call id and x-slop-trace a trace id.")
   const inputs = try Effect.serviceOption(ProviderInputs)
   const key = Option.isNone(inputs) ? "" : inputs.value.secrets.GATEWAY_BUILD_KEY ?? ""
-  if (Option.isNone(inputs) || key === "" || inputs.value.endpoints.r2 === "") return gatewayError(503, "gateway_unconfigured", "The gateway is not configured.")
+  if (Option.isNone(inputs) || key === "" || callsStoreOf(inputs.value.secrets, inputs.value.endpoints) === undefined) return gatewayError(503, "gateway_unconfigured", "The gateway is not configured.")
   const proxied = proxiedFor(evidence, call, trace, try whoseFor(evidence))
   const sent = gatewayBody(modelOf(size), body)
   const opened = try command(proxied, "models_open", { size, whose: proxied.whose, trace, request: sent }, try (try Clock).now)

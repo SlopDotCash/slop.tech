@@ -193,7 +193,7 @@ function FindOne({ place, account, person }: { readonly place: Place; readonly a
             <li key={offer.name} className="flex flex-wrap items-center gap-3 py-2">
               <strong className="grow break-all">{offer.name}</strong>
               <span className="text-sm text-muted-foreground tabular-nums">{yearly(offer.price)}</span>
-              {buys ? <Button size="sm" aria-label={`Buy ${offer.name} for ${yearly(offer.price)}`} loading={busy === offer.name} disabled={busy !== ""} onClick={() => void buy(offer)}>Buy</Button> : <Button asChild size="sm" variant="outline"><Link to={to.place("pricing")}>See plans</Link></Button>}
+              {buys ? <Button size="sm" aria-label={`Buy ${offer.name} for ${yearly(offer.price)}`} loading={busy === offer.name} disabled={busy !== ""} onClick={() => void buy(offer)}>Buy</Button> : <Button asChild size="sm" variant="outline"><Link to={to.plansFrom(place.project)}>See plans</Link></Button>}
             </li>
           ))}
         </ul>
@@ -259,7 +259,7 @@ function Ways({ place, dom, access, hosted, account, viewer, paused }: { readonl
       return (
         <EmptyState title="A domain comes with the paid plans">
           <p className="text-sm text-muted-foreground">Connect one you own, or buy one here, on any paid plan.</p>
-          <Button asChild size="sm"><Link to={to.place("pricing")}>See plans</Link></Button>
+          <Button asChild size="sm"><Link to={to.plansFrom(place.project)}>See plans</Link></Button>
         </EmptyState>
       )
     case "NothingToOffer":

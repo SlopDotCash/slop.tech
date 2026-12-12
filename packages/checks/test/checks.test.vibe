@@ -4,7 +4,7 @@ import { bundleStoreOf, getBundle, headOf, ids, runBundle, taskBranch } from "@v
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
 import { cache } from "@vc/cache"
 import { inCells, makeRepo, pushBranch, sendHttp } from "@vc/harness"
-import { Twins, startTwins } from "@vc/twins"
+import { Twins, r2TwinSecrets, startTwins } from "@vc/twins"
 import {
   appOf,
   box,
@@ -63,6 +63,7 @@ function secretsFor(namespace: string) {
   return {
     BOAT_API_KEY: "boat_twin_checks_key",
     R2_CACHE_BUCKET: bucket,
+    ...r2TwinSecrets,
     TWIN_NAMESPACE: namespace,
     ARTIFACTS_API_TOKEN: artifactsToken,
     CLOUDFLARE_ACCOUNT_ID: accountId,

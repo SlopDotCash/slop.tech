@@ -50,7 +50,7 @@ export type Route =
   | { readonly kind: "projects"; readonly shelf: Shelf; readonly team: string | undefined }
   | { readonly kind: "project"; readonly project: string; readonly pane: Pane; readonly sharing: boolean }
   | { readonly kind: "shared"; readonly org: string; readonly project: string; readonly link: string }
-  | { readonly kind: "place"; readonly place: Place; readonly plan: PaidPlan | undefined }
+  | { readonly kind: "place"; readonly place: Place; readonly plan: PaidPlan | undefined; readonly from: string | undefined }
   | { readonly kind: "staff"; readonly page: StaffPage }
   | { readonly kind: "notFound" }
 
@@ -70,6 +70,7 @@ export const to = {
   share: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${panePath(pane)}?dialog=share`,
   shared: (org: string, project: string, link: string) => `/s/${encodeURIComponent(org)}/${encodeURIComponent(project)}/${encodeURIComponent(link)}`,
   place: (place: Place) => `/${place}`,
+  plansFrom: (project: string) => `/pricing?from=${encodeURIComponent(project)}`,
   staff: (tab: StaffTab) => (tab === "find" ? "/staff" : `/staff/${tab}`),
   staffPerson: (person: string, opening = "") => `/staff/person?id=${encodeURIComponent(person)}${openingParam(opening)}`,
   staffProject: (org: string, project: string, opening = "") => `/staff/project?org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}${openingParam(opening)}`,
@@ -116,7 +117,7 @@ export function match(pathname: string, search = "", hash = ""): Route {
     return { kind: "projects", shelf: second === "deleted" ? "DeletedProjects" : second === "shared" ? "SharedWithMe" : "MyProjects", team: second === undefined ? param(search, "team") : undefined }
   }
   if (first === "s" && second !== undefined && third !== undefined && rest.length === 1 && rest[0] !== "") return { kind: "shared", org: second, project: third, link: rest[0] ?? "" }
-  if (isPlace(first) && second === undefined) return { kind: "place", place: first, plan: first === "pricing" ? planIn(search) : undefined }
+  if (isPlace(first) && second === undefined) return { kind: "place", place: first, plan: first === "pricing" ? planIn(search) : undefined, from: first === "pricing" ? param(search, "from") : undefined }
   if (first === "p" && second !== undefined && isPane(third) && rest.length === 0) return { kind: "project", project: second, pane: third, sharing: param(search, "dialog") === "share" }
   if (first === "p" && second !== undefined && third === "app" && rest.length === 1 && rest[0] === "domain") return { kind: "project", project: second, pane: "domain", sharing: param(search, "dialog") === "share" }
   const staff = first === "staff" && third === undefined ? staffPageOf(second, search) : undefined

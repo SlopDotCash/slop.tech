@@ -1,12 +1,12 @@
 // spec/identity/index.md, "Story: Suspend an account"; spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/billing/index.md, "A Stripe event is taken once"
 import { assert, it } from "@effect/vitest"
-import { cellName, ids } from "@vc/kit"
+import { cellName, ids, sendS3 } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { commands, runCli } from "@repo/cli"
 import { inCells, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { CallRecords, makeCallRecords, models } from "@vc/models"
 import { identity } from "@vc/identity"
-import { Twins, startTwins } from "@vc/twins"
+import { Twins, r2TwinKeys, r2TwinSecrets, startTwins } from "@vc/twins"
 import { twinClock } from "../src/clock.vibe"
 import { MisnamedNeeds, edgeViewer, memoryStaffAudit } from "../src/edge.auth.vibe"
 import { d1ListsStore } from "../src/lists.vibe"
@@ -276,7 +276,7 @@ effect function cli(argv: ReadonlyArray<string>) {
 it.live(`Record every model call: a build helper's call goes through the proxy by size, streams back its tool call, and leaves one masked record with its usage, trace and size and its whole masked bodies beside it, a call that names no trace carries its box's lease, a reply never waits on a store that is down and the record with its whole bodies is stored once it is back, an error inside a 200 stream and a failure and its retry are one Failed then Answered record whose attempts are stored apart, the failed attempt read until the retry is stored, and erased together by the store, a box that hangs up before reading its streamed reply leaves a Stopped call, the cell's log and held rows keep no bodies once stored, and only staff read a record or the list of calls, each reading audited with its reason, while a watch of a record, which names no reason, is refused and audits nothing (spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A record that could not be stored is tried again until it is"; spec/models/sizes.md, "Story: Ask for a size, not a model")`, () => effect {
   provide startTwins(["clock", "llm", "r2"]) {
     const { endpoints } = try Twins
-    const secrets = { GATEWAY_BUILD_KEY: "inf_twin_build", GATEWAY_CHAT_KEY: "inf_twin_chat", CALLS_BUCKET: "vc-calls", R2_API_TOKEN: "" }
+    const secrets = { GATEWAY_BUILD_KEY: "inf_twin_build", GATEWAY_CHAT_KEY: "inf_twin_chat", CALLS_BUCKET: "vc-calls", ...r2TwinSecrets }
     try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls" } }))
     const script = (reply: unknown) => promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: [reply] } }))
     const faults = `${new URL(endpoints.r2).origin}/__control/fault`
@@ -352,8 +352,11 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     try promise(() => sendHttp("DELETE", faults))
     try cells.advance(61_000)
     const answered = try show(failing)
-    const storedOfFailing = () => Effect.map(promise(() => sendHttp("GET", `${endpoints.r2}/vc-calls?prefix=${encodeURIComponent(`calls/${org}/${project}/${failing}/`)}`)), (listed) => Array.from(listed.text.matchAll(/<Key>[^<]*\/(\d+\/\w+\.json)<\/Key>/g), (found) => found[1]).sort())
+    const listingOfFailing = `${endpoints.r2}/vc-calls?prefix=${encodeURIComponent(`calls/${org}/${project}/${failing}/`)}`
+    const storedOfFailing = () => Effect.map(promise(async () => (await sendS3({ bucket: `${endpoints.r2}/vc-calls`, keys: r2TwinKeys }, "GET", listingOfFailing)).text()), (listed) => Array.from(listed.matchAll(/<Key>[^<]*\/(\d+\/\w+\.json)<\/Key>/g), (found) => found[1]).sort())
     const failingStored = try storedOfFailing()
+    const unsignedRead = try promise(() => sendHttp("GET", listingOfFailing))
+    const bearerRead = try promise(() => sendHttp("GET", listingOfFailing, { headers: { authorization: "Bearer r2_api_token" } }))
     provide makeCallRecords(secrets, endpoints) {
       try (try CallRecords).remove({ org, project, call: failing })
     }
@@ -437,8 +440,8 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
       assert.deepStrictEqual(unreasonedList.status, 400)
       assert.deepStrictEqual([broke.status, failed.json.data?.record?.phase, failed.json.data?.record?.attempts], [500, "Failed", 1])
       assert.deepStrictEqual(
-        [failingStored, failingErased],
-        [["1/record.json", "1/request.json", "1/response.json", "2/record.json", "2/request.json", "2/response.json"], []],
+        [failingStored, failingErased, unsignedRead.status, bearerRead.status],
+        [["1/record.json", "1/request.json", "1/response.json", "2/record.json", "2/request.json", "2/response.json"], [], 403, 403],
       )
       assert.deepStrictEqual(
         [retried.status, retryUnstored.json.data?.state?.kept, retryUnstored.json.data?.attempts, retryUnstored.json.data?.attempt, retryUnstored.json.data?.record?.phase, retryUnstored.json.data?.record?.attempts, String(retryUnstored.json.data?.whole?.response ?? "").includes("upstream broke")],

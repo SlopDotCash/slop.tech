@@ -24,9 +24,10 @@ done yet gives nothing.
 
 The month is known by its number and by when it began and ends. It also holds the plan that takes effect at the next month, whether the
 subscription ends at the end of the paid month or its payment is past due,
-the Stripe customer, the plan a Checkout was started for, the Checkout
-session still open and the addresses of the last Checkout and portal
-opened, when a paid plan lapsed and how many reminders followed, whether
+the Stripe customer, the plan a Checkout was started for and the page the
+person comes back to from it, the Checkout session still open and the
+addresses of the last Checkout and portal opened, the last subscription
+Stripe started beside the one the account holds, when a paid plan lapsed and how many reminders followed, whether
 the person's published apps are paused and which apps were, the
 subscriptions that have ended, the Stripe events it has taken, whether
 the person deleted their account, the one-off orders it was asked to
@@ -44,7 +45,7 @@ import sizes.* from "../models/sizes"
 
 type Party = Person | Chat | Builds | Hosting | Stripe | Platform
 type Hold = { id: str, quarters: int, period: int, by: Party }
-type OrderStage = Opening | Open | Paid | Refunding | Refunded | Ended
+type OrderStage = Opening | Open | Paid | Refunding | Refunded | Unrefunded | Ended
 type Order = {
   id: str, about: str, name: str, back: str, amount: int, renewal: bool, stage: OrderStage,
   session: str, checkout: str, payment: str
@@ -53,7 +54,7 @@ type Reminder = { about: str, amount: int, renews: bool, ends: int, failed: bool
 type Account = {
   plan: Plan, next: Plan, subscription: str, customer: str, ending: bool, pastDue: bool,
   period: int, periodStarts: int, periodEnds: int, used: int, held: int, holds: List[Hold],
-  asked: Plan, session: str, checkout: str, portal: str,
+  asked: Plan, back: str, session: str, checkout: str, portal: str, stray: str,
   lapsedAt: int, reminded: int, appsPaused: bool, paused: List[str],
   ended: Set[str], taken: Set[str], closed: bool, orders: List[Order], reminder: Reminder
 }
@@ -66,7 +67,7 @@ pure val noReminder: Reminder = { about: "", amount: 0, renews: false, ends: 0, 
 pure val initial: Account = {
   plan: Free, next: Free, subscription: "", customer: "", ending: false, pastDue: false,
   period: 0, periodStarts: 0, periodEnds: 0, used: 0, held: 0, holds: List(),
-  asked: Free, session: "", checkout: "", portal: "",
+  asked: Free, back: "", session: "", checkout: "", portal: "", stray: "",
   lapsedAt: -1, reminded: 0, appsPaused: false, paused: List(),
   ended: Set(), taken: Set(), closed: false, orders: List(), reminder: noReminder
 }
@@ -81,12 +82,13 @@ pure val nowValues = Set(0, 2592000000, 5184000000, 7776000000, 10368000000)
 pure val atValues = Set(2592000000, 5184000000)
 pure val urlValues = Set("https://checkout.stripe.com/c/pay/cs_1")
 pure val sessionValues = Set("cs_1", "cs_2")
+pure val replacingValues = Set("", "cs_1")
 pure val appValues = Set("org_1/prj_1", "org_1/prj_2")
 pure val holdValues = Set("call_1", "call_2", "build_1")
 pure val orderValues = Set("ord_1", "ord_2")
 pure val aboutValues = Set("www.shop.example")
 pure val nameValues = Set("shop.example")
-pure val backValues = Set("/p/prj_1/app/domain")
+pure val backValues = Set("", "/p/prj_1/app/domain")
 pure val amountValues = Set(1200)
 pure val paymentValues = Set("pi_1")
 
@@ -97,20 +99,24 @@ pure def holdAt(a: Account, hold: str): Hold = a.holds.select(h => h.id == hold)
 
 ### A person starts their first paid plan on Stripe's Checkout
 
-Only a person without a subscription starts one, and only for a paid plan.
-The platform then opens a Checkout for that plan and keeps its session and
-address for the person's browser. Starting another first closes the one
-still open, and opens none if that one was paid already, so one person never
-pays for two subscriptions.
+Only a person without a subscription starts one, and only for a paid plan,
+naming the page they came from, the project they were in or none. The
+platform then opens a Checkout for that plan that returns to that page, or
+to Plan and billing, and keeps its session and address for the person's
+browser. Starting another first closes the one still open, and opens none if
+that one was paid already. A Checkout is kept only in place of the one its
+opening closed: of two opened at once from the same one, only the first is
+ever shown, so one person never pays for two subscriptions.
 
 ```quint
-pure def canStartCheckout(a: Account, plan: Plan, by: Party): bool =
+pure def canStartCheckout(a: Account, plan: Plan, back: str, by: Party): bool =
   by == Person and isPaid(plan) and a.subscription == "" and not(a.closed)
-pure def startCheckout(a: Account, plan: Plan, by: Party): Account = { ...a, asked: plan, checkout: "" }
+pure def startCheckout(a: Account, plan: Plan, back: str, by: Party): Account = { ...a, asked: plan, back: back, checkout: "" }
 
-pure def canOpened(a: Account, session: str, url: str, by: Party): bool =
-  by == Platform and isPaid(a.asked) and session != "" and url != "" and not(a.closed)
-pure def opened(a: Account, session: str, url: str, by: Party): Account = { ...a, session: session, checkout: url }
+pure def canOpened(a: Account, session: str, url: str, replacing: str, by: Party): bool =
+  by == Platform and isPaid(a.asked) and session != "" and url != "" and not(a.closed) and
+  a.session == replacing and session != replacing
+pure def opened(a: Account, session: str, url: str, replacing: str, by: Party): Account = { ...a, session: session, checkout: url }
 ```
 
 ### Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal
@@ -243,14 +249,22 @@ pure def pastDue(a: Account, eventId: str, sub: str, by: Party): Account =
 
 A cancelled plan lasts to the end of the paid month, when Stripe ends it.
 An ended subscription is never taken again, even when Stripe says it ended
-before saying it began.
+before saying it began. On a closed account the ending is only recorded:
+the plan is Free with nothing used or held, no Free month begins and no
+reminder follows.
 
 ```quint
 pure def canLapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): bool =
   by == Stripe and fresh(a, eventId) and matches(a, sub) and at >= 0 and ends > at
 pure def lapsed(a: Account, eventId: str, sub: str, at: int, ends: int, by: Party): Account =
-  { ...newMonth(Free, at, ends, a), subscription: "", ending: false, pastDue: false,
-    lapsedAt: at, reminded: 0, ended: a.ended.union(Set(sub)), taken: a.taken.union(Set(eventId)) }
+  val ended = { ...a, subscription: "", ending: false, pastDue: false,
+    ended: a.ended.union(Set(sub)), taken: a.taken.union(Set(eventId)) }
+  if (a.closed) { ...ended, plan: Free, next: Free, used: 0, held: 0 }
+  else { ...newMonth(Free, at, ends, ended), lapsedAt: at, reminded: 0 }
+
+pure def stepAClosedAccountBeginsNoMonthWhenItsPlanEnds(before: Account, via: str, after: Account): bool =
+  (before.closed and via == "lapsed") implies
+    (after.period == before.period and after.periodEnds == before.periodEnds and after.lapsedAt == before.lapsedAt)
 
 pure def canEndedFirst(a: Account, eventId: str, sub: str, by: Party): bool =
   by == Stripe and fresh(a, eventId) and sub != "" and not(matches(a, sub)) and not(a.ended.contains(sub))
@@ -261,6 +275,23 @@ pure def lawAnEndedSubscriptionIsNeverTakenAgain(a: Account, eventId: str, sub: 
   a.ended.contains(sub) implies not(canSubscribed(a, eventId, sub, customer, plan, starts, ends, Stripe))
 ```
 
+### A second subscription Stripe starts beside the one the account holds is cancelled and refunded
+
+Should two Checkouts both be paid, Stripe starts a second subscription. It is
+never taken: it is remembered as ended, and the platform cancels it at once
+and refunds what was paid for it, so the person pays for one plan only.
+
+```quint
+pure def canStrayed(a: Account, eventId: str, sub: str, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and sub != "" and a.subscription != "" and not(matches(a, sub)) and
+  not(a.ended.contains(sub))
+pure def strayed(a: Account, eventId: str, sub: str, by: Party): Account =
+  { ...a, stray: sub, ended: a.ended.union(Set(sub)), taken: a.taken.union(Set(eventId)) }
+
+pure def lawAStrayIsNeverTheAccountsSubscription(a: Account, eventId: str, sub: str): bool =
+  canStrayed(a, eventId, sub, Stripe) implies (a.subscription != sub and not(a.ended.contains(sub)))
+```
+
 ### A Stripe event is taken once
 
 Stripe delivers an event again until it is answered, and the same event
@@ -269,14 +300,14 @@ taken again changes nothing.
 ```quint
 pure def isStripes(via: str): bool =
   via == "subscribed" or via == "changed" or via == "renewed" or via == "pastDue" or via == "lapsed" or via == "endedFirst" or
-  via == "orderPaid" or via == "orderEnded"
+  via == "strayed" or via == "orderPaid" or via == "orderEnded"
 
 pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, at: int, order: str, payment: str): bool =
   a.taken.contains(eventId) implies
     not(canSubscribed(a, eventId, sub, customer, plan, starts, ends, Stripe) or canChanged(a, eventId, sub, plan, false, Stripe) or
         canRenewed(a, eventId, sub, plan, ends, Stripe) or canPastDue(a, eventId, sub, Stripe) or
         canLapsed(a, eventId, sub, at, ends, Stripe) or canEndedFirst(a, eventId, sub, Stripe) or
-        canOrderPaid(a, eventId, order, payment, Stripe) or canOrderEnded(a, eventId, order, Stripe))
+        canStrayed(a, eventId, sub, Stripe) or canOrderPaid(a, eventId, order, payment, Stripe) or canOrderEnded(a, eventId, order, Stripe))
 
 pure def stepEachStripeEventIsKept(before: Account, via: str, after: Account): bool =
   before.taken.subseteq(after.taken) and (isStripes(via) or after.taken.subseteq(before.taken))
@@ -317,8 +348,8 @@ Deleting a person's account
 account here: the platform tells Stripe to cancel the subscription now and
 to expire a Checkout still open, and Stripe's event that it ended lapses the
 plan as any ending does. A closed account holds no new calls, opens no
-Checkout and begins no Free month; a subscription Stripe starts for it anyway
-is cancelled at once.
+Checkout, begins no Free month and is sent no reminder about apps it no
+longer has; a subscription Stripe starts for it anyway is cancelled at once.
 
 ```quint
 pure def canCloseAccount(a: Account, by: Party): bool = by == Platform and not(a.closed)
@@ -458,7 +489,7 @@ pure def reminderDue(a: Account): int =
   a.lapsedAt + (if (a.reminded == 0) 0 else if (a.reminded == 1) 16 * day else 27 * day)
 
 pure def canRemind(a: Account, now: int, by: Party): bool =
-  by == Platform and a.lapsedAt >= 0 and not(a.appsPaused) and a.reminded < 3 and now >= reminderDue(a)
+  by == Platform and a.lapsedAt >= 0 and not(a.appsPaused) and not(a.closed) and a.reminded < 3 and now >= reminderDue(a)
 pure def remind(a: Account, now: int, by: Party): Account = { ...a, reminded: a.reminded + 1 }
 
 pure def alwaysAtMostThreeReminders(a: Account): bool = 0 <= a.reminded and a.reminded <= 3
@@ -470,7 +501,7 @@ They are paused, not deleted.
 
 ```quint
 pure def canGraceEnded(a: Account, now: int, by: Party): bool =
-  by == Platform and a.lapsedAt >= 0 and not(a.appsPaused) and a.reminded == 3 and
+  by == Platform and a.lapsedAt >= 0 and not(a.appsPaused) and not(a.closed) and a.reminded == 3 and
   a.subscription == "" and now >= a.lapsedAt + grace
 pure def graceEnded(a: Account, now: int, by: Party): Account = { ...a, appsPaused: true }
 
@@ -561,7 +592,7 @@ pure def orderFailed(a: Account, order: str, by: Party): Account = withOrder(ord
 
 pure def isOrders(via: str): bool =
   via == "openOrder" or via == "orderOpened" or via == "orderFailed" or via == "orderPaid" or via == "orderEnded" or
-  via == "refund" or via == "refunded" or via == "remindRenewal"
+  via == "refund" or via == "refunded" or via == "refundRefused" or via == "remindRenewal"
 
 pure def stepAnOrderLeavesThePlan(before: Account, via: str, after: Account): bool =
   isOrders(via) implies
@@ -599,8 +630,10 @@ pure def lawOnlyStripeSettlesAnOrder(a: Account, eventId: str, order: str, payme
 
 ### A paid order is refunded in full when Domains asks, and only a paid order
 
-The whole payment goes back; Stripe's answer that the refund was made marks
-it refunded.
+The whole payment goes back; Stripe's answer that the refund was made, or
+that it was made already, marks it refunded. Each order is refunded on its
+own, so one Stripe refuses never holds back another; one Stripe refuses for
+good is marked unrefunded, for staff to see and settle in Stripe.
 
 ```quint
 pure def canRefund(a: Account, order: str, by: Party): bool = by == Hosting and orderAt(a, order).stage == Paid
@@ -608,6 +641,9 @@ pure def refund(a: Account, order: str, by: Party): Account = withOrder(order, {
 
 pure def canRefunded(a: Account, order: str, by: Party): bool = by == Platform and orderAt(a, order).stage == Refunding
 pure def refunded(a: Account, order: str, by: Party): Account = withOrder(order, { ...orderAt(a, order), stage: Refunded }, a)
+
+pure def canRefundRefused(a: Account, order: str, by: Party): bool = by == Platform and orderAt(a, order).stage == Refunding
+pure def refundRefused(a: Account, order: str, by: Party): Account = withOrder(order, { ...orderAt(a, order), stage: Unrefunded }, a)
 
 pure def lawOnlyAPaidOrderIsRefunded(a: Account, order: str, by: Party): bool =
   canRefund(a, order, by) implies (by == Hosting and orderAt(a, order).stage == Paid)
