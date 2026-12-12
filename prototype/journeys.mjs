@@ -101,7 +101,7 @@ const JOURNEYS = [
     at("import a repository from GitHub"); await reach('.rail [data-act="new-project"]'); await press("Import from GitHub", dialog()); await press("Connect GitHub", dialog()); await see("Waiting for GitHub"); await demo("github-app"); await toast("GitHub connected on tidewater"); await tap('.dialog [data-act="np-import"][data-repo="slip-waitlist"]'); await route("chat"); await see("Slip waitlist", "Imported github.com/tidewater/slip-waitlist, 142 files", "Checking");
     at("its checks run as on any push"); await expect('.chat-msgs [data-tick^="run-secs-"]', "the import's checks are not running");
   }],
-  ["First app in the browser", "projects", async ({ at, press, toast, see, route, fill, tap, wait, visible, has, expect, demo, avatar, nav, thread, open, page, dialog, passkey }) => {
+  ["First app in the browser", "projects", async ({ at, press, toast, see, route, fill, tap, wait, visible, has, expect, demo, avatar, nav, project, thread, open, page, dialog, passkey }) => {
     at("signed-in home shows agent deeplinks and recent projects"); await open("home"); await see("Open in your agent", "Claude Desktop", "Antigravity Desktop", "Grok Build", "ChatGPT Desktop", "Recent projects", "Harbor Booking");
     if (await has('.public-nav [data-go="connect"]')) throw new Error("header still shows agent link");
     if (await has('.public-nav [data-go="pricing"]')) throw new Error("header still shows Pricing link");
@@ -189,6 +189,13 @@ const JOURNEYS = [
     at("each ready thread has its preview"); await thread("t11"); await expect('.chat-foot .strip a[target="_blank"]', "the ready thread has no Open preview"); await see("Open preview");
     at("merge all ready"); await thread("root"); await press("Merge all ready (2)"); await toast("Merged 2"); await see("2 of 2 done", "All 2 done. Checking");
     at("main goes to the project preview"); await wait(50); await see("Checks passed", "Goal done."); await expect('.chat-msgs a[target="_blank"][href*="preview.slop.tech"]', "no Open preview on main");
+    at("enroll a passkey without buying a plan");
+    await nav("usage");
+    await press("Get Builder quote");
+    await press("Add a passkey to approve this");
+    if (await has('[data-act="builder-pay"]')) throw new Error("enrollment approved the price");
+    await press("Cancel", dialog());
+    await project(await page.evaluate(() => VC.state.ui.project));
     at("review the exact checked release"); await nav("build"); await press("Review release"); await see("Search and sharing", "Kayak rental with refundable deposits and a waiver.");
     at("publish the reviewed version");
     await tap('[aria-label="Production"] [data-act="ship-deploy"]');
@@ -196,6 +203,7 @@ const JOURNEYS = [
     await toast("to production"); await see("live");
     await nav("chat");
     at("attach files in chat composer, reject unsupported, and render on sent message");
+    if (await has('.chat-grid.show-list [data-act="open-thread"][data-id="root"]')) await thread("root");
     await press("Plan", page.locator("form.composer"));
     await fill("#chat-input", "Use the updated pricing copy and diagram");
     await page.locator("#chat-input-files").setInputFiles({ name: "installer.exe", mimeType: "application/x-msdownload", buffer: Buffer.from("MZ") });
@@ -233,11 +241,9 @@ const JOURNEYS = [
       return names.includes("weather.md");
     });
     if (!directCarryOk) throw new Error("signed-in home dropped attachment did not carry into chat");
-    at("the first month needs a passkey and payment");
+    at("the first month needs approval and payment");
     await nav("usage");
     await press("Get Builder quote");
-    await press("Add a passkey to approve this");
-    if (await has('[data-act="builder-pay"]')) throw new Error("enrollment approved the price");
     await press("Approve $25.00 with passkey");
     await expect('.dialog [data-act="builder-pay"]');
     if (!await page.evaluate(() => !VC.state.billing.term && !VC.state.billing.card && VC.wallet(VC.state).included === 0)) throw new Error("approval alone activated the subscription");
