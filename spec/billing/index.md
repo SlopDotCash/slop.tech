@@ -905,7 +905,7 @@ pure def newMonth(w: Wallet): Wallet =
     fee: if (w.fee == Paid) Accepted else w.fee })
 pure def lawANewMonthResumesBuildsPausedAtACap(w: Wallet): bool =
   val fresh = newMonth(w)
-  (w.cap > 0 and w.projectCap > 0 and w.balance + w.trialCredit > 0 and not(w.planDeclined)) implies
+  (w.cap > 0 and w.projectCap > 0 and funds(w) > 0 and not(w.planDeclined)) implies
     (fresh.spent == 0 and fresh.projectSpent == 0 and fresh.domainHold == w.domainHold and
      (fresh.buildsPaused iff w.domainHold >= w.cap) and
      (fresh.projectPaused iff (fresh.buildsPaused or w.domainHold >= w.projectCap)))
