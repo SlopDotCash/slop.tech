@@ -167,6 +167,9 @@ async function startRealShapeServer() {
       if (existing) {
         seq += 1
         res.write(`event: frame\ndata: ${JSON.stringify({ sub, frame: { seq, ...existing } })}\n\n`)
+      } else if (sub.startsWith(`project:${orgId}/`) && sub.includes("/checks/")) {
+        const state = { trigger: "NotArrived", result: "Running", position: 0, reused: 0, billed: 0 }
+        res.write(`event: frame\ndata: ${JSON.stringify({ sub, frame: { seq: 0, state, rows: [] } })}\n\n`)
       } else {
         res.end(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
       }
