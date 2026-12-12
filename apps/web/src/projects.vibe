@@ -8,19 +8,25 @@ const idemFor = (project: ProjectId): IdemKey => ids.parse("IdemKey", `idemkey_$
 
 const capitalised = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1)
 
+const stops = ["with", "that", "to", "where", "which", "and", "so", "for", "who", "in", "on", "at", "because"]
+
+const bare = (word: string): string => word.replace(/[^\p{L}\p{N}'-]/gu, "")
+
 const subjectOf = (words: ReadonlyArray<string>): ReadonlyArray<string> => {
-  const at = words.findIndex((word, i) => word.toLowerCase() === "for" && ["my", "our", "a", "an", "the"].includes(words[i + 1]?.toLowerCase() ?? ""))
+  const at = words.findIndex((word, i) => bare(word).toLowerCase() === "for" && ["my", "our", "a", "an", "the"].includes(words[i + 1]?.toLowerCase() ?? ""))
   const after = at < 0 ? [] : words.slice(at + 2)
-  const end = after.findIndex((word) => ["with", "that", "to", "where", "which", "and"].includes(word.toLowerCase()))
-  const subject = end < 0 ? after : after.slice(0, end)
+  const stopped = after.findIndex((word) => stops.includes(bare(word).toLowerCase()))
+  const clause = stopped < 0 ? after : after.slice(0, stopped)
+  const ends = clause.findIndex((word) => /[.,;:!?]$/.test(word))
+  const subject = (ends < 0 ? clause : clause.slice(0, ends + 1)).map(bare).filter(Boolean)
   return subject.length > 0 && subject.length <= 4 ? subject.map(capitalised) : []
 }
 
 export const titleOf = (prompt: string): string => {
-  const words = prompt.replace(/[^\p{L}\p{N}\s'-]/gu, " ").trim().split(/\s+/).filter(Boolean)
+  const words = prompt.trim().split(/\s+/).filter(Boolean)
   const subject = subjectOf(words)
-  const chosen = (subject.length > 0 ? subject : words.slice(0, 6)).join(" ")
-  return capitalised(chosen.length > 40 ? chosen.slice(0, 40).trimEnd() : chosen)
+  const chosen = (subject.length > 0 ? subject : words.map(bare).filter(Boolean).slice(0, 6)).join(" ")
+  return chosen === "" ? "Untitled" : capitalised(chosen.length > 40 ? chosen.slice(0, 40).trimEnd() : chosen)
 }
 
 export effect function createProject(org: OrgId, project: ProjectId, prompt: string) {

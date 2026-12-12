@@ -61,6 +61,7 @@ export const to = {
   signin: "/signin",
   invite: (org: string, invitedAs?: string) => `/signin?invite=${encodeURIComponent(org)}${invitedAs === undefined ? "" : `#for=${encodeURIComponent(invitedAs)}`}`,
   choose: (plan: PaidPlan) => `/signin?plan=${plan}`,
+  sharedAs: (invitedAs: string) => `/signin#for=${encodeURIComponent(invitedAs)}`,
   chosen: (plan: PaidPlan) => `/pricing?plan=${plan}`,
   projects: "/projects",
   team: (org: string) => (org === "" ? "/projects" : `/projects?team=${encodeURIComponent(org)}`),

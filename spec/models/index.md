@@ -228,7 +228,9 @@ pure val fair_keep = "weak"
 
 ### A deleted project's calls are forgotten
 
-Records are deleted with their project; a forgotten call keeps nothing of
+Records are deleted with their project, and only then: a person's calls in a
+project another owns, a team's or one shared with them, stay with that
+project when the person deletes their account. A forgotten call keeps nothing of
 what it was, its input, output, usage, whose it was and its trace included,
 only that it was forgotten. What it cost stays only in staff's margins, as
 an amount spent by the person who paid at the time of the call, with no

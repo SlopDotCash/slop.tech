@@ -139,6 +139,13 @@ effect function readDocument(org: OrgId, project: ProjectId) {
   return try read(toolReadDocument.instance.fullName, { org, project }, DocumentShape)
 }
 
+export effect function firstScreenOf(org: OrgId, project: ProjectId) {
+  const view = try readDocument(org, project)
+  const first = view.doc.screens[0]
+  if (first === undefined) return undefined
+  return try read(toolReadScreen.instance.fullName, { org, project, screen: first.id }, ScreenView)
+}
+
 export function historyOf(org: OrgId, project: ProjectId): Stream.Stream<ReadonlyArray<HistoryEntry>, NotLoaded, Transport | DesignViews> {
   const ticks = Stream.merge(frames(org, project) |> Stream.map(%, () => 0), Stream.unwrap(answers(project)) |> Stream.map(%, () => 0))
   return ticks |> Stream.mapEffect(%, () => read(toolReadHistory.instance.fullName, { org, project }, HistoryShape))

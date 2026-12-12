@@ -3,7 +3,6 @@ export * from "./lib/toast.ts";
 export * from "./components/Alert.tsx";
 export * from "./components/Badge.tsx";
 export * from "./components/Button.tsx";
-export * from "./components/Card.tsx";
 export * from "./components/CodeBlock.tsx";
 export * from "./components/CopyButton.tsx";
 export * from "./components/Dialog.tsx";

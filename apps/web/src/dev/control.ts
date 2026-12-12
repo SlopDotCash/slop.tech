@@ -34,7 +34,7 @@ export interface ControlTwin {
   readonly tools: () => ReadonlyArray<string>
   readonly failNextList: (status: number) => void
   readonly failNextRead: () => void
-  readonly stripe: (url: string) => string
+  readonly stripe: (url: string, picked?: "P20" | "P100" | "P200") => string
   readonly signInElsewhere: (email: string, userAgent: string) => void
   readonly staffRead: (email: string, what: string, about: string, times?: number) => void
   readonly passkey: (email: string, id: string) => void
@@ -214,7 +214,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     if (tool === "projects_create") {
       if (kept.projects.some((p) => p.project === project) || ids.parse("ProjectId", project) === undefined) return false
       const prompt = text(input.prompt)
-      const made: TwinProject = { org: who.org, project, name: text(input.name) || "Untitled", phase: "Provisioning", changedAt: now(), ...(prompt ? { prompt } : {}) }
+      const made: TwinProject = { org: who.org, project, name: text(input.name), phase: "Provisioning", changedAt: now(), ...(prompt ? { prompt } : {}) }
       kept.projects.push(made)
       if (prompt) chat.prompted(made, who, prompt)
       return true
@@ -389,7 +389,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     tools: () => called,
     failNextList: (status) => void failing.push(status),
     failNextRead: () => void (refusedReads += 1),
-    stripe: (url) => domains.stripe(url) ?? stripe(url),
+    stripe: (url, picked) => domains.stripe(url) ?? stripe(url, picked),
     teams: () => kept.teams,
     ...peopleControls,
     ...app.controls,

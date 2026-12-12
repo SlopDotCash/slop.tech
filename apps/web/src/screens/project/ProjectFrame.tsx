@@ -56,6 +56,7 @@ interface Opened {
   readonly card: ProjectCard
   readonly owner: string
   readonly toldOfPlans: boolean
+  readonly preview: boolean
 }
 
 function OpenProject({ runtime, viewer, project, pane, sharing }: FrameProps & { readonly project: ProjectId }) {
@@ -63,10 +64,11 @@ function OpenProject({ runtime, viewer, project, pane, sharing }: FrameProps & {
   const shared = useLive(runtime, `shared/${viewer.id}`, () => sharedWithMe(viewer.id))
   const account = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   const own = live.kind === "value" ? live.value.cards[0] : undefined
-  const row = shared.kind === "value" ? shared.value.find((each) => each.card.project === project) : undefined
+  const found = shared.kind === "value" ? shared.value.rows.find((each) => each.card.project === project) : undefined
+  const row = found === undefined || found.held === "Own" ? undefined : { ...found, can: found.held }
   const plan = account.kind === "value" ? account.value.account.plan : account.kind === "failed" ? "Free" : undefined
-  const opened: Opened | undefined = own !== undefined ? { card: own, owner: viewer.name, toldOfPlans: false }
-    : row !== undefined && plan !== undefined ? { card: { ...row.card, access: sharedAccess(row.can, plan) }, owner: row.owner, toldOfPlans: planLine(row.can, plan) }
+  const opened: Opened | undefined = own !== undefined ? { card: own, owner: viewer.name, toldOfPlans: false, preview: true }
+    : row !== undefined && plan !== undefined ? { card: { ...row.card, access: sharedAccess(row.can, plan) }, owner: row.owner, toldOfPlans: planLine(row.can, plan), preview: row.preview }
     : undefined
   if (live.kind === "value" && own === undefined && shared.kind !== "waiting" && row === undefined) return <Redirect runtime={runtime} to={to.projects} notice="Project not found" />
   if (own?.phase === "Deleted") return <Redirect runtime={runtime} to={to.deleted} notice={`${own.name} is in Deleted`} />
@@ -91,7 +93,7 @@ function OpenProject({ runtime, viewer, project, pane, sharing }: FrameProps & {
 type Open = "none" | "rename" | "delete"
 
 function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, "project"> & { readonly opened: Opened }) {
-  const { card, owner, toldOfPlans } = opened
+  const { card, owner, toldOfPlans, preview } = opened
   const { toast } = useToast()
   const { state, send } = useMachine(runtime)
   const duplicate = useDuplicate(runtime)
@@ -213,7 +215,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const history = (
     <div className="flex items-center gap-2">
       <Presence runtime={runtime} org={org} project={project} as={viewer.id} />
-      {shares ? <Button asChild size="sm" variant="outline"><Link to={to.share(project, pane)}><Icon name="share" />Share</Link></Button> : null}
+      {shares ? <Button asChild size="sm" variant="outline"><Link to={to.share(project, pane)}><Icon name="share" /><span className="sr-only sm:not-sr-only">Share</span></Link></Button> : null}
       {undo}
       {canEdit && pane !== "app" && pane !== "domain" && view !== undefined ? <PrimaryAction place={place} view={view} account={account.kind === "value" ? account.value.account : undefined} shown={shown} onOpen={setAppDialog} /> : null}
     </div>
@@ -239,6 +241,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       shown={shown}
       account={account.kind === "value" ? account.value.account : undefined}
       canEdit={canEdit}
+      opensPreview={preview}
       gate={state?.gate ?? "Unread"}
       onOpen={setAppDialog}
     />

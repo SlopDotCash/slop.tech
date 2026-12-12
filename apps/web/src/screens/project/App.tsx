@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { costOf, type Work } from "../../../gen/billing__prices.ts"
 import { type Activity, type Build, type Builds, canStop, type Rule, running, type Stage, type StepState, type Why } from "../../../gen/builds.ts"
+import type { Story } from "../../../gen/design.effect.vibe"
 import { behind, canPublish, canRepublish } from "../../../gen/hosting.ts"
 import { answersAt, bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
 import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
@@ -195,8 +196,9 @@ function Part({ title, children }: { readonly title: string; readonly children: 
   )
 }
 
-function Track({ place, view, canEdit }: { readonly place: Place; readonly view: AppView; readonly canEdit: boolean }) {
+function Track({ place, view, canEdit, opensPreview }: { readonly place: Place; readonly view: AppView; readonly canEdit: boolean; readonly opensPreview: boolean }) {
   const { app, takenDown } = view.hosting
+  const previewOpens = opensPreview && previewOffered(app)
   const addresses = addressesOf(view)
   const building = running(view.build.builds.current)
   const publish = <Button size="sm" onClick={() => void done(place, publishApp(place.org, place.project), "Published")}>Publish{behind(app) ? <Dot label="The preview is newer" /> : null}</Button>
@@ -209,7 +211,7 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
   return (
     <ol aria-label="Your app" className="grid gap-3 md:grid-cols-2">
       <Part title="Preview">
-        {previewOffered(app) ? <a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.preview}</a> : <span className="font-medium break-all">{addresses.preview}</span>}
+        {previewOpens ? <a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.preview}</a> : <span className="font-medium break-all">{addresses.preview}</span>}
         <span className="text-sm text-muted-foreground">{`Version ${app.preview}`}</span>
         {takenDown.preview !== "" ? (
           <>
@@ -219,7 +221,7 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
           </>
         ) : null}
         {building ? <p className="text-sm">A newer one is being built.</p> : view.build.outOfDate ? <p className="text-sm">The design has changed since.</p> : null}
-        {previewOffered(app) ? (
+        {previewOpens ? (
           <div className="flex flex-wrap gap-2">
             <Button asChild size="sm" variant="outline"><a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" aria-label="Open the preview">Open</a></Button>
             {canEdit ? <Button asChild size="sm" variant="outline"><Link to={to.share(place.project, "app")} aria-label="Share the preview">Share</Link></Button> : null}
@@ -261,7 +263,7 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
   )
 }
 
-function DomainRow({ place, view }: { readonly place: Place; readonly view: AppView }) {
+function DomainRow({ place, view, canEdit }: { readonly place: Place; readonly view: AppView; readonly canEdit: boolean }) {
   const dom = view.domain
   const [word, tone] = domainWords[domainSaid(dom, view.hosting.app)]
   return (
@@ -273,7 +275,7 @@ function DomainRow({ place, view }: { readonly place: Place; readonly view: AppV
           <Badge variant={tone} dot>{word}</Badge>
         </span>
       )}
-      <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "domain")}>{dom.standing === "NoDomain" ? "Add a domain" : "Manage"}</Link></Button>
+      {canEdit || dom.standing !== "NoDomain" ? <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "domain")}>{!canEdit ? "View" : dom.standing === "NoDomain" ? "Add a domain" : "Manage"}</Link></Button> : null}
     </li>
   )
 }
@@ -287,7 +289,7 @@ function Details({ place, view, canEdit, onOpen }: { readonly place: Place; read
         <strong className="grow break-all">{addressesOf(view).published}</strong>
         {canEdit ? <Button size="sm" variant="outline" aria-label="Change the app's address" onClick={() => onOpen("rename")}>Change</Button> : null}
       </li>
-      <DomainRow place={place} view={view} />
+      <DomainRow place={place} view={view} canEdit={canEdit} />
       {view.hosting.app.previous > 0 && view.hosting.takenDown.published === "" ? (
         <li className="flex flex-wrap items-center gap-3 p-3">
           <span className="w-20 text-xs text-muted-foreground">Previous</span>
@@ -328,11 +330,12 @@ const stepWords: Readonly<Record<StepState, string>> = { Waiting: "waiting", Wor
 
 const activityWords: Readonly<Record<Activity, string>> = { Idle: "", Starting: "starting", Reading: "reading the code", Writing: "writing code", Commanding: "running a command", Testing: "testing" }
 
-function Technical({ builds }: { readonly builds: Builds }) {
+function Technical({ builds, stories }: { readonly builds: Builds; readonly stories: ReadonlyArray<Story> }) {
   const build = builds.current
+  const asked = build.asked.map((id) => stories.find((story) => story.id === id)?.title ?? "a story since deleted")
   const steps = Object.entries(build.steps).map(([task, step]) => [`Step ${Number(task) + 1}`, `${step.title === "" ? "the app as a whole" : step.title}: ${[stepWords[step.state], activityWords[step.activity]].filter((word) => word !== "").join(", ")}`] as const)
   const stages: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string]>]> = [
-    ["Planning", [["Planner's call", build.call === "" ? "None yet" : `${build.call}, ${build.recorded ? "recorded" : "not recorded yet"}`], ["Stories asked", build.asked.length === 0 ? "None" : build.asked.join(", ")], ["Rules written", String(build.rules.length)]]],
+    ["Planning", [["Planner's call", build.call === "" ? "None yet" : `${build.call}, ${build.recorded ? "recorded" : "not recorded yet"}`], ["Stories asked", asked.length === 0 ? "None" : asked.join(", ")], ["Rules written", String(build.rules.length)]]],
     ["Building", [["Steps", `${steps.length} planned, ${Object.values(build.steps).filter((s) => s.state === "Done").length} done`], ...steps, ["Repaired", build.repaired ? "Yes" : "No"]]],
     ["Checking", [["Merged into the app's code", build.merged ? "Yes" : "No"], ["Rules", countedSaid(build.rules.map((r) => r.state))]]],
     ["Preview ready", [["Preview live", build.previewed ? "Yes" : "No"], ["Built from", builds.built < 0 ? "Not built yet" : `Version ${builds.built} of the design`]]],
@@ -361,17 +364,18 @@ interface PaneProps {
   readonly shown: Shown | undefined
   readonly account: Account | undefined
   readonly canEdit: boolean
+  readonly opensPreview: boolean
   readonly gate: Gate
   readonly onOpen: (dialog: AppDialog) => void
 }
 
-export function AppPane({ place, view, failed, shown, account, canEdit, gate, onOpen }: PaneProps) {
+export function AppPane({ place, view, failed, shown, account, canEdit, opensPreview, gate, onOpen }: PaneProps) {
   if (failed !== null) return <div className="flex-1 p-4">{failed}</div>
   if (view === undefined || shown === undefined) return <Skeleton className="m-4 flex-1 rounded-xl" />
   const { builds } = view.build
   const build = builds.current
   const primary = primaryNow(view)
-  const technical = buildDetailOn(gate, "AppPage") ? <Technical builds={builds} /> : null
+  const technical = buildDetailOn(gate, "AppPage") ? <Technical builds={builds} stories={shown.view.doc.stories} /> : null
   const retry = () => onOpen(build.kind === "Create" ? "create" : "update")
   const top = running(build) ? <Progress builds={builds} canEdit={canEdit} onStop={() => onOpen("stop")} />
     : toldOf(builds) === "BuildFailed" ? <Failure place={place} build={build} built={builds.built >= 0} canEdit={canEdit} onRetry={retry} />
@@ -392,7 +396,7 @@ export function AppPane({ place, view, failed, shown, account, canEdit, gate, on
                 <Button size="sm" variant={account !== undefined && heldFor(account, primary) ? "primary" : "outline"} onClick={() => onOpen("update")}>{costSaid("UpdateApp")}<Dot label="The design is newer" /></Button>
               </div>
             ) : null}
-            <Track place={place} view={view} canEdit={canEdit} />
+            <Track place={place} view={view} canEdit={canEdit} opensPreview={opensPreview} />
             <Details place={place} view={view} canEdit={canEdit} onOpen={onOpen} />
           </>
         ) : running(build) ? null : screens === 0 ? (
@@ -558,7 +562,7 @@ function UpdateApp({ place, view, account, onClose, onDone }: { readonly place: 
         <DialogTitle>Update app</DialogTitle>
         <div className="flex flex-col gap-4">
           {history.kind === "failed" ? <LoadFailed why={history.error} retry={history.retry} subject="What changed" /> : null}
-          {history.kind === "waiting" ? <Skeleton className="h-16 rounded-md" /> : listed.length > 0 ? (
+          {history.kind === "waiting" ? <Skeleton className="h-16 rounded-md" /> : history.kind === "failed" ? null : listed.length > 0 ? (
             <div className="flex flex-col gap-1">
               <p>Since the app was built:</p>
               <ul className="list-disc pl-5 text-sm">

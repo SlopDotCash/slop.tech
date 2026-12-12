@@ -9,7 +9,7 @@ import { attempt } from "./run.ts"
 import type { AppRuntime } from "./runtime.vibe"
 import { Billing } from "./screens/account/Billing.tsx"
 import { Help } from "./screens/account/Help.tsx"
-import { Invitation } from "./screens/account/Invitation.tsx"
+import { Invitation, NotForYou } from "./screens/account/Invitation.tsx"
 import { People } from "./screens/account/People.tsx"
 import { Settings } from "./screens/account/Settings.tsx"
 import { ProjectFrame } from "./screens/project/ProjectFrame.tsx"
@@ -22,8 +22,16 @@ import { SignIn } from "./screens/public/SignIn.tsx"
 import { SharedView } from "./screens/shared/SharedView.tsx"
 import { Staff } from "./screens/staff/Staff.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
-import { LearnAdvanced, Leave, Redirect } from "./shell/Notices.tsx"
+import { LearnAdvanced, Leave, LoadFailed, Redirect } from "./shell/Notices.tsx"
 import { Shell } from "./shell/Shell.tsx"
+
+function Unreachable({ retry }: { readonly retry: () => void }) {
+  return (
+    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4">
+      <LoadFailed why={undefined} retry={retry} subject="slop.tech" />
+    </main>
+  )
+}
 
 function Loading() {
   return (
@@ -61,7 +69,7 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
   const invitedAs = route.kind === "signin" ? route.invitedAs : undefined
   const plan = route.kind === "signin" ? route.plan : undefined
   const next = route.kind === "signin" && invite === undefined && plan === undefined ? route.next : undefined
-  const back = invite !== undefined ? to.invite(invite) : plan !== undefined ? to.chosen(plan) : next
+  const back = invite !== undefined ? to.invite(invite) : plan !== undefined ? to.chosen(plan) : next ?? (invitedAs === undefined ? undefined : to.sharedWithMe)
   const entered = () => (next !== undefined ? void attempt(runtime, goTo(next)) : navigate(invite !== undefined ? to.invite(invite, invitedAs) : back ?? to.projects, { replace: true }))
   const signIn = (
     <PublicLayout runtime={runtime} viewer={undefined} signingIn>
@@ -74,7 +82,11 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
     case "signin":
       if (viewer === undefined) return signIn
       if (next !== undefined) return <Leave runtime={runtime} to={next} />
-      return route.invite === undefined ? <Redirect runtime={runtime} to={back ?? to.projects} /> : <Shell runtime={runtime} viewer={viewer}><Invitation runtime={runtime} viewer={viewer} org={route.invite} invitedAs={route.invitedAs} /></Shell>
+      if (route.invite !== undefined) return <Shell runtime={runtime} viewer={viewer}><Invitation runtime={runtime} viewer={viewer} org={route.invite} invitedAs={route.invitedAs} /></Shell>
+      if (invitedAs !== undefined && invitedAs.toLowerCase() !== viewer.email.toLowerCase()) {
+        return <Shell runtime={runtime} viewer={viewer}><div className="mx-auto flex max-w-md flex-col gap-4 pt-2 sm:pt-12"><NotForYou runtime={runtime} viewer={viewer} invitedAs={invitedAs} then={to.sharedAs(invitedAs)} doing="open what was shared with you" /></div></Shell>
+      }
+      return <Redirect runtime={runtime} to={back ?? to.projects} />
     case "projects":
       return viewer ? <Shell runtime={runtime} viewer={viewer}><Projects runtime={runtime} viewer={viewer} shelf={route.shelf} team={route.team} /></Shell> : signIn
     case "project":
@@ -111,7 +123,7 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
     <ToastProvider scope={href.split("?")[0]}>
       <title>{title ? `${title} · slop.tech` : "slop.tech"}</title>
       <LearnAdvanced runtime={runtime} />
-      {viewer.kind === "waiting" ? <Loading /> : <Page runtime={runtime} viewer={viewer.kind === "value" ? viewer.value : undefined} route={route} />}
+      {viewer.kind === "waiting" ? <Loading /> : viewer.kind === "failed" ? <Unreachable retry={viewer.retry} /> : <Page runtime={runtime} viewer={viewer.value} route={route} />}
       <Toaster position="bottom-center" />
     </ToastProvider>
   )

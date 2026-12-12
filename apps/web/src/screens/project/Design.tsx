@@ -24,6 +24,7 @@ import { to } from "../../routes.ts"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
 import { acted, type Place, undoOrRedo } from "./acting.tsx"
 import { type Box, frameDocument, type FrameView, fromFrame, toFrame } from "./bridge.ts"
+import { Thumb } from "./Thumb.tsx"
 import { capital, elementIn, lostScreens, partName, removedSaid } from "./words.ts"
 
 interface CanvasProps {
@@ -394,22 +395,6 @@ function Strip({ shown, talk, current, onShow }: { readonly shown: Shown; readon
         )
       })}
     </nav>
-  )
-}
-
-function Thumb({ view }: { readonly view: ScreenView | undefined }) {
-  return (
-    <span aria-hidden className="relative block h-16 w-full overflow-hidden rounded-sm border border-border bg-background">
-      {view === undefined ? null : (
-        <iframe
-          tabIndex={-1}
-          title=""
-          sandbox=""
-          srcDoc={view.html}
-          className="pointer-events-none absolute top-0 left-0 h-[400%] w-[400%] origin-top-left scale-25"
-        />
-      )}
-    </span>
   )
 }
 

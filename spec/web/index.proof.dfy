@@ -670,7 +670,67 @@ lemma lawEverySendThatAskedIsListed_ensures(conversation: chat_Conversation)
 lemma lawAnUndoneChangeIsNotListed_ensures(made: seq<Made>, cursor: int, built: int)
   ensures (lawAnUndoneChangeIsNotListed(made, cursor, built) == true)
 {
-  forall v | v in changesSince(made, cursor, built) ensures v in lineOf(made, cursor) {
-    ProofLib.FilterMember((v: int) => (v > built), lineOf(made, cursor), v);
+  if forall m :: m in made ==> m.parent < m.version {
+    var line := lineOf(made, cursor);
+    WalkKeepsChain(made, cursor, walkFrom(cursor), made, (walk: Walk, m: Made) => walkOn(made, walk));
+    var listed := changesSince(made, cursor, built);
+    forall v | v in listed && v != cursor
+      ensures exists w :: w in listed && w != v && parentIn(made, w) == v
+    {
+      ProofLib.FilterMember((v: int) => (v > built), line, v);
+      var j :| 0 <= j < |line| && line[j] == v;
+      assert j > 0;
+      var w := line[j - 1];
+      assert parentIn(made, w) == v;
+      ParentBelow(made, w);
+      ProofLib.FilterMember((v: int) => (v > built), line, w);
+      assert w in listed;
+    }
+  }
+}
+
+lemma WalkKeepsChain(made: seq<Made>, cursor: int, w: Walk, xs: seq<Made>, f: (Walk, Made) -> Walk)
+  requires forall a: Walk, m: Made :: f(a, m) == walkOn(made, a)
+  requires |w.line| == 0 ==> w.at == cursor
+  requires |w.line| > 0 ==> w.line[0] == cursor && w.at == parentIn(made, w.line[|w.line| - 1])
+  requires forall i :: 0 <= i < |w.line| ==> w.line[i] >= 0
+  requires forall i :: 0 < i < |w.line| ==> parentIn(made, w.line[i - 1]) == w.line[i]
+  ensures var r := Std.Collections.Seq.FoldLeft(f, w, xs);
+    (|r.line| > 0 ==> r.line[0] == cursor)
+    && (forall i :: 0 <= i < |r.line| ==> r.line[i] >= 0)
+    && (forall i :: 0 < i < |r.line| ==> parentIn(made, r.line[i - 1]) == r.line[i])
+  decreases |xs|
+{
+  if |xs| > 0 {
+    var next := f(w, xs[0]);
+    assert next == walkOn(made, w);
+    if w.at >= 0 {
+      assert next.line == w.line + [w.at];
+      forall i | 0 < i < |next.line| ensures parentIn(made, next.line[i - 1]) == next.line[i] {
+        if i < |w.line| {
+          assert next.line[i - 1] == w.line[i - 1] && next.line[i] == w.line[i];
+        }
+      }
+    }
+    WalkKeepsChain(made, cursor, next, xs[1..], f);
+  }
+}
+
+lemma ParentBelow(made: seq<Made>, x: int)
+  requires forall m :: m in made ==> m.parent < m.version
+  ensures parentIn(made, x) == -1 || parentIn(made, x) < x
+{
+  FoldParentBelow(made, x, -1, (found: int, m: Made) => (if (m.version == x) then m.parent else found));
+}
+
+lemma FoldParentBelow(xs: seq<Made>, x: int, init: int, f: (int, Made) -> int)
+  requires forall found: int, m: Made :: f(found, m) == (if m.version == x then m.parent else found)
+  requires forall m :: m in xs ==> m.parent < m.version
+  requires init == -1 || init < x
+  ensures Std.Collections.Seq.FoldLeft(f, init, xs) == -1 || Std.Collections.Seq.FoldLeft(f, init, xs) < x
+  decreases |xs|
+{
+  if |xs| > 0 {
+    FoldParentBelow(xs[1..], x, f(init, xs[0]), f);
   }
 }

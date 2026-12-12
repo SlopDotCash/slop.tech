@@ -177,7 +177,7 @@ Help and Sign out.
 **Inside a project** the top bar is, from the left: back to Projects; the
 project name with a small menu (Rename, Duplicate, Version history, Delete);
 Undo and Redo; in the centre the tabs Design, Stories and App; then the
-avatars of the people in the project now, Share, and one primary button.
+avatars of the other people in the project now, Share, and one primary button.
 Share and the primary button wait until the project has a design. The App
 tab holds its own action, so the primary button is hidden there. On Free the
 primary button is an outlined See plans, and it is outlined, not filled,
@@ -233,13 +233,12 @@ the prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 
 ## Requirements
 
-Every requirement is one sentence that can be checked. Its rules will be
-written in the spec area named at the top of its section; an area marked new
-does not exist yet.
+Every requirement is one sentence that can be checked. Its rules are
+written in the spec area named at the top of its section.
 
 ### Projects
 
-Spec area: `projects`; the grid is `web` (new). Prototype: `#projects`,
+Spec area: `projects`; the grid is `web`. Prototype: `#projects`,
 `#projects/shared`, `#projects/deleted`.
 
 1. Projects is the first page after sign-in: a grid of cards, each with a
@@ -271,7 +270,7 @@ Spec area: `projects`; the grid is `web` (new). Prototype: `#projects`,
 
 ### Workspace and chat
 
-Spec areas: `chat`, `web` (new). Prototype: `#project/design`,
+Spec areas: `chat`, `web`. Prototype: `#project/design`,
 `#project/stories`, `#project/app`.
 
 1. A project is one screen: the chat on the left and, on the right, the
@@ -311,12 +310,13 @@ Spec areas: `chat`, `web` (new). Prototype: `#project/design`,
     left.
 14. Send shows its cost whenever that is not one call.
 15. Another editor's change appears without a reload, and the top bar shows
-    the avatars of the people in the project now.
+    the avatars of the other people in the project now, at most three and
+    how many more.
 16. The primary button follows the table in [Product map](#product-map).
 
 ### Design canvas and comments
 
-Spec areas: `design` (new), `web` (new); a viewer's comments are `review`.
+Spec areas: `design`, `web`; a viewer's comments are `review`.
 Prototype: `#project/design`, `#shared/design`.
 
 1. The Design tab shows the live clickable prototype of the person's app. Its
@@ -362,7 +362,7 @@ Prototype: `#project/design`, `#shared/design`.
 
 ### Stories and links
 
-Spec area: `design` (new). Prototype: `#project/stories`.
+Spec area: `design`. Prototype: `#project/stories`.
 
 1. A story is a user journey in plain words: a title, one sentence of the
    form "As a … I want … so that …", and an ordered list of steps.
@@ -399,7 +399,7 @@ Spec area: `design` (new). Prototype: `#project/stories`.
 
 ### Revisions and undo
 
-Spec area: `design` (new). Prototype: Undo and Redo on every `#project/…`
+Spec area: `design`. Prototype: Undo and Redo on every `#project/…`
 route, `#project/history`.
 
 1. Every change is exactly one version covering design and stories: a send, a
@@ -535,7 +535,7 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
 
 ### Models and records
 
-Spec area: `models` (new). No screen of its own; the size picker is in the
+Spec area: `models`. No screen of its own; the size picker is in the
 composer, and what is recorded is told on `#privacy`.
 
 1. Every model call goes through one gateway, surplusintelligence.ai, over
@@ -562,8 +562,10 @@ composer, and what is recorded is told on `#privacy`.
    stored, and a record that could not be stored is retried until it is.
 10. Anything in a recorded input or output that has the form of a card number
     or a secret key is masked in the stored copy.
-11. Records are deleted with their project, and all of a person's with their
-    account.
+11. Records are deleted with their project, and a person's own projects with
+    their account; what a person sent in a project another owns, a team's or
+    one shared with them to edit, stays with that project until it is
+    deleted.
 12. Only staff read records, each reading is itself recorded with who, when
     and why, and the person can see that list in Settings.
 13. When the gateway cannot serve a size, the send fails free and says "Our
@@ -713,8 +715,8 @@ Spec area: `identity`. Prototype: `#signin`, `#settings`.
 
 ### Advanced mode
 
-Spec areas: `identity` (the switch), `design` (new; what it shows on a
-story), `checks` (a rule's state), `web` (new; the gate). Prototype:
+Spec areas: `identity` (the switch), `design` (what it shows on a
+story), `checks` (a rule's state), `web` (the gate). Prototype:
 `#settings`, `#project/stories`, `#project/app`.
 
 1. Advanced mode is off for every new person and is switched on in Settings.
@@ -819,33 +821,34 @@ The privacy page says this in the same plain words.
   is masked in the stored copy.
 - **How long.** Records are kept while their project exists. Deleting a
   project deletes them when the 30 days in Deleted end; deleting an account
-  deletes all of them. Platform logs are kept 30 days.
+  deletes its own projects with all their records, while what the person
+  sent in a project another owns stays with that project until it is
+  deleted. Platform logs are kept 30 days.
 - **What is never held.** Card numbers stay with Stripe. slop.tech holds no
   password.
 
 ## Architecture
 
 Everything runs on Cloudflare, with sandboxes for build work and Stripe for
-money. Most of it is already in the codebase from VibeCloud; the table says
-which parts are new.
+money. The table says what each need runs on and where it stands today.
 
 | Need | Runs on | Today |
 |---|---|---|
-| The web app and its API | The control Worker with static assets (`apps/control`, `apps/web`) | Exists; screens are rewritten around one workspace, and the web app gains its own small spec-backed machine (`web`) for selection, the comment queue, a pending send and the undo cursor |
-| A project's document: screens, elements, stories, links, versions, conversation | One SQLite Durable Object cell per project | Cells exist; the `design` package is new and replaces `prd` and the version half of `review` |
-| Screen HTML, version snapshots, thumbnails, call-record bodies, build output | R2, addressed by the hash of the content | R2 is bound; these uses are new |
+| The web app and its API | The control Worker with static assets (`apps/control`, `apps/web`) | Built: one workspace per project, and the web app's own small spec-backed machine (`web`) for selection, the comment queue, a pending send and the undo cursor |
+| A project's document: screens, elements, stories, links, versions, conversation | One SQLite Durable Object cell per project | Built: the `design` package keeps the document and its versions, and `chat` the conversation |
+| Screen HTML, version snapshots, thumbnails, call-record bodies, build output | R2, addressed by the hash of the content | Bound: call-record bodies are kept there; screens and versions stay in the project's cell, and a card's thumbnail is drawn from its first screen |
 | Lists and indexes: projects, shares, plans, the call-record index | D1 | Exists |
 | Work that must not delay a reply: writing records, starting builds, email | The control Queue | Exists |
-| Model calls | One gateway client in a new `models` package, to surplusintelligence.ai's `/v1/chat/completions`, always streamed | New; replaces four placeholder adapters whose replies are discarded today |
-| A build | A build record in `builds`, over the existing `swarm` and `checks` machines | The machines exist and are proved; the planner and the helper launcher are stubs today |
+| Model calls | One gateway client in the `models` package, to surplusintelligence.ai's `/v1/chat/completions`, always streamed | Built: every call is recorded with its trace, usage, input and output |
+| A build | A build record in `builds`, over the existing `swarm` and `checks` machines | Built: one planner call per build, then helpers in sandboxes, then the checks |
 | Build machines | Sandboxes from Boat, each running the helper `vc-box task` from `apps/box`; warm spares from `containers`; one machine per check run | Exists; egress narrows to the gateway proxy and package sources, a check machine's to package sources and the repository |
 | Build cache | Stage results in R2 under the hash of their inputs, recorded by `cache`; the cache-gateway Worker is deployed and nothing calls it yet | Exists, unseen |
-| The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Exists; nothing writes route records yet, and dispatch has no check of who may see a preview |
+| The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Built: hosting writes each app's routes, and dispatch lets an invite-only preview open only with a pass from slop.tech |
 | An app's storage and its users' sign-in | SQLite Durable Objects belonging to the app | Not built: a version is uploaded as its static files only; Postgres and long-running services on Railway are removed |
-| Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Partly there (connect only) |
-| Bought domains | A registrar reseller's API, behind one interface | New |
+| Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Built |
+| Bought domains | A registrar reseller's API, behind one interface | Built: search, buy, renew and move out, paid through Stripe |
 | Sign-in | Better Auth on Workers | Exists; device codes and agent sign-in are removed |
-| Payments | Stripe Checkout, Customer Portal and signed webhooks | A Stripe client and webhook listener exist; subscriptions and the portal have never run in product code |
+| Payments | Stripe Checkout, Customer Portal and signed webhooks | Built: plans and domain orders |
 | Email | Cloudflare Email, through the existing delivery area | Exists |
 
 ```mermaid

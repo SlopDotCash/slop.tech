@@ -263,7 +263,8 @@ async function applyShares(db: D1DatabaseLike, update: SharesRow) {
 
 const sharedSql = `SELECT g.org_id AS org, g.project_id AS project, p.name, p.changed_at AS changedAt, p.state,
   CASE WHEN instr(COALESCE(u.name, ''), '@') > 0 THEN substr(u.name, 1, instr(u.name, '@') - 1) ELSE COALESCE(u.name, '') END AS owner,
-  CASE WHEN MAX(g.part = 'Design' AND g.can = 'CanEdit') = 1 THEN 'CanEdit' ELSE 'CanView' END AS access,
+  CASE WHEN g.org_id = ? THEN 'Owner' WHEN MAX(g.part = 'Design' AND g.can = 'CanEdit') = 1 THEN 'CanEdit' ELSE 'CanView' END AS access,
+  CASE WHEN g.org_id = ? OR MAX(g.part = 'AppPreview' OR g.can = 'CanEdit') = 1 THEN 1 ELSE 0 END AS preview,
   COALESCE(group_concat(DISTINCT CASE WHEN g.grantee != ? THEN g.grantee END), '') AS teams,
   COALESCE(MAX(a.seq), 0) AS appSeq
 FROM lists_share_grants g
@@ -271,7 +272,7 @@ JOIN lists_shares sh ON sh.org_id = g.org_id AND sh.project_id = g.project_id AN
 JOIN lists_mine_cards p ON p.org_id = g.org_id AND p.project_id = g.project_id AND p.state = 'Active'
 LEFT JOIN lists_card_app a ON a.org_id = g.org_id AND a.project_id = g.project_id
 LEFT JOIN "user" u ON u.id = 'per_' || substr(g.org_id, 5)
-WHERE g.org_id != ? AND (g.grantee = ? OR g.grantee IN (SELECT org_id FROM lists_spaces WHERE person_id = ? AND space = 'Team' AND phase = 'Active' AND account_deleted = 0 AND watched IN ('Owner', 'Member')))
+WHERE (g.org_id != ? AND g.grantee = ?) OR g.grantee IN (SELECT org_id FROM lists_spaces WHERE person_id = ? AND space = 'Team' AND phase = 'Active' AND account_deleted = 0 AND watched IN ('Owner', 'Member'))
 GROUP BY g.org_id, g.project_id
 ORDER BY p.changed_at DESC, g.project_id LIMIT ? OFFSET ?`
 
@@ -408,7 +409,7 @@ async function queryListRows(
   }
   if (kind === "shared") {
     if (personId === undefined) return []
-    return (await db.prepare(sharedSql).bind(personId, spaceOf(personId), personId, personId, limit, offset).all()).results
+    return (await db.prepare(sharedSql).bind(spaceOf(personId), spaceOf(personId), personId, spaceOf(personId), personId, personId, limit, offset).all()).results
   }
   if (kind === "reports") {
     const [where, binds] = placeFilter(orgId, projectId)

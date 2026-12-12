@@ -1,13 +1,10 @@
 import { repoName } from "@vc/kit";
-import type { ClockShape, OrgId, ProjectId } from "@vc/kit";
+import type { ClockShape, OrgId, PermitWindow, ProjectId } from "@vc/kit";
 
 export { repoName };
 import * as Effect from "effect/Effect";
 
-export interface PermitWindow {
-  readonly limit: number;
-  readonly windowMs: number;
-}
+export type { PermitWindow };
 
 export type Allowance = "account" | "org" | "person";
 

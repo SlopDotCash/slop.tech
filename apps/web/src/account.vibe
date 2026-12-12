@@ -181,6 +181,7 @@ const learnAdvanced = (person: PersonId) =>
     |> Stream.tapError(%, () => forgetAdvanced)
 
 export const advancedGate = viewer
+  |> Stream.ignore(%)
   |> Stream.map(%, (who) => who?.id)
   |> Stream.changes(%)
   |> Stream.switchMap(%, (person) => Stream.concat(Stream.fromEffectDrain(forgetAdvanced), person === undefined ? Stream.empty : learnAdvanced(person)))

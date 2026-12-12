@@ -26,6 +26,7 @@ import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { accountOf, spacesOf } from "../../account.vibe"
 import { cardSaidNow, cardViewOf, primaryNow } from "../../building.vibe"
+import { firstScreenOf } from "../../design.vibe"
 import { createProject, restoreProject, startKept } from "../../projects.vibe"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
@@ -34,6 +35,7 @@ import type { Viewer } from "../../session.vibe"
 import { sharedWithMe } from "../../sharing.vibe"
 import { LoadFailed, Notice } from "../../shell/Notices.tsx"
 import { Said } from "../public/Said.tsx"
+import { Thumb } from "../project/Thumb.tsx"
 import { DeleteProject, FormDialog, RenameProject } from "./ProjectDialogs.tsx"
 import { useDuplicate } from "./useDuplicate.ts"
 
@@ -97,7 +99,7 @@ function RestoreButton({ runtime, card }: { readonly runtime: AppRuntime; readon
   return <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void restore()} aria-label={`Restore ${card.name}`}>Restore</Button>
 }
 
-function Tile({ runtime, card, now, owner, onOpen }: { readonly runtime: AppRuntime; readonly card: ProjectCard; readonly now: number; readonly owner?: string; readonly onOpen: (open: Open) => void }) {
+function Tile({ runtime, card, now, owner, preview = true, onOpen }: { readonly runtime: AppRuntime; readonly card: ProjectCard; readonly now: number; readonly owner?: string; readonly preview?: boolean; readonly onOpen: (open: Open) => void }) {
   const duplicate = useDuplicate(runtime)
   const actions = actionsOn(card.access, card.phase)
   const menu = actions.filter((action) => action !== "Restore")
@@ -131,11 +133,15 @@ function Tile({ runtime, card, now, owner, onOpen }: { readonly runtime: AppRunt
           </div>
         ) : null}
       </div>
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm text-muted-foreground">{owner === undefined ? where : `${owner} · ${card.access === "Editor" ? "Can edit" : "Can view"}`}</span>
+      <div className="flex items-end justify-between gap-2">
+        <span className="flex min-w-0 flex-col text-sm text-muted-foreground">
+          {owner === undefined ? null : <span className="truncate">{`${owner} · ${card.access === "Editor" ? "Can edit" : "Can view"}`}</span>}
+          <span>{where}</span>
+        </span>
         {actions.includes("Restore") ? <div className="relative z-10"><RestoreButton runtime={runtime} card={card} /></div> : null}
-        {card.phase === "Active" ? <AppStatus runtime={runtime} card={card} /> : null}
+        {card.phase === "Active" && preview ? <AppStatus runtime={runtime} card={card} /> : null}
       </div>
+      <div className="order-first">{card.phase === "Active" ? <CardThumb runtime={runtime} card={card} /> : <Thumb view={undefined} className="h-32" />}</div>
     </li>
   )
 }
@@ -149,6 +155,11 @@ const cardWords: Readonly<Record<CardSaid, string>> = {
   SaysPublished: "Published",
   SaysPaused: "Paused",
   SaysTakenDown: "Taken down",
+}
+
+function CardThumb({ runtime, card }: { readonly runtime: AppRuntime; readonly card: ProjectCard }) {
+  const first = useLive(runtime, `thumb/${card.org}/${card.project}/${card.changedAt}`, () => Stream.fromEffect(firstScreenOf(card.org, card.project)))
+  return first.kind === "waiting" ? <Skeleton className="h-32 rounded-sm" /> : <Thumb view={first.kind === "value" ? first.value : undefined} className="h-32" />
 }
 
 function AppStatus({ runtime, card }: { readonly runtime: AppRuntime; readonly card: ProjectCard }) {
@@ -217,6 +228,7 @@ function TeamProjects({ runtime, viewer, team }: { readonly runtime: AppRuntime;
         )} />
       )}
       {open.kind === "rename" ? <RenameProject key={open.card.project} runtime={runtime} card={open.card} onClose={close} /> : null}
+      {open.kind === "delete" ? <DeleteProject key={open.card.project} runtime={runtime} card={open.card} onClose={close} /> : null}
     </div>
   )
 }
@@ -233,13 +245,16 @@ function SharedShelf({ runtime, viewer, team, label, empty, onOpen }: { readonly
   if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="What is shared with you" />
   if (live.kind === "waiting" || account.kind === "waiting") return <Skeleton className="h-28 rounded-xl" />
   const plan = account.kind === "value" ? account.value.account.plan : "Free"
-  const rows = live.value.filter((row) => team === undefined || row.teams.includes(team)).map((row) => ({ ...row, card: { ...row.card, access: sharedAccess(row.can, plan) } }))
-  const owners = new Map(rows.map((row) => [row.card.project, row.owner]))
-  const cards = onShelf(rows.map((row) => row.card), "SharedWithMe")
+  const rows = live.value.rows.filter((row) => (team === undefined ? row.held !== "Own" : row.teams.includes(team)))
+  const byProject = new Map(rows.map((row) => [row.card.project, row]))
+  const cards = onShelf(rows.map((row) => ({ ...row.card, access: row.held === "Own" ? "Owner" as const : sharedAccess(row.held, plan) })), "SharedWithMe")
   if (cards.length === 0) return empty
   return (
     <ul aria-label={label} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {cards.map((card) => <Tile key={card.project} runtime={runtime} card={card} now={card.changedAt} owner={owners.get(card.project) ?? ""} onOpen={onOpen} />)}
+      {cards.map((card) => {
+        const row = byProject.get(card.project)
+        return <Tile key={card.project} runtime={runtime} card={card} now={live.value.readAt} owner={row === undefined || row.held === "Own" ? undefined : row.owner} preview={row?.preview ?? false} onOpen={onOpen} />
+      })}
     </ul>
   )
 }

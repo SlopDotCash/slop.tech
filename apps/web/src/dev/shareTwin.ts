@@ -86,22 +86,32 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
     return access === "Edits" ? "Editor" : access === "Views" ? "Viewer" : undefined
   }
 
+  const nameIn = (raw: string): string => {
+    try {
+      return decodeURIComponent(raw)
+    } catch {
+      return ""
+    }
+  }
+
   const visitorOf = (headers: Headers): Visitor | undefined => {
     const link = headers.get("x-review-link") ?? ""
     if (link === "") return undefined
     const project = kept.projects.find((p) => live(p) && sharingOf(p.project).design.link === link && linkAccess(sharingOf(p.project), "Design", link) !== "Closed")
-    return project === undefined ? undefined : { link, name: (headers.get("x-reviewer-name") ?? "").trim().slice(0, 60), project }
+    return project === undefined ? undefined : { link, name: nameIn(headers.get("x-reviewer-name") ?? "").trim().slice(0, 60), project }
   }
 
   const sharedRows = (who: Person) =>
     kept.projects.flatMap((p) => {
-      if (p.org === who.org || !live(p)) return []
+      if (!live(p)) return []
       const sharing = sharingOf(p.project)
       const mine = [who.id, ...teamsOf(who)]
-      const can: Can | undefined = sharing.design.editors.some((g) => mine.includes(g)) ? "CanEdit" : granted(who, p) === "Closed" ? undefined : "CanView"
       const owner = kept.people.find((each) => each.org === p.org)
       const teams = teamsOf(who).filter((team) => parts.map((part) => shareOf(sharing, part)).some((share) => share.audience !== "OnlyMe" && [...share.editors, ...share.viewers].includes(team)))
-      return can === undefined ? [] : [{ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, owner: owner?.name ?? "", access: can, teams: teams.join(","), appSeq: kept.cards[p.project] ?? 0 }]
+      const row = (access: Can | "Owner", preview: boolean) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, owner: owner?.name ?? "", access, preview, teams: teams.join(","), appSeq: kept.cards[p.project] ?? 0 })
+      if (p.org === who.org) return teams.length === 0 ? [] : [row("Owner", true)]
+      const can: Can | undefined = sharing.design.editors.some((g) => mine.includes(g)) ? "CanEdit" : granted(who, p) === "Closed" ? undefined : "CanView"
+      return can === undefined ? [] : [row(can, accessTo(sharing, "AppPreview", mine, planOf(who)) !== "Closed")]
     })
 
   const granteeRows = (p: Shared) =>

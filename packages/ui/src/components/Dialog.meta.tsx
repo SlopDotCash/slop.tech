@@ -1,7 +1,6 @@
 import { expect, screen, userEvent, waitFor } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import { Button } from "./Button.tsx";
-import { CardFooter } from "./Card.tsx";
 import { DialogClose, DialogContent, DialogDescription, type DialogProps, DialogTitle, DialogTrigger } from "./Dialog.tsx";
 
 const children = (
@@ -12,12 +11,12 @@ const children = (
     <DialogContent>
       <DialogTitle>Delete the order?</DialogTitle>
       <DialogDescription>This action cannot be undone.</DialogDescription>
-      <CardFooter>
+      <div className="flex justify-end gap-2">
         <DialogClose asChild>
           <Button variant="outline">Keep</Button>
         </DialogClose>
         <Button variant="destructive">Delete</Button>
-      </CardFooter>
+      </div>
     </DialogContent>
   </>
 );

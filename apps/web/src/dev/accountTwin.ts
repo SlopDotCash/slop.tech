@@ -125,7 +125,7 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     return undefined
   }
 
-  const stripe = (url: string): string => {
+  const stripe = (url: string, picked?: PaidPlan): string => {
     const id = Object.keys(kept.accounts).find((each) => kept.accounts[each]?.checkout === url)
     const a = id === undefined ? undefined : kept.accounts[id]
     if (id !== undefined && a !== undefined) {
@@ -136,6 +136,13 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       const ends = monthEnd(starts, starts)
       if (canSubscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe")) setAccount(id, subscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe"))
       return `${a.back === "" ? "/plan" : a.back}?checkout=done`
+    }
+    const held = Object.keys(kept.accounts).find((each) => kept.accounts[each]?.portal === url)
+    const b = held === undefined ? undefined : kept.accounts[held]
+    if (held !== undefined && b !== undefined && picked !== undefined) {
+      const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
+      const made = now()
+      if (canChanged(b, eventId, b.subscription, picked, false, made, "Stripe")) setAccount(held, changed(b, eventId, b.subscription, picked, false, made, "Stripe"))
     }
     return url.startsWith("http://slop.localhost/__stripe/portal/") ? "/plan" : url
   }
@@ -387,3 +394,4 @@ export function pageOf(url: URL): { readonly limit: number; readonly offset: num
     offset: Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0,
   }
 }
+

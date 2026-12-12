@@ -27,8 +27,10 @@ export type Entry = { readonly kind: "signedIn"; readonly viewer: Viewer } | { r
 
 export error SignInRefused { reason: string }
 
+export error SessionUnreachable { status: number }
+
 export service Session {
-  readonly viewer: Stream.Stream<Viewer | undefined>
+  readonly viewer: Stream.Stream<Viewer | undefined, SessionUnreachable>
   signIn(door: Door, back?: string): Entry!SignInRefused
   signOut(): void!!
   signOutDevice(token: string): void!SignInRefused
@@ -198,10 +200,13 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
 
   const fetchViewer = effect {
     const sess = jsonReq("/auth/get-session") catch () => ({ ok: false, status: 0, body: undefined })
+    if (sess.status === 0 || sess.status >= 500) throw new SessionUnreachable({ status: sess.status })
     if (!sess.ok) return undefined
     const orgs = jsonReq("/api/v1/lists/spaces") catch () => ({ ok: false, status: 0, body: {} })
     return decodeViewer(sess.body, orgs.ok ? orgs.body : [])
   }
+
+  const signedInViewer = Effect.mapError(fetchViewer, () => new SignInRefused({ reason: "Could not reach authentication server." }))
 
   return Layer.effect(Session, effect {
     const ref = try SubscriptionRef.make<Viewer | undefined>(undefined)
@@ -252,7 +257,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       if (!verifyRes.ok) {
         throw new SignInRefused({ reason: errorReason(verifyRes.body, "Passkey verification failed.") })
       }
-      const who = try fetchViewer
+      const who = try signedInViewer
       if (who === undefined) throw new SignInRefused({ reason: "Session could not be established." })
       return who
     }
@@ -322,7 +327,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
             const target = res.body.url
             Effect.try(() => redirect(target)) catch () => undefined
           }
-          const who = try fetchViewer
+          const who = try signedInViewer
           if (who === undefined) {
             throw new SignInRefused({ reason: `Continue in ${door.provider} to finish signing in.` })
           }

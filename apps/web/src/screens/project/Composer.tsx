@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "Nothing is sent until Send, and only one send at a time waits for the server to take it"; spec/web/index.md, "Send is offered only when billing would hold what it uses, and otherwise the composer says why"; spec/web/index.md, "The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Medium"; spec/design/index.md, "Story: Comment on an element"; spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"
-import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Input, Label, Textarea } from "@repo/ui"
-import { type FormEvent, type ReactNode, useState } from "react"
+import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Input, Label, Skeleton, Textarea } from "@repo/ui"
+import { type FormEvent, type ReactNode, useRef, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { callsOf, sizeAllowed, weightOf } from "../../../gen/billing__prices.ts"
 import { type Conversation, initial as quiet, type Turn } from "../../../gen/chat.ts"
@@ -33,18 +33,24 @@ const turnsOf = (talk: Conversation): ReadonlyArray<Turn> => [...talk.done, ...(
 
 export function Composer({ place, shown, talk, account, unloaded, canEdit, viewer, people }: ComposerProps) {
   const waiting = shown === undefined ? [] : chips([...shown.view.comments], talk ?? quiet)
-  const empty = shown === undefined || shown.view.doc.screens.length === 0
+  const loaded = shown !== undefined && talk !== undefined
+  const empty = shown !== undefined && shown.view.doc.screens.length === 0
   const turns = talk === undefined ? [] : turnsOf(talk)
   return (
-    <section aria-label="Chat" data-loaded={shown !== undefined && talk !== undefined ? "" : undefined} className="flex min-h-0 flex-1 flex-col border-border bg-card md:w-96 md:flex-none md:border-r">
+    <section aria-label="Chat" data-loaded={loaded ? "" : undefined} className="flex min-h-0 min-w-0 flex-1 flex-col border-border bg-card md:w-96 md:flex-none md:border-r">
       <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-y-auto p-3">
-        {turns.length === 0 ? (empty && canEdit ? <h2 className="text-center text-base font-semibold tracking-tight">What is this app for?</h2> : null) : (
+        {!loaded && unloaded === null ? (
+          <div aria-busy="true" aria-label="Loading the conversation" className="flex flex-col gap-3">
+            <Skeleton className="ml-auto h-10 w-2/3 rounded-lg" />
+            <Skeleton className="h-16 w-5/6 rounded-lg" />
+          </div>
+        ) : turns.length === 0 ? (empty && canEdit ? <h2 className="text-center text-base font-semibold tracking-tight">What is this app for?</h2> : null) : (
           <ol aria-label="Conversation" aria-live="polite" className="flex flex-col gap-3">
             {turns.map((turn) => <Exchange key={turn.id} place={place} shown={shown} talk={talk} turn={turn} canEdit={canEdit} viewer={viewer} people={people} />)}
           </ol>
         )}
       </div>
-      {canEdit ? <Compose place={place} shown={shown} talk={talk} account={account} unloaded={unloaded} chipsWaiting={waiting} empty={empty} viewer={viewer} people={people} /> : (
+      {canEdit ? <Compose place={place} shown={shown} talk={talk} account={account} unloaded={unloaded} chipsWaiting={waiting} empty={empty} loaded={loaded} viewer={viewer} people={people} /> : (
         <p role="status" className="border-t border-border p-3 text-sm text-muted-foreground">You can view this design and comment on it. The chat is for people who can edit it.</p>
       )}
     </section>
@@ -131,11 +137,12 @@ interface ComposeProps {
   readonly unloaded: ReactNode
   readonly chipsWaiting: ReadonlyArray<Comment>
   readonly empty: boolean
+  readonly loaded: boolean
   readonly viewer: string
   readonly people: ReadonlyArray<Person>
 }
 
-function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, viewer, people }: ComposeProps) {
+function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, loaded, viewer, people }: ComposeProps) {
   const { state, send } = useMachine(place.runtime)
   const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Medium")
   const offer = account === undefined ? undefined : offerOf(account, size)
@@ -144,10 +151,12 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, v
   const running = talk !== undefined && talk.busy && (talk.current.phase === "Reserving" || talk.current.phase === "Asked") ? talk.current : undefined
   const blocked = offer === "NoCallsLeft" || offer === "TooFewAtThisSize" || offer === "AccountClosed"
   const nothing = typed.trim() === "" && chipsWaiting.length === 0
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (nothing || offer !== "SendIt" || shown === undefined || talk === undefined) return
+    if (nothing || offer !== "SendIt" || asking !== "NotAsking" || shown === undefined || talk === undefined) return
     await sent(place, sendMessage(place.org, place.project, size, chipsWaiting.map((c) => c.id)))
+    inputRef.current?.focus()
   }
   const stop = (turn: Turn) => void sent(place, stopSend(place.org, place.project, turn.id))
   const weight = weightOf(size)
@@ -163,17 +172,19 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, v
       <form className="flex flex-col gap-2" onSubmit={(event) => void submit(event)}>
         <Label htmlFor="chat-input" className="sr-only">Message</Label>
         <Textarea
+          ref={inputRef}
           id="chat-input"
           rows={3}
+          enterKeyHint="send"
           value={typed}
           readOnly={asking === "AskingMessage"}
           onChange={(event) => void send({ type: "typeMessage", text: event.target.value })}
           onKeyDown={(event) => {
-            if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
             event.preventDefault()
             event.currentTarget.form?.requestSubmit()
           }}
-          placeholder={empty ? "Say what your app is for" : chipsWaiting.length > 0 ? "Add anything else, or just send" : "Say what to change"}
+          placeholder={!loaded ? "" : empty ? "Say what your app is for" : chipsWaiting.length > 0 ? "Add anything else, or just send" : "Say what to change"}
         />
         <div className="flex items-center justify-between gap-2">
           <SizePicker place={place} account={account} size={size} />

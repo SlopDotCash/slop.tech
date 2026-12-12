@@ -61,6 +61,7 @@ function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly t
   switch (event.type) {
     case "report": return { tool: "swarm_report", input: { ...base, task: event.task, activity: event.activity }, task: event.task };
     case "handIn": return { tool: "swarm_handIn", input: { ...base, task: event.task }, task: event.task };
+    case "abandon": return { tool: "swarm_abandon", input: { ...base, task: event.task }, task: event.task };
     case "conflict":
     case "failChecks":
     case "loseTask":

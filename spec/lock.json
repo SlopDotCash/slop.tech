@@ -2013,7 +2013,7 @@
         "94d7aa518433"
       ],
       "Story: Record every model call / A deleted project's calls are forgotten": [
-        "3d7025c23a12",
+        "5c9374ff1b1d",
         "fd357edbe699",
         "94d7aa518433"
       ],
@@ -2516,10 +2516,10 @@
         "6be5bbd4e0d5"
       ],
       "## Story: Find and manage my projects": [
-        "f36ef820e864"
+        "6bf7f9f82513"
       ],
       "Story: Find and manage my projects / A card shows its project's name, when it last changed and where it is in its life": [
-        "1cabe5db4462",
+        "5ca38cd12dd3",
         "6b452671222f",
         "67cfd60c28f1"
       ],
@@ -2539,7 +2539,7 @@
         "ee95c02ad5c4"
       ],
       "Story: Find and manage my projects / New project asks only what to make, so every new project is made from a prompt": [
-        "224c62c84923",
+        "6104435200e4",
         "67ce87218c3f",
         "67cfd60c28f1"
       ],
@@ -2582,7 +2582,7 @@
         "b8a876c0f0f0"
       ],
       "Story: Work on the design on its canvas / On a phone the project shows the chat or the tab's canvas, one at a time": [
-        "2c0abd6b809a",
+        "893f48693b1a",
         "37983841bfe2",
         "b8a876c0f0f0"
       ],
@@ -2650,12 +2650,17 @@
         "901adcb7b10b"
       ],
       "## Story: Choose a plan and know what is left": [
-        "f30b6fb06734"
+        "1b52596ac104"
       ],
       "Story: Choose a plan and know what is left / The calls left are shown as a whole number, never below zero and never above what the plan gives": [
         "e3b0c44298fc",
-        "b13b77c7291c",
+        "6c06b56915d3",
         "ae3eb44d6d29"
+      ],
+      "Story: Choose a plan and know what is left / The calls come back on the day the month ends only while the plan renews, and as many as the plan it moves to gives": [
+        "252ead50692a",
+        "7283c9ce43d5",
+        "e99846acf981"
       ],
       "Story: Choose a plan and know what is left / A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal": [
         "c8284308b8f3",
@@ -2668,7 +2673,7 @@
         "7d03c845b175"
       ],
       "## Story: Send from the workspace": [
-        "b1f125d90c9b"
+        "e28e93d5bbf4"
       ],
       "Story: Send from the workspace / Nothing is sent until Send, and only one send at a time waits for the server to take it": [
         "09294976a911",
@@ -2691,7 +2696,7 @@
         "abddf35d85fe"
       ],
       "## Story: Work with my teams": [
-        "5b06de6332eb"
+        "6893172ed708"
       ],
       "Story: Work with my teams / A team offers its owner Rename, Add and Delete, offers Leave to anyone in it but the last owner of others, and offers Join to someone invited": [
         "e3b0c44298fc",
@@ -2719,7 +2724,7 @@
         "282bae782ea4"
       ],
       "## Story: Share a project and open what is shared": [
-        "d9e9e154048a"
+        "3e5d19faa920"
       ],
       "Story: Share a project and open what is shared / The Share dialog lets the owner choose who may open each part, invite to view either part or to edit the design, and remove anyone; someone who can edit invites and removes only viewers; someone who can view shares nothing": [
         "c0f621f19008",
@@ -2732,7 +2737,7 @@
         "bdd90201023e"
       ],
       "Story: Share a project and open what is shared / Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan": [
-        "b244502fc5c6",
+        "f8fc2e0cfd46",
         "f2128fad1f73",
         "8cbde9701f34"
       ],
@@ -2785,8 +2790,8 @@
         "488574b75cce"
       ],
       "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from, leaving out those undone": [
-        "3a7659325d38",
-        "8654d1d91e35"
+        "ce8cc80176cf",
+        "ce0782bf6059"
       ],
       "Story: Create the app, follow its build and publish it / Create app and a change of name take a name Names finds free, and a name refused comes with its reason and a free name to use instead": [
         "e3b0c44298fc",

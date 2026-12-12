@@ -28,10 +28,6 @@ export function Invitation({ runtime, viewer, org, invitedAs }: { readonly runti
     toast({ title: `You joined ${team?.name ?? "the team"}`, variant: "success" })
     navigate(to.place("people"))
   }
-  const signOutFirst = async () => {
-    await runtime.runPromise(signOut())
-    navigate(to.invite(org, invitedAs), { replace: true })
-  }
   return (
     <div className="mx-auto flex max-w-md flex-col gap-4 pt-2 sm:pt-12">
       {seen === "JoinIt" ? (
@@ -57,13 +53,21 @@ export function Invitation({ runtime, viewer, org, invitedAs }: { readonly runti
           <p className="text-muted-foreground">An owner cancelled it, or it expired after 7 days. Ask an owner of the team to add you again.</p>
           <div><Button asChild variant="outline"><Link to={to.projects}>Open Projects</Link></Button></div>
         </>
-      ) : (
-        <>
-          <h1 className="text-2xl font-semibold tracking-tight">{invitedAs === undefined ? `This invitation is not for ${viewer.email}` : `This invitation is for ${invitedAs}`}</h1>
-          <p className="text-muted-foreground">{invitedAs === undefined ? "It was sent to another address, or it was cancelled. Sign out, then sign in with the address it was sent to." : `You are signed in as ${viewer.email}. Sign out, then sign in with ${invitedAs} to join the team.`}</p>
-          <div><Button variant="outline" onClick={() => void signOutFirst()}>Sign out</Button></div>
-        </>
-      )}
+      ) : <NotForYou runtime={runtime} viewer={viewer} invitedAs={invitedAs} then={to.invite(org, invitedAs)} doing="join the team" />}
     </div>
+  )
+}
+
+export function NotForYou({ runtime, viewer, invitedAs, then, doing }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly invitedAs: string | undefined; readonly then: string; readonly doing: string }) {
+  const signOutFirst = async () => {
+    await runtime.runPromise(signOut())
+    navigate(then, { replace: true })
+  }
+  return (
+    <>
+      <h1 className="text-2xl font-semibold tracking-tight">{invitedAs === undefined ? `This invitation is not for ${viewer.email}` : `This invitation is for ${invitedAs}`}</h1>
+      <p className="text-muted-foreground">{invitedAs === undefined ? "It was sent to another address, or it was cancelled. Sign out, then sign in with the address it was sent to." : `You are signed in as ${viewer.email}. Sign out, then sign in with ${invitedAs} to ${doing}.`}</p>
+      <div><Button variant="outline" onClick={() => void signOutFirst()}>Sign out</Button></div>
+    </>
   )
 }

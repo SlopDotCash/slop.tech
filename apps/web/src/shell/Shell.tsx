@@ -111,7 +111,7 @@ export function Shell({ runtime, viewer, title, center, actions, full = false, c
         </Link>
         {title === undefined ? null : <div className="flex min-w-0 flex-1 items-center gap-1 md:flex-none">{title}</div>}
         {center === undefined ? null : <div className="order-last flex w-full justify-center md:order-none md:w-auto md:flex-1">{center}</div>}
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
           {actions}
           <Connection />
           <CallsLeft runtime={runtime} viewer={viewer} />
