@@ -478,7 +478,7 @@ pure val acceptProjectsStopChecks: W::Wire = {
 }
 pure val acceptSwarmDiscardChecks: W::Wire = {
   name: "swarmDiscardChecks", side: W::Accept, from: "swarm",
-  after: Set("stopTask", "stopGoal", "setSuspended"), to: "checks",
+  after: Set("stopTask", "stopGoal", "setSuspended", "loseTask"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptSwarmHandInChecks: W::Wire = {

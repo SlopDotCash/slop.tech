@@ -12,6 +12,9 @@ const StepElements = Schema.Array(Schema.String).annotate({
 const ScreenHtml = Schema.String.annotate({
   description: "The whole page. Every element a step or comment can point at has data-el: its id if it is kept, or a name of your choosing if it is new; a name is new on each screen and for each element that has it",
 })
+const KeptHtml = ScreenHtml.annotate({
+  description: "The whole page, as ScreenHtml says; leave it out for a kept screen whose page does not change, and the page stays as the design shows it",
+})
 const Removed = Schema.Array(Kept).annotate({
   description: "Every id the change drops on purpose; an id that is neither kept nor named here makes the design refuse the change",
 })
@@ -43,11 +46,24 @@ export schema ChangeScreen {
   readonly html: ScreenHtml
 }
 
+export schema HelperScreen {
+  readonly id?: Kept
+  readonly name: string
+  readonly html?: KeptHtml
+}
+
 export schema HelperChange {
   readonly summary: Summary
-  readonly screens: ReadonlyArray<ChangeScreen>
+  readonly screens: ReadonlyArray<HelperScreen>
   readonly stories: ReadonlyArray<ChangeStory>
   readonly removed: Removed
+}
+
+export schema WholeChange {
+  readonly summary: string
+  readonly screens: ReadonlyArray<ChangeScreen>
+  readonly stories: ReadonlyArray<ChangeStory>
+  readonly removed: ReadonlyArray<Kept>
 }
 
 export schema DesignChange {

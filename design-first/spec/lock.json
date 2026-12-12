@@ -321,118 +321,118 @@
       ],
       "Story: Create the app / A project's builds are the build now or last shown, the design, stories and rules the app was last built from, the app's name, the next build's number, and whether a notice waits": [
         "cb36e694b89e",
-        "f5208b084c90",
+        "4f9546c7a98c",
         "c3e11f8f1215"
       ],
       "Story: Create the app / Each build has a number of its own, and only a running build has started": [
         "e3b0c44298fc",
         "f857df22d0dd",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / A project has one build at a time": [
         "ab5dc774700e",
         "8b37380ed214",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / The app's name is the one Names says the project claimed": [
         "673a66865df3",
         "2b9ec5e11716",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / Create app builds every story of the design, and is offered only before the app was first built and once it has its name": [
         "83c47139b836",
         "6bc0f45ea3a0",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / Update app is offered exactly when the app is out of date, and builds only what changed since the app was last built": [
         "8acb8f33dfda",
         "65dd6009a60a",
-        "0d8e19635e8a"
+        "7e1520f20a80"
       ],
       "Story: Create the app / Create app holds 25 calls and Update app 5, which billing grants only on a plan that builds": [
         "39540a269492",
         "aa2011f5a7fd",
-        "eb55f6e716c1"
+        "517789484116"
       ],
       "Story: Create the app / Nothing is planned or built before the calls are held": [
         "e3b0c44298fc",
         "1cb402ea0012",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / Planning is one recorded call, opened before the model is asked and recorded once, whatever became of the build": [
         "e3b0c44298fc",
         "57e378790201",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / Planning writes the steps, each named after a story it was asked to build or after none, and each story's rules and formal models": [
         "68102a06005c",
         "5f06c0b5d5a0",
-        "00b1c993ab39"
+        "b19eb0d03686"
       ],
       "Story: Create the app / A build whose planning fails ends failed and uses nothing": [
         "5631fdf1e97b",
         "3c163af4bebb",
-        "00b1c993ab39"
+        "b19eb0d03686"
       ],
       "Story: Create the app / Progress is read from the state of the work: each step is waiting, working, being tidied up or done, with what its helper does from a fixed list": [
         "60830622019f",
         "3240d596797c",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / A step that fails is tidied up by the system, with no person and no extra calls": [
         "e4d5e9794762",
         "8e08faa56f47",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / Checks set each rule's state: proved, tested or failing": [
         "a28a549d49a5",
         "26b4b255a0d4",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from": [
         "b4213ae4f5f6",
         "bd7995dc9e97",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / A build whose preview does not go live within half an hour of its work being checked ends failed": [
         "3ea254842eaf",
         "04c27efe3b31",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / The app is out of date exactly when the design differs from the one it was last built from": [
         "3bfbfa4827e3",
         "cb4c2d08b297",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / A finish is noticed: the person gets an email and a notice in the project, until they dismiss it": [
         "ead86b7626da",
         "b31d6aee95c9",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / A build can be created, repaired and reach its preview, and the app updated": [
         "e3b0c44298fc",
         "918f7381cc78",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app / A build can fail, be refused or be stopped, and uses nothing": [
         "e3b0c44298fc",
         "25a54af0f5fb",
-        "11aa60fb7e7b"
+        "4c8921b0e817"
       ],
       "## Story: Stop a build": [
         "5e373a76df58"
       ],
       "Story: Stop a build / Stopping a build before it is finishing, or deleting its project, ends it and uses no calls": [
-        "e5d7e071d551",
-        "f6fbf6909176",
-        "03bbd924a041"
+        "2511ae88f82e",
+        "cba3e5237720",
+        "64aafb7d0902"
       ],
       "## Story: Wire and tool bindings for builds": [
         "2997bab50809"
       ],
       "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
         "ac7b51a2e9bc",
-        "1c7d7a4a89ef",
+        "617e585fe6f2",
         "e42744123992"
       ]
     },
@@ -597,7 +597,7 @@
         "7d054f1e9a84"
       ],
       "## Story: Design by chatting": [
-        "3f637c861fd8"
+        "1a3b4e759876"
       ],
       "Story: Design by chatting / A conversation is its finished turns, the turn running now, the turns waiting, and the next turn's number": [
         "6c15ee5dd24c",
@@ -645,7 +645,7 @@
         "084cae7e25b5"
       ],
       "Story: Design by chatting / An answer the chat refuses is asked again once, for free, and a second refused answer fails the turn": [
-        "832b84b2f296",
+        "140f37d6a51e",
         "267ccb9a2687",
         "084cae7e25b5"
       ],
@@ -686,7 +686,7 @@
         "084cae7e25b5"
       ],
       "Story: A send that changes nothing uses nothing / A send fails when the helper cannot be reached or is busy, or its repaired answer is refused again, and then it gives its calls back": [
-        "12ab78493790",
+        "f4fa44f0e2d7",
         "bfb59bae5dfa",
         "084cae7e25b5"
       ],
@@ -848,7 +848,7 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "ba3ab1b9e465",
+        "9782935bf247",
         "e42744123992"
       ]
     },
@@ -1158,7 +1158,7 @@
       ],
       "Story: Wire and tool bindings for the container pool / Container pool declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "042c295fa32d",
+        "f6fb189a4c11",
         "e42744123992"
       ]
     },
@@ -1255,7 +1255,7 @@
         "def9ec52e938"
       ],
       "Story: Change the design and its stories together / The design is its versions, the version it shows, what Redo would bring back, its comments and an id counter": [
-        "9bd744fbf263",
+        "23715e5d1af3",
         "a78a5302e833",
         "bbeff52a5c05"
       ],
@@ -1339,11 +1339,11 @@
         "901adcb7b10b"
       ],
       "## Story: Comment on an element": [
-        "9810accabe5d"
+        "3901840395c2"
       ],
       "Story: Comment on an element / A comment is made on an element the document shows, with words and the name of who wrote it": [
-        "dfb8452f8551",
-        "c6211c93b2b8",
+        "004016a69176",
+        "01fb69107b1e",
         "b91182abf932"
       ],
       "Story: Comment on an element / An open comment can be reworded or dismissed": [
@@ -1386,7 +1386,7 @@
         "5315c1d1bde3"
       ],
       "Story: Reach the design from the web / The design offers its reads and direct edits as tools": [
-        "73ee22023a03",
+        "8f4489b9a148",
         "d250cc504ff0",
         "e42744123992"
       ]
@@ -1588,7 +1588,7 @@
         "9e82b9a080ad"
       ],
       "Story: Suspend an account / Suspending an account stops its work, and nothing new starts until it is reinstated": [
-        "0682dc3b8831",
+        "bcad2dd8282c",
         "dab09cdc5b43",
         "9e82b9a080ad"
       ],
@@ -1620,7 +1620,7 @@
       ],
       "Story: Wire and tool bindings for identity / Identity declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "278d3209ef66",
+        "0c4159d3f26d",
         "e42744123992"
       ]
     },
@@ -2253,11 +2253,11 @@
         "05b848799bb5"
       ],
       "Story: Give a goal and let it run / A goal is a draft until it is planned, then runs until it is done, stopped or failed, and holds its tasks by number": [
-        "d5a898b2fc22",
+        "2095d35f2087",
         "48b6d86e1c46"
       ],
       "Story: Give a goal and let it run / The build plans a draft's tasks one by one, each needing only tasks planned before it, then sets the goal running": [
-        "48af688a4fc4",
+        "8c85364d95f4",
         "f978cf8077fd",
         "037f8543ba0d"
       ],
@@ -2287,14 +2287,19 @@
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A task that fails is repaired at most twice, and a third failure fails the goal": [
-        "2d8955e0384a",
-        "d76e7b4640d9",
+        "276d7eead780",
+        "a906be7c3d91",
         "d44766a194f0"
+      ],
+      "Story: Give a goal and let it run / A helper that cannot work at all gives its task up, and the goal fails at once": [
+        "f19fa4554fd5",
+        "a34b50b4cd3b",
+        "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A goal is done only when every task is merged and the checks on the result pass": [
         "9aaf2e89a2f6",
         "d794853bac08",
-        "1edc91b0d0df"
+        "f376035b1ab6"
       ],
       "Story: Give a goal and let it run / A task starts only after every task it needs is merged": [
         "e3b0c44298fc",
@@ -2322,7 +2327,7 @@
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / Suspending the organization stops its running goal, and reinstating it restarts nothing": [
-        "15e218608676",
+        "a672a8a6a0fe",
         "84aec170368c",
         "037f8543ba0d"
       ],
@@ -2384,7 +2389,7 @@
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "c1f3379e4509",
+        "eeae1d89dc45",
         "e42744123992"
       ]
     },
@@ -2689,7 +2694,7 @@
       "Story: Share a project and open what is shared / A part shows its link to copy only while anyone with the link may open it, and the app preview's link is its address once the app has one": [
         "48532bfc34c3",
         "546b5c6406cc",
-        "95860cec1eb2"
+        "bdd90201023e"
       ],
       "Story: Share a project and open what is shared / Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan": [
         "b244502fc5c6",
@@ -2717,32 +2722,32 @@
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",
         "c558751c148d",
-        "6a16f675e0cc"
+        "f0daeb360c6d"
       ],
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "f15d6537f730",
-        "37a9a4343c4d"
+        "6f1dae5a5045"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
         "4e22d13e8ac2",
-        "03bbd924a041"
+        "64aafb7d0902"
       ],
       "Story: Create the app, follow its build and publish it / Under the current stage the build lists what its helpers are doing, each line named after a story or after none, and waiting, working, being tidied up or done": [
         "7e871acd50bd",
         "1ad1c0409af1",
-        "fb06a973a080"
+        "ddaa2c13aa53"
       ],
       "Story: Create the app, follow its build and publish it / The time left is worked out from the work still to do, the same way before a build starts and while it runs": [
         "e259df755d47",
         "0c06ef617937",
-        "b66b37210366"
+        "a682e29003e2"
       ],
       "Story: Create the app, follow its build and publish it / A finished build is told in the project until the person dismisses it, and the project's card says whether its app is building or its preview is ready": [
         "859fe2ab1371",
         "796f0d45e90f",
-        "d4a482cdb3a8"
+        "488574b75cce"
       ],
       "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from": [
         "e3b0c44298fc",
@@ -2806,7 +2811,7 @@
       "Story: Choose what I see / With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so": [
         "32cb9e441e59",
         "a43db618d9e1",
-        "b66b37210366"
+        "a682e29003e2"
       ],
       "## Story: Look after slop.tech as staff": [
         "1cf65dea779a"

@@ -26,7 +26,8 @@ or added, how many times the checks on its result sent it back for a fix,
 whether those checks passed, and whether its organization is suspended.
 
 The build plans and stops a goal; a task's helper, holding the run token
-of its container, says what it is doing and hands its work in; the
+of its container, says what it is doing and hands its work in or gives the
+task up; the
 platform's checks judge each task and the result; and slop.tech itself
 starts, merges and ends tasks. Nobody else acts on a goal.
 
@@ -56,8 +57,8 @@ pure def isActive(s: Stage): bool = s == Working or s == Checking or s == Mergin
 Tasks are numbered from 0 in the order they are planned, at most sixteen.
 A task needs only tasks planned before it, so the tasks never wait on one
 another in a circle and the first one needs nothing. A goal runs once it has
-at least one task; nothing is set running while its organization is
-suspended.
+at least one task; a goal that has heard its organization is suspended is
+not set running.
 
 ```quint
 pure val maxTasks = 16
@@ -152,10 +153,12 @@ pure def merge(g: Goal, task: int, by: Actor): Goal =
 
 A task fails when its checks fail or are cut off before they finish, when
 its merge conflicts with main or still cannot be made once its retries run
-out, or when its container is lost before it is handed in. A failed check
+out, or when its container is lost before the task is merged. A failed check
 or a merge that failed
 puts the helper back to work on the task in its container; a lost container
-leaves the task waiting to start again in a new one. Repair needs no
+leaves the task waiting to start again in a new one, and a check run of the
+work it handed in is discarded, so a task never goes back to work in a
+container that is gone. Repair needs no
 person and spends nothing the person sees. A task that has been repaired
 twice and fails again fails the goal, and the task ends there.
 
@@ -178,12 +181,32 @@ pure def canConflict(g: Goal, task: int, by: Actor): bool =
 pure def conflict(g: Goal, task: int, by: Actor): Goal = repaired(task, g, Working)
 
 pure def canLoseTask(g: Goal, task: int, by: Actor): bool =
-  by == Platform and g.phase == Running and holdsTask(g, task) and taskAt(g, task).stage == Working
+  by == Platform and g.phase == Running and holdsTask(g, task) and isActive(taskAt(g, task).stage)
 pure def loseTask(g: Goal, task: int, by: Actor): Goal = repaired(task, g, Waiting)
 
 pure def alwaysRepairsAreLimited(g: Goal): bool =
   0 <= g.fixes and g.fixes <= repairLimit and
   g.numbers.forall(k => 0 <= taskAt(g, k).repairs and taskAt(g, k).repairs <= repairLimit)
+```
+
+### A helper that cannot work at all gives its task up, and the goal fails at once
+
+A helper whose model is refused to it, or whose task has no brief, can
+never finish the task, in this container or another, so it gives the task
+up while the task works: the task ends and the goal fails with no repair,
+instead of being started again and repaired first.
+
+```quint
+pure def canAbandon(g: Goal, task: int, by: Actor): bool =
+  by == Run and g.phase == Running and holdsTask(g, task) and taskAt(g, task).stage == Working
+pure def abandon(g: Goal, task: int, by: Actor): Goal =
+  { ...g, phase: Failed, tasks: g.tasks.put(task, { ...taskAt(g, task), stage: Ended, activity: Idle }) }
+
+pure def sometimesGivenUp(g: Goal): bool =
+  g.phase == Failed and g.numbers.exists(k => taskAt(g, k).stage == Ended and taskAt(g, k).repairs == 0)
+
+pure val eval_witness_sometimesGivenUp =
+  (("planTask", Set(), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("abandon", 0, Run))
 ```
 
 ### A goal is done only when every task is merged and the checks on the result pass
@@ -275,8 +298,11 @@ pure val fair_stopTask = "weak"
 
 When staff suspend the organization
 ([Identity](../identity/index.md#suspending-an-account-stops-its-work-and-nothing-new-starts-until-it-is-reinstated)),
-slop.tech stops its running goal as the build's Stop does. Reinstating it
-leaves the goal stopped; the build starts a new one.
+slop.tech stops its running goal as the build's Stop does. A build that was
+still planning when the account was suspended is ended by the build itself
+([Builds](../builds/index.md#stopping-a-build-before-it-is-finishing-or-deleting-its-project-ends-it-and-uses-no-calls)),
+so a goal it had not made yet is never set running. Reinstating it leaves
+the goal stopped; the build starts a new one.
 
 ```quint
 pure def canSetSuspended(g: Goal, on: bool, by: Actor): bool = by == Platform and on != g.suspended
@@ -450,7 +476,7 @@ pure val emitSwarmStepBuilds: W::Wire = {
 }
 pure val emitSwarmFinishBuilds: W::Wire = {
   name: "swarmFinishBuilds", side: W::Emit, from: "swarm",
-  after: Set("recordChecks", "failChecks", "conflict", "loseTask", "setSuspended"), to: "builds",
+  after: Set("recordChecks", "failChecks", "conflict", "loseTask", "setSuspended", "abandon"), to: "builds",
   does: "finish", as: "Swarm", onRefused: W::Drop, machine: reflected
 }
 pure val emitSwarmStartPool: W::Wire = {
@@ -465,12 +491,12 @@ pure val emitSwarmHandInChecks: W::Wire = {
 }
 pure val emitSwarmDiscardChecks: W::Wire = {
   name: "swarmDiscardChecks", side: W::Emit, from: "swarm",
-  after: Set("stopTask", "stopGoal", "setSuspended"), to: "checks",
+  after: Set("stopTask", "stopGoal", "setSuspended", "loseTask"), to: "checks",
   does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitSwarmReleasePool: W::Wire = {
   name: "swarmReleasePool", side: W::Emit, from: "swarm",
-  after: Set("merge", "stopTask", "failChecks", "conflict"), to: "containers__pool", does: "letGo", as: "",
+  after: Set("merge", "stopTask", "failChecks", "conflict", "abandon"), to: "containers__pool", does: "letGo", as: "",
   onRefused: W::Drop, machine: reflected
 }
 pure val acceptContainersLoseSwarm: W::Wire = {
@@ -509,6 +535,10 @@ pure val toolReport: T::Tool = {
 }
 pure val toolHandIn: T::Tool = {
   name: "handIn", fullName: "swarm_handIn", does: T::Sends("handIn"),
+  as: Set("Run"), needs: "Nothing", surfaces: Set(T::Run), machine: reflected
+}
+pure val toolAbandon: T::Tool = {
+  name: "abandon", fullName: "swarm_abandon", does: T::Sends("abandon"),
   as: Set("Run"), needs: "Nothing", surfaces: Set(T::Run), machine: reflected
 }
 ```
