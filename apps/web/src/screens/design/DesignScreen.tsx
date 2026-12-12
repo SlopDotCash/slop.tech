@@ -17,7 +17,6 @@ import { useState } from "react"
 import { normalizePreviewUrl, type Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { navigate } from "../../location.ts"
-import { agoText } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
@@ -91,9 +90,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
     : previews.find((p) => p.threadId === (previewPick ?? thread)) ?? previews[0]
   const link = shareOn && frame.share.link ? `${globalThis.location.origin}/r/${frame.share.link}` : ""
   const sameVersion = frame.share.version !== frame.version || !frame.share.sha || frame.share.sha === preview?.sha
-  const version = preview && {
-    n: frame.version, url: preview.url, minutesAgo: Math.max(0, Math.floor((Date.now() - (preview.updatedAt ?? Date.now())) / 60_000)),
-  }
+  const version = preview && { n: frame.version, url: preview.url }
   const currentShare = !frame.share.expired && version && sameVersion && frame.share.version === frame.version
   const comments = frame.comments
   const selectedPin = comments.find((c) => c.n === selected)
@@ -128,7 +125,11 @@ export function DesignScreen({ where }: { readonly where: Where }) {
                 <Select id="design-version" value={preview?.threadId} onValueChange={setPreviewPick} disabled={shareOn || previews.length < 2} className="w-32">
                   {previews.map((p) => <SelectOption key={p.threadId} value={p.threadId}>{p.sha.slice(0, 8)}</SelectOption>)}
                 </Select>
-                <span className="text-xs text-muted-foreground">{agoText(version.minutesAgo)} ago</span>
+                {preview?.updatedAt ? (
+                  <time className="text-xs text-muted-foreground" dateTime={new Date(preview.updatedAt).toISOString()}>
+                    Updated {new Date(preview.updatedAt).toLocaleString()}
+                  </time>
+                ) : null}
               </>
             ) : null}
           </div>

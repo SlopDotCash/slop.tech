@@ -5,7 +5,7 @@ import { PreviewFrame } from "../PreviewFrame.tsx"
 import { type CommentRow, commentVariant, type VersionRow } from "./frames.ts"
 
 interface ViewerProps {
-  readonly version: VersionRow
+  readonly version: Pick<VersionRow, "n" | "url">
   readonly comments: ReadonlyArray<CommentRow>
   readonly selected: number | undefined
   readonly onSelect: (n: number) => void
