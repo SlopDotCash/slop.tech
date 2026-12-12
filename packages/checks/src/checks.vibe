@@ -9,6 +9,7 @@ import {
   acceptIdentityStopChecks,
   acceptProjectsImportChecks,
   acceptProjectsStopChecks,
+  canRepairSource,
   emitChecksFailSwarm,
   emitChecksBuildRevision,
   emitChecksFinalSwarm,
@@ -263,13 +264,17 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   staleSpec: "The saved requirements changed. Review the revised rules and refresh the verified specification.",
 }
 
-function failureGuidance(stage: Stage, report?: RevisionChecks): string {
+function failureGuidance(stage: Stage, report?: RevisionChecks) {
   const outcome = report?.outcome
-  if (outcome?.kind === "failed") {
-    if (outcome.failedSeconds === 0) return "The build machine could not complete the checks. Retry the build before changing the app."
-    if ("issue" in outcome && outcome.issue) return issueGuidance[outcome.issue]
+  const issue = outcome?.kind === "failed" && "issue" in outcome ? outcome.issue : undefined
+  const started = outcome?.kind === "failed" && outcome.failedSeconds > 0
+  const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes"
+  return {
+    diagnostic: issue ? issueGuidance[issue] : started
+      ? stageGuidance[stage]
+      : "The build machine could not complete the checks. Retry the build before changing the app.",
+    repairable: canRepairSource(stage, started, sourceFailure),
   }
-  return stageGuidance[stage]
 }
 
 effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unknown) {
@@ -318,7 +323,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
         ...(stages[failedStage] ?? {}),
         cached: false,
         secs: outcome.failedSeconds,
-        log: failureGuidance(failedStage, report.value),
+        log: failureGuidance(failedStage, report.value).diagnostic,
       }
     }
   }
@@ -700,7 +705,7 @@ const checksEmits = [
     },
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, unknown, { readonly runKey: string; readonly threadId: ThreadId; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number; readonly failedStage?: Stage; readonly diagnostic?: string }>(
+  emit<Run, unknown, { readonly runKey: string; readonly threadId: ThreadId; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number; readonly failedStage?: Stage; readonly diagnostic?: string; readonly repairable?: boolean }>(
     emitChecksResultChat,
     (after, _before, detail, key) => {
       if (after.trigger !== "Push" || (after.result !== "Passed" && !(after.result === "Failed" && after.opened))) return undefined
@@ -714,7 +719,7 @@ const checksEmits = [
         stage: upNext(after),
         ...(after.result === "Failed" ? {
           failedStage: upNext(after),
-          diagnostic: failureGuidance(upNext(after), Option.getOrUndefined(Schema.decodeUnknownOption(RevisionChecksSchema)(detail))),
+          ...failureGuidance(upNext(after), Option.getOrUndefined(Schema.decodeUnknownOption(RevisionChecksSchema)(detail))),
         } : {}),
         shows: after.shows,
         openedIn: after.openedIn,

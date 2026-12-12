@@ -329,30 +329,46 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
         const org = ids.make("OrgId")
         const project = ids.make("ProjectId")
         const thread = ids.make("ThreadId")
-        const source = { id: "push-issue", org, project, ref: `refs/heads/thread/${thread}`, sha: "a".repeat(40) }
-        const key = checksRunKey(source.ref, source.sha)
         const to = { kind: "project" as const, org, project }
         const runtime = try cells.at(to)
         const from = { kind: "container" as const, org, project, container: ids.make("ContainerId") }
-        try runtime.command({ kind: "outside", type: "repo.pushed", id: source.id, body: { ...source, thread, via: "edge" } })
-        try runtime.command({
-          kind: "signal",
-          signal: {
-            id: "report-issue", from, to, key,
-            body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
-              source, outcome: { kind: "failed", seconds: [1, 1, 1, 1, 1], failedSeconds: 2, issue: "missingDependency", stderr: "private-token" },
-            } },
-            cause: { cell: from, area: "containers", key: "" as InstanceKey, seq: 1 },
-          },
-        })
-        try cells.settle()
-        const [notice] = notices
-        if (!notice) return try Effect.die("The failed check must return to the originating thread")
-        const report = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
-          passed: Schema.Boolean, failedStage: Schema.String, diagnostic: Schema.NonEmptyString, runKey: Schema.String,
-        })))(notice.message)
-        try same([notice.target, report.runKey, report.passed, report.failedStage], [thread, key, false, "Types"])
-        try check(report.diagnostic.includes("dependency") && report.diagnostic.length <= 320 && !notice.message.includes("private-token"), "send only the recognized failure and safe guidance")
+        const failures = [
+          ["missingDependency", 5, "Types", true],
+          ["incompatibleTypes", 5, "Types", true],
+          [undefined, 7, "Tests", true],
+          ["network", 5, "Types", false],
+          ["timeout", 7, "Tests", false],
+          ["invalidReport", 7, "Tests", false],
+          ["invalidArtifact", 9, "Preview", false],
+          [undefined, 0, "Restore", false],
+        ] as const
+        for (const [seq, [issue, passed, failedStage, repairable]] of failures.entries()) {
+          const source = { id: `push-${seq}`, org, project, ref: `refs/heads/thread/${thread}`, sha: String(seq + 1).repeat(40) }
+          const key = checksRunKey(source.ref, source.sha)
+          try runtime.command({ kind: "outside", type: "repo.pushed", id: source.id, body: { ...source, thread, via: "edge" } })
+          try runtime.command({
+            kind: "signal",
+            signal: {
+              id: `report-${seq}`, from, to, key,
+              body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
+                source, outcome: {
+                  kind: "failed", seconds: Array.from({ length: passed }, () => 1), failedSeconds: passed === 0 ? 0 : 2,
+                  ...(issue ? { issue } : {}), stderr: "private-token",
+                },
+              } },
+              cause: { cell: from, area: "containers", key: "" as InstanceKey, seq: seq + 1 },
+            },
+          })
+          try cells.settle()
+          const notice = notices.find((item) => item.message.includes(key))
+          if (!notice) return try Effect.die("The failed check must return to the originating thread")
+          const report = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+            passed: Schema.Boolean, failedStage: Schema.String, diagnostic: Schema.NonEmptyString, runKey: Schema.String, repairable: Schema.Boolean,
+          })))(notice.message)
+          try same([notice.target, report.runKey, report.passed, report.failedStage, report.repairable], [thread, key, false, failedStage, repairable])
+          if (issue === "missingDependency") try check(report.diagnostic.includes("dependency"), "identify the missing dependency")
+          try check(report.diagnostic.length <= 320 && !notice.message.includes("private-token"), "send only the recognized failure and safe guidance")
+        }
       }, cells.close())
     }
   },
