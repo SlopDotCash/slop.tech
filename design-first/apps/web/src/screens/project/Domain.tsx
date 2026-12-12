@@ -105,16 +105,16 @@ function Owned({ place, dom, switchable, renewable, movable }: { readonly place:
   const id = `renews-${dom.host}`
   return (
     <div className="flex flex-col gap-3">
-      {dom.renewalFailed ? <Alert variant="warn">The last renewal did not go through. <Link to={to.place("billing")}>Update card</Link></Alert> : null}
+      {dom.renewalFailed ? <Alert variant="warn">The last renewal failed. Check your card and choose Renew again before the domain expires. <Link to={to.place("billing")}>Update card</Link></Alert> : null}
       {switchable ? (
         <span className="flex items-start gap-2">
           <Switch id={id} checked={dom.renews} onCheckedChange={(on) => void acted(place, setRenewal(place.org, place.project, dom.host, on), on ? "It renews every year" : "It will not renew")} />
           <span className="flex flex-col">
             <Label htmlFor={id}>{`Renew every year · ${yearly(dom.price)}`}</Label>
-            {dom.expires > 0 ? <span className="text-xs text-muted-foreground">{dom.renews ? `Next on ${dayOf(dom.expires)}, at the price it costs us. A reminder comes 30 days and 7 days before.` : `It stops working after ${dayOf(dom.expires)} unless you switch this back on.`}</span> : null}
+            {dom.expires > 0 ? <span className="text-xs text-muted-foreground">{dom.renews ? `Expires ${dayOf(dom.expires)}. We charge your card five days before expiry and retry failed payments three days and one day before expiry. A reminder comes 30 days and 7 days before.` : `It stops working on ${dayOf(dom.expires)} unless you switch this back on.`}</span> : null}
           </span>
         </span>
-      ) : dom.expires > 0 ? <p className="text-sm text-muted-foreground">{dom.renews ? `Renews on ${dayOf(dom.expires)}` : `Ends on ${dayOf(dom.expires)}`}</p> : null}
+      ) : dom.expires > 0 ? <p className="text-sm text-muted-foreground">{dom.renews ? `Expires ${dayOf(dom.expires)}. Renewal starts five days earlier.` : `Ends on ${dayOf(dom.expires)}`}</p> : null}
       <div className="flex flex-wrap items-center gap-3">
         {renewable ? <Button size="sm" variant="outline" onClick={() => void acted(place, renewAgain(place.org, place.project, dom.host), "Renewing")}>Renew again</Button> : null}
       </div>
@@ -198,7 +198,7 @@ function FindOne({ place, account, person }: { readonly place: Place; readonly a
           ))}
         </ul>
       )}
-      {buys ? <p className="text-xs text-muted-foreground">You pay on Stripe's page, and the domain then sets itself up with nothing to add. The price is for a year and is what the domain costs us; it renews each year at cost, with a reminder first. It is registered in your name, and you can move it to another company at any time.</p> : <p className="text-xs text-muted-foreground">Buying a domain comes with the paid plans.</p>}
+      {buys ? <p className="text-xs text-muted-foreground">Pay on Stripe for the first year. Unless you switch off renewal, it renews each year at cost, with a reminder first. It is registered in your name. We charge your card five days before expiry. You can transfer the domain to another company.</p> : <p className="text-xs text-muted-foreground">Buying a domain comes with the paid plans.</p>}
     </Section>
   )
 }

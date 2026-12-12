@@ -49,7 +49,7 @@ type Order = {
   id: str, about: str, name: str, back: str, amount: int, renewal: bool, stage: OrderStage,
   session: str, checkout: str, payment: str
 }
-type Reminder = { about: str, amount: int, renews: bool, ends: int }
+type Reminder = { about: str, amount: int, renews: bool, ends: int, failed: bool }
 type Account = {
   plan: Plan, next: Plan, subscription: str, customer: str, ending: bool, pastDue: bool,
   period: int, periodStarts: int, periodEnds: int, used: int, held: int, holds: List[Hold],
@@ -62,7 +62,7 @@ pure val noHold: Hold = { id: "", quarters: 0, period: -1, by: Platform }
 pure val noOrder: Order = {
   id: "", about: "", name: "", back: "", amount: 0, renewal: false, stage: Ended, session: "", checkout: "", payment: ""
 }
-pure val noReminder: Reminder = { about: "", amount: 0, renews: false, ends: 0 }
+pure val noReminder: Reminder = { about: "", amount: 0, renews: false, ends: 0, failed: false }
 pure val initial: Account = {
   plan: Free, next: Free, subscription: "", customer: "", ending: false, pastDue: false,
   period: 0, periodStarts: 0, periodEnds: 0, used: 0, held: 0, holds: List(),
@@ -627,13 +627,14 @@ pure val eval_witness_sometimesARefundedOrder = (
 ### A domain's renewal reminder goes by email to its buyer, at the address Stripe holds for them, with the amount
 
 Telling only notes the reminder as the last one asked for, and a closed
-account is told nothing.
+account is told nothing. A renewal that failed is told the same way: that
+it did not go through, when the domain ends, and how to renew it again.
 
 ```quint
-pure def canRemindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, by: Party): bool =
+pure def canRemindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, failed: bool, by: Party): bool =
   by == Hosting and a.customer != "" and not(a.closed)
-pure def remindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, by: Party): Account =
-  { ...a, reminder: { about: about, amount: amount, renews: renews, ends: ends } }
+pure def remindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, failed: bool, by: Party): Account =
+  { ...a, reminder: { about: about, amount: amount, renews: renews, ends: ends, failed: failed } }
 
 pure def sometimesAPaidOrder(a: Account): bool = a.orders.some(o => o.stage == Paid and o.renewal)
 
@@ -763,7 +764,7 @@ pure val acceptHostingRefundBilling: W::Wire = {
 }
 pure val acceptHostingRemindBilling: W::Wire = {
   name: "hostingRemindBilling", side: W::Accept, from: "hosting__domains",
-  after: Set("quoted"), to: "billing",
+  after: Set("quoted", "notQuoted", "unpaid", "failRenewal"), to: "billing",
   does: "remindRenewal", as: "Hosting", onRefused: W::Drop, machine: reflected
 }
 

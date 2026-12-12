@@ -1,4 +1,5 @@
 // spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own"
+import { Schema } from "effect";
 
 export interface CloudflareConfig {
   readonly apiUrl: string;
@@ -323,6 +324,34 @@ export async function deleteCustomHostname(config: CloudflareConfig, hostnameId:
   if (response.status === 404) return false;
   await parseEnvelope<unknown>(response, "delete custom hostname");
   return true;
+}
+
+const cnameType = 5;
+const nxDomain = 3;
+const dnsAnswer = Schema.Struct({
+  Status: Schema.Literals([0, nxDomain]),
+  TC: Schema.optionalKey(Schema.Literal(false)),
+  Question: Schema.Tuple([Schema.Struct({ name: Schema.NonEmptyString, type: Schema.Literal(cnameType) })]),
+  Answer: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.NonEmptyString, type: Schema.Int, data: Schema.NonEmptyString }))),
+});
+
+function withoutDot(name: string): string {
+  return name.toLowerCase().replace(/\.$/, "");
+}
+
+export async function cnameOf(dnsUrl: string, hostname: string, namespace?: string): Promise<string> {
+  const url = `${trimSlash(dnsUrl)}/dns-query?name=${encodeURIComponent(hostname)}&type=CNAME`;
+  const response = await fetch(url, {
+    headers: { accept: "application/dns-json", ...(namespace !== undefined && namespace !== "" ? { "x-vibestack-namespace": namespace } : {}) },
+  });
+  if (!response.ok) throw new Error(`dns lookup of ${hostname} failed (${response.status})`);
+  const answer = Schema.decodeUnknownSync(dnsAnswer)(await response.json());
+  const name = withoutDot(hostname);
+  if (withoutDot(answer.Question[0].name) !== name) throw new Error(`dns response did not match ${hostname}`);
+  if (answer.Status === nxDomain || !answer.Answer?.length) return "";
+  const found = answer.Answer.find((record) => record.type === cnameType && withoutDot(record.name) === name);
+  if (!found || !/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?$/i.test(found.data)) throw new Error(`invalid CNAME response for ${hostname}`);
+  return withoutDot(found.data);
 }
 
 function routeUrl(config: CloudflareConfig, key: string): string {

@@ -34,6 +34,7 @@ const smokeProbes: Readonly<Record<TwinName, SmokeProbe>> = {
   boat: { method: "GET", subPath: "/sandboxes" },
   clock: { method: "GET", subPath: "/now" },
   cloudflare: { method: "GET", subPath: "/client/v4/accounts/acc_1/workers/dispatch/namespaces" },
+  dns: { method: "GET", subPath: "/dns-query?name=www.shop.example&type=CNAME" },
   email: { method: "POST", subPath: "/client/v4/accounts/acc_1/email/send", body: {} },
   llm: { method: "GET", subPath: "/openai/v1/models" },
   oauth: { method: "GET", subPath: "/google/.well-known/openid-configuration" },

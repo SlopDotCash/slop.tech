@@ -80,13 +80,21 @@ const checkoutMinutes = 31
 const account = "" as InstanceKey
 const platform: Party = "Platform"
 
+function decodeAccount(raw: unknown) {
+  if (typeof raw !== "object" || raw === null || !("reminder" in raw)) return decodeState(raw)
+  const reminder = raw.reminder
+  return decodeState(typeof reminder === "object" && reminder !== null && !("failed" in reminder)
+    ? { ...raw, reminder: { ...reminder, failed: false } }
+    : raw)
+}
+
 export const billingMachine: GenMachine<Account, Event, Sender<Party>, Account> = {
   module: "billing",
   initial,
   apply: (current, event, by) =>
     apply(current, event, by as never).pipe(Effect.mapError(() => ({ kind: "Rejected" as const }))),
   decodeEvent,
-  decodeState,
+  decodeState: decodeAccount,
 }
 
 export function billingClock(state: Account, _last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
@@ -154,8 +162,9 @@ const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
 export function renewalText(r: Reminder): { readonly subject: string; readonly text: string } {
   const on = new Date(r.ends).toISOString().slice(0, 10)
+  if (r.failed) return { subject: `${r.about} did not renew`, text: `We could not renew ${r.about} for ${dollars(r.amount)}. It expires on ${on}. With renewal on, retries are scheduled three days and one day before expiry. Check your card under Billing, then choose Renew again under Domain in your app to retry now.` }
   return r.renews
-    ? { subject: `${r.about} renews on ${on}`, text: `Your domain ${r.about} renews on ${on} for ${dollars(r.amount)} a year, charged to the card you paid with. To let it end instead, switch renewal off under Domain in your app.` }
+    ? { subject: `${r.about} renews five days before ${on}`, text: `Your domain ${r.about} expires on ${on}. We charge your card five days before expiry at the registrar's price, currently ${dollars(r.amount)} a year. If payment fails, we retry three days and one day before expiry. To avoid the charge, switch renewal off under Domain before the first attempt.` }
     : { subject: `${r.about} ends on ${on}`, text: `Your domain ${r.about} ends on ${on}. Renewal is off; switch it on under Domain in your app to keep it for another year at ${dollars(r.amount)}.` }
 }
 
@@ -307,7 +316,7 @@ effect function accountNow(): Account!! {
   const [row] = store.value.rows<{ readonly state: string }>("select state from machine where area = 'billing' and key = ?", account)
   if (row === undefined) return initial
   const raw = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
-  return decodeState(raw) catch () => initial
+  return decodeAccount(raw) catch () => initial
 }
 
 export const billingHost = host(billingMachine, {
@@ -749,8 +758,8 @@ export const billing = defineArea({
     ),
     accept(
       acceptHostingRemindBilling.instance,
-      Schema.Struct({ about: Schema.String, amount: Schema.Int, renews: Schema.Boolean, ends: Schema.Number }),
-      (m) => ({ event: { type: "remindRenewal" as const, about: m.about, amount: m.amount, renews: m.renews, ends: m.ends } satisfies Event, detail: undefined }),
+      Schema.Struct({ about: Schema.String, amount: Schema.Int, renews: Schema.Boolean, ends: Schema.Number, failed: Schema.optional(Schema.Boolean) }),
+      (m) => ({ event: { type: "remindRenewal" as const, about: m.about, amount: m.amount, renews: m.renews, ends: m.ends, failed: m.failed ?? false } satisfies Event, detail: undefined }),
       fromHosting,
     ),
     accept(

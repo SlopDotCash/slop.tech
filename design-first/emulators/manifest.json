@@ -43,7 +43,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "aa9f4448f79c41ebfe78785ad99b572f0b2966fa0e6e5ae0e345e03115c556a2",
+      "contractHash": "a861e9457a656fae886fad66b0268d32e20a59b6259ae9ab02b85463562e929d",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -168,6 +168,19 @@
       "status": "unverified",
       "contractHash": "21374fbf03ccd46863e4c21c3202ddd8f035056cf432242a92da758660c23311",
       "notes": "Native packaging jobs, device sessions, release receipts and retained artifacts at /runners."
+    },
+    {
+      "service": "dns",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "DNS_BASE_URL",
+      "docsUrl": "https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/dns-json/",
+      "files": [
+        "packages/twins/src/dns.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "717de77b1f0723349d9c6e4a92f65915d3477472da9b39a2c017519d721bc57d",
+      "notes": "Public DNS-over-HTTPS resolver in the shape of Cloudflare's 1.1.1.1 JSON API: GET /dns-query?name=&type=CNAME answers a name's CNAME target, or NXDOMAIN, with a control to point a name at a target or remove it (mounted at /dns)."
     }
   ],
   "ignoreHosts": [
