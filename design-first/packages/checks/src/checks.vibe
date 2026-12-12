@@ -205,15 +205,16 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
   const collected = (at: BoatAt, sandbox: string, source: boolean): ({ readonly kind: "built"; readonly bundle: AppBundle } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
     const listing = try ranIn(at, sandbox, listScript(source), undefined)
     if (try vanished(at, sandbox, listing)) throw new ChecksRunnerError({ retryable: true, message: "the check machine went away while the built app was listed" })
-    if (listing.exitCode !== 0 || listing.truncated) return { kind: "refused" as const, why: listing.truncated ? "it has too many files" : listing.output.slice(0, 2000) }
+    if (listing.exitCode !== 0 || listing.timedOut || listing.truncated) return { kind: "refused" as const, why: listing.truncated ? "it has too many files" : listing.output.slice(0, 2000) || "its files could not be listed" }
     const site = listed(listing.stdout)
     if (site.kind === "refused") return site
+    if (!source && site.files.length === 0) return { kind: "refused" as const, why: "the build produced no files to serve" }
     const files: Array<AppBundle["files"][number]> = []
     for (const batch of batchesOf(site.files)) {
       const packed = try ranIn(at, sandbox, packScript(batch, source), undefined)
       if (try vanished(at, sandbox, packed)) throw new ChecksRunnerError({ retryable: true, message: "the check machine went away while the built app was collected" })
-      const part = packed.exitCode === 0 && !packed.truncated ? unpacked(packed.stdout, site.files.slice(batch.from - 1, batch.to)) : undefined
-      if (part === undefined) return { kind: "refused" as const, why: packed.truncated ? "one of its files is too large" : packed.output.slice(0, 2000) || "its files changed while they were collected" }
+      const part = packed.exitCode === 0 && !packed.timedOut && !packed.truncated ? unpacked(packed.stdout, site.files.slice(batch.from - 1, batch.to)) : undefined
+      if (part === undefined) return { kind: "refused" as const, why: packed.truncated ? "one of its files is too large" : "its files changed or could not be read while they were collected" }
       files.push(...part)
     }
     return { kind: "built" as const, bundle: { files } }
