@@ -97,6 +97,10 @@ const BuildRevision = Schema.Struct({
   ...SourceRevisionSchema.fields,
   owner: Schema.optional(BuildOwnerSchema),
 })
+const QueuedRevision = Schema.Struct({
+  ...BuildRevision.fields,
+  queuedAt: Schema.optional(Schema.Int),
+})
 const ChatRevision = Schema.Struct({
   ...BuildRevision.fields,
   thread: Schema.String,
@@ -823,7 +827,7 @@ const standaloneHandIn = accept<ChecksEvent, unknown, HandInPayload, HandInPaylo
 
 const supersede = { event: { type: "supersede" as const, spent: 0 }, detail: undefined }
 
-effect function arriveRevision(source: typeof BuildRevision.Type, allowed?: (source: SourceRevision) => boolean) {
+effect function arriveRevision(source: typeof QueuedRevision.Type, allowed?: (source: SourceRevision) => boolean) {
   if (allowed && !allowed(source)) return []
   const key = checksRunKey(source.ref, source.sha)
   if ((try baseChecksLens.load(key)).trigger !== "NotArrived") return []
@@ -845,7 +849,7 @@ const importedRevision = (allowed?: (source: SourceRevision) => boolean) => acce
         from.kind !== "project" || cause.area !== "projects" || String(cause.key) !== from.project ||
         from.org !== target.org || from.project !== target.project ||
         key !== checksRunKey(source.ref, source.sha) || source.id !== pushId(source, source.ref, source.sha)) return []
-    return try arriveRevision(source, allowed)
+    return try arriveRevision({ ...source, queuedAt: cause.at ?? 0 }, allowed)
   },
   () => checksSelf,
 )
@@ -862,7 +866,7 @@ const revisionHandIn = (allowed: (source: SourceRevision) => boolean) => accept<
     const thread = msg.merged ? "main" : from.thread
     const ref = msg.merged ? "refs/heads/main" : `refs/heads/thread/${thread}`
     if (msg.thread !== thread || msg.ref !== ref || msg.trigger !== (msg.merged ? "Merge" : "Push")) return []
-    return try arriveRevision(msg, allowed)
+    return try arriveRevision({ ...msg, queuedAt: cause.at ?? 0 }, allowed)
   },
   () => checksSelf,
 )
@@ -884,10 +888,10 @@ const checksListeners = (allowed?: (source: SourceRevision) => boolean) => [
   },
 ]
 
-const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, typeof BuildRevision.Type & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly runKey?: string }>(
+const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, typeof QueuedRevision.Type & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly runKey?: string }>(
   emitChecksBuildRevision,
   (_accepted, _before, detail, key) => {
-    const found = Schema.decodeUnknownOption(BuildRevision)(detail)
+    const found = Schema.decodeUnknownOption(QueuedRevision)(detail)
     if (Option.isNone(found) || !allowed(found.value)) return undefined
     const revision = found.value
     const org = ids.parse("OrgId", revision.org)

@@ -81,7 +81,8 @@ function Content({ pack, route, name, standalone }: { pack: Preview; route: stri
             if (message.type === "guest:screen" && "path" in message) {
               const index = scenes.findIndex((scene) => scene.path === message.path)
               if (index >= 0) {
-                location.hash = sceneOf(index, standalone)
+                const anchor = "anchor" in message ? anchorOf(message.anchor) : ""
+                location.hash = sceneOf({ index, anchor }, standalone)
                 return
               }
             } else if (message.type !== "guest:readonly") return
@@ -117,7 +118,14 @@ const refresh = (fn: () => void) => {
   window.addEventListener("hashchange", fn)
   return () => window.removeEventListener("hashchange", fn)
 }
-const sceneOf = (n: number, standalone = false) => (standalone ? "#preview/" : "#design/app/") + n
+interface ScenePosition {
+  readonly index: number
+  readonly anchor?: string
+}
+const anchorOf = (value: unknown) => typeof value === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/.test(value) ? value : ""
+const sceneOf = ({ index, anchor }: ScenePosition, standalone = false) =>
+  (standalone ? "#preview/" : "#design/app/") + index + (anchor ? "/" + anchor : "")
+const sceneRoute = (path: string, anchor?: string) => anchor && !path.startsWith("/prototype/") ? path + "#" + anchor : path
 const nameOf = (key: string) =>
   key === "prd" ? "Full PRD" : key === "stories" ? "Stories" : key === "models" ? "Models" : "Files"
 const external = (label: string, href: string) => (
@@ -373,7 +381,7 @@ function Plan({
               <div className={styles.tools}>
                 {broad && <a href={pathOf(path)}>Full model</a>}
                 {scene >= 0 && (
-                  <a href={sceneOf(scene)}>
+                  <a href={sceneOf({ index: scene })}>
                     View {scenes[scene].name}
                     <Icon name="arrow" />
                   </a>
@@ -607,14 +615,14 @@ function Styles() {
     </div>
   )
 }
-function Design({ mode, id, example, last }: { mode: string; id: string; example: string; last: number }) {
+function Design({ mode, id, example, last }: { mode: string; id: string; example: string; last: ScenePosition }) {
   const { item, scenes } = useLibrary()
 
   const [device, setDevice] = useState(false)
   const app = !["styles", "components"].includes(mode)
-  const which = last
+  const which = last.index
   const selected = scenes[which]
-  const path = selected.path
+  const path = sceneRoute(selected.path, last.anchor)
   const desktop = item.id === "operator" && selected.name !== "Website"
   return (
     <section className={styles.design}>
@@ -637,7 +645,7 @@ function Design({ mode, id, example, last }: { mode: string; id: string; example
               aria-label="Start screen"
               title="Choose a starting screen"
               value={which}
-              onChange={(e) => (location.hash = sceneOf(Number(e.target.value)))}
+              onChange={(e) => (location.hash = sceneOf({ index: Number(e.target.value) }))}
             >
               {["Web app", "Desktop demo", "Prototype", "Partial data"].map(
                 (kind) =>
@@ -679,7 +687,7 @@ function Design({ mode, id, example, last }: { mode: string; id: string; example
               </button>
             )}
             <a
-              href={sceneOf(which, true)}
+              href={sceneOf(last, true)}
               className={styles.pop}
               target="_blank"
               rel="noreferrer"
@@ -929,7 +937,7 @@ function Build({ preview }: { preview: string }) {
               {scenes.map(
                 (s, i) =>
                   s.kind === "Partial data" && (
-                    <a key={s.path} href={sceneOf(i)}>
+                    <a key={s.path} href={sceneOf({ index: i })}>
                       {s.name}
                     </a>
                   ),
@@ -1052,12 +1060,13 @@ function Explore() {
   const [raw, mode = "", key = "", detail = ""] = hash.slice(1).split("?")[0].split("/")
   const current = paths.find((s) => s === raw) ?? "design"
   const full = raw === "preview" ? scenes[Number(mode)] : undefined
-  const [last, setLast] = useState(0)
+  const [last, setLast] = useState<ScenePosition>({ index: 0, anchor: "" })
   const [plan, setPlan] = useState("#plan")
   if (current === "plan" && plan !== hash) setPlan(hash)
-  if (current === "design" && mode !== "components" && mode !== "styles") {
-    const next = scenes[Number(key)] ? Number(key) : 0
-    if (next !== last) setLast(next)
+  if (!full && current === "design" && mode !== "components" && mode !== "styles") {
+    const index = scenes[Number(key)] ? Number(key) : 0
+    const anchor = mode === "app" && scenes[Number(key)] ? anchorOf(detail) : ""
+    if (index !== last.index || anchor !== last.anchor) setLast({ index, anchor })
   }
   const [previous, setPrevious] = useState(["", "", ""])
   if (current === "design" && previous.join("/") !== [mode, key, detail].join("/")) setPrevious([mode, key, detail])
@@ -1073,7 +1082,7 @@ function Explore() {
     return (
       <main className={styles.guest}>
         <header className="sr-only"><h1>{item.name} · {full.name}</h1></header>
-        <Frame standalone name={item.name} pack={full.path.startsWith("/prototype/") ? "prototype" : "app"} route={full.path} />
+        <Frame standalone name={item.name} pack={full.path.startsWith("/prototype/") ? "prototype" : "app"} route={sceneRoute(full.path, anchorOf(key))} />
       </main>
     )
   return (

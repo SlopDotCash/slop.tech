@@ -362,7 +362,12 @@ const JOURNEYS = [
       return { ana: VC.covered(s, m), owner: VC.canGenerate(s), amount: VC.bill(s).plan, included: w.included, balance: w.balance, entries: s.billing.ledger.length, end: s.billing.term.end };
     });
     await ana("Billing", "Developer");
+    at("resumed machines consume wallet funds independently of seat purchases");
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
+    const resumed = await seat();
+    await page.clock.runFor(20_000);
     const before = await seat();
+    if (before.balance >= resumed.balance || before.entries !== resumed.entries) throw new Error("resumed usage was not metered against the wallet");
     if (before.ana || !before.owner || before.included !== 1500 || before.amount !== 7500) throw new Error("the roster changed paid access");
     const asAna = async (paid) => {
       at(paid ? "the paid builder has generation access" : "the new builder waits for payment");
@@ -409,6 +414,7 @@ const JOURNEYS = [
     const after = await seat();
     if (JSON.stringify(after) !== JSON.stringify({ ...before, ana: true, amount: 8750, included: 1750 })) throw new Error("the prorated payment changed the wallet, term or wrong seats");
     await see("Currently renewing · 4", "$100.00/mo");
+    await page.clock.resume();
     await asAna(true);
     await ana("Developer", "Billing");
     await see("Currently renewing · 3", "$75.00/mo");
@@ -585,6 +591,21 @@ const JOURNEYS = [
         await picker.selectOption({ label: screen });
         const action = app.contentFrame().getByRole(role, { name: control }).first();
         await action.waitFor({ timeout: 10000 });
+        if (id === "cash") {
+          at("follow the contributor FAQ to the Projects section");
+          const faq = app.contentFrame().getByRole("link", { name: "project", exact: true });
+          await faq.click();
+          await app.contentFrame().getByRole("heading", { name: "Projects", exact: true }).waitFor({ timeout: 10000 });
+          const home = await (await app.elementHandle()).contentFrame();
+          await home.waitForFunction(() => {
+            const section = document.getElementById("projects")?.getBoundingClientRect();
+            return window.guestLocation.hash === "#projects" && scrollY > 0 && section?.top < innerHeight && section.bottom > 0;
+          }, undefined, { timeout: 4000 });
+          at("go back to the contributor FAQ");
+          await page.goBack();
+          await faq.waitFor({ timeout: 10000 });
+          await action.waitFor({ timeout: 10000 });
+        }
 
         await open("Build");
         const [download] = await Promise.all([

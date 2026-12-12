@@ -238,7 +238,7 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
     try run("insert into outbox (id, kind, target, body, due, attempts) values (?, 'job', ?, ?, ?, 0)", id, toJson(target), toJson(after), r.now)
   }
   r.touched.push({ area, key })
-  const here = position(r.cell, area, key, seq)
+  const here = { ...position(r.cell, area, key, seq), at: r.now as Instant }
   for (const rule of r.cell.def.emits) {
     if (rule.wire.from !== area || !rule.wire.after.includes(event.type)) continue
     const msg = rule.payload(after, before, detail, key)

@@ -183,8 +183,9 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   Each example identifies its source and separates the captured application
   from its build evidence. Links in a plan open the referenced story.
   Visitors can follow links and change scenarios inside a captured app.
-  A preview opened in its own tab stays there as they navigate between
-  screens. No visitor can mutate the original project.
+  Links to a section of another screen open that section. A preview
+  opened in its own tab stays there as visitors navigate between screens.
+  No visitor can mutate the original project.
 - The repository is managed and hidden. Every thread that changes code works on its own branch.
   A change is reviewed in VibeCloud, inside its thread: files, diff, checks,
   preview, merge.
@@ -656,7 +657,8 @@ Spec: [approvals](../approvals/). Prototype: `#prefs`.
 - Hosted Studio shows personal requests in Waiting on you. Account
   settings open that inbox for the selected workspace. Deleted projects
   leave the inbox and active work lists even when a thread update arrives
-  late. The workspace keeps its activity history. The local model
+  late. A deleted project rejects new work, including a prompt from an
+  older tab. The workspace keeps its activity history. The local model
   also covers push, a Telegram bot and email replies. Hosted pairing,
   outbound notices and external replies stay unavailable until the
   recipient proves control of the destination and the service can

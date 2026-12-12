@@ -527,6 +527,13 @@ unserved, until the purge ([Hosting](../hosting/)). Its client share link
 stops opening and shows "This link has ended", letting nothing in
 ([Review](../review/)).
 
+Deletion applies to every thread in this project, including those opened
+from a plan or design review. A thread registered late still receives the
+decision. A deleted project accepts no new work. Restoring the project does
+not revive work queued before restoration, including delayed builds.
+A delayed copy of that decision cannot stop work started after restoration.
+The current mirror setting reaches both existing and newly opened threads.
+
 ```quint
 pure def chargesMonthlyFees(p: Project): bool = p.phase == Active and not(productionStopped(p))
 

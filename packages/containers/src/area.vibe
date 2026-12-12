@@ -451,7 +451,7 @@ function containersArea(revisionWork?: LeasedRevisionWork) {
     ...(revisionWork === undefined ? [] : [accept(
       gen.acceptChecksBuildRevision.instance,
       SourceRevisionWithRunKey,
-      (source) => ({ event: { type: "provision" } satisfies Event, detail: source }),
+      (source, cause) => ({ event: { type: "provision" } satisfies Event, detail: { ...source, queuedAt: source.queuedAt ?? cause.at ?? 0 } }),
       () => succeed("Owner" as Role),
     )]),
     accept(

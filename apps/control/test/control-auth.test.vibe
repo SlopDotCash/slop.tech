@@ -7,7 +7,7 @@ import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
-import { artifactsRepoName, cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
+import { artifactsRepoName, cellName, ids, type AskId, type CellRef, type Command, type CourierShape, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir, sendHttp, type CellsOptions } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { pkce } from "../deploy/spikes/journey.ts"
@@ -45,6 +45,7 @@ import { Cells, firstFrame } from "../src/cells.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
 import { builderRoster, membershipCeiling } from "../src/organization.auth.vibe"
 import { projectAdmission } from "../src/policies.vibe"
+import { productionAreas, threadPolicyHosts } from "../src/revision.policy.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
 import { ListsService, organizationListHosts, projectAfterPump, projectListHosts, projectThreadState } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
@@ -270,7 +271,7 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
   }
 }
 
-it.live(`Work as a team: resume interrupted setup, recover the roster, require a paid seat on rejoining and close only after the plan ends (spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky")`, () => effect {
+it.live(`Work as a team: resume interrupted setup, recover the roster, require a paid seat on rejoining and close only after the plan ends (spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky")`, () => effect {
   provide startTwins(["clock", "email", "llm", "stripe", "boat", "artifacts", "cloudflare", "r2"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -306,16 +307,25 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       read: (...args) => read(...args),
       membershipCeiling: (org, person) => Effect.orDie(Effect.tryPromise(() => membershipCeiling(mem.db, org, person))),
     })
+    let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
+    const courier: CourierShape = { deliver: (signal) => deliver(signal) }
     const modules = [
       { ...identity, hosts: organizationListHosts(identity.hosts, lists) },
       { ...billing, hosts: organizationListHosts(billing.hosts, lists) },
-      projects, prd, chatWithAdmission(admission, undefined, builds),
+      prd, ...productionAreas([projects, chatWithAdmission(admission, undefined, builds)], mem.db, courier, lists),
     ]
     const cells = try inCells(modules, {
       policy: policiesFor("20"), dir: scratchDir(), secrets,
+      bindHosts: (ref, db, hosts) => ref.kind === "thread"
+        ? threadPolicyHosts(hosts, lists, db, (...args) => read(...args), courier)
+        : ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts,
       afterPump: (ref, db, now) => projectAfterPump(lists, db, ref, now),
     })
     read = readCells(cells)
+    deliver = (signal) => effect {
+      const target = try cells.at(signal.to)
+      return try target.command({ kind: "signal", signal })
+    }
     let unavailable = true
     let membershipInterrupted = false
     const control = (allowlist = "SUPPORT@vibecloud.test", registry?: typeof builds) => effect {
@@ -1066,6 +1076,24 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           assert.strictEqual(messages.length, 2)
           assert.include(messages[0]?.prompt ?? "", brief("covered"))
           assert.include(messages[1]?.prompt ?? "", brief("founder"))
+          const removeProject = await askFor("projects_remove", { project: paidProject })
+          assert.strictEqual((await removeProject()).status, 200)
+          await Effect.runPromise(cells.settle())
+          assert.deepStrictEqual(await questions(cookie), [])
+          const afterRemoval = { project: paidProject, thread: ids.make("ThreadId") }
+          assert.strictEqual((await asMember("chat_startThread", afterRemoval)).status, 409)
+          assert.strictEqual((await asMember("prd_sendToAgent", { ...afterRemoval, section: "founder", id: 1 })).status, 409)
+          assert.strictEqual((await asMember("chat_startThread", { ...afterRemoval, project: ids.make("ProjectId") })).status, 409)
+          await Effect.runPromise(cells.crash(chat))
+          await Effect.runPromise(cells.crash({ ...chat, thread: owned.thread }))
+          await Effect.runPromise(cells.crash({ kind: "project", org: organizationId, project: paidProject }))
+          assert.strictEqual((await asMember("projects_restore", { project: paidProject })).status, 200)
+          await Effect.runPromise(cells.settle())
+          const restoredThreads = await afterGeneration(owned.thread, cookie)
+          assert.sameDeepMembers([...restoredThreads], [covered.thread, owned.thread, emptyThread.thread].map((thread_id) => ({
+            thread_id, stage: "Done", need: "NoNeed",
+          })))
+          assert.deepStrictEqual(await questions(cookie), [])
           if (!after.paidThrough) throw new Error("Paid term is missing")
           const stopRenewal = await askFor("billing_stopRenewal", { revision: after.revision, periodEnd: after.paidThrough, renewing: after.renewing })
           assert.strictEqual((await stopRenewal()).status, 200)

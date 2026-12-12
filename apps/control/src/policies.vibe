@@ -98,12 +98,27 @@ export function generationAdmission(cells: WorkCells): GenerationAdmission {
   }
 }
 
+export const ProjectHistory = Schema.Struct({
+  kind: Schema.Literal("project_meta"), removedAt: Schema.optional(Schema.Int), restoredAt: Schema.optional(Schema.Int),
+})
+
+export function removedSince({ removedAt, restoredAt }: Omit<typeof ProjectHistory.Type, "kind">, queuedAt: number) {
+  return removedAt !== undefined && (!Number.isSafeInteger(queuedAt) || queuedAt <= removedAt ||
+    restoredAt === undefined || queuedAt < restoredAt)
+}
+
 export function projectAdmission(cells: WorkCells): ProjectAdmission {
-  return ({ org, project }, operation, person, owner, localMerge) => effect {
+  return ({ org, project, queuedAt }, operation, person, owner, localMerge) => effect {
     const result = try Effect.exit(effect {
       const frame = try cells.read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
       const state = parseProject(frame?.state)
       if (!state) return "unavailable" as const
+      if (queuedAt !== undefined) {
+        if (state.phase === "Deleted" || state.phase === "Purged") return "removed" as const
+        const history = frame?.rows?.find(Schema.is(ProjectHistory))
+        if (!history) return "unavailable" as const
+        if (removedSince(history, queuedAt)) return "removed" as const
+      }
       if (state.phase === "Provisioning") return "provisioning" as const
       if (state.phase !== "Active") return "inactive" as const
       if (localMerge === "merge" && state.mirrored) return "mirrored" as const

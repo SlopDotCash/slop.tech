@@ -591,11 +591,11 @@ export default function App({ state }: AppProps) {
 
     const from: CellRef = { kind: "project", org, project }
     const failedKey = built.buildState.runKey as InstanceKey
-    const fail = (seq: number): Signal => ({
+    const fail = (seq: number, runKey = failedKey): Signal => ({
       ...wireSignal(from, threadCell, key, "checksResultChat", {
-        runKey: failedKey, threadId: thread, passed: false, failedStage: "Types", diagnostic: "Fix the missing import.", repairable: true, person: ids.make("PersonId"),
+        runKey, threadId: thread, passed: false, failedStage: "Types", diagnostic: "Fix the missing import.", repairable: true, person: ids.make("PersonId"),
       }, seq),
-      cause: { cell: from, area: "checks", key: failedKey, seq },
+      cause: { cell: from, area: "checks", key: runKey, seq },
     })
     try threadRt.command({ kind: "signal", signal: fail(20) })
     try cells.settle()
@@ -627,6 +627,23 @@ export default function App({ state }: AppProps) {
     const updatedHead = try head(repo, `thread/${thread}`)
     try check(updatedHead !== undefined && updatedHead !== branchHead, "the follow-up reached the same branch")
     try same(afterSteer.buildState.sha, updatedHead)
+    const removed = wireSignal(from, threadCell, key, "projectsHaltChat", { why: "Deleted" }, 22)
+    try threadRt.command({ kind: "signal", signal: { ...removed, cause: { cell: from, area: "projects", key: project as unknown as InstanceKey, seq: 22 } } })
+    const stopped = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "review retained branch after removal")
+    try same(stopped.state, afterSteer.state)
+    try same([stopped.buildState.phase, stopped.buildState.runKey, stopped.buildState.sha, stopped.previewReady], ["done", undefined, updatedHead, false])
+    try check(!!stopped.buildState.error && !stopped.buildState.steps.some((step) => step.status === "running"), "stopped checks explain how to resume")
+    try threadRt.command({ kind: "signal", signal: fail(23, afterSteer.buildState.runKey as InstanceKey) })
+    const retained = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read after a late failure across project removal")
+    try same(retained.state, afterSteer.state)
+    try same(retained.buildState, stopped.buildState)
+    const late = fail(24, afterSteer.buildState.runKey as InstanceKey)
+    try threadRt.command({ kind: "signal", signal: { ...late, body: {
+      kind: "wire", wire: "checksResultChat", msg: { runKey: afterSteer.buildState.runKey, threadId: thread, passed: true },
+    } } })
+    const afterPass = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read after a late pass across project removal")
+    try same(afterPass.state, afterSteer.state)
+    try same(afterPass.buildState, stopped.buildState)
 
     const issue = (tool: string, input = base) => effect {
       const target = try cells.at({ kind: "thread", ...input })

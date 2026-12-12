@@ -7,8 +7,13 @@ schema ProvisionedRevision {
   sandboxId: string
 }
 
-export const SourceRevisionWithRunKey = Schema.Struct({
+const QueuedSource = Schema.Struct({
   ...SourceRevisionSchema.fields,
+  queuedAt: Schema.optional(Schema.Int),
+})
+
+export const SourceRevisionWithRunKey = Schema.Struct({
+  ...QueuedSource.fields,
   runKey: Schema.optional(Schema.String),
   owner: Schema.optional(BuildOwnerSchema),
 })
@@ -24,7 +29,7 @@ const StoredContainerDetail = Schema.fromJsonString(ContainerDetailRow)
 export type ContainerDetail = typeof ContainerDetailRow.Type
 
 schema LeasedRevision {
-  source: SourceRevisionSchema
+  source: QueuedSource
   owner?: BuildOwnerSchema
   sandbox: ProvisionedRevision
   runKey?: string
@@ -33,8 +38,8 @@ const StoredRevision = Schema.fromJsonString(LeasedRevision)
 const sameRevision = Schema.toEquivalence(SourceRevisionSchema)
 
 export interface LeasedRevisionWork {
-  readonly provision: (source: SourceRevision, operation: IdemKey, lastAttempt: boolean, owner?: BuildOwner) => ProvisionedRevision!{ readonly retryable: boolean }
-  readonly build: (source: SourceRevision, sandboxId: string, owner?: BuildOwner) => RevisionChecks!{ readonly retryable: boolean }
+  readonly provision: (source: typeof QueuedSource.Type, operation: IdemKey, lastAttempt: boolean, owner?: BuildOwner) => ProvisionedRevision!{ readonly retryable: boolean }
+  readonly build: (source: typeof QueuedSource.Type, sandboxId: string, owner?: BuildOwner) => RevisionChecks!{ readonly retryable: boolean }
   readonly remove: (sandboxId: string) => void!{ readonly retryable: boolean }
 }
 
@@ -95,7 +100,7 @@ function unreportedChecks(source: SourceRevision): RevisionChecks {
 }
 
 effect function recordChecks(key: InstanceKey, request: typeof SourceRevisionWithRunKey.Type, result: unknown, sandboxId?: string) {
-  const { runKey, owner: _owner, ...source } = request
+  const { runKey, owner: _owner, queuedAt: _queuedAt, ...source } = request
   const reported = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
   const checks = Option.isSome(reported) && sameRevision(source, reported.value.source)
     ? reported.value : unreportedChecks(source)

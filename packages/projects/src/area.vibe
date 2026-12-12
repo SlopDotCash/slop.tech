@@ -146,6 +146,20 @@ effect function projectMeta(key: InstanceKey) {
 
 const baseProjectsLens = wholeState<Project, Project>(gen.decodeState, gen.initial)
 
+export effect function projectHistory(key: InstanceKey) {
+  const changes = (try CellStore).rows<{ readonly at: number; readonly restored: number }>(`SELECT at,
+    json_extract(event, '$.type') IN ('restore', 'restoreWithOrganization') AS restored FROM log
+    WHERE area = 'projects' AND key = ? AND json_extract(event, '$.type') IN
+      ('remove', 'removeWithOrganization', 'deleteStoppedProduction', 'restore', 'restoreWithOrganization')
+    ORDER BY seq DESC LIMIT 2`, key)
+  const removal = changes.find((change) => !change.restored)
+  const restoration = changes[0]?.restored ? changes[0] : undefined
+  return {
+    ...(removal ? { removedAt: removal.at } : {}),
+    ...(restoration ? { restoredAt: restoration.at } : {}),
+  }
+}
+
 const projectsLens: Lens<Project, Project, ProjectDetail> = {
   load: (key: InstanceKey) => baseProjectsLens.load(key),
   write: (key: InstanceKey, accepted: Project, detail: ProjectDetail) => effect {
@@ -173,9 +187,11 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
     const state = try baseProjectsLens.load(key)
     if (meta === undefined && state.name === "" && state.phase === "Absent") return []
     const { importOwner: _importOwner, ...visible } = meta ?? { importOwner: undefined }
+    const history = try projectHistory(key)
     return [{
       kind: "project_meta" as const,
       ...visible,
+      ...history,
       name: state.name !== "" ? state.name : (meta?.name ?? ""),
       createdAt: meta?.createdAt ?? 0,
     }]

@@ -98,7 +98,7 @@ function install({
       const target = document.getElementById(url.hash.slice(1))
       if (target) target.scrollIntoView()
       else if (url.hash) here.hash = url.hash
-    } else parent.postMessage({ type: "guest:screen", path: url.pathname }, host)
+    } else parent.postMessage({ type: "guest:screen", path: url.pathname, anchor: url.hash.slice(1) }, host)
   })
   addEventListener("submit", (event) => event.preventDefault())
 
@@ -136,7 +136,7 @@ function install({
 const policy =
   "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'"
 export function frameDocument({ pages, scripts, assets }: Client, route: string, site: string) {
-  const html = pages[route.split("?")[0].split("/").at(-1) ?? ""] ?? pages["index.html"]
+  const html = pages[new URL(route, site).pathname.split("/").at(-1) ?? ""] ?? pages["index.html"]
   const modules = html.includes('type="module"')
   const input = JSON.stringify({
     scripts: modules ? scripts : {},

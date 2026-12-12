@@ -621,7 +621,31 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/containers/inde
   },
 )
 
-it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.md, "Story: Remove someone completely" — a managed Git build stops when its builder loses a seat even if they rejoin before the check returns`, () => effect {
+effect function deleteAndRestoreProject(
+  cells: Effect.Success<ReturnType<typeof inCells>>,
+  ref: Extract<CellRef, { kind: "project" }>,
+  person: PersonId,
+  admit: ReturnType<typeof projectAdmission>,
+) {
+  const { org, project } = ref
+  const projectCell = try cells.at(ref)
+  const deletion = { kind: "tool" as const, tool: "projects_remove", acting: releaseOwner(org, person), idem: ids.make("IdemKey"), input: { org, project } }
+  const ask = ids.parse("AskId", askIdFrom(try projectCell.command(deletion)))
+  if (!ask) return try Effect.die("Expected a project deletion challenge")
+  const owner = releaseOwner(org, person, { ask, at: try cells.clock.now })
+  try same((try projectCell.command({ ...deletion, acting: owner })).kind, "done")
+  const advance = () => Effect.promise(() => sendHttp("POST", cells.endpoints.clock.replace(/\/clock$/, "/__control/clock"), {
+    namespace: cells.namespace, body: { advance: minuteMs },
+  }))
+  try advance()
+  const submittedWhileDeleted = { org, project, queuedAt: try cells.clock.now }
+  try same(try admit(submittedWhileDeleted, "generation", person), "removed")
+  try advance()
+  try same((try projectCell.command({ ...deletion, tool: "projects_restore", idem: ids.make("IdemKey") })).kind, "done")
+  try same(try admit(submittedWhileDeleted, "generation", person), "removed")
+}
+
+it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.md, "Story: Remove someone completely"; spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting" — a managed Git build stops when its builder loses a seat or the project is deleted, even after rejoining or restoring`, () => effect {
   provide leasedRevisionTwins {
     const { endpoints } = try Twins
     const registry = memoryD1()
@@ -644,8 +668,12 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
     const ceiling = (org: OrgId, person: PersonId) => Effect.promise(() => membershipCeiling(db, org, person))
     const admit = projectAdmission({ read: (...args) => read(...args), membershipCeiling: ceiling })
     const work = makeLeasedRevisionWork(config, git, dispatch, { builds, admit })
-    const group = [leasedChecks, leasedContainers(work), projects, billing, identity]
+    let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
+    const group = productionAreas([leasedChecks, leasedContainers(work), projects, billing, identity], db, { deliver: (signal) => deliver(signal) })
     const cells = try inCells(group, { namespace, policy: policiesFor("20"), webhooks: false, secrets })
+    deliver = (signal) => effect {
+      return try (try cells.at(signal.to)).command({ kind: "signal", signal })
+    }
     read = (ref, area, key, viewer) => effect {
       return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
     }
@@ -686,13 +714,19 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
       const sha = "d".repeat(40)
       const repository = { accountId, name: artifactsRepoName({ org, project }) }
       let commandsAtRevocation = 0
-      const { observations, restore } = try Effect.try(() => stubBoatRevision(sha, repository, async (commandsSent) => {
+      const { observations, restore } = try Effect.try(() => stubBoatRevision(sha, repository))
+      observations.duringCheck = async (commandsSent) => {
         commandsAtRevocation = commandsSent
         await db.batch(["billing", "developer"].map((role) => db.prepare("UPDATE member SET role = ? WHERE organizationId = ? AND userId = ?")
           .bind(role, org, person)))
-      }))
+      }
       try ensuring(effect {
         const ref = { kind: "project" as const, org, project }
+        const main = "refs/heads/main"
+        const status = (revision: string) => effect {
+          const frame = try read(ref, "checks", checksRunKey(main, revision), owner)
+          return try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.String, billed: Schema.Int }))(frame?.state)
+        }
         const push = (revision: string) => effect {
           observations.sha = revision
           const response = try Effect.tryPromise(() => sendTo(handler, "https://slop.test/api/v1/git/pushed", {
@@ -701,8 +735,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
           }))
           try expectStatus(response, 200, "confirmed Git push")
           try cells.advance(2_000)
-          const frame = try read(ref, "checks", checksRunKey("refs/heads/main", revision), owner)
-          return try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.String, billed: Schema.Int }))(frame?.state)
+          return try status(revision)
         }
         const tenants = () => effect {
           const scripts = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }))
@@ -718,11 +751,59 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         try cells.crash(ref)
         try same(try push(sha), { result: "Failed", billed: 0 })
         try same(observations.commands.length, commandsAtRevocation)
+        if (after.kind !== "member" || !after.tenure) return try Effect.die("Expected an active builder")
+        const requester = { person, tenure: after.tenure }
+        const beforeRemoval = try cells.clock.now
+        const stale = "c".repeat(40)
+        const id = pushId(ref, main, stale)
+        try (try cells.at(ref)).command({
+          kind: "outside", type: "repo.pushed", id,
+          body: { org, project, id, thread: "main", ref: main, sha: stale, via: "edge", owner: requester, queuedAt: Number.MAX_SAFE_INTEGER },
+        })
+        try same(try status(stale), { result: "Running", billed: 0 })
+        try deleteAndRestoreProject(cells, ref, founder, admit)
+        try cells.crash(ref)
+        try cells.at(ref)
+        try cells.settle()
+        try cells.advance(2_000)
+        try same(try status(stale), { result: "Failed", billed: 0 })
+        try same([observations.created, observations.disposed, try tenants()], [1, 1, []])
         const next = "e".repeat(40)
         try same((try push(next)).result, "Passed")
         try same([observations.created, observations.disposed], [2, 2])
         const scripts = try tenants()
         try check(scripts.length === 1 && scripts[0].startsWith(`tenant-${next.slice(0, 12)}-`), "Only the new revision reached Cloudflare")
+        const handIn = (sha: string, at: Instant, seq: number) => effect {
+          const from = { ...ref, kind: "thread" as const, thread: ids.make("ThreadId") }
+          const runKey = checksRunKey(main, sha)
+          const signal = wireSignal(from, ref, runKey, "chatHandInChecks", {
+            org, project, sha, id: pushId(ref, main, sha), ref: main, owner: requester,
+            thread: "main", merged: true, trigger: "Merge", runKey, queuedAt: Number.MAX_SAFE_INTEGER,
+          }, seq)
+          const cause = { cell: from, area: "chat", key: from.thread as unknown as InstanceKey, at, seq }
+          try same((try deliver({ ...signal, cause })).kind, "ack")
+        }
+        const latest = "f".repeat(40)
+        observations.sha = latest
+        try handIn(latest, try cells.clock.now, 2)
+        try same((try status(latest)).result, "Running")
+        try handIn("b".repeat(40), beforeRemoval, 1)
+        try same((try status(latest)).result, "Running")
+        try cells.settle()
+        try cells.advance(2_000)
+        try same((try status(latest)).result, "Passed")
+        try same([observations.created, observations.disposed], [3, 3])
+        const published = try tenants()
+        let commandsAtDeletion = 0
+        observations.duringCheck = async (commandsSent) => {
+          await Effect.runPromise(deleteAndRestoreProject(cells, ref, founder, admit))
+          commandsAtDeletion = commandsSent
+        }
+        try same(try push("a".repeat(40)), { result: "Failed", billed: 0 })
+        try same(observations.commands.length, commandsAtDeletion)
+        try same([observations.created, observations.disposed, try tenants()], [4, 4, published])
+        try same((try push("1".repeat(40))).result, "Passed")
+        try same([observations.created, observations.disposed], [5, 5])
       }, Effect.sync(() => restore()))
     }, Effect.ensuring(cells.close(), Effect.sync(() => registry.close())))
   }
@@ -1608,6 +1689,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
     const secrets = {
       CF_ACCOUNT_ID: "00000000000000000000000000000001", ARTIFACTS_TOKEN: "cf_twin_token",
       ARTIFACTS_NAMESPACE: "vibecloud", CACHE_BUCKET: "vc-cache", LLM_API_KEY: "sk-ant-twin",
+      BOAT_API_KEY: "boat_twin_key", HARNESS_TOKEN: "twin-harness-token",
     }
     try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: secrets.CF_ACCOUNT_ID, name: secrets.CACHE_BUCKET } }))
     let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
@@ -1773,6 +1855,46 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same((try confirm("Billing", 3)).kind, "ack")
       try same(try projectAdmission(workCells)(revoked, "generation", colleague), "membership")
       try same(try projectAdmission(workCells)(revoked, "generation", person), "ready")
+      const delayed = try draft("holidays")
+      const queued = address()
+      const oldPrompt = "Build the original holiday calendar"
+      const queuedStart = try (try cells.at(queued)).command({
+        kind: "tool", tool: "chat_startThread", acting, idem: ids.make("IdemKey"),
+        input: { org, project, thread: queued.thread, prompt: oldPrompt, mode: "Plan" },
+      })
+      try same(queuedStart.kind, "done")
+      try cells.crash(queued)
+      try deleteAndRestoreProject(cells, setup, person, projectAdmission(workCells))
+      try projectCell.pump
+      try (try cells.at(queued)).pump
+      try (try cells.at(delayed)).pump
+      try same(try calls(), included)
+      const app = { summary: "Show holiday rentals", files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Holiday rentals</main> }" }] }
+      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "text", text: JSON.stringify(app) }] } }))
+      const fresh = try draft("restored days")
+      try projectCell.pump
+      try (try cells.at(fresh)).pump
+      const restoredCalls = try calls()
+      try same(restoredCalls.length, included.length + 1)
+      try check(restoredCalls.at(-1)?.includes("Offer rentals on restored days.") === true, "only the new request runs after restoration")
+      const merge = () => effect {
+        const target = try cells.at(fresh)
+        const reply = try target.command({ kind: "tool", tool: "chat_mergeThread", acting, idem: ids.make("IdemKey"), input: { org, project, thread: fresh.thread } })
+        try same(reply.kind, "done")
+      }
+      const reviewState = () => effect {
+        const frame = try read(fresh, "chat", fresh.thread as unknown as InstanceKey, acting)
+        return try Schema.decodeUnknownEffect(Schema.Struct({ stage: Schema.String, merging: Schema.Boolean, merged: Schema.Boolean }))(frame?.state)
+      }
+      try merge()
+      try same(try reviewState(), { stage: "Review", merging: true, merged: false })
+      try deleteAndRestoreProject(cells, setup, person, projectAdmission(workCells))
+      try cells.crash(fresh)
+      try (try cells.at(fresh)).pump
+      try same(try reviewState(), { stage: "Review", merging: false, merged: false })
+      try merge()
+      try (try cells.at(fresh)).pump
+      try same(try reviewState(), { stage: "Done", merging: false, merged: true })
       const weekends = try draft("weekends")
       const dispatched = try projectCell.command({ kind: "outside", type: "swarm.dispatch", body: { person }, id: "dispatch" })
       try same(dispatched.kind, "ack")
@@ -1787,7 +1909,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same((try status(expired)).phase, "failed")
       try same(try projectAdmission(workCells)(expired, "infrastructure", person), "ready")
       try Schema.decodeUnknownEffect(Schema.Struct({ balance: Schema.Literal(1000), trialDays: Schema.Literal(0), trialCredit: Schema.Literal(0), paidFor: Schema.Literal(0) }))((try statement())?.state)
-      try same(try calls(), included)
+      try same(try calls(), restoredCalls)
     }, cells.close())
   }
 })
@@ -1896,6 +2018,7 @@ it.live(`Journey 4: In-place PRD edit — drift detection, write story, send to 
       const project = ids.make("ProjectId")
       const owner = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
+      try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Named", name: "Journey 4" }), 200, "j4 project")
 
       try expectStatus(try env.apiTool("prd_writeStory", `session:${owner}`, { org, project, section: "checkout", id: 1 }), 200, "j4 writeStory")
       const body = "Show the delivery window before payment."
@@ -2010,6 +2133,7 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       const project = ids.make("ProjectId")
       const owner = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
+      try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Named", name: "Journey 6" }), 200, "j6 project")
       const developer = ids.make("PersonId")
       try env.seatMember(org, developer, "Developer")
       const iosDevice = { org, project, key: "ios", device: "ios", target: "Ios" }
@@ -2104,6 +2228,7 @@ it.live(`Journey 7: Swarm multi-task parallel goal — DAG plan, parallel tasks,
       const thread = ids.make("ThreadId")
       const owner = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
+      try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Named", name: "Journey 7" }), 200, "j7 project")
       const projRef: CellRef = { kind: "project", org, project }
       const projRt = try env.stack.cells.at(projRef)
 
@@ -2138,6 +2263,7 @@ it.live(`Journey 8: Client review — versioned prototype, share link /r/:link, 
       const project = ids.make("ProjectId")
       const owner = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
+      try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Named", name: "Journey 8" }), 200, "j8 project")
       const projRef: CellRef = { kind: "project", org, project }
       const threadRef: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
       const reviewKey = "proto-1" as InstanceKey
