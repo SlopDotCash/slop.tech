@@ -53,8 +53,20 @@ export interface BuildReservation extends BuildRequest {
   readonly idempotencyKey: string
   readonly sandboxId?: string
 }
+export interface EditorPublication extends BuildIdentity {
+  readonly operation: IdemKey
+  readonly project: string
+  readonly ref: string
+  readonly request: string
+}
+interface EditorReceipt {
+  readonly sha: string
+  readonly sandboxId: string
+}
 type BuildEffect<A> = Effect.Effect<A, { readonly retryable: boolean }>
 export interface ActiveBuilds {
+  readonly recoverPush: (publication: EditorPublication) => BuildEffect<EditorReceipt | undefined>
+  readonly recordPush: (publication: EditorPublication, receipt: EditorReceipt) => BuildEffect<void>
   readonly reserve: (request: BuildRequest) => BuildEffect<BuildReservation>
   readonly attach: (reservation: BuildReservation, sandbox: { readonly id: string; readonly name: string; readonly labels?: { readonly slop?: string } }) => BuildEffect<void>
   readonly guard: (identity: BuildIdentity, sandboxId: string) => BuildEffect<void>

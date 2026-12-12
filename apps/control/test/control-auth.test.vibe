@@ -518,7 +518,11 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       const rejoined = await Effect.runPromise(builds.reserve({ ...job, owner: { ...job.owner, tenure: renewedTenure } }))
       const fresh = await createBox(rejoined)
       await Effect.runPromise(builds.attach(rejoined, fresh))
-      const afterRestart = activeBuilds(mem.db, provider)
+      const git = {
+        apiUrl: endpoints.artifacts, accountId: buildKeys.CF_ACCOUNT_ID, namespace: buildKeys.ARTIFACTS_NAMESPACE,
+        token: buildKeys.ARTIFACTS_TOKEN, permits: d1PermitStore(mem.db), clock,
+      }
+      const afterRestart = activeBuilds(mem.db, provider, git)
       loseDeleteReceipt = true
       assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(afterRestart.drain(organizationId)))))
       await Effect.runPromise(afterRestart.drain())
@@ -579,11 +583,30 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
       if (!published.pushed) throw new Error(published.message)
       assert.notStrictEqual(published.sandboxId, other.id)
       assert.isUndefined(await Effect.runPromise(boat.getSandbox(published.sandboxId)))
+      const replayed = await Effect.runPromise(Effect.provide(ChatProviders,
+        makeChatProviders(buildKeys, endpoints, activeBuilds(mem.db, provider, git))))
+      const first = { ...write, owner: rejoined.owner }
+      assert.deepStrictEqual(await Effect.runPromise(replayed.executeWorkspace(first)), published)
+      assert.isFalse((await Effect.runPromise(replayed.executeWorkspace({ ...first, commitMessage: "Another operation" }))).pushed)
+      const merge = {
+        org: first.org, project, thread, branch: first.branch, owner: rejoined.owner, operationId: ids.make("IdemKey"),
+        canPublish: Effect.succeed(true), sha: published.sha,
+      }
+      const merged = await Effect.runPromise(chat.mergeBranch(merge))
+      assert.isTrue(merged.merged)
+      assert.deepStrictEqual(await Effect.runPromise(replayed.mergeBranch(merge)), merged)
+      const edited = await Effect.runPromise(replayed.executeWorkspace({
+        ...first, operationId: ids.make("IdemKey"), commitMessage: "Improve planner",
+        files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Weekly planner</main> }" }],
+      }))
+      assert.isTrue(edited.pushed)
+      assert.isFalse((await Effect.runPromise(replayed.executeWorkspace(first))).pushed)
       assert.deepStrictEqual(await seats(), twoBuilders)
       assert.strictEqual((await role("admin")).status, 200)
       assert.strictEqual((await getTeam(`get-invitation?id=${builderInvite.invitationId}`, colleagueCookie)).status, 200)
       assert.strictEqual((await post("remove-member", { organizationId, memberIdOrEmail: joined.id }, cookie, integrated)).status, 200)
       assert.isUndefined(await Effect.runPromise(boat.getSandbox(fresh.id)))
+      assert.isFalse((await Effect.runPromise(replayed.mergeBranch(merge))).merged)
       assert.strictEqual((await Effect.runPromise(boat.getSandbox(other.id)))?.id, other.id)
       assert.strictEqual((await post("accept-invitation", builderInvite, colleagueCookie)).status, 409)
       assert.strictEqual((await recover()).status, 200)

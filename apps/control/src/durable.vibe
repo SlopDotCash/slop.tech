@@ -325,7 +325,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
         ? { stage: "staging" as const, ...(Option.isSome(smoke) ? { smoke: smoke.value.target } : {}) }
         : undefined
     const buildEndpoints = { ...endpoints, boat: endpoints.boat || "https://boat.dev/api/v1" }
-    const builds = boatKey && isD1Like(env?.DB) ? activeBuilds(env.DB, makeBoatProviderLayer({ BOAT_API_KEY: boatKey }, buildEndpoints)) : undefined
+    const builds = boatKey && isD1Like(env?.DB) ? activeBuilds(env.DB, makeBoatProviderLayer({ BOAT_API_KEY: boatKey }, buildEndpoints), git) : undefined
     const enabled = builds !== undefined && git !== undefined && isD1Like(routes) && Boolean(accountId) && Boolean(token) && Boolean(dispatchNamespace)
     const readCell: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
       if ((ref.kind !== "project" && ref.kind !== "org") || !reach.namespaces) return undefined

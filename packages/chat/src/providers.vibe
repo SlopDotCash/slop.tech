@@ -475,11 +475,30 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (Boolean(activeBuilds) !== Boolean(input.owner) || !(try input.canPublish)) return blocked
     if (!boatKey || !boatBase) return { pushed: false, message: "Build machines are not configured. Ask your administrator to connect Boat and retry." }
     if (input.branch !== `thread/${input.thread}`) return { pushed: false, message: "The workspace branch does not match the thread. Reopen the thread and retry." }
+    const publication = input.owner && {
+      org: input.org, project: input.project, operation: input.operationId, owner: input.owner,
+      ref: "operation" in input && input.operation === "merge" ? "refs/heads/main" : `refs/heads/${input.branch}`,
+      request: JSON.stringify("files" in input
+        ? [input.thread, input.commitMessage, input.previousEntry, input.files.map(({ path, content }) => [path, content])]
+        : [input.thread, input.operation, input.sha]),
+    }
+    if (activeBuilds && publication) {
+      const replay = try Effect.result(activeBuilds.recoverPush(publication))
+      if (Result.isFailure(replay)) return blocked
+      if (replay.success) {
+        if (!(try input.canPublish)) return blocked
+        return { pushed: true, ...replay.success }
+      }
+    }
     const repo = try artifactsRemoteFor(input.org, input.project)
     if (repo === undefined) return missingRepo
     return Effect.acquireUseRelease(
       editorFor(input),
-      (editor) => execute(editor, input, repo),
+      (editor) => effect {
+        const result = try execute(editor, input, repo)
+        if (activeBuilds && publication && result.pushed) try activeBuilds.recordPush(publication, result)
+        return result
+      },
       (editor, exit) => effect {
         if (activeBuilds) {
           try Effect.ignore(activeBuilds.remove(editor.sandbox.id))
@@ -490,7 +509,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
           editorRequest(deleteSandbox(editor.sandbox.id)) catch () => undefined
         }
       },
-    ) catch (failure) => failure.paymentRequired
+    ) catch (failure) => "paymentRequired" in failure && failure.paymentRequired
       ? { pushed: false as const, message: "Boat declined the build. Ask your administrator to check the plan and build credits, then retry." }
       : noEditor
   }

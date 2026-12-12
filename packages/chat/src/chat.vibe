@@ -19,6 +19,7 @@ import {
   parseGeneratedApp,
   startingBuildState,
   updateBuildStep,
+  type ParsedCodePlan,
   type ThreadBuildState,
   type ThreadDiffFile,
   type ThreadTurn,
@@ -408,7 +409,10 @@ function baseDetail(acting: Acting, input: { readonly org: string; readonly proj
   return { org: input.org, project: input.project, thread: input.thread, person: builderPerson(acting), owner: acting.owner }
 }
 
+type PreparedChanges = Extract<ParsedCodePlan, { readonly kind: "changes" }>
+
 interface CoordinateJobInput {
+  readonly prepared?: PreparedChanges
   readonly queuedAt: number
   readonly waitMs?: number
   readonly person?: string
@@ -428,6 +432,7 @@ interface CoordinateJobInput {
 }
 
 type CoordinateJobResult =
+  | { readonly kind: "prepared"; readonly changes: PreparedChanges }
   | { readonly kind: "queued" }
   | { readonly kind: "plan"; readonly text: string }
   | { readonly kind: "question"; readonly text: string }
@@ -547,47 +552,51 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     }
     const effectivePrompt = jobInput.latestText.trim()
     if (effectivePrompt === "" && jobInput.attachments.length === 0) return admit ? stopped("Describe what you want to build or attach a file to continue.") : []
-    const attachments: Array<PromptAttachment> = []
-    for (const file of jobInput.attachments) {
-      if (file.sha256 === undefined) {
-        attachments.push(file)
-        continue
+    let generated: ParsedCodePlan | undefined = jobInput.prepared
+    if (!generated) {
+      const attachments: Array<PromptAttachment> = []
+      for (const file of jobInput.attachments) {
+        if (file.sha256 === undefined) {
+          attachments.push(file)
+          continue
+        }
+        const content = readFile ? try readFile(cell, { ...file, sha256: file.sha256 }) : undefined
+        if (content === undefined) return stopped("An attached file could not be verified. Your message is saved. Retry when the file is available.")
+        attachments.push({ ...file, content })
       }
-      const content = readFile ? try readFile(cell, { ...file, sha256: file.sha256 }) : undefined
-      if (content === undefined) return stopped("An attached file could not be verified. Your message is saved. Retry when the file is available.")
-      attachments.push({ ...file, content })
-    }
-    if (jobInput.attachments.some((file) => file.sha256)) {
-      const afterRead = try admission
-      if (afterRead === "superseded") return []
-      if (afterRead !== "ready") return stopped(blockedWork[afterRead])
-    }
-    const prompt = buildConversationPrompt(jobInput)
-    const reply = providers.coordinate(prompt, attachments, undefined, chatSystemPrompt(jobInput.mode)) catch effect (failure) => {
-      if (failure.retryable && !lastAttempt) throw failure
-      return undefined
-    }
-    if (reply === undefined) {
-      const result: CoordinateJobResult = {
-        kind: "error",
-        message: "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.",
+      if (jobInput.attachments.some((file) => file.sha256)) {
+        const afterRead = try admission
+        if (afterRead === "superseded") return []
+        if (afterRead !== "ready") return stopped(blockedWork[afterRead])
       }
-      return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
-    }
-    const afterGeneration = try admission
-    if (afterGeneration === "superseded") return []
-    if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
-    if (jobInput.mode === "Plan") {
-      const result: CoordinateJobResult = { kind: "plan", text: reply.text }
-      return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
-    }
-    const generated = parseGeneratedApp(reply.text)
-    if (generated?.kind !== "changes") {
-      const result: CoordinateJobResult = generated ?? {
-        kind: "error",
-        message: "The model did not return a valid set of project files. Retry or describe the change in smaller steps.",
+      const prompt = buildConversationPrompt(jobInput)
+      const reply = providers.coordinate(prompt, attachments, undefined, chatSystemPrompt(jobInput.mode)) catch effect (failure) => {
+        if (failure.retryable && !lastAttempt) throw failure
+        return undefined
       }
-      return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      if (reply === undefined) {
+        const result: CoordinateJobResult = {
+          kind: "error",
+          message: "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.",
+        }
+        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      }
+      const afterGeneration = try admission
+      if (afterGeneration === "superseded") return []
+      if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
+      if (jobInput.mode === "Plan") {
+        const result: CoordinateJobResult = { kind: "plan", text: reply.text }
+        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      }
+      generated = parseGeneratedApp(reply.text)
+      if (generated?.kind !== "changes") {
+        const result: CoordinateJobResult = generated ?? {
+          kind: "error",
+          message: "The model did not return a valid set of project files. Retry or describe the change in smaller steps.",
+        }
+        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      }
+      if (jobInput.owner) return { events: [], result: { kind: "prepared" as const, changes: generated } }
     }
     const nextFiles: Record<string, string> = { ...jobInput.previousFiles }
     for (const file of generated.files) nextFiles[file.path] = file.content
@@ -694,6 +703,9 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
       if (!job || !currentTurn(state, job)) return { kind: "stale" as const }
       const now = Date.now()
       const current = try readBuildState(key)
+      if (result.kind === "prepared") {
+        return { kind: "accepted" as const, detail: undefined, next: { afterMs: 1, input: { ...job, prepared: result.changes } } }
+      }
       if (result.kind === "queued") {
         const waitMs = Math.min(30_000, (job.waitMs ?? 500) * 2)
         if (!job.waitMs) try writeBuildState(key, { ...current, phase: "provisioning", currentStep: "Waiting for project setup", updatedAt: now })

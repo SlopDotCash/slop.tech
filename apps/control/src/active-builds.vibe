@@ -1,7 +1,9 @@
 // spec/identity/index.md, "Story: Remove someone completely"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import { BoatProvider, type BoatSandboxInfo } from "@vc/containers"
-import type { ActiveBuilds, BuildIdentity } from "@vc/kit"
+import { type ActiveBuilds, type BuildIdentity, type EditorPublication, ids, SourceRevisionSchema } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
+import { digest } from "./edge.web.ts"
+import { advertisedShaOf, type GitEdgeConfig } from "./git.platform.ts"
 
 const revoke = `UPDATE control_active_build SET revoked = 1
   WHERE org = OLD.org_id AND person = OLD.person AND tenure = OLD.tenure AND revoked = 0;`
@@ -16,6 +18,10 @@ export function activeBuildTables(db: D1DatabaseLike) {
     )`),
     db.prepare("CREATE INDEX IF NOT EXISTS active_build_cleanup ON control_active_build(revoked, checked) WHERE deleted = 0"),
     db.prepare("CREATE INDEX IF NOT EXISTS active_build_expiry ON control_active_build(expires)"),
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_editor_receipt (
+      marker TEXT PRIMARY KEY REFERENCES control_active_build(marker) ON DELETE CASCADE,
+      fingerprint TEXT NOT NULL, sha TEXT NOT NULL
+    )`),
     db.prepare(`CREATE TRIGGER IF NOT EXISTS revoke_builds_on_tenure AFTER UPDATE OF tenure ON control_membership
       WHEN OLD.tenure IS NOT NULL AND OLD.tenure IS NOT NEW.tenure BEGIN ${revoke} END`),
     db.prepare(`CREATE TRIGGER IF NOT EXISTS revoke_builds_on_delete AFTER DELETE ON control_membership
@@ -44,7 +50,16 @@ function query<T>(run: () => Promise<T>) {
   return Effect.tryPromise({ try: run, catch: () => retryLater })
 }
 
-export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>): ActiveBuilds {
+const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({
+  sandbox: SandboxId,
+  sha: SourceRevisionSchema.fields.sha,
+  fingerprint: Schema.NonEmptyString,
+}))
+
+const fingerprint = (publication: EditorPublication) => query(() =>
+  digest("editor", JSON.stringify([publication.project, publication.ref, publication.request])))
+
+export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, git?: GitEdgeConfig): ActiveBuilds {
   effect function discard(build: typeof Build.Type) {
     provide provider {
       const boat = try BoatProvider
@@ -99,7 +114,36 @@ export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvi
     throw denied
   }
 
+  const editor = `org = ? AND person = ? AND tenure = ? AND kind = 'editor' AND operation = ?`
   return {
+    recoverPush: (publication) => effect {
+      const who = identityOf(publication)
+      const row = try query(() => db.prepare(`SELECT sandbox, fingerprint, sha FROM control_active_build
+        JOIN control_editor_receipt USING (marker)
+        WHERE ${editor} AND expires >= unixepoch() - ${graceSeconds} AND EXISTS (${authorized})`)
+        .bind(...who, publication.operation, ...who).first())
+      if (!row) return undefined
+      const receipt = decodeReceipt(row)
+      const org = ids.parse("OrgId", publication.org)
+      const project = ids.parse("ProjectId", publication.project)
+      if (!git || !org || !project || Option.isNone(receipt) || receipt.value.fingerprint !== (try fingerprint(publication))) throw denied
+      const { sha, sandbox } = receipt.value
+      const live = try query(() => advertisedShaOf(git, { org, project }, `build:${project}`, publication.ref))
+      if (live !== sha) throw denied
+      if (!(try query(() => db.prepare(authorized).bind(...who).first()))) throw denied
+      return { sandboxId: sandbox, sha }
+    },
+    recordPush: (publication, receipt) => effect {
+      const who = identityOf(publication)
+      const hash = try fingerprint(publication)
+      const stored = try query(() => db.prepare(`INSERT INTO control_editor_receipt (marker, fingerprint, sha)
+        SELECT marker, ?, ? FROM control_active_build WHERE ${editor} AND sandbox = ?
+          AND revoked = 0 AND deleted = 0 AND expires > unixepoch() AND EXISTS (${authorized})
+        ON CONFLICT(marker) DO UPDATE SET sha = excluded.sha
+          WHERE sha = excluded.sha AND fingerprint = excluded.fingerprint RETURNING sha`)
+        .bind(hash, receipt.sha, ...who, publication.operation, receipt.sandboxId, ...who).first())
+      if (!stored) throw denied
+    },
     reserve: (request) => effect {
       const { kind, operation, ttlSeconds } = request
       if (!operation || !Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0) throw denied
