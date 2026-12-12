@@ -25,13 +25,14 @@
 .public-body > .page.home { max-width: 73.75rem; gap: clamp(3rem, 7vw, 6rem); padding-top: clamp(1.25rem, 3vw, 2.5rem); }
 .public-body:has(.home) { overflow-x: clip; }
 .home-hero { position: relative; isolation: isolate; }
-.home-hero slop-studio[view="orbit"] { position: absolute; inset: -2.5rem 0 0; pointer-events: none; z-index: -1; }
+.home-hero slop-studio[view="assembly"] { position: absolute; inset: -2.5rem 0 0; pointer-events: none; z-index: -1; }
 slop-studio[view="showcase"] { position: relative; }
 .home-hero .composer { width: 100%; padding: 1rem; border-radius: calc(var(--radius) + 0.25rem); }
 .home-hero .composer-foot .btn { min-height: 2.75rem; font-weight: 700; }
 @media (min-width: 48rem) { .home-hero .composer { max-width: min(61%, 45rem); } }
 .home-hero { width: 100%; display: flex; flex-direction: column; gap: 2.25rem; }
-.home-hero h1 { font-size: clamp(2.5rem, 15vw, 7rem); line-height: 0.88; letter-spacing: -0.053em; font-weight: 800; text-transform: uppercase; }
+.home-hero h1 { font-size: 11.35vw; line-height: 0.88; letter-spacing: -0.053em; font-weight: 800; text-transform: uppercase; }
+@media (max-width: 47.999rem) { .home-hero slop-studio[view="assembly"] { top: -1.25rem; } }
 @media (min-width: 48rem) { .home-hero h1 { font-size: clamp(4rem, 8.78vw, 7.875rem); } }
 .home-hero textarea { min-height: 5rem; font-size: 1.125rem; }
 .home-agents { display: flex; flex-direction: column; align-items: center; gap: 0.625rem; }
@@ -67,7 +68,7 @@ slop-studio[view="showcase"] { position: relative; }
     shell: "public", title: "", ownPrimary: true,
     render: () => `<div class="page home">
         <section class="home-hero">
-          <slop-studio view="orbit"></slop-studio><h1 class="display">What will<br>you <span class="tone-brand">build?</span></h1>
+          <slop-studio view="assembly"></slop-studio><h1 class="display">What will<br>you <span class="tone-brand">build?</span></h1>
           ${ui.composer({ id: "home-prompt", model: "ui.prompt", attachments: "ui.promptAttachments", attachmentError: "ui.promptAttachmentError", label: "What do you want to build?", placeholder: "Describe the app you want to build…", verb: "Start", submit: "home-start" })}
         </section>
         <slop-studio view="showcase"></slop-studio>

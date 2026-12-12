@@ -132,7 +132,7 @@ export function scopeHomeDraft(next: string | undefined) {
   const current = loadHomeDraft()
   person = next
   if (current.person !== undefined && current.person !== next) clearHomeDraft()
-  else if (next && !current.person && (current.prompt || current.attachments.length)) saveHomeDraft(current)
+  else if (next && !current.person && (current.prompt || current.attachments.length)) saveHomeDraft({ ...current, person: next })
 }
 
 function extensionOf(name: string): string {
@@ -427,11 +427,11 @@ export function saveHomeDraft(draft: HomeDraft): boolean {
     return true
   }
   const previous = memoryDraft ?? loadHomeDraft()
-  memoryDraft = { ...draft, person }
+  memoryDraft = draft
   if (typeof window === "undefined") return true
   try {
     const attachments = draft.attachments.map(({ content: _content, ...rest }) => rest)
-    window.sessionStorage.setItem(HOME_DRAFT_KEY, JSON.stringify({ prompt: draft.prompt, attachments, person }))
+    window.sessionStorage.setItem(HOME_DRAFT_KEY, JSON.stringify({ prompt: draft.prompt, attachments, person: draft.person }))
     releaseDraftFiles(previous.attachments.filter((file) => !attachments.some((next) => next.id === file.id)))
     return true
   } catch {

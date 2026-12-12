@@ -20,7 +20,7 @@ export interface ReviewLinkBinding {
 }
 
 export service ReviewLinks {
-  readonly publications?: D1DatabaseLike
+  readonly publications?: { readonly control: D1DatabaseLike; readonly routes?: D1DatabaseLike }
   readonly resolve: (link: string) => (ReviewLinkBinding | undefined)!!
 }
 

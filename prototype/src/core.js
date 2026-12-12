@@ -680,7 +680,7 @@ const VC = (() => {
     try { if (held && typeof active.selectionStart === "number") sel = [active.selectionStart, active.selectionEnd]; } catch (e) { sel = null; }
     const scrolls = same ? SCROLLERS.map((q) => [...root.querySelectorAll(q)].map((el) => [el.scrollLeft, el.scrollTop])) : [];
     const lists = same ? [...root.querySelectorAll("[data-stick-bottom]")].map((el) => ({ key: el.dataset.stickBottom, count: el.childElementCount, top: el.scrollTop, atEnd: el.scrollHeight - el.scrollTop - el.clientHeight < 8 })) : [];
-    root.innerHTML = chrome(name, screen, state.ui.failed === name ? failedBody(screen) : state.ui.loading === name ? loadingBody(screen) : screen.render(state)) + overlays();
+    Studio.paint(root, chrome(name, screen, state.ui.failed === name ? failedBody(screen) : state.ui.loading === name ? loadingBody(screen) : screen.render(state)) + overlays());
     root.dataset.screen = name;
     document.title = screen.title ? `${screen.title} · slop.tech` : "slop.tech";
     scrolls.forEach((was, i) => root.querySelectorAll(SCROLLERS[i]).forEach((el, j) => { if (was[j]) [el.scrollLeft, el.scrollTop] = was[j]; }));

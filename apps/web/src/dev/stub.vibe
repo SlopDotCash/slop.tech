@@ -159,6 +159,7 @@ const stubSession = Layer.effect(Session, effect {
   const signedIn = try SubscriptionRef.make<Viewer | undefined>(undefined)
   const pending = new Set(["HBRK4471", "KQ7M2290"])
   return {
+    identity: Stream.map(SubscriptionRef.changes(signedIn), (who) => who?.id),
     viewer: SubscriptionRef.changes(signedIn),
     refreshViewer: () => SubscriptionRef.get(signedIn),
     effect signIn(door: Door, _mode: "in" | "join") {

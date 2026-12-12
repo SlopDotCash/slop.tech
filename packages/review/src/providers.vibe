@@ -1,13 +1,25 @@
 // spec/review/index.md, "Story: Share a prototype with a client"
-import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, type Endpoints } from "@vc/kit"
+import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, type CellRef, type Endpoints } from "@vc/kit"
 
 export interface SentEmail {
   readonly id: string
   readonly status: string
 }
 
+type Project = Extract<CellRef, { kind: "project" }>
+type Stops = ReadonlyArray<{ readonly who: number; readonly hash: string }>
+export schema BuilderTarget { member: string; hash: string }
+export interface ReviewDirectory {
+  readonly registerStops: (cell: Project, seq: number, stops: Stops) => Promise<void>
+  readonly builderAddress: (cell: Project, target: BuilderTarget) => Promise<string | undefined>
+}
+export type NoticeTarget =
+  | { readonly kind: "builder"; readonly cell: Project; readonly target: BuilderTarget | string }
+  | { readonly kind: "reviewer"; readonly address: string; readonly stopToken: string }
+
 export service ReviewProviders {
-  sendNotice(to: ReadonlyArray<string>, subject: string, text: string, html: string): SentEmail!{ readonly retryable: boolean }
+  registerStops(cell: Project, seq: number, stops: Stops): void!{ readonly retryable: boolean }
+  sendNotice(recipient: NoticeTarget, subject: string, text: string, html: string): SentEmail!{ readonly retryable: boolean }
 }
 
 const retryable = { retryable: true } as const
@@ -22,18 +34,40 @@ effect function postJson(url: string, headers: Readonly<Record<string, string>>,
   return response.json catch effect () => { throw retryable }
 }
 
-export function makeReviewProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
+export function makeReviewProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, directory?: ReviewDirectory) {
   const emailAccount = secrets.CF_ACCOUNT_ID ?? secrets.CLOUDFLARE_ACCOUNT_ID ?? "acct_vibecloud"
   const emailToken = secrets.CF_EMAIL_TOKEN ?? secrets.EMAIL_API_TOKEN ?? "cf_twin_token"
   const emailFrom = secrets.EMAIL_FROM ?? "reviews@slop.tech"
+  const origin = secrets.VC_ORIGIN
+  const local = !directory && /^http:\/\/(127\.0\.0\.1|localhost):\d+\//.test(endpoints.email)
 
   return Layer.succeed(ReviewProviders, {
-    sendNotice: (to, subject, text, html) => Effect.provide(effect {
-      if (to.length === 0) return { id: "none", status: "skipped" }
+    registerStops: (cell, seq, stops) => effect {
+      if (directory) return try Effect.tryPromise({ try: () => directory.registerStops(cell, seq, stops), catch: () => retryable })
+      if (!local) throw terminal
+    },
+    sendNotice: (recipient, subject, text, html) => Effect.provide(effect {
+      let address: string | undefined
+      if (recipient.kind === "reviewer") {
+        address = recipient.address
+        if (origin !== "https://slop.tech" && origin !== "https://staging.slop.tech") throw terminal
+        const url = `${origin}/r/stop/email#${recipient.stopToken}`
+        text += `\n\nStop these emails: ${url}`
+        html += `<p><a href="${url}">Stop these emails</a></p>`
+      } else {
+        const { cell, target } = recipient
+        if (typeof target === "string") {
+          if (!local) throw terminal
+          address = target
+        } else if (directory) {
+          address = try Effect.tryPromise({ try: () => directory.builderAddress(cell, target), catch: () => retryable })
+        }
+      }
+      if (!address) return { id: "none", status: "skipped" }
       const raw = try postJson(
         cloudflareEmailUrl(endpoints.email, emailAccount),
         { authorization: `Bearer ${emailToken}` },
-        { from: cloudflareEmailAddress(emailFrom), to, subject, text, html },
+        { from: cloudflareEmailAddress(emailFrom), to: [address], subject, text, html },
       )
       const parsed = Schema.decodeUnknownEffect(CloudflareEmailReply)(raw) catch effect () => { throw retryable }
       return cloudflareEmailOutcome(parsed.result)

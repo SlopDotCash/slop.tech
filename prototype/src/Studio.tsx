@@ -3,10 +3,11 @@ import { Suspense, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import brand from "../../apps/web/public/icon.svg?inline"
 import { spine } from "../../apps/web/src/routes.ts"
-import { resolveChecks, type CheckStage, type DiffFile, type ResolvedPreview } from "../../apps/web/src/screens/chat/chatFrames.ts"
+import { previewLocation, type PreviewPoint, resolveChecks, type CheckStage, type DiffFile, type ResolvedPreview } from "../../apps/web/src/screens/chat/chatFrames.ts"
 import { InspectionPanel, type InspectionTab } from "../../apps/web/src/screens/chat/InspectionPanel.tsx"
 import Guest from "../../apps/web/src/screens/guest/Guest.tsx"
-import { Orbit, Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
+import { Assembly } from "../../apps/web/src/screens/public/Assembly.tsx"
+import { Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
 import "../../apps/web/src/main.css"
 
 export { spine }
@@ -20,14 +21,14 @@ interface Run {
 
 const result = { ok: "Passed", fail: "Failed", run: "Running", off: "Cancelled" } as const
 
-export function inspect(run: Run | undefined, preview: ResolvedPreview, diffFiles: DiffFile[]) {
+export function inspect(run: Run | undefined, preview: ResolvedPreview, diffFiles: DiffFile[], mark?: (label: string) => void) {
   const checks = resolveChecks(run && {
     stages: run.stages.map(([name, state, secs, log]) => ({ name, label: name, state, secs, log })),
     result: result[run.state],
     trigger: run.trigger === "merge" ? "Merge" : "Push",
     position: 0, reused: 0, billed: run.secs, shows: "NoEvidence", opened: false,
   })
-  return { checks, diffFiles, preview, isWorking: run?.state === "run" }
+  return { checks, diffFiles, preview, isWorking: run?.state === "run", onPoint: mark && ((point: PreviewPoint) => mark(previewLocation(point))) }
 }
 
 function Inspector({ data }: { data: ReturnType<typeof inspect> }) {
@@ -51,19 +52,25 @@ shared.replaceSync(document.querySelector("#components")?.textContent ?? "")
 class Studio extends HTMLElement {
   private root?: Root
   private objectUrl?: string
+  private scene?: string
+  private retaining = false
   preview(scene: string) {
+    if (this.objectUrl && this.scene === scene) return this.objectUrl
+    if (this.objectUrl) URL.revokeObjectURL(this.objectUrl)
+    this.scene = scene
     const css = [...document.querySelectorAll("style")].map((sheet) => sheet.textContent).join("\n")
     const source = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><style>${css}</style>${scene}`
     this.objectUrl = URL.createObjectURL(new Blob([source], { type: "text/html" }))
     return this.objectUrl
   }
   connectedCallback() {
+    if (this.retaining) return
     const shadow = this.shadowRoot ?? this.attachShadow({ mode: "open" })
     shadow.adoptedStyleSheets = [shared]
     this.root = createRoot(shadow)
     switch (this.getAttribute("view")) {
       case "brand": return this.root.render(<img src={brand} width={32} height={32} alt="" />)
-      case "orbit": return this.root.render(<Orbit />)
+      case "assembly": return this.root.render(<Assembly />)
       case "showcase": return this.root.render(
         <div className="flex flex-col gap-16 md:gap-24" ref={(view) => {
           if (view && location.hash === "#home?at=made") view.querySelector("#made")?.scrollIntoView()
@@ -86,9 +93,33 @@ class Studio extends HTMLElement {
   set inspection(data: ReturnType<typeof inspect>) {
     this.root?.render(<Inspector data={data} />)
   }
+  repaint(root: HTMLElement, markup: string) {
+    this.retaining = true
+    try {
+      root.innerHTML = markup
+      const next = root.querySelector<Studio>(inspection)
+      if (next && this.dataset.inspection === next.dataset.inspection) next.replaceWith(this)
+    } finally {
+      this.retaining = false
+      if (!this.isConnected) this.dispose()
+    }
+  }
   disconnectedCallback() {
+    if (!this.retaining) this.dispose()
+  }
+  private dispose() {
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl)
     this.root?.unmount()
+    this.root = undefined
+    this.objectUrl = undefined
   }
 }
 customElements.define("slop-studio", Studio)
+
+const inspection = "slop-studio[data-inspection]"
+
+export function paint(root: HTMLElement, markup: string) {
+  const previous = root.querySelector<Studio>(inspection)
+  if (previous) previous.repaint(root, markup)
+  else root.innerHTML = markup
+}

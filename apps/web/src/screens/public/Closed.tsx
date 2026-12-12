@@ -94,7 +94,7 @@ export function Closed({ runtime, viewer, closedOrg }: ClosedProps) {
           Data, domains, and secrets are retained for 30 days after closing. You can restore an organization or start a new one.
         </p>
         <div className="flex flex-wrap items-center gap-2 pt-2">
-          {closedOrg && viewer.orgs.some((item) => item.id !== closedOrg) ? <Link to="/">Your organizations</Link> : null}
+          {closedOrg && viewer.orgs.some((item) => item.id !== closedOrg) ? <Link to="/account/closed">Your organizations</Link> : null}
           <Button asChild variant="outline" disabled={pending !== undefined}>
             <Link to="/start?step=organization">Start a new organization</Link>
           </Button>

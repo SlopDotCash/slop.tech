@@ -178,8 +178,14 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   section text, then approve the plan to begin building. Design changes
   carry the current requirements into the next revision. A draft never counts
   as proof. The Build view reads the results for the exact submitted revision.
-- Before sign-in, the homepage presents a single brief with file attachments,
+- The homepage opens immediately with a single brief, file attachments,
   a five-stage walkthrough, catalog prices and three read-only examples.
+  An orange wireframe assembles an app beside the brief and fades at the
+  edges. Reduced motion shows the assembled app. Sign in becomes Open
+  workspace when the session is confirmed. The homepage never waits for
+  sign-in or loads organizations in the background. A visitor can type
+  and attach files while the check runs. Starting a project or opening
+  the workspace loads the organizations and checks access.
   Each example identifies its source and separates the captured application
   from its build evidence. Links in a plan open the referenced story.
   Visitors can follow links and change scenarios inside a captured app.
@@ -247,8 +253,11 @@ Spec: [chat](../chat/). Prototype: `#chat`.
   `.svg`), HTML (`.html`, `.htm`), PDF (`.pdf`), Markdown (`.md`, `.markdown`),
   and plain text (`.txt`) files to the home prompt and chat composer (up to 10
   files, 10 MiB each, 25 MiB per message). Unsupported or oversized files are
-  refused without losing the draft; accepted attachments are recorded on the
-  thread's turn and passed to the coordinator and agent.
+  refused without losing the draft. Unsent files stay private to that
+  builder on that thread. Sending shares the chosen attachments with the
+  thread and passes them to the coordinator and agent. A marked request
+  whose revision has moved in Git waits for a new instruction without
+  carrying the old files into the new request.
 - A thread ready for review shows its summary, diff size, checks and preview.
   The notification bell opens the checked revision in Build. An older
   notification identifies when the build has changed.
@@ -330,12 +339,21 @@ Spec: [review](../review/). Prototype: `#design`, `#review`.
   clears the previous thread’s section and story. A saved review link
   that no longer identifies one checked preview offers a fresh choice.
   Opening the stale link never substitutes another version or shares it.
+- In Design, a builder can mark a spot in the checked preview while
+  editing with Chat. The mark records the viewport and a position within
+  it. It stays with the private draft until the builder removes it or
+  sends the message. Placing a mark leaves the text and files in place
+  and creates no client link or public comment. A different revision
+  requires a new mark.
 - A client link opens the shared, checked version to anyone who has it.
   Copy and Reply require confirmation that the link serves that version.
   If confirmation fails, the builder can check again or stop sharing.
   The reviewer
   gives a name, no account, before their first comment, reply or verdict, and
-  may add an email to be told of new versions.
+  may add an email to be told of new versions. They can stop those emails
+  on the review page or confirm a private link in any version email, even
+  after sharing ends. Their comments and verdict stay. A link from an old
+  subscription cannot cancel a new one.
   The link has no expiry unless a builder sets one, and can be turned off.
   It counts how often it was opened by people who are not signed-in members
   of the organization; a builder's Preview is not counted.

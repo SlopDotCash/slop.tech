@@ -24,7 +24,7 @@
         "packages/twins/src/artifacts.vibe"
       ],
       "status": "unverified",
-      "contractHash": "06e9856286e86f5e56e0dfabaafe40bbe9a100b51a1007553b3922a8a0b63bf2",
+      "contractHash": "2e91dfec22a120bc573d1439ef617c0fdf464beb2e1d12ad65584ce0855df5e1",
       "notes": "Cloudflare Artifacts git hosting & scoped token emulator backed by real bare git repositories (mounted at /artifacts)."
     },
     {

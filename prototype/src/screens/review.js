@@ -66,10 +66,18 @@
       <div class="row end">${ui.btn("Cancel", "review-cancel", { kind: "ghost", size: "sm" })}<button type="submit" class="btn primary sm">${ui.icon("send", 14)}<span>Post</span></button></div>
     </form>`;
 
-  const email = (s) => (s.ui.reviewEmailAsk ? `<form class="card stack" data-submit="review-email">
+  const email = (s) => {
+    const who = me(s);
+    if (!who) return "";
+    if (who.email) return `<div class="stack small">
+      <div class="row"><span>Version emails on</span>${ui.btn("Stop emailing me", "review-stop-email", { kind: "ghost", size: "sm" })}</div>
+      ${who.versionEmail ? `<div class="card stack"><span>Example email · v${who.versionEmail.version} is ready</span><span>${ui.plural(who.versionEmail.resolved, "comment")} resolved</span><a href="#review-stop/${who.stopToken}">Stop version emails</a></div>` : ""}
+    </div>`;
+    return s.ui.reviewEmailAsk ? `<form class="card stack" data-submit="review-email">
       <label class="field"><span>Email me new versions (optional)</span><input class="input" type="email" id="review-email" data-model="ui.reviewEmailDraft" value="${esc(s.ui.reviewEmailDraft)}" autocomplete="email"></label>
       <div class="row end">${ui.btn("Not now", "set", { kind: "ghost", size: "sm", data: { path: "ui.reviewEmailAsk", value: "false" } })}<button type="submit" class="btn sm">Save</button></div></form>`
-    : me(s) && !me(s).email ? `<div><button type="button" class="plain link small" data-act="set" data-path="ui.reviewEmailAsk" data-value="true">Email me new versions</button></div>` : "");
+    : `<div><button type="button" class="plain link small" data-act="set" data-path="ui.reviewEmailAsk" data-value="true">Email me new versions</button></div>`;
+  };
 
   const reply = (s) => `<form class="review-reply" data-submit="review-reply">${nameField(s, "review-reply-name")}<label class="sr" for="review-reply">Reply</label>
       <input class="input" id="review-reply" data-model="ui.reviewReply" value="${esc(s.ui.reviewReply)}" placeholder="Reply"><button type="submit" class="btn sm">Reply</button></form>`;
@@ -115,7 +123,7 @@
   });
 
   VC.on("review-back", () => { VC.state.ui.previewing = false; VC.go("design"); });
-  VC.on("review-leave", () => { Object.assign(VC.state.ui, { reviewerId: null, reviewName: "", reviewSince: null, reviewAsk: null, reviewEmailAsk: false }); });
+  VC.on("review-leave", () => { Object.assign(VC.state.ui, { reviewerId: null, reviewName: "", reviewSince: null, reviewAsk: null, reviewEmailAsk: false, reviewEmailDraft: "" }); });
 
   VC.on("review-drop", (el, ev) => {
     if (previewing(VC.state)) return;
@@ -187,9 +195,34 @@
     const s = VC.state;
     const email = s.ui.reviewEmailDraft.trim();
     const who = me(s);
-    if (!email || !who) return;
-    who.email = email;
+    if (previewing(s) || !email || !who || who.email) return;
+    Object.assign(who, { email, stopToken: crypto.randomUUID() });
     Object.assign(s.ui, { reviewEmailDraft: "", reviewEmailAsk: false });
     VC.toast(`New versions will be sent to ${email}`);
+  });
+
+  const stopEmail = (who) => {
+    delete who.email;
+    delete who.versionEmail;
+  };
+  VC.on("review-stop-email", () => {
+    const who = me(VC.state);
+    if (previewing(VC.state) || !who?.email) return;
+    stopEmail(who);
+    VC.toast("Version emails stopped");
+  });
+
+  VC.screen("review-stop", {
+    shell: "bare", title: "Version emails",
+    enter: (s) => { s.ui.stopEmailResult = ""; },
+    render: (s) => `<div class="review-page"><div class="review-ended">
+      ${s.ui.stopEmailResult ? `<h1>${esc(s.ui.stopEmailResult)}</h1>` : `<h1>Stop version emails?</h1>${ui.btn("Stop emailing me", "review-confirm-stop", { kind: "primary" })}`}
+    </div></div>`,
+  });
+  VC.on("review-confirm-stop", () => {
+    const token = VC.route().seg;
+    const who = token && VC.state.design.reviewers.find((r) => r.stopToken === token);
+    if (who) stopEmail(who);
+    VC.state.ui.stopEmailResult = who ? "Version emails stopped" : "This link is no longer valid.";
   });
 })();

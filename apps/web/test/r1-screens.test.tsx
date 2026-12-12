@@ -56,11 +56,12 @@ const chatRun = `refs/heads/thread/${chatThread}:${chatSha}`
 const chatHosting = `project:${chatOrg}/${chatProject}/hosting/`
 const chatChecks = `project:${chatOrg}/${chatProject}/checks/${chatRun}`
 const chatPreview = `https://tenant.slop.tech/_slop/preview/${"f".repeat(64)}/${chatSha}/`
+const mara = { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
 
 interface FakeServerOptions {
   readonly closed?: boolean
   readonly membership?: Readonly<Record<string, unknown>>
-  readonly authResponse?: (path: string) => Response | undefined
+  readonly authResponse?: (path: string) => Response | Promise<Response> | undefined
   readonly handoffResponse?: (tool: string) => Response | undefined
   readonly setAside?: boolean
   readonly getAssertion?: () => Promise<Credential>
@@ -92,7 +93,6 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     sendSecrets?.(`event: frame\ndata: ${JSON.stringify({ sub: secretsSub, frame: { seq: toolCalls.length, state: names } })}\n\n`)
   }
   let requested: { readonly tool: string; readonly idem: string; readonly ask: string; verified: boolean } | undefined
-  const mara = { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
   const devon = { id: "devon", name: "Devon Brooks", email: "devon@tidewater.example" }
   const membership = { id: "m-1", organizationId: "tidewater", userId: mara.id, role: role.toLowerCase() }
   const pending = { organizationId: "tidewater", status: "pending", expiresAt: new Date(Date.now() + 5 * 86_400_000).toISOString() }
@@ -168,7 +168,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     },
   }
 
-  const handleFetch = (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]): Response => {
+  const handleFetch = (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]): Response | Promise<Response> => {
     const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
     const url = new URL(rawUrl, "https://slop.example")
     const path = url.pathname
@@ -526,6 +526,7 @@ it(`Recover the requested account page after session and organization failures a
     },
   })))
   for (let retry = 0; retry < failureCount; retry++) {
+    await page.shows("Try again")
     assert.strictEqual(window.location.pathname + window.location.search, destination)
     await act(() => Promise.resolve(clickByText("Try again")))
   }
@@ -559,8 +560,29 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   await vi.waitFor(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "projects_create")?.input, { org: chatOrg }))
   await page.close()
 
-  const signedInHome = mountApp("/")
+  const session = Promise.withResolvers<void>()
+  const authReads: string[] = []
+  const signedInHome = mountApp("/", {
+    authResponse(path) {
+      authReads.push(path)
+      if (path === "/auth/organization/list" && authReads.filter((call) => call === "/auth/get-session").length === 1) {
+        return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
+      }
+      return path === "/auth/get-session" ? session.promise.then(() => jsonResponse({ user: mara })) : undefined
+    },
+  })
+  await vi.waitFor(() => assert.include(authReads, "/auth/get-session"))
   await signedInHome.shows("Open in your agent")
+  const draft = document.querySelector<HTMLTextAreaElement>("main form textarea") ?? assert.fail("no home prompt")
+  assert.strictEqual(document.querySelector("header nav a")?.textContent?.trim(), "Sign in")
+  draft.focus()
+  setInputValue(draft, "Build a tide chart")
+  session.resolve()
+  await signedInHome.shows("Open workspace")
+  assert.strictEqual(document.activeElement, draft)
+  assert.strictEqual(draft.value, "Build a tide chart")
+  assert.notInclude(authReads, "/auth/organization/list")
+  assert.strictEqual(signedInHome.server.watchCounts.size, 0)
   assert.strictEqual(window.location.pathname, "/")
   const header = document.querySelector("header") ?? assert.fail("no header")
   assert.isNull(header.querySelector('a[href="/connect"]'))
@@ -569,7 +591,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   assert.notInclude(header.textContent ?? "", "Open app")
   assert.deepStrictEqual(
     [...header.querySelectorAll<HTMLAnchorElement>("nav a")].map((a) => [a.textContent?.trim(), a.getAttribute("href")]),
-    [["Open workspace", "/tidewater"]],
+    [["Open workspace", "/signin?mode=in"]],
   )
   const promptForm = document.querySelector("main form") ?? assert.fail("no prompt form")
   const agentSection = document.querySelector('section[aria-labelledby="open-in-agent-heading"]') ?? assert.fail("no agent section")
@@ -579,8 +601,13 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   assert.notInclude(signedInHome.text(), "Harbor Booking")
   assert.isNull(document.querySelector('main a[href="/tidewater"]'))
   clickByText("Open workspace", "a")
+  await signedInHome.shows("Try again")
+  clickByText("Try again")
   await signedInHome.shows("Harbor Booking")
   await signedInHome.shows("Fieldnotes")
+  assert.strictEqual(window.location.pathname, "/tidewater")
+  assert.include(authReads, "/auth/organization/list")
+  assert.isTrue(signedInHome.server.watchCounts.has("org:tidewater/identity/mara"))
   const harborLink = document.querySelector<HTMLAnchorElement>('a[href="/tidewater/harbor/chat"]') ?? assert.fail("no workspace link to harbor")
   act(() => harborLink.click())
   await vi.waitFor(() => assert.strictEqual(window.location.pathname, "/tidewater/harbor/chat"))

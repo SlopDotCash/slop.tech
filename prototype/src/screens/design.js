@@ -399,7 +399,11 @@
     d.versions.unshift({ n, minutesAgo: 0, by: vendor(s, t).harness, note: gist(fixed[0].text), fixes: fixed.map((c) => c.n) });
     d.comments.forEach((c) => { if (c.v === prev.n && c.state !== "resolved") c.v = n; });
     fixed.forEach((c) => { c.state = "resolved"; c.fixedIn = n; });
-    d.reviewers.forEach((r) => { r.seenV = seen(s, r); r.verdict = null; });
+    d.reviewers.forEach((r) => {
+      r.seenV = seen(s, r);
+      r.verdict = null;
+      if (r.email) r.versionEmail = { version: n, resolved: fixed.length };
+    });
     if (s.ui.designVersion === prev.n) s.ui.designVersion = n;
     const folder = ((s.repo && s.repo.files) || []).find((f) => f[0] === "prototype/");
     if (folder) folder[1] = `version ${n}`;

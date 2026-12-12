@@ -139,7 +139,7 @@ function FirstProject({ runtime, person, org, initialPrompt, initialAttachments,
   const {
     prompt, attachments, error, setError, busy, dragging, setDragging, fieldRef,
     fileInputRef, updatePrompt, removeAttachment, handleFileChange, handleDrop, handlePaste,
-  } = useProjectDraft(runtime, { prompt: initialPrompt, attachments: initialAttachments }, starting || autoStarting)
+  } = useProjectDraft(runtime, { person, prompt: initialPrompt, attachments: initialAttachments }, starting || autoStarting)
   const displayError = error ?? initialError
 
   const start = async () => {
@@ -152,7 +152,7 @@ function FirstProject({ runtime, person, org, initialPrompt, initialAttachments,
     }
     setStarting(true)
     setError(undefined)
-    saveHomeDraft({ prompt: text, attachments })
+    saveHomeDraft({ person, prompt: text, attachments })
     const outcome = await createProjectAndThread(runtime, {
       person,
       org: org.id,

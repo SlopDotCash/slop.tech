@@ -17,9 +17,10 @@ import {
   TabsList,
   TabsTrigger,
 } from "@repo/ui"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { PreviewFrame } from "../PreviewFrame.tsx"
-import type { DiffFile, ResolvedChecks, ResolvedPreview } from "./chatFrames.ts"
+import { PreviewPicker } from "../PreviewPicker.tsx"
+import { type DiffFile, type PreviewPoint, type ResolvedChecks, type ResolvedPreview, viewports } from "./chatFrames.ts"
 
 export type InspectionTab = "changes" | "checks" | "preview"
 
@@ -50,13 +51,9 @@ interface InspectionPanelProps {
   readonly previewVersion?: string
   readonly isWorking: boolean
   readonly design?: boolean
+  readonly point?: PreviewPoint
+  readonly onPoint?: (point: PreviewPoint) => void
 }
-
-const viewports = [
-  { label: "Desktop", width: "w-full" },
-  { label: "Tablet", width: "mx-auto w-3xl max-w-none shadow-sm" },
-  { label: "Mobile", width: "mx-auto w-[375px] max-w-full shadow-sm" },
-] as const
 
 function ChangedFiles({ files }: { readonly files: ReadonlyArray<DiffFile> }) {
   const [search, setSearch] = useState("")
@@ -116,13 +113,25 @@ export function InspectionPanel({
   previewVersion,
   isWorking,
   design,
+  point,
+  onPoint,
 }: InspectionPanelProps) {
-  const [viewport, setViewport] = useState<(typeof viewports)[number]>(viewports[0])
+  const [chosenViewport, setChosenViewport] = useState<(typeof viewports)[number]>()
+  const viewport = chosenViewport ?? viewports.find((size) => size.label === point?.viewport) ?? viewports[0]
+  const marked = point?.viewport === viewport.label ? point : undefined
   const [reloadTick, setReloadTick] = useState(0)
+  const [marking, setMarking] = useState<string>()
+  const markButtonRef = useRef<HTMLButtonElement>(null)
+  const frameKey = preview.state === "Live" ? `${preview.url}#${previewVersion ?? ""}#${reloadTick}` : undefined
+  const picking = frameKey !== undefined && marking === frameKey
+  const cancel = () => {
+    setMarking(undefined)
+    markButtonRef.current?.focus({ preventScroll: true })
+  }
 
   return (
     <Card className="flex min-w-0 flex-col gap-4 p-3 sm:p-4">
-      <Tabs value={tab} onValueChange={(next) => onTabChange(next as InspectionTab)} variant="segmented">
+      <Tabs value={tab} onValueChange={(next) => { setMarking(undefined); onTabChange(next as InspectionTab) }} variant="segmented">
         <TabsList aria-label="Inspect thread">
           <TabsTrigger value="changes">Changes</TabsTrigger>
           <TabsTrigger value="checks">Checks</TabsTrigger>
@@ -210,13 +219,25 @@ export function InspectionPanel({
                       size="sm"
                       variant={viewport === size ? "secondary" : "ghost"}
                       aria-pressed={viewport === size}
-                      onClick={() => setViewport(size)}
+                      onClick={() => setChosenViewport(size)}
                     >
                       {size.label}
                     </Button>
                   ))}
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {onPoint ? (
+                    <Button
+                      ref={markButtonRef}
+                      type="button"
+                      size="sm"
+                      variant={picking ? "secondary" : "outline"}
+                      aria-pressed={picking}
+                      onClick={() => setMarking(picking ? undefined : frameKey)}
+                    >
+                      {picking ? "Cancel" : "Mark a spot"}
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     size="sm"
@@ -232,16 +253,36 @@ export function InspectionPanel({
               </div>
 
               <div className="min-w-0 overflow-x-auto rounded-lg border border-border bg-muted p-1">
-                <PreviewFrame
-                  key={`${preview.url}#${previewVersion ?? ""}#${reloadTick}`}
-                  title="Live preview"
-                  url={preview.url}
-                  className={cn(
-                    "block rounded-md border-0 bg-background transition-all",
-                    design ? "h-[62dvh]" : "h-96",
-                    viewport.width,
-                  )}
-                />
+                <div
+                  className={cn("relative isolate mx-auto", !marked && viewport.width)}
+                  style={marked ? { width: marked.width, height: marked.height } : undefined}
+                >
+                  <PreviewFrame
+                    key={frameKey}
+                    title="Live preview"
+                    url={preview.url}
+                    className={cn(
+                      "block rounded-md border-0 bg-background",
+                      marked ? "h-full w-full" : [design ? "h-[62dvh]" : "h-96", viewport.width],
+                      viewport.label !== "Desktop" && "shadow-sm",
+                    )}
+                  />
+                  {picking && onPoint ? (
+                    <PreviewPicker label="Place a mark on the preview" onCancel={cancel} onPick={(position) => {
+                      if (position.width <= 0 || position.height <= 0) return
+                      onPoint({ ...position, viewport: viewport.label })
+                      cancel()
+                    }} />
+                  ) : null}
+                  {marked ? (
+                    <span
+                      role="img"
+                      aria-label="Marked spot"
+                      style={{ left: `${marked.x}%`, top: `${marked.y}%` }}
+                      className="pointer-events-none absolute size-4 -translate-1/2 rounded-full border-2 border-background bg-info shadow-md ring-2 ring-info"
+                    />
+                  ) : null}
+                </div>
               </div>
             </div>
           ) : (
