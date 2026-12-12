@@ -348,8 +348,9 @@ The owner is told why by email and on the App tab, and cannot put it back. A pub
 app taken down shows the takedown as its one status. A preview taken down
 here answers nobody, its owner included; the staff console sends this for a
 reported preview, and Review's takedown of the App preview part only for a
-reported shared link to it, which still opens for its owner. The reason is
-at most 500 characters. Each takedown and each putting back goes in the
+reported shared link to it, which still opens for its owner. A reason
+longer than 500 characters is refused when it arrives, before this rule,
+which needs only that there is one. Each takedown and each putting back goes in the
 space's record, under Publishing, naming the staff member who did it and,
 for a takedown, why.
 

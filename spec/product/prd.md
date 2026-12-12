@@ -849,7 +849,7 @@ money. The table says what each need runs on and where it stands today.
 | Bought domains | A registrar reseller's API, behind one interface | Built: search, buy, renew and move out, paid through Stripe |
 | Sign-in | Better Auth on Workers | Exists; device codes and agent sign-in are removed |
 | Payments | Stripe Checkout, Customer Portal and signed webhooks | Built: plans and domain orders |
-| Email | Cloudflare Email, through the existing delivery area | Exists |
+| Email | Cloudflare Email, sent by one mail helper in `@vc/kit` | Built: sign-in links, invitations, build notices and reminders |
 
 ```mermaid
 flowchart TB
@@ -942,7 +942,7 @@ proposes the tests that go with them.
 | The gateway has no uptime promise, is prepaid, and may drop a model without notice | Sends and builds stop for everyone | Automatic top-up and a low-balance alarm; a failed send is free and says so calmly; decide on a direct-provider fallback |
 | Margins are unmeasured: trusted-route prices move daily and no real send or build has been costed | A plan may lose money, most of all $20 with Large | The plan numbers are defaults; measure real sends and builds before the pricing page is final; separate spending ceilings on the chat and build keys |
 | Streaming, tool use and prompt caching on the four models are documented by the gateway and untested by us, from Workers in particular | The chat or the build may need another interface | Authenticated test calls on all four ids before release 1 |
-| Whether a swarm can build a working app through this gateway is unproven; today's planner and helper launcher are stubs | The App tab has nothing real behind it | A spike that builds a one-story app end to end before release 3 is planned in detail |
+| Whether a swarm can build a working app through this gateway is unproven; the planner and helpers have run only against the model and sandbox twins | Create app may not end in a working app | A spike that builds a one-story app end to end before release 3 is planned in detail |
 | Builds are slow and can fail in ways only a programmer can read | A person waits and then cannot act | Progress, the email, free automatic repair, "Try again" at no cost, and a staff alert on every failed build |
 | A model drops or renames element ids | Links and waiting comments break | The server checks every change: an id that vanished without being named as removed triggers one free repair, and otherwise the change is refused as a failed send |
 | Undo is shared, so one editor's Undo takes back another's change | Surprise between collaborators | Undo names whose change it took back; Redo and Version history lose nothing |

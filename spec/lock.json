@@ -1603,7 +1603,7 @@
         "b9e45d0ea907"
       ],
       "Story: Suspend an account / Only staff suspend or reinstate an account, and a suspension always says why": [
-        "29ca858816e5",
+        "8848c1a7492a",
         "cb09cdcfb35a",
         "9e82b9a080ad"
       ],
@@ -1882,7 +1882,7 @@
         "4d4829074b86"
       ],
       "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back": [
-        "6c2bca8c07bd",
+        "c2aa4d737cdc",
         "c7100fc5a5a8",
         "4d4829074b86"
       ],
@@ -2252,7 +2252,7 @@
         "760654e1ae4a"
       ],
       "Story: Take down what breaks the rules / Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back": [
-        "83a7182157d4",
+        "c84b889fd9a4",
         "3f86be83ff2d",
         "2cd184572304"
       ],
@@ -2637,11 +2637,11 @@
       "Story: Write the stories and link them to the design / Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design": [
         "ed0af8c5712c",
         "7cb67a03fa6d",
-        "f93fb888dc44"
+        "5aa8b457db41"
       ],
       "Story: Write the stories and link them to the design / A draft saves what the design still holds, and as new what went while it was open": [
         "c206b856f38c",
-        "26f11589829b",
+        "3e30f2e0f3b3",
         "9e07eb2dfd4c"
       ],
       "Story: Write the stories and link them to the design / A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to": [

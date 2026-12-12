@@ -718,13 +718,14 @@ as a new step, and a step keeps only its links to parts still in the design.
 ```quint
 pure def keptStory(doc: D::Doc, d: Draft): int = if (D::hasStory(doc, d.story)) d.story else 0
 
-pure def oldStep(doc: D::Doc, d: Draft, p: D::Step): bool = p.id > 0 and D::ownStep(doc, keptStory(doc, d), p.id)
+pure def oldStep(doc: D::Doc, d: Draft, p: D::Step): bool = p.id > 0 and D::ownStep(doc, d.story, p.id)
 
 pure def keptLinks(doc: D::Doc, p: D::Step): List[int] = p.links.select(e => D::hasElement(doc, e))
 
 pure def lawADraftSavesOnlyWhatTheDesignHolds(doc: D::Doc, d: Draft): bool =
-  (keptStory(doc, d) == 0 or D::hasStory(doc, keptStory(doc, d))) and
-  d.steps.every(p => keptLinks(doc, p).every(e => D::hasElement(doc, e)))
+  d.steps.every(p =>
+    (oldStep(doc, d, p) implies doc.stories.some(s => s.id == d.story and s.steps.some(q => q.id == p.id))) and
+    keptLinks(doc, p).every(e => doc.elements.some(x => x.id == e)))
 ```
 
 ### A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to

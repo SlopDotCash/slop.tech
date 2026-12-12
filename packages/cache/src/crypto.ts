@@ -84,7 +84,7 @@ export interface TrustedManifestPayload {
 /** @throws {never} */
 export function canonicalManifestPayload(manifest: TrustedManifestPayload): string {
   return [
-    "vibecloud-cache-manifest-v1",
+    "slop-cache-manifest-v1",
     manifest.namespace,
     manifest.kind,
     manifest.hash,

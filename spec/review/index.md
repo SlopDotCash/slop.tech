@@ -261,8 +261,9 @@ This takes down the sharing of a part: the staff console sends it for a
 reported shared link, and the owner is told the reason by email and reads
 it in the Share dialog.
 A reported preview itself, which then answers nobody, its owner included,
-is taken down in [Hosting](../hosting/index.md). The reason is at most 500
-characters.
+is taken down in [Hosting](../hosting/index.md). A reason longer than 500
+characters is refused when it arrives, before this rule, which needs only
+that there is one.
 
 ```quint
 pure def canTakeDown(s: Sharing, part: Part, why: str, by: Sender): bool =

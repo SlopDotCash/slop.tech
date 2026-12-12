@@ -135,7 +135,7 @@
         "packages/twins/src/turnstile.vibe"
       ],
       "status": "verified",
-      "contractHash": "4d174c266e2d4c2123997dc272f36f2eb958bb4e039f0ef2e0d7b55d2e947daf",
+      "contractHash": "e0eab6983cff157231fcb45c79c73bdccbb37a4e849d61bc288e6da208eb1a6f",
       "notes": "Cloudflare Turnstile /0/siteverify emulator with deterministic pass/fail/expired/duplicate token semantics (mounted at /turnstile).",
       "verifiedAt": "2026-12-06T11:42:23.909Z",
       "verifiedEndpoints": [
@@ -172,11 +172,8 @@
   ],
   "ignoreHosts": [
     "cell",
-    "deeplinks.fun",
-    "git.slop.tech",
     "preview.slop.tech",
-    "slop.tech",
-    "vibecloud.dev"
+    "slop.tech"
   ],
   "ignoreDirs": [
     "packages/twins/src"

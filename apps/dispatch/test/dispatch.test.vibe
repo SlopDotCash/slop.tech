@@ -596,7 +596,7 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
 
   try same(
     {
-      sent: [first.sent.status, first.location.origin + first.location.pathname, first.location.searchParams.get("host"), first.location.searchParams.get("back"), first.nonce.startsWith(`${nonceCookie}_`), setCookies(first.sent)[0]?.includes("HttpOnly; SameSite=Lax")],
+      sent: [first.sent.status, first.location.origin + first.location.pathname, first.location.searchParams.get("host"), first.location.searchParams.get("back"), first.nonce.startsWith(`${nonceCookie}_`), setCookies(first.sent)[0]?.includes("HttpOnly; SameSite=Lax"), setCookies(first.sent)[0]?.endsWith("Max-Age=1800")],
       exchanged: [exchanged.status, exchanged.headers.get("location"), kept.startsWith(`${passCookie}=`), setCookies(exchanged).some((cookie) => cookie.startsWith(`${nonceCookieFor(first.digest)}=;`) && cookie.includes("Max-Age=0"))],
       served: [served.status, seenByApp, setCookies(served)],
       tenMinutesOn: tenMinutesOn.map((answered) => [answered.status, new URL(answered.headers.get("location") ?? "https://nowhere.invalid/").pathname, setCookies(answered).filter((cookie) => cookie.startsWith(nonceCookie)).length]),
@@ -612,7 +612,7 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
       reached: dispatcher.calls.map((call) => [call.scriptName, new URL(call.request.url).pathname]),
     },
     {
-      sent: [302, "https://slop.tech/api/v1/preview-ticket", host, "/menu?day=1", true, true],
+      sent: [302, "https://slop.tech/api/v1/preview-ticket", host, "/menu?day=1", true, true, true],
       exchanged: [302, "/menu?day=1", true, true],
       served: [200, "theme=light", ["sid=s1; Path=/; HttpOnly", "theme=dark; Path=/"]],
       tenMinutesOn: [[302, "/api/v1/preview-ticket", 1], [200, "/", 0], [200, "/", 0]],

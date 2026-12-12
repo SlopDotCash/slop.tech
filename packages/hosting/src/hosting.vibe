@@ -658,7 +658,8 @@ function seen(domain: Domain, found: CustomHostnameResult | "refused", target: s
   const here = Domains.pointsHere(domain, token)
   if (found !== "refused" && found.active && here) return domain.standing === "Active" ? [] : [{ type: "seeRecord", token }]
   const elsewhere = found !== "refused" && (found.status === "moved" || (target !== "" && !here))
-  const problem = Domains.problemSeen(domain, elsewhere, found === "refused")
+  const refuses = found === "refused" || found.status === "blocked" || found.status === "pending_blocked"
+  const problem = Domains.problemSeen(domain, elsewhere, refuses)
   return problem === "NoProblem" || domain.problem === problem ? [] : [{ type: "findProblem", problem, now }]
 }
 

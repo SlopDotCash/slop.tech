@@ -743,7 +743,7 @@ export function toOwnProjects(lists: () => ListsStore | undefined, deliver: Cour
     for (const { org, project } of own.filter((p) => working.has(p.state))) {
       const key = signal.key === (everyProject as string as InstanceKey) ? project as string as InstanceKey : signal.key
       const reply = try Effect.exit(deliver({ ...signal, id: `${signal.id}:${project}`, to: placeOf(to, org, project), key }))
-      if (Exit.isFailure(reply) || reply.value.kind === "refused") delivered = false
+      if (Exit.isFailure(reply) || (reply.value.kind === "refused" && reply.value.why.kind === "NoLease")) delivered = false
     }
     if (!delivered) throw { kind: "Unreachable" as const }
     return { kind: "ack" as const }
@@ -766,7 +766,7 @@ export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => Lis
     const listed = Effect.tryPromise(() => store.query({ kind: "mine", personId: owner, projectId: ref.project, limit: 1, offset: 0 })) catch () => []
     if (listed.length === 0) return
     const account = parseState(try reach.read({ kind: "org", org: ref.org }, "identity", owner as unknown as InstanceKey))
-    if (account === undefined) return
+    if (account === undefined) return try (Effect.logWarning("a project could not read its owner's account") |> Effect.annotateLogs(%, { org: ref.org, project: ref.project }))
     known = true
     if (account.accountDeleted) try runtime.command({ kind: "outside", type: "projects.accountClosed", body: { project: ref.project }, id: `closed:${owner}:${ref.project}` })
   }

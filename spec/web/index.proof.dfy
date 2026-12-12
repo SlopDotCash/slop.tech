@@ -734,3 +734,14 @@ lemma FoldParentBelow(xs: seq<Made>, x: int, init: int, f: (int, Made) -> int)
     FoldParentBelow(xs[1..], x, f(init, xs[0]), f);
   }
 }
+
+// spec/web/index.md, "A draft saves what the design still holds, and as new what went while it was open"
+lemma lawADraftSavesOnlyWhatTheDesignHolds_ensures(doc: design_Doc, d: Draft)
+  ensures (lawADraftSavesOnlyWhatTheDesignHolds(doc, d) == true)
+{
+  forall p, e | p in d.steps && e in keptLinks(doc, p)
+    ensures exists x :: x in doc.elements && x.id == e
+  {
+    ProofLib.FilterMember((e: int) => design_hasElement(doc, e), p.links, e);
+  }
+}

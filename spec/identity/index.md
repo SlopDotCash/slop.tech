@@ -875,9 +875,10 @@ Staff suspend the person's own space, never a team, and only with the reason
 the person is told, without its leading and trailing spaces and in at most
 500 characters; a reason of only spaces is no reason. What it runs stops: each
 project in that space, live or still being set up, is told to stop its
-container, its pool, its goals and its checks, and is told again to go on
-when staff reinstate the account, which forgets the reason. A deleted
-project is left stopped.
+container, its pool, its build, its goals and its checks. Reinstating the
+account forgets the reason and tells each project's container, pool and
+goals that they may go on; a build, goal or check that was stopped stays
+stopped and nothing restarts it. A deleted project is left stopped.
 
 ```quint
 pure val pausedForValues = Set("", "it sends spam")

@@ -70,15 +70,15 @@ function OpenProject({ runtime, viewer, project, pane, sharing }: FrameProps & {
   const opened: Opened | undefined = own !== undefined ? { card: own, owner: viewer.name, toldOfPlans: false, preview: true }
     : row !== undefined && plan !== undefined ? { card: { ...row.card, access: sharedAccess(row.can, plan) }, owner: row.owner, toldOfPlans: planLine(row.can, plan), preview: row.preview }
     : undefined
-  if (live.kind === "value" && own === undefined && shared.kind !== "waiting" && row === undefined) return <Redirect runtime={runtime} to={to.projects} notice="Project not found" />
+  if (live.kind === "value" && own === undefined && shared.kind === "value" && row === undefined) return <Redirect runtime={runtime} to={to.projects} notice="Project not found" />
   if (own?.phase === "Deleted") return <Redirect runtime={runtime} to={to.deleted} notice={`${own.name} is in Deleted`} />
   if (opened !== undefined) return <Workspace runtime={runtime} viewer={viewer} opened={opened} pane={pane} sharing={sharing} />
   return (
     <Shell runtime={runtime} viewer={viewer} title={live.kind === "waiting" ? <Skeleton className="h-5 w-32" /> : null} full>
-      {live.kind === "failed" ? (
+      {live.kind === "failed" || (own === undefined && shared.kind === "failed") ? (
         <div className="mx-auto w-full max-w-5xl p-4">
           <h1 className="sr-only">Project</h1>
-          <LoadFailed why={live.error} retry={live.retry} />
+          {live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} /> : shared.kind === "failed" ? <LoadFailed why={shared.error} retry={shared.retry} /> : null}
         </div>
       ) : (
         <div role="status" className="m-4 flex flex-1 flex-col">

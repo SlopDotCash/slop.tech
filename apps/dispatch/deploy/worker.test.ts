@@ -94,10 +94,10 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   const thread = yield* visit(url, "recipe--t42.slop.tech");
   expect(thread.status).toBe(400);
 
-  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", app: "org_acme/prj_recipe", standing: "setting_up" });
+  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", bare: "acme.example", app: "org_acme/prj_recipe", standing: "setting_up" });
   const settingUp = yield* visit(url, "recipes.acme.example", "/menu");
   expect(settingUp.status).toBe(404);
-  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", app: "org_acme/prj_recipe", standing: "active" });
+  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", bare: "acme.example", app: "org_acme/prj_recipe", standing: "active" });
   const customRes = yield* visit(url, "recipes.acme.example", "/menu");
   const customJson = yield* Effect.promise(() => customRes.json() as Promise<Record<string, unknown>>);
   expect(customRes.status).toBe(200);
