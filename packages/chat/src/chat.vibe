@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
-import { CellStore, Clock, HelperChange, Peers, Progress, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, host, ids, keptId, keptIdsIn, replyOf, samePage, shownBy } from "@vc/kit"
+import { CellStore, Clock, HelperChange, Peers, Progress, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, host, ids, keptId, keptIdsIn, replyOf, samePage, sendTrace, shownBy } from "@vc/kit"
 import type { Acting, CellRef, ChangeStep, ChangeStory, GenMachine, TurnMessage, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Chat from "../gen/chat.effect.vibe"
@@ -437,7 +437,7 @@ const chatEmits = [
       const turn = event.type === "open" ? turnIn(proof.state, event.turn) : undefined
       const at = projectOf(from)
       if (event.type !== "open" || turn === undefined || at === undefined) return undefined
-      return { call: event.call, size: turn.modelSize, whose: turn.who, trace: `${at.project}/turn-${turn.id}`, request: parsed(event.request), at: event.began }
+      return { call: event.call, size: turn.modelSize, whose: turn.who, trace: sendTrace(at.project, turn.id), request: parsed(event.request), at: event.began }
     },
     (msg, from) => ({ cell: from, key: msg.call as InstanceKey }),
   ),

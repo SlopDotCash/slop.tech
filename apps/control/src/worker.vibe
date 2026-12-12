@@ -4,7 +4,7 @@ import { ProviderInputs, Reason, answeredOutside, cellName, ids, parseCellName, 
 import { mayReadRecord } from "@vc/models"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSupport, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
+import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSupport, supportOpens, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
@@ -347,6 +347,7 @@ effect function openSupportRoute(edge: Edge) {
   const org = Option.isSome(asked) ? ids.parse("OrgId", asked.value.org) : undefined
   const why = Option.isSome(asked) ? asked.value.why.trim() : ""
   if (Option.isNone(asked) || org === undefined || !mayReadRecord("Staff", why)) return json({ error: "name the space (org), what is opened (seen: Account, Project or Record) and why, in at most 500 characters" }, 400)
+  if (!(try supportOpens(org))) return json({ error: "that space was purged, so there is nothing to open" }, 404)
   const opening = try sure(() => ids.make("Opening"))
   try openSupport(evidence.person, org, asked.value.seen, why, opening)
   return json({ opening })

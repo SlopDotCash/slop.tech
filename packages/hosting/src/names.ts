@@ -1,10 +1,5 @@
+import { isAppName } from "@vc/kit"
 import { parse } from "tldts"
-
-const label = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/
-
-const platformNames: ReadonlySet<string> = new Set([
-  "www", "api", "app", "apps", "admin", "staff", "help", "mail", "preview", "status", "docs", "auth", "login", "signin",
-])
 
 const brands: ReadonlyArray<string> = [
   "google", "gmail", "youtube", "paypal", "apple", "icloud", "microsoft", "outlook", "amazon", "facebook", "instagram",
@@ -16,7 +11,7 @@ const lookalikes: Readonly<Record<string, string>> = { "0": "o", "1": "l", "3": 
 
 /** @throws {never} */
 export function wellFormed(name: string): boolean {
-  return label.test(name) && !name.includes("--") && !platformNames.has(name)
+  return isAppName(name)
 }
 
 /** @throws {never} */

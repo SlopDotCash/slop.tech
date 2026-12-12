@@ -4,7 +4,7 @@ import { Clock, cellName, ids, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/k
 import { Schemas as BillingSchemas, isPaid } from "@vc/billing"
 import { accessTo, decodeSharing, invitedAs, linkAccess, sharesRow, sharingKey, type Access, type Part, type Sharing } from "@vc/review"
 import type { Permission } from "../gen/identity.effect.vibe"
-import { Schemas, belongs, may, parseState, runsTheTeam } from "../gen/identity.effect.vibe"
+import { Schemas, belongs, canOpenSupportView, may, parseState, runsTheTeam } from "../gen/identity.effect.vibe"
 import { heldTask } from "@vc/containers"
 import { Cells } from "./cells.vibe"
 import { teamMayWork, wholeOrg } from "./policies.vibe"
@@ -305,15 +305,23 @@ export effect function openSupport(person: PersonId, org: OrgId, seen: SupportSe
   try audit.value.open({ id, person, org, seen, why, at })
 }
 
-effect function openedFor(person: PersonId, org: OrgId, opening: string | undefined): boolean!! {
+effect function openedFor(person: PersonId, org: OrgId, opening: string | undefined, area: string | undefined): boolean!! {
   const audit = try Effect.serviceOption(StaffAudit)
   if (opening === undefined || Option.isNone(audit)) return false
   const found = try audit.value.opened(opening)
   const now = try nowMs()
-  return found !== undefined && found.person === person && found.org === org && found.at <= now && now - found.at < openingLastsMs
+  if (found === undefined || found.person !== person || found.org !== org || found.at > now || now - found.at >= openingLastsMs) return false
+  return found.seen === "Record" || area !== "models"
 }
 
-effect function staffActing(principal: Verified, cell: CellRef, person: PersonId, opening: string | undefined, mode: AccessMode, staffAction: boolean, why?: string): Acting!OutsideTenant {
+export effect function supportOpens(org: OrgId) {
+  const cell: CellRef = { kind: "org", org }
+  const frame = try (try Cells).read(cell, "identity", wholeOrg, platformActing(cell, "identity", wholeOrg, org))
+  const space = parseState(frame?.state)
+  return space === undefined || canOpenSupportView(space, "Staff")
+}
+
+effect function staffActing(principal: Verified, cell: CellRef, person: PersonId, opening: string | undefined, mode: AccessMode, staffAction: boolean, area: string | undefined, why?: string): Acting!OutsideTenant {
   if (cell.kind === "platform") return { principal, role: "Staff" }
   const outside = new OutsideTenant({ cell: cellName(cell) })
   const org = cell.kind === "person" ? spaceOf(cell.person) : orgOf(cell)
@@ -325,7 +333,7 @@ effect function staffActing(principal: Verified, cell: CellRef, person: PersonId
     try openSupport(person, org, "Record", why, `reading:${person}:${org}:${day}:${why}`)
     return { principal, org, role: "Staff" }
   }
-  if (!(try openedFor(person, org, opening))) throw outside
+  if (!(try openedFor(person, org, opening, area))) throw outside
   return { principal, org, role: "Staff" }
 }
 
@@ -336,7 +344,7 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
     when { kind: "person", let person }: member(principal, cell, person, mode, area);
     when { kind: "run" }: runReaches(principal, cell) ? succeed({ principal, org: principal.org } satisfies Acting) : outside;
     when { kind: "reviewer", let link }: visitorActing(principal, cell, link, area);
-    when { kind: "staff", let person }: staffActing(principal, cell, person, evidence.kind === "access" ? evidence.opening : undefined, mode, staffAction, why);
+    when { kind: "staff", let person }: staffActing(principal, cell, person, evidence.kind === "access" ? evidence.opening : undefined, mode, staffAction, area, why);
     when { kind: "service" }: outside;
   }
 }

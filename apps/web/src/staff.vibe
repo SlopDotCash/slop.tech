@@ -2,6 +2,7 @@
 import { ids, type InstanceKey, type OrgId, type PersonId, type ProjectId, spaceOf, Transport } from "@vc/kit"
 import { Schemas as BillingSchemas, toolReadAccount } from "../gen/billing.effect.vibe"
 import { Schemas as BuildSchemas, toolReadBuild } from "../gen/builds.effect.vibe"
+import { Schemas as ChatSchemas, toolReadConversation } from "../gen/chat.effect.vibe"
 import { Schemas as HostingSchemas, toolReadHosting, toolReinstate as toolPutBackHosted, toolTakeDown as toolTakeDownHosted } from "../gen/hosting.effect.vibe"
 import { Schemas as DomainSchemas, toolReadDomain } from "../gen/hosting__domains.effect.vibe"
 import { Schemas as IdentitySchemas, toolReinstate as toolReinstateAccount, toolSuspend } from "../gen/identity.effect.vibe"
@@ -12,7 +13,7 @@ import { asked, Refused } from "./transport.vibe"
 
 const MarginRowShape = Schema.Struct({ person: Schema.String, name: Schema.String, email: Schema.String, period: Schema.Number, plan: Schema.String, startsAt: Schema.Number, endsAt: Schema.Number, revenueCents: Schema.Number, costCents: Schema.Number, marginCents: Schema.Number })
 
-const BuildRowShape = Schema.Struct({ entry: Schema.String, org: Schema.String, project: Schema.String, trace: Schema.String, outcome: BuildSchemas.Stage, why: Schema.String, who: Schema.String, at: Schema.Number })
+const BuildRowShape = Schema.Struct({ entry: Schema.String, org: Schema.String, project: Schema.String, name: Schema.String, trace: Schema.String, outcome: BuildSchemas.Stage, why: Schema.String, who: Schema.String, whoName: Schema.String, at: Schema.Number })
 
 const PlanRowShape = Schema.Struct({ plan: Schema.String, people: Schema.Number, revenueCents: Schema.Number, costCents: Schema.Number, marginCents: Schema.Number })
 
@@ -89,15 +90,21 @@ const unread = new Refused({ reason: "Those records did not load. Try again." })
 const unfound = new Refused({ reason: "That search did not load. Try again." })
 
 export effect function found(asked: string) {
-  const said = asked.trim().toLowerCase()
-  const person = ids.parse("PersonId", asked.trim())
-  const rows = try Effect.mapError(staffList("find", person === undefined ? { q: said } : { person }, FoundShape, []) |> Stream.runHead(%), () => unfound)
+  const said = asked.trim()
+  const person = ids.parse("PersonId", said)
+  const project = ids.parse("ProjectId", said)
+  const rows = try Effect.mapError(staffList("find", person !== undefined ? { person } : project !== undefined ? { project } : { q: said }, FoundShape, []) |> Stream.runHead(%), () => unfound)
   return Option.getOrElse(rows, () => [] as ReadonlyArray<Found>)
+}
+
+export effect function buildsTraced(trace: string) {
+  const rows = try Effect.mapError(staffList("builds", { trace: trace.trim() }, BuildRowShape, []) |> Stream.runHead(%), () => unfound)
+  return Option.getOrElse(rows, () => [] as ReadonlyArray<BuildRow>)
 }
 
 export const personFound = (person: PersonId) => staffList("find", { person }, FoundShape, ["identity"]) |> Stream.map(%, (rows) => rows.find((row) => row.kind === "Person"))
 
-export const projectFound = (project: ProjectId) => staffList("find", { q: project }, FoundShape, ["projects"]) |> Stream.map(%, (rows) => rows.find((row) => row.kind === "Project" && row.project === project))
+export const projectFound = (project: ProjectId) => staffList("find", { project }, FoundShape, ["projects"]) |> Stream.map(%, (rows) => rows.find((row) => row.kind === "Project" && row.project === project))
 
 export const appKeyOf = (key: string): readonly [OrgId, ProjectId] | undefined => {
   const [org, project] = key.split("/")
@@ -160,23 +167,26 @@ export interface ProjectSeen {
   readonly sharing: typeof ReviewSchemas.Sharing.Type
   readonly addresses: typeof AddressesShape.Type.addresses
   readonly domain: typeof DomainShape.Type.domain
+  readonly conversation: typeof ChatSchemas.Conversation.Type
 }
 
 effect function projectNow(org: OrgId, project: ProjectId) {
-  const [build, hosting, sharing, named, domain] = try Effect.all([
+  const [build, hosting, sharing, named, domain, conversation] = try Effect.all([
     read(toolReadBuild.instance.fullName, { org, project }, BuildShape),
     read(toolReadHosting.instance.fullName, { org, project }, HostingShape),
     read(toolReadSharing.instance.fullName, { org, project }, ReviewSchemas.Sharing),
     read("hosting_checkName", { org, project }, AddressesShape),
     read(toolReadDomain.instance.fullName, { org, project }, DomainShape),
-  ], { concurrency: 5 })
-  return { builds: build.builds, app: hosting.app, sharing, addresses: named.addresses, domain: domain.domain } satisfies ProjectSeen
+    read(toolReadConversation.instance.fullName, { org, project }, ChatSchemas.Conversation),
+  ], { concurrency: 6 })
+  return { builds: build.builds, app: hosting.app, sharing, addresses: named.addresses, domain: domain.domain, conversation } satisfies ProjectSeen
 }
 
 export const projectSeen = (org: OrgId, project: ProjectId) =>
   latest(Stream.mergeAll([
     watched(org, project, "hosting", "") |> Stream.map(%, () => undefined),
     watched(org, project, "builds", "builds") |> Stream.map(%, () => undefined),
+    watched(org, project, "chat", "chat") |> Stream.map(%, () => undefined),
     invalidations(["hosting", "review"]),
   ], { concurrency: "unbounded" })) |> Stream.mapEffect(%, () => projectNow(org, project))
 

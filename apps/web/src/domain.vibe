@@ -61,12 +61,6 @@ export const domainOf = (org: OrgId, project: ProjectId, person: PersonId) =>
     invalidations(["hosting"]),
   ], { concurrency: "unbounded" })) |> Stream.mapEffect(%, () => readDomain(org, project))
 
-export const domainNow = (org: OrgId, project: ProjectId) =>
-  latest(Stream.mergeAll([
-    watched(org, project, "hosting", "") |> Stream.map(%, () => undefined),
-    invalidations(["hosting"]),
-  ], { concurrency: "unbounded" })) |> Stream.mapEffect(%, () => readDomain(org, project)) |> Stream.map(%, (view) => view.domain)
-
 const unread = new Refused({ reason: "That could not be read. Try again." })
 
 effect function answered(fullName: string, input: unknown) {

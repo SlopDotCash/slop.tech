@@ -2748,12 +2748,17 @@
         "57b9c3cd67e8"
       ],
       "## Story: Give the app a domain": [
-        "163723ac8b0c"
+        "0fb625050da4"
       ],
       "Story: Give the app a domain / Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused": [
         "e3b0c44298fc",
         "425a327cd5c4",
         "94d422b4bdb2"
+      ],
+      "Story: Give the app a domain / While its domain is Active, the app is named at its domain wherever the page says where it answers, and Domain says the app answers there only while it does": [
+        "34049aaaaadc",
+        "a96d7a015c07",
+        "f8352fbc4fc0"
       ],
       "Story: Give the app a domain / Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none": [
         "afff9661f384",
@@ -2767,12 +2772,12 @@
       ],
       "Story: Give the app a domain / A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan": [
         "87dedc26ec52",
-        "bef5e158884f",
-        "fceaf8e7bf55"
+        "1219411eacdc",
+        "5eaf8a3ef9d1"
       ],
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
-        "8170b338000c",
+        "e320915a622c",
         "8583efbc92b3"
       ],
       "## Story: Choose what I see": [
@@ -2794,11 +2799,16 @@
         "b66b37210366"
       ],
       "## Story: Look after slop.tech as staff": [
-        "0be1af08d7ab"
+        "1cf65dea779a"
       ],
       "Story: Look after slop.tech as staff / Staff open a person, a project or the records of a send or a build only once they name a reason, and each opening is recorded once": [
         "fc1d5fba1815",
         "71685f679e22"
+      ],
+      "Story: Look after slop.tech as staff / A project's sends are the turns of its conversation that asked the model, each listed with a way to its record": [
+        "3c80adb2912a",
+        "c86836438894",
+        "084cae7e25b5"
       ],
       "Story: Look after slop.tech as staff / Cost says of each plan's month and each person's month whether what they used cost more than they paid, more than three fifths of it, or less": [
         "e3b0c44298fc",
@@ -2820,9 +2830,9 @@
         "6380c0fb7fc1",
         "ba12798053d1"
       ],
-      "Story: Look after slop.tech as staff / Staff reserve a name that is not an app's and not reserved yet, and free a reserved one": [
-        "4727ec688772",
-        "e921bef72f4f"
+      "Story: Look after slop.tech as staff / Staff reserve a name that could be an app's address, is not an app's and is not reserved yet, and free a reserved one": [
+        "53cfedf206c4",
+        "a2b1e34a5295"
       ]
     }
   },

@@ -238,10 +238,18 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE INDEX IF NOT EXISTS lists_share_grants_grantee ON lists_share_grants (grantee)",
   "CREATE TABLE IF NOT EXISTS lists_reports (entry TEXT PRIMARY KEY, org_id TEXT NOT NULL, project_id TEXT NOT NULL, part TEXT NOT NULL, why TEXT NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS lists_reports_at ON lists_reports (at)",
-  "DROP TABLE IF EXISTS lists_failures",
   "CREATE TABLE IF NOT EXISTS lists_builds (entry TEXT PRIMARY KEY, org_id TEXT NOT NULL, project_id TEXT NOT NULL, trace TEXT NOT NULL, outcome TEXT NOT NULL, why TEXT NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS lists_builds_at ON lists_builds (at)",
   "CREATE INDEX IF NOT EXISTS lists_builds_place ON lists_builds (org_id, project_id, at)",
+  "CREATE INDEX IF NOT EXISTS lists_builds_trace ON lists_builds (trace)",
+  "CREATE TABLE IF NOT EXISTS lists_failures (entry TEXT PRIMARY KEY, org_id TEXT NOT NULL, project_id TEXT NOT NULL, trace TEXT NOT NULL, why TEXT NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL)",
+  "INSERT OR IGNORE INTO lists_builds (entry, org_id, project_id, trace, outcome, why, who, at) SELECT entry, org_id, project_id, trace, 'Failed', why, who, at FROM lists_failures",
+  "DROP TABLE lists_failures",
+  "CREATE TABLE IF NOT EXISTS staff_openings (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, org_id TEXT NOT NULL, seen TEXT NOT NULL, why TEXT NOT NULL, opened_at INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS staff_openings_org ON staff_openings (org_id, opened_at)",
+  "CREATE TABLE IF NOT EXISTS staff_access_audit (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, org_id TEXT NOT NULL, cell TEXT NOT NULL, area TEXT, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL)",
+  "INSERT OR IGNORE INTO staff_openings (id, person_id, org_id, seen, why, opened_at) SELECT id, person_id, org_id, 'Record', summary, occurred_at FROM staff_access_audit",
+  "DROP TABLE staff_access_audit",
   "CREATE TABLE IF NOT EXISTS lists_held_deletions (person_id TEXT PRIMARY KEY, cell TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL)",
 ]
 
@@ -488,12 +496,14 @@ async function queryListRows(
   }
   if (kind === "failures" || kind === "builds") {
     const [where, binds] = placeFilter(orgId, projectId, kind === "failures" ? ["outcome = 'Failed'"] : trace === undefined || trace === "" ? [] : ["trace = ?"], kind === "builds" && trace !== undefined && trace !== "" ? [trace] : [])
-    return (await db.prepare(`SELECT entry, org_id AS org, project_id AS project, trace, outcome, why, who, at FROM lists_builds ${where} ORDER BY at DESC, entry LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all()).results
+    const rows = (await db.prepare(`SELECT b.entry, b.org_id AS org, b.project_id AS project, COALESCE(p.name, '') AS name, b.trace, b.outcome, b.why, b.who, b.at FROM (SELECT * FROM lists_builds ${where}) b LEFT JOIN lists_mine_projects p ON p.project_id = b.project_id ORDER BY b.at DESC, b.entry LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all()).results
+    const named = await peopleNamed(db, rows.map((row) => String(row.who)))
+    return rows.map((row) => ({ ...row, whoName: named.get(String(row.who))?.name || named.get(String(row.who))?.email || "" }))
   }
   if (kind === "find") {
-    const asked = personId ?? q ?? ""
+    const asked = personId ?? projectId ?? q ?? ""
     if (asked === "") return []
-    const like = `%${asked.replace(/[%_\\]/g, (c) => `\\${c}`)}%`
+    const like = `%${asked.toLowerCase().replace(/[%_\\]/g, (c) => `\\${c}`)}%`
     const people = await hasPeople(db) ? (await db.prepare(findPeopleSql).bind(asked, like, like).all()).results : []
     const projects = (await db.prepare(findProjectsSql).bind(asked, like).all()).results
     return [...people, ...projects].slice(offset, offset + limit)
@@ -633,6 +643,7 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
         db.prepare("DELETE FROM lists_shares WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_projects WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')"),
         db.prepare("DELETE FROM lists_share_grants WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_projects WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') OR grantee IN (SELECT org_id FROM lists_spaces WHERE space = 'Team' AND phase = 'Purged') OR grantee IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
         db.prepare("DELETE FROM lists_record WHERE at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
+        db.prepare("DELETE FROM staff_openings WHERE opened_at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
         db.prepare("DELETE FROM lists_mine_projects WHERE org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') AND project_id NOT IN (SELECT project_id FROM lists_helper_logs)"),
         db.prepare("DELETE FROM lists_spaces WHERE person_id IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
         db.prepare("DELETE FROM lists_spaces WHERE phase = 'Purged'"),
@@ -1056,7 +1067,7 @@ export effect function handleGetList(
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
-  const rawQuery = (url.searchParams.get("q") ?? "").trim().toLowerCase()
+  const rawQuery = (url.searchParams.get("q") ?? "").trim()
   const found = try promise(() => svc.value.store.query({ kind: rawKind, call: rawCall, trace: rawTrace, orgId: org, projectId: project, personId: person ?? marginsOf, cell: rawCell, area, q: rawQuery, limit, offset }))
   const readable = new Set<string>(org === undefined ? [] : [org])
   if (rawKind === "calls") {

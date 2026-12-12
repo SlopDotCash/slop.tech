@@ -1,4 +1,5 @@
 // spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/names.md, "Story: Name my app"
+import { isAppName } from "@vc/kit"
 import * as Builds from "../../gen/builds.ts"
 import * as Hosting from "../../gen/hosting.ts"
 import type { Doc } from "../../gen/design.ts"
@@ -63,12 +64,9 @@ type Refusal = "Free" | "Malformed" | "Reserved" | "Taken" | "LooksLikeABrand"
 const platformDomain = "slop.tech"
 
 const endedStages: ReadonlyArray<Builds.Stage> = ["PreviewReady", "Failed", "Stopped", "Refused"]
-const label = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/
-const platformNames = new Set(["www", "api", "app", "apps", "admin", "staff", "help", "mail", "preview", "status", "docs", "auth", "login"])
 const brands = ["google", "paypal", "apple", "microsoft", "amazon", "facebook", "stripe", "github", "netflix", "slop"]
 const lookalikes: Readonly<Record<string, string>> = { "0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "9": "g" }
 
-const wellFormed = (name: string) => label.test(name) && !name.includes("--") && !platformNames.has(name)
 const plain = (word: string) => [...word].map((c) => lookalikes[c] ?? c).join("").replace(/[^a-z]/g, "")
 const isABrand = (word: string) => brands.some((brand) => plain(word) === brand || plain(word).replace(/l/g, "i") === brand)
 const imitatesABrand = (name: string) => isABrand(name) || name.split("-").some(isABrand)
@@ -192,7 +190,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
   }
 
   const refusalOf = (name: string, at: Where): Refusal =>
-    !wellFormed(name) ? "Malformed" : Object.entries(kept.names).some(([project, held]) => held === name && project !== at.project) ? "Taken" : imitatesABrand(name) ? "LooksLikeABrand" : "Free"
+    !isAppName(name) ? "Malformed" : Object.entries(kept.names).some(([project, held]) => held === name && project !== at.project) ? "Taken" : imitatesABrand(name) ? "LooksLikeABrand" : "Free"
 
   const suggestionFor = (name: string, at: Where) => {
     const base = name.toLowerCase().replace(/[^a-z0-9-]/g, "-").split("-").filter((word) => word !== "" && !isABrand(word)).join("-").slice(0, 30)

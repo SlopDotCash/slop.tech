@@ -233,6 +233,7 @@ const staffDid: Readonly<Record<string, string>> = {
   openedAccount: "slop.tech support looked at your account",
   openedProject: "slop.tech support looked at one of your projects",
   openedRecord: "slop.tech support opened a record of yours",
+  read: "slop.tech support opened a record of yours",
   openSupportView: "slop.tech support looked at your account",
   suspend: "slop.tech support paused your account",
   reinstate: "slop.tech support lifted the pause on your account",
@@ -242,7 +243,7 @@ const staffReadOf = (item: unknown): ReadonlyArray<StaffRead> => {
   const row = decodeStaffEntry(item)
   if (Option.isNone(row) || row.value.area !== "Staff") return []
   const { entry, what, about, at } = row.value
-  return [{ entry, said: staffDid[what] ?? "slop.tech support opened your account", why: what.startsWith("opened") ? about : "", at }]
+  return [{ entry, said: staffDid[what] ?? "slop.tech support opened your account", why: what.startsWith("opened") || what === "read" ? about : "", at }]
 }
 
 const staffPage = 200

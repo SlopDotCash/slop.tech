@@ -6,10 +6,9 @@ import type { Account } from "../../../gen/billing.effect.vibe"
 import { costOf, type Work } from "../../../gen/billing__prices.ts"
 import { type Build, type Builds, canStop, type Rule, running } from "../../../gen/builds.ts"
 import { behind, canPublish, canRepublish } from "../../../gen/hosting.ts"
-import { bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, type DomainSaid, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
+import { answersAt, bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
 import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
-import { domainNow } from "../../domain.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
@@ -20,7 +19,7 @@ import type { AppRuntime, AppServices } from "../../runtime.vibe"
 import { Refused } from "../../transport.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import type { Place } from "./acting.tsx"
-import { historySaid, leftSaid, usesSaid } from "./words.ts"
+import { domainWords, historySaid, leftSaid, usesSaid } from "./words.ts"
 
 export type AppDialog = "none" | "create" | "update" | "rename" | "stop"
 
@@ -43,7 +42,10 @@ const minutesSaid = (minutes: number) => (minutes === 1 ? "about a minute" : `ab
 
 const slugOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "my-app"
 
-const addressesOf = (view: AppView) => view.name.addresses ?? { published: "", preview: "" }
+const addressesOf = (view: AppView) => {
+  const addresses = view.name.addresses ?? { published: "", preview: "" }
+  return { ...addresses, answers: answersAt(addresses.published, view.domain, view.hosting.app) }
+}
 
 function Dot({ label }: { readonly label: string }) {
   return <span role="img" aria-label={label} className="size-2 shrink-0 rounded-full bg-primary" />
@@ -75,7 +77,7 @@ export function PrimaryAction({ place, view, account, shown, onOpen }: { readonl
   if (primary === "NoAction" || (primary === "CreateTheApp" && (shown?.view.doc.screens.length ?? 0) === 0)) return null
   const dot = dotOn(primary) ? <Dot label="Something new to do" /> : null
   if (account !== undefined && seePlansFor(account, primary)) return <Button asChild size="sm"><Link to={to.place("pricing")}>See plans</Link></Button>
-  if (primary === "OpenTheApp") return <Button asChild size="sm" variant="outline"><a href={`https://${addressesOf(view).published}`} target="_blank" rel="noreferrer"><Icon name="arrow" />Open app</a></Button>
+  if (primary === "OpenTheApp") return <Button asChild size="sm" variant="outline"><a href={`https://${addressesOf(view).answers}`} target="_blank" rel="noreferrer"><Icon name="arrow" />Open app</a></Button>
   if (primary === "BuildingIt") return <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "app")}>{primarySaid.BuildingIt}</Link></Button>
   const filled = primary === "PublishIt" || (account !== undefined && heldFor(account, primary))
   const act = () => (primary === "PublishIt" ? void done(place, publishApp(place.org, place.project), "Published") : onOpen(primary === "CreateTheApp" ? "create" : "update"))
@@ -232,20 +234,20 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
           </>
         ) : app.published > 0 && app.online ? (
           <>
-            {publishedOffered(app) ? <a href={`https://${addresses.published}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.published}</a> : <span className="font-medium break-all">{addresses.published}</span>}
+            {publishedOffered(app) ? <a href={`https://${addresses.answers}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.answers}</a> : <span className="font-medium break-all">{addresses.answers}</span>}
             <span className="text-sm text-muted-foreground">{`Version ${app.published}`}</span>
             {app.paused ? <p className="text-sm">Paused with your plan. It opens again once your plan is back.</p> : null}
             {app.published < app.preview ? <p className="text-sm">The preview is newer.</p> : null}
             <div className="flex flex-wrap gap-2">
               {canEdit && canPublish(app, "Owner") ? publish : null}
-              {publishedOffered(app) ? <Button asChild size="sm" variant="outline"><a href={`https://${addresses.published}`} target="_blank" rel="noreferrer" aria-label="Open the published app">Open</a></Button> : null}
+              {publishedOffered(app) ? <Button asChild size="sm" variant="outline"><a href={`https://${addresses.answers}`} target="_blank" rel="noreferrer" aria-label="Open the published app">Open</a></Button> : null}
               {canEdit ? <Button size="sm" variant="ghost" onClick={() => void stop()}>Stop publishing</Button> : null}
             </div>
           </>
         ) : (
           <>
             <strong>{app.published > 0 ? "Not published" : "Not published yet"}</strong>
-            <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.published}. It uses no calls.`}</p>
+            <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.answers}. It uses no calls.`}</p>
             {canEdit ? (
               <div className="flex flex-wrap gap-2">
                 {canRepublish(app, "Owner") ? publishAgain : null}
@@ -259,29 +261,19 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
   )
 }
 
-const domainWords: Readonly<Record<DomainSaid, readonly [string, "neutral" | "info" | "success" | "warning" | "danger"]>> = {
-  NoDomainYet: ["No domain yet", "neutral"],
-  SaysSettingUp: ["Setting up", "info"],
-  SaysActive: ["Active", "success"],
-  SaysNeedsAttention: ["Needs attention", "warning"],
-  SaysDisconnecting: ["Disconnecting", "neutral"],
-  SaysPausedWhileTakenDown: ["Paused while the app is taken down", "danger"],
-}
-
-function DomainRow({ place, app }: { readonly place: Place; readonly app: AppView["hosting"]["app"] }) {
-  const live = useLive(place.runtime, `domain-row/${place.org}/${place.project}`, () => domainNow(place.org, place.project))
-  const dom = live.kind === "value" ? live.value : undefined
-  const [word, tone] = domainWords[dom === undefined ? "NoDomainYet" : domainSaid(dom, app)]
+function DomainRow({ place, view }: { readonly place: Place; readonly view: AppView }) {
+  const dom = view.domain
+  const [word, tone] = domainWords[domainSaid(dom, view.hosting.app)]
   return (
     <li className="flex flex-wrap items-center gap-3 p-3">
       <span className="w-20 text-xs text-muted-foreground">Domain</span>
-      {dom === undefined || dom.standing === "NoDomain" ? <span className="grow text-sm text-muted-foreground">An address of your own, like myshop.com</span> : (
+      {dom.standing === "NoDomain" ? <span className="grow text-sm text-muted-foreground">An address of your own, like myshop.com</span> : (
         <span className="flex grow flex-wrap items-center gap-2">
           <strong className="break-all">{dom.bare || dom.host}</strong>
           <Badge variant={tone} dot>{word}</Badge>
         </span>
       )}
-      <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "domain")}>{dom === undefined || dom.standing === "NoDomain" ? "Add a domain" : "Manage"}</Link></Button>
+      <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "domain")}>{dom.standing === "NoDomain" ? "Add a domain" : "Manage"}</Link></Button>
     </li>
   )
 }
@@ -295,7 +287,7 @@ function Details({ place, view, canEdit, onOpen }: { readonly place: Place; read
         <strong className="grow break-all">{addressesOf(view).published}</strong>
         {canEdit ? <Button size="sm" variant="outline" aria-label="Change the app's address" onClick={() => onOpen("rename")}>Change</Button> : null}
       </li>
-      <DomainRow place={place} app={app} />
+      <DomainRow place={place} view={view} />
       {view.hosting.app.previous > 0 && view.hosting.takenDown.published === "" ? (
         <li className="flex flex-wrap items-center gap-3 p-3">
           <span className="w-20 text-xs text-muted-foreground">Previous</span>

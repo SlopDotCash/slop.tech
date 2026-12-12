@@ -1,11 +1,13 @@
 // spec/web/index.md, "Story: Look after slop.tech as staff"; spec/web/index.md, "Staff open a person, a project or the records of a send or a build only once they name a reason, and each opening is recorded once"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Suspend an account"; spec/models/index.md, "Story: Read a call's record"; spec/billing/index.md, "Story: Watch each person's margin"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/hosting/names.md, "Story: Name my app"
 import { Alert, Badge, Button, CodeBlock, Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, EmptyState, Input, Label, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea, useToast } from "@repo/ui"
-import { ids, type OrgId, ownerOfSpace, type PersonId, type ProjectId, spaceOf } from "@vc/kit"
+import { ids, isAppName, type OrgId, ownerOfSpace, type PersonId, type ProjectId, sendTrace, spaceOf } from "@vc/kit"
 import type { Effect } from "effect"
 import { type FormEvent, type ReactNode, useState } from "react"
 import type { Plan } from "../../../gen/billing__prices.ts"
 import type { Stage, Why } from "../../../gen/builds.ts"
-import { type AccountAct, accountAct, type DomainSaid, domainSaid, hostedAct, linkAct, type MarginTone, type PartAct, recordOpens, type ReserveSaid, reserveSaid, toneOf } from "../../../gen/web.effect.vibe"
+import type { Phase } from "../../../gen/chat.ts"
+import { whatToDo } from "../../../gen/hosting__domains.ts"
+import { type AccountAct, accountAct, domainSaid, hostedAct, linkAct, type MarginTone, type PartAct, recordOpens, type ReserveSaid, reserveSaid, sendsOf, toneOf } from "../../../gen/web.effect.vibe"
 import { type Audience, shareOf } from "../../../gen/review.ts"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
@@ -15,9 +17,10 @@ import { attempt } from "../../run.ts"
 import type { AppRuntime, AppServices } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
-import { appNamed, type BuildRow, buildsOf, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, reportsOf, reserveName, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
+import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, reportsOf, reserveName, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
 import { Refused } from "../../transport.vibe"
 import { priceText } from "../account/words.ts"
+import { domainWords } from "../project/words.ts"
 
 type Act = (program: Effect.Effect<unknown, unknown, AppServices>, done: string) => Promise<boolean>
 
@@ -37,7 +40,7 @@ const reserveWords: Readonly<Record<ReserveSaid, string>> = {
   MayReserve: "",
   AlreadyReserved: "That name is reserved already.",
   AnAppHoldsIt: "An app has that name. Take the app down instead.",
-  NotAName: "",
+  NotAName: "Use letters, digits and single hyphens, as in an address.",
 }
 
 const stageSaid: Readonly<Record<Stage, readonly [string, "neutral" | "info" | "success" | "danger"]>> = {
@@ -65,13 +68,16 @@ const isWhy = (why: string): why is Why => Object.hasOwn(whySaid, why)
 
 const whyOf = (why: string) => (isWhy(why) ? whySaid[why] : why)
 
-const domainWords: Readonly<Record<DomainSaid, string>> = {
-  NoDomainYet: "No domain",
-  SaysSettingUp: "Setting up",
-  SaysActive: "Active",
-  SaysNeedsAttention: "Needs attention",
-  SaysDisconnecting: "Disconnecting",
-  SaysPausedWhileTakenDown: "Paused while the app is taken down",
+const phaseSaid: Readonly<Record<Phase, readonly [string, "neutral" | "info" | "success" | "danger"]>> = {
+  Queued: ["Waiting", "neutral"],
+  Reserving: ["Working", "info"],
+  Asked: ["Working", "info"],
+  Applying: ["Working", "info"],
+  Applied: ["Changed the design", "success"],
+  AskedBack: ["Asked a question", "success"],
+  Failed: ["Something went wrong", "danger"],
+  Stopped: ["Stopped", "neutral"],
+  Cancelled: ["Cancelled", "neutral"],
 }
 
 const audienceSaid: Readonly<Record<Audience, string>> = { OnlyMe: "Only its people", Invited: "Invited people", Anyone: "Anyone with the link" }
@@ -121,19 +127,20 @@ function Waiting() {
   return <Skeleton className="h-24 rounded-xl" />
 }
 
-function Builds({ rows, opening, label }: { readonly rows: ReadonlyArray<BuildRow>; readonly opening: string; readonly label: string }) {
-  if (rows.length === 0) return <p className="text-sm text-muted-foreground">No builds have ended yet.</p>
+function Builds({ rows, opening, label, empty, inProject = false }: { readonly rows: ReadonlyArray<BuildRow>; readonly opening: string; readonly label: string; readonly empty: string; readonly inProject?: boolean }) {
+  if (rows.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>
   return (
     <Table aria-label={label}>
-      <TableHeader><TableRow><TableHead>When</TableHead><TableHead>Project</TableHead><TableHead>Build</TableHead><TableHead>Outcome</TableHead><TableHead>Why</TableHead></TableRow></TableHeader>
+      <TableHeader><TableRow><TableHead>When</TableHead>{inProject ? null : <TableHead>Project</TableHead>}<TableHead>Build</TableHead><TableHead>Whose</TableHead><TableHead>Outcome</TableHead><TableHead>Why</TableHead></TableRow></TableHeader>
       <TableBody>
         {rows.map((row) => {
           const [word, tone] = stageSaid[row.outcome]
           return (
             <TableRow key={row.entry}>
               <TableCell className="whitespace-nowrap">{when(row.at)}</TableCell>
-              <TableCell><Link to={to.staffProject(row.org, row.project, opening)} className="font-mono text-xs">{row.project}</Link></TableCell>
+              {inProject ? null : <TableCell><Link to={to.staffProject(row.org, row.project, opening)}>{row.name || "A project"}</Link></TableCell>}
               <TableCell><Link to={to.staffRecord(row.trace, row.org, row.project)} className="font-mono text-xs">{row.trace}</Link></TableCell>
+              <TableCell>{row.whoName || "Someone"}</TableCell>
               <TableCell><Badge variant={tone}>{word}</Badge></TableCell>
               <TableCell>{whyOf(row.why)}</TableCell>
             </TableRow>
@@ -144,9 +151,9 @@ function Builds({ rows, opening, label }: { readonly rows: ReadonlyArray<BuildRo
   )
 }
 
-type Lookup = { readonly kind: "go"; readonly to: string } | { readonly kind: "many"; readonly rows: ReadonlyArray<Found> } | { readonly kind: "none" }
+type Lookup = { readonly kind: "go"; readonly to: string } | { readonly kind: "many"; readonly rows: ReadonlyArray<Found & { readonly trace?: string }> } | { readonly kind: "none" } | { readonly kind: "unread" }
 
-const placeOfFound = (row: Found) => (row.kind === "Person" ? to.staffPerson(row.person) : to.staffProject(row.org, row.project))
+const placeOfFound = (row: Found & { readonly trace?: string }) => (row.kind === "Person" ? to.staffPerson(row.person) : row.trace === undefined ? to.staffProject(row.org, row.project) : to.staffRecord(row.trace, row.org, row.project))
 
 function Find({ runtime }: { readonly runtime: AppRuntime }) {
   const [asked, setAsked] = useState("")
@@ -160,21 +167,32 @@ function Find({ runtime }: { readonly runtime: AppRuntime }) {
     const project = ids.parse("ProjectId", first)
     if (project !== undefined) {
       const rows = await attempt(runtime, found(project))
-      const row = rows.kind === "ok" ? rows.value.find((each) => each.project === project) : undefined
+      if (rows.kind !== "ok") return { kind: "unread" }
+      const row = rows.value.find((each) => each.project === project)
       return row === undefined ? { kind: "none" } : { kind: "go", to: second === "" ? to.staffProject(row.org, row.project) : to.staffRecord(rest.length === 0 ? `${first}/${second}` : [first, second, ...rest].join("/"), row.org, row.project) }
+    }
+    if (/^build-\d+$/.test(said)) {
+      const builds = await attempt(runtime, buildsTraced(said))
+      if (builds.kind !== "ok") return { kind: "unread" }
+      const places = builds.value.map((row) => ({ kind: "Project" as const, person: "", name: `${row.name || "A project"}, ${row.trace}`, email: "", org: row.org, project: row.project, trace: row.trace }))
+      const [one] = places
+      return places.length === 0 ? { kind: "none" } : places.length === 1 && one !== undefined ? { kind: "go", to: to.staffRecord(one.trace, one.org, one.project) } : { kind: "many", rows: places }
     }
     const host = said.toLowerCase()
     const label = host.endsWith(".slop.tech") ? host.slice(0, -".slop.tech".length).replace(/--preview$/, "") : undefined
     if (label !== undefined) {
       const app = await attempt(runtime, appNamed(label))
-      return app.kind === "ok" && app.value !== undefined ? { kind: "go", to: to.staffProject(app.value[0], app.value[1]) } : { kind: "none" }
+      if (app.kind !== "ok") return { kind: "unread" }
+      return app.value !== undefined ? { kind: "go", to: to.staffProject(app.value[0], app.value[1]) } : { kind: "none" }
     }
     if (host.includes(".") && !host.includes("@") && !host.includes(" ")) {
       const app = await attempt(runtime, placeOfDomain(host))
-      if (app.kind === "ok" && app.value !== undefined) return { kind: "go", to: to.staffProject(app.value[0], app.value[1]) }
+      if (app.kind !== "ok") return { kind: "unread" }
+      if (app.value !== undefined) return { kind: "go", to: to.staffProject(app.value[0], app.value[1]) }
     }
     const rows = await attempt(runtime, found(said))
-    if (rows.kind !== "ok" || rows.value.length === 0) return { kind: "none" }
+    if (rows.kind !== "ok") return { kind: "unread" }
+    if (rows.value.length === 0) return { kind: "none" }
     const [only] = rows.value
     return rows.value.length === 1 && only !== undefined ? { kind: "go", to: placeOfFound(only) } : { kind: "many", rows: rows.value }
   }
@@ -192,17 +210,18 @@ function Find({ runtime }: { readonly runtime: AppRuntime }) {
       <form onSubmit={(event) => void submit(event)} className="flex flex-wrap items-end gap-2">
         <span className="flex grow flex-col gap-1">
           <Label htmlFor="staff-find">A person or a project</Label>
-          <Input id="staff-find" value={asked} invalid={seen?.kind === "none"} onChange={(event) => { setAsked(event.target.value); setSeen(undefined) }} placeholder="An email, a name, plantshop.slop.tech, a domain or an id" autoComplete="off" />
+          <Input id="staff-find" value={asked} invalid={seen?.kind === "none" || seen?.kind === "unread"} onChange={(event) => { setAsked(event.target.value); setSeen(undefined) }} placeholder="An email, a name, plantshop.slop.tech, a domain or an id" autoComplete="off" />
         </span>
         <Button type="submit" loading={busy} disabled={busy || asked.trim() === ""}>Find</Button>
       </form>
-      {seen?.kind === "none" ? <Alert variant="warn">Nothing matches that. Try their email, their name, the app's address, its domain or an id.</Alert> : null}
+      {seen?.kind === "none" ? <Alert variant="warn">Nothing matches that. Try their email, their name, the app's address, its domain, an id or a build's trace.</Alert> : null}
+      {seen?.kind === "unread" ? <Alert variant="warn">That search did not load. Try again.</Alert> : null}
       {seen?.kind === "many" ? (
         <ul aria-label="Found" className="flex flex-col divide-y divide-border rounded-xl border border-border px-4">
           {seen.rows.map((row) => (
-            <li key={`${row.kind}/${row.person}/${row.project}`} className="flex flex-wrap items-center gap-3 py-2">
+            <li key={`${row.kind}/${row.person}/${row.project}/${row.trace ?? ""}`} className="flex flex-wrap items-center gap-3 py-2">
               <Link to={placeOfFound(row)} className="grow font-medium">{row.name === "" ? row.email || row.person || row.project : row.name}</Link>
-              <span className="text-sm text-muted-foreground">{row.kind === "Person" ? row.email : "Project"}</span>
+              <span className="text-sm text-muted-foreground">{row.kind === "Person" ? row.email : row.trace === undefined ? "Project" : "Build"}</span>
             </li>
           ))}
         </ul>
@@ -211,7 +230,7 @@ function Find({ runtime }: { readonly runtime: AppRuntime }) {
   )
 }
 
-function AskWhy({ runtime, org, seen, onOpened }: { readonly runtime: AppRuntime; readonly org: string; readonly seen: SupportSeen; readonly onOpened: (opening: string) => string }) {
+function AskWhy({ runtime, org, seen, onOpened, ended = false }: { readonly runtime: AppRuntime; readonly org: string; readonly seen: SupportSeen; readonly onOpened: (opening: string) => string; readonly ended?: boolean }) {
   const { toast } = useToast()
   const [why, setWhy] = useState("")
   const [busy, setBusy] = useState(false)
@@ -225,6 +244,7 @@ function AskWhy({ runtime, org, seen, onOpened }: { readonly runtime: AppRuntime
   }
   return (
     <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-2">
+      {ended ? <Alert variant="info">The last opening has ended. Say why again to open it.</Alert> : null}
       <Label htmlFor="staff-reason">Why are you opening this?</Label>
       <Textarea id="staff-reason" value={why} maxLength={500} onChange={(event) => setWhy(event.target.value)} />
       <p className="text-xs text-muted-foreground">The person sees this reason in their Settings, with the day you opened it.</p>
@@ -247,7 +267,7 @@ function SuspendDialog({ act, person, onClose }: { readonly act: Act; readonly p
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent>
         <DialogTitle>Suspend this account?</DialogTitle>
-        <DialogDescription>Their apps stop answering and they cannot build or publish until you reinstate them.</DialogDescription>
+        <DialogDescription>Nothing new starts for them until you reinstate them: no sends, builds or publishing. Their published apps stay up; take one down from its project page.</DialogDescription>
         <form className="flex flex-col gap-3" onSubmit={(event) => void submit(event)}>
           <Label htmlFor="suspend-why">Why</Label>
           <Textarea id="suspend-why" value={why} maxLength={500} onChange={(event) => setWhy(event.target.value)} />
@@ -290,11 +310,21 @@ function Person({ runtime, act, person, opening }: { readonly runtime: AppRuntim
     return (
       <div className="flex flex-col gap-4">
         <Heading title="Open a person's account" />
+        <Subject runtime={runtime} subject={{ person: id }} />
         <AskWhy runtime={runtime} org={spaceOf(id)} seen="Account" onOpened={(made) => to.staffPerson(id, made)} />
       </div>
     )
   }
   return <PersonOf runtime={runtime} act={act} person={id} opening={opening} />
+}
+
+type Subjected = { readonly person: PersonId } | { readonly project: ProjectId }
+
+function Subject({ runtime, subject }: { readonly runtime: AppRuntime; readonly subject: Subjected }) {
+  const who = useLive(runtime, `staff/subject/${"person" in subject ? subject.person : subject.project}`, () => ("person" in subject ? personFound(subject.person) : projectFound(subject.project)))
+  const row = who.kind === "value" ? who.value : undefined
+  if (row === undefined) return null
+  return <p className="-mt-2 text-sm break-all">{row.kind === "Person" ? `${row.name || row.email} · ${row.email}` : row.name}</p>
 }
 
 function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRuntime; readonly act: Act; readonly person: PersonId; readonly opening: string }) {
@@ -307,6 +337,15 @@ function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRunt
   const builds = useLive(runtime, `staff/builds/${own}/${opening}`, () => buildsOf(own, ""))
   const org = space.kind === "value" ? space.value : undefined
   const named = who.kind === "value" ? who.value : undefined
+  if (account.kind === "failed" && account.error?.kind === "Forbidden") {
+    return (
+      <div className="flex flex-col gap-4">
+        <Heading title="Open a person's account" />
+        <Subject runtime={runtime} subject={{ person }} />
+        <AskWhy runtime={runtime} org={own} seen="Account" ended onOpened={(made) => to.staffPerson(person, made)} />
+      </div>
+    )
+  }
   return (
     <div className="flex flex-col gap-6">
       <Heading title={named === undefined ? person : named.name || named.email}>
@@ -343,7 +382,7 @@ function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRunt
         )}
       </Block>
       <Block title="Builds">
-        {builds.kind === "failed" ? <LoadFailed why={builds.error} retry={builds.retry} subject="Their builds" /> : builds.kind === "waiting" ? <Waiting /> : <Builds rows={builds.value} opening={opening} label="Their builds" />}
+        {builds.kind === "failed" ? <LoadFailed why={builds.error} retry={builds.retry} subject="Their builds" /> : builds.kind === "waiting" ? <Waiting /> : <Builds rows={builds.value} opening={opening} label="Their builds" empty="No builds yet." />}
       </Block>
     </div>
   )
@@ -401,6 +440,7 @@ function Project({ runtime, act, org, project, opening }: { readonly runtime: Ap
     return (
       <div className="flex flex-col gap-4">
         <Heading title="Open a project" />
+        <Subject runtime={runtime} subject={{ project: p }} />
         <AskWhy runtime={runtime} org={o} seen="Project" onOpened={(made) => to.staffProject(o, p, made)} />
       </div>
     )
@@ -414,9 +454,19 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
   const owner = useLive(runtime, `staff/who/${ownerOfSpace(org)}`, () => personFound(ownerOfSpace(org)))
   const builds = useLive(runtime, `staff/builds/${org}/${project}/${opening}`, () => buildsOf(org, project))
   const reports = useLive(runtime, `staff/reports/${org}/${project}/${opening}`, () => reportsOf(org, project))
+  if (seen.kind === "failed" && seen.error?.kind === "Forbidden") {
+    return (
+      <div className="flex flex-col gap-4">
+        <Heading title="Open a project" />
+        <Subject runtime={runtime} subject={{ project }} />
+        <AskWhy runtime={runtime} org={org} seen="Project" ended onOpened={(made) => to.staffProject(org, project, made)} />
+      </div>
+    )
+  }
   if (seen.kind === "failed") return <LoadFailed why={seen.error} retry={seen.retry} subject="The project" />
   if (seen.kind === "waiting") return <Waiting />
-  const { builds: now, app, sharing, addresses, domain } = seen.value
+  const { builds: now, app, sharing, addresses, domain, conversation } = seen.value
+  const sends = sendsOf(conversation).toReversed()
   const current = now.current
   const person = owner.kind === "value" ? owner.value : undefined
   return (
@@ -430,13 +480,36 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
         <dt className="text-muted-foreground">Published</dt>
         <dd className="break-all">{addresses === undefined ? "No address yet" : addresses.published}</dd>
         <dt className="text-muted-foreground">Domain</dt>
-        <dd className="break-all">{domain.standing === "NoDomain" ? "No domain" : `${domain.host} · ${domainWords[domainSaid(domain, app)]}`}</dd>
+        <dd className="break-all">{domain.standing === "NoDomain" ? "No domain" : `${domain.bare || domain.host} · ${domainWords[domainSaid(domain, app)][0]}`}{domain.standing === "NeedsAttention" && whatToDo(domain) !== "" ? <span className="block text-muted-foreground">{whatToDo(domain)}</span> : null}</dd>
         <dt className="text-muted-foreground">Place</dt>
         <dd className="font-mono text-xs break-all">{`${org}/${project}`}</dd>
       </dl>
       <Block title="Builds">
         {current.number === 0 ? <p className="text-sm">No builds yet.</p> : <p className="text-sm">{`Build ${current.number}: ${stageSaid[current.stage][0].toLowerCase()}.`}</p>}
-        {builds.kind === "failed" ? <LoadFailed why={builds.error} retry={builds.retry} subject="Builds" /> : builds.kind === "waiting" ? <Waiting /> : <Builds rows={builds.value} opening={opening} label="Builds of this project" />}
+        {builds.kind === "failed" ? <LoadFailed why={builds.error} retry={builds.retry} subject="Builds" /> : builds.kind === "waiting" ? <Waiting /> : <Builds rows={builds.value} opening={opening} label="Builds of this project" empty="No builds yet." inProject />}
+      </Block>
+      <Block title="Sends">
+        {sends.length === 0 ? <p className="text-sm text-muted-foreground">No sends yet.</p> : (
+          <Table aria-label="Sends of this project">
+            <TableHeader><TableRow><TableHead>Send</TableHead><TableHead>Who</TableHead><TableHead>Size</TableHead><TableHead>Outcome</TableHead><TableHead>Calls</TableHead></TableRow></TableHeader>
+            <TableBody>
+              {sends.map((turn) => {
+                const [word, tone] = phaseSaid[turn.phase]
+                const trace = sendTrace(project, turn.id)
+                const sender = ids.parse("PersonId", turn.who)
+                return (
+                  <TableRow key={turn.id}>
+                    <TableCell><Link to={to.staffRecord(trace, org, project)} className="font-mono text-xs">{trace}</Link></TableCell>
+                    <TableCell>{sender === undefined ? "Someone" : <Link to={to.staffPerson(sender)}>{sender === ownerOfSpace(org) ? "The owner" : "A teammate"}</Link>}</TableCell>
+                    <TableCell>{turn.modelSize}</TableCell>
+                    <TableCell><Badge variant={tone}>{word}</Badge></TableCell>
+                    <TableCell className="tabular-nums">{turn.calls.length}</TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
+        )}
       </Block>
       <Block title="What is up">
         <ul className="flex flex-col divide-y divide-border rounded-xl border border-border px-4">
@@ -500,6 +573,7 @@ function RecordsOf({ runtime, trace, org, project, opening }: { readonly runtime
   const build = useLive(runtime, `staff/build/${org}/${project}/${trace}/${opening}`, () => buildsOf(org, project, trace))
   const calls = useLive(runtime, `staff/calls/${org}/${project}/${trace}/${opening}`, () => callsOf(trace, org, project))
   const ended = build.kind === "value" ? build.value[0] : undefined
+  if (calls.kind === "failed" && calls.error?.kind === "Forbidden") return <AskWhy runtime={runtime} org={org} seen="Record" ended onOpened={(made) => to.staffRecord(trace, org, project, made)} />
   return (
     <>
       {ended === undefined ? null : (
@@ -574,7 +648,7 @@ function FailedBuilds({ runtime }: { readonly runtime: AppRuntime }) {
   return (
     <div className="flex flex-col gap-4">
       <Heading title="Failed builds" />
-      {failures.kind === "failed" ? <LoadFailed why={failures.error} retry={failures.retry} subject="Failed builds" /> : failures.kind === "waiting" ? <Waiting /> : <Builds rows={failures.value} opening="" label="Failed builds" />}
+      {failures.kind === "failed" ? <LoadFailed why={failures.error} retry={failures.retry} subject="Failed builds" /> : failures.kind === "waiting" ? <Waiting /> : <Builds rows={failures.value} opening="" label="Failed builds" empty="No builds have failed." />}
     </div>
   )
 }
@@ -610,7 +684,7 @@ function Names({ runtime, act }: { readonly runtime: AppRuntime; readonly act: A
   if (names.kind === "waiting") return <Waiting />
   const { reserved, claims } = names.value
   const asked = name.trim().toLowerCase()
-  const said = reserveSaid([...reserved], claims.map((claim) => claim.name), asked)
+  const said = reserveSaid([...reserved], claims.map((claim) => claim.name), asked, isAppName(asked))
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (await act(reserveName(asked), `${asked} reserved`)) setName("")
@@ -621,11 +695,11 @@ function Names({ runtime, act }: { readonly runtime: AppRuntime; readonly act: A
       <form onSubmit={(event) => void submit(event)} className="flex flex-wrap items-end gap-2">
         <span className="flex grow flex-col gap-1">
           <Label htmlFor="staff-name">A name no app may take</Label>
-          <Input id="staff-name" value={name} invalid={reserveWords[said] !== ""} onChange={(event) => setName(event.target.value)} autoComplete="off" />
+          <Input id="staff-name" value={name} invalid={asked !== "" && reserveWords[said] !== ""} onChange={(event) => setName(event.target.value)} autoComplete="off" />
         </span>
         <Button type="submit" disabled={said !== "MayReserve"}>Reserve</Button>
       </form>
-      {reserveWords[said] === "" ? null : <p className="text-sm text-muted-foreground">{reserveWords[said]}</p>}
+      {asked === "" || reserveWords[said] === "" ? null : <p className="text-sm text-muted-foreground">{reserveWords[said]}</p>}
       {reserved.length === 0 ? <p className="text-sm text-muted-foreground">No names are reserved.</p> : (
         <ul aria-label="Reserved names" className="flex flex-col divide-y divide-border rounded-xl border border-border px-4">
           {reserved.map((each) => (

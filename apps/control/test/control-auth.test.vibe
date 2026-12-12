@@ -671,6 +671,10 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const opened = try promise(() => httpCall(handler, `${base}/api/v1/support/openings`, { method: "POST", headers: { authorization: `Bearer staff:${owner}`, "content-type": "application/json" }, body: JSON.stringify({ org, seen: "Account", why: "Checking a margin" }) }))
     const opening = (opened.body as { readonly opening?: string }).opening ?? ""
     const staffMarginsOrg = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
+    const callsOnAnAccountOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
+    const recordOpened = try promise(() => httpCall(handler, `${base}/api/v1/support/openings`, { method: "POST", headers: { authorization: `Bearer staff:${owner}`, "content-type": "application/json" }, body: JSON.stringify({ org, seen: "Record", why: "Explaining a margin" }) }))
+    const recordOpening = (recordOpened.body as { readonly opening?: string }).opening ?? ""
+    const callsOnARecordOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": recordOpening } }))
     const marginRows = (staffMarginsAll.body as { readonly items: ReadonlyArray<{ readonly person: string; readonly revenueCents: number; readonly costCents: number; readonly marginCents: number }> }).items.map(({ person, revenueCents, costCents, marginCents }) => ({ person, revenueCents, costCents, marginCents }))
     const ownerActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
     const devActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${developer}` } }))
@@ -708,6 +712,9 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const mineInvalidation = try promise(() => mineSse.next())
     try promise(() => mineSse.close())
     const ownerMineAfter = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const foundById = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const foundByProject = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?project=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const foundByName = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=ALPHA`, { headers: { authorization: `Bearer staff:${owner}` } }))
 
     const sse = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:projects`)}`, { authorization: `Bearer session:${owner}` }))
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v3", slug: "alpha", status: "active", seq: 3, updatedAt: now + 500 }))
@@ -742,7 +749,11 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
       assert.strictEqual(sse.status, 200)
       assert.strictEqual(invalidation?.[0], "list_invalidated")
       assert.strictEqual(invalidation?.[1]?.kind, "projects")
-      assert.deepStrictEqual(openings.map((each) => [each.id, each.why]), [[opening, "Checking a margin"]])
+      assert.deepStrictEqual(openings.map((each) => [each.id, each.seen, each.why]).toSorted(), [[opening, "Account", "Checking a margin"], [recordOpening, "Record", "Explaining a margin"]].toSorted())
+      assert.deepStrictEqual([callsOnAnAccountOpening.status, recordOpened.status, callsOnARecordOpening.status], [403, 200, 200])
+      assert.deepStrictEqual((callsOnARecordOpening.body as { readonly items: ReadonlyArray<{ readonly call: string }> }).items.map((row) => row.call).toSorted(), ["call_lastmonth", "call_margin", "call_on_free", "call_on_p20"])
+      const projectsIn = (response: { readonly body: unknown }) => (response.body as { readonly items: ReadonlyArray<{ readonly kind: string; readonly project: string; readonly name: string }> }).items.filter((row) => row.kind === "Project").map((row) => [row.project, row.name])
+      assert.deepStrictEqual([projectsIn(foundById), projectsIn(foundByProject), projectsIn(foundByName)], [[[project, "Alpha v2"]], [[project, "Alpha v2"]], [[project, "Alpha v2"]]])
     })
   }
 })

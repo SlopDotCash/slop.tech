@@ -177,7 +177,9 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const staffProject = (tool: string, input: Record<string, unknown>, owner: Person, at: { readonly project: string }) => {
     const p = projectAt(at)
-    return p === undefined ? undefined : tool.startsWith("review_") ? share.reviewTool(tool, input, "Staff", undefined, p) : domainTools.has(tool) ? domains.domainTool(tool, input, owner, p, "Owner") : app.appTool(tool, input, owner, p, "Owner")
+    if (p === undefined) return undefined
+    if (tool === "chat_readConversation") return { value: chat.chatTool(tool, input, owner, p), seq: 0 }
+    return tool.startsWith("review_") ? share.reviewTool(tool, input, "Staff", undefined, p) : domainTools.has(tool) ? domains.domainTool(tool, input, owner, p, "Owner") : app.appTool(tool, input, owner, p, "Owner")
   }
 
   const staff = makeStaffTwin(kept, clock, options.staff ?? [], { accountOf, viewOf, billingFrame, identitySub, orgFrame, projectTool: staffProject, takeDown: app.controls.takeDown, reinstate: app.controls.reinstate })

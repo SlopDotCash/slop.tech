@@ -60,10 +60,10 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
   const people = () => [...kept.people, ...(kept.person !== undefined && !kept.people.some((p) => p.id === kept.person?.id) ? [kept.person] : [])]
   const ownerOf = (org: string) => people().find((p) => p.org === org)
 
-  const opened = (who: Person, headers: Headers, org: string) => {
+  const opened = (who: Person, headers: Headers, org: string, record = false) => {
     const id = headers.get("x-vibecloud-opening") ?? ""
     const found = kept.openings.find((each) => each.id === id)
-    return found !== undefined && found.person === who.id && found.org === org && now() - found.at < openingLasts
+    return found !== undefined && found.person === who.id && found.org === org && now() - found.at < openingLasts && (!record || found.seen === "Record")
   }
 
   const open = (who: Person, body: unknown): Response => {
@@ -105,13 +105,20 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
     }).toSorted((x, y) => x.marginCents - y.marginCents)
   }
 
-  const foundRows = (q: string, person: string) => {
-    const asked = (person || q).toLowerCase()
+  const foundRows = (q: string, person: string, project: string) => {
+    const asked = person || project || q
+    const like = asked.toLowerCase()
     if (asked === "") return []
-    const persons = people().filter((p) => p.id === person || (person === "" && (p.id === q || p.email.toLowerCase().includes(asked) || p.name.toLowerCase().includes(asked)))).map((p) => ({ kind: "Person", person: p.id, name: p.name, email: p.email, org: "", project: "" }))
-    const projects = person === "" ? kept.projects.filter((p) => p.phase !== "Purged" && (p.project === q || p.name.toLowerCase().includes(asked))).map((p) => ({ kind: "Project", person: "", name: p.name, email: "", org: p.org, project: p.project })) : []
+    const persons = people().filter((p) => p.id === asked || (person === "" && project === "" && (p.email.toLowerCase().includes(like) || p.name.toLowerCase().includes(like)))).map((p) => ({ kind: "Person", person: p.id, name: p.name, email: p.email, org: "", project: "" }))
+    const projects = person === "" ? kept.projects.filter((p) => p.phase !== "Purged" && (p.project === asked || (project === "" && p.name.toLowerCase().includes(like)))).map((p) => ({ kind: "Project", person: "", name: p.name, email: "", org: p.org, project: p.project })) : []
     return [...persons, ...projects]
   }
+
+  const buildRows = <A extends Place & { readonly who: string }>(rows: ReadonlyArray<A>) =>
+    rows.map((row) => {
+      const by = people().find((p) => p.id === row.who)
+      return { ...row, name: kept.projects.find((p) => p.project === row.project)?.name ?? "", whoName: by?.name || by?.email || "" }
+    })
 
   const lists = (url: URL, who: Person, headers: Headers): Response | undefined => {
     const path = url.pathname
@@ -131,22 +138,22 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
     const inPlace = <A extends Place>(rows: ReadonlyArray<A>) => rows.filter((row) => (org === "" || row.org === org) && (project === "" || row.project === project))
     if (path === "/api/v1/lists/margins") return page("margins", marginRows().filter((row) => person === "" || row.person === person))
     if (path === "/api/v1/lists/plans") return page("plans", planRows())
-    if (path === "/api/v1/lists/find") return page("find", foundRows((url.searchParams.get("q") ?? "").trim(), person))
-    if (path === "/api/v1/lists/failures") return page("failures", inPlace(kept.endings).filter((row) => row.outcome === "Failed").toSorted((a, b) => b.at - a.at))
+    if (path === "/api/v1/lists/find") return page("find", foundRows((url.searchParams.get("q") ?? "").trim(), person, project))
+    if (path === "/api/v1/lists/failures") return page("failures", buildRows(inPlace(kept.endings).filter((row) => row.outcome === "Failed").toSorted((a, b) => b.at - a.at)))
     if (path === "/api/v1/lists/builds") {
       const trace = url.searchParams.get("trace") ?? ""
-      return page("builds", inPlace(kept.endings).filter((row) => trace === "" || row.trace === trace).toSorted((a, b) => b.at - a.at))
+      return page("builds", buildRows(inPlace(kept.endings).filter((row) => trace === "" || row.trace === trace).toSorted((a, b) => b.at - a.at)))
     }
     if (path === "/api/v1/lists/reports") return page("reports", inPlace(kept.reports).toSorted((a, b) => b.at - a.at))
     if (path === "/api/v1/lists/calls") {
       const trace = url.searchParams.get("trace") ?? ""
-      const rows = inPlace(kept.calls).filter((c) => (trace === "" || c.trace === trace) && opened(who, headers, c.org)).toSorted((a, b) => b.openedAt - a.openedAt)
+      const rows = inPlace(kept.calls).filter((c) => (trace === "" || c.trace === trace) && opened(who, headers, c.org, true)).toSorted((a, b) => b.openedAt - a.openedAt)
       return page("calls", rows.map(({ asked: _asked, answered: _answered, ...row }) => row))
     }
     const call = decodeURIComponent(path.slice("/api/v1/calls/".length))
     const found = inPlace(kept.calls).find((c) => c.call === call)
     if (found === undefined) return json({ error: `no call ${call}` }, 404)
-    if (!opened(who, headers, found.org)) return json({ error: "only staff read a call's record" }, 403)
+    if (!opened(who, headers, found.org, true)) return json({ error: "only staff read a call's record" }, 403)
     return json({ call, org: found.org, project: found.project, state: {}, attempts: found.data.attempts, attempt: found.data.attempts, record: { asked: found.asked, answered: found.answered }, whole: null })
   }
 
@@ -177,7 +184,7 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
 
   const part = (value: unknown) => (value === "ThePublished" ? "ThePublished" : "ThePreview")
 
-  const projectReads = new Set(["builds_readBuild", "hosting_readHosting", "hosting_checkName", "hosting_readDomain", "review_readSharing"])
+  const projectReads = new Set(["builds_readBuild", "hosting_readHosting", "hosting_checkName", "hosting_readDomain", "review_readSharing", "chat_readConversation"])
 
   const perform = (tool: string, input: Record<string, unknown>, who: Person, headers: Headers): Done | undefined => {
     if (tool === "billing_readAccount") {

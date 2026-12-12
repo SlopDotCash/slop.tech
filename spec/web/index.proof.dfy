@@ -641,3 +641,28 @@ lemma AnOpenOrderIsOrdered(a: billing_Account, order: string)
     }
   }
 }
+
+// spec/web/index.md, "A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan"
+lemma lawEveryOfferIsFreeAndPriced_ensures(offers: seq<DomainOffer>)
+  ensures (lawEveryOfferIsFreeAndPriced(offers) == true)
+{
+  forall o | o in offers || o in domainsOffered(offers) ensures (o in domainsOffered(offers)) == (o in offers && o.available && o.price > 0) {
+    ProofLib.FilterMember((o: DomainOffer) => (o.available && (o.price > 0)), offers, o);
+  }
+}
+
+// spec/web/index.md, "A project's sends are the turns of its conversation that asked the model, each listed with a way to its record"
+lemma lawEverySendThatAskedIsListed_ensures(conversation: chat_Conversation)
+  ensures (lawEverySendThatAskedIsListed(conversation) == true)
+{
+  var xs := if (conversation.current.id > 0) then (conversation.done + [conversation.current]) else conversation.done;
+  var sends := ProofLib.Filter((t: chat_Turn) => (|t.calls| > 0), xs);
+  assert sendsOf(conversation) == sends;
+  forall i | 0 <= i < |sends| ensures !(|sends[i].calls| == 0) {
+    ProofLib.FilterMember((t: chat_Turn) => (|t.calls| > 0), xs, sends[i]);
+  }
+  ProofLib.FilterNone((t: chat_Turn) => (|t.calls| == 0), sends);
+  if conversation.current.id > 0 {
+    ProofLib.FilterAppend((t: chat_Turn) => (|t.calls| > 0), conversation.done, conversation.current);
+  }
+}

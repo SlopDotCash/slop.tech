@@ -25,7 +25,6 @@ export {
   d1Invites,
   d1Shares,
   d1StaffAudit,
-  ensureStaffAuditTable,
   listStaffOpenings,
   mintStaffToken,
   productionCredentials,

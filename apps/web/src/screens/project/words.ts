@@ -1,11 +1,20 @@
-// spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Undo, redo and restore"
+// spec/web/index.md, "Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Undo, redo and restore"
 import type { Comment } from "../../../gen/design.effect.vibe"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { quarters, weightOf } from "../../../gen/billing__prices.ts"
 import type { Turn, Why } from "../../../gen/chat.ts"
 import type { Size } from "../../../gen/models__sizes.ts"
-import { callsLeft, type Offer, unreached } from "../../../gen/web.effect.vibe"
+import { callsLeft, type DomainSaid, type Offer, unreached } from "../../../gen/web.effect.vibe"
 import { type HistoryEntry, leadsOf, type ScreenView, type Shown, type ShownElement, type Version } from "../../design.vibe"
+
+export const domainWords: Readonly<Record<DomainSaid, readonly [string, "neutral" | "info" | "success" | "warning" | "danger"]>> = {
+  NoDomainYet: ["No domain yet", "neutral"],
+  SaysSettingUp: ["Setting up", "info"],
+  SaysActive: ["Active", "success"],
+  SaysNeedsAttention: ["Needs attention", "warning"],
+  SaysDisconnecting: ["Disconnecting", "neutral"],
+  SaysPausedWhileTakenDown: ["Paused while the app is taken down", "danger"],
+}
 
 const quoted = (text: string) => `"${text}"`
 

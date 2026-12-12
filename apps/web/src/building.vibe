@@ -2,6 +2,7 @@
 import { type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
 import { Schemas as BuildSchemas, toolCreate, toolDismiss, toolReadBuild, toolStop, toolUpdate } from "../gen/builds.effect.vibe"
 import { Schemas as HostingSchemas, toolGoBack, toolPublish, toolReadHosting, toolRepublish, toolStopPublishing } from "../gen/hosting.effect.vibe"
+import { Schemas as DomainSchemas, toolReadDomain } from "../gen/hosting__domains.effect.vibe"
 import { cardSaid, primaryOf } from "../gen/web.effect.vibe"
 import { read } from "./lists.vibe"
 import { asked, Refused, subscribeInvalidation } from "./transport.vibe"
@@ -43,8 +44,11 @@ export interface CardView {
   readonly hosting: HostingView
 }
 
+const DomainShape = Schema.Struct({ domain: DomainSchemas.Domain })
+
 export interface AppView extends CardView {
   readonly name: NameView
+  readonly domain: typeof DomainSchemas.Domain.Type
 }
 
 export error NameRefused { refusal: Refusal; suggestion: string }
@@ -73,8 +77,8 @@ const buildNow = (org: OrgId, project: ProjectId) => read(toolReadBuild.instance
 const hostingNow = (org: OrgId, project: ProjectId) => read(toolReadHosting.instance.fullName, { org, project }, HostingShape)
 
 effect function appNow(org: OrgId, project: ProjectId) {
-  const [build, hosting, name] = try Effect.all([buildNow(org, project), hostingNow(org, project), read("hosting_checkName", { org, project }, NameShape)], { concurrency: 3 })
-  return { build, hosting, name } satisfies AppView
+  const [build, hosting, name, held] = try Effect.all([buildNow(org, project), hostingNow(org, project), read("hosting_checkName", { org, project }, NameShape), read(toolReadDomain.instance.fullName, { org, project }, DomainShape)], { concurrency: 4 })
+  return { build, hosting, name, domain: held.domain } satisfies AppView
 }
 
 effect function cardNow(org: OrgId, project: ProjectId) {

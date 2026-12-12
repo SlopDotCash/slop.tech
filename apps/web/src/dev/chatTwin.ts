@@ -1,7 +1,9 @@
 // spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/billing/index.md, "Story: Use calls"
 import { type Conversation, enabled, type Event, initial, type Sender, step, type Turn, type Why } from "../../gen/chat.ts"
 import type { Comment, Doc } from "../../gen/design.ts"
+import { sendTrace } from "@vc/kit"
 import { isRecord, type Person, text, type TwinClock } from "./accountTwin.ts"
+import type { CallKept } from "./appTwin.ts"
 
 export interface HelperStep {
   readonly id?: number
@@ -49,6 +51,7 @@ export interface Landed {
 export interface ChatKept {
   talks: Record<string, Conversation>
   drafts: Record<string, unknown>
+  calls: Array<CallKept>
 }
 
 interface Where {
@@ -100,7 +103,7 @@ function scopeOf(doc: Doc, open: ReadonlyArray<Comment>, comments: ReadonlyArray
   return [...screens, ...doc.stories.filter((s) => s.steps.some((p) => p.links.some((l) => onScreens.has(l)))).map((s) => s.id)]
 }
 
-export function makeChatTwin(kept: ChatKept, { next, save, tell }: TwinClock, billing: Billing, designs: Designs, sub: (at: Where) => string, helper: Helper = unreachable) {
+export function makeChatTwin(kept: ChatKept, { now, next, save, tell }: TwinClock, billing: Billing, designs: Designs, sub: (at: Where) => string, helper: Helper = unreachable) {
   const holdOf = (at: Where, turn: number) => `${at.org}/${at.project}/turn-${turn}`
   const talkOf = (at: Where) => kept.talks[at.project] ?? initial
 
@@ -148,7 +151,14 @@ export function makeChatTwin(kept: ChatKept, { next, save, tell }: TwinClock, bi
     }
     if (t.phase !== "Asked") return
     const { doc, comments, design } = designs.shown(at)
+    const call = `turn-call-${t.id}`
+    const began = now()
+    apply(at, { type: "open", turn: t.id, call, request: "", began }, "Helper")
     const script = helper({ turn: t, doc, design, comments: comments.filter((x) => t.comments.includes(x.id)), draft: kept.drafts[`${at.project}/${t.id}`] })
+    const ending = script.kind === "fail" ? "Failed" : "Answered"
+    const usage = { input: 1200, output: script.kind === "fail" ? 0 : 300, cached: 0 }
+    apply(at, { type: "record", turn: t.id, call, ending, response: "", ...usage, began, ended: began }, "Helper")
+    kept.calls.push({ call, org: at.org, project: at.project, trace: sendTrace(at.project, t.id), phase: ending, size: t.modelSize, whose: t.who, openedAt: began, data: { attempts: 1, usage, ended: began }, asked: t.text, answered: script.kind === "change" ? script.change.summary : script.kind === "question" ? script.reply : "" })
     answered(at, t, script)
     later(at)
   }

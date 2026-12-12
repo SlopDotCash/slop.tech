@@ -98,3 +98,5 @@ export const BuildRow = Schema.Struct({
   at: Schema.Number,
 })
 export type BuildRow = typeof BuildRow.Type
+
+export const sendTrace = (project: string, turn: number) => `${project}/turn-${turn}`

@@ -221,6 +221,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       viewer={viewer.id}
       access={card.access}
       hosting={view?.hosting}
+      published={view?.name.addresses?.published ?? ""}
       failed={app.kind === "failed" ? <LoadFailed why={app.error} retry={app.retry} subject="The app" /> : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your plan" /> : null}
       account={account.kind === "value" ? account.value.account : undefined}
     />

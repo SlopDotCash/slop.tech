@@ -814,6 +814,8 @@ effect function personOf(acting: Acting): PersonId!ToolError {
   return acting.principal.person
 }
 
+const withoutRegistrant = (d: Domain): Domain => ({ ...d, registrant: Domains.noRegistrant })
+
 effect function keptFor(person: string): ReadonlyArray<Domain>!! {
   const store = try Effect.serviceOption(CellStore)
   if (Option.isNone(store)) return []
@@ -986,10 +988,10 @@ const hostingTools = bindTools(
       run: (acting, input) =>
         effect {
           const app = appKey(input.org, input.project)
-          const domain = shownOf(try domainsOf(app))
+          const domain = withoutRegistrant(shownOf(try domainsOf(app)))
           const record = domain.purchase === "NotBought" ? recordFor(domain.host) : undefined
           const person = acting.principal.kind === "person" ? acting.principal.person : ""
-          const kept = person === "" ? [] : try keptFor(person)
+          const kept = person === "" ? [] : (try keptFor(person)).map(withoutRegistrant)
           const notBought = try notBoughtFor(app)
           return {
             domain,

@@ -6,7 +6,7 @@ import { type FormEvent, type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import type { App as HostedApp } from "../../../gen/hosting.ts"
 import type { Domain } from "../../../gen/hosting__domains.ts"
-import { type Access, buysOn, disconnectOffered, type DomainSaid, domainSaid, domainStart, moveOutOffered, recordShown, renewAgainOffered, renewalOffered, useOffered as usableHere } from "../../../gen/web.effect.vibe"
+import { type Access, buysOn, disconnectOffered, domainSaid, domainStart, type DomainTold, domainTold, moveOutOffered, recordShown, renewAgainOffered, renewalOffered, useOffered as usableHere } from "../../../gen/web.effect.vibe"
 import { buyDomain, connectDomain, disconnectDomain, type DomainOffer, domainOf, type DomainView, type KeptDomain, moveOut, renewAgain, searchDomains, setRenewal, putOnApp } from "../../domain.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
@@ -16,14 +16,14 @@ import type { AppServices } from "../../runtime.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import { Refused } from "../../transport.vibe"
 import type { Place } from "./acting.tsx"
+import { domainWords } from "./words.ts"
 
-const said: Readonly<Record<DomainSaid, readonly [string, "neutral" | "info" | "success" | "warning" | "danger"]>> = {
-  NoDomainYet: ["No domain yet", "neutral"],
-  SaysSettingUp: ["Setting up", "info"],
-  SaysActive: ["Active", "success"],
-  SaysNeedsAttention: ["Needs attention", "warning"],
-  SaysDisconnecting: ["Disconnecting", "neutral"],
-  SaysPausedWhileTakenDown: ["Paused while the app is taken down", "danger"],
+const toldWords: Readonly<Record<DomainTold, (published: string) => string>> = {
+  AnswersHere: (published) => `Your app answers here, and ${published} sends visitors here.`,
+  WillAnswerHere: (published) => `Your app will answer here once you publish it, and ${published} will send visitors here.`,
+  AddTheRecord: () => "Add the one record below. We keep looking, and switch it on as soon as we see it. You don't need to stay here.",
+  SetsItselfUp: () => "Bought. It sets itself up, with nothing for you to add.",
+  ToldNothing: () => "",
 }
 
 const yearly = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: cents % 100 === 0 ? 0 : 2 })} a year`
@@ -123,7 +123,7 @@ function OwnOne({ place }: { readonly place: Place }) {
     const outcome = await attempt(place.runtime, connectDomain(place.org, place.project, host))
     setBusy(false)
     if (outcome.kind === "failed") return setWrong(outcome.error instanceof Refused ? outcome.error.reason : "Nothing changed. Try again.")
-    place.toast({ id: "domain", title: "Connected. Add the record below." })
+    place.toast({ id: "domain", title: "Almost there. Add the record below." })
   }
   return (
     <Section title="I already own one">
@@ -248,26 +248,25 @@ function Ways({ place, dom, access, hosted, account, viewer }: { readonly place:
   }
 }
 
-function Panel({ place, view, viewer, access, hosted, account }: { readonly place: Place; readonly view: DomainView; readonly viewer: PersonId; readonly access: Access; readonly hosted: HostedApp; readonly account: Account | undefined }) {
+function Panel({ place, view, viewer, access, hosted, published, account }: { readonly place: Place; readonly view: DomainView; readonly viewer: PersonId; readonly access: Access; readonly hosted: HostedApp; readonly published: string; readonly account: Account | undefined }) {
   const dom = view.domain
   const [stopping, setStopping] = useState(false)
-  const [word, tone] = said[domainSaid(dom, hosted)]
+  const [word, tone] = domainWords[domainSaid(dom, hosted)]
   const app = `${place.org}/${place.project}`
   const owner = access === "Owner"
+  const toldKind = domainTold(dom, hosted)
+  const told = toldKind === "AddTheRecord" && !owner ? "" : toldWords[toldKind](published)
   return (
     <div className="flex flex-col gap-4">
       <section aria-label="Where the domain stands" className="flex flex-col gap-3 rounded-xl border border-border p-4">
-        {dom.standing === "NoDomain" ? <p className="text-sm text-muted-foreground">No domain yet. The app answers at its slop.tech address.</p> : (
-          <>
-            <span className="flex flex-wrap items-center gap-3">
-              <strong className="grow break-all text-lg">{dom.bare || dom.host}</strong>
-              <Badge variant={tone} dot>{word}</Badge>
-            </span>
-            {dom.bare === "" ? null : <p className="-mt-2 text-sm text-muted-foreground break-all">{`The app opens at ${dom.host}.`}</p>}
-          </>
+        {dom.standing === "NoDomain" ? <p className="text-sm text-muted-foreground">No domain yet.</p> : (
+          <span className="flex flex-wrap items-center gap-3">
+            <strong className="grow break-all text-lg">{dom.bare || dom.host}</strong>
+            <Badge variant={tone} dot>{word}</Badge>
+          </span>
         )}
-        {dom.standing === "NeedsAttention" && view.whatToDo !== "" ? <Alert variant="warn">{view.whatToDo}{dom.purchase !== "NotBought" && owner ? <> <Link to={to.place("billing")}>Update card</Link></> : null}</Alert> : null}
-        {dom.standing === "SettingUp" && dom.purchase !== "NotBought" ? <p className="text-sm text-muted-foreground">Bought. It sets itself up, with nothing for you to add.</p> : null}
+        {told === "" ? null : <p className="text-sm text-muted-foreground break-all">{told}</p>}
+        {dom.standing === "NeedsAttention" && view.whatToDo !== "" ? <Alert variant="warn">{view.whatToDo}</Alert> : null}
         {recordShown(dom) && owner ? <RecordToAdd view={view} /> : null}
         {dom.purchase === "Registered" || dom.purchase === "Renewing" ? (
           <Owned place={place} dom={dom} switchable={renewalOffered(dom, viewer, access)} renewable={renewAgainOffered(dom, viewer, access)} movable={moveOutOffered(dom, viewer, access)} />
@@ -288,7 +287,7 @@ function Panel({ place, view, viewer, access, hosted, account }: { readonly plac
   )
 }
 
-export function DomainPane({ place, viewer, access, hosting, failed, account }: { readonly place: Place; readonly viewer: PersonId; readonly access: Access; readonly hosting: { readonly app: HostedApp } | undefined; readonly failed: ReactNode; readonly account: Account | undefined }) {
+export function DomainPane({ place, viewer, access, hosting, published, failed, account }: { readonly place: Place; readonly viewer: PersonId; readonly access: Access; readonly hosting: { readonly app: HostedApp } | undefined; readonly published: string; readonly failed: ReactNode; readonly account: Account | undefined }) {
   const live = useLive(place.runtime, `domain/${place.org}/${place.project}`, () => domainOf(place.org, place.project, viewer))
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 md:p-6">
@@ -300,7 +299,7 @@ export function DomainPane({ place, viewer, access, hosting, failed, account }: 
         {live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="The domain" />
           : failed !== null ? failed
           : live.kind === "waiting" || hosting === undefined ? <Skeleton className="h-40 rounded-xl" />
-          : <Panel place={place} view={live.value} viewer={viewer} access={access} hosted={hosting.app} account={account} />}
+          : <Panel place={place} view={live.value} viewer={viewer} access={access} hosted={hosting.app} published={published} account={account} />}
       </div>
     </div>
   )
