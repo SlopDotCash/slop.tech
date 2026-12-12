@@ -209,6 +209,7 @@ effect function exec(attempt: Attempt, cmd: ReadonlyArray<string>, env: Readonly
       frames.push(frame)
       attempt.frames.push(frame)
     },
+    "task",
   ))
   return { exitCode: ran.exitCode ?? 1, out: said(frames, ["stdout"]), output: said(frames, ["stdout", "stderr"]) }
 }

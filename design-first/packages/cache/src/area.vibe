@@ -5,7 +5,6 @@ import type { Actor, Entry, Event, Kind } from "../gen/cache.effect.vibe"
 import { CacheR2, makeCacheR2Layer } from "./providers.ts"
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const HOUR_MS = 60 * 60 * 1000
 
 export function cacheMachine(): GenMachine<Entry, Event, Actor, Entry> {
   return {
@@ -198,18 +197,11 @@ export const cache = defineArea({
       clock: (state: Entry, last: Instant, now: Instant) => {
         if (state.phase !== "Cached") return { events: [] }
         const limit = gen.limitOf(state.kind)
-        const elapsedMs = Math.max(0, now - last)
-        const elapsedDays = Math.floor(elapsedMs / DAY_MS)
-        const events: Array<Event> = []
-        if (elapsedDays > 0) {
-          events.push({ type: "elapse", days: elapsedDays })
-        }
-        if (state.unused + elapsedDays >= limit) {
-          events.push({ type: "expire" })
-          return { events }
-        }
-        const nextWake = elapsedDays > 0 ? now + DAY_MS : Math.min(last + DAY_MS, now + HOUR_MS)
-        return { events, next: nextWake as Instant }
+        const elapsedDays = Math.floor(Math.max(0, now - last) / DAY_MS)
+        const upTo = (last + elapsedDays * DAY_MS) as Instant
+        const events: Array<Event> = elapsedDays > 0 ? [{ type: "elapse", days: elapsedDays }] : []
+        if (state.unused + elapsedDays >= limit) return { events: [...events, { type: "expire" } satisfies Event], upTo }
+        return { events, next: (upTo + DAY_MS) as Instant, upTo }
       },
     }),
   ],
@@ -259,6 +251,6 @@ export const cache = defineArea({
     },
   ],
   webhooks: [],
-  secrets: ["R2_API_TOKEN", "CACHE_SIGNING_SECRET", "CACHE_TRUSTED_PUBLIC_KEY", "CACHE_BUCKET"],
+  secrets: ["R2_API_TOKEN", "CACHE_TRUSTED_PUBLIC_KEY", "CACHE_BUCKET"],
   providers: (secrets, endpoints) => makeCacheR2Layer(secrets, endpoints),
 })

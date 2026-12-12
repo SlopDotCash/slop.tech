@@ -229,7 +229,7 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
   try inArea(area, host.lens.write(key, after, detail))
   const seq = try logged(r, area, key, host.redact(event), by, cause)
   if (host.clock !== undefined) {
-    try run("insert into clock (area, key, last) values (?, ?, ?) on conflict (area, key) do nothing", area, key, r.now)
+    try run("insert into clock (area, key, last) values (?, ?, ?) on conflict (area, key) do update set last = max(clock.last, excluded.last)", area, key, r.now)
     wake(r, area, key, host.clock(try inArea(area, host.lens.load(key)), r.now as Instant, r.now as Instant).next)
   }
   const jobs = host.jobs.filter((job) => job.when(after, event))
@@ -481,11 +481,14 @@ effect function elapse(r: Run, host: AnyHost, key: InstanceKey, to: number) {
   const state = try inArea(host.module, host.lens.load(key))
   const by = try host.self
   const cause = position(r.cell, "~clock", key, to)
+  const ticked = clock(state, row.last as Instant, to as Instant)
+  const upTo = Math.min(to, Math.max(row.last, ticked.upTo ?? to))
   try run("update clock set last = ? where area = ? and key = ?", to, host.module, key)
-  for (const event of clock(state, row.last as Instant, to as Instant).events) {
+  for (const event of ticked.events) {
     (step(at, host, key, event, by, "service:clock", cause, undefined, true) |> Effect.map(%, () => undefined)) catch () => undefined
   }
-  const next = clock(try inArea(host.module, host.lens.load(key)), to as Instant, to as Instant).next
+  try run("update clock set last = ? where area = ? and key = ?", upTo, host.module, key)
+  const next = clock(try inArea(host.module, host.lens.load(key)), upTo as Instant, to as Instant).next
   wake(r, host.module, key, next)
 }
 
