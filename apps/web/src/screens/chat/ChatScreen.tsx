@@ -1094,6 +1094,13 @@ function useThreadWorkspace(where: Where) {
   }
 }
 
+function ThreadRecovery({ where, project, active }: { where: Where; project: ProjectId; active: Thread }) {
+  if (!active.buildState?.sha || (active.state !== "review" && active.state !== "done")) return null
+  const sha = active.buildState.sha
+  const branch = active.merged ? "main" : active.buildState.branch ?? "thread/" + active.id
+  return <SourceHistoryPanel key={project + "/" + branch + "/" + sha} where={where} project={project} canBuild thread={{ branch, sha }} />
+}
+
 export function ChatScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
   const {
@@ -1124,16 +1131,8 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const sendAction = sendActionFor(active, mode, goalActive)
   const startNewThread = () => navigate(to.chat(where.org, projectId, ids.make("ThreadId")))
   const { runAction, handleModeChange, sendMessage, retryBuild, approvePlanAndBuild } = createChatActions({
-    where,
-    projectId,
-    active,
-    mode,
-    canBuild,
-    sendAction,
-    draftFiles,
-    setModeByThread,
-    setLocalMessages,
-    toast,
+    where, projectId, active, mode, canBuild, sendAction,
+    draftFiles, setModeByThread, setLocalMessages, toast,
   })
 
   const inspector = (
@@ -1150,15 +1149,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
       />
   )
   const reviewingPlan = mode === "plan" && planReady(active)
-  const recovery = canBuild && active.buildState?.sha && (active.state === "review" || active.state === "done") ? (
-    <SourceHistoryPanel
-      key={projectId + "/" + active.id + "/" + active.buildState.sha + "/" + active.state}
-      where={where}
-      project={projectId}
-      canBuild={canBuild}
-      thread={{ branch: active.merged ? "main" : active.buildState.branch ?? "thread/" + active.id, sha: active.buildState.sha }}
-    />
-  ) : null
+  const recovery = canBuild ? <ThreadRecovery where={where} project={projectId} active={active} /> : null
   const selection = focus.section && active.buildState?.requirements
     ? outline(active.buildState.requirements).find((part) => part.id === focus.section)
     : undefined
