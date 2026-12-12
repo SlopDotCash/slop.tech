@@ -397,41 +397,7 @@ const mergeScript = [
   ...publishHead,
 ].join("\n")
 
-export function makeChatProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, activeBuilds?: ActiveBuilds) {
-  const llmBase = trimSlash(endpoints.llm)
-  const artifactsBase = trimSlash(endpoints.artifacts)
-  const harnessBase = trimSlash(endpoints.harness)
-  const boatBase = trimSlash(endpoints.boat)
-  const llmKey = secrets.LLM_API_KEY?.trim() ?? ""
-  const artifactsToken = secrets.ARTIFACTS_TOKEN?.trim() ?? ""
-  const harnessToken = secrets.HARNESS_TOKEN ?? "twin-harness-token"
-  const boatKey = secrets.BOAT_API_KEY?.trim() ?? ""
-  const cfAccountId = secrets.CF_ACCOUNT_ID ?? ""
-  const artifactsNamespace = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud"
-
-  const runSurplus = (content: unknown, model: string, system?: string) => Effect.provide(effect {
-    if (llmBase === "" || llmKey === "") throw terminal
-    const raw = try postJson(
-      `${llmBase}/anthropic/v1/messages`,
-      { "x-api-key": llmKey, "anthropic-version": "2023-06-01" },
-      {
-        model,
-        max_tokens: 8192,
-        ...(system === undefined || system.trim() === "" ? {} : { system }),
-        messages: [{ role: "user", content }],
-      },
-    )
-    return try readSurplusMessage(raw)
-  }, FetchHttpClient.layer)
-
-  const boatHeaders: Record<string, string> = {
-    ...(boatKey === "" ? {} : { authorization: `Bearer ${boatKey}` }),
-  }
-
-  const sandboxes = `${boatBase}/sandboxes`
-  const repoAuth = { authorization: `Bearer ${artifactsToken}` }
-  const nsUrl = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/artifacts/namespaces/${encodeURIComponent(artifactsNamespace)}`
-
+function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, activeBuilds?: ActiveBuilds) {
   effect function readSandbox(id: string) {
     if (!Schema.is(Sandbox.fields.id)(id)) throw terminal
     const raw = try editorRequest(getJson(`${sandboxes}/${id}`, boatHeaders, true))
@@ -496,6 +462,46 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
       throw response.status >= 500 || response.status === 408 || response.status === 429 ? retryable : terminal
     }
   }
+
+  return { editorFor, waitForEditor, deleteSandbox }
+}
+
+export function makeChatProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, activeBuilds?: ActiveBuilds) {
+  const llmBase = trimSlash(endpoints.llm)
+  const artifactsBase = trimSlash(endpoints.artifacts)
+  const harnessBase = trimSlash(endpoints.harness)
+  const boatBase = trimSlash(endpoints.boat)
+  const llmKey = secrets.LLM_API_KEY?.trim() ?? ""
+  const artifactsToken = secrets.ARTIFACTS_TOKEN?.trim() ?? ""
+  const harnessToken = secrets.HARNESS_TOKEN ?? "twin-harness-token"
+  const boatKey = secrets.BOAT_API_KEY?.trim() ?? ""
+  const cfAccountId = secrets.CF_ACCOUNT_ID ?? ""
+  const artifactsNamespace = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud"
+
+  const runSurplus = (content: unknown, model: string, system?: string) => Effect.provide(effect {
+    if (llmBase === "" || llmKey === "") throw terminal
+    const raw = try postJson(
+      `${llmBase}/anthropic/v1/messages`,
+      { "x-api-key": llmKey, "anthropic-version": "2023-06-01" },
+      {
+        model,
+        max_tokens: 8192,
+        ...(system === undefined || system.trim() === "" ? {} : { system }),
+        messages: [{ role: "user", content }],
+      },
+    )
+    return try readSurplusMessage(raw)
+  }, FetchHttpClient.layer)
+
+  const boatHeaders: Record<string, string> = {
+    ...(boatKey === "" ? {} : { authorization: `Bearer ${boatKey}` }),
+  }
+
+  const sandboxes = `${boatBase}/sandboxes`
+  const repoAuth = { authorization: `Bearer ${artifactsToken}` }
+  const nsUrl = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/artifacts/namespaces/${encodeURIComponent(artifactsNamespace)}`
+
+  const { editorFor, waitForEditor, deleteSandbox } = boatEditors(sandboxes, boatHeaders, activeBuilds)
 
   effect function artifactsRemoteFor(org: string, project: string) {
     if (artifactsBase === "" || cfAccountId === "" || artifactsToken === "") return undefined

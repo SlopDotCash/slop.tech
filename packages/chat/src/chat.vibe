@@ -381,7 +381,6 @@ function threadAt(input: { readonly org: string; readonly project: string; reado
 }
 
 const Submission = Schema.Struct({ ...BuildRequester.fields, runKey: Schema.String })
-type Submission = typeof Submission.Type
 
 interface ThreadLink {
   readonly prdVersion?: number
@@ -859,7 +858,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
       const ref = `refs/heads/${job.branch}`
       const source: SourceRevision = { org: job.org, project: job.project, ref, sha: result.sha, id: pushId(job, ref, result.sha) }
       const runKey = checksRunKey(source.ref, source.sha)
-      try writeRowJson("submission", key, { runKey, person: job.person, owner: job.owner } satisfies Submission)
+      try writeRowJson("submission", key, { runKey, person: job.person, owner: job.owner } satisfies typeof Submission.Type)
       try writeFiles(key, result.files)
       const steps = [
         { id: "provision" as const, label: "Provision workspace", status: "done" as const, startedAt: current.steps[0]?.startedAt ?? now, finishedAt: now },
