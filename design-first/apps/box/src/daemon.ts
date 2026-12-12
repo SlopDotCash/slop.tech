@@ -241,6 +241,7 @@ async function handleAuthorizedRoute(
       (frame) => {
         res.write(`${JSON.stringify(frame)}\n`);
       },
+      "command",
     );
     res.end();
     return;
