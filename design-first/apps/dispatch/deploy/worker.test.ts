@@ -7,8 +7,10 @@ import * as Effect from "effect/Effect";
 import { expect } from "vitest";
 import { resolveStage } from "vibestack/alchemy";
 import type { AppRoute, DomainRoute, NameRoute } from "../src/index.ts";
+import { mintPass, passCookie, passLifeMs, ticketPath } from "../src/pass.ts";
 import { dispatch } from "./dispatch.ts";
 
+const previewSecret = "local-workerd-preview-secret";
 const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
 
 const DispatchStack = Alchemy.Stack(
@@ -16,12 +18,14 @@ const DispatchStack = Alchemy.Stack(
   { providers: providers(), state: Alchemy.localState() },
   Effect.gen(function* () {
     const routes = yield* Cloudflare.KV.Namespace("DispatchRoutes", {});
+    const routesDb = yield* Cloudflare.D1.Database("DispatchRoutesDb", {});
     const tenant = yield* dispatch({ name: "DispatchTenant", entry: "tenant-worker.ts" });
     const gateway = yield* dispatch({
       name: "DispatchGateway",
       entry: "test-worker.ts",
       routes,
-      env: { TENANT: tenant },
+      routesDb,
+      env: { TENANT: tenant, PREVIEW_PASS_SECRET: previewSecret },
     });
     return { url: gateway.url };
   }),
@@ -48,9 +52,9 @@ const put = (url: string, key: string, record: AppRoute | DomainRoute | NameRout
   );
 
 const visit = (url: string, host: string, path = "/", headers: Record<string, string> = {}) =>
-  Effect.promise(() => fetch(`${url}${path}`, { headers: { "x-test-host": host, ...headers } }));
+  Effect.promise(() => fetch(`${url}${path}`, { redirect: "manual", headers: { "x-test-host": host, ...headers } }));
 
-test(`Publish and go back: the Dispatch Worker boots in local workerd with its routes namespace and tenant Worker, routes the published and preview addresses, refuses old thread addresses, strips platform cookies, and serves a connected domain once it is Active (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own")`, Effect.gen(function* () {
+test(`Publish and go back: the Dispatch Worker boots in local workerd with its routes namespace and tenant Worker, routes the published and preview addresses, refuses old thread addresses, strips platform cookies, and serves a connected domain once it is Active (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/domains.md, "Story: Use a domain I own")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
 
@@ -87,6 +91,22 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
     spoofedOrg: null,
     cookie: "theme=dark",
   });
+
+  const host = "recipe--preview.slop.tech";
+  yield* put(url, "app:org_acme/prj_recipe", { ...app, audience: "Invited", epoch: 2 });
+  const request = yield* visit(url, host, "/", { "sec-fetch-dest": "document" });
+  expect(request.status).toBe(302);
+  const location = new URL(request.headers.get("location") ?? "", url);
+  const nonce = location.searchParams.get("nonce");
+  const cookie = request.headers.get("set-cookie")?.split(";")[0];
+  if (!nonce || !cookie) throw new Error("Preview did not request a browser-bound pass");
+  const pass = yield* Effect.promise(() => mintPass(previewSecret, { host, nonce, person: "per_chef", exp: Date.now() + passLifeMs, epoch: 2 }));
+  const exchange = visit(url, host, `${ticketPath}?pass=${encodeURIComponent(pass)}`, { cookie });
+  const answers = yield* Effect.all([exchange, exchange], { concurrency: "unbounded" });
+  expect(answers.map((res) => res.status).sort()).toEqual([302, 403]);
+  const kept = answers.find((res) => res.status === 302)?.headers.getSetCookie().find((value) => value.startsWith(passCookie + "="))?.split(";")[0];
+  if (!kept) throw new Error("Successful exchange did not issue a preview cookie");
+  expect((yield* visit(url, host, "/", { cookie: kept })).status).toBe(200);
 
   const publishedRes = yield* visit(url, "recipe.slop.tech", "/menu");
   const publishedJson = yield* Effect.promise(() => publishedRes.json() as Promise<Record<string, unknown>>);

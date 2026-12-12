@@ -60,6 +60,7 @@ module node {
   const runFile = promisify(execFile)
 
   export interface PreviewWiring {
+    readonly db: NonNullable<DispatchEnv["ROUTES_DB"]>
     readonly cloudflare: string
     readonly namespace: string
     readonly account: string
@@ -91,6 +92,7 @@ module node {
           return found.ok ? found.text() : null
         },
       },
+      ROUTES_DB: wiring.db,
       CONTROL_ORIGIN: wiring.control,
       PREVIEW_PASS_SECRET: wiring.secret,
       CLOCK_NOW: wiring.now,
@@ -1079,7 +1081,7 @@ effect function wholeStack(tag: string) {
   const recordOf = (org: OrgId) => promise(() => lists.query({ kind: "record", orgId: org, limit: 200, offset: 0 }))
 
   const appSeen: Array<string | null> = []
-  const preview = previewDispatch({ cloudflare: endpoints.cloudflare, namespace, account: accountId, scripts, routes, secret: previewPassSecret, control: base, now: () => stack.clockNow(), seen: appSeen })
+  const preview = previewDispatch({ db, cloudflare: endpoints.cloudflare, namespace, account: accountId, scripts, routes, secret: previewPassSecret, control: base, now: () => stack.clockNow(), seen: appSeen })
 
   effect function sharesKept(org: OrgId) {
     const counted = try promise(() => db.prepare("SELECT (SELECT COUNT(*) FROM lists_shares WHERE org_id = ?) + (SELECT COUNT(*) FROM lists_share_grants WHERE org_id = ?) AS n").bind(org, org).first<{ readonly n: number }>())
