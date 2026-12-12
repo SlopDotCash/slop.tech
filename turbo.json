@@ -73,6 +73,7 @@
     },
     "@vc/web#test": {
       "dependsOn": ["gen", "//#gen", "^build"],
+      "passThroughEnv": ["VITEST_MAX_WORKERS"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/.cache/toolchain.json",

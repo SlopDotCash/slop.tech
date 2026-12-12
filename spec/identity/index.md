@@ -107,7 +107,8 @@ pure def stepSigningOutEndsOnlyThoseSignIns(before: Org, via: str, after: Org): 
   (via == "signOutOthers" implies (before.devices > 1 and after == { ...before, devices: 1 }))
 
 pure def stepNobodyElseSignsThePersonOut(before: Org, via: str, after: Org): bool =
-  (via == "remove" or via == "adminRemove" or via == "changeRole" or via == "adminChangeRole" or via == "suspend") implies after.devices == before.devices
+  (via == "remove" or via == "adminRemove" or via == "changeRole" or via == "adminChangeRole" or
+   via == "confirmMembership" or via == "suspend") implies after.devices == before.devices
 
 pure val eval_witness_canSignOutOthers = (("signIn", GitHub, Owner), ("signIn", Google, Owner), ("signOutOthers", Owner))
 ```
@@ -161,7 +162,9 @@ pure val eval_witness_canForgetComputer = (("signIn", GitHub, Owner), ("pairComp
 Signing up with GitHub, Google or email gives no passkey. A person
 without one who reaches a step that needs their passkey is first offered
 "Add a passkey to approve this", the browser's own prompt; once it is added,
-the step goes on. They add it signed in. Adding a passkey changes nothing
+the step goes on. They add it signed in. After the first passkey, the
+sign-in service requires proof from one of their existing passkeys within
+the last five minutes to add another. Adding a passkey changes nothing
 else and adds no entry to the record. A deleted account adds none.
 
 ```quint
@@ -181,9 +184,10 @@ pure val eval_witness_sometimesFirstPasskeyAdded = (("signIn", GitHub, Owner), (
 On screen each passkey in Your account › Sign-in › Passkeys shows Remove
 while the person holds two or more, confirmed by "It can no longer sign in or
 approve." Removing one changes nothing else and adds no entry to the record.
-It asks for no passkey step: removing one is not on the approval list
-([Approvals](../approvals/)), and the passkeys that remain still sign in and
-approve. Only deleting the account takes away the last passkey.
+The sign-in service requires the same recent proof as adding another
+passkey. This check belongs to the signed-in account and creates no
+workspace approval. The remaining passkeys still sign in and approve.
+Only deleting the account takes away the last passkey.
 
 ```quint
 pure def canRemovePasskey(o: Org): bool = signedIn(o) and o.passkeys > 1
@@ -296,7 +300,8 @@ The permission table is the role table in the
 is its rows. An Owner may do everything, and only an Owner closes or renames
 the organization. A Reviewer only comments. Someone who is not in the table, an invited person
 who has not accepted, a removed member or staff included, holds none of
-these permissions; staff act only as "Suspend an organization", "Answer a
+these permissions. The control plane confirms the founder and the verified
+roster as Staff. Staff also act as "Suspend an organization", "Answer a
 support question" and [Keys](../keys/index.md#story-issue-and-revoke-keys)'
 "Issue and revoke keys" say. A Developer builds, opens previews and asks for
 production. An Admin may do everything a Developer may, runs the
@@ -420,8 +425,8 @@ Whoever gives a seat must hold their own role in this organization. The
 watched person is invited, also back after removal, and takes the seat when
 they accept, which they do signed in: an invitee without an account makes it
 by signing in first. Only an account whose verified email is the invited
-address may Join: signed in as another address, the invite page reads "This
-invite is for <email>. You are signed in as <other>." with Sign out and no
+address may Join. If the address differs, the page shows only the signed-in
+address and Sign out. It keeps the invited address private and offers no
 Join. Any other person joins the same way, and the model counts their
 accepted invite as admit, recorded as that acceptance. Nobody is invited,
 joins or accepts in an organization that is not open or is suspended, and a
@@ -478,6 +483,56 @@ pure def stepOnlyTheInvitedAddressJoins(before: Org, via: str, after: Org): bool
 pure def sometimesInviteForAnotherAddress(o: Org): bool = o.watched == Invited and not(o.inviteForMe)
 
 pure val eval_witness_sometimesInviteForAnotherAddress = ("invite", Developer, false, Owner)
+```
+
+### Only the control plane confirms a person's role from the verified roster
+
+After an acceptance, role change, removal or rejoin, the server checks the
+revision of the organization's D1 roster and delivers the person's role and
+all four active seat counts together as Staff. A repair uses the same path.
+Pending invites and builder upgrades awaiting approval or payment confer no
+seat. [Billing](../billing/) receives the totals directly from that roster.
+
+Only an open, unsuspended organization accepts a confirmation. A seated
+person already has an account and must appear in their role's count. A
+deleted account stays deleted. Confirmation clears any stale invitation
+without signing anyone in or out. Losing builder access ends all running
+work and cloud-box logins. Repeating the same confirmation changes nothing.
+
+```quint
+pure val ownersValues = Set(0, 1, 2)
+pure val adminsValues = Set(0, 1)
+pure val developersValues = Set(0, 1)
+pure val billersValues = Set(0, 1)
+
+pure def canConfirmMembership(o: Org, role: Role, owners: int, admins: int, developers: int, billers: int, by: Role): bool =
+  by == Staff and o.phase == Active and not(o.suspended) and not(o.accountDeleted) and
+  (seated(role) or role == Removed) and owners > 0 and
+  alwaysWatchedMemberIsCounted(confirmMembership(o, role, owners, admins, developers, billers, by))
+
+pure def confirmMembership(o: Org, role: Role, owners: int, admins: int, developers: int, billers: int, by: Role): Org =
+  val roster = { ...o, watched: role, owners: owners, admins: admins, developers: developers, billers: billers,
+    hasAccount: o.hasAccount or seated(role), invitedAs: Outsider, inviteDays: 0, inviteForMe: false,
+    recorded: if (o.watched == role) o.recorded else o.recorded + 1 }
+  if (builds(role)) roster
+  else { ...roster, sessions: 0, containers: 0, boxes: 0, boxLogins: 0 }
+
+pure def lawOnlyStaffConfirmMembership(o: Org, role: Role, owners: int, admins: int, developers: int, billers: int, by: Role): bool = {
+  val after = confirmMembership(o, role, owners, admins, developers, billers, by)
+  canConfirmMembership(o, role, owners, admins, developers, billers, by) implies
+    (by == Staff and o.phase == Active and not(o.suspended) and not(o.accountDeleted) and
+     (seated(role) or role == Removed) and after.watched == role and
+     after.owners == owners and after.admins == admins and after.developers == developers and after.billers == billers)
+}
+
+pure def stepConfirmedMembershipCanBeReplayed(before: Org, via: str, after: Org): bool =
+  via == "confirmMembership" implies
+    (canConfirmMembership(after, after.watched, after.owners, after.admins, after.developers, after.billers, Staff) and
+     after == confirmMembership(after, after.watched, after.owners, after.admins, after.developers, after.billers, Staff))
+
+pure val eval_witness_canConfirmMembership = (
+  ("foundOrganization", Staff), ("confirmMembership", Removed, 1, 0, 0, 0, Staff),
+  ("confirmMembership", Developer, 1, 0, 1, 0, Staff), ("confirmMembership", Developer, 1, 0, 1, 0, Staff))
 ```
 
 ### An invited person holds no seat and is not billed until they accept
@@ -579,13 +634,17 @@ pure def adminChangeRole(o: Org, role: Role, by: Role): Org =
 ### An open organization always has an owner: its last one cannot leave or be demoted
 
 Closing or purging the organization releases its last owner, who may then
-delete their account.
+delete their account. If a person's local record still shows them as sole
+Owner after a handover, only a verified roster showing another remaining
+Owner can reconcile that record. No membership command may remove the last
+Owner.
 
 ```quint
 pure def alwaysHasAnOwner(o: Org): bool = o.phase == Active implies o.owners >= 1
 
-pure def stepLastOwnerStays(before: Org, after: Org): bool =
-  soleOwner(before) implies after.watched == Owner
+pure def stepLastOwnerStays(before: Org, via: str, after: Org): bool =
+  (soleOwner(before) and after.watched != Owner) implies
+    (via == "confirmMembership" and after.phase == Active and others(Owner, after) > 0)
 ```
 
 ### An organization is named by its maker, and only an Owner renames it
@@ -634,7 +693,9 @@ that does it:
   applied, written by [Keys](../keys/).
 
 Here, each of those membership changes, renames and staff actions adds one
-entry, and nothing else adds one. Nothing ever takes an entry away.
+entry, and nothing else adds one. Confirmation records a change to the
+watched person's role once. Refreshing counts or replaying the same role
+adds no entry. Nothing ever takes an entry away.
 
 ```quint
 pure def recordedEvent(via: str): bool =
@@ -643,11 +704,12 @@ pure def recordedEvent(via: str): bool =
   via == "remove" or via == "adminRemove" or via == "leave" or via == "dismiss" or via == "adminDismiss" or
   via == "suspend" or via == "reinstate" or via == "openSupportView" or via == "renameOrganization"
 
-pure def addsToTheRecord(before: Org, via: str): bool =
-  recordedEvent(via) or (via == "deleteAccount" and seated(before.watched))
+pure def addsToTheRecord(before: Org, via: str, after: Org): bool =
+  recordedEvent(via) or (via == "deleteAccount" and seated(before.watched)) or
+  (via == "confirmMembership" and before.watched != after.watched)
 
 pure def stepEveryMembershipChangeIsRecorded(before: Org, via: str, after: Org): bool =
-  if (addsToTheRecord(before, via)) after.recorded == before.recorded + 1 else after.recorded == before.recorded
+  if (addsToTheRecord(before, via, after)) after.recorded == before.recorded + 1 else after.recorded == before.recorded
 
 pure def lawOnlyOwnersAndAdminsReadTheRecord(role: Role): bool = may(role, ReadRecord) iff runsTheTeam(role)
 ```
@@ -1003,6 +1065,7 @@ pure def openWhileSuspended(permission: Permission): bool =
   permission == Clone
 
 pure def changesTheOrganization(via: str): bool =
+  via == "confirmMembership" or
   via == "admit" or via == "adminAdmit" or via == "invite" or via == "adminInvite" or via == "acceptInvite" or
   via == "cancelInvite" or via == "adminCancelInvite" or via == "changeRole" or via == "adminChangeRole" or
   via == "remove" or via == "adminRemove" or via == "dismiss" or via == "adminDismiss" or
@@ -1166,11 +1229,6 @@ pure val emitIdentityPurgeRefundsBilling: W::Wire = {
   name: "identityPurgeRefundsBilling", side: W::Emit, from: "identity",
   after: Set("purge"), to: "billing",
   does: "refundAtPurge", as: "Staff", onRefused: W::Drop, machine: reflected
-}
-pure val emitIdentitySeatsToBilling: W::Wire = {
-  name: "identitySeatsToBilling", side: W::Emit, from: "identity",
-  after: Set("admit", "adminAdmit", "acceptInvite", "changeRole", "adminChangeRole", "remove", "adminRemove", "leave", "dismiss", "adminDismiss", "deleteAccount"),
-  to: "billing", does: "changeSeats", as: "Staff", onRefused: W::Drop, machine: reflected
 }
 pure val emitIdentityDormancyNoticeBilling: W::Wire = {
   name: "identityDormancyNoticeBilling", side: W::Emit, from: "identity",

@@ -1,7 +1,12 @@
+// spec/identity/index.md, "Story: Sign in and stay signed in"
+import { useToast } from "@repo/ui"
 import type { OrgId, ProjectId } from "@vc/kit"
+import { useState } from "react"
 import type { OrgFrame, ProjectRow } from "../frames.vibe"
+import { navigate } from "../location.ts"
 import { href, placePattern, type Route, type spine } from "../routes.ts"
-import type { Viewer } from "../session.vibe"
+import { attempt } from "../run.ts"
+import { signOut, type Viewer } from "../session.vibe"
 import type { AppRuntime } from "./watches.ts"
 
 export interface Where {
@@ -28,3 +33,19 @@ export const to = {
 } as const
 
 export const projectIdOf = (route: Route) => route.params.project as ProjectId | undefined
+
+export function useSignOut({ runtime, viewer }: Pick<Where, "runtime" | "viewer">) {
+  const { toast } = useToast()
+  const [busy, setBusy] = useState(false)
+  const leave = async () => {
+    setBusy(true)
+    const result = await attempt(runtime, signOut(viewer.id))
+    if (result.kind === "failed") {
+      setBusy(false)
+      toast({ id: "sign-out-failed", title: "Could not sign out. Try again.", variant: "danger" })
+      return
+    }
+    navigate("/signin?mode=in", { replace: true })
+  }
+  return { busy, leave }
+}

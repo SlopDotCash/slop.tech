@@ -184,6 +184,7 @@ test("Work as a team: a person signs up from a sign-in link that works once and 
     const againOptions = (await (await call("/auth/passkey/generate-authenticate-options", { jar: again })).json()) as { challenge: string };
     expect((await call("/auth/passkey/verify-authentication", { jar: again, json: { response: device.assert(againOptions) } })).status).toBe(200);
     expect((await call("/auth/passkey/delete-passkey", { jar: again, json: { id: phoneKey.id } })).status).toBe(200);
+    expect((await call("/auth/passkey/delete-passkey", { jar: again, json: { id: first!.id } })).status).toBe(409);
     expect((await passkeysOf(again)).map((key) => key.id)).toEqual([first!.id]);
     const session = (await (await call("/auth/get-session", { jar: fresh })).json()) as { user: { email: string } };
     const orgs = (await (await call("/auth/organization/list", { jar: fresh })).json()) as Array<{ name: string; slug: string }>;

@@ -673,15 +673,18 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
   acting in them and cannot change a project. An address a role may not open
   goes to Projects.
 
-- An invite holds no seat and is not billed until accepted; an Owner or Admin
-  can cancel it, and it expires after 7 days. On Team a pending invite reads
-  "Invited · expires in N days", with Cancel invite.
-- The invite link opens `#signin?invite=<id>`: "{inviter} invited you to
-  {org} as {role}", then the sign-in doors, then Join. A signed-out invitee
-  signs in or creates an account first. Join seats them in the invited role
-  and lands on Projects in that organization. Only the invited address may
-  accept; signed in as another address the link reads "This invite is for
-  {email}. You are signed in as {other}." with Sign out and no Join. While
+- Team shows the workspace's current members and pending invitations from
+  its sign-in service. An invitation expires after seven days and holds
+  no seat. Owners and Admins can cancel pending invitations and see how
+  many days remain. Only an Owner can appoint or change another Owner.
+- The invite link opens `/signin?invite=<id>`. The recipient signs in with
+  the invited address before reviewing the invitation and choosing Join.
+  Joining opens Projects in that organization. A paid workspace grants
+  additional generation access only after an Owner or Billing member
+  approves the prorated upgrade and payment succeeds. Accepting the invite
+  alone never charges the card.
+- Someone signed in with another address sees their own address and Sign
+  out. The page hides the invited address and the Join button. While
   the organization is suspended the link reads "{org} can't take new members
   right now" with no Join. An expired or cancelled link, or one to an
   organization that is closed, shows "This invite has ended. Ask {inviter}

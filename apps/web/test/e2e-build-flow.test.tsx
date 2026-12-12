@@ -86,7 +86,7 @@ async function startRealShapeServer() {
   const running: Array<Record<string, unknown>> = []
 
   const cells = new Map<string, CellSnapshot>([
-    [`org:${orgId}/identity/${personId}`, { state: { owners: 1, admins: 0, developers: 0, billers: 0, watched: "Owner", name: "Todo Studio" } }],
+    [`org:${orgId}/identity/${personId}`, { state: { owners: 1, admins: 0, developers: 0, billers: 0, watched: "Owner", name: "Todo Studio", phase: "Active", suspended: false, daysDeleted: 0 } }],
     [`org:${orgId}/billing/`, { state: { spent: 120, cap: 5000, balance: 2500, productionUp: true, emptyHours: 0 } }],
   ])
 

@@ -4,7 +4,7 @@ import { ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Reply, Signal } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { SwarmProviders, makeSwarmProviders, swarm } from "../src/index.ts"
+import { SwarmProviders, makeSwarmProviders, swarmWithAdmission } from "../src/index.ts"
 import type { GoalSnapshot } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
 
@@ -42,7 +42,10 @@ function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, 
 it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merge, drop/stop keeping branches, pause and suspend (${storyGoal}; ${storyParallel}; ${storyWires})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "harness"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([swarm], { secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" } })
+    const person = ids.make("PersonId")
+    const swarm = swarmWithAdmission((_cell, requester) => requester === person
+      ? Effect.succeed(undefined) : Effect.fail({ retryable: false }))
+    const cells = try inCells([swarm], { schedule: "manual", secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" } })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const goal = ""
@@ -57,9 +60,12 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try same(snap0.state.phase, "Draft")
 
     const rt = try cells.at(projectCell)
-    try rt.command({ kind: "outside", type: "swarm.plan", body: { tasks: 3, startable: 2, limit: 2 }, id: "out-plan-1" })
-    try rt.command({ kind: "outside", type: "swarm.dispatch", body: {}, id: "out-disp-1" })
-    try rt.command({ kind: "outside", type: "swarm.dispatch", body: {}, id: "out-disp-2" })
+    try rt.command({ kind: "outside", type: "swarm.plan", body: { person, tasks: 3, startable: 2, limit: 2 }, id: "out-plan-1" })
+    try rt.command({ kind: "outside", type: "swarm.dispatch", body: { person }, id: "out-disp-1" })
+    try rt.command({ kind: "outside", type: "swarm.dispatch", body: { person }, id: "out-disp-2" })
+    try cells.settle()
+    const messages = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "swarmDispatchChat" ? [body.msg] : [])
+    try same(messages, [{ thread: `${goal}-t2`, person }])
     try cells.deliverAll()
 
     const snap1 = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", base, ids.make("IdemKey")), "readGoal running")
@@ -70,7 +76,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
 
     const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
-    try check(recorded.length >= 1, "schedule job called real endpoints.llm")
+    try same(recorded.length, 2)
 
     try rt.command({ kind: "outside", type: "swarm.handIn", body: { attempt: "First" }, id: "out-handin-1" })
     try rt.command({ kind: "signal", signal: wireSignal(projectCell, projectCell, key, "checksPassSwarm", {}, 1) })

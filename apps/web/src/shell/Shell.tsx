@@ -1,13 +1,16 @@
-// spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Never be surprised by a bill"
+// spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/identity/index.md, "Story: Remove someone completely"
 import { Alert, Button, EmptyState, Spinner, Toaster, ToastProvider } from "@repo/ui"
 import type { OrgId } from "@vc/kit"
-import { type ReactNode, useId, useState } from "react"
+import { Stream } from "effect"
+import { type ReactNode, useId, useReducer, useState } from "react"
 import { Icon } from "../Icon.tsx"
 import { Link } from "../Link.tsx"
 import { mergeSeededProjects } from "../lists.vibe"
+import { useLive } from "../live.ts"
 import { navigate } from "../location.ts"
 import type { Route } from "../routes.ts"
-import type { Viewer } from "../session.vibe"
+import { Closed } from "../screens/public/Closed.tsx"
+import { refreshViewer, type Viewer } from "../session.vibe"
 import { YourAccount } from "./Account.tsx"
 import { Banner } from "./banner/Banner.tsx"
 import { BellDrawer, RunningDrawer } from "./Drawers.tsx"
@@ -36,15 +39,34 @@ const missingNoticeOf = (missing: string | null): string | undefined => {
   return undefined
 }
 
+function MissingOrganization({ runtime, viewer, org }: Pick<ShellProps, "runtime" | "viewer" | "org">) {
+  const [attempt, retry] = useReducer((prior: boolean) => !prior, false)
+  const checked = useLive(runtime, `membership/${viewer.id}/${org}/${attempt}`, () => Stream.fromEffect(refreshViewer()))
+  if (checked.kind === "waiting") return <Spinner aria-label="Checking your organizations" />
+  if (checked.kind === "failed") {
+    return <EmptyState title="Could not check your organizations"><Button onClick={retry}>Try again</Button></EmptyState>
+  }
+  const next = checked.value?.orgs.find((item) => item.id !== org && item.slug !== org)
+  const destination = next ? `${to.org(next.id)}?missing=org` : checked.value ? "/start" : "/signin?mode=in"
+  return (
+    <EmptyState title="This organization is no longer available">
+      <Button onClick={() => navigate(destination, { replace: true })}>
+        {next ? "Your projects" : checked.value ? "Create organization" : "Sign in"}
+      </Button>
+    </EmptyState>
+  )
+}
+
 export function Shell({ runtime, viewer, route, org, href, children }: ShellProps) {
   const railId = useId()
   const [open, setOpen] = useState<Open>(undefined)
   const orgLive = useFrame(runtime, orgOf(org, viewer.id), "missing")
   const orgFrame = valueOf(orgLive)
-  const canBuild = may(orgFrame?.role, "build")
+  const inactive = orgFrame?.phase === "Deleted" || orgFrame?.phase === "Purged" || orgFrame?.suspended === true
+  const canBuild = !inactive && may(orgFrame?.role, "build")
   const projectsLive = useFrame(runtime, canBuild ? projectsOf(org) : undefined)
   const projects = canBuild ? mergeSeededProjects(org, valueOf(projectsLive)?.projects) : undefined
-  const wallet = valueOf(useFrame(runtime, may(orgFrame?.role, "billing") ? meterOf(org) : undefined, "missing"))
+  const wallet = valueOf(useFrame(runtime, !inactive && may(orgFrame?.role, "billing") ? meterOf(org) : undefined, "missing"))
   const meter = wallet?.made === false ? undefined : wallet
   const waitingLive = useFrame(runtime, canBuild ? waitingOf(org, viewer.id) : undefined)
   const where: Where = {
@@ -56,11 +78,34 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
   const studio = route.shell === "project"
   const showing = open?.at === href ? open.drawer : undefined
   const toggle = (drawer: "running" | "bell") => (next: boolean) => setOpen(next ? { drawer, at: href } : undefined)
-  const gone = orgLive.kind === "failed" && orgLive.trouble === "missing"
+  if (orgLive.kind === "failed" && orgLive.trouble === "missing") {
+    return <MissingOrganization runtime={runtime} viewer={viewer} org={org} />
+  }
+  if (orgFrame?.phase === "Active" && orgFrame.suspended) {
+    const billing = may(orgFrame.role, "billing")
+    const activity = may(orgFrame.role, "audit")
+    const visible = (billing && route.place === "billing") || (activity && route.place === "team" && route.params.section === "activity")
+    return (
+      <ToastProvider>
+        <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8">
+          <h1 className="break-words text-2xl font-semibold">{orgFrame.name}</h1>
+          <Alert variant="warn">Read only while suspended. Contact support to restore full access.</Alert>
+          <nav aria-label="Available while suspended" className="flex flex-wrap gap-4">
+            {billing ? <Link to={to.orgPlace(org, "billing")}>Usage and billing</Link> : null}
+            {activity ? <Link to={`${to.orgPlace(org, "team")}/activity`}>Activity</Link> : null}
+            <Link to={to.account()}>Your account</Link>
+            <Link to="/account/closed">Your organizations</Link>
+          </nav>
+          {visible ? typeof children === "function" ? children(where) : children : null}
+          <Toaster />
+        </main>
+      </ToastProvider>
+    )
+  }
+  if (inactive) return <main className="px-4 py-8"><Closed runtime={runtime} viewer={viewer} closedOrg={org} /></main>
   const broken = [orgLive, projectsLive].some((live) => live.kind === "failed")
   const missing = projects !== undefined && route.params.project !== undefined && where.project === undefined
   const missingNotice = missingNoticeOf(route.query.get("missing"))
-  const fallbackOrg = viewer.orgs[0]?.id ?? org
   const initialToasts = missingNotice ? [{ id: `missing-${route.query.get("missing")}`, title: missingNotice, variant: "warning" as const }] : []
 
   return (
@@ -80,12 +125,12 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TopBar where={where} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={() => toggle("bell")(true)} />
           <Banner meter={meter} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
-          <main key={route.place + (route.params.section ?? "")} id="view" className="min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-12 md:pt-8 md:pb-16">
-            {gone || (!broken && missing) ? (
+          <main key={studio ? route.place + (route.params.section ?? "") : undefined} id="view" className="min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-12 md:pt-8 md:pb-16">
+            {!broken && missing ? (
               <EmptyState title="Not found">
                 <Button
                   variant="outline"
-                  onClick={() => navigate(`${to.org(fallbackOrg)}?missing=${gone ? "org" : "project"}`, { replace: true })}
+                  onClick={() => navigate(`${to.org(org)}?missing=project`, { replace: true })}
                 >
                   Your projects
                 </Button>

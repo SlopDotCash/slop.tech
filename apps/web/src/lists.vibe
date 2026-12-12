@@ -1,4 +1,4 @@
-// spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"
+// spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Work as a team"
 import { type Frame, ids, type OrgId } from "@vc/kit"
 import { type ListRef, Lists, type ProjectRow } from "./frames.vibe"
 import { defaultFetch, observePageResume, openBodyReader, pageAvailable } from "./shell/browser.ts"
@@ -69,6 +69,7 @@ const flattenItem = (raw: unknown): Record<string, unknown> => {
 
 const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Record<string, unknown> => {
   if (kind === "deleted") return { deleted: items }
+  if (kind === "activity") return { activity: items }
   if (kind === "projects") {
     return {
       projects: items.map((entry) => {
@@ -154,6 +155,7 @@ export function listUrl(baseUrl: string, list: ListRef): string {
   switch (list.kind) {
     case "projects":
     case "deleted":
+    case "activity":
       params.set("org", list.org)
       break
     case "running":
@@ -199,6 +201,7 @@ const matchesInvalidation = (list: ListRef, topic: string): boolean => {
     const tool = topic.slice(5)
     if (list.kind === "projects") return tool.startsWith("projects_") || tool.startsWith("chat_")
     if (list.kind === "deleted") return tool === "projects_remove" || tool === "projects_restore"
+    if (list.kind === "activity") return tool.startsWith("projects_") || tool.startsWith("chat_") || tool.startsWith("approvals_")
     if (list.kind === "threads") return tool.startsWith("chat_")
     if (list.kind === "running") return tool.startsWith("chat_") || tool.startsWith("containers_") || tool.startsWith("swarm_")
     if (list.kind === "waiting") return tool.startsWith("chat_") || tool.startsWith("approvals_") || tool.startsWith("hosting_")
@@ -214,6 +217,7 @@ const matchesInvalidation = (list: ListRef, topic: string): boolean => {
         || (sub.startsWith(`project:${list.org}/${list.project}/`) && (sub.includes("/checks/") || sub.includes("/containers")))
     }
     if (list.kind === "waiting") return sub.includes("/chat/") || sub.includes("/approvals/")
+    if (list.kind === "activity") return false
     return sub.startsWith(`project:${list.org}/${list.project}/prd/`)
   }
   return false
@@ -245,7 +249,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
         let sseController: AbortController | undefined
         const url = listUrl(baseUrl, list)
         const trigger = try Queue.sliding<void>(1)
-        const projectList = list.kind === "projects" || list.kind === "deleted"
+        const projectList = list.kind === "projects" || list.kind === "deleted" || list.kind === "activity"
         const ready = () => !closed && (!projectList || pageAvailable())
         const unsubscribePage = projectList ? try Effect.orDie(Effect.try(() => observePageResume(() => Queue.offerUnsafe(trigger, undefined)))) : undefined
 
@@ -286,12 +290,15 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
             }
             const { payload } = response
             if (payload === undefined) break
-            if (list.kind === "deleted" && (!isRecord(payload) || payload.kind !== "deleted" || payload.org !== list.org || !Array.isArray(payload.items))) break
+            if (list.kind === "deleted" || list.kind === "activity") {
+              if (!isRecord(payload) || payload.kind !== list.kind || payload.org !== list.org || !Array.isArray(payload.items)) break
+              if (list.kind === "activity" && payload.items.some((row) => !isRecord(row) || row.org_id !== list.org)) break
+            }
             seq += 1
             try emit(normalizeListEnvelope(list.kind, payload, seq))
             return
           }
-          if (!closed && list.kind === "deleted") {
+          if (!closed && (list.kind === "deleted" || list.kind === "activity")) {
             seq += 1
             try emit({ seq, state: { unavailable: true } })
           }

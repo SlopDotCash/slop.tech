@@ -1,9 +1,9 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/review/index.md, "Story: Share a prototype with a client"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { Button, Spinner } from "@repo/ui"
-import type { OrgId } from "@vc/kit"
 import { Stream } from "effect"
 import { lazy, type ReactNode, Suspense, useReducer } from "react"
 import { loadHomeDraft } from "./attachments.ts"
+import { firstOpenWorkspace } from "./frames.vibe"
 import { Icon } from "./Icon.tsx"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
@@ -38,6 +38,24 @@ function WorkspaceLoading() {
   )
 }
 
+function WorkspaceHome({ runtime, viewer, kept, signin = false }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly kept: Kept; readonly signin?: boolean }) {
+  const ids = viewer.orgs.map(({ id }) => id)
+  const [revision, retry] = useReducer((prior: boolean) => !prior, false)
+  const choice = useLive(runtime, `home/${viewer.id}/${ids.join("/")}/${revision}`, () => Stream.fromEffect(firstOpenWorkspace(viewer.id, ids)))
+  if (choice.kind === "waiting") return <WorkspaceLoading />
+  if (choice.kind === "failed" || choice.value.kind === "unavailable") {
+    return <Bare><h1>Could not check your organizations.</h1><Button onClick={retry}>Try again</Button><Link to="/account/closed">Organization recovery</Link></Bare>
+  }
+  const org = choice.value.kind === "open" ? choice.value.org : undefined
+  if (signin) {
+    const home = org ? to.org(org) : ids.length ? "/account/closed" : "/start"
+    return <><WorkspaceLoading /><Settle runtime={runtime} id={`home${home}`} facts={() => Stream.make({ home })} /></>
+  }
+  if (!org) return <Bare><Closed runtime={runtime} viewer={viewer} /></Bare>
+  const selected = { ...viewer, orgs: [...viewer.orgs.filter((item) => item.id === org), ...viewer.orgs.filter((item) => item.id !== org)] }
+  return <PublicLayout place="home" signinMode={null} viewer={selected}><Home runtime={runtime} viewer={selected} kept={kept} /></PublicLayout>
+}
+
 function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly kept: Kept }) {
   if (isConsentRoute(route)) return <Consent key={`${viewer?.id}/${route.query}`} runtime={runtime} viewer={viewer} query={route.query} />
   const codes = [...route.query.getAll("user_code"), ...route.query.getAll("code")]
@@ -53,25 +71,20 @@ function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRun
       <div className="mx-auto flex max-w-sm flex-col gap-6 pt-2 sm:pt-12">
         <h1 className="text-2xl font-semibold tracking-tight">Accept invitation</h1>
         <InviteBanner
+          key={`${viewer.id}/${invite}`}
           runtime={runtime}
           inviteId={invite}
           viewer={viewer}
-          onAccepted={(orgId) => navigate(to.org(orgId as OrgId), { replace: true })}
+          onAccepted={(orgId) => navigate(to.org(orgId), { replace: true })}
         />
       </div>
     )
   }
-  if (viewer) {
-    const home = to.home(viewer)
-    return (
-      <>
-        <WorkspaceLoading />
-        <Settle runtime={runtime} id={`home${home}`} facts={() => Stream.make({ home })} />
-      </>
-    )
-  }
+  if (viewer) return <WorkspaceHome runtime={runtime} viewer={viewer} kept={kept} signin />
   const mode = modeOf(route)
-  const entered = (who: Viewer) => navigate(mode === "join" && !invite ? "/start" : to.home(who), { replace: true, kept })
+  const entered = () => {
+    if (!invite && mode === "join") navigate("/start", { replace: true, kept })
+  }
   return <SignIn runtime={runtime} mode={mode} kept={kept} invite={invite} onEntered={entered} />
 }
 
@@ -115,7 +128,7 @@ const Workspace = lazy(() => import("./Workspace.tsx").catch(() => ({ default: W
 
 function BarePage({ runtime, viewer, route, signIn }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly signIn: ReactNode }) {
   if (route.place === "closed") {
-    return <Bare>{viewer ? <Closed runtime={runtime} viewer={viewer} closedOrg={(route.query.get("org") as OrgId | null) ?? undefined} /> : signIn}</Bare>
+    return <Bare>{viewer ? <Closed runtime={runtime} viewer={viewer} closedOrg={route.query.get("org") ?? undefined} /> : signIn}</Bare>
   }
   if (route.place === "review") {
     return <Bare><ReviewScreen runtime={runtime} link={route.params.link ?? ""} /></Bare>
@@ -129,7 +142,7 @@ function BarePage({ runtime, viewer, route, signIn }: { readonly runtime: AppRun
 function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly here: Here }) {
   const route = here.route
   if (route === undefined) return <PublicLayout place="home" signinMode={null} viewer={viewer}><NotFound viewer={viewer} /></PublicLayout>
-  const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} invite={route.query.get("invite")} returnTo={shipWeb(route)} onEntered={() => undefined} />
+  const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} returnTo={shipWeb(route)} onEntered={() => undefined} />
   if (route.shell === "bare") return <BarePage runtime={runtime} viewer={viewer} route={route} signIn={signIn} />
   const inOnboarding = viewer !== undefined && (
     route.place === "start" ||
@@ -138,10 +151,11 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
   if (inOnboarding) {
     return (
       <PublicLayout place="start" signinMode={null} viewer={viewer}>
-        <Start runtime={runtime} viewer={viewer} agent={route.query.get("agent")} step={route.query.get("step")} kept={here.kept} />
+        <Start runtime={runtime} viewer={viewer} agent={route.query.get("agent")} step={route.query.get("step")} org={route.query.get("org")} kept={here.kept} />
       </PublicLayout>
     )
   }
+  if (route.place === "home" && viewer) return <WorkspaceHome runtime={runtime} viewer={viewer} kept={here.kept} />
   if (route.shell !== "public" && viewer) return (
     <Suspense fallback={<Bare><WorkspaceLoading /></Bare>}>
       <Workspace runtime={runtime} viewer={viewer} route={route} here={here} />

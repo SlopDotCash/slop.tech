@@ -2,7 +2,7 @@
 import type { Acting, BoundTool, CellRef, Evidence, InstanceKey, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
 import { Clock, cellName, verifiedFrom } from "@vc/kit"
 import type { Permission } from "../gen/identity.effect.vibe"
-import { Schemas, may, parseState, seated } from "../gen/identity.effect.vibe"
+import { Schemas, may, openWhileSuspended, parseState, seated } from "../gen/identity.effect.vibe"
 import { Cells, type MemberRole } from "./cells.vibe"
 
 export service Credentials {
@@ -111,8 +111,7 @@ function permittedRole(role: MemberRole, ceiling: MemberRole): MemberRole | unde
   return undefined
 }
 
-effect function roleOf(org: OrgId, person: PersonId) {
-  const cells = try Cells
+export effect function roleOf(cells: Pick<Cells.Shape, "read" | "membershipCeiling">, org: OrgId, person: PersonId) {
   const frame = try cells.read({ kind: "org", org }, identityArea, person as unknown as InstanceKey, edgeViewer)
   const role = parseState(frame?.state)?.watched
   if (role === undefined || !seated(role)) return undefined
@@ -130,7 +129,7 @@ effect function member(principal: Verified, cell: CellRef, person: PersonId): Ac
   if (cell.kind === "cache" && cell.scope === "public") return { principal }
   const org = orgOf(cell)
   if (org === undefined) throw new OutsideTenant({ cell: cellName(cell) })
-  const role = try roleOf(org, person)
+  const role = try roleOf(try Cells, org, person)
   if (role === undefined) throw new OutsideTenant({ cell: cellName(cell) })
   return { principal, org, role }
 }
@@ -182,10 +181,27 @@ effect function staffActing(principal: Verified, cell: CellRef, person: PersonId
   return { principal, org, role: "Staff" }
 }
 
+export effect function organizationState(cells: Cells.Shape, org: OrgId) {
+  const frame = try cells.read({ kind: "org", org }, identityArea, "" as InstanceKey, edgeViewer)
+  return parseState(frame?.state)
+}
+
+function duringSuspension(mode: AccessMode, area: string | undefined) {
+  if (mode === "read") {
+    if (area === "git") return openWhileSuspended("Clone")
+    if (area === "lists:activity") return openWhileSuspended("ReadRecord")
+    if (area === "billing_readInvoices") return openWhileSuspended("SeeInvoices")
+    return (area === "billing" || area === "billing_readWallet") && openWhileSuspended("SeeUsage")
+  }
+  if (area === "identity_exportRecord") return openWhileSuspended("ReadRecord")
+  return (area === "billing_topUp" || area === "billing_refund" || area === "billing_replaceCard" ||
+    area === "billing_chooseAutoTopUp") && openWhileSuspended("ManageCards")
+}
+
 export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMode = "write", area?: string, staffAction = false): Acting!OutsideTenant!Cells {
   const principal = verifiedFrom(evidence)
   const outside = fail(new OutsideTenant({ cell: cellName(cell) }))
-  return try match (principal) {
+  const viewer = try match (principal) {
     when { kind: "person", let person }: member(principal, cell, person);
     when { kind: "agent", let person }: member(principal, cell, person);
     when { kind: "run" }: runReaches(principal, cell) ? succeed({ principal, org: principal.org } satisfies Acting) : outside;
@@ -193,6 +209,16 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
     when { kind: "staff", let person }: staffActing(principal, cell, person, mode, area, staffAction);
     when { kind: "service" }: outside;
   }
+  const org = orgOf(cell)
+  const recovery = cell.kind === "org" && (area === "identity_restore" || (mode === "read" && area === identityArea))
+  if (org && principal.kind !== "staff" && !recovery) {
+    const cells = try Cells
+    if (cells.membershipCeiling !== undefined) {
+      const state = try organizationState(cells, org)
+      if (!state || state.phase !== "Active" || (state.suspended && !duringSuspension(mode, area))) return try outside
+    }
+  }
+  return viewer
 }
 
 export function permits(who: Acting, needs: string, mode: AccessMode = "write"): boolean {

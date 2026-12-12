@@ -1,0 +1,82 @@
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"
+import type { OrgId } from "@vc/kit"
+import type { Role } from "../../shell/may.ts"
+
+const WireRole = Schema.Literals(["owner", "admin", "developer", "billing"])
+export const roleOf = { owner: "Owner", admin: "Admin", developer: "Developer", billing: "Billing" } as const satisfies Record<typeof WireRole.Type, Role>
+
+const Membership = Schema.Struct({
+  id: Schema.NonEmptyString.pipe(Schema.brand("MemberId")),
+  organizationId: Schema.NonEmptyString,
+  userId: Schema.NonEmptyString,
+  role: WireRole,
+})
+const Member = Schema.Struct({
+  ...Membership.fields,
+  user: Schema.Struct({ id: Schema.NonEmptyString, name: Schema.String, email: Schema.NonEmptyString }),
+})
+const Invitation = Schema.Struct({
+  id: Schema.NonEmptyString.pipe(Schema.brand("InvitationId")),
+  organizationId: Schema.NonEmptyString,
+  email: Schema.NonEmptyString,
+  role: WireRole,
+  status: Schema.Literals(["pending", "accepted", "rejected", "canceled"]),
+  expiresAt: Schema.String.check(Schema.makeFilter((value) => Number.isFinite(Date.parse(value)))),
+})
+const Review = Schema.Struct({ ...Invitation.fields, organizationName: Schema.NonEmptyString, inviterEmail: Schema.NonEmptyString })
+
+export const decodeMembers = Schema.decodeUnknownOption(Schema.Struct({ members: Schema.Array(Member), total: Schema.Int }))
+export const decodeInvitations = Schema.decodeUnknownOption(Schema.Array(Invitation))
+export const decodeReview = Schema.decodeUnknownOption(Review)
+export const decodeAcceptance = Schema.decodeUnknownOption(Schema.Struct({ invitation: Invitation, member: Membership }))
+
+export type InviteReview = typeof Review.Type
+export type TeamMember = typeof Member.Type
+export type TeamRow = TeamMember | (typeof Invitation.Type & { readonly expiresDays: number })
+export type TeamChange =
+  | { readonly kind: "invite"; readonly email: string; readonly role: Role }
+  | { readonly kind: "cancel"; readonly invitationId: typeof Invitation.Type.id }
+  | { readonly kind: "role"; readonly memberId: TeamMember["id"]; readonly role: Role }
+  | { readonly kind: "remove"; readonly memberId: TeamMember["id"] }
+  | { readonly kind: "rename"; readonly name: string }
+
+schema Removed { member: Membership }
+schema Renamed { id: string; name: string }
+
+export function teamRequest(organizationId: OrgId, change: TeamChange) {
+  switch (change.kind) {
+    case "invite":
+      return {
+        path: "invite-member",
+        body: { organizationId, email: change.email, role: change.role.toLowerCase() },
+        confirms: (raw: unknown) => Schema.is(Invitation)(raw) && raw.organizationId === organizationId &&
+          raw.status === "pending" && raw.email.toLowerCase() === change.email.toLowerCase() && roleOf[raw.role] === change.role,
+      }
+    case "cancel":
+      return {
+        path: "cancel-invitation",
+        body: { invitationId: change.invitationId },
+        confirms: (raw: unknown) => Schema.is(Invitation)(raw) && raw.organizationId === organizationId &&
+          raw.id === change.invitationId && raw.status === "canceled",
+      }
+    case "role":
+      return {
+        path: "update-member-role",
+        body: { organizationId, memberId: change.memberId, role: change.role.toLowerCase() },
+        confirms: (raw: unknown) => Schema.is(Membership)(raw) && raw.organizationId === organizationId &&
+          raw.id === change.memberId && roleOf[raw.role] === change.role,
+      }
+    case "remove":
+      return {
+        path: "remove-member",
+        body: { organizationId, memberIdOrEmail: change.memberId },
+        confirms: (raw: unknown) => Schema.is(Removed)(raw) && raw.member.organizationId === organizationId && raw.member.id === change.memberId,
+      }
+    case "rename":
+      return {
+        path: "update",
+        body: { organizationId, data: { name: change.name } },
+        confirms: (raw: unknown) => Schema.is(Renamed)(raw) && raw.id === organizationId && raw.name === change.name,
+      }
+  }
+}

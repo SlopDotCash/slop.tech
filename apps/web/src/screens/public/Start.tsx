@@ -13,6 +13,7 @@ import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { type Kept, navigate } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
+import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { createOrganization, type OrgLink, type Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
@@ -57,16 +58,23 @@ function FirstOrganization({ runtime, viewer, kept, onCreated }: FirstOrganizati
       inputRef.current?.focus()
       return
     }
+    const prefix = slugify(trimmed).slice(0, 23).replace(/-+$/, "") || "org"
+    const slug = `${prefix}-${suffix}`
+    if (viewer.orgs.some((item) => item.slug === slug)) {
+      setError("An organization with that address already exists. Try another name.")
+      return
+    }
     setBusy(true)
     setError(undefined)
-    navigate("/start?step=project", { replace: true, kept })
-    const prefix = slugify(trimmed).slice(0, 23).replace(/-+$/, "") || "org"
-    const outcome = await attempt(runtime, createOrganization({ name: trimmed, slug: `${prefix}-${suffix}` }))
+    const first = viewer.orgs.length === 0
+    if (first) navigate("/start?step=project", { replace: true, kept })
+    const outcome = await attempt(runtime, createOrganization({ name: trimmed, slug }))
     if (outcome.kind === "failed") {
       setBusy(false)
       setError(outcome.error?.reason ?? "Could not create your organization.")
       return
     }
+    if (!first) navigate(href("/start", {}, { step: "project", org: outcome.value.id }), { replace: true, kept })
     await onCreated(outcome.value)
   }
 
@@ -277,10 +285,11 @@ interface StartProps {
   readonly viewer: Viewer
   readonly agent: string | null
   readonly step?: string | null
+  readonly org?: string | null
   readonly kept: Kept
 }
 
-export function Start({ runtime, viewer, agent, step, kept }: StartProps) {
+export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
   const [picked, setPicked] = useState<Vendor | undefined>(undefined)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -295,7 +304,7 @@ export function Start({ runtime, viewer, agent, step, kept }: StartProps) {
   }
   const vendor = picked ?? (isVendor(agent) ? agent : named(promptText) ?? "claude")
   const or = vendors[vendor].or
-  const homeOrg = viewer.orgs[0]
+  const homeOrg = step === "organization" ? undefined : org ? viewer.orgs.find((item) => item.id === org) : viewer.orgs[0]
   const canStartInBrowser = homeOrg !== undefined && (Boolean(promptText?.trim()) || attachments.length > 0)
 
   const launchFromPrompt = async (org: OrgLink) => {

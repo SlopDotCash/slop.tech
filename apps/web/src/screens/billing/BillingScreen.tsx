@@ -23,7 +23,7 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { minimumTopUp } from "@vc/billing"
+import { includedPerBuilder, minimumTopUp, planFee } from "@vc/billing"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
@@ -408,7 +408,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
   const capBadge = capAlertOf(spentCents, capCents)
   const active = walletActive(meter)
   const canTopUp = active && may(role, "topUp")
-  const canCaps = active && may(role, "caps")
+  const canCaps = active && !where.orgFrame?.suspended && may(role, "caps")
 
   return (
     <div key={where.org} className="mx-auto flex w-full max-w-6xl flex-col gap-6">
@@ -492,6 +492,22 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           {canCaps ? <DealKey where={where} /> : null}
         </Card>
       </div>
+      {meter.builders !== undefined && meter.builders > 0 && active ? (
+        <Card className="gap-3">
+          <CardTitle>Builder plan</CardTitle>
+          <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
+            <dt>Builders on the team</dt><dd className="text-right">{meter.builders}</dd>
+            {meter.paidFor === undefined ? null : <><dt>Seats paid for this term</dt><dd className="text-right">{meter.paidFor}</dd></>}
+            {meter.billers ? <><dt>Free Billing members</dt><dd className="text-right">{meter.billers}</dd></> : null}
+            <dt>Monthly price if all builders subscribe</dt><dd className="text-right">{usd(planFee(meter.builders))}</dd>
+            <dt>Monthly credit if all builders subscribe</dt><dd className="text-right">{usd(includedPerBuilder * meter.builders)}</dd>
+          </dl>
+          <p className="text-sm text-muted-foreground">
+            {meter.paidFor ? "An Owner or Billing member must approve the prorated price and credit for each new builder. Generation starts once payment clears." :
+              "This is an estimate. Paid enrollment is not open yet. Adding members or topping up the wallet won’t start a subscription."}
+          </p>
+        </Card>
+      ) : null}
       <UsageCard meter={meter} />
       <ProjectCapsAndInvoices projectCaps={meter.projectCaps} invoices={meter.invoices} />
     </div>

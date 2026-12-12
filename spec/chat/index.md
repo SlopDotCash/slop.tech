@@ -592,6 +592,24 @@ pure def stepFailingChecksPutAnAgentToWork(before: Thread, after: Thread): bool 
   ((before.checksFailed and after.stage == Working) implies after.agents == 1)
 ```
 
+### An automatic repair uses the builder who submitted the failed revision and stops after three attempts
+
+Keep the submitter with the revision the agent handed in, including across a
+restart or a wait for a free place. A result never supplies a replacement
+identity. Before generating or pushing a repair, check the submitter still
+has builder access and the project can run. Missing or revoked access leaves
+the thread waiting for a builder. Each new instruction starts a fresh budget.
+
+```quint
+pure val automaticRepairLimit = 3
+
+pure def mayAttemptRepair(attempt: int, hasSubmitter: bool): bool =
+  hasSubmitter and attempt > 0 and attempt <= automaticRepairLimit
+
+pure def lawAutomaticRepairsAreBoundedAndAttributed(attempt: int, hasSubmitter: bool): bool =
+  mayAttemptRepair(attempt, hasSubmitter) iff (hasSubmitter and 1 <= attempt and attempt <= 3)
+```
+
 ### A thread marked Checks failed stays ready for review until its project has a free place, then goes back to work
 
 The platform's checks send it back once a place is free, the project is

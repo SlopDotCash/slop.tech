@@ -1,14 +1,18 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/handoff/index.md, "Story: Connect the agent I already use"
-import { Alert, Button, Input } from "@repo/ui"
+import { Alert, Button, Input, Spinner } from "@repo/ui"
+import type { OrgId } from "@vc/kit"
+import { Stream } from "effect"
 import { useState } from "react"
 import { loadHomeDraft } from "../../attachments.ts"
 import { Icon } from "../../Icon.tsx"
+import { useLive } from "../../live.ts"
 import type { Kept } from "../../location.ts"
 import { dollars } from "../../money.ts"
 import { attempt } from "../../run.ts"
-import { acceptInvite, type Door, type Provider, signIn, type SignInReturn, type Viewer } from "../../session.vibe"
+import { acceptInvite, type Door, type Provider, reviewInvite, signIn, type SignInReturn, signOut, type Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
-import { trial } from "./catalog.ts"
+import { roleOf } from "../team/team.vibe"
+import { builderApproval, trial } from "./catalog.ts"
 import { Said } from "./Said.tsx"
 
 export type Mode = "in" | "join"
@@ -114,43 +118,55 @@ export function TrialFacts() {
 interface InviteBannerProps {
   readonly runtime: AppRuntime
   readonly inviteId: string
-  readonly viewer?: Viewer
-  readonly onAccepted: (orgId: string) => void
+  readonly viewer: Viewer
+  readonly onAccepted: (orgId: OrgId) => void
 }
 
 export function InviteBanner({ runtime, inviteId, viewer, onAccepted }: InviteBannerProps) {
+  const review = useLive(runtime, `invitation/${viewer.id}/${inviteId}`, () => Stream.fromEffect(reviewInvite(inviteId)))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const recovered = error && review.kind === "value" ? viewer.orgs.find((org) => org.id === review.value.organizationId) : undefined
 
-  const accept = async () => {
+  const accept = async (button: HTMLButtonElement) => {
+    if (busy || review.kind !== "value") return
     setBusy(true)
     setError(undefined)
-    const outcome = await attempt(runtime, acceptInvite(inviteId))
+    const outcome = await attempt(runtime, acceptInvite(review.value))
     setBusy(false)
     if (outcome.kind === "failed") {
       setError(outcome.error?.reason ?? "Could not accept invitation.")
       return
     }
-    onAccepted(outcome.value.orgId)
+    if (button.isConnected) onAccepted(outcome.value.orgId)
+  }
+
+  const switchAccount = async () => {
+    setBusy(true)
+    const outcome = await attempt(runtime, signOut())
+    if (outcome.kind === "failed") setError(outcome.error?.reason ?? "Could not sign out.")
+    setBusy(false)
   }
 
   return (
-    <div className="flex flex-col gap-2">
-      <Alert variant="info">
-        <div className="flex flex-col gap-2">
-          <span>You have been invited to join an organization on slop.tech.</span>
-          {viewer ? (
-            <div>
-              <Button size="sm" disabled={busy} loading={busy} onClick={() => void accept()}>
-                Accept invite
-              </Button>
-            </div>
-          ) : (
-            <span className="text-xs text-muted-foreground">Sign in below to accept your invitation.</span>
-          )}
-        </div>
-      </Alert>
-      {error ? <Alert variant="destructive">{error}</Alert> : null}
+    <div className="flex flex-col gap-4">
+      <p className="break-words text-sm">Signed in as <strong>{viewer.email}</strong>.</p>
+      {recovered ? (
+        <>
+          <p>Your account already has access to <strong><bdi>{recovered.name}</bdi></strong>.</p>
+          <Button disabled={busy} onClick={() => onAccepted(recovered.id)}>Open {recovered.name}</Button>
+        </>
+      ) : review.kind === "waiting" ? <Spinner aria-label="Checking invitation" /> : review.kind === "failed" ? (
+        <Alert variant="destructive">{review.error?.reason ?? "Could not check this invitation."}</Alert>
+      ) : (
+        <>
+          <p className="break-words">{review.value.inviterEmail} invited you to join <strong><bdi>{review.value.organizationName}</bdi></strong> as {roleOf[review.value.role]}.</p>
+          {review.value.role !== "billing" ? <p className="text-sm text-muted-foreground">{builderApproval}</p> : null}
+          <Button disabled={busy} onClick={(event) => void accept(event.currentTarget)}>Accept invite</Button>
+        </>
+      )}
+      {error && !recovered ? <Alert variant="destructive">{error}</Alert> : null}
+      <Button variant="outline" disabled={busy} onClick={() => void switchAccount()}>Sign out</Button>
     </div>
   )
 }
@@ -162,18 +178,6 @@ interface SignInProps extends Omit<DoorsProps, "passkey" | "resumeDraft"> {
 
 export function SignIn({ runtime, mode, kept, invite, returnTo, onEntered }: SignInProps) {
   const join = mode === "join"
-  const [inviteError, setInviteError] = useState<string | undefined>(undefined)
-
-  const handleEntered = async (who: Viewer) => {
-    if (invite) {
-      const outcome = await attempt(runtime, acceptInvite(invite))
-      if (outcome.kind === "failed") {
-        setInviteError(outcome.error?.reason ?? "Could not accept invitation.")
-        return
-      }
-    }
-    onEntered(who)
-  }
 
   const storedDraft = loadHomeDraft()
   const promptText = kept.prompt ?? (storedDraft.prompt || undefined)
@@ -182,18 +186,18 @@ export function SignIn({ runtime, mode, kept, invite, returnTo, onEntered }: Sig
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
       <h1 className="text-2xl font-semibold tracking-tight">{invite ? "Accept invitation" : join ? "Start free" : "Sign in"}</h1>
-      {invite ? <InviteBanner runtime={runtime} inviteId={invite} onAccepted={() => undefined} /> : null}
-      {inviteError ? <Alert variant="destructive">{inviteError}</Alert> : null}
-      <Said text={promptText} attachments={promptAttachments} />
+      {invite ? (
+        <Alert variant="info">You have been invited to join an organization on slop.tech. Sign in with the email address that received the invitation to review it.</Alert>
+      ) : <Said text={promptText} attachments={promptAttachments} />}
       {join && !invite ? <TrialFacts /> : null}
       <Doors
-        key={mode}
+        key={invite || mode}
         runtime={runtime}
         mode={mode}
         passkey={!join || Boolean(invite)}
         resumeDraft={join && !invite && (Boolean(promptText) || promptAttachments.length > 0)}
-        returnTo={returnTo}
-        onEntered={(who) => void handleEntered(who)}
+        returnTo={invite ? `/signin?invite=${encodeURIComponent(invite)}` : returnTo}
+        onEntered={onEntered}
       />
     </div>
   )

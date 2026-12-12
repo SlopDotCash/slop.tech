@@ -1,7 +1,7 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
-import { Layer, ManagedRuntime } from "effect"
+import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeAll, vi } from "vitest"
@@ -15,6 +15,8 @@ declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+const decodeRequestBody = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 const mounted: Array<() => Promise<void>> = []
 
@@ -53,11 +55,18 @@ interface ServerOptions {
 function makeServer(options: ServerOptions = {}) {
   const role = options.role ?? "Owner"
   const staff = options.staff ?? true
-  const signedIn = options.signedIn ?? true
+  let signedIn = options.signedIn ?? true
+  const userId = "mara"
+  const createdAt = new Date().toISOString()
+  const passkeys = [{ id: "pk1", name: "MacBook Touch ID", userId, createdAt }]
+  const sessions = ["MacBook Pro · Chrome", "iPhone · slop.tech", "Windows · Firefox"].map((userAgent, i) => ({
+    id: `s${i}`, token: `device-${i}`, userId, userAgent, updatedAt: createdAt,
+  }))
+  let passkeyAt = Date.now() - 12 * 60_000
   const toolCalls: Array<{ readonly tool: string; readonly input: unknown }> = []
 
   const scenes: Record<string, unknown> = {
-    "org:tidewater/identity/mara": { name: "Tidewater Studio", role },
+    "org:tidewater/identity/mara": { name: "Tidewater Studio", role, phase: "Active", suspended: false, daysDeleted: 0 },
     "org:tidewater/billing/": { spentCents: 4200, capCents: 20000, month: "December" },
     "project:tidewater/harbor/prd/": {
       sections: [
@@ -166,15 +175,6 @@ function makeServer(options: ServerOptions = {}) {
       projects: [{ id: "harbor", name: "Harbor Booking", account: "a1" }],
     },
     "org:tidewater/approvals/mara": {
-      passkeys: [
-        { id: "pk1", name: "MacBook Touch ID", addedMinutesAgo: 4000 },
-        { id: "pk2", name: "YubiKey 5", addedMinutesAgo: 1000 },
-      ],
-      passkeyPresentedMinutesAgo: 12,
-      sessions: [
-        { id: "s1", device: "MacBook Pro", app: "Chrome", lastMinutes: 0, here: true },
-        { id: "s2", device: "iPhone", app: "slop.tech", lastMinutes: 35, here: false },
-      ],
       push: false,
       telegram: { paired: false, code: "K7M-4QD" },
       emailReplies: true,
@@ -206,16 +206,59 @@ function makeServer(options: ServerOptions = {}) {
 
     if (path === "/auth/get-session") {
       if (!signedIn) return jsonResponse({ error: "unauthorized" }, 401)
-      return jsonResponse({ user: { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff } })
+      return jsonResponse({ session: { id: "s0", passkeyAt }, user: { id: userId, name: "Mara Okafor", email: "mara@tidewater.example", staff } })
     }
     if (path === "/auth/organization/list") {
       if (!signedIn) return jsonResponse([], 401)
       return jsonResponse([{ slug: "tidewater", name: "Tidewater Studio" }])
     }
 
+    if (path.startsWith("/auth/")) {
+      if (!signedIn || new Headers(init?.headers).get("x-slop-person") !== userId) return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
+      const body: Record<string, unknown> = typeof init?.body === "string" ? decodeRequestBody(init.body) : {}
+      if (path === "/auth/passkey/list-user-passkeys") return jsonResponse(passkeys)
+      if (path === "/auth/list-sessions") return jsonResponse(sessions)
+      if (path === "/auth/passkey/generate-authenticate-options") return jsonResponse({ challenge: "Y2hhbGxlbmdl", allowCredentials: [{ id: "cGsx" }] })
+      if (path === "/auth/passkey/verify-authentication" && body.response) {
+        passkeyAt = Date.now()
+        return jsonResponse({ user: { id: userId } })
+      }
+      if (path === "/auth/passkey/generate-register-options") return jsonResponse({
+        challenge: "Y2hhbGxlbmdl", rp: { name: "slop.tech" },
+        user: { id: "bWFyYQ", name: "mara@tidewater.example", displayName: "Mara" },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+      })
+      if (path === "/auth/passkey/verify-registration" && body.response) {
+        const key = { id: "pk2", name: "YubiKey 5", userId, createdAt }
+        passkeys.push(key)
+        return jsonResponse(key)
+      }
+      if (path === "/auth/passkey/delete-passkey" && passkeys.length > 1) {
+        const target = passkeys.findIndex((key) => key.id === body.id)
+        if (target < 0) return jsonResponse({}, 404)
+        passkeys.splice(target, 1)
+        return jsonResponse({ status: true })
+      }
+      if (path === "/auth/revoke-session") {
+        const target = sessions.findIndex((session) => session.token === body.token)
+        if (target <= 0) return jsonResponse({}, 404)
+        sessions.splice(target, 1)
+        return jsonResponse({ status: true })
+      }
+      if (path === "/auth/revoke-other-sessions") {
+        sessions.splice(1)
+        return jsonResponse({ status: true })
+      }
+      if (path === "/auth/sign-out") {
+        signedIn = false
+        sessions.splice(0, 1)
+        return jsonResponse({ success: true })
+      }
+    }
+
     if (path.startsWith("/api/v1/tools/")) {
       const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
-      const body: Record<string, unknown> = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {}
+      const body: Record<string, unknown> = typeof init?.body === "string" ? decodeRequestBody(init.body) : {}
       toolCalls.push({ tool, input: body })
 
       if (tool === "builds_readTarget") {
@@ -304,13 +347,19 @@ function makeServer(options: ServerOptions = {}) {
   }
 
   const fetcher: typeof globalThis.fetch = (input, init) => Promise.resolve(handleFetch(input, init))
-  return { fetcher, toolCalls }
+  return { fetcher, toolCalls, passkeys, sessions }
 }
 
 const mountApp = (to: string, options: ServerOptions = {}) => {
   const server = makeServer(options)
   const layer = Layer.mergeAll(
-    makeHttpSession({ baseUrl: "https://slop.example", fetch: server.fetcher }),
+    makeHttpSession({
+      baseUrl: "https://slop.example", fetch: server.fetcher,
+      createPasskey: () => Promise.resolve({
+        id: "pk2", rawId: "cGsy", type: "public-key", authenticatorAttachment: "platform",
+        response: { attestationObject: "dGVzdA", clientDataJSON: "dGVzdA", transports: ["internal"] },
+      }),
+    }),
     makeHttpTransport({ baseUrl: "https://slop.example", fetch: server.fetcher, initialBackoffMs: 10, maxBackoffMs: 20 }),
     makeHttpLists({ baseUrl: "https://slop.example", fetch: server.fetcher }),
   )
@@ -503,24 +552,6 @@ it(`Agents screen enforces Vendor Terms matrix, failover order, paired computers
 })
 
 it(`Account and Approve screens handle passkey freshness, notifications, approval policy, and WebAuthn step-up ceremony (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
-  const account = mountApp("/account/sign-in")
-  await account.shows("MacBook Touch ID")
-  await account.shows("presented in the last 5 minutes")
-  await account.shows("iPhone · slop.tech")
-
-  clickByText("Notifications")
-  await account.shows("Send this code to the slop.tech bot to pair.")
-  await account.shows("K7M-4QD")
-
-  clickByText("Approvals")
-  await account.shows("Production deploys")
-
-  clickByText("Appearance")
-  const themeSelect = document.querySelector<HTMLSelectElement>("#prefs-theme") ?? assert.fail("no theme select")
-  setSelect(themeSelect, "dark")
-  await vi.waitFor(() => assert.isTrue(document.documentElement.classList.contains("dark")))
-  await account.close()
-
   const originalCreds = navigator.credentials
   Object.defineProperty(navigator, "credentials", {
     configurable: true,
@@ -539,6 +570,43 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     },
   })
   try {
+    const account = mountApp("/account/sign-in")
+    await account.shows("MacBook Touch ID")
+    await account.shows("presented in the last 5 minutes")
+    await account.shows("iPhone · slop.tech")
+    const clickAction = async (label: string) => {
+      const action = await vi.waitFor(() => [...document.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === label && !button.disabled) ?? assert.fail(`No available action for ${label}`))
+      act(() => action.click())
+    }
+    clickByText("Verify with a passkey")
+    await account.shows("Add a passkey")
+    clickByText("Add a passkey")
+    await account.shows("YubiKey 5")
+    await clickAction("Remove passkey YubiKey 5")
+    clickByText("Remove passkey")
+    await vi.waitFor(() => assert.deepStrictEqual(account.server.passkeys.map((key) => key.id), ["pk1"]))
+    await clickAction("Sign out iPhone · slop.tech")
+    await vi.waitFor(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0", "s2"]))
+    await account.shows("Sign out other devices")
+    clickByText("Sign out other devices")
+    await vi.waitFor(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0"]))
+
+    clickByText("Notifications")
+    await account.shows("Send this code to the slop.tech bot to pair.")
+    await account.shows("K7M-4QD")
+
+    clickByText("Approvals")
+    await account.shows("Production deploys")
+
+    clickByText("Appearance")
+    const themeSelect = document.querySelector<HTMLSelectElement>("#prefs-theme") ?? assert.fail("no theme select")
+    setSelect(themeSelect, "dark")
+    await vi.waitFor(() => assert.isTrue(document.documentElement.classList.contains("dark")))
+    clickByText("Sign-in")
+    await clickAction("Sign out this device")
+    await vi.waitFor(() => assert.isEmpty(account.server.sessions))
+    await account.close()
+
     const approve = mountApp("/approve/ask-123")
     await approve.shows("Deploy v13 to production")
     await approve.shows("Harbor Booking")

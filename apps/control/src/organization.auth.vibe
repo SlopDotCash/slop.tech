@@ -1,13 +1,20 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"
+// spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Only an Owner closes or restores the organization"
 import { ids, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
-import type { Cells, MembershipCeiling } from "./cells.vibe"
+import { builds, parseState } from "../gen/identity.effect.vibe"
+import { memberRoles } from "./auth.vibe"
+import type { Cells, MemberRole, MembershipCeiling } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
+import { edgeViewer } from "./edge.auth.vibe"
 import { digest } from "./edge.web.ts"
+import { wholeOrg } from "./policies.vibe"
 
 export interface OrganizationBootstrap {
   readonly initialize: () => Promise<void>
   readonly reserve: (entry: { readonly founder: string; readonly slug: string; readonly email: string }) => Promise<OrgId>
   readonly reconcile: (entry: { readonly founder: string; readonly org?: OrgId }) => Promise<void>
+  readonly active: (organizationId: string, leaving?: boolean) => Promise<boolean>
+  readonly invitationWindow: (organizationId: string, invitationId?: string) => Promise<{ readonly closureRevision: number | null } | undefined>
+  readonly project: (organizationId: string) => Promise<void>
   readonly membershipCeiling: (entry: { readonly org: OrgId; readonly person: PersonId }) => Promise<MembershipCeiling>
 }
 
@@ -17,7 +24,66 @@ interface PendingOrganization {
   readonly email_key: string
 }
 
-export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shape, "command">): OrganizationBootstrap {
+const roles: ReadonlyMap<string, MemberRole> = new Map(Object.entries(memberRoles))
+const Closure = Schema.Struct({ kind: Schema.Literal("organizationClosure"), closureRevision: Schema.NullOr(Schema.Int) })
+
+const Membership = Schema.Struct({
+  person: Schema.NonEmptyString,
+  role: Schema.NullOr(Schema.String),
+  tenure: Schema.NullOr(Schema.NonEmptyString),
+  revision: Schema.Int,
+  pending: Schema.Literals([0, 1]),
+})
+
+async function rosterSnapshot(db: D1DatabaseLike, org: OrgId) {
+  const result = await db.prepare(`
+    SELECT change.person, member.role, change.tenure, change.pending,
+           (SELECT MAX(revision) FROM control_membership WHERE org_id = ?) AS revision
+    FROM control_membership AS change
+    JOIN control_organization_bootstrap AS boot ON boot.org_id = change.org_id AND boot.ready = 1
+    LEFT JOIN member ON member.organizationId = change.org_id AND member.userId = change.person
+    WHERE change.org_id = ? AND (change.pending = 1 OR member.id IS NOT NULL)
+    ORDER BY change.person
+  `).bind(org, org).all()
+  const rows = await Effect.runPromise(Schema.decodeUnknownEffect(Schema.Array(Membership))(result.results))
+  const revision = rows[0]?.revision
+  if (!revision) throw new Error("Organization roster is unavailable")
+  const members: Array<{ readonly person: string; readonly role: MemberRole; readonly tenure: string | null }> = []
+  const pending = new Map<string, MemberRole | "Removed">()
+  for (const row of rows) {
+    const role = row.role === null ? "Removed" : roles.get(row.role)
+    if (role === undefined || (row.tenure !== null) !== builds(role)) {
+      throw new Error("Invalid membership")
+    }
+    if (role !== "Removed") members.push({ person: row.person, role, tenure: row.tenure })
+    if (row.pending) pending.set(row.person, role)
+  }
+  if (!members.some((member) => member.role === "Owner")) throw new Error("Organization owner is missing")
+  return { revision, members, pending }
+}
+
+export async function builderRoster(db: D1DatabaseLike, org: OrgId) {
+  const { revision, members } = await rosterSnapshot(db, org)
+  return { revision, members }
+}
+
+function membershipTrigger(event: "INSERT" | "UPDATE" | "DELETE") {
+  const row = event === "DELETE" ? "OLD" : "NEW"
+  const tenure = event === "DELETE" ? "NULL" : `CASE WHEN NEW.role = 'billing' THEN NULL ELSE NEW.id END`
+  const next = event === "UPDATE" ? `CASE WHEN NEW.role = 'billing' THEN NULL
+    WHEN OLD.role = 'billing' THEN lower(hex(randomblob(16))) ELSE control_membership.tenure END` : "excluded.tenure"
+  return `CREATE TRIGGER IF NOT EXISTS control_member_${event} AFTER ${event} ON member
+    WHEN ${row}.organizationId GLOB 'org_*' ${event === "UPDATE" ? "AND NEW.role <> OLD.role" : ""}
+    BEGIN
+      SELECT RAISE(ABORT, 'An organization requires an owner')
+        WHERE NOT EXISTS (SELECT 1 FROM member WHERE organizationId = ${row}.organizationId AND role = 'owner');
+      INSERT INTO control_membership (org_id, person, tenure)
+        VALUES (${row}.organizationId, ${row}.userId, ${tenure})
+        ON CONFLICT (org_id, person) DO UPDATE SET revision = excluded.revision, pending = 1, tenure = ${next};
+    END`
+}
+
+export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shape, "command" | "read">): OrganizationBootstrap {
   let ready: Promise<void> | undefined
   const ensureTables = () => (ready ??= db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS control_organization_bootstrap (
@@ -29,13 +95,83 @@ export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shap
     )`),
     db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS control_canonical_member_pair
       ON member (organizationId, userId) WHERE organizationId GLOB 'org_*'`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_membership (
+      revision INTEGER PRIMARY KEY AUTOINCREMENT, org_id TEXT NOT NULL, person TEXT NOT NULL, tenure TEXT,
+      pending INTEGER NOT NULL DEFAULT 1, UNIQUE(org_id, person)
+    )`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS control_membership_pending ON control_membership (org_id, person) WHERE pending = 1`),
+    db.prepare(membershipTrigger("INSERT")),
+    db.prepare(membershipTrigger("UPDATE")),
+    db.prepare(membershipTrigger("DELETE")),
+    db.prepare(`INSERT INTO control_membership (org_id, person, tenure)
+      SELECT organizationId, userId, CASE WHEN role = 'billing' THEN NULL ELSE id END FROM member
+      WHERE organizationId GLOB 'org_*' AND NOT EXISTS (SELECT 1 FROM control_membership)`),
   ]).then(() => undefined).catch(async (error: unknown) => {
     ready = undefined
     throw error
   }))
 
+  const organization = async (organizationId: string) => {
+    const org = ids.parse("OrgId", organizationId)
+    if (!org) return
+    const ready = await db.prepare("SELECT 1 FROM control_organization_bootstrap WHERE org_id = ? AND ready = 1")
+      .bind(org).first()
+    if (ready) return Effect.runPromise(cells.read({ kind: "org", org }, "identity", wholeOrg, edgeViewer))
+  }
+  const active = async (organizationId: string, leaving = false) => {
+    const state = parseState((await organization(organizationId))?.state)
+    return state?.phase === "Active" && (leaving || !state.suspended)
+  }
+  const project = async (organizationId: string) => {
+    const org = ids.parse("OrgId", organizationId)
+    if (!org || !await active(org)) return
+    const { revision, members, pending } = await rosterSnapshot(db, org)
+    if (!pending.size) return
+    const counts = { Owner: 0, Admin: 0, Developer: 0, Billing: 0 }
+    for (const member of members) {
+      counts[member.role]++
+      if (member.role === "Owner") pending.set(member.person, member.role)
+    }
+    const deliver = async (type: string, key: string, body: unknown) => {
+      const id = `${type}/${org}/${revision}/${key}`
+      const result = await Effect.runPromise(cells.command({ kind: "org", org }, {
+        kind: "outside", type, key: key as InstanceKey, body, id, receipt: id,
+      }))
+      if (result.kind !== "ack") throw new Error("Organization membership could not be confirmed")
+    }
+    for (const [person, role] of pending) {
+      await deliver("identity.membershipConfirmed", person, {
+        revision, role, owners: counts.Owner, admins: counts.Admin, developers: counts.Developer, billers: counts.Billing,
+      })
+    }
+    await deliver("billing.rosterConfirmed", "", { revision, builders: members.length - counts.Billing, billers: counts.Billing })
+    await db.prepare("UPDATE control_membership SET pending = 0 WHERE org_id = ? AND pending = 1 AND revision <= ?")
+      .bind(org, revision).run()
+  }
   return {
     initialize: ensureTables,
+    active,
+    invitationWindow: async (organizationId, invitationId) => {
+      const frame = await organization(organizationId)
+      const state = parseState(frame?.state)
+      const closure = Schema.decodeUnknownOption(Closure)(frame?.rows?.[0])
+      if (!state || Option.isNone(closure)) return
+      const { closureRevision } = closure.value
+      if (closureRevision !== null) {
+        await db.prepare(`UPDATE invitation SET status = 'canceled'
+          WHERE organizationId = ? AND status = 'pending' AND (issuedAfterClosure IS NULL OR issuedAfterClosure < ?)`)
+          .bind(organizationId, closureRevision).run()
+      }
+      if (state.phase !== "Active" || state.suspended) return
+      if (invitationId !== undefined) {
+        const pending = await db.prepare(`SELECT 1 FROM invitation
+          WHERE organizationId = ? AND id = ? AND status = 'pending' AND issuedAfterClosure IS ?`)
+          .bind(organizationId, invitationId, closureRevision).first()
+        if (!pending) return
+      }
+      return { closureRevision }
+    },
+    project,
     reserve: async ({ founder, slug, email }) => {
       await ensureTables()
       const emailKey = await digest("organization-trial", email.trim().toLowerCase())
@@ -90,23 +226,31 @@ export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shap
         if (wallet.kind !== "ack") throw new Error("Organization wallet could not be initialized")
         await db.prepare("UPDATE control_organization_bootstrap SET ready = 1 WHERE org_id = ?").bind(id).run()
       }
+      const dirty = await db.prepare(`
+        SELECT DISTINCT change.org_id FROM control_membership AS change
+        JOIN control_organization_bootstrap AS boot ON boot.org_id = change.org_id AND boot.ready = 1
+        WHERE change.pending = 1 AND (change.person = ? OR EXISTS (
+          SELECT 1 FROM member WHERE organizationId = change.org_id AND userId = ?
+        ))
+      `).bind(founder, founder).all<{ readonly org_id: string }>()
+      for (const row of dirty.results) await project(row.org_id)
     },
     membershipCeiling: async ({ org, person }) => {
       await ensureTables()
-      const held = await db.prepare(`
-        SELECT CASE WHEN boot.ready = 1 THEN member.role END AS role
-        FROM control_organization_bootstrap AS boot
-        LEFT JOIN member ON member.organizationId = boot.org_id AND member.userId = ?
-        WHERE boot.org_id = ?
-      `).bind(person, org).first<{ readonly role: string | null }>()
-      if (held === null) return { kind: "unmanaged" }
-      switch (held.role) {
-        case "owner": return { kind: "member", role: "Owner" }
-        case "admin": return { kind: "member", role: "Admin" }
-        case "developer": return { kind: "member", role: "Developer" }
-        case "billing": return { kind: "member", role: "Billing" }
-        default: return { kind: "removed" }
-      }
+      return membershipCeiling(db, org, person)
     },
   }
+}
+
+export async function membershipCeiling(db: D1DatabaseLike, org: OrgId, person: PersonId): Promise<MembershipCeiling> {
+  const held = await db.prepare(`
+    SELECT CASE WHEN boot.ready = 1 AND account.emailVerified = 1 THEN member.role END AS role
+    FROM control_organization_bootstrap AS boot
+    LEFT JOIN member ON member.organizationId = boot.org_id AND member.userId = ?
+    LEFT JOIN user AS account ON account.id = member.userId
+    WHERE boot.org_id = ?
+  `).bind(person, org).first<{ readonly role: string | null }>()
+  if (held === null) return { kind: "unmanaged" }
+  const role = held.role && roles.get(held.role)
+  return role ? { kind: "member", role } : { kind: "removed" }
 }

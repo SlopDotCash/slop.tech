@@ -1,6 +1,6 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: See whether each rule holds"
 import {
-  CellStore, accept, bindTools, defineArea, emit, host, ids, wholeState,
+  CellStore, accept, bindTools, builderPerson, defineArea, emit, host, ids, wholeState,
 } from "@vc/kit"
 import type {
   CellRef, GenerationAdmission, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ThreadId, ToolError,
@@ -169,11 +169,13 @@ function sectionAt(input: { readonly org: string; readonly project: string; read
 }
 
 interface PrdDetail {
+  readonly person?: string
   readonly text?: SectionText
   readonly sent?: SentStory
 }
 
 schema StoryDraft {
+  person?: string
   storyId: number
   body: string
 }
@@ -181,15 +183,16 @@ schema StoryDraft {
 const prdJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Section, PrdProviders>> => [{
   name: "draftStory",
   when: (_accepted, event) => event.type === "sendToAgent",
-  prepare: ({ event, key }) => effect {
+  prepare: ({ event, key, detail }) => effect {
     if (event.type !== "sendToAgent") return { kind: "skip" as const }
     const { body } = try readSection(key)
-    return { kind: "run" as const, input: { storyId: event.id, body } satisfies StoryDraft }
+    const person = (detail as PrdDetail | undefined)?.person
+    return { kind: "run" as const, input: { storyId: event.id, body, person } satisfies StoryDraft }
   },
   perform: (key, _accepted, _idem, { input, cell }) => effect {
     if (!Schema.is(StoryDraft)(input)) throw { retryable: false }
     const providers = try PrdProviders
-    try admit(cell)
+    try admit(cell, input.person)
     try providers.draftStory(key, input.storyId, input.body)
     return []
   },
@@ -255,7 +258,7 @@ const prdTools = bindTools(
     },
     sendToAgent: {
       at: sectionAt,
-      run: (_acting, input, send) => effect {
+      run: (acting, input, send) => effect {
         const key = input.section as InstanceKey
         const current = try readSection(key)
         const thread = ids.parse("ThreadId", input.thread) ?? ids.make("ThreadId")
@@ -267,7 +270,7 @@ const prdTools = bindTools(
           title: current.title, body: current.body,
           handoffs: [sent, ...current.handoffs.filter((prior) => prior.id !== input.id && current.state.stories.includes(prior.id))],
         }
-        const { after } = try send(key, { type: "sendToAgent", id: input.id }, undefined, { text, sent } satisfies PrdDetail)
+        const { after } = try send(key, { type: "sendToAgent", id: input.id }, undefined, { text, sent, person: builderPerson(acting) } satisfies PrdDetail)
         return { ...sectionSnapshotOf(after as Section), thread }
       },
     },
@@ -317,7 +320,7 @@ schema CatchUpMsg {
 }
 
 const prdEmits = [
-  emit<Section, PrdDetail | undefined, { readonly thread: string; readonly section: string; readonly storyId: number; readonly prompt: string }>(
+  emit<Section, PrdDetail | undefined, { readonly thread: string; readonly section: string; readonly storyId: number; readonly prompt: string; readonly person?: string }>(
     Prd.emitPrdSendChat.instance,
     (_after, _before, detail, key) => {
       if (!detail?.sent || !detail.text) return undefined
@@ -326,6 +329,7 @@ const prdEmits = [
         thread,
         section: key,
         storyId: id,
+        person: detail.person,
         prompt: `Update story ${id} for “${detail.text.title}” to match this PRD section.\n\n${detail.text.body}`,
       }
     },

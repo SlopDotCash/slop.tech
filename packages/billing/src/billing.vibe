@@ -31,7 +31,6 @@ import {
   acceptIdentityDormancyNoticeBilling,
   acceptIdentityDormantCloseBilling,
   acceptIdentityPurgeRefundsBilling,
-  acceptIdentitySeatsToBilling,
   acceptProjectsRestoreBilling,
   apply,
   autoTopUpAmount,
@@ -530,7 +529,23 @@ const billingEmits = [
 ]
 
 schema EmptyWire {}
-schema SeatsWire { readonly builders: number; readonly billers: number }
+const Roster = Schema.Struct({
+  revision: Schema.Int.check(Schema.isGreaterThan(0)),
+  builders: Schema.Int.check(Schema.isGreaterThan(0)),
+  billers: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+})
+
+const rosterConfirmed: Listener<Event, Sender<Role>, undefined, typeof Roster.Type> = {
+  type: "billing.rosterConfirmed",
+  decode: Roster,
+  snapshotRevision: (roster) => roster.revision,
+  event: ({ builders, billers }) => [{
+    event: { type: "changeSeats" as const, builders, billers },
+    detail: undefined,
+  }],
+  sender: () => succeed(staffSender()),
+}
+
 const ChargeWire = {
   cost: Schema.Int.check(Schema.isGreaterThan(0)),
   inProject: Schema.optional(Schema.Boolean),
@@ -541,12 +556,6 @@ const billingAccepts = [
     acceptIdentityPurgeRefundsBilling.instance,
     EmptyWire,
     () => ({ event: { type: "refundAtPurge" as const }, detail: undefined }),
-    () => succeed(staffSender()),
-  ),
-  accept(
-    acceptIdentitySeatsToBilling.instance,
-    SeatsWire,
-    (msg) => ({ event: { type: "changeSeats" as const, builders: msg.builders, billers: msg.billers }, detail: undefined }),
     () => succeed(staffSender()),
   ),
   accept(
@@ -624,6 +633,7 @@ const cronGraceListener: Listener<Event, Sender<Role>, undefined, CronGraceMsg> 
 const StripeWalletRefundReceipt = Schema.Struct({ ...StripeRefundNotice.fields, observedAt: Schema.Int })
 
 const billingListens = [
+  rosterConfirmed,
   {
     type: "stripe.checkout.session.completed",
     decode: WalletCheckoutPayment,
