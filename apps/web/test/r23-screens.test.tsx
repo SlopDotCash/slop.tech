@@ -99,12 +99,11 @@ function makeServer(options: ServerOptions = {}) {
     "project:tidewater/harbor/hosting/ship": {
       web: {
         production: { version: "v12", url: "harbor.slop.example", state: "live" },
-        previews: [{ version: "v13", title: "Grace period refund", url: "tidewater--harbor--t13.preview.slop.tech", state: "ok" }],
+        previews: [{ version: "v13", title: "Grace period refund", url: `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"b".repeat(40)}/`, state: "ok" }],
         deploys: [
           { v: "v12", what: "Berth calendar", minutesAgo: 60, live: true },
           { v: "v11", what: "Initial launch", minutesAgo: 400 },
         ],
-        domains: [{ name: "book.tidewater.example", state: "wait", target: "apps.slop.example" }],
         restorePoints: [{ id: "rp1", label: "Before v12 migration", minutesAgo: 65 }],
         services: [
           { kind: "postgres", state: "off", monthCents: 1500 },
@@ -229,7 +228,9 @@ function makeServer(options: ServerOptions = {}) {
 
       if (tool === "hosting_readHosting") {
         return jsonResponse({ kind: "done", seq: 1, value: {
-          app: { production: 12, shipped: [11, 12], previews: { 1: { state: "Live" } } },
+          app: { production: 12, shipped: [11, 12], previews: { 1: { state: "Live" } }, domain: "AwaitingRecord", hostname: "book.tidewater.example", paused: false, stopped: false },
+          customDomainsAvailable: false,
+          customDomain: { hostname: "book.tidewater.example", status: "pending", records: [{ type: "CNAME", name: "book.tidewater.example", value: "apps.slop.example" }] },
           previewDays: 7,
           logRetentionDays: 90,
           quotes: {},
@@ -417,8 +418,13 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
 
 it(`Ship screen covers all 6 targets (Web, PWA, iOS, Android, macOS, Windows), domains, Railway quote, keys upload, and device sessions (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
   const web = mountApp("/tidewater/harbor/ship/web")
-  await web.shows("tidewater--harbor--t13.preview.slop.tech")
+  await web.shows("tenant.slop.tech")
+  assert.strictEqual(document.querySelector<HTMLAnchorElement>('a[href*="/_slop/preview/"]')?.href, `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"b".repeat(40)}/`)
+  assert.notInclude(document.body.textContent ?? "", "a".repeat(64))
   await web.shows("book.tidewater.example")
+  await web.shows("apps.slop.example")
+  assert.isNull(document.querySelector("#ship-domain"))
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Remove domain"))
   await web.shows("Before v12 migration")
   await web.shows("14,200")
   await web.shows("Production publishing is unavailable")

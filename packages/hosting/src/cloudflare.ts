@@ -336,7 +336,7 @@ export async function deleteWorkerSecret(
 export async function createCustomHostname(
   config: CloudflareConfig,
   hostname: string,
-  appKey: string,
+  appKey?: string,
 ): Promise<CustomHostnameResult> {
   const url = `${trimSlash(config.apiUrl)}/client/v4/zones/${encodeURIComponent(config.zoneId)}/custom_hostnames`;
   const requested = hostname.toLowerCase();
@@ -346,7 +346,7 @@ export async function createCustomHostname(
     body: JSON.stringify({
       hostname: requested,
       ssl: { method: "http", type: "dv" },
-      custom_metadata: { app: appKey },
+      ...(appKey ? { custom_metadata: { app: appKey } } : {}),
     }),
   });
   const result = Schema.decodeUnknownSync(CustomHostnameRecord)(
@@ -354,6 +354,38 @@ export async function createCustomHostname(
   );
   if (result.hostname.toLowerCase() !== requested) throw new Error("Cloudflare created a different custom hostname");
   return customHostnameResult(result);
+}
+
+const CustomHostnamePage = Schema.Struct({
+  success: Schema.Literal(true),
+  result: Schema.Array(CustomHostnameRecord),
+  result_info: Schema.Struct({
+    page: Schema.Int,
+    per_page: Schema.Int,
+    count: Schema.Int,
+    total_count: Schema.optional(Schema.Int),
+  }),
+});
+
+export async function listCustomHostnameIds(config: CloudflareConfig): Promise<readonly string[]> {
+  const url = `${trimSlash(config.apiUrl)}/client/v4/zones/${encodeURIComponent(config.zoneId)}/custom_hostnames`;
+  const ids = new Set<string>();
+  const pageSize = 50;
+  for (let page = 1; ; page++) {
+    const response = await fetch(`${url}?page=${page}&per_page=${pageSize}`, { headers: cfHeaders(config), redirect: "error" });
+    if (!response.ok) throw new Error("Cloudflare hostname usage unavailable");
+    const { result, result_info: info } = Schema.decodeUnknownSync(CustomHostnamePage)(await response.json());
+    if (info.page !== page || info.per_page !== pageSize || info.count !== result.length || result.length > pageSize) {
+      throw new Error("Invalid Cloudflare hostname page");
+    }
+    for (const item of result) ids.add(item.id);
+    if (ids.size !== (page - 1) * pageSize + result.length) throw new Error("Cloudflare hostname usage changed");
+    if (ids.size >= 100 || info.total_count === ids.size) return [...ids];
+    if (result.length < pageSize) {
+      if (info.total_count !== undefined) throw new Error("Incomplete Cloudflare hostname list");
+      return [...ids];
+    }
+  }
 }
 
 export async function checkCustomHostname(

@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/review/index.md, "Story: Share a prototype with a client"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { Button, EmptyState, Spinner } from "@repo/ui"
-import type { OrgId, ProjectId } from "@vc/kit"
+import { ids, type OrgId, type ProjectId } from "@vc/kit"
 import { Stream } from "effect"
 import { type ReactNode, useReducer } from "react"
 import { Icon } from "./Icon.tsx"
@@ -16,6 +16,7 @@ import { ChatScreen } from "./screens/chat/ChatScreen.tsx"
 import { DesignScreen } from "./screens/design/DesignScreen.tsx"
 import { PrdScreen } from "./screens/prd/PrdScreen.tsx"
 import { ProjectsScreen } from "./screens/projects/ProjectsScreen.tsx"
+import { DomainRegistration } from "./screens/ship/DomainRegistration.tsx"
 import { Closed } from "./screens/public/Closed.tsx"
 import { deviceCode } from "./screens/public/code.ts"
 import { Connect } from "./screens/public/Connect.tsx"
@@ -109,8 +110,26 @@ const orgFor = (route: Route, viewer: Viewer): OrgId | undefined =>
     ? viewer.orgs[0]?.id
     : viewer.orgs.find((org) => org.id === route.params.org || org.slug === route.params.org)?.id ?? (route.params.org as OrgId)
 
+function shipWeb(route: Route) {
+  const { org, project, target } = route.params
+  if (route.place !== "ship" || (target && target !== "web") || !org) return undefined
+  if (!ids.parse("OrgId", org) && !(org.length <= 40 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(org))) return undefined
+  const id = ids.parse("ProjectId", project)
+  return id ? { org, project: id } : undefined
+}
+
 function ScreenOf({ where }: { readonly where: Where }) {
   const place = where.route.place
+  if (where.orgFrame?.role === "Billing" && (place === "projects" || where.route.shell === "project")) {
+    const id = shipWeb(where.route)?.project
+    return <>
+      <div className="mx-auto mb-4 w-full max-w-6xl">
+        {id ? <DomainRegistration key={`registrar/${where.org}/${id}/${where.viewer.id}`} where={where} project={{ org: where.org, project: id }} />
+          : <p className="text-sm text-muted-foreground">Billing members manage payments for projects. Owners, Admins and Developers start them. To register a domain, ask a builder for the project’s Ship → Web link.</p>}
+      </div>
+      <BillingScreen where={where} />
+    </>
+  }
   if (place === "projects") return <ProjectsScreen where={where} />
   if (place === "chat") return <ChatScreen where={where} />
   if (place === "prd") return <PrdScreen where={where} />
@@ -145,7 +164,7 @@ function AppPage({ runtime, viewer, route, here }: { readonly runtime: AppRuntim
     <Shell key={org} runtime={runtime} viewer={viewer} route={route} org={org} href={here.href}>
       {(where) => (
         <>
-          {waits !== undefined && waits.fact !== "home" ? (
+          {where.orgFrame?.role !== "Billing" && waits !== undefined && waits.fact !== "home" ? (
             <Settle
               runtime={runtime}
               id={`${waits.fact}/${waits.org}/${waits.project}`}
@@ -175,7 +194,7 @@ function BarePage({ runtime, viewer, route, signIn }: { readonly runtime: AppRun
 function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly here: Here }) {
   const route = here.route
   if (route === undefined) return <PublicLayout place="home" signinMode={null} viewer={viewer}><NotFound viewer={viewer} /></PublicLayout>
-  const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} invite={route.query.get("invite")} onEntered={() => undefined} />
+  const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} invite={route.query.get("invite")} returnTo={shipWeb(route)} onEntered={() => undefined} />
   if (route.shell === "bare") return <BarePage runtime={runtime} viewer={viewer} route={route} signIn={signIn} />
   const inOnboarding = viewer !== undefined && (
     route.place === "start" ||

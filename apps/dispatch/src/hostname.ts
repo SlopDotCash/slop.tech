@@ -9,6 +9,11 @@ export const DEFAULT_DOMAINS: DispatchDomains = {
   prodDomain: "slop.tech",
 }
 
+/** @throws {never} */
+export function stagingAppPath(orgSlug: string, projectSlug: string): string {
+  return `/_slop/app/${orgSlug}--${projectSlug}/`
+}
+
 export type ParsedHost =
   | { readonly kind: "preview"; readonly orgSlug: string; readonly projectSlug: string; readonly threadId: string; readonly host: string }
   | { readonly kind: "production"; readonly orgSlug: string; readonly projectSlug: string; readonly host: string }
@@ -44,6 +49,15 @@ function normalizeHost(raw: string): { readonly ok: true; readonly host: string 
     if (!DNS_LABEL_RE.test(label)) return { ok: false, reason: "invalid_dns_label" }
   }
   return { ok: true, host: lower }
+}
+
+const reservedHosts = ["slop.tech", "slop.cash", "workers.dev", "localhost"]
+
+/** @throws {never} */
+export function isCustomerHostname(host: string): boolean {
+  const normalized = normalizeHost(host)
+  return normalized.ok && normalized.host === host && !/^\d+$/.test(host.slice(host.lastIndexOf(".") + 1)) &&
+    !reservedHosts.some((reserved) => host === reserved || host.endsWith(`.${reserved}`))
 }
 
 /** @throws {never} */

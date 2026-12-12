@@ -230,7 +230,8 @@ lemma ChargeKeepsTheWalletsRules(w: billing_Wallet, cost: int, inProject: bool)
   ensures billing_alwaysPausedAtTheCap(billing_charge(w, cost, billing__prices_Meter.Building, inProject))
   ensures billing_alwaysIncludedUsageWithinWhatWasPaidFor(billing_charge(w, cost, billing__prices_Meter.Building, inProject))
 {
-  var held := billing_funds(w);
+  var held := billing_heldFor(w, billing__prices_Meter.Building, inProject);
+  assert 0 <= held <= billing_funds(w);
   assert billing__prices_markup(cost, billing__prices_Meter.Building) >= 0;
   var line := billing__prices_billLine(cost, billing__prices_Meter.Building, held);
   var paid := line.provider + line.markup;
@@ -250,7 +251,8 @@ lemma MachineKeepsTheWalletsRules(w: billing_Wallet, carry: int, seconds: int)
   ensures billing_alwaysPausedAtTheCap(billing_chargeMachine(w, carry, seconds))
   ensures billing_alwaysIncludedUsageWithinWhatWasPaidFor(billing_chargeMachine(w, carry, seconds))
 {
-  var paid := billing__prices_atMost(billing__prices_machineDue(carry, seconds), billing_funds(w));
+  var due := billing__prices_atMost(billing__prices_machineDue(carry, seconds), billing_machineBudget(w));
+  var paid := billing__prices_atMost(due, billing_funds(w));
   assert 0 <= paid <= billing_funds(w);
   var trial := billing__prices_atMost(paid, w.trialCredit);
   assert 0 <= trial <= w.trialCredit;

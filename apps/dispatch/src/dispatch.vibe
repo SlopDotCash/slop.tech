@@ -48,7 +48,8 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   }
 
   const sink = meteringSinkFromEnv(env)
-  const path = requestPath(request)
+  const asset = "asset" in parsed ? parsed.asset : undefined
+  const path = asset ?? requestPath(request)
   const method = request.method.toUpperCase()
   const websocket = isWebSocketUpgrade(request)
   if (parsed.mode !== "shared" && (request.headers.has("upgrade") || (method !== "GET" && method !== "HEAD"))) {
@@ -74,12 +75,13 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     return refused
   }
 
-  const forwarded = parsed.mode === "tenant"
-    ? staticTenantRequest(request)
+  const isolated = parsed.mode === "tenant" || parsed.mode === "private"
+  const forwarded = isolated
+    ? staticTenantRequest(request, asset)
     : sanitizeForwardRequest(request, parsed.host, route.env, parsed.mode === "exact")
   const result = (effect {
     const upstream = try tryPromise(() => invokeUserWorker(env, route, forwarded))
-    const response = parsed.mode === "tenant" ? staticTenantResponse(upstream, parsed.host, route.revisionSha, method) : upstream
+    const response = isolated ? staticTenantResponse(upstream, parsed.host, route.revisionSha, method, parsed.mode === "private", "mount" in parsed ? parsed.mount : "") : upstream
     return { response, failed: false as const, logMessage: undefined as string | undefined }
   }) catch (error) => {
     const failure = classifyDispatchFailure(error)

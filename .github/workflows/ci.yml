@@ -40,7 +40,9 @@ jobs:
         with:
           path: .spec-cache/action-*.json.zst
           key: verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-${{ github.sha }}
-          restore-keys: verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-
+          restore-keys: |
+            verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-
+            verification-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm check --frozen
       - run: pnpm lint
       - run: pnpm test:deploy

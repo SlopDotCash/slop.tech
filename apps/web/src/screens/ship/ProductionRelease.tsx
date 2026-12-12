@@ -2,12 +2,11 @@
 import { Badge, Button, Card, useToast } from "@repo/ui"
 import { type AskId, ids, type IdemKey } from "@vc/kit"
 import { useState } from "react"
-import { useLive } from "../../live.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import type { Where } from "../../shell/where.ts"
 import { secureUrl } from "./frames.ts"
-import { releaseAsk, releaseCommand, type ReleaseAction, type ReleaseCandidate, type ReleaseProject, sameRelease, watchRelease } from "./release.vibe"
+import { releaseAsk, releaseCommand, type HostingRelease, type ReleaseAction, type ReleaseCandidate, type ReleaseProject, sameRelease } from "./release.vibe"
 
 interface ApprovalPrompt {
   readonly kind: "enroll" | "assert"
@@ -16,15 +15,15 @@ interface ApprovalPrompt {
   readonly idem: IdemKey
 }
 
-export function ProductionRelease({ where, project, canBuild, canApprove }: {
+export function ProductionRelease({ where, project, canBuild, canApprove, release, loading }: {
   readonly where: Where
   readonly project: ReleaseProject
   readonly canBuild: boolean
   readonly canApprove: boolean
+  readonly release?: HostingRelease
+  readonly loading: boolean
 }) {
   const { toast } = useToast()
-  const live = useLive(where.runtime, `production/${project.org}/${project.project}`, () => watchRelease(project))
-  const release = live.kind === "value" ? live.value : undefined
   const production = release?.production
   const url = secureUrl(production?.url)
   const offered = release?.candidate
@@ -78,10 +77,10 @@ export function ProductionRelease({ where, project, canBuild, canApprove }: {
     <Card aria-label="Production" className="gap-3">
       {production && url ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <a href={url.href} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-lg font-medium text-foreground">{url.host}</a>
+          <a href={url.href} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-lg font-medium text-foreground">{url.host}{url.pathname === "/" ? "" : url.pathname}</a>
           <Badge variant={production.status === "live" ? "success" : "danger"} dot>{production.status === "live" ? `v${production.version} live` : "Production stopped"}</Badge>
         </div>
-      ) : <span className="text-lg font-medium">{live.kind === "waiting" ? "Loading production" : release === undefined ? "Production publishing is unavailable" : "Not live yet"}</span>}
+      ) : <span className="text-lg font-medium">{loading ? "Loading production" : release === undefined ? "Production publishing is unavailable" : "Not live yet"}</span>}
       {candidate ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="break-all font-mono text-sm">v{candidate.version} · {candidate.sha}</span>

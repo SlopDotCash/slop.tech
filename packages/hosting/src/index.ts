@@ -14,7 +14,7 @@ export {
   previewUrlForCell,
   productionScriptName,
 } from "./hosting.vibe";
-export type { PreviewRouteTarget, PublicationCandidate, PublicationWork } from "./release.vibe";
+export type { DomainClaim, DomainService, PreviewRouteTarget, PublicationCandidate, PublicationWork } from "./release.vibe";
 export type { DeployPreviewOptions, HostingDeployInfo, HostingDetailRow, PreviewRecord } from "./hosting.vibe";
 export {
   checkCustomHostname,
@@ -24,6 +24,7 @@ export {
   deleteDispatchWorker,
   deleteWorkerSecret,
   ensureDispatchNamespace,
+  listCustomHostnameIds,
   putWorkerSecret,
   queryCloudflareObservability,
   rollbackDispatchWorker,

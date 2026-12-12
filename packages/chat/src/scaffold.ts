@@ -54,6 +54,8 @@ export type ThreadBuildPhase =
   | "done"
 
 export interface ThreadBuildState {
+  readonly runKey?: string
+  readonly mergeError?: string
   readonly phase: ThreadBuildPhase
   readonly currentStep: string
   readonly steps: ReadonlyArray<ThreadBuildStep>
@@ -164,22 +166,19 @@ export function chatSystemPrompt(mode: Mode): string {
     ].join(" ")
   }
   return [
-    "You are the VibeCloud project coordinator in Build mode.",
-    "Respond ONLY with a valid JSON object matching this exact schema:",
-    '{"summary":"concise summary of changes","question":"optional clarifying question if blocked","files":[{"path":"index.html","content":"..."}]}',
-    "Return a question with no files only if blocked. Otherwise omit question.",
-    "Generate complete, runnable web application files. Include a standalone index.html with inline styles and scripts for the isolated preview, and the project source. Keep the preview in sync with follow-up changes.",
-    "The preview is sandboxed. Use in-memory storage when browser storage is unavailable.",
-    "Use relative POSIX paths without leading slash or '..'. Include every created or modified file in full.",
-  ].join(" ")
+    "Build the requested interactive web app in Slop's React 19, strict TypeScript and Tailwind v4 project.",
+    'Return only valid JSON: {"summary":"what changed","files":[{"path":"src/App.tsx","content":"..."}]}. If blocked return {"question":"..."} without files.',
+    "Write the complete src/App.tsx. You may also write imported src/components/*.tsx and src/styles.css. Do not change the entry point, dependencies, tests, configuration or other infrastructure.",
+    'Use import type { AppProps } from "./Screen.tsx" and export default function App({ state, can, send }: AppProps).',
+    "The generated machine supplies state.count (initially 0) and state.items (initially empty, each has id:number, label:string, done:boolean).",
+    'Use send({type:"adjust",amount:1}) or a negative integer to change count, send({type:"reset"}) for zero, send({type:"add",label}) for a new item and send({type:"toggle",id}) or send({type:"remove",id}) for an existing item.',
+    "can(event) returns boolean. send(event) returns Promise<boolean>. Use these actions for tracked state. Use React hooks for other view state.",
+    "Use accessible labels and explicit button actions. The sandbox blocks native form submissions, external requests and browser storage. Use inline or relative assets only.",
+    "Preserve existing functionality on edits. Only import React and project source. No external packages, remote fonts, fabricated data services or credentials.",
+  ].join("\n")
 }
 
-function isSafeFilePath(value: string): boolean {
-  const trimmed = value.trim()
-  if (trimmed !== value || trimmed === "" || Object.hasOwn(Object.prototype, trimmed) || trimmed.startsWith("/") || trimmed.includes("..") || trimmed.includes("\\")) return false
-  if (trimmed.split("/").some((part) => part === "." || part.toLowerCase() === ".git")) return false
-  return /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(trimmed)
-}
+const viewPath = /^src\/(?:App\.tsx|styles\.css|components\/[A-Za-z][A-Za-z0-9_-]*\.tsx)$/
 
 /** @throws {never} */
 export function parseGeneratedApp(rawText: string): ParsedCodePlan | undefined {
@@ -189,12 +188,13 @@ export function parseGeneratedApp(rawText: string): ParsedCodePlan | undefined {
   if (Option.isNone(decoded)) return undefined
   const { files = [], summary, question } = decoded.value
   if (question?.trim()) return files.length === 0 ? { kind: "question", text: question.trim() } : undefined
-  if (!files.some((file) => file.content.trim() !== "")) return undefined
+  if (files.length === 0) return undefined
   const paths = new Set<string>()
-  for (const { path } of files) {
-    if (!isSafeFilePath(path) || paths.has(path)) return undefined
+  for (const { path, content } of files) {
+    if (!viewPath.test(path) || paths.has(path) || !content.trim()) return undefined
     paths.add(path)
   }
+  if (!paths.has("src/App.tsx")) return undefined
   return { kind: "changes", summary: summary?.trim() || "Submitted the requested changes for checks.", files }
 }
 
@@ -256,17 +256,4 @@ export function computeUnifiedDiff(
     ? "No file changes"
     : `${diffFiles.length} ${diffFiles.length === 1 ? "file" : "files"} changed (+${totalAdditions} / -${totalDeletions})`
   return { diffFiles, diff, diffSummary }
-}
-
-function singleDashSlug(raw: string, fallback: string, maxLen: number): string {
-  const cleaned = raw.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "")
-  return (cleaned || fallback).slice(0, maxLen).replace(/-+$/, "") || fallback
-}
-
-/** @throws {never} */
-export function previewUrlFor(org: string, project: string, threadNum: number, previewDomain: string): string {
-  const domain = previewDomain.trim().toLowerCase() || "preview.slop.tech"
-  const orgSlug = singleDashSlug(org.replace(/^org_/, ""), "org", 20)
-  const projectSlug = singleDashSlug(project.replace(/^prj_/, ""), "app", 20)
-  return `https://${orgSlug}--${projectSlug}--t${threadNum}.${domain}`
 }

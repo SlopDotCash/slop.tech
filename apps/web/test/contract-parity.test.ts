@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { assert, it } from "@effect/vitest"
+import { QuoteUnavailableReason } from "@vc/billing"
 import type { InstanceKey, OrgId, PersonId, ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import {
@@ -78,6 +79,7 @@ const loadControlRegistry = () => {
 }
 
 const isIdPrefix = (token: string) => /^(?:org|prj|thr|per|ask|key|run|cnt)_/.test(token)
+const isQuoteReason = Schema.is(QuoteUnavailableReason)
 const nonToolSnakeTokens = new Set([
   "chat_meta",
   "project_meta",
@@ -89,9 +91,9 @@ const nonToolSnakeTokens = new Set([
   "offline_access",
 ])
 
-it(`Web tool names and watch targets match Control's real 189-tool and 16-area host registry (spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, () => {
+it(`Web tool names and watch targets match Control's real 191-tool and 16-area host registry (spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, () => {
   const { tools, hostPairs } = loadControlRegistry()
-  assert.strictEqual(tools.size, 189)
+  assert.strictEqual(tools.size, 191)
   assert.isAtLeast(hostPairs.size, 16)
 
   const webSrc = path.join(repoRoot, "apps/web/src")
@@ -105,7 +107,7 @@ it(`Web tool names and watch targets match Control's real 189-tool and 16-area h
     const content = readFileSync(file, "utf8")
     for (const match of content.matchAll(/["']([a-z]+_[a-zA-Z0-9_]+)["']/g)) {
       const token = match[1]
-      if (!token || isIdPrefix(token) || nonToolSnakeTokens.has(token)) continue
+      if (!token || isIdPrefix(token) || nonToolSnakeTokens.has(token) || isQuoteReason(token)) continue
       checkedToolRefs += 1
       if (!tools.has(token)) unknownTools.push(`${rel}: ${token}`)
     }
@@ -277,7 +279,7 @@ it(`Web list URLs, Control D1 list envelopes, and Quint Org/Wallet cell states d
   assert.strictEqual(decodedChat.threads[0]?.state, "review")
   assert.strictEqual(decodedChat.threads[0]?.checksPassed, true)
   assert.strictEqual(decodedChat.threads[0]?.messages?.length, 2)
-  assert.strictEqual(decodedChat.threads[0]?.previewUrl, "https://acme--todo--t1.preview.slop.tech")
+  assert.isUndefined(decodedChat.threads[0]?.previewUrl)
 
   const projectWatch = { schema: ProjectCellFrame, cell: { kind: "project" as const, org, project }, area: "projects", key: project as unknown as InstanceKey }
   const decodedProject = Schema.decodeUnknownSync(ProjectCellFrame)(normalizeCellState(projectWatch, { name: "", phase: "Provisioning", provisioned: 2, running: 1, waiting: 0, mirrored: false }, [{ kind: "project_meta", name: "Simple todo", prompt: "a simple todo app", createdAt: 1 }]))
@@ -291,18 +293,26 @@ it(`Web list URLs, Control D1 list envelopes, and Quint Org/Wallet cell states d
   assert.strictEqual(decodedChecks.stages[6]?.state, "run")
 
   const hostingWatch = { schema: HostingCellFrame, cell: { kind: "project" as const, org, project }, area: "hosting", key: "" as InstanceKey }
-  const decodedHosting = Schema.decodeUnknownSync(HostingCellFrame)(normalizeCellState(hostingWatch, { pushed: 1, production: 0, paused: false, stopped: false }, [{ kind: "hosting_detail", previews: [{ thread: 1, threadId, previewUrl: "https://acme--todo--t1.preview.slop.tech", state: "Live" }] }]))
-  assert.strictEqual(decodedHosting.previews[0]?.previewUrl, "https://acme--todo--t1.preview.slop.tech")
-  assert.strictEqual(normalizePreviewUrl("https://acme--todo--t1.preview.slop.tech"), "https://acme--todo--t1.preview.slop.tech")
-  assert.strictEqual(normalizePreviewUrl("acme--todo--t1.preview.slop.tech"), "https://acme--todo--t1.preview.slop.tech")
+  const sha = "b".repeat(40)
+  const previewUrl = `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${sha}/`
+  const decodedHosting = Schema.decodeUnknownSync(HostingCellFrame)(normalizeCellState(hostingWatch, { pushed: 1, production: 0, paused: false, stopped: false }, [{ kind: "hosting_detail", previews: [{ thread: 1, threadId, sha, previewUrl, state: "Live" }] }]))
+  assert.strictEqual(decodedHosting.previews[0]?.previewUrl, previewUrl)
+  assert.strictEqual(normalizePreviewUrl(previewUrl, sha), previewUrl)
+  assert.isUndefined(normalizePreviewUrl(previewUrl, sha, "staging.slop.tech"))
+  assert.isUndefined(normalizePreviewUrl(previewUrl.replace("tenant.", "tenant-stage."), sha, "slop.tech"))
+  assert.isUndefined(normalizePreviewUrl("acme--todo--t1.preview.slop.tech"))
   const invalid = [
+    previewUrl.replace("https:", "http:"), previewUrl.replace("tenant.", "tenant.slop.tech.example."),
+    previewUrl.replace("tenant.", "user@tenant."), previewUrl.replace("tech/", "tech:443/"),
+    previewUrl.replace(sha, "c".repeat(40)), previewUrl.replace("a".repeat(64), "a".repeat(63)),
+    previewUrl + "?continue=elsewhere", previewUrl + "#fragment", "https://acme--todo--t1.preview.slop.tech",
     "https://slop.tech/signin", "https://staging.slop.tech", "http://acme--todo--t1.preview.slop.tech",
     "https://user@acme--todo--t1.preview.slop.tech", "https://acme--todo--t1.preview.slop.tech.example",
     "https://acme--todo--t1.preview.slop.tech:443/login", "https://acme--todo--t2.preview.slop.tech",
     "javascript:alert(1)", "data:text/html,preview", "//acme--todo--t1.preview.slop.tech",
   ]
   const blocked = Schema.decodeUnknownSync(HostingCellFrame)(normalizeCellState(hostingWatch, {}, [{
-    kind: "hosting_detail", previews: invalid.map((previewUrl) => ({ thread: 1, threadId, previewUrl, state: "Live" })),
+    kind: "hosting_detail", previews: [...invalid.map((previewUrl) => ({ thread: 1, threadId, sha, previewUrl, state: "Live" })), { thread: 1, threadId, previewUrl, state: "Live" }],
   }]))
   assert.isFalse(blocked.previews.some((entry) => entry.state === "Live" || entry.previewUrl !== undefined))
 

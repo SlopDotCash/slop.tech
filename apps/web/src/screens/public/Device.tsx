@@ -95,7 +95,7 @@ function DeviceLookup(props: DeviceProps & { readonly retry: () => void }) {
           <div className={codeText}>{code}</div>
           <p>Sign in to review the request from your terminal.</p>
         </Card>
-        <Doors runtime={runtime} mode="in" passkey deviceReturn={deviceReturn(code, back)} onEntered={() => undefined} />
+        <Doors runtime={runtime} mode="in" passkey returnTo={deviceReturn(code, back)} onEntered={() => undefined} />
       </>
     )
   }

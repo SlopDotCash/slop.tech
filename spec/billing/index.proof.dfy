@@ -18,6 +18,7 @@ lemma InitialWarned()
 
 lemma InitialMoneyHolds()
   ensures alwaysMachineUsageIsAccountedFor(initial)
+  ensures alwaysDomainHoldIsPaid(initial)
   ensures alwaysNothingIsNegative(initial) && alwaysMarkupColumnWithinTwentyPercent(initial)
   ensures alwaysAFeeKeepsItsQuotedPrice(initial) && alwaysIncludedUsageWithinWhatWasPaidFor(initial)
 {
@@ -49,6 +50,7 @@ lemma makeOrganization_ensures(w: Wallet, hadTrial: bool)
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysACardIsOnFileForWhatUsesIt(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysDeclinesAreCounted(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysADeclinedPlanIsUnpaid(makeOrganization(w, hadTrial)))
+  ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysDomainHoldIsPaid(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysPausedAtTheCap(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysProjectPausedAtItsCap(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysProductionUpThroughGrace(makeOrganization(w, hadTrial)))
@@ -67,6 +69,7 @@ lemma makeOrganization_ensures(w: Wallet, hadTrial: bool)
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> stepADeclinedCardAddsNothing(w, "makeOrganization", makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> stepADeclinedPlanPausesUntilPaid(w, "makeOrganization", makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> stepRefundKeepsCredit(w, "makeOrganization", makeOrganization(w, hadTrial)))
+  ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> stepDomainCashIsConserved(w, "makeOrganization", makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> stepBalanceMovesOnlyByChargeOrTopUp(w, "makeOrganization", makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> stepMoneyChangesAreRecorded(w, "makeOrganization", makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> stepDeletedStaysDeletedUntilRestored(w, "makeOrganization", makeOrganization(w, hadTrial)))
@@ -81,303 +84,110 @@ lemma makeOrganization_ensures(w: Wallet, hadTrial: bool)
   if inv(w) && canMakeOrganization(w, hadTrial) {
     assert alwaysUnmadeWalletIsAsItStarts(w);
     assert w == initial;
-    if hadTrial {
-      MakeOrgTrueA(w);
-      MakeOrgTrueB(w);
-      MakeOrgTrueWarnedAlways(w);
-      MakeOrgTrueWarnedStep(w);
-    } else {
-      MakeOrgFalseA(w);
-      MakeOrgFalseB(w);
-    }
+    InitialUsage(w, hadTrial);
+    InitialPlan(w, hadTrial);
+    InitialCapAndCash(w, hadTrial);
+    InitialActivity(w, hadTrial);
+    InitialTrial(w, hadTrial);
+    InitialDebits(w, hadTrial);
+    InitialCards(w, hadTrial);
+    InitialRefunds(w, hadTrial);
+    InitialGrace(w, hadTrial);
+    InitialResumptions(w, hadTrial);
+    InitialAlerts(w, hadTrial);
   }
 }
 
-lemma MakeOrgTrueWarnedAlways(w: Wallet)
-  requires w.balance == 0 && w.trialCredit == 0 && w.included == 0 && w.emptyHours == 0 && !w.productionDeleted
-  ensures alwaysWarnedEachDayOfGrace(makeOrganization(w, true))
-{
-  var after := makeOrganization(w, true);
-  assert funds(after) == 0 && after.emptyHours == 0 && after.productionUp;
-  MadeWarnedWithoutTrialFor(w, after);
-}
-
-lemma MakeOrgTrueWarnedStep(w: Wallet)
-  requires w.balance == 0 && w.trialCredit == 0 && w.included == 0 && w.emptyHours == 0 && !w.productionDeleted
-  ensures stepWarningsAddUpWhileEmpty(w, makeOrganization(w, true))
-{
-  var after := makeOrganization(w, true);
-  assert funds(w) == 0 && w.emptyHours == 0 && funds(after) == 0 && after.emptyHours == 0 && after.productionUp;
-  MadeWarnedWithoutTrialFor(w, after);
-}
-
-lemma MakeOrgTrueA(w: Wallet)
-  requires w == initial
-  ensures alwaysNothingIsNegative(makeOrganization(w, true))
-  ensures alwaysMarkupColumnWithinTwentyPercent(makeOrganization(w, true))
-  ensures alwaysAFeeKeepsItsQuotedPrice(makeOrganization(w, true))
-  ensures alwaysIncludedUsageWithinWhatWasPaidFor(makeOrganization(w, true))
-  ensures alwaysACardIsOnFileForWhatUsesIt(makeOrganization(w, true))
-  ensures alwaysDeclinesAreCounted(makeOrganization(w, true))
-  ensures alwaysADeclinedPlanIsUnpaid(makeOrganization(w, true))
-  ensures alwaysPausedAtTheCap(makeOrganization(w, true))
-  ensures alwaysProjectPausedAtItsCap(makeOrganization(w, true))
-  ensures alwaysProductionUpThroughGrace(makeOrganization(w, true))
-  ensures alwaysDeletedProductionStaysDown(makeOrganization(w, true))
-  ensures alwaysUnmadeWalletIsAsItStarts(makeOrganization(w, true))
-  ensures alwaysTrialRunsWhileCreditAndDaysLast(makeOrganization(w, true))
-  ensures alwaysTrialWithinItsGrant(makeOrganization(w, true))
-  ensures alwaysCashSpentWithinSpent(makeOrganization(w, true))
-  ensures alwaysDormantCloseNeedsNotice(makeOrganization(w, true))
-{
-  MadeWithoutTrial(w);
-  var after := initial.(made := true);
-  assert makeOrganization(w, true) == after;
-  MadeHoldsA(after);
-  MadeHoldsB(after);
-  MadeHoldsC(after);
-  MadeHoldsD1(after);
-  MadeHoldsH(w, after);
-}
-
-lemma MakeOrgTrueB(w: Wallet)
-  requires w == initial
-  ensures stepSpendIsWhatChargesTook(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepFeesAreAcceptedFirst(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepThePlanIsFifteenDollarsABuilder(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepThePlanIsChargedOnlyAtThreeMoments(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepTheNextChargeUsesTheCardOnFile(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepADeclinedCardAddsNothing(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepADeclinedPlanPausesUntilPaid(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepRefundKeepsCredit(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepBalanceMovesOnlyByChargeOrTopUp(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepMoneyChangesAreRecorded(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepDeletedStaysDeletedUntilRestored(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepOnlyThesePaymentsAndANewMonthResumeBuilds(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepAProjectResumesAsEveryoneDoesOrByItsOwnCap(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepOnlyPayingRestartsProduction(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepAlertsNeverGoQuietWithinAMonth(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepTrialOnlyRunsDown(w, "makeOrganization", makeOrganization(w, true))
-  ensures stepDormantCloseRefundsOnlyAfterNotice(w, "makeOrganization", makeOrganization(w, true))
-{
-  MadeWithoutTrial(w);
-  var after := initial.(made := true);
-  assert makeOrganization(w, true) == after;
-  MadeHoldsD2(w, after);
-  MadeHoldsD3(w, after);
-  MadeHoldsE(w, after);
-  MadeHoldsF(w, after);
-  MadeHoldsG(w, after);
-  MadeHoldsH(w, after);
-}
-
-lemma MakeOrgFalseA(w: Wallet)
-  requires w == initial
-  ensures alwaysNothingIsNegative(makeOrganization(w, false))
-  ensures alwaysMarkupColumnWithinTwentyPercent(makeOrganization(w, false))
-  ensures alwaysAFeeKeepsItsQuotedPrice(makeOrganization(w, false))
-  ensures alwaysIncludedUsageWithinWhatWasPaidFor(makeOrganization(w, false))
-  ensures alwaysACardIsOnFileForWhatUsesIt(makeOrganization(w, false))
-  ensures alwaysDeclinesAreCounted(makeOrganization(w, false))
-  ensures alwaysADeclinedPlanIsUnpaid(makeOrganization(w, false))
-  ensures alwaysPausedAtTheCap(makeOrganization(w, false))
-  ensures alwaysProjectPausedAtItsCap(makeOrganization(w, false))
-  ensures alwaysProductionUpThroughGrace(makeOrganization(w, false))
-  ensures alwaysDeletedProductionStaysDown(makeOrganization(w, false))
-  ensures alwaysWarnedEachDayOfGrace(makeOrganization(w, false))
-  ensures alwaysUnmadeWalletIsAsItStarts(makeOrganization(w, false))
-  ensures alwaysTrialRunsWhileCreditAndDaysLast(makeOrganization(w, false))
-  ensures alwaysTrialWithinItsGrant(makeOrganization(w, false))
-  ensures alwaysCashSpentWithinSpent(makeOrganization(w, false))
-  ensures alwaysDormantCloseNeedsNotice(makeOrganization(w, false))
-{
-  MadeWithTrial(w);
-  var after := initial.(made := true, trialGranted := true, trialCredit := trialGrant, trialDays := trialLength, recorded := 1, buildsPaused := false, projectPaused := false);
-  assert makeOrganization(w, false) == after;
-  MadeHoldsA(after);
-  MadeHoldsB(after);
-  MadeHoldsC(after);
-  MadeHoldsD1(after);
-  MadeHoldsH(w, after);
-  MadeWarnedWithTrialFor(w, after);
-}
-
-lemma MakeOrgFalseB(w: Wallet)
-  requires w == initial
-  ensures stepSpendIsWhatChargesTook(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepFeesAreAcceptedFirst(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepThePlanIsFifteenDollarsABuilder(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepThePlanIsChargedOnlyAtThreeMoments(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepTheNextChargeUsesTheCardOnFile(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepADeclinedCardAddsNothing(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepADeclinedPlanPausesUntilPaid(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepRefundKeepsCredit(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepBalanceMovesOnlyByChargeOrTopUp(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepMoneyChangesAreRecorded(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepDeletedStaysDeletedUntilRestored(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepWarningsAddUpWhileEmpty(w, makeOrganization(w, false))
-  ensures stepOnlyThesePaymentsAndANewMonthResumeBuilds(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepAProjectResumesAsEveryoneDoesOrByItsOwnCap(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepOnlyPayingRestartsProduction(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepAlertsNeverGoQuietWithinAMonth(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepTrialOnlyRunsDown(w, "makeOrganization", makeOrganization(w, false))
-  ensures stepDormantCloseRefundsOnlyAfterNotice(w, "makeOrganization", makeOrganization(w, false))
-{
-  MadeWithTrial(w);
-  var after := initial.(made := true, trialGranted := true, trialCredit := trialGrant, trialDays := trialLength, recorded := 1, buildsPaused := false, projectPaused := false);
-  assert makeOrganization(w, false) == after;
-  MadeHoldsD2(w, after);
-  MadeHoldsD3(w, after);
-  MadeHoldsE(w, after);
-  MadeHoldsF(w, after);
-  MadeHoldsG(w, after);
-  MadeHoldsH(w, after);
-  MadeWarnedWithTrialFor(w, after);
-}
-
-lemma MadeWithoutTrial(w: Wallet)
-  requires alwaysUnmadeWalletIsAsItStarts(w) && !w.made
-  ensures w == initial
-  ensures makeOrganization(w, true) == initial.(made := true)
-{
-  assert w == initial;
-}
-
-lemma MadeWithTrial(w: Wallet)
-  requires alwaysUnmadeWalletIsAsItStarts(w) && !w.made
-  ensures w == initial
-  ensures makeOrganization(w, false) == initial.(made := true, trialGranted := true, trialCredit := trialGrant, trialDays := trialLength, recorded := 1, buildsPaused := false, projectPaused := false)
-{
-  assert w == initial;
-}
-
-lemma MadeHoldsA(after: Wallet)
-  requires after == initial.(made := true) || after == initial.(made := true, trialGranted := true, trialCredit := trialGrant, trialDays := trialLength, recorded := 1, buildsPaused := false, projectPaused := false)
-  ensures alwaysNothingIsNegative(after)
-  ensures alwaysMarkupColumnWithinTwentyPercent(after)
-  ensures alwaysAFeeKeepsItsQuotedPrice(after)
-  ensures alwaysIncludedUsageWithinWhatWasPaidFor(after)
+lemma InitialUsage(w: Wallet, hadTrial: bool)
+  requires w.balance == 0 && w.trialCredit == 0 && w.spent == 0 && w.markupSpent == 0
+  requires w.machinePaid == 0 && w.machineProviderMilli == 0 && w.fee == Unquoted && w.feeCost == 0
+  requires w.builders >= 0 && w.billers == 0 && w.paidFor == 0 && w.included == 0
+  ensures alwaysMachineUsageIsAccountedFor(makeOrganization(w, hadTrial))
+  ensures alwaysNothingIsNegative(makeOrganization(w, hadTrial))
+  ensures alwaysMarkupColumnWithinTwentyPercent(makeOrganization(w, hadTrial))
+  ensures alwaysAFeeKeepsItsQuotedPrice(makeOrganization(w, hadTrial))
+  ensures alwaysIncludedUsageWithinWhatWasPaidFor(makeOrganization(w, hadTrial))
 {
 }
 
-lemma MadeHoldsB(after: Wallet)
-  requires after == initial.(made := true) || after == initial.(made := true, trialGranted := true, trialCredit := trialGrant, trialDays := trialLength, recorded := 1, buildsPaused := false, projectPaused := false)
-  ensures alwaysACardIsOnFileForWhatUsesIt(after)
-  ensures alwaysDeclinesAreCounted(after)
-  ensures alwaysADeclinedPlanIsUnpaid(after)
-  ensures alwaysPausedAtTheCap(after)
+lemma InitialPlan(w: Wallet, hadTrial: bool)
+  requires w.card == 0 && w.chargedCard == 0 && !w.autoTopUp && w.declinedTopUps == 0 && !w.planDeclined
+  ensures alwaysACardIsOnFileForWhatUsesIt(makeOrganization(w, hadTrial))
+  ensures alwaysDeclinesAreCounted(makeOrganization(w, hadTrial))
+  ensures alwaysADeclinedPlanIsUnpaid(makeOrganization(w, hadTrial))
 {
 }
 
-lemma MadeHoldsC(after: Wallet)
-  requires after == initial.(made := true) || after == initial.(made := true, trialGranted := true, trialCredit := trialGrant, trialDays := trialLength, recorded := 1, buildsPaused := false, projectPaused := false)
-  ensures alwaysProjectPausedAtItsCap(after)
-  ensures alwaysProductionUpThroughGrace(after)
-  ensures alwaysDeletedProductionStaysDown(after)
-  ensures alwaysUnmadeWalletIsAsItStarts(after)
+lemma InitialCapAndCash(w: Wallet, hadTrial: bool)
+  requires w.domainHold == 0 && w.spent == 0 && w.projectSpent == 0
+  ensures alwaysDomainHoldIsPaid(makeOrganization(w, hadTrial))
+  ensures alwaysPausedAtTheCap(makeOrganization(w, hadTrial))
+  ensures alwaysProjectPausedAtItsCap(makeOrganization(w, hadTrial))
 {
 }
 
-lemma MadeHoldsD1(after: Wallet)
-  requires after == initial.(made := true) || after == initial.(made := true, trialGranted := true, trialCredit := trialGrant, trialDays := trialLength, recorded := 1, buildsPaused := false, projectPaused := false)
-  ensures alwaysTrialRunsWhileCreditAndDaysLast(after)
-  ensures alwaysTrialWithinItsGrant(after)
+lemma InitialActivity(w: Wallet, hadTrial: bool)
+  requires !w.productionDeleted && w.emptyHours == 0
+  ensures alwaysProductionUpThroughGrace(makeOrganization(w, hadTrial))
+  ensures alwaysDeletedProductionStaysDown(makeOrganization(w, hadTrial))
+  ensures alwaysWarnedEachDayOfGrace(makeOrganization(w, hadTrial))
+  ensures alwaysUnmadeWalletIsAsItStarts(makeOrganization(w, hadTrial))
 {
 }
 
-lemma MadeHoldsD2(w: Wallet, after: Wallet)
-  requires w.spent == 0 && after.spent == 0
-  ensures stepSpendIsWhatChargesTook(w, "makeOrganization", after)
+lemma InitialTrial(w: Wallet, hadTrial: bool)
+  requires !w.trialGranted && w.trialDays == 0 && w.trialCredit == 0
+  requires w.spent == 0 && w.cashSpent == 0 && w.planCharged == 0 && !w.dormantClosed
+  ensures alwaysTrialRunsWhileCreditAndDaysLast(makeOrganization(w, hadTrial))
+  ensures alwaysTrialWithinItsGrant(makeOrganization(w, hadTrial))
+  ensures alwaysCashSpentWithinSpent(makeOrganization(w, hadTrial))
+  ensures alwaysDormantCloseNeedsNotice(makeOrganization(w, hadTrial))
 {
 }
 
-lemma MadeHoldsD3(w: Wallet, after: Wallet)
-  requires w.fee == Unquoted && after.fee == Unquoted && w.feeCost == 0 && after.feeCost == 0
-  ensures stepFeesAreAcceptedFirst(w, "makeOrganization", after)
+lemma InitialDebits(w: Wallet, hadTrial: bool)
+  ensures stepSpendIsWhatChargesTook(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepFeesAreAcceptedFirst(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepThePlanIsFifteenDollarsABuilder(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepThePlanIsChargedOnlyAtThreeMoments(w, "makeOrganization", makeOrganization(w, hadTrial))
 {
 }
 
-lemma MadeHoldsE(w: Wallet, after: Wallet)
-  requires w == initial
-  requires after == initial.(made := true) || after == initial.(made := true, trialGranted := true, trialCredit := trialGrant, trialDays := trialLength, recorded := 1, buildsPaused := false, projectPaused := false)
-  ensures stepThePlanIsFifteenDollarsABuilder(w, "makeOrganization", after)
-  ensures stepThePlanIsChargedOnlyAtThreeMoments(w, "makeOrganization", after)
-  ensures stepTheNextChargeUsesTheCardOnFile(w, "makeOrganization", after)
-  ensures stepADeclinedCardAddsNothing(w, "makeOrganization", after)
-  ensures stepADeclinedPlanPausesUntilPaid(w, "makeOrganization", after)
+lemma InitialCards(w: Wallet, hadTrial: bool)
+  ensures stepTheNextChargeUsesTheCardOnFile(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepADeclinedCardAddsNothing(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepADeclinedPlanPausesUntilPaid(w, "makeOrganization", makeOrganization(w, hadTrial))
 {
 }
 
-lemma MadeHoldsF(w: Wallet, after: Wallet)
-  requires w == initial
-  requires after == initial.(made := true) || after == initial.(made := true, trialGranted := true, trialCredit := trialGrant, trialDays := trialLength, recorded := 1, buildsPaused := false, projectPaused := false)
-  ensures stepRefundKeepsCredit(w, "makeOrganization", after)
-  ensures stepBalanceMovesOnlyByChargeOrTopUp(w, "makeOrganization", after)
-  ensures stepMoneyChangesAreRecorded(w, "makeOrganization", after)
-  ensures stepDeletedStaysDeletedUntilRestored(w, "makeOrganization", after)
+lemma InitialRefunds(w: Wallet, hadTrial: bool)
+  requires !w.trialGranted && !w.productionDeleted
+  ensures stepRefundKeepsCredit(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepDomainCashIsConserved(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepBalanceMovesOnlyByChargeOrTopUp(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepMoneyChangesAreRecorded(w, "makeOrganization", makeOrganization(w, hadTrial))
 {
 }
 
-lemma MadeHoldsG(w: Wallet, after: Wallet)
-  requires w == initial
-  requires after == initial.(made := true) || after == initial.(made := true, trialGranted := true, trialCredit := trialGrant, trialDays := trialLength, recorded := 1, buildsPaused := false, projectPaused := false)
-  ensures stepOnlyThesePaymentsAndANewMonthResumeBuilds(w, "makeOrganization", after)
-  ensures stepAProjectResumesAsEveryoneDoesOrByItsOwnCap(w, "makeOrganization", after)
-  ensures stepOnlyPayingRestartsProduction(w, "makeOrganization", after)
-  ensures stepAlertsNeverGoQuietWithinAMonth(w, "makeOrganization", after)
+lemma InitialGrace(w: Wallet, hadTrial: bool)
+  requires !w.productionDeleted && w.emptyHours == 0 && w.trialCredit == 0 && w.balance == 0 && w.included == 0
+  ensures stepDeletedStaysDeletedUntilRestored(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepWarningsAddUpWhileEmpty(w, makeOrganization(w, hadTrial))
 {
 }
 
-lemma MadeHoldsH(w: Wallet, after: Wallet)
-  requires w == initial
-  requires after == initial.(made := true) || after == initial.(made := true, trialGranted := true, trialCredit := trialGrant, trialDays := trialLength, recorded := 1, buildsPaused := false, projectPaused := false)
-  ensures stepTrialOnlyRunsDown(w, "makeOrganization", after)
-  ensures alwaysCashSpentWithinSpent(after)
-  ensures alwaysDormantCloseNeedsNotice(after)
-  ensures stepDormantCloseRefundsOnlyAfterNotice(w, "makeOrganization", after)
+lemma InitialResumptions(w: Wallet, hadTrial: bool)
+  requires w.productionUp
+  ensures stepOnlyThesePaymentsAndANewMonthResumeBuilds(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepAProjectResumesAsEveryoneDoesOrByItsOwnCap(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepOnlyPayingRestartsProduction(w, "makeOrganization", makeOrganization(w, hadTrial))
 {
 }
 
-lemma MadeWarnedWithoutTrialFor(w: Wallet, after: Wallet)
-  requires funds(w) == 0 && w.emptyHours == 0 && funds(after) == 0 && after.emptyHours == 0 && after.productionUp
-  ensures alwaysWarnedEachDayOfGrace(after)
-  ensures stepWarningsAddUpWhileEmpty(w, after)
-{
-  WarnedOnceWhenFreshlyEmpty(w);
-  WarnedOnceWhenFreshlyEmpty(after);
-  WarningsKeptWhenNotFewer(w, after);
-  WarnedWhileUp(after);
-}
-
-lemma MadeWarnedWithTrialFor(w: Wallet, after: Wallet)
-  requires funds(after) > 0 && after.productionUp
-  ensures alwaysWarnedEachDayOfGrace(after)
-  ensures stepWarningsAddUpWhileEmpty(w, after)
-{
-  WarningsKeptWhenFunded(w, after);
-  WarnedWhileUp(after);
-}
-
-lemma WarnedOnceWhenFreshlyEmpty(x: Wallet)
-  requires funds(x) == 0 && x.emptyHours == 0
-  ensures warningsDue(x) == 1
-{
-}
-
-lemma WarningsKeptWhenNotFewer(before: Wallet, after: Wallet)
-  requires warningsDue(after) >= warningsDue(before)
-  ensures stepWarningsAddUpWhileEmpty(before, after)
-{
-}
-
-lemma WarningsKeptWhenFunded(before: Wallet, after: Wallet)
-  requires funds(after) > 0
-  ensures stepWarningsAddUpWhileEmpty(before, after)
-{
-}
-
-lemma WarnedWhileUp(x: Wallet)
-  requires x.productionUp && (funds(x) > 0 || warningsDue(x) >= 1)
-  ensures alwaysWarnedEachDayOfGrace(x)
+lemma InitialAlerts(w: Wallet, hadTrial: bool)
+  requires !w.made && !w.trialGranted && !w.dormantClosed
+  ensures stepAlertsNeverGoQuietWithinAMonth(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepTrialOnlyRunsDown(w, "makeOrganization", makeOrganization(w, hadTrial))
+  ensures stepDormantCloseRefundsOnlyAfterNotice(w, "makeOrganization", makeOrganization(w, hadTrial))
 {
 }

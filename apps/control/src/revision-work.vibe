@@ -3,7 +3,7 @@ import { BoatProvider, makeBoatProviderLayer, type LeasedRevisionWork } from "@v
 import { uploadRevision, type DispatchConfig } from "@vc/hosting"
 import { ids } from "@vc/kit"
 import { mintBuildRepoRead, type GitEdgeConfig } from "./git.platform.ts"
-import { buildRevisionInSandbox, checkoutRevisionInSandbox, type RevisionBuildConfig } from "./revision.build.vibe"
+import { bootstrapRevisionSandbox, buildRevisionInSandbox, checkoutRevisionInSandbox, revisionLifetime, revisionSeconds, type RevisionBuildConfig } from "./revision.build.vibe"
 import { checkRevisionInSandbox, elapsedSeconds } from "./revision.check.vibe"
 
 export function makeLeasedRevisionWork(
@@ -22,17 +22,18 @@ export function makeLeasedRevisionWork(
         const sandbox = try boat.createSandbox({
           name: `build-${revision.sha.slice(0, 12)}`,
           noEnv: true,
-          ttlSeconds: 540,
+          ttlSeconds: revisionLifetime + revisionSeconds.restore + revisionSeconds.generate + revisionSeconds.verify + revisionSeconds.conformance,
           idempotencyKey: operation,
         })
         const checked = try Effect.result(effect {
           let ready = sandbox.state === "ready"
-          for (let attempt = 0; attempt < 45 && !ready; attempt += 1) {
+          for (let attempt = 0; attempt < revisionSeconds.ready && !ready; attempt += 1) {
             try sleep("1 second")
             const current = try boat.getSandbox(sandbox.id)
             ready = current?.state === "ready"
           }
           if (!ready) throw { retryable: true }
+          try bootstrapRevisionSandbox(sandbox.id)
           const source = try Effect.tryPromise({
             try: () => mintBuildRepoRead(git, { org, project }, `build:${project}`),
             catch: () => ({ retryable: true }),

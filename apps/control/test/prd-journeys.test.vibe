@@ -1,17 +1,22 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/review/index.md, "Story: Comment and approve as a client"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
-import { billing, signStripePayload, type Wallet } from "@vc/billing"
+import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, signStripePayload, trialLength, type Registrar, type Wallet } from "@vc/billing"
 import { builds } from "@vc/builds"
 import { checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore } from "@vc/dispatch"
 import { leasedContainers } from "@vc/containers"
-import { ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
+import { checkCustomHostname, ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
 import { identity } from "@vc/identity"
+import { projects } from "@vc/projects"
 import { artifactsRepoName, cellName, ids } from "@vc/kit"
-import type { CellRef, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
+import type { CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { areas } from "../src/areas.vibe"
+import { areas as defaultAreas } from "../src/areas.vibe"
+import { sandboxRegistrar } from "../src/registration.vibe"
+import { d1ListsStore } from "../src/lists.vibe"
+import { memoryD1 } from "./d1.ts"
+import { pilotFixture } from "./registrar.fixture.vibe"
 import { d1FromBridge } from "../src/db.vibe"
 import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } from "../src/edge.auth.vibe"
 import { memoryPermitStore } from "../src/git.vibe"
@@ -19,7 +24,8 @@ import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
 import { buildRevision } from "../src/revision.build.vibe"
-import { tenantPublication } from "../src/revision.publish.vibe"
+import { customerDomains, tenantPublication } from "../src/revision.publish.vibe"
+import { productionAreas, restoreProjectPolicy } from "../src/revision.policy.vibe"
 import { sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { stubBoatRevision } from "./revision.fixture.ts"
@@ -27,7 +33,19 @@ import { stubCredentials } from "./stub.vibe"
 
 module node {
   import { createHash, createHmac } from "node:crypto"
+  import dispatchWorker, { type D1DatabaseLike } from "@vc/dispatch"
   import type { StackExecutionContext, WorkerFetchHandler } from "@vc/harness"
+
+  /** @throws {never} */
+  export function publishedRoute(routes: D1DatabaseLike, stage: string, ingress: string, prefix: string, namespace: string) {
+    return (address: string) => dispatchWorker.fetch(new Request(address), {
+      ROUTES_DB: routes, DISPATCH_INGRESS_HOST: ingress,
+      ...(stage === "production" ? { STATIC_PRODUCTION_DOMAIN: "slop.tech" } : {}),
+      DISPATCHER: { get: (script) => ({
+        fetch: (request) => fetch(`${prefix}/${script}${new URL(request.url).pathname}`, { headers: { "x-vibestack-namespace": namespace } }),
+      }) },
+    })
+  }
 
   /** @throws {never} */
   export function signEmailWebhook(secret: string, timestampSec: number, body: string): string {
@@ -133,7 +151,7 @@ module node {
     }
   }
 }
-import { makeCacheWorker, makeControlProxy, makeDispatchWorker, signEmailWebhook } from node
+import { makeCacheWorker, makeControlProxy, makeDispatchWorker, publishedRoute, signEmailWebhook } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 const minuteMs = 60 * 1000
@@ -188,11 +206,14 @@ function askIdFrom(body: unknown): string {
   return /\/approve\/(ask_[0-9A-Z]{26})\?/.exec(url)?.[1] ?? ""
 }
 
-effect function openFullStack(tag: string) {
+effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1> | { readonly dir: string; readonly registrar: Registrar }) {
   const { endpoints } = try Twins
-  const dir = scratchDir()
+  const dir = registry && "dir" in registry ? registry.dir : scratchDir()
   const namespace = `e2e-${tag}-${ids.make("RunId")}`
   const accountId = "00000000000000000000000000000001"
+  const areas = registry ? defaultAreas.map((area) => area.name === "billing"
+    ? billingWithRegistrar("registrar" in registry ? registry.registrar : sandboxRegistrar(registry.db, accountId, "cf_twin_token", { endpoint: endpoints.cloudflare, namespace }))
+    : area) : defaultAreas
   const zoneId = "zone_vibecloud"
   const dispatchNamespace = "vibecloud-apps"
   const cacheBucket = "vibecloud-cache"
@@ -384,7 +405,7 @@ effect function openFullStack(tag: string) {
 }
 
 const revisionTwinLayer = startTwins(["boat"])
-const leasedRevisionTwins = startTwins(["clock", "cloudflare", "devices"])
+const leasedRevisionTwins = startTwins(["clock", "cloudflare", "devices", "artifacts", "r2"])
 
 it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () =>
   effect {
@@ -404,15 +425,24 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
             { sha: built.revision.sha, html: new TextDecoder().decode(built.assets[0]?.content) },
             { sha: revision.sha, html: "<h1>Built source</h1>" },
           )
-          try same(observations.commands[0]?.env?.SLOP_SHA, revision.sha)
-          try same(observations.commands[0]?.env?.SLOP_REPO_AUTH, checkout.token)
-          try check(observations.commands[0]?.command.includes("rev-parse HEAD") === true, "checkout confirms actual HEAD")
-          try check(observations.commands[1]?.command.includes("pnpm build") === true, "the local project build produces dist")
-          try same(observations.commands[1]?.env, undefined)
+          const [setup, fetchCommit, build] = observations.commands
+          try same(setup?.env, undefined)
+          try same(fetchCommit?.env?.SLOP_SHA, revision.sha)
+          try same(fetchCommit?.env?.SLOP_REPO_AUTH, checkout.token)
+          try check(fetchCommit?.command.includes("rev-parse HEAD") === true, "checkout confirms actual HEAD")
+          try check(build?.command.includes("pnpm build") === true, "the local project build produces dist")
+          try same(build?.env, undefined)
           observations.sha = "b".repeat(40)
           const wrongRevision = try Effect.result(buildRevision(config, revision, checkout))
           try check(Result.isFailure(wrongRevision), "a different Git revision must not be uploaded")
           try same(observations.disposed, 2)
+          observations.sha = revision.sha
+          observations.failNextCommand = true
+          const before = observations.commands.length
+          const unavailable = try Effect.result(buildRevision(config, revision, checkout))
+          try check(Result.isFailure(unavailable) && unavailable.failure.stage === "sandbox", "failed setup must stop before checkout")
+          try same(observations.commands.slice(before).map((command) => command.env), [undefined])
+          try same(observations.disposed, 3)
         },
         Effect.sync(() => restore()),
       )
@@ -480,7 +510,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/containers/inde
   },
 )
 
-for (const stage of ["staging", "production"]) it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
+for (const stage of ["staging", "production", "smoke"]) it.live(`spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
   effect {
     provide leasedRevisionTwins {
       const { endpoints } = try Twins
@@ -508,17 +538,40 @@ for (const stage of ["staging", "production"]) it.live(`spec/checks/index.md, "S
         const dir = scratchDir()
         const orgSlug = `org-${org.slice(4).toLowerCase()}`
         const projectSlug = `prj-${project.slice(4).toLowerCase()}`
-        const hostname = stage === "staging" ? "tenant-stage.slop.tech" : `${orgSlug}--${projectSlug}.slop.tech`
+        const ingress = stage === "production" ? "tenant.slop.tech" : "tenant-stage.slop.tech"
+        const hostname = stage === "production" ? `${orgSlug}--${projectSlug}.slop.tech` : ingress
+        const url = stage === "staging" ? `https://${ingress}/_slop/app/${orgSlug}--${projectSlug}/` : `https://${hostname}`
         const routesDb = openDatabase(`${dir}/routes.db`)
+        let unavailable = false
         const routes = d1FromBridge({
-          query: (op) => Promise.resolve(routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds)),
+          query: (op) => unavailable ? Promise.reject(new Error("Routes temporarily unavailable"))
+            : Promise.resolve(routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds)),
           batch: (ops) => Promise.resolve(ops.map((op) => routesDb.rows<Record<string, unknown>>(op.sql, ...op.binds))),
         })
-        const hosting = hostingWithPublication(tenantPublication(git, routes, stage === "production" ? "production" : { org, project, sha, hostname }))
-        const cells = try inCells([leasedChecks, leasedContainers(work), billing, identity, hosting, builds], { dir, namespace, policy: policiesFor("20"), webhooks: false })
+        const zone = { ...dispatch, zoneId: "00000000000000000000000000000002" }
+        const domains = customerDomains(routes, zone)
+        const target = stage === "production" ? "production" as const
+          : { stage: "staging" as const, ...(stage === "smoke" ? { smoke: { org, project, sha, hostname } } : {}) }
+        const hosting = hostingWithPublication(tenantPublication(routes, target), stage === "production" ? domains : undefined)
+        const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects]
+        let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
+        const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) })
+        const secrets = { CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud", CACHE_BUCKET: "vc-cache" }
+        try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: accountId, name: secrets.CACHE_BUCKET } }))
+        const cells = try inCells(active, { dir, namespace, policy: policiesFor("20"), webhooks: false, secrets })
+        deliver = (signal) => effect {
+          const target = try cells.at(signal.to)
+          return try target.command({ kind: "signal", signal })
+        }
         try ensuring(effect {
           const projectRef = { kind: "project" as const, org, project }
           const projectCell = try cells.at(projectRef)
+          const person = ids.make("PersonId")
+          const session = cells.transport(releaseOwner(org, person))
+          try session.tool("projects_create", { org, project, origin: "Named", name: "Release" }, ids.make("IdemKey"))
+          try cells.settle()
+          const projectStatus = routesDb.rows<{ readonly active: number }>("SELECT active FROM dispatch_project_policy WHERE org_id = ? AND project_id = ?", org, project)
+          try same(projectStatus, [{ active: 1 }])
           const id = "verified-push"
           const push = {
             kind: "outside" as const, type: "repo.pushed", id,
@@ -548,17 +601,34 @@ for (const stage of ["staging", "production"]) it.live(`spec/checks/index.md, "S
             { created: 1, disposed: 1, current: { source: { id, sha }, version: 1 } },
           )
           try same(observations.tokens.map((token) => Schema.decodeUnknownSync(Schema.Struct({ repo: Schema.String, scope: Schema.String }))(token)), [{ repo: name, scope: "read" }])
-          try same(observations.commands.map((command) => command.env?.SLOP_SHA), [sha, undefined, undefined, undefined, undefined, undefined])
+          try same(observations.commands.map((command) => command.env?.SLOP_SHA), [undefined, sha, undefined, undefined, undefined, undefined, undefined])
+          try same(observations.commands.filter((command) => command.env !== undefined).length, 1)
           const scripts = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }))
           const uploaded = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(scripts.json)
           const tenant = uploaded.find((script) => script.name.startsWith(`tenant-${sha.slice(0, 12)}-`))
           if (tenant === undefined) return try Effect.die("Expected immutable worker for the checked out revision")
           const served = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/serve/${accountId}/${dispatch.dispatchNamespace}/${tenant.name}/`, { namespace }))
           try same([served.status, served.text], [200, "<h1>Built source</h1>"])
-          const person = ids.make("PersonId")
-          const session = cells.transport(releaseOwner(org, person))
+          const browser = (target: "Web" | "WebApp") => ({ org, project, key: target === "Web" ? "web" : "pwa", device: "browser", target })
+          const browserAvailable = (target: "Web" | "WebApp") => effect {
+            const result = try session.tool("builds_readTarget", browser(target), ids.make("IdemKey"))
+            if (result.kind !== "done") return try Effect.die("Expected a browser target")
+            const data = try Schema.decodeUnknownEffect(Schema.Struct({ deviceAvailable: Schema.Boolean }))(result.value)
+            return data.deviceAvailable
+          }
+          try same(try browserAvailable("Web"), false)
+          const failedSha = "c".repeat(40)
+          observations.sha = failedSha
+          observations.failNextCommand = true
+          const failedId = "failed-followup"
+          try projectCell.command({ ...push, id: failedId, body: { ...push.body, id: failedId, sha: failedSha } })
+          try cells.settle()
+          for (let attempt = 0; attempt < 3 && observations.disposed < 2; attempt += 1) try cells.advance(5 * 60_000)
+          const failedKey = checksRunKey("refs/heads/main", failedSha)
+          const failed = try (projectCell.watch("checks", failedKey, releaseOwner(org, person)) |> Stream.take(%, 1) |> Stream.runCollect(%))
+          try same(Schema.decodeUnknownSync(Schema.Struct({ result: Schema.String }))(failed[0]?.state), { result: "Failed" })
           const release = { org, project, branch: 0, revisionId: id, sha }
-          const refused = try Effect.result(session.tool("hosting_requestApproval", { ...release, sha: "b".repeat(40) }, ids.make("IdemKey")))
+          const refused = try Effect.result(session.tool("hosting_requestApproval", { ...release, sha: failedSha }, ids.make("IdemKey")))
           try check(Result.isFailure(refused), "approval must match the exact checked commit")
           try session.tool("hosting_requestApproval", release, ids.make("IdemKey"))
           const stepUpKey = ids.make("IdemKey")
@@ -572,19 +642,23 @@ for (const stage of ["staging", "production"]) it.live(`spec/checks/index.md, "S
           const published = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
           if (published.kind !== "done") return try Effect.die("Expected published Hosting frame")
           const body = Schema.decodeUnknownSync(Schema.Struct({
+            customDomainsAvailable: Schema.Boolean,
+            quotes: Schema.Struct({ domain: Schema.Struct({ quotedMonthlyCents: Schema.Int }) }),
             release: Schema.Struct({ production: Schema.Struct({
               revisionId: Schema.String, sha: Schema.String, version: Schema.Number,
               url: Schema.String, status: Schema.String,
             }) }),
           }))(published.value)
-          try same(body.release.production, { revisionId: id, sha, version: 1, url: `https://${hostname}`, status: "live" })
+          try same(body.release.production, { revisionId: id, sha, version: 1, url, status: "live" })
+          try same(body.customDomainsAvailable, stage === "production")
           const usage = () => effect {
             const frames = try (session.watch({ kind: "org", org }, "billing", "" as InstanceKey) |> Stream.take(%, 1) |> Stream.runCollect(%))
             return frames[0]?.state as Wallet
           }
           const before = try usage()
           for (const [target, expected] of [["Web", [0, 300, 0]], ["WebApp", [1, 600, 1]]] as const) {
-            const coord = { org, project, key: target === "Web" ? "web" : "pwa", device: "browser", target }
+            try same(try browserAvailable(target), true)
+            const coord = browser(target)
             const request = ids.make("IdemKey")
             try session.tool("builds_openDevice", coord, request)
             try session.tool("builds_openDevice", coord, request)
@@ -599,9 +673,162 @@ for (const stage of ["staging", "production"]) it.live(`spec/checks/index.md, "S
             try same([after.machinePaid - before.machinePaid, after.machineProviderMilli - before.machineProviderMilli, before.trialCredit - after.trialCredit], expected)
           }
           const publicRoute = try Effect.promise(() => d1RouteStore(routes).lookupProduction(orgSlug, projectSlug))
-          if (stage === "production") {
+          const request = publishedRoute(routes, stage, ingress, `${endpoints.cloudflare}/__control/serve/${accountId}/${dispatch.dispatchNamespace}`, namespace)
+          const serve = (address: string) => Effect.tryPromise(() => request(address))
+          const live = try serve(body.release.production.url)
+          try same([live.status, try Effect.promise(() => live.text())], [200, served.text])
+          if (stage === "smoke") try same(publicRoute, undefined)
+          else {
             try same([publicRoute?.orgId, publicRoute?.projectId, publicRoute?.scriptName, publicRoute?.revisionSha], [org, project, tenant.name, sha])
-          } else try same(publicRoute, undefined)
+            try same(live.headers.get("x-slop-revision"), sha)
+          }
+          if (stage === "production") {
+            const domain = "store.customer.example"
+            const script = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.cloudflare}/__control/script`, {
+              namespace, body: { hostnameCertificateActivationMs: 120_000 },
+            }))
+            try same(script.status, 200)
+            const quotedMonthlyCents = body.quotes.domain.quotedMonthlyCents
+            try same(quotedMonthlyCents, 12)
+            const attach = { org, project, hostname: domain, quotedMonthlyCents }
+            const bill = () => effect {
+              const result = try session.tool("billing_readWallet", { org }, ids.make("IdemKey"))
+              if (result.kind !== "done") return try Effect.die("Expected a wallet receipt")
+              return try Schema.decodeUnknownEffect(Schema.Struct({
+                spent: Schema.Int, fee: Schema.String, feeCost: Schema.Int,
+              }))(result.value)
+            }
+            try session.tool("billing_quoteFee", { org, cost: 200 }, ids.make("IdemKey"))
+            const beforeLink = try bill()
+            try same([beforeLink.fee, beforeLink.feeCost], ["Quoted", 200])
+            const currentDomain = () => effect {
+              const result = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
+              if (result.kind !== "done") return try Effect.die("Expected a Hosting receipt")
+              const state = try Schema.decodeUnknownEffect(Schema.Struct({
+                customDomain: Schema.optional(Schema.Struct({
+                  status: Schema.String,
+                  records: Schema.Array(Schema.Struct({ type: Schema.String, name: Schema.String, value: Schema.String })),
+                })),
+              }))(result.value)
+              return state.customDomain
+            }
+            const dns = (name: string, content: string) => Effect.tryPromise(() =>
+              sendHttp("POST", `${endpoints.cloudflare}/client/v4/zones/${zone.zoneId}/dns_records`, {
+                namespace, headers: { authorization: `Bearer ${zone.token}` }, body: { name, type: "TXT", content },
+              }))
+            const lookup = () => Effect.tryPromise(() => checkCustomHostname(zone, domain))
+            const read = () => Effect.tryPromise(() => routes.prepare("SELECT * FROM dispatch_domain_alias WHERE hostname = ?").bind(domain).first())
+            const invalid = try Effect.result(session.tool("hosting_addDomain", { ...attach, quotedMonthlyCents: quotedMonthlyCents + 1 }, ids.make("IdemKey")))
+            try check(Result.isFailure(invalid), "a stale quote must not link a domain")
+            try session.tool("hosting_addDomain", attach, ids.make("IdemKey"))
+            try cells.settle()
+            const awaiting = try currentDomain()
+            const txt = awaiting?.records.find((entry) => entry.type === "TXT")
+            if (!txt || !txt.value.startsWith("slop=")) return try Effect.die("Expected a domain ownership challenge")
+            const claim = { org, project, hostname: domain, claimId: txt.value.slice(5) }
+            try same([awaiting?.status, txt.name, awaiting?.records.find((entry) => entry.type === "CNAME")],
+              ["pending", `_slop.${domain}`, { type: "CNAME", name: domain, value: "customers.slop.tech" }])
+            try same((try dns(txt.name, txt.value + "-other")).status, 200)
+            try cells.advance(60_000)
+            try same([try read(), try lookup()], [null, undefined])
+            try same((try dns(txt.name, txt.value)).status, 200)
+            try cells.advance(60_000)
+            const issued = try lookup()
+            if (!issued) return try Effect.die("Expected Cloudflare to issue a hostname after TXT verification")
+            try same([issued.active, (try currentDomain())?.status], [false, "pending"])
+            try same((try serve(`https://${domain}`)).status, 404)
+            try cells.advance(60_000)
+            const cert = try lookup()
+            try same([cert?.status, cert?.sslStatus, (try read())?.status], ["active", "pending_validation", "pending"])
+            try same(try bill(), beforeLink)
+            try cells.advance(60_000)
+            const grant = try read()
+            try same([grant?.org_id, grant?.project_id, grant?.claim_id, grant?.custom_hostname_id, grant?.status, (try currentDomain())?.status],
+              [org, project, claim.claimId, issued.id, "active", "active"])
+            try check(typeof grant?.valid_until === "number" && grant.valid_until > Date.now() && grant.valid_until <= Date.now() + 8 * 60 * 60_000, "verification must expire within eight hours")
+            const aliased = try serve(`https://${domain}`)
+            try same([aliased.status, aliased.headers.get("x-slop-revision"), try Effect.promise(() => aliased.text())], [200, sha, served.text])
+            try same(try domains.sync({ ...claim, project: ids.make("ProjectId") }, false), "failed")
+            const firstMonth = new Date(try cells.clock.now).getUTCMonth()
+            try same(try bill(), { ...beforeLink, spent: beforeLink.spent + quotedMonthlyCents })
+            try cells.advance(4 * 60 * 60_000)
+            const months = new Date(try cells.clock.now).getUTCMonth() === firstMonth ? 1 : 2
+            const linkedBill = { ...beforeLink, spent: beforeLink.spent + quotedMonthlyCents * months }
+            try same(try bill(), linkedBill)
+            try session.tool("hosting_removeDomain", { org, project, hostname: domain }, ids.make("IdemKey"))
+            try cells.settle()
+            try same(try bill(), linkedBill)
+            try same([try read(), try lookup(), try currentDomain()], [null, undefined, undefined])
+            try same((try serve(`https://${domain}`)).status, 404)
+            try same(try domains.sync(claim, false), "failed")
+            try same([try read(), try lookup()], [null, undefined])
+          }
+          const thread = ids.make("ThreadId")
+          const previewId = "verified-preview"
+          const nextSha = "b".repeat(40)
+          observations.sha = nextSha
+          try projectCell.command({
+            kind: "outside", type: "repo.pushed", id: previewId,
+            body: { id: previewId, org, project, thread, ref: `refs/heads/thread/${thread}`, sha: nextSha, via: "edge" },
+          })
+          try cells.settle()
+          for (let attempt = 0; attempt < 3 && observations.disposed < 3; attempt += 1) try cells.advance(5 * 60_000)
+          const watched = try (projectCell.watch("hosting", "" as InstanceKey, releaseOwner(org, person)) |> Stream.take(%, 1) |> Stream.runCollect(%))
+          const details = try Schema.decodeUnknownEffect(Schema.Struct({
+            previews: Schema.Array(Schema.Struct({ threadId: Schema.String, previewUrl: Schema.String, sha: Schema.String, state: Schema.String })),
+          }))(watched[0]?.rows?.[0])
+          const preview = details.previews.find((row) => row.threadId === thread)
+          try same([preview?.state, preview?.sha, preview?.previewUrl.startsWith(`https://${ingress}/_slop/preview/`)], ["Live", nextSha, true])
+          if (!preview) return try Effect.die("No preview for the checked thread")
+          const response = try serve(preview.previewUrl)
+          try same([response.status, response.headers.get("x-slop-revision"), try Effect.promise(() => response.text())], [200, nextSha, served.text])
+          try same((try serve(preview.previewUrl.replace(nextSha, sha))).status, 404)
+          const deleteKey = ids.make("IdemKey")
+          const confirm = try Effect.result(session.tool("projects_remove", repo, deleteKey))
+          if (!Result.isFailure(confirm) || confirm.failure.kind !== "NeedsBrowser") return try Effect.die("Expected a deletion passkey challenge")
+          const removeAsk = ids.parse("AskId", new URL(confirm.failure.url, "https://slop.test").pathname.split("/").at(-1))
+          if (!removeAsk) return try Effect.die("Invalid deletion challenge")
+          const remover = cells.transport(releaseOwner(org, person, { ask: removeAsk, at: try cells.clock.now }))
+          try remover.tool("projects_remove", repo, deleteKey)
+          try cells.settle()
+          try same(try browserAvailable("Web"), false)
+          try same([(try serve(url)).status, (try serve(preview.previewUrl)).status], [404, 404])
+          try session.tool("projects_restore", repo, ids.make("IdemKey"))
+          try cells.settle()
+          try same(try browserAvailable("Web"), true)
+          try same((try serve(url)).status, 200)
+          const legacy = openDatabase(dbPathFor(dir, projectRef))
+          legacy.run("DELETE FROM row WHERE area = 'dispatch' AND kind = 'projectPolicy'")
+          routesDb.run("DELETE FROM dispatch_project_policy WHERE org_id = ? AND project_id = ?", org, project)
+          try same((try serve(url)).status, 404)
+          try restoreProjectPolicy(routes, org, project, legacy)
+          legacy.close()
+          try same((try serve(url)).status, 200)
+          if (stage !== "smoke") {
+            const hostingStatus = () => effect {
+              const res = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
+              if (res.kind !== "done") return try Effect.die("Expected a production release")
+              const data = try Schema.decodeUnknownEffect(Schema.Struct({
+                release: Schema.Struct({ production: Schema.Struct({ status: Schema.String }) }),
+              }))(res.value)
+              return [data.release.production.status, (try serve(body.release.production.url)).status]
+            }
+            try cells.advance((trialLength * 24 + graceHours) * 3_600_000)
+            try same(try hostingStatus(), ["stopped", 503])
+            try same(try browserAvailable("WebApp"), false)
+            unavailable = true
+            try wallet.command({
+              kind: "outside", type: "stripe.checkout.session.completed", id: "restart", receipt: "restart",
+              body: { amount: 1000, paymentIntent: "pi_restart" },
+            })
+            try cells.settle()
+            for (let elapsed = 0; elapsed < 20 * minuteMs; elapsed += 2 * minuteMs) try cells.advance(2 * minuteMs)
+            try cells.crash({ kind: "org", org })
+            unavailable = false
+            try cells.advance(2 * minuteMs)
+            try same(try hostingStatus(), ["live", 200])
+            try same(try browserAvailable("WebApp"), true)
+          }
         }, effect {
           routesDb.close()
           try cells.close()
@@ -1139,10 +1366,12 @@ it.live(`Journey 10: Desktop Tauri macOS and Windows build — Notary v2, unsign
   },
 )
 
-it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up, caps, deal key VC-WORD-4, Railway Postgres + Hyperdrive, and DB restore-to-copy (${j11Cite})`, () =>
+it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, deal key, Postgres and DB restore (${j11Cite}; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once")`, () =>
   effect {
     provide fullTwinLayer() {
-      const env = try openFullStack("j11")
+      const registry = memoryD1()
+      const env = try openFullStack("j11", registry)
+      const registrar = { kind: "domainRegistrar", sandbox: true }
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const owner = ids.make("PersonId")
@@ -1205,10 +1434,10 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
         return try Schema.decodeUnknownEffect(Schema.Struct({ refunded: Schema.Boolean, amount_refunded: Schema.Number }))(charge.json)
       }
       const stripe = try completeCheckout(checkoutUrl)
-      const signedNotice = (raw: string) => effect {
-        const now = Math.floor(env.stack.clockNow() / 1000)
+      const signedNotice = (raw: string, destination = env.stack) => effect {
+        const now = Math.floor(destination.clockNow() / 1000)
         const signature = try promise(() => signStripePayload("whsec_twin_e2e", now, raw))
-        return try env.stack.fetchControl<{ readonly accepted: number }>("/hooks/stripe", {
+        return try destination.fetchControl<{ readonly accepted: number }>("/hooks/stripe", {
           method: "POST", raw, headers: { "content-type": "application/json", "stripe-signature": signature },
         })
       }
@@ -1275,6 +1504,7 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       const readRefund = () => env.watchRows(orgRef, "billing", `session:${biller}`)
       try same(try readRefund(), [
         { kind: "walletRefunds", refundableCents: 0, organizationActive: true, latest: { amount: beforeRefund.balance, status: "pending" } },
+        registrar,
       ])
       const afterRefund = try wallet()
       try same({ balance: afterRefund.balance, spent: afterRefund.spent, trial: afterRefund.trialCredit, included: afterRefund.included }, {
@@ -1306,6 +1536,7 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       try expectStatus(try signedNotice(failed), 200, "j11 out-of-order refund delivery")
       try same(try readRefund(), [
         { kind: "walletRefunds", refundableCents: 0, organizationActive: true, latest: { amount: beforeRefund.balance, status: "succeeded" } },
+        registrar,
       ])
 
       const closingOrg = ids.make("OrgId")
@@ -1351,6 +1582,7 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       try same(try refundOf(paidWhileDeleted), { refunded: true, amount_refunded: 1000 })
       try same(try env.watchRows(phaseRef, "billing", phaseToken), [
         { kind: "walletRefunds", refundableCents: 0, organizationActive: true, latest: { amount: 1000, status: "succeeded" } },
+        registrar,
       ])
 
       const afterRestore = try openPhaseCheckout(ids.make("IdemKey"))
@@ -1377,6 +1609,131 @@ it.live(`Journey 11: Team, Billing and Data — 4 roles, Trial to Builder top-up
       try env.stack.cells.settle()
       try same(try refundOf(paidAfterPurge), { refunded: true, amount_refunded: 1000 })
       try same((try env.readMachineState<Wallet>(phaseRef, "billing", "" as InstanceKey))?.balance, 0)
+      const lists = d1ListsStore(registry.db)
+      const mode = (registrar: string) => env.stack.http.post(`${env.endpoints.cloudflare}/__control/script`, { registrar }, { namespace: env.namespace })
+      for (const outcome of ["success", "failed"] as const) {
+        const buyer = ids.make("OrgId")
+        const target = ids.make("ProjectId")
+        const ref: CellRef = { kind: "org", org: buyer }
+        try env.seatMember(buyer, owner, "Owner")
+        try env.seatMember(buyer, admin, "Admin")
+        try env.stepMachine(ref, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
+        try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: buyer, projectId: target, name: outcome, slug: outcome, status: "Active", seq: 1, updatedAt: env.stack.clockNow() }))
+        const checkout = try env.apiPasskeyTool("billing_topUp", owner, { org: buyer, amount: 2500 })
+        const { checkoutUrl } = try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(checkout.json.value)
+        const paid = try completeCheckout(checkoutUrl)
+        try expectStatus(try webhook(`evt_domain_${outcome}`, paid), 200, "fund buyer")
+        const account = () => env.readMachineState<Wallet>(ref, "billing", "" as InstanceKey)
+        const request = { org: buyer, project: target, hostname: `slop-${outcome}.com` }
+        try expectStatus(try env.apiTool("billing_quoteDomain", `session:${admin}`, request), 403, "Admin cannot buy")
+        try expectStatus(try mode("pending"), 200, "pending registration")
+        const quote = try env.apiTool("billing_quoteDomain", phaseToken, request)
+        try expectStatus(quote, 200, "quote available")
+        try env.stack.cells.settle()
+        const billingRows = () => effect {
+          return try Schema.decodeUnknownEffect(Schema.Array(Schema.Unknown))(try env.watchRows(ref, "billing", phaseToken))
+        }
+        const order = () => effect {
+          return try Schema.decodeUnknownEffect(DomainOrderSchema)((try billingRows())[2])
+        }
+        const offer = try order()
+        try same([offer.status, offer.registrationCents, offer.renewalCents, offer.sandbox], ["quoted", 1046, 1046, true])
+        try same(quote.json.value, { orderId: offer.orderId })
+        try same(try env.watchRows(ref, "billing", `session:${admin}`), [{ kind: "walletRefunds", refundableCents: 2500, organizationActive: true }])
+        const approval = try Schema.decodeUnknownEffect(BuyDomainInput)({ ...offer, acceptedTerms: true })
+        try expectStatus(try env.apiTool("billing_changeCap", phaseToken, { org: buyer, cap: 1046 }), 200, "set exact cap")
+        const idem = ids.make("IdemKey")
+        try env.apiPasskeyTool("billing_reserveDomain", owner, approval, idem)
+        try env.stack.cells.settle()
+        const held = try account()
+        try same([held?.balance, held?.domainHold, held?.spent, (try order()).status], [1454, 1046, 0, "checking"])
+        try expectStatus(try env.apiTool("billing_changeCap", phaseToken, { org: buyer, cap: 1045 }), 409, "cannot lower cap under hold")
+        try expectStatus(try env.apiTool("billing_reserveDomain", phaseToken, approval, idem), 200, "replay approved order")
+        try same((try billingRows())[0], { kind: "walletRefunds", refundableCents: 0, organizationActive: true })
+        try env.stepMachine(ref, "billing", "" as InstanceKey, [{ type: "newMonth" }])
+        try same((try account())?.domainHold, 1046)
+        if (outcome === "failed") {
+          try env.apiPasskeyTool("identity_closeOrganization", owner, { org: buyer })
+          try env.stepMachine(ref, "identity", "" as InstanceKey, [{ type: "elapse", days: 30 }, { type: "purge" }])
+          try same((try env.readMachineState<{ readonly phase: string }>(ref, "identity", "" as InstanceKey))?.phase, "Purged")
+        }
+        try expectStatus(try mode(outcome), 200, "final registration outcome")
+        try env.stack.advanceClock(61_000)
+        try env.stack.cells.settle()
+        const final = try account()
+        try same([final?.balance, final?.domainHold, final?.spent], outcome === "success" ? [1454, 0, 1046] : [0, 0, 0])
+        if (outcome === "success") {
+          try same((try order()).status, "registered")
+          try same((try billingRows())[0], { kind: "walletRefunds", refundableCents: 1454, organizationActive: true })
+          try expectStatus(try env.apiTool("billing_quoteDomain", phaseToken, { ...request, hostname: "slop-test.com.co" }), 200, "sandbox allows a compound extension after registration")
+          try env.stack.cells.settle()
+          const compound = try order()
+          try same([compound.status, compound.hostname, compound.registrationCents], ["quoted", "slop-test.com.co", 1046])
+          try expectStatus(try env.apiTool("billing_quoteDomain", phaseToken, { ...request, hostname: "slop-test.co.uk" }), 200, "check contact requirements")
+          try env.stack.cells.settle()
+          const unavailable = try order()
+          try same([unavailable.status, unavailable.reason, unavailable.registrationCents], ["unavailable", "requires_contact_details", undefined])
+          try same(try account(), final)
+        } else {
+          try same(try refundOf(paid), { refunded: true, amount_refunded: 2500 })
+        }
+      }
+      const pilotOrg = ids.make("OrgId")
+      const pilotRef = { kind: "org" as const, org: pilotOrg }
+      const dir = scratchDir()
+      const store = openDatabase(dbPathFor(dir, pilotRef))
+      const fixture = try Effect.try(() => pilotFixture({
+        db: registry.db, org: pilotOrg, endpoint: env.endpoints.cloudflare, namespace: `pilot-${pilotOrg}`, store,
+      }))
+      try ensuring(effect {
+        if (!fixture.registrar || fixture.registrar.sandbox) return try Effect.die("Expected the live registrar on the pilot wallet")
+        const pilot = try openFullStack("j11-pilot", { dir, registrar: fixture.registrar })
+        try ensuring(effect {
+          fixture.init(pilot.stack.cells)
+          try pilot.seatMember(pilotOrg, owner, "Owner")
+          try pilot.stepMachine(pilotRef, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
+          const funding = try pilot.apiPasskeyTool("billing_topUp", owner, { org: pilotOrg, amount: 2500 })
+          const { checkoutUrl } = try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(funding.json.value)
+          const paid = try completeCheckout(checkoutUrl)
+          const notice = JSON.stringify({ id: "evt_domain_pilot", type: "checkout.session.completed", livemode: false, data: { object: paid } })
+          try expectStatus(try signedNotice(notice, pilot.stack), 200, "fund pilot wallet")
+          const quote = (hostname: string) => effect {
+            const project = ids.make("ProjectId")
+            try expectStatus(try pilot.apiTool("projects_create", phaseToken, { org: pilotOrg, project, origin: "Named", name: project }), 200, "create pilot project")
+            try pilot.stack.cells.settle()
+            try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: pilotOrg, projectId: project, name: project, slug: project, status: "Active", seq: 1, updatedAt: pilot.stack.clockNow() }))
+            const request = { org: pilotOrg, project, hostname }
+            const response = try pilot.apiTool("billing_quoteDomain", phaseToken, request)
+            try expectStatus(response, 200, "request a pilot quote")
+            try pilot.stack.cells.settle()
+            const rows = try Schema.decodeUnknownEffect(Schema.Array(Schema.Unknown))(try pilot.watchRows(pilotRef, "billing", phaseToken))
+            const offer = try Schema.decodeUnknownEffect(DomainOrderSchema)(rows[2])
+            try same([offer.hostname, offer.status, offer.sandbox, offer.registrationCents], [hostname, "quoted", false, 1046])
+            return try Schema.decodeUnknownEffect(BuyDomainInput)({ ...offer, acceptedTerms: true })
+          }
+          const first = try quote("slop-pilot.com")
+          const second = try quote("slop-pilot.app")
+          const idem = ids.make("IdemKey")
+          try pilot.apiPasskeyTool("billing_reserveDomain", owner, first, idem)
+          try pilot.stack.cells.settle()
+          const rows = try Schema.decodeUnknownEffect(Schema.Array(Schema.Unknown))(try pilot.watchRows(pilotRef, "billing", phaseToken))
+          const receipt = try Schema.decodeUnknownEffect(DomainOrderSchema)(rows[2])
+          try same([receipt.status, receipt.orderId], ["registered", first.orderId])
+          try expectStatus(try pilot.apiTool("billing_reserveDomain", phaseToken, first, idem), 200, "replay the approved pilot purchase")
+          const attempt = ids.make("IdemKey")
+          const ask = try pilot.apiTool("billing_reserveDomain", phaseToken, second, attempt)
+          try expectStatus(ask, 403, "step up another previously quoted purchase")
+          const approved = `passkey:${askIdFrom(ask.json)}:${pilot.stack.clockNow()}:${owner}`
+          try expectStatus(try pilot.apiTool("billing_reserveDomain", approved, second, attempt), 409, "reject a second live purchase on another project")
+          try expectStatus(try pilot.apiTool("billing_quoteDomain", phaseToken, { org: pilotOrg, project: second.project, hostname: "another-pilot.net" }), 409, "refuse more live quotes")
+          const final = try pilot.readMachineState<Wallet>(pilotRef, "billing", "" as InstanceKey)
+          try same([final?.balance, final?.domainHold, final?.spent], [1454, 0, 1046])
+        }, pilot.stack.close())
+      }, effect {
+        fixture.close()
+        store.close()
+      })
+      try Effect.try(() => registry.close())
       try env.stack.close()
     }
   },

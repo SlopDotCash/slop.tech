@@ -3,9 +3,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
-import { initial as initialWallet } from "@vc/billing"
-import { ids } from "@vc/kit"
-import { Layer, ManagedRuntime } from "effect"
+import { BuyDomainInput, initial as initialWallet, QuoteDomainInput } from "@vc/billing"
+import { ids, threadNumberOf } from "@vc/kit"
+import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
@@ -29,6 +29,7 @@ interface LoopbackOptions {
   readonly signedIn?: boolean
   readonly stepUpTools?: ReadonlySet<string>
   readonly checkoutOrg?: string
+  readonly agentProject?: string
   readonly firstOrg?: string
   readonly needsPasskey?: boolean
   readonly publishRelease?: boolean
@@ -112,6 +113,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const signInReturns: Array<unknown> = []
   const checkoutUrl = "https://checkout.stripe.com/g/pay/cs_test_wallet"
   let checkoutAsk = ids.make("AskId")
+  let domainOrder = ids.make("IdemKey")
+  const domainProject = ids.make("ProjectId")
   let checkoutIdem: string | ReadonlyArray<string> | undefined
   let approvedCheckout = false
   let expireCheckout = false
@@ -121,13 +124,19 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let assertedRelease = false
   let releaseStatus: "requested" | "approved" | "publishing" | undefined
   let releaseRead: "available" | "drop-next" | "dropped" = "available"
+  let customDomainsAvailable = false
+  let hostname = ""
+  let domainStatus: "pending" | "active" | "removing" = "pending"
+  let productionStopped = false
   let liveRelease = { revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, url: "https://harbor.slop.example", status: "live" }
   let seq = 1
   const watchers = new Map<string, Set<ServerResponse>>()
 
   let projects = [
+    ...(options.agentProject ? [{ id: options.agentProject, name: "Kayak Rentals", running: 0, waiting: 1 }] : []),
     { id: "harbor", name: "Harbor Booking", running: 2, waiting: 1 },
     { id: "fieldnotes", name: "Fieldnotes", running: 0, waiting: 0 },
+    ...(options.checkoutOrg ? [{ id: domainProject, name: "Domain project", running: 0, waiting: 0 }] : []),
   ]
   const deletedProjects = [{ id: "old-site", name: "Old Landing", daysLeft: 18 }]
   const waitingRows = [
@@ -253,7 +262,6 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           { v: "v12", what: "Berth calendar", minutesAgo: 60, live: true },
           { v: "v11", what: "Initial launch", minutesAgo: 400 },
         ],
-        domains: [{ name: "book.tidewater.example", state: "wait", target: "apps.slop.example" }],
         restorePoints: [{ id: "rp1", label: "Before v12 migration", minutesAgo: 65 }],
         services: [
           { kind: "postgres", state: "off", monthCents: 1500 },
@@ -493,13 +501,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
 
       if (path === "/api/v1/lists/projects") {
-        if (!signedIn) return writeJson(req, res, 403, { error: "forbidden" })
+        if (!signedIn || role === "Billing") return writeJson(req, res, 403, { error: "forbidden" })
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
         return writeJson(req, res, 200, { kind: "projects", org: orgParam, items: projects, limit: 50, offset: 0 })
       }
       if (path === "/api/v1/lists/waiting") {
-        if (!signedIn) return writeJson(req, res, 403, { error: "forbidden" })
+        if (!signedIn || role === "Billing") return writeJson(req, res, 403, { error: "forbidden" })
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
         return writeJson(req, res, 200, { kind: "waiting", org: orgParam, items: waitingRows, limit: 50, offset: 0 })
@@ -572,7 +580,33 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           const approval = releaseStatus === undefined ? undefined : {
             revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, status: releaseStatus,
           }
-          return writeJson(req, res, 200, { kind: "done", seq, value: { release: { candidate: releaseCandidate, approval, production: liveRelease } } })
+          return writeJson(req, res, 200, { kind: "done", seq, value: {
+            release: { candidate: releaseCandidate, approval, production: { ...liveRelease, status: productionStopped ? "stopped" : "live" } },
+            app: {
+              hostname: domainStatus === "removing" ? "" : hostname,
+              domain: !hostname || domainStatus === "removing" ? "NoDomain" : domainStatus === "active" ? "Serving" : "AwaitingRecord",
+              paused: false, stopped: productionStopped,
+            },
+            customDomainsAvailable: customDomainsAvailable && !productionStopped,
+            quotes: { domain: { resource: "DomainFee", quotedMonthlyCents: 137 } },
+            customDomain: hostname ? {
+              hostname, status: domainStatus,
+              records: [
+                { type: "TXT", name: `_slop.${hostname}`, value: "slop=proof-token" },
+                { type: "CNAME", name: hostname, value: "customers.slop.tech" },
+              ],
+              ...(domainStatus === "pending" ? {} : { checkedAt: 1781787800000 }),
+            } : undefined,
+          } })
+        }
+        if (options.publishRelease && (tool === "hosting_addDomain" || tool === "hosting_removeDomain")) {
+          const eligible = customDomainsAvailable && body.org === "tidewater" && body.project === "harbor" && idem !== undefined
+          if (eligible && tool === "hosting_addDomain" && !hostname && body.hostname === "book.tidewater.example" && body.quotedMonthlyCents === 137) {
+            hostname = body.hostname
+          } else if (eligible && tool === "hosting_removeDomain" && hostname && body.hostname === hostname) {
+            domainStatus = "removing"
+          } else return writeJson(req, res, 409, { kind: "refused", why: { kind: "NotAnInput", issues: "This hostname is already linked." } })
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { ok: true } })
         }
 
         if (options.publishRelease && ["hosting_requestApproval", "hosting_approve", "hosting_promote"].includes(tool)) {
@@ -611,16 +645,24 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 200, { kind: "done", seq, value: next })
         }
 
-        if ((tool === "billing_topUp" || tool === "billing_refund") && options.checkoutOrg !== undefined) {
-          if (body.org !== options.checkoutOrg || typeof body.amount !== "number" || !Number.isInteger(body.amount) || idem === undefined) {
-            return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "expected organization and amount in cents" } })
+        if (tool === "billing_quoteDomain" && options.checkoutOrg !== undefined && body.org === options.checkoutOrg && Schema.is(QuoteDomainInput)(body)) {
+          domainOrder = ids.make("IdemKey")
+          return writeJson(req, res, 200, { kind: "done", seq: 0, value: { orderId: domainOrder } })
+        }
+        if ((tool === "billing_topUp" || tool === "billing_refund" || tool === "billing_reserveDomain") && options.checkoutOrg !== undefined) {
+          const valid = tool === "billing_reserveDomain"
+            ? Schema.is(BuyDomainInput)(body) && body.orderId === domainOrder && body.project === domainProject
+            : typeof body.amount === "number" && Number.isInteger(body.amount)
+          if (body.org !== options.checkoutOrg || !valid || idem === undefined) {
+            return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "invalid wallet request" } })
           }
           if (approvedCheckout && ask === checkoutAsk && idem === checkoutIdem) {
             if (expireCheckout) {
               expireCheckout = false
               return writeJson(req, res, 409, { kind: "refused", why: { kind: "NotAnInput", issues: "Wallet Checkout approval expired" } })
             }
-            const value = tool === "billing_refund" ? { kind: "refundRequested", amount: body.amount } : { checkoutUrl }
+            const value = tool === "billing_reserveDomain" ? { orderId: domainOrder }
+              : tool === "billing_refund" ? { kind: "refundRequested", amount: body.amount } : { checkoutUrl }
             return writeJson(req, res, 200, { kind: "done", seq: 0, value })
           }
           if (checkoutIdem !== idem) {
@@ -649,11 +691,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           const name = typeof body.name === "string" ? body.name : "Kayak Rental"
           const threadId = `thr_${projectId.slice(4)}`
           projects = [{ id: projectId, name, running: 1, waiting: 0 }, ...projects]
+          scenes[`project:${orgId}/${projectId}/hosting/`] = { pushed: 0, production: 0, paused: false, stopped: false }
           scenes[`thread:${orgId}/${projectId}/${threadId}/chat/${threadId}`] = {
             autoMerge: false,
             goal: { id: "g-new", title: typeof body.prompt === "string" ? body.prompt : name, done: 0, total: 2, running: true },
             threads: [
-              { id: "t10", title: "Booking deposits", state: "review", previewUrl: `t10.${projectId}.slop.example`, messages: [] },
+              { id: threadId, title: "Booking deposits", state: "review", previewUrl: `t10.${projectId}.slop.example`, messages: [] },
               { id: "t11", title: "Waiver form", state: "review", previewUrl: `t11.${projectId}.slop.example`, messages: [] },
             ],
           }
@@ -758,10 +801,16 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     decisions,
     signInReturns,
     checkoutUrl,
+    domainOrder: () => domainOrder,
+    domainProject,
     checkoutAsk: () => checkoutAsk,
     expireCheckout: () => { expireCheckout = true },
     interruptReleaseRead: () => { releaseRead = "drop-next" },
     interruptedReleaseRead: () => releaseRead === "dropped",
+    enableDomains: () => { customDomainsAvailable = true },
+    verifyDomain: () => { domainStatus = "active" },
+    stopProduction: () => { productionStopped = true },
+    finishRemovalAndResume: () => { hostname = ""; productionStopped = false },
     completeRelease: () => {
       if (releaseStatus !== "publishing") throw new Error("release was not approved and queued")
       liveRelease = { revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, version: releaseCandidate.version, url: liveRelease.url, status: "live" }
@@ -884,8 +933,33 @@ const clickLink = (label: string) => {
 
 const journeyTimeout = 30_000
 
+function publishCheckedReview(srv: Awaited<ReturnType<typeof startLoopbackServer>>, org: string, project: string, title: string) {
+  const threadId = `thr_${project.slice(4)}`
+  const thread = threadNumberOf(threadId)
+  const sha = "b".repeat(40)
+  const runKey = `refs/heads/thread/${threadId}:${sha}`
+  const host = "tenant.slop.tech"
+  const previewUrl = `https://${host}/_slop/preview/${"a".repeat(64)}/${sha}/`
+  const stages = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"]
+  srv.publish(`project:${org}/${project}/checks/${runKey}`, { trigger: "Push", position: 10, result: "Passed" }, [{
+    kind: "checks_detail", thread: threadId, sha, runKey, stages: stages.map((name) => ({ name, status: "ok" })),
+  }])
+  srv.publish(`project:${org}/${project}/hosting/`, { pushed: 1, production: 0, paused: false, stopped: false }, [{
+    kind: "hosting_detail", previews: [{ thread, threadId, sha, previewUrl, state: "Live" }],
+  }])
+  srv.publish(`thread:${org}/${project}/${threadId}/chat/${threadId}`, {
+    threads: [
+      { id: threadId, title, state: "review", checksPassed: true, buildState: { phase: "checking", currentStep: "Running checks", sha, runKey, steps: [] } },
+      { id: "t11", title: "Waiver form", state: "review", checksPassed: true, messages: [] },
+    ],
+  })
+  return { threadId, host, previewUrl }
+}
+
 it(`Journey 1 — First app from my agent: connect Claude, confirm device code over loopback HTTP, and open agent project (spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, async () => {
-  const page = await mountLoopback("/connect", { signedIn: false })
+  const org = ids.make("OrgId")
+  const project = ids.make("ProjectId")
+  const page = await mountLoopback("/connect", { signedIn: false, checkoutOrg: org, agentProject: project })
   await page.shows("Use your agent")
   await page.shows("/plugin install slop")
 
@@ -904,10 +978,13 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   assert.deepStrictEqual(page.srv.decisions, [{ path: "/auth/device/approve", body: { userCode: "HBRK4472" } }])
   assert.deepStrictEqual(page.srv.toolCalls, [])
 
-  act(() => navigate("/tidewater/harbor/chat/t1"))
+  const reviewed = publishCheckedReview(page.srv, org, project, "Deposit refund flow")
+  act(() => navigate(`/${org}/${project}/chat/${reviewed.threadId}`))
   await page.shows("Deposit refund flow")
+  await page.shows("Preview ready")
   await clickButton("Preview")
-  await page.shows("tidewater--harbor--t1.preview.slop.tech")
+  await page.shows(reviewed.host)
+  assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), reviewed.previewUrl)
   await page.close()
 
   const direct = await mountLoopback("/signin?user_code=KQ7M2298&back=https%3A%2F%2Fother.example&agent=untrusted", { signedIn: false })
@@ -975,6 +1052,13 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   assert.strictEqual(firstThread?.input.thread, `thr_${firstProjectId.slice(4)}`)
   await setup.lands(`/${org}/${firstProjectId}/chat`)
   await vi.waitFor(() => assert.exists(document.querySelector(`a[href="/${org}/billing"]`)))
+  await setup.shows("Booking deposits")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Merge")))
+  const ready = publishCheckedReview(setup.srv, org, firstProjectId, "Booking deposits")
+  await setup.shows("Preview ready")
+  await clickButton("Merge this ready thread")
+  await vi.waitFor(() => assert.deepStrictEqual(setup.srv.toolCalls.filter((c) => c.tool === "chat_mergeReady").map((c) => c.input),
+    [{ org, project: firstProjectId, thread: ready.threadId }]))
   await setup.close()
 
   const reservedOrg = await mountLoopback("/", { firstOrg: "org_00000000000000000000000004", staff: false, failCreateOrg: "That organization slug is reserved." })
@@ -1041,8 +1125,8 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
 
   await authed.lands(`/tidewater/${kayakId}/chat`)
   await authed.shows("Booking deposits")
-  await clickButton("Merge all ready (2)")
-  await vi.waitFor(() => assert.isTrue(authed.srv.toolCalls.some((c) => c.tool === "chat_mergeReady")))
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Merge")))
+  assert.isFalse(authed.srv.toolCalls.some((c) => c.tool === "chat_mergeReady"))
 
   act(() => navigate("/staff/organizations"))
   await authed.shows("Not found")
@@ -1254,7 +1338,7 @@ it(`Journey 7 — Out and about: notification channels, approval policy, HTTP 40
   }
 }, journeyTimeout)
 
-it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, SSE cap-exceeded banner, passkey-approved Checkout and refunds (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on")`, async () => {
+it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, SSE cap-exceeded banner, passkey-approved Checkout, refunds and domain registration (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on")`, async () => {
   const pub = await mountLoopback("/pricing", { signedIn: false })
   await pub.shows("Builder")
   await pub.shows("+20%")
@@ -1354,7 +1438,10 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 4200 }))
     await checkout.shows("$42.00 of $200.00")
     await clickButton("Top up")
-    setInput(await vi.waitFor(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up amount")), "12.34")
+    const topUpInput = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up amount"))
+    setInput(topUpInput, "8.20")
+    assert.isTrue(topUpInput.form?.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled)
+    setInput(topUpInput, "12.34")
     await clickButton("Continue to Stripe")
     const checkoutCalls = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_topUp")
     const first = await vi.waitFor(() => checkoutCalls()[0] ?? assert.fail("no Checkout request"))
@@ -1412,10 +1499,220 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await checkout.shows("Wallet information is unavailable.")
     assert.isUndefined(wallet())
     assert.notInclude(checkout.text(), "$50.00")
+
+    const project = checkout.srv.domainProject
+    const path = `/tidewater/${project}/ship/web`
+    const funded = { ...initialWallet, made: true, cap: 20000, projectCap: 10000, balance: 3500 }
+    const registrar = { kind: "domainRegistrar", sandbox: true }
+    const update = (state: typeof funded, ...rows: ReadonlyArray<unknown>) => act(() => checkout.srv.publish(`org:${org}/billing/`, state, rows))
+    const pilot = { kind: "domainRegistrar", sandbox: false }
+    update(funded, registrar, pilot)
+    act(() => navigate(path))
+    await checkout.lands(path)
+    assert.isNull(document.querySelector("#domain-search"))
+    update(funded, registrar)
+    await checkout.shows("Register a domain")
+    const search = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#domain-search") ?? assert.fail("no sandbox registration search"))
+    setInput(search, "https://app.example.net/")
+    assert.isTrue(search.form?.querySelector("button")?.disabled)
+    for (const [hostname, reason, outcome] of [
+      ["app.example.net", "domain_unavailable", "unavailable for registration"],
+      ["slopstack.app", "extension_not_supported_via_api", "unavailable in the sandbox"],
+      ["slop-test.co.uk", "requires_contact_details", "requires additional details"],
+    ] as const) {
+      setInput(search, hostname)
+      await clickButton("Check price")
+      await checkout.shows("Waiting for the registrar")
+      update(funded, registrar, {
+        kind: "domainOrder", org, project, hostname, orderId: checkout.srv.domainOrder(), sandbox: true, status: "unavailable", reason,
+      })
+      await checkout.shows(outcome)
+      assert.isNull(document.querySelector("#registration-terms"))
+    }
+    setInput(search, " Slop-Test.COM.CO ")
+    await clickButton("Check price")
+    await checkout.shows("Waiting for the registrar")
+    const query = { org, project, hostname: "slop-test.com.co" }
+    assert.deepStrictEqual(checkout.srv.toolCalls.filter(({ tool }) => tool === "billing_quoteDomain").at(-1)?.input, query)
+    const order = { ...query, orderId: checkout.srv.domainOrder(), sandbox: true }
+    const offer = { ...order, registrationCents: 1143, renewalCents: 1399, expiresAt: Date.now() + 600000 }
+    const quoted = { kind: "domainOrder", ...offer, status: "quoted" }
+    update(funded, registrar, { ...quoted, project: ids.make("ProjectId") }, { ...quoted, sandbox: false }, { kind: "domainOrder", ...order, status: "requested" })
+    await checkout.shows("Checking availability")
+    assert.isNull(document.querySelector("#registration-terms"))
+    update(funded, registrar, { ...quoted, expiresAt: Date.now() - 1000 })
+    await checkout.shows("This quote expired")
+    update({ ...funded, balance: 100 }, registrar, quoted)
+    await checkout.shows("Add paid funds")
+    update({ ...funded, projectCap: 100 }, registrar, quoted)
+    await checkout.shows("spending caps")
+    assert.isNull(document.querySelector("#registration-terms"))
+    update(funded, registrar, quoted)
+    const terms = () => document.querySelector<HTMLButtonElement>("#registration-terms") ?? assert.fail("no terms")
+    await vi.waitFor(terms)
+    assert.include(checkout.text(), "$11.43")
+    assert.include(checkout.text(), "$13.99")
+    const reservations = () => checkout.srv.toolCalls.filter(({ tool }) => tool === "billing_reserveDomain")
+    assert.isTrue([...document.querySelectorAll("button")].find((button) => button.textContent === "Continue to approval")?.disabled)
+    act(() => terms().click())
+    update(funded, registrar, { ...quoted, renewalCents: 1499 })
+    await checkout.shows("$14.99")
+    assert.isTrue([...document.querySelectorAll("button")].find((button) => button.textContent === "Continue to approval")?.disabled)
+    assert.isEmpty(reservations())
+    act(() => terms().click())
+    await clickButton("Continue to approval")
+    await checkout.shows("Approve with passkey")
+    const reserve = reservations()[0] ?? assert.fail("no reserve request")
+    assert.deepStrictEqual(reserve.input, { ...offer, renewalCents: 1499, acceptedTerms: true })
+    assert.strictEqual(reserve.idem, order.orderId)
+    assert.isUndefined(reserve.ask)
+    await clickButton("Approve with passkey")
+    await checkout.shows("Order submitted")
+    assert.deepStrictEqual(reservations(), [reserve, { ...reserve, ask: checkout.srv.checkoutAsk() }])
+    assert.notInclude(checkout.text(), "Sandbox registration confirmed")
+    const held = { ...funded, domainHold: offer.registrationCents, balance: funded.balance - offer.registrationCents }
+    const reserved = { ...quoted, renewalCents: 1499, approvedAt: Date.now(), status: "reserved" }
+    update(held, registrar, reserved)
+    await checkout.shows("Wallet hold placed")
+    update(held, registrar, { ...reserved, status: "checking" })
+    await checkout.shows("Awaiting registrar confirmation")
+    act(() => navigate("/tidewater/billing"))
+    await checkout.shows("$11.43 reserved for a domain order")
+    assert.notInclude(checkout.text(), "Request refund")
+    update(held, { ...reserved, status: "review" })
+    act(() => navigate(path))
+    await checkout.shows("Support review needed")
+    assert.isNull(document.querySelector("#domain-search"))
+    const settled = { ...held, domainHold: 0, spent: offer.registrationCents, projectSpent: offer.registrationCents }
+    const registered = { ...reserved, status: "registered" }
+    update(settled, registrar, registered)
+    await checkout.shows("Waiting for a complete registration receipt")
+    assert.notInclude(checkout.text(), "Sandbox registration confirmed")
+    update(settled, registrar, { ...registered, expiresOn: "2031-04-01" }, {
+      ...reserved, orderId: ids.make("IdemKey"), hostname: "retired.net", status: "released",
+    })
+    await checkout.shows("Sandbox registration confirmed")
+    assert.include(checkout.text(), "2031-04-01")
+    assert.include(checkout.text(), "The wallet hold was released")
+    assert.notInclude(checkout.text(), "Funds remain reserved")
+    const next = document.querySelector<HTMLInputElement>("#domain-search") ?? assert.fail("no next domain search")
+    setInput(next, order.hostname)
+    assert.isTrue(next.form?.querySelector("button")?.disabled)
+    setInput(next, "retired.net")
+    assert.isFalse(next.form?.querySelector("button")?.disabled)
+    assert.strictEqual(reservations().length, 2)
+
+    act(() => checkout.srv.publish(`org:${org}/identity/mara`, { name: "Tidewater Studio", role: "Admin" }))
+    update(funded, pilot)
+    await vi.waitFor(() => assert.isNull(document.querySelector("#domain-search")))
+    act(() => checkout.srv.publish(`org:${org}/identity/mara`, { name: "Tidewater Studio", role: "Billing" }))
+    await checkout.shows("Live purchase")
+    const liveSearch = document.querySelector<HTMLInputElement>("#domain-search") ?? assert.fail("no pilot search")
+    setInput(liveSearch, "slop-test.new")
+    await clickButton("Check price")
+    await checkout.shows("Waiting for the registrar")
+    update(funded, pilot, {
+      kind: "domainOrder", org, project, hostname: "slop-test.new", orderId: checkout.srv.domainOrder(),
+      sandbox: false, status: "unavailable", reason: "extension_not_supported_via_api",
+    })
+    await checkout.shows("only in its dashboard")
+    assert.isNull(document.querySelector("#registration-terms"))
+    setInput(liveSearch, "SlopStack.App")
+    await clickButton("Check price")
+    await checkout.shows("Waiting for the registrar")
+    const liveOrder = {
+      ...order, hostname: "slopstack.app", sandbox: false, orderId: checkout.srv.domainOrder(),
+      registrationCents: 2500, renewalCents: 2999, expiresAt: Date.now() + 600000,
+    }
+    assert.notStrictEqual(liveOrder.orderId, order.orderId)
+    const liveQuote = { kind: "domainOrder", ...liveOrder, status: "quoted" }
+    update(funded, pilot, { ...liveQuote, sandbox: true }, { ...liveQuote, registrationCents: 2501 })
+    await checkout.shows("exceeds the $25.00 first-year limit")
+    assert.isNull(document.querySelector("#registration-terms"))
+    update(funded, pilot, liveQuote)
+    await vi.waitFor(terms)
+    assert.include(checkout.text(), "$29.99")
+    assert.include(checkout.text(), "Eliza Labs Inc")
+    assert.include(checkout.text(), "real $25.00 wallet hold")
+    assert.include(checkout.text(), "No automatic renewal")
+    assert.isTrue([...document.querySelectorAll("button")].find((button) => button.textContent === "Continue to approval")?.disabled)
+    act(() => terms().click())
+    await clickButton("Continue to approval")
+    await checkout.shows("Approve $25.00 purchase with passkey")
+    const liveReserve = reservations()[2] ?? assert.fail("no pilot challenge")
+    assert.deepStrictEqual(liveReserve.input, { ...liveOrder, acceptedTerms: true })
+    assert.strictEqual(liveReserve.idem, liveOrder.orderId)
+    assert.isUndefined(liveReserve.ask)
+    await clickButton("Approve $25.00 purchase with passkey")
+    await checkout.shows("Order submitted")
+    assert.deepStrictEqual(reservations().slice(2), [liveReserve, { ...liveReserve, ask: checkout.srv.checkoutAsk() }])
+    assert.notInclude(checkout.text(), "Domain registered")
+    const pending = { ...liveQuote, approvedAt: Date.now(), status: "checking" }
+    update({ ...funded, balance: 1000, domainHold: 2500 }, pilot, pending)
+    await checkout.shows("Awaiting registrar confirmation")
+    assert.isNull(document.querySelector("#domain-search"))
+    const paid = { ...funded, balance: 1000, spent: 2500, projectSpent: 2500 }
+    const confirmed = { ...pending, status: "registered", expiresOn: "2031-05-01" }
+    update(paid, pilot, confirmed)
+    await checkout.shows("Domain registered. Set up DNS separately.")
+    assert.isNull(document.querySelector("#domain-search"))
+    update(paid, pilot, { ...confirmed, project: ids.make("ProjectId") })
+    await vi.waitFor(() => assert.notInclude(checkout.text(), "Domain registered. Set up DNS separately."))
+    assert.include(checkout.text(), "used its one live registration")
+    assert.isNull(document.querySelector("#domain-search"))
   } finally {
     redirect.mockRestore()
   }
   await checkout.close()
+
+  const payer = await mountLoopback("/tidewater", { signedIn: false, role: "Billing", checkoutOrg: org, needsPasskey: true })
+  const payerProject = payer.srv.domainProject
+  const payerLink = `/tidewater/${payerProject}/ship/web`
+  act(() => navigate(`/%2F%2Fother.example/${payerProject}/ship/web`))
+  const payerEmail = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
+  setInput(payerEmail, "mara@tidewater.example")
+  await clickButton("Email me a link")
+  await clickButton("Back")
+  act(() => navigate(`${payerLink}?back=https%3A%2F%2Fother.example#ignore`))
+  await clickButton("Email me a link")
+  await clickButton("Back")
+  await clickButton("GitHub")
+  await payer.shows("$42.00")
+  assert.deepStrictEqual(payer.srv.signInReturns, ["/", payerLink, payerLink])
+  assert.isNull(document.querySelector('[aria-label="Production"]'))
+  act(() => navigate("/tidewater"))
+  await payer.shows("Owners, Admins and Developers start them.")
+  await clickButton("Top up")
+  await vi.waitFor(() => assert.isNotNull(document.querySelector("#topup-amount")))
+  await clickButton("Cancel")
+  assert.isNull(document.querySelector('[aria-label="New project"]'))
+  act(() => {
+    payer.srv.publish(`org:${org}/billing/`, { ...initialWallet, made: true, balance: 4200 }, [{ kind: "domainRegistrar", sandbox: true }])
+    navigate(payerLink)
+  })
+  await payer.shows("Register a domain")
+  assert.include(payer.text(), payerProject)
+  assert.isNull(document.querySelector('[aria-label="Production"]'))
+  act(() => navigate("/tidewater/billing"))
+  await payer.lands("/tidewater/billing")
+  await clickButton("Top up")
+  await vi.waitFor(() => assert.isNotNull(document.querySelector("#topup-amount")))
+  const openCheckout = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
+  try {
+    await clickButton("Continue to Stripe")
+    await clickButton("Add a passkey to approve this")
+    const calls = () => payer.srv.toolCalls.filter(({ tool }) => tool === "billing_topUp")
+    const first = calls()[0] ?? assert.fail("missing wallet approval")
+    assert.deepStrictEqual(first.input, { org, amount: 1000 })
+    assert.isUndefined(first.ask)
+    assert.isEmpty(openCheckout.mock.calls)
+    await clickButton("Approve with passkey")
+    await vi.waitFor(() => assert.deepStrictEqual(openCheckout.mock.calls, [[payer.srv.checkoutUrl]]))
+    assert.deepStrictEqual(calls(), [first, { ...first, ask: payer.srv.checkoutAsk() }])
+  } finally {
+    openCheckout.mockRestore()
+  }
+  await payer.close()
 
   const dev = await mountLoopback("/tidewater/billing", { role: "Developer" })
   await dev.shows("Billing is only visible to Owners, Admins, and Billing members.")
@@ -1518,7 +1815,8 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
 it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey and wait for publication, rollback, custom domain, and write-only secrets (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
   const page = await mountLoopback("/tidewater/harbor/ship/web", { publishRelease: true })
   await page.shows("harbor.slop.example")
-  await page.shows("book.tidewater.example")
+  await page.shows("Domain linking is currently unavailable")
+  assert.isNull(document.querySelector("#ship-domain"))
   await clickButton("Request production approval")
   await clickButton("Approve release")
   const first = await vi.waitFor(() => page.srv.toolCalls.find(({ tool }) => tool === "hosting_approve") ?? assert.fail("no approval request"))
@@ -1543,6 +1841,51 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await clickButton("Roll back")
   await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "hosting_rollBack")))
   await page.shows("Rolled back to v11")
+
+  page.srv.enableDomains()
+  await clickButton("Refresh")
+  const domain = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#ship-domain") ?? assert.fail("no domain field"))
+  setInput(domain, "https://book.tidewater.example/")
+  assert.isTrue(domain.form?.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled)
+  assert.isFalse(page.srv.toolCalls.some(({ tool }) => tool === "hosting_addDomain"))
+  setInput(domain, "taken.example")
+  await clickButton("Add for $1.37/month")
+  await page.shows("This hostname is already linked.")
+  await vi.waitFor(() => assert.isFalse(domain.disabled))
+  setInput(domain, " BOOK.Tidewater.Example ")
+  await clickButton("Add for $1.37/month")
+  await page.shows("book.tidewater.example")
+  await page.shows("Waiting for DNS and certificate")
+  await page.shows("customers.slop.tech")
+  await page.shows("_slop.book.tidewater.example")
+  await page.shows("slop=proof-token")
+  const address = () => document.querySelector('section[aria-label="Domains"]')?.textContent ?? ""
+  assert.notInclude(address(), "Live")
+  assert.isNull(document.querySelector("#ship-domain"))
+  page.srv.verifyDomain()
+  await clickButton("Refresh")
+  await vi.waitFor(() => assert.include(address(), "Live"))
+  assert.notInclude(address(), "proof-token")
+  page.srv.stopProduction()
+  await clickButton("Refresh")
+  await vi.waitFor(() => assert.include(address(), "Production stopped"))
+  assert.notInclude(address(), "Live")
+  await clickButton("Remove domain")
+  await clickButton("Confirm removal")
+  await vi.waitFor(() => assert.include(address(), "Removing"))
+  assert.include(address(), "book.tidewater.example")
+  assert.isNull(document.querySelector("#ship-domain"))
+  page.srv.finishRemovalAndResume()
+  await clickButton("Refresh")
+  await vi.waitFor(() => assert.exists(document.querySelector("#ship-domain")))
+  assert.notInclude(address(), "book.tidewater.example")
+  const scope = { org: "tidewater", project: "harbor" }
+  assert.deepStrictEqual(page.srv.toolCalls.filter(({ tool }) => tool === "hosting_addDomain" || tool === "hosting_removeDomain").map(({ input }) => input), [
+    { ...scope, hostname: "taken.example", quotedMonthlyCents: 137 },
+    { ...scope, hostname: "book.tidewater.example", quotedMonthlyCents: 137 },
+    { ...scope, hostname: "book.tidewater.example" },
+  ])
+  for (const call of page.srv.toolCalls.filter(({ tool }) => tool === "hosting_readHosting")) assert.deepStrictEqual(call.input, scope)
 
   act(() => navigate("/tidewater/harbor/settings/secrets"))
   await page.shows("STRIPE_SECRET_KEY")

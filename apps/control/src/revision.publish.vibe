@@ -1,10 +1,101 @@
-// spec/hosting/index.md, "Story: Ship to production safely"
-import { d1PreviewRouteStore, d1ReleaseRouteStore } from "@vc/dispatch"
-import type { PreviewRouteTarget, PublicationWork } from "@vc/hosting"
+// spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
+import { d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
+import { checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, type CloudflareConfig, type DomainService, type PublicationWork } from "@vc/hosting"
 import { ids } from "@vc/kit"
 import type { SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
-import { advertisedShaOf, type GitEdgeConfig } from "./git.platform.ts"
+import { fetchWithoutRedirect } from "./fetch.platform.ts"
+
+schema DnsResponse {
+  Status: number
+  TC?: boolean
+  Answer?: Array<{ readonly name: string; readonly type: number; readonly data: string }>
+}
+const Alias = Schema.Struct({
+  org_id: Schema.String, project_id: Schema.String, claim_id: Schema.String, custom_hostname_id: Schema.NullOr(Schema.NonEmptyString),
+  status: Schema.String, valid_until: Schema.Int,
+})
+const sameClaim = "hostname = ? AND org_id = ? AND project_id = ? AND claim_id = ?"
+const slotAvailable = `NOT EXISTS (SELECT 1 FROM dispatch_domain_revocation WHERE claim_id = ?)
+  AND (SELECT COUNT(*) FROM dispatch_domain_alias WHERE hostname <> ?
+    AND (custom_hostname_id IS NULL OR custom_hostname_id NOT IN (SELECT value FROM json_each(?)))) + ? < 100`
+const renewalWindowMs = 8 * 60 * 60_000
+
+export function customerDomains(database: D1DatabaseLike, config: CloudflareConfig): DomainService {
+  return {
+    valid: isCustomerHostname,
+    sync: (claim, remove) => Effect.tryPromise({
+      try: async () => {
+        const { org, project, hostname, claimId } = claim
+        if (!isCustomerHostname(hostname) || !ids.parse("OrgId", org) || !ids.parse("ProjectId", project) || !claimId.trim()) return "failed" as const
+        const key = [hostname, org, project, claimId]
+        await ensureDomainAliases(database)
+        await database.prepare("CREATE TABLE IF NOT EXISTS dispatch_domain_revocation (claim_id TEXT PRIMARY KEY)").bind().run()
+        if (remove) {
+          await database.prepare("INSERT OR IGNORE INTO dispatch_domain_revocation (claim_id) VALUES (?)").bind(claimId).run()
+          const row = await database.prepare(`UPDATE dispatch_domain_alias SET status = 'removing', valid_until = 0 WHERE ${sameClaim} RETURNING *`).bind(...key).first()
+          if (!row) return "removed" as const
+          const id = Schema.decodeUnknownSync(Alias)(row).custom_hostname_id
+          if (id !== null && (await checkCustomHostname(config, hostname))?.id === id) await deleteCustomHostname(config, id)
+          await database.prepare(`DELETE FROM dispatch_domain_alias WHERE ${sameClaim} AND status = 'removing' AND custom_hostname_id IS ?`).bind(...key, id).run()
+          return "removed" as const
+        }
+        const found = await database.prepare("SELECT * FROM dispatch_domain_alias WHERE hostname = ?").bind(hostname).first()
+        const stored = found === null ? undefined : Schema.decodeUnknownSync(Alias)(found)
+        if (stored && (stored.org_id !== org || stored.project_id !== project || stored.claim_id !== claimId || stored.status === "removing")) return "failed" as const
+        const now = Date.now()
+        const route = productionRouteKey(org.replace("_", "-"), project.replace("_", "-"))
+        const live = await lookupTenant(database, { route }, now)
+        if (live?.env !== "production" || live.orgId !== org || live.projectId !== project || live.status !== "active" ||
+            live.customHostname || live.threadId || !live.revisionSha) return "pending" as const
+        if (stored?.status === "creating" && stored.valid_until > now) return "pending" as const
+        const name = `_slop.${hostname}`
+        const local = config.namespace !== undefined && /^http:\/\/(127\.0\.0\.1|localhost):\d+\//.test(config.apiUrl)
+        const resolver = local ? config.apiUrl : "https://cloudflare-dns.com"
+        const response = await fetchWithoutRedirect(`${resolver}/dns-query?name=${name}&type=TXT`, {
+          headers: { accept: "application/dns-json", ...(local ? { "x-vibestack-namespace": config.namespace ?? "" } : {}) },
+        })
+        if (!response.ok) throw new Error("DNS lookup failed")
+        const dns = Schema.decodeUnknownSync(DnsResponse)(await response.json())
+        if (dns.TC || (dns.Status !== 0 && dns.Status !== 3)) throw new Error("DNS lookup unavailable")
+        const verified = dns.Status === 0 && dns.Answer?.some((answer) => answer.type === 16 &&
+          answer.name.toLowerCase().replace(/\.$/, "") === name && (answer.data === `"slop=${claimId}"` || answer.data === `slop=${claimId}`))
+        if (!verified) {
+          if (stored) await database.prepare(`UPDATE dispatch_domain_alias SET status = 'pending', valid_until = 0 WHERE ${sameClaim} AND status = 'active'`).bind(...key).run()
+          return "pending" as const
+        }
+        let current = await checkCustomHostname(config, hostname)
+        const savedId = stored?.custom_hostname_id ?? null
+        if (current?.id !== (savedId ?? undefined)) {
+          if (stored) await database.prepare(`UPDATE dispatch_domain_alias SET status = 'failed', valid_until = 0 WHERE ${sameClaim} AND custom_hostname_id IS ? AND status <> 'removing'`).bind(...key, savedId).run()
+          return "failed" as const
+        }
+        if (!current) {
+          const providerIds = await listCustomHostnameIds(config)
+          const quota = [claimId, hostname, JSON.stringify(providerIds), providerIds.length]
+          const hold = now + 120_000
+          const reserved = stored
+            ? await database.prepare(`UPDATE dispatch_domain_alias SET status = 'creating', valid_until = ?
+                WHERE ${sameClaim} AND custom_hostname_id IS NULL AND status = 'creating' AND valid_until <= ?
+                AND ${slotAvailable} RETURNING hostname`).bind(hold, ...key, now, ...quota).first()
+            : await database.prepare(`INSERT INTO dispatch_domain_alias (hostname, org_id, project_id, claim_id, status, valid_until)
+                SELECT ?, ?, ?, ?, 'creating', ? WHERE ${slotAvailable}
+                ON CONFLICT(hostname) DO NOTHING RETURNING hostname`).bind(...key, hold, ...quota).first()
+          if (!reserved) return "failed" as const
+          current = await createCustomHostname(config, hostname)
+        }
+        const status = current.active ? "active" as const : "pending" as const
+        const assigned = await database.prepare(`UPDATE dispatch_domain_alias SET custom_hostname_id = ?, status = ?, valid_until = ?
+          WHERE ${sameClaim} AND custom_hostname_id IS ? AND status <> 'removing' RETURNING hostname`)
+          .bind(current.id, status, current.active ? now + renewalWindowMs : 0, ...key, savedId).first()
+        if (assigned) return status
+        if (savedId === null) await deleteCustomHostname(config, current.id)
+        return "failed" as const
+      },
+      catch: () => ({ retryable: true }),
+    }),
+  }
+}
 
 export const SmokeTarget = Schema.Struct({
   org: Schema.String,
@@ -20,51 +111,32 @@ function smokeRevision(target: SmokeTargetConfig, source: SourceRevision): boole
     source.sha === target.sha && source.ref === "refs/heads/main"
 }
 
-function makeRegisterPreview(database: D1DatabaseLike) {
-  return (target: PreviewRouteTarget) => effect {
-    const domain = (target.previewDomain ?? "preview.slop.tech").trim().toLowerCase() || "preview.slop.tech"
-    try Effect.tryPromise({
-      try: async () => {
-        const store = await d1PreviewRouteStore(database)
-        await store.setPreview(target.orgSlug, target.projectSlug, String(target.thread), {
-          orgId: target.org,
-          projectId: target.project,
-          scriptName: target.scriptName,
-          env: "preview",
-          status: "active",
-          threadId: target.threadId ?? String(target.thread),
-          deployedAt: Date.now(),
-        })
-      },
-      catch: () => ({ retryable: true }),
-    })
-    return `https://${target.orgSlug}--${target.projectSlug}--t${target.thread}.${domain}`
-  }
-}
-
 export function tenantPublication(
-  git: GitEdgeConfig,
   database: D1DatabaseLike,
-  target: "production" | SmokeTargetConfig | undefined,
+  target: "production" | { readonly stage: "staging"; readonly smoke?: SmokeTargetConfig } | undefined,
 ): PublicationWork {
+  const ingress = target === "production" ? "tenant.slop.tech" : "tenant-stage.slop.tech"
   return {
-    registerPreview: makeRegisterPreview(database),
+    registerPreview: (preview) => Effect.tryPromise({
+      try: () => registerPrivatePreview(database, ingress, preview, Date.now()),
+      catch: () => ({ retryable: true }),
+    }),
+    issuePreview: (preview) => Effect.tryPromise({
+      try: () => issuePrivatePreview(database, ingress, preview, Date.now()),
+      catch: () => ({ retryable: true }),
+    }),
     activate: (candidate) => effect {
       const source = candidate.source
-      if (!target || (target !== "production" && !smokeRevision(target, source))) throw { retryable: false }
+      if (!target || !verifiedArtifact(source.sha, candidate.artifact.scriptName)) throw { retryable: false }
       const org = ids.parse("OrgId", source.org)
       const project = ids.parse("ProjectId", source.project)
       if (org === undefined || project === undefined || source.ref !== "refs/heads/main") throw { retryable: false }
-      const liveSha = try Effect.tryPromise({
-        try: () => advertisedShaOf(git, { org, project }, `release:${project}`, source.ref),
-        catch: () => ({ retryable: true }),
-      })
-      if (liveSha !== source.sha) throw { retryable: false }
       const orgSlug = org.toLowerCase().replace("_", "-")
       const projectSlug = project.toLowerCase().replace("_", "-")
-      const route = target === "production"
-        ? { kind: "production" as const, orgSlug, projectSlug }
-        : { kind: "custom" as const, hostname: target.hostname }
+      const smoke = target === "production" ? undefined : target.smoke
+      const route = smoke && smokeRevision(smoke, source)
+        ? { kind: "custom" as const, hostname: smoke.hostname }
+        : { kind: "production" as const, orgSlug, projectSlug }
       const active = try Effect.tryPromise({
         try: async () => {
           const routes = await d1ReleaseRouteStore(database)
@@ -76,7 +148,8 @@ export function tenantPublication(
             orgId: org,
             projectId: project,
             scriptName: candidate.artifact.scriptName,
-            ...(route.kind === "custom" ? { customHostname: route.hostname } : { revisionSha: source.sha }),
+            revisionSha: source.sha,
+            ...(route.kind === "custom" ? { customHostname: route.hostname } : {}),
             env: "production",
             status: "active",
             deployedAt: Date.now(),
@@ -90,6 +163,7 @@ export function tenantPublication(
         return `https://${route.hostname}`
       }
       if (active.revisionSha !== source.sha) throw { retryable: false }
+      if (target !== "production") return `https://${ingress}${stagingAppPath(orgSlug, projectSlug)}`
       return `https://${orgSlug}--${projectSlug}.slop.tech`
     },
   }

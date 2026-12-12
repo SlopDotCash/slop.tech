@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, ids, threadNumberOf, wholeState } from "@vc/kit"
+import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
 import type { AreaModule, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, RevisionChecks, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
@@ -27,7 +27,6 @@ import {
 import type { Event as ChecksEvent, Run, Stage, Trigger } from "../gen/checks.ts"
 import { apply as applyGen, decodeEvent, decodeState, initial } from "../gen/checks.effect.vibe"
 import {
-  checksRunKey,
   createBoatSandbox,
   executeBoatCommand,
   isBoatSandboxReady,
@@ -93,6 +92,13 @@ schema HandInPayload {
   previewUrl?: string
   previewHtml?: string
 }
+const ChatRevision = Schema.Struct({
+  ...SourceRevisionSchema.fields,
+  thread: Schema.String,
+  trigger: Schema.Literals(["Push", "Merge"]),
+  merged: Schema.Boolean,
+  runKey: Schema.String,
+})
 schema ReadChecksInput { org: string; project: string; key?: string }
 schema RepoPushedBody {
   id: string
@@ -197,7 +203,9 @@ effect function currentRevision(key: InstanceKey) {
   if ((try resolveLatestRunKey(key)) !== key) return Option.none()
   const store = try CellStore
   const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'checks' and kind = 'currentRevision' and id = ?", key)
-  return row === undefined ? Option.none() : Schema.decodeUnknownOption(StoredSource)(row.body)
+  const current = Schema.decodeUnknownOption(StoredSource)(row?.body)
+  if (Option.isNone(current) || (try resolveLatestRunKey(current.value.ref as InstanceKey)) !== key) return Option.none()
+  return current
 }
 
 effect function resolveLatestRunKey(key: InstanceKey): InstanceKey!never!CellStore {
@@ -651,14 +659,15 @@ const checksEmits = [
     },
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, unknown, { readonly runKey: string; readonly threadId?: string; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number }>(
+  emit<Run, unknown, { readonly runKey: string; readonly threadId: ThreadId; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number }>(
     emitChecksResultChat,
     (after, _before, detail, key) => {
-      if (after.result !== "Passed" && !(after.result === "Failed" && after.opened)) return undefined
-      const threadId = threadFromDetailOrKey(key, detail)
+      if (after.trigger !== "Push" || (after.result !== "Passed" && !(after.result === "Failed" && after.opened))) return undefined
+      const threadId = ids.parse("ThreadId", threadFromDetailOrKey(key, detail))
+      if (threadId === undefined) return undefined
       return {
         runKey: key,
-        ...(threadId !== "" ? { threadId } : {}),
+        threadId,
         trigger: after.trigger,
         passed: after.result === "Passed",
         stage: upNext(after),
@@ -670,11 +679,7 @@ const checksEmits = [
     },
     (msg, from) => {
       if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
-      const base = msg.threadId && msg.threadId.startsWith("thr_")
-        ? msg.threadId
-        : threadFromRunKey(msg.runKey)
-      const thread = (base.startsWith("thr_") ? base : `thr_${(from.project as string).replace(/^prj_/, "")}`) as ThreadId
-      return { cell: { kind: "thread", org: from.org, project: from.project, thread } as CellRef, key: thread as unknown as InstanceKey }
+      return { cell: { kind: "thread", org: from.org, project: from.project, thread: msg.threadId } as CellRef, key: msg.threadId as unknown as InstanceKey }
     },
   ),
   emit<Run, unknown, { readonly runKey: string; readonly thread: number }>(
@@ -754,30 +759,59 @@ const checksAccepts = [
     (msg) => ({ event: { type: "stopWithItsWork", spent: Math.max(0, msg.spent ?? 0) }, detail: undefined }),
     () => checksSelf,
   ),
-  accept<ChecksEvent, unknown, HandInPayload, HandInPayload>(
-    acceptChatHandInChecks,
-    HandInPayload,
-    (msg) => ({ event: { type: "arrive", trigger: msg.trigger ?? "Push" }, detail: msg }),
-    () => checksSelf,
-  ),
 ]
 
-const checksListeners = [
+const standaloneHandIn = accept<ChecksEvent, unknown, HandInPayload, HandInPayload>(
+  acceptChatHandInChecks,
+  HandInPayload,
+  (msg) => ({ event: { type: "arrive", trigger: msg.trigger ?? "Push" }, detail: msg }),
+  () => checksSelf,
+)
+
+const supersede = { event: { type: "supersede" as const, spent: 0 }, detail: undefined }
+
+effect function arriveRevision(source: SourceRevision, allowed?: (source: SourceRevision) => boolean) {
+  if (allowed && !allowed(source)) return []
+  const key = checksRunKey(source.ref, source.sha)
+  if ((try baseChecksLens.load(key)).trigger !== "NotArrived") return []
+  const trigger: Trigger = isMainBranchRef(source.ref) ? "Merge" : "Push"
+  const arrive = { key, event: { type: "arrive" as const, trigger }, detail: source }
+  const previous = try resolveLatestRunKey(source.ref as InstanceKey)
+  if (previous !== source.ref && (try baseChecksLens.load(previous)).result === "Running") {
+    return [{ ...supersede, key: previous }, arrive]
+  }
+  return [arrive]
+}
+
+const revisionHandIn = (allowed: (source: SourceRevision) => boolean) => accept<ChecksEvent, unknown, SourceRevision | undefined, typeof ChatRevision.Type>(
+  acceptChatHandInChecks,
+  ChatRevision,
+  (msg, cause, key, target) => effect {
+    const from = cause.cell
+    if (target.kind !== "project" || target.org !== msg.org || target.project !== msg.project ||
+        from.kind !== "thread" || cause.area !== "chat" || String(cause.key) !== from.thread ||
+        from.org !== target.org || from.project !== target.project || msg.runKey !== key ||
+        key !== checksRunKey(msg.ref, msg.sha) || msg.id !== pushId(msg, msg.ref, msg.sha)) return []
+    const thread = msg.merged ? "main" : from.thread
+    const ref = msg.merged ? "refs/heads/main" : `refs/heads/thread/${thread}`
+    if (msg.thread !== thread || msg.ref !== ref || msg.trigger !== (msg.merged ? "Merge" : "Push")) return []
+    return try arriveRevision(msg, allowed)
+  },
+  () => checksSelf,
+)
+
+const checksListeners = (allowed?: (source: SourceRevision) => boolean) => [
   {
     type: "repo.pushed",
     decode: RepoPushedBody,
     event: (pushed: RepoPushedBody, requested: InstanceKey) => effect {
-      const trigger: Trigger = isMainBranchRef(pushed.thread) ? "Merge" : "Push"
-      const supersede = { event: { type: "supersede" as const, spent: 0 }, detail: undefined }
-      const arrive = { event: { type: "arrive" as const, trigger }, detail: pushed }
-      if (pushed.ref === undefined) return [supersede, arrive]
-      const key = requested || checksRunKey(pushed.ref, pushed.sha)
-      if ((try baseChecksLens.load(key)).trigger !== "NotArrived") return []
-      const previous = try resolveLatestRunKey(pushed.ref as InstanceKey)
-      if (previous !== pushed.ref && (try baseChecksLens.load(previous)).result === "Running") {
-        return [{ ...supersede, key: previous }, { ...arrive, key }]
+      if (pushed.ref === undefined && allowed === undefined) {
+        const trigger: Trigger = isMainBranchRef(pushed.thread) ? "Merge" : "Push"
+        return [supersede, { event: { type: "arrive" as const, trigger }, detail: pushed }]
       }
-      return [{ ...arrive, key }]
+      const source = Schema.decodeUnknownOption(SourceRevisionSchema)(pushed)
+      if (Option.isNone(source) || (requested && requested !== checksRunKey(source.value.ref, source.value.sha))) return []
+      return try arriveRevision(source.value, allowed)
     },
     sender: () => checksSelf,
   },
@@ -835,34 +869,14 @@ const announceThreadPush = emit<Run, unknown, { readonly thread: number; readonl
 function checksArea(allowed?: (source: SourceRevision) => boolean): AreaModule<"checks"> {
   const managedHost = {
     ...checksHost,
-    lens: checksLens,
-    jobs: [{
-      ...runStageJob,
-      prepare: ({ key, detail }: { readonly key: InstanceKey; readonly detail: unknown }) => effect {
-        const current = try currentRevision(key)
-        const source = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
-        if ((Option.isSome(source) && allowed?.(source.value)) || (Option.isSome(current) && allowed?.(current.value))) {
-          return { kind: "skip" as const }
-        }
-        const stored = try readStoredDetail(key)
-        const thread = stored?.thread || threadFromDetailOrKey(key, detail)
-        const sha = stored?.sha ?? detailField(detail, "sha")
-        return {
-          kind: "run" as const,
-          input: {
-            ...(thread !== "" ? { thread } : {}),
-            ...(sha !== undefined ? { sha } : {}),
-          },
-        }
-      },
-    }, collectLeasedChecks, openFailureJob],
+    jobs: [collectLeasedChecks, openFailureJob],
   }
   return defineArea({
     name: "checks",
     hosts: [allowed === undefined ? checksHost : managedHost],
     tools: readTool,
     emits: allowed === undefined ? checksEmits : [...checksEmits, announceThreadPush, announceNativeMainPush(allowed), requestLeasedRevision(allowed)],
-    accepts: allowed === undefined ? checksAccepts : [...checksAccepts, accept<ChecksEvent, unknown, RevisionChecks, RevisionChecks>(
+    accepts: allowed === undefined ? [...checksAccepts, standaloneHandIn] : [...checksAccepts, revisionHandIn(allowed), accept<ChecksEvent, unknown, RevisionChecks, RevisionChecks>(
       acceptContainersReportRevisionChecks,
       RevisionChecksSchema,
       (report) => {
@@ -872,7 +886,7 @@ function checksArea(allowed?: (source: SourceRevision) => boolean): AreaModule<"
       },
       () => checksSelf,
     )],
-    listens: checksListeners,
+    listens: checksListeners(allowed),
     webhooks: [],
     secrets: ["BOAT_API_KEY", "R2_TOKEN", "R2_ACCOUNT_ID", "R2_CACHE_BUCKET", "TWIN_NAMESPACE"],
     providers: (secrets, endpoints) => Layer.succeed(ChecksRunner, makeChecksRunner(secrets, endpoints)),

@@ -119,26 +119,28 @@ export function sanitizeForwardRequest(request: Request, verifiedHost: string, e
 }
 
 /** @throws {never} */
-export function staticTenantRequest(request: Request): Request {
+export function staticTenantRequest(request: Request, asset?: string): Request {
   const headers = new Headers()
   for (const name of ["accept", "accept-language", "range"]) {
     const value = request.headers.get(name)
     if (value !== null) headers.set(name, value)
   }
-  return new Request(request.url, { method: request.method, headers, redirect: "manual" })
+  const url = asset === undefined ? request.url : new URL(request.url).origin + asset
+  return new Request(url, { method: request.method, headers, redirect: "manual" })
 }
 
 /** @throws {never} */
-export function staticTenantResponse(response: Response, host: string, sha: string | undefined, method: string): Response {
+export function staticTenantResponse(response: Response, host: string, sha: string | undefined, method: string, preview = false, mount = ""): Response {
   if (!sha || response.headers.get("x-slop-revision") !== sha || response.status < 200 || (response.status >= 300 && response.status < 400)) {
     return new Response(null, { status: 502, headers: { "cache-control": "no-store" } })
   }
-  const origin = `https://${host}`
+  const origin = `https://${host}${mount}`
+  const ancestor = !preview ? "'none'" : host === "tenant.slop.tech" ? "https://slop.tech" : "https://staging.slop.tech"
   const headers = new Headers({
     "access-control-allow-origin": "*",
     "cache-control": "no-store",
     "content-security-policy": [
-      "sandbox allow-scripts", "default-src 'none'", "worker-src 'none'", "frame-ancestors 'none'", "form-action 'none'", "base-uri 'none'",
+      "sandbox allow-scripts allow-forms", "default-src 'none'", "worker-src 'none'", `frame-ancestors ${ancestor}`, "form-action 'none'", "base-uri 'none'",
       `script-src ${origin} 'unsafe-inline'`, `style-src ${origin} 'unsafe-inline'`, `connect-src ${origin}`,
       `img-src ${origin} data: blob:`, `font-src ${origin} data:`, `media-src ${origin} blob:`,
     ].join("; "),
@@ -146,6 +148,7 @@ export function staticTenantResponse(response: Response, host: string, sha: stri
     "x-content-type-options": "nosniff",
     "x-slop-revision": sha,
   })
+  if (preview) headers.set("x-robots-tag", "noindex, nofollow")
   for (const name of ["content-type", "content-encoding", "content-range", "accept-ranges"]) {
     const value = response.headers.get(name)
     if (value !== null) headers.set(name, value)

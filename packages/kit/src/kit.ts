@@ -136,8 +136,8 @@ type WireEvent<Ev, Detail> = { readonly event: Ev; readonly detail: Detail }
 export interface AcceptRule<Ev, By, Detail, Msg> {
   readonly wire: WireInstance & { readonly side: "Accept" }
   readonly decode: Schema.Schema<Msg>
-  /** @throws {never} */ readonly event: (msg: Msg, cause: LogPosition) =>
-    WireEvent<Ev, Detail> | Effect.Effect<WireEvent<Ev, Detail>, never, CellStore>
+  /** @throws {never} */ readonly event: (msg: Msg, cause: LogPosition, key: InstanceKey, target: CellRef) =>
+    WireEvent<Ev, Detail> | Effect.Effect<WireEvent<Ev, Detail> | ListenerEvents<Ev, Detail>, never, CellStore>
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>
 }
 /** @throws {never} */
@@ -240,14 +240,20 @@ export interface JobPreparation<Ev, Proof> {
 
 export type JobPlan = { readonly kind: "skip" } | { readonly kind: "run"; readonly input: unknown }
 export type JobOutcome<Ev> = ReadonlyArray<Ev> | { readonly events: ReadonlyArray<Ev>; readonly result: unknown }
-export type JobCompletion = void | { readonly kind: "stale" } | { readonly kind: "accepted"; readonly detail: unknown }
+export type JobCompletion<Ev> = void | { readonly kind: "stale" } | {
+  readonly kind: "accepted"
+  readonly detail: unknown
+  readonly events?: ReadonlyArray<Ev>
+  readonly applyAs?: "Person"
+  readonly next?: { readonly afterMs: number; readonly input: unknown }
+}
 
 export interface Job<Ev, Proof, R = never> {
   readonly name: string
   /** @throws {never} */ readonly when: (accepted: Proof, event: Ev) => boolean
   readonly prepare?: (context: JobPreparation<Ev, Proof>) => Effect.Effect<JobPlan, ToolError, CellStore>
   readonly perform: (key: InstanceKey, accepted: Proof, idem: IdemKey, context: JobContext) => Effect.Effect<JobOutcome<Ev>, { readonly retryable: boolean }, R>
-  readonly complete?: (key: InstanceKey, input: unknown, result: unknown) => Effect.Effect<JobCompletion, never, CellStore>
+  readonly complete?: (key: InstanceKey, input: unknown, result: unknown, now: Instant) => Effect.Effect<JobCompletion<Ev>, never, CellStore>
 }
 
 export interface GenMachine<S, Ev, By, Proof> {

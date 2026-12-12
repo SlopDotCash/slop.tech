@@ -16,7 +16,7 @@ export {
   price,
   smallHourlyMillicents,
 } from "../gen/billing__prices.ts";
-export { initial, providerCostOf } from "../gen/billing.ts";
+export { canQuoteDomain, canReserveDomain, initial, minimumTopUp, providerCostOf, type Wallet } from "../gen/billing.ts";
 export {
   Schemas,
   StripeBilling,
@@ -29,6 +29,7 @@ export {
   billLine,
   billing,
   billingHost,
+  billingWithRegistrar,
   billingMachine,
   carriedOver,
   cashRevenueOf,
@@ -38,7 +39,6 @@ export {
   keptHours,
   lowestMarginFirst,
   marginOf,
-  minimumTopUp,
   orgMargin,
   pauseGraceSeconds,
   planFee,
@@ -57,5 +57,7 @@ export {
   type MillicentBucket,
   type OrgMargin,
   type Role,
-  type Wallet,
 } from "./billing.vibe";
+export { stripeLivemode } from "./providers.vibe";
+export { BuyDomainInput, DomainOrderSchema, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, type DomainRequest, type HeldRegistration } from "./domain-order.ts";
+export type { Registrar } from "./registration.vibe";

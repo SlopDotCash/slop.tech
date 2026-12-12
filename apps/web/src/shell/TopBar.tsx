@@ -40,11 +40,11 @@ function Right({ where, meter, waiting, openBell, extra }: Pick<TopBarProps, "wh
       <ConnectionIndicator />
       {extra}
       {meter && may(where.orgFrame?.role, "billing") ? <MeterAmount meter={meter} to={to.orgPlace(where.org, "billing")} /> : null}
-      <Button variant="ghost" size="icon" aria-label={words} title={words} onClick={openBell} className="relative gap-0.5">
+      {may(where.orgFrame?.role, "build") ? <Button variant="ghost" size="icon" aria-label={words} title={words} onClick={openBell} className="relative gap-0.5">
         <Icon name="bell" />
         {count ? <span className="text-xs text-warn tabular-nums">{count}</span> : null}
         {waiting.kind === "failed" ? <span aria-hidden className="text-xs text-destructive">!</span> : null}
-      </Button>
+      </Button> : null}
       <AccountMenu where={where} />
     </div>
   )

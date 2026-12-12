@@ -39,6 +39,7 @@ interface Live {
 }
 
 export interface CellsOptions {
+  readonly afterPump?: (ref: CellRef, db: Database, now: number) => void!!
   readonly schedule?: "eager" | "manual"
   readonly dir?: string
   readonly policy?: Policies
@@ -116,11 +117,9 @@ effect function verifyWithAmbient<A, E>(run: A!E, defaultClock: ClockShape, defa
 
 export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options: CellsOptions = {}) {
   const { endpoints, webhookTo } = try Twins
-  const namespace = options.namespace ?? DEFAULT_NAMESPACE
+  const { namespace = DEFAULT_NAMESPACE, dir = scratchDir(), policy = defaultPolicy, afterPump } = options
   const secrets = resolveSecrets(areas, options.secrets)
   const manual = options.schedule === "manual"
-  const dir = options.dir ?? scratchDir()
-  const policy = options.policy ?? defaultPolicy
   const defs = try orDie(Effect.try(() => cellsOf(areas)))
   const tools = new Map<string, BoundTool>(areas.flatMap((area) => area.tools.map((tool) => [tool.instance.fullName, tool] as const)))
   const hooks = new Map(areas.flatMap((area) => area.webhooks.map((hook) => [hook.vendor, hook] as const)))
@@ -164,7 +163,8 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
       |> Effect.provideService(%, Clock, clock)
       |> Effect.provideService(%, ProviderInputs, { secrets, endpoints })
     const runtime = try serving
-    const opened: Live = { ref, db, runtime, pumps: new Set() }
+    const pump = afterPump ? Effect.andThen(runtime.pump, () => afterPump(ref, db, clockRef.lastMs)) : runtime.pump
+    const opened: Live = { ref, db, runtime: { ...runtime, pump }, pumps: new Set() }
     live.set(cellName(ref), opened)
     return opened
   }

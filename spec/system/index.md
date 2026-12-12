@@ -200,9 +200,11 @@ pure def passAMinute(s: System): System = { ...s, now: s.now + 1, box0: workedFo
 
 Each is the part's own step under its own rule. Making the organization
 grants the trial only to a maker who has had none, and nothing is charged
-before it is made; a declined plan charge pauses builds as the cap does,
-until the plan is paid. After each, the organization either may work or has
-stopped since a known minute.
+before it is made. A declined plan charge pauses builds until the plan is
+paid. Reserving a domain order can also pause work by exhausting available
+cash or cap room. Until the registrar confirms or rejects the order, usage
+cannot spend the reserved cash or consume the reserved cap room. After each
+change, the organization either may work or has stopped since a known minute.
 
 ```quint
 pure def withParts(w: B::Wallet, o: I::Org, s: System): System =
@@ -226,6 +228,13 @@ pure def canAddCard(s: System, card: int): bool = B::canReplaceCard(s.wallet, ca
 pure def addCard(s: System, card: int): System = withParts(B::replaceCard(s.wallet, card, B::Owner), s.org, s)
 pure def canTopUp(s: System, amount: int): bool = B::canTopUp(s.wallet, amount, B::Owner)
 pure def topUp(s: System, amount: int): System = withParts(B::topUp(s.wallet, amount, B::Owner), s.org, s)
+pure def canReserveDomain(s: System, amount: int): bool = B::canReserveDomain(s.wallet, amount, B::Owner)
+pure def reserveDomain(s: System, amount: int): System =
+  withParts(B::reserveDomain(s.wallet, amount, B::Owner), s.org, s)
+pure def canSettleDomain(s: System): bool = B::canSettleDomain(s.wallet, B::Staff)
+pure def settleDomain(s: System): System = withParts(B::settleDomain(s.wallet, B::Staff), s.org, s)
+pure def canReleaseDomain(s: System): bool = B::canReleaseDomain(s.wallet, B::Staff)
+pure def releaseDomain(s: System): System = withParts(B::releaseDomain(s.wallet, B::Staff), s.org, s)
 pure def canChangeCap(s: System, cap: int): bool = B::canChangeCap(s.wallet, cap, B::Owner)
 pure def changeCap(s: System, cap: int): System = withParts(B::changeCap(s.wallet, cap, B::Owner), s.org, s)
 pure def canSpendElsewhere(s: System, cost: int): bool = B::canCharge(s.wallet, cost, P::Building, false)
@@ -439,7 +448,8 @@ pure def alwaysAbsorbedWithinAQuantumPerStop(s: System): bool = and {
 The wallet, the organization and each container change here only by their
 own steps, under their own guards, so what each part's spec promises of
 itself holds here too: no balance, credit or spend is negative, included
-usage stays within what was paid for, builds are paused exactly at the cap,
+usage stays within what was paid for, domain holds fit under both caps,
+builds are paused exactly when the committed spend reaches the cap,
 with no funds or after a declined plan charge, a declined plan is unpaid, a
 busy box has a run, and a box stopped at once is neither awake nor being
 provisioned.
@@ -447,6 +457,7 @@ provisioned.
 ```quint
 pure def alwaysEachPartKeepsItsRules(s: System): bool = and {
   B::alwaysNothingIsNegative(s.wallet), B::alwaysPausedAtTheCap(s.wallet),
+  B::alwaysDomainHoldIsPaid(s.wallet), B::alwaysProjectPausedAtItsCap(s.wallet),
   B::alwaysIncludedUsageWithinWhatWasPaidFor(s.wallet), B::alwaysADeclinedPlanIsUnpaid(s.wallet),
   C::alwaysBusyHasRun(s.c0), C::alwaysBusyHasRun(s.c1),
   C::alwaysHaltedRunsNothing(s.c0), C::alwaysHaltedRunsNothing(s.c1),

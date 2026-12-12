@@ -1,5 +1,6 @@
 // spec/checks/index.md, "Checks declares its cross-area wires and read tool"
 import { Schema } from "effect"
+import type { InstanceKey } from "./kit.ts"
 
 export const SourceRevisionSchema = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1)),
@@ -10,6 +11,16 @@ export const SourceRevisionSchema = Schema.Struct({
 })
 
 export type SourceRevision = typeof SourceRevisionSchema.Type
+
+/** @throws {never} */
+export const checksRunKey: (thread: string, runId: string | number) => InstanceKey = (thread, runId) => {
+  return `${thread}:${runId}` as InstanceKey
+}
+
+/** @throws {never} */
+export const pushId: (repo: Pick<SourceRevision, "org" | "project">, ref: string, sha: string) => string = (repo, ref, sha) => {
+  return `repo:${repo.org}/${repo.project}:${ref}:${sha}`
+}
 
 const stageSeconds = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(600))
 

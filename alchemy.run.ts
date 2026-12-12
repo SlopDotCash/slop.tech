@@ -106,6 +106,17 @@ export default Alchemy.Stack(
       productionDomains: ["slop.tech", "cache.slop.tech", productionControlDomain, productionCacheDomain, ...(productionDispatchDomain ? [productionDispatchDomain] : [])],
     });
     const controlConfig = runtimeConfig("SLOP_CONTROL_CONFIG", !ctx.dev);
+    delete controlConfig.REGISTRAR_SANDBOX_TOKEN;
+    delete controlConfig.REGISTRAR_TOKEN;
+    delete controlConfig.REGISTRAR_CONTACT;
+    delete controlConfig.REGISTRAR_TEST_ORG;
+    const registrar = stageTarget.kind === "staging" && process.env.SLOP_REGISTRAR_SANDBOX_TOKEN?.trim();
+    if (registrar) {
+      const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+      if (!accountId) throw new Error("The Registrar sandbox requires CLOUDFLARE_ACCOUNT_ID.");
+      controlConfig.CF_ACCOUNT_ID = Redacted.make(accountId);
+      controlConfig.REGISTRAR_SANDBOX_TOKEN = Redacted.make(registrar);
+    }
     if (stageTarget.kind === "staging" || stageTarget.kind === "production") {
       const deployKey = process.env.STRIPE_SECRET_KEY?.trim();
       const deployWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
@@ -129,6 +140,20 @@ export default Alchemy.Stack(
         }
       }
     }
+    const pilot = process.env.SLOP_REGISTRAR_TEST_ORG?.trim();
+    if (stageTarget.kind === "production" && pilot) {
+      const token = process.env.SLOP_REGISTRAR_TOKEN?.trim();
+      const contact = process.env.SLOP_REGISTRAR_CONTACT?.trim();
+      const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+      if (!/^org_[0-9A-HJKMNP-TV-Z]{26}$/.test(pilot) || !token || !contact || !accountId ||
+          !controlConfig.STRIPE_SECRET_KEY || !controlConfig.STRIPE_WEBHOOK_SECRET || controlDomain !== "slop.tech") {
+        throw new Error("The live domain pilot requires its test organization, Registrar credentials, contact, Cloudflare account and live Stripe setup on slop.tech.");
+      }
+      controlConfig.CF_ACCOUNT_ID = Redacted.make(accountId);
+      controlConfig.REGISTRAR_TEST_ORG = Redacted.make(pilot);
+      controlConfig.REGISTRAR_CONTACT = Redacted.make(contact);
+      controlConfig.REGISTRAR_TOKEN = Redacted.make(token);
+    }
     const emailSender = process.env.EMAIL_FROM?.trim();
     const emailToken = process.env.CF_EMAIL_TOKEN?.trim();
     if (emailSender) controlConfig.EMAIL_FROM = Redacted.make(emailSender);
@@ -145,6 +170,17 @@ export default Alchemy.Stack(
     const vaultKey = process.env.LLM_VAULT_SECRET?.trim();
     const artifactsToken = process.env.SLOP_ARTIFACTS_API_TOKEN?.trim();
     const wfpToken = process.env.SLOP_WFP_RUNTIME_TOKEN?.trim();
+    const hostnameToken = process.env.SLOP_CUSTOM_HOSTNAMES_TOKEN?.trim();
+    const hostnameZone = process.env.SLOP_CUSTOM_HOSTNAMES_ZONE_ID?.trim();
+    delete controlConfig.CUSTOM_HOSTNAMES_TOKEN;
+    delete controlConfig.CUSTOM_HOSTNAMES_ZONE_ID;
+    if (stageTarget.kind === "production" && (hostnameToken || hostnameZone)) {
+      if (!hostnameToken || !hostnameZone || !/^[a-f0-9]{32}$/.test(hostnameZone) || hostnameToken === wfpToken) {
+        throw new Error("Custom domains require the production zone ID and a separate custom hostname token.");
+      }
+      controlConfig.CUSTOM_HOSTNAMES_TOKEN = Redacted.make(hostnameToken);
+      controlConfig.CUSTOM_HOSTNAMES_ZONE_ID = Redacted.make(hostnameZone);
+    }
     const previewDomain = process.env.SLOP_PREVIEW_DOMAIN?.trim().toLowerCase()
       || (stageTarget.kind === "production" ? "preview.slop.tech" : stageTarget.kind === "staging" ? "preview-staging.slop.tech" : undefined);
     const smokeOrg = process.env.SLOP_STAGING_TENANT_SMOKE_ORG?.trim();

@@ -373,6 +373,7 @@ function configOf(script: Script, port: number, newest: string): string {
     if (emitted.has(rawName)) continue
     const name = capnp(rawName)
     if (b.type === "plain_text" || b.type === "secret_text") bindings.push(`(name = ${name}, text = ${capnp(String(b.text ?? ""))})`)
+    else if (b.type === "assets") bindings.push(`(name = ${name}, service = "assets")`)
     else if (b.type === "json") bindings.push(`(name = ${name}, json = ${capnp(JSON.stringify(b.json ?? null))})`)
     else if (b.type === "durable_object_namespace" && classes.includes(String(b.class_name))) bindings.push(`(name = ${name}, durableObjectNamespace = (className = ${capnp(String(b.class_name))}))`)
   }
@@ -381,10 +382,13 @@ function configOf(script: Script, port: number, newest: string): string {
     return module === undefined ? "" : `(name = ${capnp(name)}, ${kindOf(module)} = embed ${capnp(`modules/${name}`)})`
   }).filter((line) => line !== "")
   const date = script.compatibilityDate > newest ? newest : script.compatibilityDate
+  const assets = script.bindings.some((b) => b.type === "assets")
+    ? `, (name = "assets", worker = (modules = [(name = "assets.mjs", esModule = embed "assets.mjs")], compatibilityDate = ${capnp(date)}))`
+    : ""
   return [
     `using Workerd = import "/workerd/workerd.capnp";`,
     `const config :Workerd.Config = (`,
-    `  services = [ (name = "main", worker = .main), (name = "durable", disk = (path = ${capnp(script.durableDir)}, writable = true)) ],`,
+    `  services = [ (name = "main", worker = .main), (name = "durable", disk = (path = ${capnp(script.durableDir)}, writable = true))${assets} ],`,
     `  sockets = [ (name = "http", address = ${capnp(`127.0.0.1:${port}`)}, http = (), service = "main") ],`,
     `);`,
     `const main :Workerd.Worker = (`,
@@ -507,6 +511,7 @@ effect function cloudflareWorld(controls: Controls) {
   const completions = new Map<string, Completion>()
   const stored = new Map<string, Stored>()
   const hostnames = new Map<string, Hostname>()
+  const registrations = new Map<string, number>()
   const zones = new Map<string, Zone>()
   const dnsRecords = new Map<string, DnsRecord>()
   const hyperdrives = new Map<string, HyperdriveConfig>()
@@ -519,7 +524,7 @@ effect function cloudflareWorld(controls: Controls) {
   const logMetrics: Array<LogMetric> = []
   const apiCalls: Array<ApiCall> = []
   const calls = new Map<string, Array<number>>()
-  const settings = { hostnameActivationMs: 60_000, hostnameCertificateActivationMs: 60_000, omitPendingHostnameStatus: false, maxHyperdriveConfigs: 100, requireAssetsBinding: false, strictMigrations: false }
+  const settings = { registrar: "success", hostnameActivationMs: 60_000, hostnameCertificateActivationMs: 60_000, omitPendingHostnameStatus: false, maxHyperdriveConfigs: 100, requireAssetsBinding: false, strictMigrations: false }
   const refused = try refusals()
   const tokens = try apiTokens()
   try addFinalizer(() => sync(() => {
@@ -580,10 +585,87 @@ effect function cloudflareWorld(controls: Controls) {
     script.ready = undefined
   }
 
-  return { controls, root, namespaces, scripts, sessions, completions, stored, hostnames, zones, dnsRecords, hyperdrives, kvNamespaces, d1Databases, d1Dumps, invocations, doMetrics, r2Metrics, logMetrics, apiCalls, settings, refused, tokens, ok, fail, limited, key, scriptView, versionView, deploymentView, stop }
+  return { controls, root, namespaces, scripts, sessions, completions, stored, hostnames, registrations, zones, dnsRecords, hyperdrives, kvNamespaces, d1Databases, d1Dumps, invocations, doMetrics, r2Metrics, logMetrics, apiCalls, settings, refused, tokens, ok, fail, limited, key, scriptView, versionView, deploymentView, stop }
 }
 
 type CfWorld = Effect.Success<ReturnType<typeof cloudflareWorld>>
+
+const SandboxRegistration = Schema.Struct({
+  domain_name: Schema.NonEmptyString, years: Schema.Literal(1), auto_renew: Schema.Literal(false),
+  contacts: Schema.Struct({ registrant: Schema.Struct({
+    email: Schema.String.check(Schema.isPattern(/^[a-z0-9-]+@example\.com$/)), phone: Schema.NonEmptyString,
+    postal_info: Schema.Struct({ name: Schema.NonEmptyString, address: Schema.Struct({
+      street: Schema.NonEmptyString, city: Schema.NonEmptyString, state: Schema.NonEmptyString, postal_code: Schema.NonEmptyString, country_code: Schema.Literal("US"),
+    }) }),
+  }) }),
+})
+
+effect function cfRegistrar(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, path: ReadonlyArray<string>) {
+  const mode = w.settings.registrar
+  if (path[0] === "extensions" && path[1] && request.method === "GET") {
+    const name = path[1]
+    const tld = name.split(".").at(-1)
+    const minimum = tld === "ai" ? 2 : 1
+    const needsDetails = tld === "uk" || tld === "us" || tld === "ca" || mode === "contact"
+    return try w.ok({
+      metadata: { name, tld },
+      registration_schema: {
+        type: "object", required: needsDetails ? ["domain_name", "contact_extensions"] : ["domain_name"],
+        properties: {
+          years: { type: "integer", minimum, maximum: 10, default: minimum },
+          auto_renew: { type: "boolean", default: false },
+          privacy_mode: { type: "string", enum: tld === "us" || mode === "public" ? ["off"] : ["off", "redaction"] },
+          contacts: { type: "object", required: ["registrant"] },
+        },
+      },
+    })
+  }
+  if (path[0] === "domain-check" && request.method === "POST") {
+    const { domains } = try bodyJson(request)
+    if (!Array.isArray(domains) || domains.length !== 1 || typeof domains[0] !== "string") return try w.fail(400, 1000, "One domain required")
+    const name = domains[0]
+    const extension = name.slice(name.indexOf(".") + 1)
+    const reason = w.registrations.has(`${account}/${name}`) ? "domain_unavailable"
+      : extension === "invalid" || extension === "example.com" ? "extension_not_supported"
+      : mode === "dashboard" ? "extension_not_supported_via_api"
+      : mode === "frozen" ? "extension_disallows_registration"
+      : mode === "premium" ? "domain_premium" : undefined
+    if (reason) return try w.ok({ domains: [{ name, registrable: false, reason }] })
+    return try w.ok({ domains: [{
+      name, registrable: true, tier: mode === "premiumTier" ? "premium" : "standard",
+      pricing: { currency: mode === "foreign" ? "EUR" : "USD", registration_cost: mode === "changed" ? "10.47" : mode === "fraction" ? "10.465" : mode === "expensive" ? "25.01" : "10.46", renewal_cost: "10.46" },
+    }] })
+  }
+  if (path[0] !== "registrations") return try w.fail(404, 7003, "Unknown registrar path")
+  const creating = request.method === "POST" && path.length === 1
+  let domain = path[1]
+  if (creating) {
+    const parsed = Schema.decodeUnknownOption(SandboxRegistration)(try bodyJson(request))
+    if (Option.isNone(parsed)) return try w.fail(400, 1000, "Invalid sandbox registration")
+    if (mode === "declined") return try w.fail(422, 10000, "Registration refused")
+    domain = parsed.value.domain_name
+    const id = `${account}/${domain}`
+    if (w.registrations.has(id)) return try w.fail(409, 1000, "Domain already registered")
+    w.registrations.set(id, try w.controls.now)
+    if (mode === "lost") return try w.fail(503, 1000, "Outcome unavailable")
+  } else if (request.method !== "GET") return try w.fail(405, 1000, "Method not allowed")
+  const at = w.registrations.get(`${account}/${domain}`)
+  if (at === undefined) return try w.fail(404, 1000, "Registration missing")
+  const created_at = iso(mode === "stale" ? at - 86_400_000 : at)
+  const domain_name = mode === "mismatch" ? "other.example" : domain
+  if (creating || path[2] === "registration-status") {
+    const state = mode === "pending" ? "pending" : mode === "failed" ? "failed" : mode === "action" ? "action_required" : "succeeded"
+    const completed = state === "failed" || state === "succeeded"
+    return try w.ok({
+      state, completed, context: { domain_name }, created_at, updated_at: iso(try w.controls.now),
+      error: state === "failed" ? { code: "registry_refused", message: "Registry refused" } : null,
+    }, creating ? completed ? 201 : 202 : 200)
+  }
+  return try w.ok({
+    domain_name, status: "active", auto_renew: mode === "renew", privacy_mode: "redaction", locked: true,
+    created_at, expires_at: iso(at + 365 * 86_400_000),
+  })
+}
 
 effect function cfUpload(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, namespace: string, name: string) {
   const type = header(request, "content-type") ?? ""
@@ -746,9 +828,12 @@ effect function cfCustomHostnames(w: CfWorld, request: HttpServerRequest.HttpSer
     const params = query(request)
     const wanted = params.get("hostname.exact") ?? params.get("hostname")
     const found = [...w.hostnames.values()].filter((h) => h.zone === zone && (wanted === null || h.hostname === wanted))
+    const page = Number(params.get("page") ?? 1)
+    const perPage = Number(params.get("per_page") ?? 50)
+    if (!Number.isSafeInteger(page) || !Number.isSafeInteger(perPage) || page < 1 || perPage < 1) return try w.fail(400, 1000, "Invalid pagination")
     const views = []
-    for (const h of found) views.push(try hostnameViewOf(w, h))
-    return try w.ok(views, 200, { result_info: { page: 1, per_page: 50, count: views.length, total_count: views.length } })
+    for (const h of found.slice((page - 1) * perPage, page * perPage)) views.push(try hostnameViewOf(w, h))
+    return try w.ok(views, 200, { result_info: { page, per_page: perPage, count: views.length, total_count: found.length } })
   }
   const entry = id === undefined ? undefined : w.hostnames.get(id)
   if (entry === undefined || entry.zone !== zone) return try w.fail(404, 1436, "The custom hostname was not found.")
@@ -772,6 +857,19 @@ function dnsRecordView(record: DnsRecord) {
     ttl: record.ttl, proxied: record.proxied, proxiable: ["A", "AAAA", "CNAME"].includes(record.type),
     comment: record.comment, created_on: iso(record.createdOn), modified_on: iso(record.modifiedOn),
   }
+}
+
+effect function cfDnsQuery(w: CfWorld, request: HttpServerRequest.HttpServerRequest) {
+  const parameters = query(request)
+  const name = parameters.get("name")?.toLowerCase().replace(/\.$/, "")
+  if (request.method !== "GET" || !name || parameters.get("type") !== "TXT" ||
+      header(request, "accept") !== "application/dns-json" || header(request, "authorization") !== undefined) {
+    return try reply({ error: "Expected an anonymous DNS JSON TXT lookup" }, 400)
+  }
+  const records = [...w.dnsRecords.values()].filter((record) => record.name.toLowerCase().replace(/\.$/, "") === name)
+  const answers = records.filter((record) => record.type === "TXT").map((record) =>
+    ({ name, type: 16, TTL: record.ttl, data: JSON.stringify(record.content) }))
+  return try reply({ Status: records.length ? 0 : 3, TC: false, Question: [{ name, type: 16 }], Answer: answers })
 }
 
 effect function cfDnsRecords(w: CfWorld, request: HttpServerRequest.HttpServerRequest, zone: string, id: string | undefined) {
@@ -1166,10 +1264,36 @@ effect function cfScripts(w: CfWorld, request: HttpServerRequest.HttpServerReque
   return try w.ok({ ...(namespace !== "" ? { dispatch_namespace: namespace } : {}), script: w.scriptView(script), created_on: iso(script.createdOn), modified_on: iso(script.modifiedOn) })
 }
 
+function assetsModule(w: CfWorld, script: Script) {
+  const files = []
+  for (const [path, asset] of Object.entries(script.assets)) {
+    const stored = w.stored.get(`${script.account}/${asset.hash}`)
+    if (stored) files.push([path, [base64(stored.bytes), stored.type || "application/octet-stream"]])
+  }
+  const missing = script.assetConfig.not_found_handling
+  const fallback = missing === "single-page-application" ? "/index.html" : missing === "404-page" ? "/404.html" : null
+  return `const files = new Map(${JSON.stringify(files)});
+    export default { fetch(request) {
+      const path = new URL(request.url).pathname;
+      const choices = path.endsWith("/") ? [path + "index.html"] : [path, path + ".html", path + "/index.html"];
+      const name = choices.find(key => files.has(key)) ?? ${JSON.stringify(fallback)};
+      const file = files.get(name);
+      if (!file) return new Response("Not Found", { status: 404 });
+      return new Response(request.method === "HEAD" ? null : Uint8Array.from(atob(file[0]), ch => ch.charCodeAt(0)), {
+        status: name === "/404.html" && !path.startsWith("/404") ? 404 : 200,
+        headers: { "content-type": file[1] }
+      });
+    } };`
+}
+
 effect function cfBoot(w: CfWorld, script: Script) {
   const dir = `${w.root}/${randomToken(8)}`
   const port = try promise(() => freePort())
-  const files = (runner: Workerd) => ({ "config.capnp": configOf(script, port, runner.newestDate), ...Object.fromEntries(script.modules.map((m) => [`modules/${m.name}`, m.bytes])) })
+  const files = (runner: Workerd) => ({
+    "config.capnp": configOf(script, port, runner.newestDate),
+    ...(script.bindings.some((b) => b.type === "assets") ? { "assets.mjs": assetsModule(w, script) } : {}),
+    ...Object.fromEntries(script.modules.map((m) => [`modules/${m.name}`, m.bytes])),
+  })
   const prepared = (Effect.try(() => { const runner: Workerd = workerd(); writeTree(script.durableDir, { ".keep": "" }); writeTree(dir, files(runner)); return runner }) catch (error) => `workerd could not be prepared for ${script.name}: ${String(error.cause)}`)
   if (typeof prepared === "string") return unstarted(prepared)
   const runtime = serve(prepared.binary, dir, port)
@@ -1206,7 +1330,7 @@ effect function cfServed(w: CfWorld, request: HttpServerRequest.HttpServerReques
   const record = effect (status: number) => {
     w.invocations.push({ account: script.account, namespace: script.namespace, script: script.name, at: try w.controls.now, status, wallMs: (try Clock.currentTimeMillis) - begun })
   }
-  if (asset !== undefined || script.main === "") {
+  if ((asset !== undefined && script.assetConfig.run_worker_first !== true) || script.main === "") {
     const content = asset === undefined ? undefined : w.stored.get(`${script.account}/${script.assets[asset].hash}`)
     if (content === undefined) return HttpServerResponse.text("Not Found", { status: 404 })
     return HttpServerResponse.uint8Array(content.bytes, { status: asset === "/404.html" && !path.startsWith("/404") ? 404 : 200, contentType: content.type || "application/octet-stream" })
@@ -1251,6 +1375,7 @@ effect function cfControl(w: CfWorld, request: HttpServerRequest.HttpServerReque
   if (name === "script" && request.method === "POST") {
     const input = try bodyJson(request)
     if (typeof input.hostnameActivationMs === "number") w.settings.hostnameActivationMs = input.hostnameActivationMs
+    if (typeof input.registrar === "string") w.settings.registrar = input.registrar
     if (typeof input.hostnameCertificateActivationMs === "number") w.settings.hostnameCertificateActivationMs = input.hostnameCertificateActivationMs
     if (typeof input.omitPendingHostnameStatus === "boolean") w.settings.omitPendingHostnameStatus = input.omitPendingHostnameStatus
     if (typeof input.maxHyperdriveConfigs === "number") w.settings.maxHyperdriveConfigs = input.maxHyperdriveConfigs
@@ -1332,6 +1457,7 @@ effect function cfDispatchApi(w: CfWorld, request: HttpServerRequest.HttpServerR
   const refusal = try w.refused.take(parts.join("/"))
   if (refusal !== undefined) return try w.fail(refusal.status, refusal.status === 429 ? 971 : 10013, refusal.status === 429 ? "Please wait and consider throttling your request speed" : "Refused by /cloudflare/__twin/fail", refusal.status === 429 ? { "retry-after": "60" } : {})
   if (scope === "graphql") return try graphql(request, w.invocations, w.doMetrics, w.r2Metrics, w.logMetrics, (account) => w.tokens.allows(grant.accounts, account))
+  if (scope === "accounts" && section === "registrar-sandbox") return try cfRegistrar(w, request, id, rest)
   if (scope === "zones" && section === "") return try cfZones(w, request, grant, id === "" ? undefined : id)
   if (scope === "zones" && section === "custom_hostnames") return try cfCustomHostnames(w, request, id, rest[0])
   if (scope === "zones" && section === "dns_records") return try cfDnsRecords(w, request, id, rest[0])
@@ -1361,6 +1487,7 @@ effect function cloudflareRunning(controls: Controls) {
     answer: (request: HttpServerRequest.HttpServerRequest, path: string) => effect {
       const parts = segments(path)
       if (parts[0] === "__twin" || parts[0] === "__control") return try cfControl(w, request, parts.slice(1))
+      if (parts[0] === "dns-query" && parts.length === 1) return try cfDnsQuery(w, request)
       if (parts[0] === "client" && parts[1] === "v4") {
         const response = try cfDispatchApi(w, request, parts)
         w.apiCalls.push({ method: request.method.toUpperCase(), path: path.split("?")[0], status: response.status })

@@ -75,7 +75,7 @@ export function Rail({ where, meter, sheet }: RailProps) {
     <div className="flex h-full min-h-0 flex-col gap-5 bg-card px-2.5 py-3.5">
       <OrgSwitcher where={where} />
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto">
-        <Projects where={where} />
+        {may(role, "build") ? <Projects where={where} /> : null}
         <nav aria-label="Organization" className="flex flex-col gap-px">
           {orgPlaces.filter(([place]) => may(role, place)).map(([place, label, icon]) => (
             <Link key={place} to={to.orgPlace(where.org, place)} className={navItem} aria-current={where.route.place === place ? "page" : undefined}>

@@ -23,6 +23,7 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
+import { minimumTopUp } from "@vc/billing"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
@@ -283,10 +284,12 @@ function WalletPayment({ where, refundCents }: {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
   const [open, setOpen] = useState(false)
-  const [topUpDollars, setTopUpDollars] = useState("25")
+  const [topUpDollars, setTopUpDollars] = useState(String(minimumTopUp / 100))
   const [payment, setPayment] = useState<WalletAttempt>({ kind: "draft" })
 
   const isRefund = refundCents !== undefined
+  const cents = refundCents ?? amountCents(topUpDollars)
+  const validAmount = Number.isSafeInteger(cents) && (isRefund || (cents >= minimumTopUp && cents <= 99_999_999))
   const send = async (request: WalletRequest, ask?: AskId) => {
     const outcome = await attempt(where.runtime, callTool(isRefund ? "billing_refund" : "billing_topUp", { org: where.org, amount: request.amount }, request.idem, ask === undefined ? { kind: "inline" } : { kind: "approved", ask }))
     const reply = outcome.kind === "ok" ? outcome.value : undefined
@@ -350,11 +353,7 @@ function WalletPayment({ where, refundCents }: {
       setBusy(false)
       return
     }
-    const cents = refundCents ?? amountCents(topUpDollars)
-    if (!Number.isSafeInteger(cents) || (!isRefund && (cents < 1000 || cents > 99_999_999))) {
-      toast({ title: "Enter an amount from $10 to $999,999.99", variant: "warning" })
-      return
-    }
+    if (!validAmount) return
     const request = payment.kind === "retry" && payment.request.amount === cents ? payment.request : { amount: cents, idem: ids.make("IdemKey") }
     setBusy(true)
     await send(request)
@@ -378,12 +377,13 @@ function WalletPayment({ where, refundCents }: {
           ) : (
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="topup-amount">Amount (USD)</Label>
-              <Input id="topup-amount" inputMode="decimal" required value={topUpDollars} readOnly={payment.kind === "passkey" || payment.kind === "enroll"} onChange={(event) => setTopUpDollars(event.target.value)} />
+              <Input id="topup-amount" inputMode="decimal" required value={topUpDollars} aria-invalid={!validAmount} aria-describedby="topup-range" readOnly={payment.kind === "passkey" || payment.kind === "enroll"} onChange={(event) => setTopUpDollars(event.target.value)} />
+              <p id="topup-range" className="text-sm text-muted-foreground">Enter {usd(minimumTopUp)} to $999,999.99. Unused funds stay in your wallet.</p>
             </div>
           )}
           <CardFooter>
             <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
-            <Button type="submit" disabled={busy} loading={busy}>
+            <Button type="submit" disabled={busy || !validAmount} loading={busy}>
               {payment.kind === "enroll" ? "Add a passkey to approve this" : payment.kind === "passkey" ? "Approve with passkey" : isRefund ? "Continue to approval" : "Continue to Stripe"}
             </Button>
           </CardFooter>
@@ -429,6 +429,9 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             <span>Alerts at 50%, 80%, 100%</span>
             <span>{usd(spentCents)} of {usd(capCents)}</span>
           </div>
+          {meter?.domainHoldCents ? <p className="text-xs text-muted-foreground">
+            A pending domain order reserves another {usd(meter.domainHoldCents)} of the spending cap.
+          </p> : null}
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
             {cost === undefined ? null : (
               <>
@@ -456,7 +459,11 @@ export function BillingScreen({ where }: { readonly where: Where }) {
               <WalletPayment where={where} />
             ) : null}
           </div>
-          {canTopUp && walletCents !== undefined && walletCents > 0 ? (
+          {meter?.domainHoldCents ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              {usd(meter.domainHoldCents)} reserved for a domain order. Refunds resume when the order settles or the hold is released.
+            </p>
+          ) : canTopUp && walletCents !== undefined && walletCents > 0 ? (
             <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
               {meter.refunds === undefined ? (
                 <p className="text-sm text-muted-foreground">Refund eligibility is unavailable.</p>

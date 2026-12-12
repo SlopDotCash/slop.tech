@@ -1,4 +1,4 @@
-import { ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName } from "@vc/kit";
+import { ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, pushId } from "@vc/kit";
 import type { ClockShape, OrgId, ProjectId } from "@vc/kit";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -152,10 +152,7 @@ export function isPushRoute(route: GitRoute): boolean {
 /** @throws {never} */
 export const repoName = artifactsRepoName;
 
-/** @throws {never} */
-export function pushId(repo: RepoRef, ref: string, sha: string): string {
-  return `repo:${repo.org}/${repo.project}:${ref}:${sha}`;
-}
+export { pushId };
 
 function threadOf(ref: string): string {
   return ref.replace(/^refs\/heads\//, "");

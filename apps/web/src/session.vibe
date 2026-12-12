@@ -1,5 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { type AskId, ids, type OrgId, type PersonId } from "@vc/kit"
+import { type AskId, ids, type OrgId, type PersonId, type ProjectId } from "@vc/kit"
+import { href } from "./routes.ts"
 import { deviceResource, type DeviceReturn } from "./screens/public/code.ts"
 import { type CodeAsk, type DeviceDecision, type DeviceRequest, reviewDevice } from "./screens/public/device.vibe"
 import { browserRedirect, defaultFetch, fromBase64Url, requestPasskeyAssertion, requestPasskeyRegistration, toBase64Url } from "./shell/browser.ts"
@@ -44,9 +45,11 @@ interface OrganizationDraft {
   readonly slug: string
 }
 
+export type SignInReturn = DeviceReturn | { readonly org: string; readonly project: ProjectId }
+
 export service Session {
   readonly viewer: Stream.Stream<Viewer | undefined, SignInRefused>
-  signIn(door: Door, mode: "in" | "join", deviceReturn?: DeviceReturn): Entry!SignInRefused
+  signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn): Entry!SignInRefused
   readonly verifyStepUp?: (stepUp: StepUp) => void!SignInRefused
   readonly hasPasskey?: () => boolean!SignInRefused
   readonly registerPasskey?: () => void!SignInRefused
@@ -57,9 +60,9 @@ export service Session {
   readonly acceptInvite?: (inviteId: string) => InviteAccepted!SignInRefused
 }
 
-export effect function signIn(door: Door, mode: "in" | "join", deviceReturn?: DeviceReturn) {
+export effect function signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {
   const session = try Session
-  return try session.signIn(door, mode, deviceReturn)
+  return try session.signIn(door, mode, returnTo)
 }
 
 export effect function verifyStepUp(stepUp: StepUp) {
@@ -285,8 +288,13 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
 
     return {
       viewer: viewerStream,
-      effect signIn(door: Door, mode: "in" | "join", deviceReturn?: DeviceReturn) {
-        const callbackURL = deviceReturn ?? (mode === "join" ? "/start" : "/")
+      effect signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {
+        const callbackURL = typeof returnTo === "object"
+          ? try Effect.try({
+            try: () => href("/:org/:project/ship/:target?", { ...returnTo, target: "web" }),
+            catch: () => new SignInRefused({ reason: "Open a valid project link to continue." }),
+          })
+          : returnTo ?? (mode === "join" ? "/start" : "/")
         if (door.kind === "email") {
           const res = try jsonReq("/auth/sign-in/magic-link", {
             method: "POST",

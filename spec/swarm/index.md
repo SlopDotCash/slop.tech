@@ -550,7 +550,7 @@ wallet is empty or after a declined plan charge
 [a project's own cap](../billing/index.md#a-projects-builds-and-previews-are-paused-exactly-when-its-own-spend-has-reached-its-own-cap-or-everyones-are)),
 and resumes it when the cap is raised, the wallet is funded, the plan is
 paid or a new month clears its spend
-([Billing](../billing/index.md#only-raising-a-cap-topping-up-paying-the-plan-making-the-organization-or-a-new-month-resumes-builds)).
+([Billing](../billing/index.md#a-cap-change-a-payment-a-released-hold-organization-creation-or-a-new-month-can-resume-builds)).
 While it is paused no goal is planned or added to, no task starts, is sent
 back, is steered or is rebased, the checks report nothing and the chat
 merges nothing; the composer's Plan still plans, since it starts nothing. A
@@ -714,7 +714,7 @@ pure val acceptIdentitySuspendSwarm: W::Wire = {
 }
 pure val acceptBillingPauseSwarm: W::Wire = {
   name: "billingPauseSwarm", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "swarm", does: "pauseProject", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsMirrorSwarm: W::Wire = {

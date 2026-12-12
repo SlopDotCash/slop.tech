@@ -249,6 +249,64 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
           },
         })
         try same((try callReadChecks(cells, org, project, checksRunKey(next.ref, next.sha))).run.result, "Cancelled")
+
+        const thread = ids.make("ThreadId")
+        const chat = { kind: "thread" as const, org, project, thread }
+        const commit = (digit: string, merged = false) => {
+          const source = revision(merged ? "main" : `thread/${thread}`, digit)
+          return { ...source, id: `repo:${org}/${project}:${source.ref}:${source.sha}` }
+        }
+        const handIn = (source: typeof first, seq: number, override: Record<string, unknown> = {}) => {
+          const merged = source.ref === "refs/heads/main"
+          const runKey = checksRunKey(source.ref, source.sha)
+          return runtime.command({
+            kind: "signal",
+            signal: {
+              id: `hand-in-${seq}`, from: chat, to: ref, key: runKey,
+              cause: { cell: chat, area: "chat", key: thread as unknown as InstanceKey, seq },
+              body: { kind: "wire", wire: "chatHandInChecks", msg: {
+                ...source, runKey, thread: merged ? "main" : thread, trigger: merged ? "Merge" : "Push", merged, ...override,
+              } },
+            },
+          })
+        }
+        const prior = commit("4")
+        const current = commit("5")
+        const merged = commit("6", true)
+        try handIn(prior, 1, { sha: undefined })
+        try handIn(prior, 2, { runKey: checksRunKey(current.ref, current.sha) })
+        try handIn(prior, 3, { thread: ids.make("ThreadId") })
+        try handIn(prior, 4, { project: ids.make("ProjectId") })
+        try handIn(prior, 5, { trigger: "Merge", merged: true })
+        try same((try callReadChecks(cells, org, project, checksRunKey(prior.ref, prior.sha))).run.trigger, "NotArrived")
+        try handIn(prior, 6)
+        try handIn(current, 7)
+        try result(prior)
+        try push(prior)
+        try same((try callReadChecks(cells, org, project, checksRunKey(prior.ref, prior.sha))).run.result, "Cancelled")
+        const checking = try callReadChecks(cells, org, project, thread)
+        try same([checking.run.trigger, checking.run.position, checking.run.result], ["Push", 0, "Running"])
+        try runtime.command({
+          kind: "signal",
+          signal: {
+            id: "checked-thread", from: boxRef, to: ref, key: checksRunKey(current.ref, current.sha),
+            body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
+              source: current, outcome: { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: { scriptName: "thread-app", etag: "checked" } },
+            } },
+            cause: { cell: boxRef, area: "containers", key: "" as InstanceKey, seq: 2 },
+          },
+        })
+        try cells.settle()
+        try handIn(merged, 8)
+        try push(merged)
+        try result(merged)
+        const checked = try callReadChecks(cells, org, project, thread)
+        const main = try callReadChecks(cells, org, project, "main")
+        try same([checked.run.result, checked.run.position, checked.run.billed, main.run.trigger, main.run.result],
+          ["Passed", 10, 20, "Merge", "Failed"])
+        const frames = try (runtime.watch("checks", thread as unknown as InstanceKey, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
+        const receipt = frames[0]?.rows?.[0] as ChecksDetailRow | undefined
+        try same([receipt?.runKey, receipt?.sha], [checksRunKey(current.ref, current.sha), current.sha])
       }, cells.close())
     }
   },
