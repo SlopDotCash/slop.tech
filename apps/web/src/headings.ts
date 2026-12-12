@@ -37,7 +37,9 @@ export function outline(text: string) {
   const headings = new Set<string>()
   const stories = new Set<string>()
   for (const token of Lexer.lex(text)) {
-    const heading = token.type === "heading" ? token : undefined
+    const heading = token.type === "heading" && typeof token.text === "string" && typeof token.depth === "number"
+      ? { text: token.text, depth: token.depth }
+      : undefined
     if (!sections.length && token.type === "space") continue
     if (!sections.length || (heading && heading.depth <= 2)) {
       const title = heading && heading.depth <= 2 ? clean(heading.text) : "Brief"
