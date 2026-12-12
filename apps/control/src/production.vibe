@@ -103,6 +103,7 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
 
 // spec/agents/index.md, "Story: Bring my own subscriptions"; spec/handoff/index.md, "Story: Connect the agent I already use"
 // spec/approvals/index.md, "Story: Answer from anywhere"
+// spec/hosting/index.md, "Story: Ship to production safely"
 export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
   const organizationTools = new Set(["readOrg", "closeOrganization", "restore", "suspend", "reinstate", "openSupportView", "exportRecord"])
   const computerTools = new Set(["readHandoff", "requestCode", "confirmCode", "forgetComputer", "releaseComputer", "handOff"])
@@ -121,7 +122,8 @@ export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
     if (area.name === "approvals") return {
       ...area,
       tools: area.tools.filter(({ instance }) => approvalTools.has(instance.name)),
-      accepts: area.accepts.filter(({ wire }) => wire.from !== "agents"),
+      accepts: area.accepts.filter(({ wire }) => wire.from !== "agents" && wire.from !== "hosting"),
+      emits: area.emits.filter(({ wire }) => wire.to !== "hosting"),
       hosts: area.hosts.map((host) => ({ ...host, jobs: host.jobs.filter(({ name }) => name !== "dispatchChannelNotice") })),
       listens: [],
       webhooks: [],

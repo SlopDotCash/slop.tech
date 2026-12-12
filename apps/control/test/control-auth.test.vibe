@@ -979,13 +979,21 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
               items: Schema.Array(Schema.Struct({ ask_id: Schema.String, ask_kind: Schema.Literal("Question") })),
             }))(response.body).items.map((item) => item.ask_id)
           }
+          const threadList = Schema.Struct({
+            items: Schema.Array(Schema.Struct({ thread_id: Schema.String, stage: Schema.String, need: Schema.String })),
+          })
+          const afterGeneration = async (thread: string, auth: string) => {
+            for (let attempt = 0; ; attempt++) {
+              const threads = await httpCall(recovered, `${base}/api/v1/lists/threads?org=${organizationId}&project=${paidProject}`, { headers: { cookie: auth } })
+              assert.strictEqual(threads.status, 200)
+              const { items } = Schema.decodeUnknownSync(threadList)(threads.body)
+              if (attempt === 3 || items.find((item) => item.thread_id === thread)?.stage !== "Working") return items
+              await Effect.runPromise(cells.advance(60_000))
+            }
+          }
           const covered = await generate("covered", joinedCookie, 200)
           const fromPrd = { project: paidProject, thread: covered.thread }
-          const threads = await httpCall(recovered, `${base}/api/v1/lists/threads?org=${organizationId}&project=${paidProject}`, { headers: { cookie: joinedCookie } })
-          const listed = Schema.decodeUnknownSync(Schema.Struct({
-            items: Schema.Array(Schema.Struct({ thread_id: Schema.String, stage: Schema.String, need: Schema.String })),
-          }))(threads.body)
-          assert.deepStrictEqual(listed.items, [{ thread_id: covered.thread, stage: "Waiting", need: "Question" }])
+          assert.deepStrictEqual(await afterGeneration(covered.thread, joinedCookie), [{ thread_id: covered.thread, stage: "Waiting", need: "Question" }])
           const checkInbox = async () => {
             assert.deepStrictEqual(await questions(joinedCookie, joined.userId), [covered.thread])
             assert.deepStrictEqual(await questions(cookie, founder.userId), [])
@@ -1046,7 +1054,8 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           await expectAccess(developerAccess, { kind: "approvalRequired" })
           await generate("rejoined", joinedCookie, 409)
           await expectAccess(founderAccess, included)
-          await generate("founder", cookie, 200)
+          const owned = await generate("founder", cookie, 200)
+          assert.deepInclude(await afterGeneration(owned.thread, cookie), { thread_id: owned.thread, stage: "Waiting", need: "Question" })
           const after = await plan()
           assert.deepStrictEqual(after.seats.filter((seat) => seat.covered).map((seat) => seat.person), [founder.userId])
           assert.strictEqual(after.renewing, 1)
@@ -1898,7 +1907,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
   }
 })
 
-it.live(`Start a project from a prompt & Know what everything costs: D1 Lists read models project all seven tables idempotently, enforce tenancy and roles on GET /api/v1/lists/:kind, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"; spec/approvals/index.md, "An approval expires after 24 hours, and a question waits as long as it takes")`, () => effect {
+it.live(`Start a project from a prompt & Know what everything costs: D1 Lists read models project all seven tables idempotently, enforce tenancy and roles on GET /api/v1/lists/:kind, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "An approval lasts one day"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"; spec/approvals/index.md, "An approval expires after 24 hours, and a question waits as long as it takes")`, () => effect {
   provide startTwins(["clock"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -1969,8 +1978,8 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     const otherWaitingDenied = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?person=${owner}`, { headers: { authorization: `Bearer session:${developer}` } }))
     const staffWaiting = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?person=${owner}`, { headers: { authorization: `Bearer staff:${owner}` } }))
 
-    const waiting = async (actor: PersonId, query = `org=${org}&person=${actor}`, status = 200) => {
-      const response = await httpCall(handler, `${base}/api/v1/lists/waiting?${query}`, { headers: { authorization: `Bearer session:${actor}` } })
+    const waiting = async (actor: PersonId, query = `org=${org}&person=${actor}`, status = 200, credential = `session:${actor}`) => {
+      const response = await httpCall(handler, `${base}/api/v1/lists/waiting?${query}`, { headers: { authorization: `Bearer ${credential}` } })
       assert.strictEqual(response.status, status)
       if (status !== 200) return []
       const { items } = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ ask_id: Schema.NonEmptyString })) }))(response.body)
@@ -2003,15 +2012,53 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       await waiting(owner, `org=&person=${owner}`, 400)
       await waiting(owner, `org=${org}&person=???`, 400)
     })
+    const target = ids.make("ProjectId")
+    const review = `release:${target}`
+    const scoped = `org=${org}&project=${target}`
+    const slot = { kind: "waiting" as const, op: "release" as const, orgId: org, projectId: target, updatedAt: now + minute }
+    const request = (seq: number) => ({
+      ...slot, seq, release: {
+        revisionId: "release-main", sha: "a".repeat(40), version: 2, requestSeq: seq, requestedAt: now + minute, expiresAt: now + 86_400_000,
+      },
+    })
+    const active = { kind: "projects" as const, op: "upsert" as const, orgId: org, projectId: target, name: "Landing", slug: "landing", status: "Active", updatedAt: now }
+    try promise(async () => {
+      await lists.project(request(4))
+      assert.deepStrictEqual(await waiting(admin, scoped), [])
+      const bell = await openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:waiting`)}`, { authorization: `Bearer session:${owner}` })
+      await lists.project({ ...active, seq: 1 })
+      const change = await bell.next()
+      await bell.close()
+      assert.include(change?.[1], { kind: "waiting", scope: org })
+      assert.sameMembers(await waiting(owner), [cap.key, personal, deploy.key, review])
+      assert.sameMembers(await waiting(admin), [deploy.key, review])
+      assert.deepStrictEqual(await waiting(owner, `person=${owner}`), [personal])
+      assert.deepStrictEqual(await waiting(admin, scoped), [review])
+      assert.deepStrictEqual(await waiting(owner, scoped, 200, `agent:codex:mcp:${owner}`), [])
+      assert.deepStrictEqual(await waiting(developer), [])
+      assert.deepStrictEqual(await waiting(payer), [cap.key])
+      await lists.project({ ...slot, seq: 5 })
+      await lists.project(request(4))
+      assert.deepStrictEqual(await waiting(admin, scoped), [])
+      await lists.project(request(6))
+      await lists.project({ ...slot, seq: 5 })
+      assert.deepStrictEqual(await waiting(admin, scoped), [review])
+    })
     try team.tool("identity_changeRole", { org, key: admin, role: "Developer" }, ids.make("IdemKey"))
     try promise(async () => {
       assert.deepStrictEqual(await waiting(admin), [])
+      assert.deepStrictEqual(await waiting(owner, scoped), [review])
+      await lists.project({ kind: "projects", op: "delete", orgId: org, projectId: target, seq: 2, updatedAt: now + minute })
+      assert.deepStrictEqual(await waiting(owner, scoped), [])
       await command(owner, "refuse", deploy)
       await command(developer, "requestApproval", deploy, idem)
       assert.deepStrictEqual((await waiting(owner)).sort(), [personal, cap.key].sort())
+      await lists.project({ ...active, seq: 3 })
+      assert.deepStrictEqual(await waiting(owner, scoped), [review])
     })
     try cells.advance(86_400_000 - 2 * minute)
     try promise(async () => {
+      assert.deepStrictEqual(await waiting(owner, scoped), [review])
       assert.deepStrictEqual(await waiting(payer), [cap.key])
       await twinJson(endpoints.clock.replace(/\/clock$/, "/__control/clock"), {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ advance: minute }),

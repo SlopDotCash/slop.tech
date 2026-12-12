@@ -687,6 +687,11 @@ Spec: [approvals](../approvals/). Prototype: `#prefs`.
   change and amount with a passkey. A decision records consent only. Running
   a deployment or raising a cap requires its own action and authorization.
   Personal actions stay in their original screen for passkey confirmation.
+- A request made in Publish opens the checked main release in that
+  project's Publish screen. Only the workspace's Owners and Admins see
+  this entry. Hosting keeps the decision tied to the original request,
+  including when a builder requests the same version again. An inbox
+  link cannot grant approval or start a deployment by itself.
 - An approval is for one action. It expires after 24 hours, and once given or
   declined it cannot be used again.
 - During quiet hours only what the user marked urgent is sent; the rest

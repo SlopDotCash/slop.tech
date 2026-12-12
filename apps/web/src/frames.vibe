@@ -3,7 +3,7 @@
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { BuilderPlanSchema, DomainOrderSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
-import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
+import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, Transport } from "@vc/kit"
 
 export schema OrgFrame {
   readonly name: string
@@ -80,10 +80,18 @@ export schema MeterFrame {
   readonly stop?: Stop
 }
 
+// spec/hosting/index.md, "Story: Ship to production safely"
+export const WaitingRelease = Schema.Struct({
+  ...ReleasePin.fields,
+  project: Schema.NonEmptyString,
+  requestedAt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+})
+
 export schema WaitRow {
   readonly id: string
   readonly title: string
   readonly project?: string
+  readonly release?: WaitingRelease
   readonly minutesAgo: number
 }
 

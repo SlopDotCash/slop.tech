@@ -174,14 +174,19 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let checkoutIdem: string | ReadonlyArray<string> | undefined
   let approvedCheckout = false
   let expireCheckout = false
-  let releaseCandidate = { revisionId: "verified-main-push", sha: "b".repeat(40), branch: 0, version: 13 }
+  let releaseCandidate = { revisionId: options.workspaceApproval ? "repo:harbor/refs/heads/main" : "verified-main-push", sha: "b".repeat(40), branch: 0, version: 13 }
   const releaseAsk = ids.make("AskId")
   let packageAsk = ids.make("AskId")
   let packageRequest: ToolRecord | undefined
   let verifiedPackage = false
   let releaseIdem: ToolRecord["idem"]
   let assertedRelease = false
-  let replaceOnAssertion = false
+  let replaceOnAssertion: "request" | "candidate" | undefined
+  let releaseRequest = { requestSeq: 16, requestedAt: Date.now() }
+  const issueRelease = () => {
+    releaseRequest = { requestSeq: releaseRequest.requestSeq + 1, requestedAt: Date.now() }
+    releaseStatus = "requested"
+  }
   let releaseStatus: "requested" | "approved" | "publishing" | undefined
   let releaseRead: "available" | "drop-next" | "dropped" = "available"
   let customDomainsAvailable = false
@@ -527,7 +532,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           }
           if (ask === releaseAsk && releaseIdem !== undefined && releaseStatus === "requested") {
             assertedRelease = true
-            if (replaceOnAssertion) {
+            if (replaceOnAssertion === "request") {
+              issueRelease()
+              replaceOnAssertion = undefined
+            } else if (replaceOnAssertion === "candidate") {
               releaseStatus = undefined
               releaseCandidate = { revisionId: "new-main-push", sha: "c".repeat(40), branch: 0, version: 14 }
             }
@@ -677,7 +685,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
         const items = orgParam === joinedOrg.id ? [] : waitingRows.filter((row) =>
           "ask_id" in row && !("project_id" in row) ? role === "Owner" || role === "Billing" : role !== "Billing")
-        return writeJson(req, res, 200, { kind: "waiting", org: orgParam, person: "mara", ...listPage(url, items, options.workspaceApproval ? 1 : 50) })
+        const release = orgParam === organizationId && releaseStatus === "requested" && (role === "Owner" || role === "Admin")
+          ? [{ org_id: organizationId, ask_id: `release:${harbor}`, created_at: releaseRequest.requestedAt,
+            data: { title: "Review production deployment", release: { project: harbor, ...releaseCandidate, ...releaseRequest } } }]
+          : []
+        return writeJson(req, res, 200, { kind: "waiting", org: orgParam, person: "mara", ...listPage(url, [...items, ...release], options.workspaceApproval ? 1 : 50) })
       }
       if (path === "/api/v1/lists/running") {
         const orgParam = url.searchParams.get("org")
@@ -827,6 +839,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           }
           const approval = releaseStatus === undefined ? undefined : {
             revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, status: releaseStatus,
+            ...releaseRequest,
           }
           return writeJson(req, res, 200, { kind: "done", seq, value: {
             release: { candidate: releaseCandidate, approval, production: { ...liveRelease, status: productionStopped ? "stopped" : "live" } },
@@ -857,11 +870,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { ok: true } })
         }
 
-        if (options.publishRelease && ["hosting_requestApproval", "hosting_approve", "hosting_promote"].includes(tool)) {
-          if (body.org !== "tidewater" || body.project !== "harbor" || body.branch !== 0 || body.revisionId !== releaseCandidate.revisionId || body.sha !== releaseCandidate.sha) {
+        if (options.publishRelease && ["hosting_requestApproval", "hosting_approve", "hosting_refuseApproval", "hosting_promote"].includes(tool)) {
+          if (body.org !== organizationId || body.project !== harbor || body.branch !== 0 || body.revisionId !== releaseCandidate.revisionId || body.sha !== releaseCandidate.sha ||
+            body.requestSeq !== (tool === "hosting_requestApproval" ? undefined : releaseRequest.requestSeq)) {
             return writeJson(req, res, 409, { kind: "refused", why: { kind: "NotAnInput", issues: "Release candidate changed" } })
           }
-          if (tool === "hosting_requestApproval" && releaseStatus === undefined) releaseStatus = "requested"
+          if (tool === "hosting_requestApproval" && releaseStatus === undefined) issueRelease()
+          else if (tool === "hosting_refuseApproval" && releaseStatus === "requested") releaseStatus = undefined
           else if (tool === "hosting_approve" && releaseStatus === "requested") {
             if (ask === releaseAsk && idem === releaseIdem && assertedRelease) releaseStatus = "approved"
             else {
@@ -1129,7 +1144,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     expireCheckout: () => { expireCheckout = true },
     interruptReleaseRead: () => { releaseRead = "drop-next" },
     interruptedReleaseRead: () => releaseRead === "dropped",
-    replaceReleaseOnApproval: () => { replaceOnAssertion = true },
+    replaceReleaseOnApproval: () => { replaceOnAssertion = "candidate" },
+    reissueOnApproval: () => { replaceOnAssertion = "request" },
     enableDomains: () => { customDomainsAvailable = true },
     verifyDomain: () => { domainStatus = "active" },
     stopProduction: () => { productionStopped = true },
@@ -2815,6 +2831,102 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
 it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey and wait for publication, rollback, custom domain, and environment secret names (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
   const path = "/tidewater/harbor/ship/web"
   const sha = "b".repeat(40)
+  const org = ids.make("OrgId")
+  const project = `/${org}/${reviewedProject}/ship/web`
+  const pinned = `${project}?revision=${sha}&revisionId=repo%3Aharbor%2Frefs%2Fheads%2Fmain&version=13&requestSeq=17`
+  const guest = await mountLoopback(pinned, { signedIn: false, checkoutOrg: org, workspaceApproval: true, publishRelease: true })
+  await clickButton("GitHub")
+  await guest.shows("Review current release")
+  assert.deepStrictEqual(guest.srv.signInReturns, [pinned])
+  assert.notInclude(guest.text(), "Request production approval")
+  clickLink("Review current release")
+  await clickButton("Request production approval")
+  await guest.shows("Approve release")
+  act(() => navigate(`/${org}`))
+  const requestTitle = "Review production deployment · v13 · bbbbbbbb"
+  await guest.shows(requestTitle)
+  clickLink(requestTitle)
+  await guest.lands(pinned)
+  await guest.shows("Approve release")
+  const malformed = `${pinned}&requestSeq=17`
+  act(() => navigate(malformed))
+  await guest.shows("Review current release")
+  assert.notInclude(guest.text(), "Approve release")
+  await clickButton("PWA")
+  await guest.lands(malformed.replace("/ship/web?", "/ship/pwa?"))
+  await clickButton("Web")
+  await guest.lands(malformed)
+  await guest.shows("Review current release")
+  assert.notInclude(guest.text(), "Approve release")
+  assert.notInclude(guest.text(), "Decline release")
+  act(() => navigate(pinned))
+  await clickButton("Approve release")
+  guest.srv.reissueOnApproval()
+  await clickButton("Approve with passkey")
+  await guest.shows("Review current release")
+  assert.notInclude(guest.text(), "Approve release")
+  assert.notInclude(guest.text(), "Deploy to production")
+  const decisions = () => guest.srv.toolCalls.filter(({ tool }) => tool === "hosting_approve")
+  assert.deepStrictEqual(decisions().map(({ input, ask }) => [input.requestSeq, ask]), [[17, undefined]])
+  act(() => navigate(`/${org}`))
+  const reissued = pinned.replace("requestSeq=17", "requestSeq=18")
+  await vi.waitFor(() => assert.isNotNull(document.querySelector(`a[href="${reissued}"]`)))
+  assert.isNull(document.querySelector(`a[href="${pinned}"]`))
+  clickLink(requestTitle)
+  await guest.lands(reissued)
+  await clickButton("Decline release")
+  await guest.shows("Request production approval")
+  const declined = guest.srv.toolCalls.filter(({ tool }) => tool === "hosting_refuseApproval")
+  assert.deepStrictEqual(declined.map(({ input, ask }) => [input, ask]), [[{
+    org, project: reviewedProject, branch: 0, revisionId: "repo:harbor/refs/heads/main", sha, requestSeq: 18,
+  }, undefined]])
+  act(() => navigate(`/${org}`))
+  await guest.shows("Review spending cap increase")
+  await vi.waitFor(() => assert.notInclude(guest.text(), requestTitle))
+  act(() => navigate(reissued))
+  await guest.shows("Review current release")
+  assert.notInclude(guest.text(), "Decline release")
+  clickLink("Review current release")
+  await clickButton("Request production approval")
+  await guest.shows("Approve release")
+  act(() => navigate(`/${org}`))
+  await guest.shows(requestTitle)
+  clickLink(requestTitle)
+  const current = pinned.replace("requestSeq=17", "requestSeq=19")
+  await guest.lands(current)
+  await clickButton("Approve release")
+  await clickButton("Approve with passkey")
+  await guest.shows("Deploy to production")
+  assert.deepStrictEqual(decisions().map(({ input }) => input.requestSeq), [17, 19, 19])
+  assert.isFalse(guest.srv.toolCalls.some(({ tool }) => tool === "hosting_promote" || tool.startsWith("approvals_")))
+  act(() => navigate(`/${org}`))
+  await guest.shows("Review spending cap increase")
+  await vi.waitFor(() => assert.notInclude(guest.text(), requestTitle))
+  act(() => navigate(current))
+  await clickButton("Deploy to production")
+  const publishingLink = `/${org}/${reviewedProject}/ship?revision=${sha}`
+  await guest.lands(publishingLink)
+  await guest.shows("Publishing")
+  assert.deepStrictEqual(guest.srv.toolCalls.filter(({ tool }) => tool === "hosting_promote").map(({ input }) => input.requestSeq), [19])
+  act(() => navigate(reissued))
+  await guest.shows("Review current release")
+  assert.notInclude(guest.text(), "Publishing")
+  act(() => navigate(publishingLink))
+  guest.srv.completeRelease()
+  await guest.shows("v13 live")
+  assert.notInclude(guest.text(), "Review current release")
+  act(() => navigate(reissued))
+  await guest.shows("Review current release")
+  await guest.shows("v13 live")
+  await guest.close()
+
+  const developer = await mountLoopback(path, { role: "Developer", publishRelease: true })
+  await clickButton("Request production approval")
+  await developer.shows("Awaiting approval")
+  assert.notInclude(developer.text(), "Approve release")
+  assert.notInclude(developer.text(), "Decline release")
+  await developer.close()
+
   const imported = await mountLoopback(`${path}?revision=${sha}`, { publishRelease: true })
   await imported.shows("harbor.slop.example")
   await clickButton("Request production approval")
@@ -2870,7 +2982,9 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   const approval = page.srv.toolCalls.filter(({ tool }) => tool === "hosting_approve")[1]
   assert.isString(approval?.ask)
   assert.deepStrictEqual(approval, { ...first, ask: approval?.ask })
-  assert.deepStrictEqual([request?.input, first.input, publishing.input], Array.from({ length: 3 }, () => ({ org: "tidewater", project: "harbor", branch: 0, revisionId: "verified-main-push", sha: "b".repeat(40) })))
+  const target = { org: "tidewater", project: "harbor", branch: 0, revisionId: "verified-main-push", sha }
+  const approved = { ...target, requestSeq: 17 }
+  assert.deepStrictEqual([request?.input, first.input, publishing.input], [target, approved, approved])
   await page.shows("Publishing")
   await page.shows("v12 live")
   assert.notInclude(page.text(), "v13 live")

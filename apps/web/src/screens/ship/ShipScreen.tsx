@@ -7,7 +7,7 @@ import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { href } from "../../routes.ts"
-import { studioThread, type Where } from "../../shell/where.ts"
+import { studioFocus, studioThread, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { isTarget, shipOf, type ShipAct, targets, type TargetId } from "./frames.ts"
 import { DeviceSessions } from "./NativeTarget.tsx"
@@ -20,6 +20,8 @@ export function ShipScreen({ where }: { readonly where: Where }) {
   const canBuild = may(role, "build")
   const canApprove = may(role, "approve")
   const target: TargetId = isTarget(where.route.params.target) ? where.route.params.target : "web"
+  const { request, revision } = studioFocus(where)
+  const focus = request ?? { thread: studioThread(where), revision }
   const live = useFrame(where.runtime, projectId && target === "web" ? shipOf(where.org, projectId) : undefined, "missing")
   const frame = valueOf(live)
   const [busy, setBusy] = useState(false)
@@ -54,7 +56,7 @@ export function ShipScreen({ where }: { readonly where: Where }) {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <Tabs className="gap-8" value={target} onValueChange={(next) => navigate(href("/:org/:project/ship/:target?", { org: where.org, project: projectId, target: next }, { thread: studioThread(where), revision: where.route.query.get("revision") ?? undefined }))}>
+      <Tabs className="gap-8" value={target} onValueChange={(next) => navigate(href("/:org/:project/ship/:target?", { org: where.org, project: projectId, target: next }, focus))}>
         <TabsList aria-label="Destinations">
           {targets.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
         </TabsList>

@@ -1,18 +1,24 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { type AskId, ids, type IdemKey, type OrgId, type ProjectId } from "@vc/kit"
-import { type HostingCellFrame, watched } from "../../frames.vibe"
+import { type AskId, ids, type IdemKey, type OrgId, type ProjectId, SourceRevisionSchema } from "@vc/kit"
+import { type HostingCellFrame, WaitingRelease, watched } from "../../frames.vibe"
+import { observePageResume } from "../../shell/browser.ts"
 import { callTool, notifyInvalidation, subscribeInvalidation } from "../../transport.vibe"
 import { hostingOf } from "../chat/chatFrames.ts"
 
 const Revision = Schema.Struct({
-  revisionId: Schema.String.check(Schema.isMinLength(1)),
-  sha: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+  revisionId: SourceRevisionSchema.fields.id,
+  sha: SourceRevisionSchema.fields.sha,
 })
 const Candidate = Schema.Struct({ ...Revision.fields, branch: Schema.Literal(0), version: Schema.Int })
-const Approval = Schema.Struct({
-  ...Revision.fields,
-  status: Schema.Literals(["requested", "approved", "publishing", "failed"]),
-})
+const Approval = Schema.Union([
+  Schema.Struct({
+    ...Revision.fields,
+    status: Schema.Literals(["requested", "approved"]),
+    requestSeq: WaitingRelease.fields.requestSeq,
+    requestedAt: WaitingRelease.fields.requestedAt,
+  }),
+  Schema.Struct({ ...Revision.fields, status: Schema.Literals(["publishing", "failed"]), requestSeq: Schema.optional(WaitingRelease.fields.requestSeq) }),
+])
 const Production = Schema.Struct({
   ...Revision.fields,
   version: Schema.Int,
@@ -60,10 +66,10 @@ export type DomainInfo = typeof DomainInfoSchema.Type
 export type HostingRelease = typeof Release.Type
 
 export type ReleaseCandidate = typeof Candidate.Type
-export type ReleaseAction = "requestApproval" | "approve" | "promote"
+export type ReleaseAction = { readonly kind: "requestApproval" } | { readonly kind: "approve" | "refuseApproval" | "promote"; readonly requestSeq: number }
 export interface ReleaseProject { readonly org: OrgId; readonly project: ProjectId }
 
-const hostingChanges = new Set(["tool:hosting_rollBack", "tool:hosting_requestApproval", "tool:hosting_approve", "tool:hosting_promote", "tool:hosting_addDomain", "tool:hosting_removeDomain"])
+const hostingChanges = new Set(["tool:hosting_rollBack", "tool:hosting_requestApproval", "tool:hosting_approve", "tool:hosting_refuseApproval", "tool:hosting_promote", "tool:hosting_addDomain", "tool:hosting_removeDomain"])
 const hostingTopic = (project: ReleaseProject) => `hosting:${project.org}/${project.project}`
 export const refreshHosting = (project: ReleaseProject) => notifyInvalidation(hostingTopic(project))
 type Refresh = "idle" | "publishing" | "retry"
@@ -83,6 +89,8 @@ export function watchHosting(project: ReleaseProject) {
   return Stream.unwrap(effect {
     const frames = watched(try Effect.try(() => hostingOf(project.org, project.project)))
     const changes = try Queue.sliding<void>(1)
+    const resume = try Effect.try(() => observePageResume(() => Queue.offerUnsafe(changes, undefined)))
+    try Effect.addFinalizer(() => Effect.sync(() => resume?.()))
     const unsubscribe = subscribeInvalidation((topic) => {
       if (hostingChanges.has(topic) || topic === hostingTopic(project)) Queue.offerUnsafe(changes, undefined)
     })
@@ -111,13 +119,15 @@ export effect function releaseCommand(project: ReleaseProject, candidate: Releas
   const reply = try callTool("hosting_readHosting", project)
   if (reply.kind !== "done") return reply
   const release = availableRelease(Option.getOrUndefined(Schema.decodeUnknownOption(ReadHosting)(reply.value)))
-  const status = release?.approval?.status
-  const allowed = action === "approve" ? status === "requested" : action === "promote" ? status === "approved" : !status || status === "failed"
+  const approval = release?.approval
+  const allowed = action.kind === "requestApproval" ? !approval || approval.status === "failed"
+    : approval?.status === (action.kind === "promote" ? "approved" : "requested") && approval.requestSeq === action.requestSeq
   if (!allowed || !sameRelease(release?.candidate, candidate) || release?.candidate?.version !== candidate.version) {
     return { kind: "refused" as const, why: { kind: "NotAnInput" as const, issues: "The release changed. Review the current version." } }
   }
   const { branch, revisionId, sha } = candidate
-  return try callTool(`hosting_${action}`, { ...project, branch, revisionId, sha }, idem,
+  const input = { ...project, branch, revisionId, sha, ...(action.kind === "requestApproval" ? {} : { requestSeq: action.requestSeq }) }
+  return try callTool(`hosting_${action.kind}`, input, idem,
     ask === undefined ? { kind: "inline" } : { kind: "approved", ask })
 }
 

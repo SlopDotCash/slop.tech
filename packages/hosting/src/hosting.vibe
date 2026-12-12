@@ -80,7 +80,7 @@ import {
 } from "./railway.ts"
 import {
   activationFor, approveCandidate, beginActivation, checkedCandidate, currentMainRevision, Candidate, decodeCandidate, deferMainChecks, retainedRelease,
-  confirmStoppedRollback, resumedRollback, finishActivation, readRelease, recordMainRevision, requestCandidate, requireCandidate,
+  confirmStoppedRollback, resumedRollback, finishActivation, hostingDayMs, readRelease, recordMainRevision, requestCandidate, requireCandidate, RequestSequence,
   DomainClaim, type DomainService, type PublicationCandidate, type PublicationWork,
 } from "./release.vibe"
 
@@ -173,7 +173,6 @@ function lastRegistration(row: StoredPreviewRow): PreviewRegistration | undefine
   return threadId && sha && previewUrl ? { threadId, sha, scriptName, registration: previewUrl } : undefined
 }
 
-const dayMs = 24 * 60 * 60 * 1000
 const hostingSelf: Role!! = Effect.succeed("Owner" as Role)
 
 const acceptChecksReceiveThreadPush: WireInstance & { readonly side: "Accept" } = {
@@ -350,14 +349,15 @@ effect function withReleaseStore<A, E>(operation: A!E!CellStore, onMissing: A!E)
 
 effect function releaseCandidateFor(
   key: InstanceKey,
-  input: { readonly branch: number; readonly revisionId?: string; readonly sha?: string },
+  input: { readonly branch: number; readonly revisionId?: string; readonly sha?: string; readonly requestSeq?: number },
   managed: boolean,
+  required?: "requested" | "approved",
 ) {
   if (managed && (key !== "" || input.branch !== 0 || !input.sha || !input.revisionId)) {
     throw { kind: "NotAnInput" as const, issues: "Select the checked main revision before publishing" }
   }
   const app = try readHostingState(key)
-  return try withReleaseStore(requireCandidate(key, app, input), effect {
+  return try withReleaseStore(requireCandidate(key, app, input, managed ? required : undefined), effect {
     if (input.revisionId !== undefined || input.sha !== undefined) {
       throw { kind: "NotAnInput" as const, issues: "Release state is unavailable" }
     }
@@ -694,7 +694,7 @@ function redactHostingEvent(event: HostingEvent): HostingEvent {
 function hostingClock(state: App, _last: Instant, _now: Instant, ticks: TimerTicks) {
   const events: Array<HostingEvent> = []
   if (state.requests.length === 0 && state.logs.length === 0 && !state.threads.some((thread) => isLive(state, thread))) return { events }
-  const days = ticks("hosting", dayMs)
+  const days = ticks("hosting", hostingDayMs)
   if (days > 0) {
     events.push({ type: "elapse", days })
     const projected = { ...state, day: state.day + days, requests: [] }
@@ -1166,13 +1166,22 @@ schema BuilderFeeInput { org: string; project: string; key?: string; fee: "Postg
 schema DomainInput { org: string; project: string; key?: string; hostname: string; quotedMonthlyCents?: number }
 schema RemoveDomainInput { org: string; project: string; key?: string; hostname?: string }
 
+const RevisionSha = shown(Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)))
 const PasskeyApproveInput = Schema.Struct({
   org: shown(Schema.String),
   project: shown(Schema.String),
   key: Schema.optional(Schema.String),
   branch: shown(Schema.Number),
   revisionId: Schema.optional(shown(Schema.NonEmptyString)),
-  sha: Schema.optional(shown(Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)))),
+  sha: Schema.optional(RevisionSha),
+})
+
+const ManagedDecisionInput = Schema.Struct({
+  ...PasskeyApproveInput.fields,
+  branch: Schema.Literal(0),
+  revisionId: shown(Schema.NonEmptyString),
+  sha: RevisionSha,
+  requestSeq: shown(RequestSequence),
 })
 
 const PasskeySwapInInput = Schema.Struct({
@@ -1237,9 +1246,9 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
     readObservability: ProjectRefInput,
     openPreview: OpenPreviewInput,
     requestApproval: BranchInput,
-    approve: PasskeyApproveInput,
-    refuseApproval: BranchInput,
-    promote: BranchInput,
+    approve: domains === "standalone" ? PasskeyApproveInput : ManagedDecisionInput,
+    refuseApproval: domains === "standalone" ? BranchInput : ManagedDecisionInput,
+    promote: domains === "standalone" ? BranchInput : ManagedDecisionInput,
     rollBack: RollBackInput,
     restoreToCopy: RestoreToCopyInput,
     swapIn: PasskeySwapInInput,
@@ -1317,7 +1326,7 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
       at: projectAt,
       run: (acting, input, send) => effect {
         const key = (input.key ?? "") as InstanceKey
-        const candidate = try releaseCandidateFor(key, input, domains !== "standalone")
+        const candidate = try releaseCandidateFor(key, input, domains !== "standalone", "requested")
         const approved = try send(key, { type: "approve", branch: input.branch }, roleOf(acting),
           candidate === undefined ? undefined : { authorizedRevision: candidate })
         if (candidate !== undefined) try withReleaseStore(approveCandidate(key, candidate), Effect.void)
@@ -1326,14 +1335,17 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
     },
     refuseApproval: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "refuseApproval", branch: input.branch }, roleOf(acting)),
+      run: (acting, input, send) => effect {
+        const key = (input.key ?? "") as InstanceKey
+        if (domains !== "standalone") try releaseCandidateFor(key, input, true, "requested")
+        return try send(key, { type: "refuseApproval", branch: input.branch }, roleOf(acting))
+      },
     },
     promote: {
       at: projectAt,
       run: (acting, input, send) => effect {
         const key = (input.key ?? "") as InstanceKey
-        const candidate = try releaseCandidateFor(key, input, domains !== "standalone")
+        const candidate = try releaseCandidateFor(key, input, domains !== "standalone", "approved")
         return candidate === undefined
           ? try send(key, { type: "promote", branch: input.branch }, roleOf(acting))
           : try send(key, { type: "queuePromotion", branch: input.branch }, roleOf(acting), { authorizedRevision: candidate })
@@ -1656,9 +1668,10 @@ export function hostingWithPublication(work?: PublicationWork, domains?: DomainS
   return defineArea({
   ...hostingArea,
   tools: hostingTools(domains, work),
+  emits: hostingEmits.filter((rule) => rule.wire.to !== "approvals"),
   hosts: [{ ...hostingHost, lens: hostingLens(work), jobs: [...managedJobs, recordCheckedRevision, requireManagedApproval, publishManagedRevision(work)] }],
   accepts: [
-    ...hostingAccepts.filter((rule) => rule.wire.name !== acceptChecksPassMainHosting.name),
+    ...hostingAccepts.filter((rule) => rule.wire.name !== acceptChecksPassMainHosting.name && rule.wire.from !== "approvals"),
     accept<HostingEvent, Role, HostingDetail, typeof ThreadPushWire.Type>(
       acceptChecksReceiveThreadPush,
       ThreadPushWire,
