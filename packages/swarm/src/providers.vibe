@@ -1,5 +1,5 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"
-import { readSurplusMessage, surplusModel, type Endpoints } from "@vc/kit"
+import { readSurplusMessage, surplusModel, type Endpoints, type IdemKey } from "@vc/kit"
 
 export interface PlannedDecomposition {
   readonly summary: string
@@ -14,7 +14,7 @@ export interface WorkerLaunch {
 
 export service SwarmProviders {
   decompose(goalKey: string, tasks: number): PlannedDecomposition!{ readonly retryable: boolean }
-  dispatchWorker(vendor: "codex" | "grok", taskKey: string, branch: string): WorkerLaunch!{ readonly retryable: boolean }
+  dispatchWorker(vendor: "codex" | "grok", taskKey: string, branch: string, idem: IdemKey): WorkerLaunch!{ readonly retryable: boolean }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
 }
 
@@ -39,7 +39,7 @@ effect function postJson(url: string, headers: Readonly<Record<string, string>>,
   let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
   for (const [k, v] of Object.entries(headers)) req = HttpClientRequest.setHeader(req, k, v)
   const response = HttpClient.execute(req) catch effect () => { throw retryable }
-  if (response.status >= 500 || response.status === 429) throw retryable
+  if (response.status >= 500 || response.status === 429 || response.status === 408) throw retryable
   if (response.status >= 400) throw terminal
   return response.json catch effect () => { throw retryable }
 }
@@ -72,18 +72,18 @@ export function makeSwarmProviders(secrets: Readonly<Record<string, string>>, en
       const { text, inputTokens, outputTokens } = try readSurplusMessage(raw)
       return { summary: text, inputTokens, outputTokens }
     }, FetchHttpClient.layer),
-    dispatchWorker: (vendor, taskKey, branch) => Effect.provide(effect {
+    dispatchWorker: (vendor, taskKey, branch, idem) => Effect.provide(effect {
       const url = vendor === "grok" ? `${harnessBase}/grok/v1/agents` : `${harnessBase}/codex/v1/handoff`
       const raw = try postJson(
         url,
-        { authorization: `Bearer ${harnessToken}` },
+        { authorization: `Bearer ${harnessToken}`, "idempotency-key": idem },
         { prompt: `Execute swarm task ${taskKey}`, branch },
       )
       const parsed = Schema.decodeUnknownEffect(HarnessResponse)(raw) catch effect () => { throw retryable }
-      return {
-        id: parsed.id ?? parsed.handoff_id ?? taskKey,
-        status: parsed.status ?? "queued",
-      }
+      const id = parsed.id ?? parsed.handoff_id
+      const status = parsed.status ?? "queued"
+      if (!id || !["queued", "pending", "running", "completed"].includes(status.toLowerCase())) throw terminal
+      return { id, status }
     }, FetchHttpClient.layer),
     repoRefs: (account, namespace, repo) => Effect.provide(effect {
       const raw = try getJson(
