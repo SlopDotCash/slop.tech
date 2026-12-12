@@ -117,6 +117,7 @@ export async function runStreamingExec(
   egressGuard: EgressGuard,
   now: () => number,
   onFrame: (frame: ExecNdjsonFrame) => void,
+  group: "command" | "task",
 ): Promise<{ readonly exitCode: number | null; readonly egressBlocked: boolean }> {
   const commandId = `cmd_${randomBytes(6).toString("hex")}`;
   const startedAtMs = now();
@@ -176,7 +177,7 @@ export async function runStreamingExec(
       stdio: ["pipe", "pipe", "pipe"],
       timeout: timeoutMs,
       killSignal: "SIGKILL",
-      detached: true,
+      detached: group === "command",
     });
     const killGroup = (): void => {
       if (child.pid === undefined) return;
@@ -195,7 +196,8 @@ export async function runStreamingExec(
       if (outputBytes > maxOutputBytes) {
         outputTruncated = true;
         onFrame({ type: "stderr", data: `[box-exec] output cap exceeded (${maxOutputBytes} bytes); terminating process\n` });
-        killGroup();
+        if (group === "command") killGroup();
+        else child.kill("SIGKILL");
         return;
       }
       onFrame({ type: stream, data: chunk.toString("utf8") });
@@ -214,7 +216,7 @@ export async function runStreamingExec(
       });
       resolvePromise({ exitCode: 127, egressBlocked: false });
     });
-    child.on("exit", killGroup);
+    if (group === "command") child.on("exit", killGroup);
     child.on("close", (code, signal) => {
       const timedOut = !outputTruncated && signal === "SIGKILL" && code === null;
       const exitCode = outputTruncated ? 137 : timedOut ? 124 : (code ?? 1);
