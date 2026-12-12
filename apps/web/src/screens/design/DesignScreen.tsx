@@ -1,6 +1,5 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import {
-  Badge,
   Button,
   Card,
   CopyButton,
@@ -24,8 +23,8 @@ import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { hostingOf } from "../chat/chatFrames.ts"
 import { ChatScreen } from "../chat/ChatScreen.tsx"
-import { CommentSchema, commentVariant, threadOf } from "./frames.ts"
-import { CommentThread, PrototypeViewer } from "./Prototype.tsx"
+import { CommentSchema, threadOf } from "./frames.ts"
+import { CommentThreads, PrototypeViewer } from "./Prototype.tsx"
 
 const DesignFrameSchema = Schema.Struct({
   version: Schema.Int,
@@ -93,7 +92,6 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   const version = preview && { n: newRevision ? frame.version + 1 : frame.version, url: preview.url }
   const currentShare = shareOn && !frame.share.expired && version && frame.share.version === frame.version
   const comments = frame.comments
-  const selectedPin = comments.find((c) => c.n === selected)
 
   const run = async (tool: string, input: Record<string, unknown>, message: string) => {
     setBusy(true)
@@ -140,7 +138,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
         ) : <EmptyState title="The shared preview is unavailable. Turn off sharing to choose a new preview." />}
       </section>
 
-      <aside aria-label="Sharing and comments" className="flex flex-col gap-4">
+      <aside aria-label="Sharing and comments" className="flex min-w-0 flex-col gap-4">
         <Card className="gap-3 p-4">
           <div className="flex items-center justify-between gap-3">
             <Label htmlFor="design-share">Share with a client</Label>
@@ -175,31 +173,14 @@ export function DesignScreen({ where }: { readonly where: Where }) {
         </Card>
 
         <span className="text-xs text-muted-foreground">{newRevision ? "Sharing this version starts a new vote." : `${frame.approvals} approved · ${frame.changes} asked for changes`}</span>
-        {selectedPin ? (
-          <CommentThread
-            comment={selectedPin}
-            canAct={canBuild}
-            busy={busy}
-            onSend={() => void sendToAgent(selectedPin.n)}
-            onResolve={() => void run("review_markNoChangeNeeded", { comment: selectedPin.n }, `Comment ${selectedPin.n} resolved`)}
-          />
-        ) : comments.length > 0 ? (
-          <div className="flex flex-col gap-1">
-            {comments.map((c) => (
-              <button
-                key={c.n}
-                type="button"
-                onClick={() => setSelected(c.n)}
-                className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted"
-              >
-                <span className="min-w-0 flex-1 truncate">{c.n}. {c.text}</span>
-                <Badge variant={commentVariant[c.state]}>{c.state}</Badge>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <p className="text-sm text-muted-foreground">No comments on this version.</p>
-        )}
+        <CommentThreads
+          comments={comments}
+          selected={selected}
+          onSelect={setSelected}
+          busy={busy}
+          onSend={canBuild ? (n) => void sendToAgent(n) : undefined}
+          onResolve={canBuild ? (n) => void run("review_markNoChangeNeeded", { comment: n }, `Comment ${n} resolved`) : undefined}
+        />
       </aside>
     </div>
   )

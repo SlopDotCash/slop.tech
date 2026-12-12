@@ -3,7 +3,7 @@ import { Alert, Badge, Button, Card, EmptyState, Input, Label, Select, SelectOpt
 import { Effect, Option, Schema, Stream } from "effect"
 import { useState } from "react"
 import { CommentSchema, isPrototypeVersion, VersionSchema } from "../design/frames.ts"
-import { CommentThread, PrototypeViewer } from "../design/Prototype.tsx"
+import { CommentThreads, PrototypeViewer } from "../design/Prototype.tsx"
 import { useLive } from "../../live.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
@@ -100,7 +100,6 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
   const version = versions.find((v) => v.n === versionPick) ?? newest
   if (!isPrototypeVersion(version)) return <EmptyState title="This preview is unavailable." />
   const comments = review.comments.filter((c) => c.v <= version.n)
-  const active = comments.find((c) => c.n === selected)
   const nextN = Math.max(0, ...comments.map((c) => c.n)) + 1
 
   const send = async (tool: string, input: Record<string, unknown>, ok: string) => {
@@ -126,22 +125,22 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
+    <div className="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <h1 className="text-lg font-semibold tracking-tight">{review.project}</h1>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h1 className="text-lg font-semibold tracking-tight wrap-anywhere">{review.project}</h1>
           <Select aria-label="Version" value={String(version.n)} onValueChange={(v) => setVersionPick(Number(v))} className="w-24">
             {versions.map((v) => <SelectOption key={v.n} value={String(v.n)}>v{v.n}</SelectOption>)}
           </Select>
         </div>
         {me && version.n === newest.n ? (
           me.verdict ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Badge variant={me.verdict === "approved" ? "success" : "warning"} dot>{me.verdict === "approved" ? `You approved v${version.n}` : "You asked for changes"}</Badge>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => void verdict(me.verdict === "approved" ? "changes" : "approved")}>Change my verdict</Button>
             </div>
           ) : (
-            <div role="group" aria-label={`Your verdict on version ${version.n}`} className="flex gap-2">
+            <div role="group" aria-label={`Your verdict on version ${version.n}`} className="flex flex-wrap gap-2">
               <Button disabled={busy} onClick={() => void verdict("approved")}>Looks good</Button>
               <Button variant="outline" disabled={busy} onClick={() => void verdict("changes")}>Needs changes</Button>
             </div>
@@ -160,7 +159,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <PrototypeViewer version={version} comments={comments} selected={selected} onSelect={setSelected}
           onPin={pinning ? (point) => { setPin(point); setPinning(false) } : undefined} />
-        <aside aria-label="Comments" className="flex flex-col gap-4">
+        <aside aria-label="Comments" className="flex min-w-0 flex-col gap-4">
           {!me ? (
             <Identify
               busy={busy}
@@ -172,10 +171,10 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
               onSubmit={(e) => {
                 e.preventDefault()
                 const text = draft.trim()
-                if (!text) return
+                if (busy || pinning || !text) return
                 void send("review_comment", { text, version: version.n, ...pin }, "Comment posted").then((result) => {
                   if (!result) return
-                  setDraft("")
+                  setDraft((current) => current === draft ? "" : current)
                   setPin({ x: 50, y: 50 })
                   setPinning(false)
                   setSelected(result.posted ?? result.comments.at(-1)?.n)
@@ -184,7 +183,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
             >
               <Label htmlFor="review-comment">Comment {nextN}</Label>
               <Textarea id="review-comment" placeholder="What should change here?" value={draft} onChange={(e) => setDraft(e.target.value)} />
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <Button type="button" size="sm" variant="outline" aria-pressed={pinning} disabled={busy} onClick={() => setPinning(!pinning)}>
                   {pinning ? "Choose a spot on the preview" : "Pin on preview"}
                 </Button>
@@ -192,14 +191,13 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
               </div>
             </form>
           ) : null}
-          {active ? (
-            <CommentThread
-              comment={active}
-              canAct={false}
-              busy={busy || !me}
-              onReply={me ? (text) => void send("review_reply", { comment: active.n, text }, "Reply posted") : undefined}
-            />
-          ) : null}
+          <CommentThreads
+            comments={comments}
+            selected={selected}
+            onSelect={setSelected}
+            busy={busy}
+            onReply={me ? async (comment, text) => !!(await send("review_reply", { comment, text }, "Reply posted")) : undefined}
+          />
         </aside>
       </div>
     </div>

@@ -38,7 +38,7 @@ interface LoopbackOptions {
   readonly firstOrg?: string
   readonly needsPasskey?: boolean
   readonly publishRelease?: boolean
-  readonly reviewProject?: boolean
+  readonly sharedComments?: ReviewState["comments"]
   readonly failCreateProject?: string
   readonly failCreateOrg?: string
   readonly interruptAcceptance?: boolean
@@ -191,13 +191,14 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     { thread: "t2", title: "Berth calendar", harness: "Codex CLI", where: "Cloud box", minutes: 3 },
   ]
 
+  const replyResponses: Array<Promise<boolean>> = []
   const reviewState: ReviewState = {
     project: "Harbor Booking",
     versions: [
       { n: 2, minutesAgo: 15, url: `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"2".repeat(40)}/` },
       { n: 1, minutesAgo: 200, url: `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"1".repeat(40)}/` },
     ],
-    comments: [
+    comments: options.sharedComments ?? [
       { n: 1, v: 2, x: 40, y: 30, by: "Nadia (Client)", text: "Make the deposit total bolder", state: "open", replies: [] },
     ],
   }
@@ -401,10 +402,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   }])
   const board = {
     kind: "reviewBoard", version: 2, approvals: 0, changes: 0, comments: reviewState.comments,
-    share: { on: options.reviewProject === true, link: "harbor-abc", threadId: "t1", sha: "2".repeat(40), version: 2, opens: 3 },
+    share: { on: !!options.sharedComments, link: "harbor-abc", threadId: "t1", sha: "2".repeat(40), version: 2, opens: 3 },
   }
   rowsBySub.set("project:tidewater/harbor/review/review", [board])
-  if (options.reviewProject) rowsBySub.set("project:tidewater/harbor/hosting/", [{
+  if (options.sharedComments) rowsBySub.set("project:tidewater/harbor/hosting/", [{
     kind: "hosting_detail",
     previews: [{ thread: 1, threadId: "t1", sha: "2".repeat(40), previewUrl: `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"2".repeat(40)}/`, state: "Live" }],
   }])
@@ -991,6 +992,18 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           publish("project:tidewater/harbor/review/review", { version: 2 }, [board])
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
         }
+        if (tool === "review_reply") {
+          const index = reviewState.comments.findIndex((c) => c.n === body.comment)
+          const comment = reviewState.comments[index]
+          const response = replyResponses.shift()
+          if (!comment || !reviewState.me || typeof body.text !== "string" || (response && !(await response))) {
+            return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
+          }
+          const reply = { by: reviewState.me.name, text: body.text }
+          reviewState.comments[index] = { ...comment, replies: [...comment.replies, reply] }
+          publish("project:tidewater/harbor/review/review", { version: 2 }, [board])
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
+        }
         if (tool === "review_sendToAgent") {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { thread: "t-rev" } })
         }
@@ -1086,6 +1099,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     scenes,
     devices,
     reviewState,
+    replyResponses,
     publish,
     setSignedIn: (next: boolean) => { signedIn = next },
     stop,
@@ -1719,14 +1733,64 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   await clickButton("Post")
   await vi.waitFor(() => assert.isTrue(client.srv.toolCalls.some((c) => c.tool === "review_comment")))
   await client.shows("Comment 2 posted")
+  await clickButton("Pin on preview")
+  const place = document.querySelector<HTMLButtonElement>('button[aria-label="Place a comment pin on the preview"]') ?? assert.fail("no pin placement")
+  act(() => place.click())
+  setInput(commentBox, "Include the port time zone")
+  await clickButton("Post")
+  await client.shows("Comment 3 posted")
+  const comments = client.srv.reviewState.comments
+  assert.deepEqual(comments.slice(1).map(({ x, y }) => [x, y]), [[50, 50], [50, 50]])
+  const choose = (n: number) => {
+    const choices = document.querySelectorAll<HTMLButtonElement>('[aria-label="Comment threads"] button')
+    const entry = [...choices].find((button) => button.textContent?.startsWith(`${n}. `)) ?? assert.fail(`missing thread ${n}`)
+    act(() => entry.click())
+  }
+  const reply = (n: number) => document.querySelector<HTMLInputElement>(`input[aria-label="Reply to comment ${n}"]`) ?? assert.fail(`no reply for ${n}`)
+  const tide = "Use the time at the arrivals dock"
+  const zone = "Use the local abbreviation"
+  choose(2)
+  setInput(reply(2), tide)
+  choose(3)
+  assert.strictEqual(reply(3).value, "")
+  setInput(reply(3), zone)
+  choose(2)
+  assert.strictEqual(reply(2).value, tide)
+  const accepted = Promise.withResolvers<boolean>()
+  client.srv.replyResponses.push(Promise.resolve(false), accepted.promise)
+  await clickButton("Reply")
+  await client.shows("That did not go through")
+  assert.strictEqual(reply(2).value, tide)
+  assert.deepEqual(comments[1]?.replies, [])
+  try {
+    await clickButton("Reply")
+    await vi.waitFor(() => assert.lengthOf(client.srv.toolCalls.filter((c) => c.tool === "review_reply"), 2))
+    choose(3)
+  } finally {
+    accepted.resolve(true)
+  }
+  await client.shows("Reply posted")
+  assert.strictEqual(reply(3).value, zone)
+  assert.deepEqual(comments[2]?.replies, [])
+  choose(2)
+  await client.shows(tide)
+  assert.strictEqual(reply(2).value, "")
+  assert.deepEqual(comments[1]?.replies, [{ by: "Ines Ortega", text: tide }])
+  setInput(reply(2), tide)
+  await clickButton("Reply")
+  await vi.waitFor(() => assert.strictEqual(reply(2).value, ""))
+  assert.deepEqual(comments[1]?.replies.map((r) => r.text), [tide, tide])
   await client.close()
 
-  const builder = await mountLoopback("/tidewater/harbor/design", { reviewProject: true })
+  const builder = await mountLoopback("/tidewater/harbor/design", { sharedComments: comments })
   await builder.shows(`${globalThis.location.origin}/r/harbor-abc`)
   const pin = document.querySelector<HTMLButtonElement>('button[aria-label="Comment 1"]') ?? assert.fail("no pin 1")
   act(() => pin.click())
+  choose(2)
+  await builder.shows(tide)
   await clickButton("Send to agent")
   await vi.waitFor(() => assert.isTrue(builder.srv.toolCalls.some((c) => c.tool === "review_sendToAgent")))
+  assert.strictEqual(builder.srv.toolCalls.find((c) => c.tool === "review_sendToAgent")?.input.comment, 2)
   await builder.lands("/tidewater/harbor/chat/t-rev")
 
   builder.srv.reviewState.versions.unshift({ n: 3, minutesAgo: 0, url: `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"3".repeat(40)}/` })
