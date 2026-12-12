@@ -5,6 +5,7 @@ import { Layer, ManagedRuntime } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
+import type { webRequest as validateRequest } from "./web-contract.ts"
 import { App } from "../src/App.tsx"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -80,7 +81,7 @@ interface FakeServerOptions {
   readonly stagedFiles?: ReadonlyArray<unknown>
 }
 
-export function attachmentJourneys(webRequest?: typeof import("./web-contract.ts").webRequest) {
+export function attachmentJourneys(webRequest?: typeof validateRequest) {
   function makeFakeServer(options: FakeServerOptions = {}) {
     const isSignedIn = options.signedIn ?? true
     const goalRunning = options.goalRunning ?? false
