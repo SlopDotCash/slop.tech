@@ -98,24 +98,14 @@ export function stageCommand(stage: Stage, app: App): string | undefined {
   return `${installedFirst} && pnpm run ${script}`;
 }
 
-export const appCheckScript = [
-  "[ -f package.json ] || { echo 'No package.json: the files are served as they are, and nothing else is checked.'; exit 0; }",
-  `{ ${installScript}; } || exit $?`,
-  ...orderedStages.flatMap((stage) => {
-    if (stage === "Restore") return [];
-    const script = stageScripts[stage];
-    return [`if node -e 'process.exit(((require("./package.json").scripts || {})[process.argv[1]] || "").trim() ? 0 : 1)' ${script}; then pnpm run ${script} || exit $?; else echo 'not declared, skipped: ${script}'; fi`];
-  }),
-].join("\n");
-
 async function sha256(text: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 }
 
 /** @throws {never} */
-export async function stageEntry(repo: RepoAt, sha: string, stage: Stage, command: string): Promise<string> {
+export async function stageEntry(repo: RepoAt, sha: string, stage: Stage, command: string, trusted: boolean): Promise<string> {
   const ran = [...(await sha256(command)).slice(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `checks/${encodeURIComponent(repo.org)}/${encodeURIComponent(repo.project)}/${sha}/${stage.toLowerCase()}-${ran}.json`;
+  return `checks/${encodeURIComponent(repo.org)}/${encodeURIComponent(repo.project)}/${sha}/${stage.toLowerCase()}-${ran}${trusted ? ".trusted" : ""}.json`;
 }
 
 /** @throws {never} */
@@ -128,14 +118,18 @@ const batchLimit = 3 * 1024 * 1024;
 
 export const mostBatches = 2 * Math.ceil(bundleLimit / batchLimit) + 1;
 
-const intoSite = [
-  "cd app || exit 1",
+export const stageSeconds = 540;
+
+export const builtCheck = [
   "if [ -f package.json ]; then",
   "  site=$(node -e 'const p = require(\"./package.json\"); process.stdout.write(String((p.slop && p.slop.dist) || \"dist\"))') || exit 1",
   "  case \"$site\" in /*|*..*) echo \"package.json names $site as the built app, outside the app\" >&2; exit 4;; esac",
-  "  cd \"$site\" || { echo \"the build wrote no $site folder\" >&2; exit 4; }",
+  "  [ -d \"$site\" ] || { echo \"the build wrote no $site folder: with a package.json the app served is what its build script writes there\" >&2; exit 4; }",
+  "  cd \"$site\" || exit 4",
   "fi",
 ].join("\n");
+
+const intoSite = ["cd app || exit 1", builtCheck].join("\n");
 
 const siteFiles = "find . -path ./.git -prune -o -path ./node_modules -prune -o -type f -print | LC_ALL=C sort";
 

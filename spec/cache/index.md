@@ -351,8 +351,9 @@ pure val eval_witness_sometimesCachedAgain =
 
 A stage a check ran is stored under the hash of its inputs, the commit it
 checked and what the stage ran: as `Run` from a push to a task's branch and
-as `TrustedRun` from a merge to main. A stage a check reused restores that
-entry the same way.
+as `TrustedRun` from a merge to main, whose model and proof results have
+entries of their own. A stage a check reused restores that entry the same
+way. A stage that found its entry cached, or could not look, stores nothing.
 
 ```quint
 import wire as W from "../kinds/wire"

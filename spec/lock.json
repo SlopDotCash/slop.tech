@@ -592,7 +592,7 @@
         "57a224e1f9a8"
       ],
       "Story: Wire and tool bindings for cache / Cache declares its cross-area wires and external tools": [
-        "997edc507a6c",
+        "d611454b7706",
         "17550dd942e1",
         "e42744123992"
       ]
@@ -711,10 +711,10 @@
     },
     "spec/checks/index.md": {
       "@document": [
-        "7ec26b0d786f"
+        "2f1890f7b766"
       ],
       "## Story: Check every change": [
-        "538585b391c9"
+        "0f50f4629d80"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "87f1206060b5",
@@ -771,7 +771,7 @@
         "4a2befba5d51"
       ],
       "Story: Check every change / A failure carries what its stage found": [
-        "9989f6b477a3",
+        "0cedb67e12c9",
         "0a50ec56e0af",
         "1fbbc28751d1"
       ],
@@ -791,10 +791,10 @@
         "4d7be904901a"
       ],
       "## Story: Stop paying for stale runs": [
-        "9a4809f82824"
+        "c9b07eba4b91"
       ],
       "Story: Stop paying for stale runs / Ending its task, deleting its project or suspending its organization cancels a run that is still running": [
-        "46e21c7e81b3",
+        "4171f86a4dde",
         "1e089d217588",
         "4d7be904901a"
       ],
@@ -809,7 +809,7 @@
         "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A run on main reuses its model and proof results only when a trusted run wrote them": [
-        "b1e5f8137f39",
+        "80fff3a8795d",
         "bcd3efe1b04a",
         "4d7be904901a"
       ],

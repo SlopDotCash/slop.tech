@@ -1,8 +1,10 @@
 # Checks
 
 One run of the checks on one hand-in of a task's branch or one merge to
-main: ten stages in a fixed order, each paid for by the second when it
-really runs. A stage runs what the app declares for it, and a stage the app
+main: ten stages in a fixed order, each timed by the second when it really
+runs. The seconds a run bills are slop.tech's own machine time: nobody pays
+by the second, as [Containers](../containers/index.md#a-container-is-cold-provisioning-ready-busy-hibernated-or-destroyed)
+says. A stage runs what the app declares for it, and a stage the app
 declares nothing for is skipped. Times are whole seconds.
 Why: [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
 
@@ -22,7 +24,11 @@ checked version, which becomes the app's preview
 ([Hosting](../hosting/index.md#every-version-that-passed-its-checks-becomes-the-preview)), is
 a merge whose run on main passed. A run on main deploys its preview by
 building the app from main as it checked it out, every time and never from
-the cache, and keeps what it built for hosting to put up.
+the cache, and keeps what it built for hosting to put up. Every run's
+preview deploy, a hand-in's too, makes sure the build left an app to serve:
+with a `package.json`, the folder its `build` script writes, `dist` unless
+`slop.dist` names another. So an app that builds nothing fails on its task,
+where its helper repairs it, and not first on main.
 
 ### A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled
 
@@ -213,7 +219,9 @@ A failure at model, simulate or replay carries a trace and the rule it
 breaks; at proofs, the rule that was not proved; at tests or page
 exploration, the failing test or journey; and at restore, generate, types
 or preview deploy, the error output. An unopened run shows nothing and is
-opened nowhere.
+opened nowhere. What the stage wrote is kept with the run, its last 8,000
+characters, and given to the helper that repairs the task, or to the one
+that fixes main.
 
 ```quint
 pure def carries(s: Stage): Evidence =
@@ -263,15 +271,16 @@ pure val eval_witness_sometimesMainFailureOpened = (
 
 ## Story: Stop paying for stale runs
 
-> As the person paying, I want a run cancelled the moment a newer push
-> replaces it, and unchanged stages reused instead of run again, so that I
-> pay only for checks that still matter.
+> As slop.tech, which pays for every second a check machine runs, I want no
+> stale run kept running and unchanged stages reused instead of run again,
+> so that machines run only for checks that still matter.
 
 No person cancels or re-runs a run by hand; ending its task, deleting its
 project or suspending the organization cancels it. A newer push or merge
 never finds a stale run still running: a task is handed in again only after
 its run failed or its task was put back, which ends that run, and main is
-merged again only after its run failed.
+merged again only after its run failed. A helper that changed nothing hands
+its task in again on the same commit, so that hand-in reuses every stage.
 
 ### Ending its task, deleting its project or suspending its organization cancels a run that is still running
 
@@ -284,10 +293,12 @@ closing the organization deletes each of its projects, and suspending it
 stops its containers
 ([Identity](../identity/index.md#suspending-an-account-stops-its-work-and-nothing-new-starts-until-it-is-reinstated)).
 A run on main that checks a goal's result is cancelled when that goal
-stops. The run ends cancelled: the stage cut off is billed for the
-seconds it had run, nothing after it is, and a cancel that lands before a
-stage has run for a second bills nothing. A stage result that arrives after
-the cancel is not recorded.
+stops. The run ends cancelled: the stage cut off bills the seconds its
+canceller says it had run, nothing after it does, and a cancel that names no
+seconds bills nothing. slop.tech's own cancels, for an ended task, a deleted
+project or a suspension, name none. A stage result that arrives after the
+cancel is not recorded, and a machine made for a stage the cancel overtook
+is let go at once.
 
 ```quint
 pure def canStopWithItsWork(r: Run, spent: int): bool = arrived(r) and r.result == Running and spent >= 0
@@ -333,9 +344,10 @@ pure val weight_reuseStage = 3
 A run on main reuses its model and proofs stages only when the cache lets a
 check on a merged change restore them
 ([Cache](../cache/index.md#the-project-restores-its-own-entries-a-check-on-a-merged-change-only-trusted-ones-and-any-other-project-only-shared-ones));
-otherwise it runs them again. A push to a task's branch may reuse what an
-ordinary run wrote, so an ordinary run cannot plant a pass that main is
-then judged by.
+otherwise it runs them again, and keeps its own result under a name of its
+own beside the ordinary one, which it never writes over. A push to a task's
+branch may reuse what an ordinary run wrote, so an ordinary run cannot plant
+a pass that main is then judged by.
 
 ```quint
 pure def alwaysMainReliesOnlyOnTrustedResults(r: Run): bool =

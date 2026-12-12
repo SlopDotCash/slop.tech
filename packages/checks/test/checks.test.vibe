@@ -115,7 +115,7 @@ effect function checkMachines(boatUrl: string, namespace: string) {
   return sandboxes.filter((sandbox) => sandbox.state !== "deleted").length
 }
 
-it.live(`${storyCheck} — a hand-in of an app with no package.json skips every stage but its preview deploy in one machine and lets it go; a branch that is not in the repository fails at Set up; a run whose machine cannot be had ends cancelled and billed nothing`, () =>
+it.live(`${storyCheck} — a hand-in of an app with no package.json skips every stage but its preview deploy in one machine and lets it go; a branch that is not in the repository fails at Set up, saying so; an app whose package.json builds nothing fails at its task's Deploy preview with what the build left out; a run cancelled while its machine is made lets the machine go; a run whose machine cannot be had ends cancelled and billed nothing`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
@@ -140,7 +140,38 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
 
       try handIn(cells, ref, "build-1/task-1-0", "Push")
       const missing = try callReadChecks(cells, org, project, "build-1/task-1-0")
-      try same([missing.run.result, missing.run.position, missing.run.opened, missing.run.shows, missing.run.openedIn], ["Failed", 0, true, "ErrorOutput", "ItsTask"])
+      try same([missing.run.result, missing.run.position, missing.run.opened, missing.run.shows, missing.run.openedIn, missing.found?.stage], ["Failed", 0, true, "ErrorOutput", "ItsTask", "Set up"])
+      try check(missing.found?.output.includes(`refs/heads/${taskBranch("build-1", 1)} is not in the app's repository`) === true, `a missing branch says so, got ${missing.found?.output}`)
+
+      try pushBranch(repos, { org, project }, taskBranch("build-1", 2), { "package.json": JSON.stringify({ name: "kayaks", private: true, scripts: { test: "node -e 0" } }), "index.html": "<h1>Kayaks</h1>" }, false)
+      try handIn(cells, ref, "build-1/task-2-0", "Push")
+      const unbuilt = try callReadChecks(cells, org, project, "build-1/task-2-0")
+      try same([unbuilt.run.result, unbuilt.nextStage, unbuilt.run.opened, unbuilt.run.shows, unbuilt.run.openedIn, unbuilt.found?.stage], ["Failed", "Preview", true, "ErrorOutput", "ItsTask", "Deploy preview"])
+      try check(unbuilt.found?.output.includes("the build wrote no dist folder") === true, `the failure names the missing dist folder, got ${unbuilt.found?.output}`)
+      try same(try checkMachines(endpoints.boat, namespace), 0)
+
+      try pushBranch(repos, { org, project }, taskBranch("build-1", 3), { "index.html": "<h1>Kayaks, late</h1>", "photos.txt": Array.from({ length: 200_000 }, (_, at) => ((at * 2_654_435_761) >>> 0).toString(36)).join("\n") }, false)
+      const racing = fork.detached handIn(cells, ref, "build-1/task-3-0", "Push")
+      let made = 0
+      for (let look = 0; look < 2000 && made === 0; look++) {
+        made = try checkMachines(endpoints.boat, namespace)
+        if (made === 0) try sleep("2 millis")
+      }
+      try (try cells.at(ref)).command({
+        kind: "signal",
+        signal: {
+          id: "sig-discard-task-3",
+          from: ref,
+          to: ref,
+          key: "build-1/task-3-0" as InstanceKey,
+          body: { kind: "wire", wire: "swarmDiscardChecks", msg: { runKey: "build-1/task-3-0", spent: 0 } },
+          cause: { cell: ref, area: "swarm", key: "build-1" as InstanceKey, seq: 2 },
+        },
+      })
+      try Fiber.join(racing)
+      try cells.settle()
+      const raced = (try callReadChecks(cells, org, project, "build-1/task-3-0")).run
+      try same([made, raced.result, try checkMachines(endpoints.boat, namespace)], [1, "Cancelled", 0])
 
       const stranded = ids.make("ProjectId")
       const strandedRef = { kind: "project" as const, org, project: stranded }
@@ -156,7 +187,7 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
   },
 )
 
-it.live(`${storyStale} — an app with a package.json runs the scripts it declares in one machine that installs once, reaches only package sources and its repository, and never hands a stage the repository token; its unchanged stages are reused by the next hand-in and bill nothing, the cache records each stage it ran under the hash of its inputs as Run, and main reruns an untrusted proof, builds the app it keeps for its preview and records its stages as TrustedRun (${storyCheck})`, () =>
+it.live(`${storyStale} — an app with a package.json runs the scripts it declares in one machine that installs once, reaches only package sources and its repository, and never hands a stage the repository token; its unchanged stages are reused by the next hand-in and bill nothing, the cache records each stage it ran under the hash of its inputs as Run, and main reruns an untrusted proof and keeps its own trusted result beside it, builds the app it keeps for its preview and records its stages as TrustedRun (${storyCheck})`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
@@ -196,7 +227,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
 
       const branchSha = try Effect.tryPromise(() => headOf(repos, { org, project }, `refs/heads/${taskBranch("build-1", 0)}`))
       const app = appOf(packageJson)
-      const proofsEntry = try Effect.promise(() => stageEntry({ org, project }, branchSha ?? "", "Proofs", stageCommand("Proofs", app) ?? ""))
+      const proofsEntry = try Effect.promise(() => stageEntry({ org, project }, branchSha ?? "", "Proofs", stageCommand("Proofs", app) ?? "", false))
       const proofsProbe = try Effect.tryPromise(() => lookupStage(store.store, proofsEntry))
       const proofsKept = try cachedEntry(cells, org, proofsEntry)
       try same([proofsProbe, proofsKept.phase, proofsKept.writer, proofsKept.kind, proofsKept.gb], [{ hit: true, trusted: false }, "Cached", "Run", "ProofResults", 1])
@@ -209,25 +240,27 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
 
       try pushBranch(repos, { org, project }, "main", files, false)
       const mainSha = try Effect.tryPromise(() => headOf(repos, { org, project }, "refs/heads/main"))
-      const planted = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Proofs", stageCommand("Proofs", app) ?? ""))
-      const typesEntry = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Types", stageCommand("Types", app) ?? ""))
+      const planted = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Proofs", stageCommand("Proofs", app) ?? "", false))
+      const provedOnMain = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Proofs", stageCommand("Proofs", app) ?? "", true))
+      const typesEntry = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Types", stageCommand("Types", app) ?? "", false))
       try Effect.tryPromise(() => keepStage(store.store, planted, false, "{}"))
       try Effect.tryPromise(() => keepStage(store.store, typesEntry, false, "{}"))
       try handIn(cells, ref, "build-1/main-0", "Merge")
       const merged = (try callReadChecks(cells, org, project, "build-1/main-0")).run
       try same([merged.trigger, merged.result, merged.reused, merged.reusedUntrusted], ["Merge", "Passed", 1, false])
       const rerun = try Effect.tryPromise(() => lookupStage(store.store, planted))
-      try same(rerun, { hit: true, trusted: true })
+      const proved = try Effect.tryPromise(() => lookupStage(store.store, provedOnMain))
+      try same([rerun, proved, (try cachedEntry(cells, org, provedOnMain)).writer], [{ hit: true, trusted: false }, { hit: true, trusted: true }, "TrustedRun"])
       const built = try Effect.tryPromise(() => getBundle(store.store, runBundle({ org, project }, "build-1/main-0")))
       try same(built?.files.map((file) => [file.path, atob(file.base64)]), [["index.html", "<h1>Kayaks to go</h1>"]])
-      const restoreEntry = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Restore", stageCommand("Restore", app) ?? ""))
+      const restoreEntry = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Restore", stageCommand("Restore", app) ?? "", false))
       try same((try cachedEntry(cells, org, restoreEntry)).writer, "TrustedRun")
       try cells.close()
     }
   },
 )
 
-it.live(`${storyStale} — suspending the organization cancels a running run and bills the stage it cut off`, () =>
+it.live(`${storyStale} — suspending the organization cancels a running run with the message identity sends, counting no seconds for the stage it cut off`, () =>
   effect {
     provide twinsLayer {
       const namespace = `checks-lifecycle-${ids.make("RunId")}`
@@ -259,12 +292,12 @@ it.live(`${storyStale} — suspending the organization cancels a running run and
           from: { kind: "org", org },
           to: refB,
           key: "run-stop" as InstanceKey,
-          body: { kind: "wire", wire: "identityStopChecks", msg: { spent: 12 } },
+          body: { kind: "wire", wire: "identityStopChecks", msg: {} },
           cause: { cell: { kind: "org", org }, area: "identity", key: "" as InstanceKey, seq: 4 },
         },
       })
       const stopped = try callReadChecks(cells, org, projB, "run-stop")
-      try same([stopped.run.result, stopped.run.cutOff, stopped.run.billed], ["Cancelled", true, 12])
+      try same([stopped.run.result, stopped.run.cutOff, stopped.run.billed], ["Cancelled", false, 0])
       try cells.close()
     }
   },
