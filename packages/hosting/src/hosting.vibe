@@ -1189,6 +1189,12 @@ const PasskeySecretSetInput = Schema.Struct({
   value: Schema.String,
 })
 
+const SecretDeclaration = Schema.Struct({
+  ...PasskeySecretSetInput.fields,
+  name: shown(Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/))),
+  value: Schema.Literal(""),
+})
+
 const PasskeySecretRemoveInput = Schema.Struct({
   org: shown(Schema.String),
   project: shown(Schema.String),
@@ -1241,8 +1247,8 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
     acceptBuilderFee: BuilderFeeInput,
     askForPostgres: ProjectRefInput,
     startService: ProjectRefInput,
-    setPreviewSecret: PasskeySecretSetInput,
-    setProductionSecret: PasskeySecretSetInput,
+    setPreviewSecret: domains === "standalone" ? PasskeySecretSetInput : SecretDeclaration,
+    setProductionSecret: domains === "standalone" ? PasskeySecretSetInput : SecretDeclaration,
     removeSecret: PasskeySecretRemoveInput,
     addDomain: DomainInput,
     removeDomain: RemoveDomainInput,
@@ -1388,7 +1394,7 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
           const event = parseEvent({ type: "setPreviewSecret", name: input.name, value: input.value })
           if (event === undefined) throw { kind: "NotAnInput" as const, issues: "invalid preview secret input" }
           try send((input.key ?? "") as InstanceKey, event, roleOf(acting))
-          return { name: input.name, environment: "preview" as const, stored: true }
+          return { name: input.name, environment: "preview" as const, declared: true }
         },
     },
     setProductionSecret: {
@@ -1398,7 +1404,7 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
           const event = parseEvent({ type: "setProductionSecret", name: input.name, value: input.value })
           if (event === undefined) throw { kind: "NotAnInput" as const, issues: "invalid production secret input" }
           try send((input.key ?? "") as InstanceKey, event, roleOf(acting))
-          return { name: input.name, environment: "production" as const, stored: true }
+          return { name: input.name, environment: "production" as const, declared: true }
         },
     },
     removeSecret: {

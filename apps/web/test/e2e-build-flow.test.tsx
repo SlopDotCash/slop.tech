@@ -9,6 +9,7 @@ import { TestClock } from "effect/testing"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
+import { webRequest } from "./web-contract.ts"
 import { App } from "../src/App.tsx"
 import { clearHomeDraft } from "../src/attachments.ts"
 import { clearSeededProjects, makeHttpLists } from "../src/lists.vibe"
@@ -140,7 +141,7 @@ async function startRealShapeServer() {
       return writeJson(req, res, 200, { kind: "running", org: orgId, items: running, limit: 50, offset: 0 })
     }
     if (path === "/api/v1/lists/waiting") {
-      return writeJson(req, res, 200, { kind: "waiting", org: orgId, items: [], limit: 50, offset: 0 })
+      return writeJson(req, res, 200, { kind: "waiting", org: orgId, person: url.searchParams.get("person"), items: [], limit: 50, offset: 0 })
     }
     if (path === "/api/v1/lists/sections") {
       return writeJson(req, res, 200, { kind: "sections", org: orgId, items: [], limit: 50, offset: 0 })
@@ -186,6 +187,7 @@ async function startRealShapeServer() {
     if (path.startsWith("/api/v1/tools/")) {
       const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
       const input = await readJsonBody(req)
+      if (!webRequest(req.method, tool, input)) return writeJson(req, res, 400, {})
       toolCalls.push({ tool, input })
       if (tool === "projects_exportProject") {
         const value = { sha: input.selected, digest: "b".repeat(64), size: 1024, expires: Date.now() + 600_000, filename: "todo.tar.gz", href: "/api/v1/git/archive?grant=todo" }

@@ -1,5 +1,5 @@
-// spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"
-import { ids, type OrgId, type PersonId } from "@vc/kit"
+// spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/builds/index.md, "Story: Build for every screen"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"
+import { ids, type OrgId, type PersonId, type ProjectId } from "@vc/kit"
 import type { PromptAttachment } from "./attachments.ts"
 import { draftDigest, draftFile, draftStorage } from "./shell/browser.ts"
 
@@ -40,7 +40,7 @@ schema Launch {
 
 const launchRecord = Schema.decodeUnknownOption(Schema.fromJsonString(Launch))
 const lifetime = 24 * 60 * 60 * 1000
-const storageFailure = "This browser could not save a safe retry. Allow storage in this tab before creating a project."
+const storageFailure = "This browser could not save a safe retry. Allow storage in this tab and try again."
 const digest = (content: string) => Effect.tryPromise({
   try: () => draftDigest(content),
   catch: () => storageFailure,
@@ -72,6 +72,35 @@ export effect function beginLaunch(person: PersonId, org: OrgId, submission: str
   return { key, ...launch }
 }
 
-export effect function finishLaunch(key: string) {
-  Effect.try(() => draftStorage().removeItem(key)) catch () => undefined
+schema PwaBuild {
+  thread: string
+  clientId: string
+  expires: number
+}
+
+const pwaRecord = Schema.decodeUnknownOption(Schema.fromJsonString(PwaBuild))
+
+export effect function beginPwaBuild(person: PersonId, org: OrgId, project: ProjectId, prompt: string) {
+  const fingerprint = try digest(JSON.stringify([person, org, project, prompt]))
+  const key = `slop.pwa-build.${fingerprint}`
+  const saved = try Effect.try({ try: () => draftStorage().getItem(key), catch: () => storageFailure })
+  if (saved !== null) {
+    const record = Option.getOrUndefined(pwaRecord(saved))
+    const thread = ids.parse("ThreadId", record?.thread)
+    const clientId = ids.parse("IdemKey", record?.clientId)
+    if (record && record.expires > Date.now() && thread && clientId) return { key, saved, thread, clientId }
+    try finishLaunch(key, saved)
+    throw "This retry expired. Check Chat for a build thread before starting another."
+  }
+  const thread = ids.make("ThreadId")
+  const clientId = ids.make("IdemKey")
+  const value = JSON.stringify({ thread, clientId, expires: Date.now() + lifetime })
+  try Effect.try({ try: () => draftStorage().setItem(key, value), catch: () => storageFailure })
+  return { key, saved: value, thread, clientId }
+}
+
+export effect function finishLaunch(key: string, saved?: string) {
+  Effect.try(() => {
+    if (saved === undefined || draftStorage().getItem(key) === saved) draftStorage().removeItem(key)
+  }) catch () => undefined
 }

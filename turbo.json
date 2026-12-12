@@ -78,7 +78,7 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/.cache/toolchain.json",
         "$TURBO_ROOT$/packages/*/src/*.{ts,vibe}",
-        "$TURBO_ROOT$/apps/control/src/lists.vibe"
+        "$TURBO_ROOT$/apps/control/src/**/*.{ts,vibe}"
       ],
       "outputs": [".cache/test-result-*.json"]
     },

@@ -435,7 +435,14 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     const team = await browser.newPage();
     team.setDefaultTimeout(10000);
     await useSession(team, origin, ownerCookie);
-    await team.goto(`${origin}/${org}/team`);
+    const [projectsWatch, waitingWatch] = await Promise.all([
+      team.waitForResponse(watchOf(origin, `list:${org}:projects`).href),
+      team.waitForResponse(watchOf(origin, `list:${org}:waiting`).href),
+      team.goto(`${origin}/${org}/team`),
+    ]);
+    expect([projectsWatch.status(), waitingWatch.status()]).toEqual([204, 204]);
+    const denied = await fetch(watchOf(url, `list:${org}:projects`), { headers: { cookie: builderCookie } });
+    expect(denied.status).toBe(403);
     await team.getByRole("button", { name: "Invite member" }).click();
     await team.getByRole("dialog").getByLabel("Email", { exact: true }).fill(teammate);
     const pending = team.waitForResponse(`${origin}/auth/organization/invite-member`);
@@ -602,9 +609,10 @@ test("Work as a team: in workerd a member's web session and their agent watch th
   const unknown = `${cellName({ kind: "project", org, project })}/nothing/${notesKey}`;
   const refused = yield* openWatch(watchOf(url, unknown), session, controller.signal);
   expect([yield* refused(), yield* refused()]).toEqual([{ event: "forbidden", sub: unknown }, undefined]);
-  const mixed = yield* openWatch(watchOf(url, unknown, projectNotes), session, controller.signal);
-  const events = [yield* mixed(), yield* mixed()].map((event) => [event?.event, event?.sub]).sort();
-  expect(events).toEqual([["forbidden", unknown], ["frame", projectNotes]]);
+  const projectList = `list:${org}:projects`;
+  const mixed = yield* openWatch(watchOf(url, unknown, projectNotes, projectList), session, controller.signal);
+  const events = [yield* mixed(), yield* mixed(), yield* mixed()].map((event) => [event?.event, event?.sub]).sort();
+  expect(events).toEqual([["forbidden", unknown], ["frame", projectNotes], ["list_poll", projectList]]);
   controller.abort();
 
   const status = (watched: URL, credential: string) => Effect.promise(async () => {

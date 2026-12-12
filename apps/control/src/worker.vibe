@@ -1,6 +1,8 @@
 // spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
+// spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"
+import { mayReviewApproval, parseAsk } from "@vc/approvals"
 import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer, stripePlanMode } from "@vc/billing"
 import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, parseCellName, publicGitHubRepo } from "@vc/kit"
 import { marginOf, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
@@ -185,11 +187,20 @@ const chatProjectedTools: ReadonlyMap<string, string> = new Map([
   ["chat_continueThread", "Continued a thread"],
 ])
 
-const approvalProjectedTools: ReadonlyMap<string, string> = new Map([
+const approvalActivity: ReadonlyMap<string, string> = new Map([
   ["approvals_answer", "Answered a request"],
   ["approvals_approve", "Approved a request"],
+  ["approvals_presentPasskey", "Approved a request"],
   ["approvals_refuse", "Declined a request"],
 ])
+
+const mayAccessApprovalKey = (key: string, viewer: Acting) =>
+  key === "" || ids.parse("AskId", key) !== undefined || (viewer.principal.kind === "person" && key === viewer.principal.person)
+
+function visibleApproval(viewer: Acting, raw: unknown) {
+  const ask = parseAsk(raw)
+  return ask && mayReviewApproval(viewer, ask) ? ask : undefined
+}
 
 function actorLabelOf(actingViewer: Acting): string {
   if (actingViewer.principal.kind === "person" || actingViewer.principal.kind === "agent" || actingViewer.principal.kind === "staff") {
@@ -199,12 +210,14 @@ function actorLabelOf(actingViewer: Acting): string {
 }
 
 effect function projectToolOutcome(name: string, validated: unknown, reply: Extract<Reply, { readonly kind: "done" }>, actingViewer: Acting) {
+  const chat = chatProjectedTools.has(name)
+  if (!chat && name !== "projects_create" && name !== "projects_rename" && name !== "projects_remove" && name !== "projects_restore") return
   const lists = try Effect.serviceOption(ListsService)
   if (Option.isNone(lists) || !isRecord(validated)) return
   const now = try (try Clock).now
   const actor = actorLabelOf(actingViewer)
 
-  if (chatProjectedTools.has(name)) {
+  if (chat) {
     const orgId = ids.parse("OrgId", validated.org)
     const projectId = ids.parse("ProjectId", validated.project)
     const threadId = typeof validated.thread === "string" ? validated.thread : ""
@@ -242,30 +255,6 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
     return
   }
 
-  if (approvalProjectedTools.has(name)) {
-    const orgId = ids.parse("OrgId", validated.org)
-    const askId = typeof validated.ask === "string" ? validated.ask : typeof validated.askId === "string" ? validated.askId : ""
-    if (orgId === undefined || askId === "") return
-    try promise(() => lists.value.store.project({ kind: "waiting", op: "delete", orgId, askId, updatedAt: now }))
-    const projectId = ids.parse("ProjectId", validated.project)
-    if (projectId !== undefined) {
-      try promise(() => lists.value.store.project({
-        kind: "activity",
-        op: "upsert",
-        orgId,
-        projectId,
-        eventId: `${name}:${askId}:${reply.seq}:${now}`,
-        actor,
-        eventKind: name,
-        summary: `${name.replace(/^approvals_/, "")} ${askId}`,
-        occurredAt: now,
-      }))
-      try promise(() => lists.value.store.syncProjectCounts(orgId, projectId, now))
-    }
-    return
-  }
-
-  if (name !== "projects_create" && name !== "projects_rename" && name !== "projects_remove" && name !== "projects_restore") return
   const orgId = ids.parse("OrgId", validated.org)
   const projectId = ids.parse("ProjectId", validated.project)
   if (orgId === undefined || projectId === undefined) return
@@ -327,7 +316,7 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
     if (kind === tool) return { id: entry.event_id, summary, occurredAt: entry.occurred_at }
     const id = try promise(() => digest("activity", entry.event_id))
     const label = kind === "projects_create" ? "Created a project"
-      : chatProjectedTools.get(kind) ?? approvalProjectedTools.get(kind) ?? "Organization activity"
+      : chatProjectedTools.get(kind) ?? approvalActivity.get(kind) ?? "Organization activity"
     return { id, summary: label, occurredAt: entry.occurred_at }
   })
   const value = {
@@ -383,7 +372,8 @@ const FeeReceipt = Schema.Struct({ fee: Schema.Literals(["Quoted", "Accepted"]),
 effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown, evidence: Evidence, idem: IdemKey) {
   const tool = tools.find((t) => t.instance.fullName === name)
   if (tool === undefined) return { status: 404, reply: refused({ kind: "NotAnInput", issues: `no tool named ${name}` }) }
-  const input = try Effect.option(Schema.decodeUnknownEffect(tool.input as Schema.Codec<unknown>)(raw))
+  const keyedAsk = name.startsWith("approvals_") && isRecord(raw) && ids.parse("AskId", raw.key) !== undefined
+  const input = try Effect.option(Schema.decodeUnknownEffect(tool.input as Schema.Codec<unknown>)(raw, keyedAsk ? { onExcessProperty: "error" } : undefined))
   if (Option.isNone(input)) return { status: 400, reply: refused({ kind: "NotAnInput", issues: `not an input of ${name}` }) }
   const at = try sure(() => tool.handler.at(input.value))
   const mode = tool.instance.does.tag === "Reads" ? "read" : "write"
@@ -394,6 +384,19 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   const needs = tool.instance.needs
   if (Option.isNone(who) || !permits(who.value, needs, mode)) return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
   if (tool.instance.stepUp === "Passkey" && !mayStepUp(who.value)) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Passkey" }) }
+  if (name.startsWith("approvals_") && !mayAccessApprovalKey(at.key, who.value)) {
+    return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Own approval preferences" }) }
+  }
+  if (keyedAsk && name !== "approvals_requestApproval") {
+    const frame = try (try Cells).read(at.cell, "approvals", at.key, who.value)
+    const ask = visibleApproval(who.value, frame?.state)
+    if (!ask) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Approval" }) }
+    if (name === "approvals_presentPasskey" && ((ask.status !== "Pending" && ask.status !== "Approved") ||
+        !isRecord(input.value) || input.value.approve !== true ||
+        input.value.origin !== undefined || input.value.change !== ask.change || input.value.cents !== ask.cents)) {
+      return { status: 409, reply: refused({ kind: "Rejected", event: "approval" }) }
+    }
+  }
   if (name === "billing_quotePlan" || name === "billing_approvePlan" || name === "billing_stopRenewal") {
     const ceiling = (try Cells).membershipCeiling
     const actor = who.value.principal
@@ -464,6 +467,9 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     return { status: 200, reply: { kind: "done" as const, value: { fee, feeCost }, seq: reply.seq } }
   }
   if (reply.kind === "done") try projectToolOutcome(name, input.value, reply, who.value)
+  if (keyedAsk && name === "approvals_presentPasskey" && reply.kind === "done" && isRecord(reply.value)) {
+    return { status: 200, reply: { ...reply, after: reply.value.after } }
+  }
   return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
 }
 
@@ -630,18 +636,25 @@ const sse = (event: string, data: unknown) => sure(() => `event: ${event}\ndata:
 
 const refusedWatch = (sub: string) => Stream.fromEffect(sse("forbidden", { sub }))
 
-effect function watcher(edge: Edge, evidence: Evidence, { cell, area, key }: CellSubscription) {
+effect function watcher(edge: Edge, evidence: Evidence, { cell, area, key }: CellSubscription, frame?: { readonly state: unknown }) {
   if (!scoped(evidence)) return undefined
   const who = try Effect.option(acting(evidence, cell, "read", area))
   if (Option.isNone(who)) return undefined
+  if (area === "approvals") {
+    if (!mayAccessApprovalKey(key, who.value)) return undefined
+    if (ids.parse("AskId", key)) {
+      const current = frame ?? (try (try Cells).read(cell, area, key, who.value))
+      if (!visibleApproval(who.value, current?.state)) return undefined
+    }
+  }
   const host = edge.hosts.find((h) => h.cell === cell.kind && h.module === area)
   if (host !== undefined && !permits(who.value, host.reads(key, who.value), "read")) return undefined
   return who.value
 }
 
-effect function currentViewer(edge: Edge, subscription: CellSubscription) {
+effect function currentViewer(edge: Edge, subscription: CellSubscription, frame: { readonly state: unknown }) {
   const evidence = try signedIn(edge)
-  return evidence === undefined ? undefined : try watcher(edge, evidence, subscription)
+  return evidence === undefined ? undefined : try watcher(edge, evidence, subscription, frame)
 }
 
 effect function watch(edge: Edge) {
@@ -668,12 +681,18 @@ effect function watch(edge: Edge) {
         continue
       }
       allowed += 1
+      const subscribe = listsSvc.value.store.subscribe
+      if (!subscribe) {
+        if (subscriptions.length === 1) return HttpServerResponse.empty({ status: 204, headers: { "cache-control": "no-store" } })
+        streams.push(Stream.fromEffect(sse("list_poll", { sub: subscription.sub })))
+        continue
+      }
       streams.push(
-        listsSvc.value.store.subscribe(subscription.scope, subscription.kind).pipe(
+        subscribe(subscription.scope, subscription.kind).pipe(
           Stream.mapEffect((event) => effect {
-            if (subscription.kind === "deleted") {
+            if (subscription.kind === "deleted" || subscription.kind === "waiting") {
               const current = try Effect.provideContext(signedIn(edge), context)
-              if (current === undefined || !(try Effect.provideContext(authorizeListRead(current, subscription.kind, subOrg), context))) {
+              if (current === undefined || !(try Effect.provideContext(authorizeListRead(current, subscription.kind, subOrg, subPerson), context))) {
                 throw { kind: "Forbidden" as const }
               }
             }
@@ -693,7 +712,7 @@ effect function watch(edge: Edge) {
     allowed += 1
     streams.push(cells.watch(cell, area, key, who).pipe(
       Stream.mapEffect((frame) => effect {
-        const current = try Effect.provideContext(currentViewer(edge, subscription), context)
+        const current = try Effect.provideContext(currentViewer(edge, subscription, frame), context)
         if (current === undefined) throw { kind: "Forbidden" as const }
         if (area === "billing" && frame.rows) {
           const manager = current.role === "Owner" || current.role === "Billing"

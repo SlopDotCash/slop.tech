@@ -1,5 +1,5 @@
 import { Effect, Option, Schema } from "effect";
-import { base64UrlDecode, sha256Hex, verifyManifestSignature } from "./crypto.ts";
+import { base64UrlDecode, sha256Hex, uploadBytes, verifyManifestSignature } from "./crypto.ts";
 
 export interface BoxCacheConfig {
   readonly baseUrl: string;
@@ -112,7 +112,7 @@ export function restoreFromGateway(config: BoxCacheConfig): Effect.Effect<BoxCac
 export function saveToGateway(config: BoxCacheConfig): Effect.Effect<BoxCacheResult, Error> {
   return Effect.tryPromise({
     try: async () => {
-      const bytes = config.payload ?? new Uint8Array();
+      const bytes = uploadBytes(config.payload ?? new Uint8Array());
       const sha256 = await sha256Hex(bytes);
       const { key, url, headers } = entryOf(config);
       const response = await globalThis.fetch(url, {

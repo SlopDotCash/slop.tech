@@ -63,11 +63,12 @@ export function RunningDrawer({ where, open, onOpenChange }: { readonly where: W
 
 function WaitingItem({ where, row }: { readonly where: Where; readonly row: WaitRow }) {
   const project = where.projects?.find((p) => p.id === row.project)
+  const destination = to.waiting(where.org, row)
   const here = row.project !== undefined && row.project === where.project?.id
   return (
     <div className="flex flex-col gap-1.5 border-t border-border px-4 py-3.5 first:border-t-0">
       <span className="text-xs text-muted-foreground">{here || project === undefined ? "" : `${project.name} · `}{agoText(row.minutesAgo)}</span>
-      {project ? <Link to={to.chat(where.org, project.id)} className="font-medium text-foreground">{row.title}</Link> : <strong className="font-medium">{row.title}</strong>}
+      {destination ? <Link to={destination} className="font-medium text-foreground">{row.title}</Link> : <strong className="font-medium">{row.title}</strong>}
     </div>
   )
 }

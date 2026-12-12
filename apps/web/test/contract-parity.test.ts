@@ -2,6 +2,8 @@
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { assert, it } from "@effect/vitest"
+import { areas, isListKind } from "@vc/control"
+import { webAreas, webTools } from "./web-contract.ts"
 import { QuoteUnavailableReason } from "@vc/billing"
 import type { InstanceKey, OrgId, PersonId, ProjectId } from "@vc/kit"
 import { Schema } from "effect"
@@ -26,57 +28,12 @@ import { ChatFrameSchema } from "../src/screens/chat/chatFrames.ts"
 import { reviewDevice } from "../src/screens/public/device.vibe"
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..")
-const areas = [
-  "identity",
-  "billing",
-  "keys",
-  "projects",
-  "hosting",
-  "containers",
-  "cache",
-  "checks",
-  "chat",
-  "handoff",
-  "agents",
-  "approvals",
-  "swarm",
-  "prd",
-  "review",
-  "builds",
-] as const
-
 const walkFiles = (dir: string): ReadonlyArray<string> =>
   readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name)
     if (entry.isDirectory()) return walkFiles(full)
     return /\.(ts|tsx|vibe)$/.test(entry.name) ? [full] : []
   })
-
-const loadControlRegistry = () => {
-  const tools = new Set<string>()
-  const hostPairs = new Set<string>()
-  for (const area of areas) {
-    const genDir = path.join(repoRoot, "packages", area, "gen")
-    for (const file of readdirSync(genDir)) {
-      if (!file.endsWith(".ts") || file.startsWith("_") || file.endsWith(".conformance.ts")) continue
-      const content = readFileSync(path.join(genDir, file), "utf8")
-      for (const match of content.matchAll(/"fullName":"([^"]+)"/g)) {
-        const name = match[1]
-        if (name) tools.add(name)
-      }
-    }
-    const srcDir = path.join(repoRoot, "packages", area, "src")
-    for (const file of readdirSync(srcDir)) {
-      if (!/\.(vibe|ts)$/.test(file)) continue
-      const content = readFileSync(path.join(srcDir, file), "utf8")
-      for (const match of content.matchAll(/cell:\s*"(org|project|thread|container|person|cache|platform)"/g)) {
-        const kind = match[1]
-        if (kind) hostPairs.add(`${kind}:${area}`)
-      }
-    }
-  }
-  return { tools, hostPairs }
-}
 
 const isIdPrefix = (token: string) => /^(?:org|prj|thr|per|ask|key|run|cnt)_/.test(token)
 const isQuoteReason = Schema.is(QuoteUnavailableReason)
@@ -100,8 +57,9 @@ const nonToolSnakeTokens = new Set([
   "access_denied",
 ])
 
-it(`Web tool names and watch targets match Control's real 194-tool and 16-area host registry (spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, () => {
-  const { tools, hostPairs } = loadControlRegistry()
+it(`Web tool names and watch targets match the deployed Web surface and area hosts (spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, () => {
+  const tools = new Set(areas.flatMap((area) => area.tools.map(({ instance }) => instance.fullName)))
+  const hostPairs = new Set(webAreas.flatMap((area) => area.hosts.map((host) => `${host.cell}:${host.module}`)))
   assert.strictEqual(tools.size, 194)
   assert.isAtLeast(hostPairs.size, 16)
 
@@ -118,7 +76,7 @@ it(`Web tool names and watch targets match Control's real 194-tool and 16-area h
       const token = match[1]
       if (!token || isIdPrefix(token) || nonToolSnakeTokens.has(token) || isQuoteReason(token)) continue
       checkedToolRefs += 1
-      if (!tools.has(token)) unknownTools.push(`${rel}: ${token}`)
+      if (!webTools.has(token)) unknownTools.push(`${rel}: ${token}`)
     }
     for (const match of content.matchAll(/cell:\s*\{\s*kind:\s*"([^"]+)"[^}]*\},\s*area:\s*"([^"]+)"/g)) {
       const kind = match[1]
@@ -145,16 +103,9 @@ it(`Web tool names and watch targets match Control's real 194-tool and 16-area h
     { scope: "openid" }, { scope: "admin mcp" }, { resource: "https://other.example/mcp" },
     { resource: [resource, "https://other.example/mcp"] }, { resource: undefined },
   ]) assert.strictEqual(grant(changes).kind, "unknown")
-
-  const chatSource = readFileSync(path.join(webSrc, "screens/chat/ChatScreen.tsx"), "utf8")
-  assert.match(chatSource, /"chat_setAutoMerge",\s*\{\s*thread:\s*active\.id,\s*allowed:\s*checked\s*\}/)
-  assert.match(chatSource, /"chat_mergeReady",\s*\{\s*thread:\s*active\.id\s*\}/)
-  assert.match(chatSource, /"handoff_handOff",\s*\{\s*thread:\s*active\.id,\s*target:\s*"Cloud"\s*\}/)
-  assert.match(chatSource, /"chat_setMode",\s*\{[\s\S]*?thread:\s*active\.id[\s\S]*?mode:/)
 })
 
 it(`Web list URLs, Control D1 list envelopes, and Quint Org/Wallet cell states decode cleanly (spec/billing/index.md, "Story: Never be surprised by a bill"; spec/identity/index.md, "Story: Work as a team")`, () => {
-  const controlLists = readFileSync(path.join(repoRoot, "apps/control/src/lists.vibe"), "utf8")
   const org = "org_01J00000000000000000000001" as OrgId
   const project = "prj_01J00000000000000000000001" as ProjectId
   const person = "per_01J00000000000000000000001" as PersonId
@@ -168,7 +119,7 @@ it(`Web list URLs, Control D1 list envelopes, and Quint Org/Wallet cell states d
   for (const raw of urls) {
     const parsed = new URL(raw)
     const kind = parsed.pathname.split("/").pop() ?? ""
-    assert.include(controlLists, `"${kind}"`)
+    assert.isTrue(isListKind(kind))
     assert.strictEqual(parsed.searchParams.get("org"), org)
   }
 

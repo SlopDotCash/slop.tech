@@ -6,6 +6,7 @@ import { Layer, ManagedRuntime, Option, Stream } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
+import { webRequest } from "./web-contract.ts"
 import { App } from "../src/App.tsx"
 import { Lists } from "../src/frames.vibe"
 import { makeHttpLists } from "../src/lists.vibe"
@@ -60,6 +61,7 @@ interface FakeServerOptions {
   readonly closed?: boolean
   readonly membership?: Readonly<Record<string, unknown>>
   readonly authResponse?: (path: string) => Response | undefined
+  readonly getAssertion?: () => Promise<Credential>
   readonly role?: Role
   readonly signedIn?: boolean
   readonly projects?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly running: number; readonly waiting: number }>
@@ -77,6 +79,10 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   ]
   const watchCounts = new Map<string, number>()
   let sendDeal: ((text: string) => void) | undefined
+  const secretsSub = "project:tidewater/harbor/hosting/"
+  let sendSecrets: ((text: string) => void) | undefined
+  const names = { productionSecrets: ["STRIPE_SECRET_KEY"], previewSecrets: [] as string[] }
+  let requested: { readonly tool: string; readonly idem: string; readonly ask: string; verified: boolean } | undefined
   const mara = { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
   const devon = { id: "devon", name: "Devon Brooks", email: "devon@tidewater.example" }
   const membership = { id: "m-1", organizationId: "tidewater", userId: mara.id, role: role.toLowerCase() }
@@ -136,14 +142,12 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         { id: "t5", title: "Initial scaffold", state: "done", messages: [] },
       ],
     },
+    [secretsSub]: names,
     "project:tidewater/harbor/projects/harbor": {
       phase: "Active", name: "Harbor Booking", provisioned: 4, mirrored: false,
-      autoMerge: false,
-      maxParallel: 8,
       cloneUrl: "https://slop.example/tidewater/harbor.git",
       githubRepo: "tidewater/harbor",
       cacheHitPercent: 94,
-      secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMinutesAgo: 30 }],
       containers: [
         { id: "harbor-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "ready", rateCentsPerHour: 5 },
         { id: "harbor-2", role: "Warm spare", size: "4 vCPU, 8 GB", state: "ready", rateCentsPerHour: 5 },
@@ -174,10 +178,16 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     if (path === "/auth/sign-in/social") {
       return jsonResponse({ url: "https://github.com/login/oauth/authorize?state=abc" })
     }
+    if (path === "/auth/passkey/list-user-passkeys") return jsonResponse([{ id: "pk-1" }])
     if (path === "/auth/passkey/generate-authenticate-options") {
       return jsonResponse({ challenge: "dGVzdC1jaGFsbGVuZ2U", rpId: "slop.example", allowCredentials: [{ id: "Y3JlZC0x" }] })
     }
     if (path === "/auth/passkey/verify-authentication") {
+      const headers = new Headers(init?.headers)
+      if (requested && headers.get("x-vibecloud-ask") === requested.ask && headers.get("x-slop-person") === mara.id) {
+        requested.verified = true
+        return jsonResponse({ user: mara })
+      }
       isSignedIn = true
       return jsonResponse({ verified: true })
     }
@@ -230,9 +240,32 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       const bodyText = typeof init?.body === "string" ? init.body : "{}"
       const parsed: unknown = JSON.parse(bodyText)
       const headers = new Headers(init?.headers)
+      if (!webRequest(init?.method, tool, parsed)) return jsonResponse({}, 400)
       toolCalls.push({ tool, input: parsed, idem: headers.get("idempotency-key") })
       if (options.stepUpTools?.has(tool)) {
         return jsonResponse({ kind: "refused", why: { kind: "NeedsBrowser", url: "/approve/ask-1" } }, 403)
+      }
+      if (["hosting_setProductionSecret", "hosting_setPreviewSecret", "hosting_removeSecret"].includes(tool)) {
+        const idem = headers.get("idempotency-key")
+        if (!idem || !parsed || typeof parsed !== "object" || !("name" in parsed) || typeof parsed.name !== "string") return jsonResponse({}, 400)
+        if (!headers.has("x-vibecloud-ask")) {
+          const ask = ids.make("AskId")
+          requested = { tool, idem, ask, verified: false }
+          const url = `/approve/${ask}?${new URLSearchParams({ cell: "project:tidewater/harbor" }).toString()}`
+          return jsonResponse({ kind: "refused", why: { kind: "NeedsBrowser", url } }, 403)
+        }
+        if (!requested?.verified || requested.tool !== tool || requested.idem !== idem || requested.ask !== headers.get("x-vibecloud-ask")) return jsonResponse({}, 403)
+        requested = undefined
+        const { name } = parsed
+        const seq = toolCalls.length
+        if (name === "OTHER_ENV") return jsonResponse({ kind: "done", seq, value: { name, environment: "production", declared: true } })
+        if (tool === "hosting_setProductionSecret") names.productionSecrets.push(name)
+        if (tool === "hosting_setPreviewSecret") names.previewSecrets.push(name)
+        if (tool === "hosting_removeSecret") names.previewSecrets = names.previewSecrets.filter((entry) => entry !== name)
+        const value = tool === "hosting_removeSecret" ? { name, place: "InPreview", removed: true }
+          : { name, environment: tool === "hosting_setProductionSecret" ? "production" : "preview", declared: true }
+        sendSecrets?.(`event: frame\ndata: ${JSON.stringify({ sub: secretsSub, frame: { seq, state: names } })}\n\n`)
+        return jsonResponse({ kind: "done", seq, value })
       }
       if (tool === "projects_exportProject") {
         const value = { sha: "a".repeat(40), digest: "b".repeat(64), size: 2048, expires: Date.now() + 600_000, filename: "harbor-export.tar.gz", href: "/api/v1/git/archive?grant=one" }
@@ -268,9 +301,10 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     }
     if (path === "/api/v1/lists/waiting") {
       if (!isSignedIn) return jsonResponse({ error: "forbidden" }, 403)
+      const project = projects.find((item) => item.waiting > 0)
       return jsonResponse({
-        seq: 1,
-        state: { waiting: [{ id: "w1", title: "Approve deposit policy", project: "harbor", minutesAgo: 12 }] },
+        kind: "waiting", org: url.searchParams.get("org"), person: url.searchParams.get("person"),
+        items: role === "Billing" || !project ? [] : [{ id: chatThread, title: "Approve deposit policy", project: project.id, minutesAgo: 12 }],
       })
     }
     if (path === "/api/v1/lists/running") {
@@ -288,7 +322,8 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       if (options.dropFirstWatch && count === 1) {
         return sseResponse([], false)
       }
-      if (sub === `list:${chatOrg}:projects` && role !== "Billing") return sseResponse([], true)
+      if (sub === `list:${chatOrg}:waiting` || (sub === `list:${chatOrg}:projects` && role !== "Billing")) return sseResponse([], true)
+      if (sub === `list:${chatOrg}:deleted` && (role === "Owner" || role === "Admin")) return sseResponse([], true)
       if (Object.hasOwn(scenes, sub)) {
         const rows = sub === chatHosting ? [{
           kind: "hosting_detail",
@@ -300,6 +335,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         const frame = { seq: count, state: scenes[sub], rows }
         return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true, (send) => {
           if (sub === "org:tidewater/keys/") sendDeal = send
+          if (sub === secretsSub) sendSecrets = send
         })
       }
       return sseResponse([`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`], false)
@@ -317,7 +353,7 @@ const mountApp = (to: string, options: FakeServerOptions = {}) => {
   const server = makeFakeServer(options)
   const stepUps: Array<string> = []
   const layer = Layer.mergeAll(
-    makeHttpSession({ baseUrl: "https://slop.example", fetch: server.fetcher }),
+    makeHttpSession({ baseUrl: "https://slop.example", fetch: server.fetcher, getAssertion: options.getAssertion }),
     makeHttpTransport({
       baseUrl: "https://slop.example",
       fetch: server.fetcher,
@@ -437,7 +473,7 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   assert.strictEqual(inviteResult.orgId, "tidewater")
   assert.strictEqual((await currentViewer(rt))?.orgs[0]?.id, "tidewater")
 
-  const stepUpReply = await rt.runPromise(Transport.use((t) => t.tool("billing_refund", { org: "tidewater" }, "idem-1" as IdemKey)))
+  const stepUpReply = await rt.runPromise(Transport.use((t) => t.tool("billing_refund", { org: inviteResult.orgId, amount: 1000 }, "idem-1" as IdemKey)))
   assert.strictEqual(stepUpReply.kind, "refused")
   assert.deepStrictEqual(stepUps, ["/approve/ask-1"])
 
@@ -493,7 +529,9 @@ it(`Recover the requested account page after session and organization failures a
 })
 
 it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted restore, and missing-resource toast (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me")`, async () => {
-  const page = mountApp("/tidewater?missing=project")
+  const page = mountApp("/tidewater?missing=project", {
+    authResponse: (path) => path === "/auth/organization/list" ? jsonResponse([{ id: chatOrg, slug: "tidewater", name: "Tidewater Studio" }]) : undefined,
+  })
   await page.shows("Harbor Booking")
   await page.shows("Approve deposit policy")
   await page.shows("That project was deleted or is no longer available.")
@@ -506,7 +544,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   const promptInput = document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]') ?? assert.fail("no prompt input")
   setInputValue(promptInput, "Dockside Weather")
   clickByText("Start")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "projects_create")))
+  await vi.waitFor(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "projects_create")?.input, { org: chatOrg }))
   await page.close()
 
   const signedInHome = mountApp("/")
@@ -580,6 +618,11 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   setInputValue(composer, "Draft the refund state machine")
   clickByText("Send plan")
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_steer")))
+  act(() => navigate(`/${chatOrg}`))
+  await page.shows("Approve deposit policy")
+  clickByText("Approve deposit policy", "a")
+  await vi.waitFor(() => assert.strictEqual(window.location.pathname, route))
+  await page.shows("Deposit refund flow")
   await page.close()
 
   const billing = mountApp(route + "?panel=preview", { ...options, role: "Billing" })
@@ -593,19 +636,66 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await billing.close()
 })
 
-it(`Settings screen manages General, write-only Secrets, Machines, Code, and Delete/Restore with role gating (spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/containers/index.md, "Story: Pay only for seconds that work")`, async () => {
-  const page = mountApp("/tidewater/harbor/settings/secrets")
+it(`Settings screen manages General, secret names, Machines, Code, and Delete/Restore with role gating (spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/containers/index.md, "Story: Pay only for seconds that work")`, async () => {
+  const page = mountApp("/tidewater/harbor/settings/secrets", {
+    getAssertion: () => Promise.resolve({
+      id: "cred-1", rawId: new Uint8Array([1]).buffer, type: "public-key",
+      response: { authenticatorData: new Uint8Array([2]).buffer, clientDataJSON: new Uint8Array([3]).buffer, signature: new Uint8Array([4]).buffer, userHandle: null },
+    }),
+  })
   await page.shows("STRIPE_SECRET_KEY")
-  await page.shows("Add secret (write-only)")
+  await page.shows("Declare a secret name")
 
   const nameInput = document.querySelector<HTMLInputElement>("#secret-name") ?? assert.fail("no secret name")
-  const valInput = document.querySelector<HTMLInputElement>("#secret-value") ?? assert.fail("no secret value")
+  assert.isNull(document.querySelector("#secret-value"))
   setInputValue(nameInput, "POSTMARK_TOKEN")
-  setInputValue(valInput, "pm-secret-xyz")
-  clickByText("Save secret")
+  clickByText("Declare secret name")
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "hosting_setProductionSecret")))
+  await page.shows("Save with passkey")
+  const rows = () => [...document.querySelectorAll('table[aria-label="Environment secrets"] tbody tr')].filter((r) => r.textContent?.includes("POSTMARK_TOKEN"))
+  assert.isEmpty(rows())
+  clickByText("Save with passkey")
+  await vi.waitFor(() => assert.lengthOf(rows(), 1))
   await page.shows("POSTMARK_TOKEN")
-  assert.notInclude(page.text(), "pm-secret-xyz")
+  const scope = { org: "tidewater", project: "harbor", name: "POSTMARK_TOKEN" }
+  const confirmed = (tool: string, input: object) => {
+    const pair = page.server.toolCalls.filter((entry) => entry.tool === tool)
+    assert.lengthOf(pair, 2)
+    assert.isString(pair[0].idem)
+    assert.deepStrictEqual(pair[0].input, input)
+    assert.deepStrictEqual(pair[1], pair[0])
+  }
+  confirmed("hosting_setProductionSecret", { ...scope, value: "" })
+
+  const savePreview = (name: string) => {
+    const env = document.querySelector<HTMLSelectElement>("#secret-env") ?? assert.fail("no secret environment")
+    env.value = "Preview"
+    setInputValue(nameInput, name)
+    clickByText("Declare secret name")
+  }
+  savePreview("POSTMARK_TOKEN")
+  await page.shows("Save with passkey")
+  clickByText("Save with passkey")
+  await vi.waitFor(() => assert.lengthOf(rows(), 2))
+  confirmed("hosting_setPreviewSecret", { ...scope, value: "" })
+  const remove = rows().find((row) => row.textContent?.includes("Preview"))?.querySelector("button") ?? assert.fail("preview not listed")
+  act(() => remove.click())
+  clickByText("Continue to passkey")
+  await page.shows("Remove with passkey")
+  clickByText("Remove with passkey")
+  await vi.waitFor(() => assert.lengthOf(rows(), 1))
+  assert.include(rows()[0].textContent ?? "", "Production")
+  confirmed("hosting_removeSecret", { ...scope, place: "InPreview" })
+
+  savePreview("OTHER_ENV")
+  await page.shows("Save with passkey")
+  clickByText("Save with passkey")
+  await page.shows("Could not confirm the secret change")
+  clickByText("Cancel")
+  assert.isEmpty(page.stepUps)
+  assert.notInclude(page.text(), "OTHER_ENV")
+  clickByText("General")
+  await vi.waitFor(() => assert.exists(document.querySelector('[role="tabpanel"] a[href="/tidewater/harbor/chat"]')))
 
   clickByText("Machines")
   await page.shows("harbor-1")
@@ -642,6 +732,8 @@ it(`Settings screen manages General, write-only Secrets, Machines, Code, and Del
 
   const devPage = mountApp("/tidewater/harbor/settings/secrets", { role: "Developer" })
   await devPage.shows("Only Owners and Admins manage project secrets.")
+  assert.isNull(document.querySelector("#secret-name"))
+  assert.notInclude(devPage.text(), "STRIPE_SECRET_KEY")
   await devPage.close()
 })
 

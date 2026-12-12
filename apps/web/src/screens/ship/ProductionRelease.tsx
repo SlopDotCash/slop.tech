@@ -71,7 +71,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
     if (action === "approve" && outcome.kind === "ok" && outcome.value.kind === "refused" && outcome.value.why.kind === "NeedsBrowser") {
       const challenge = releaseAsk(outcome.value.why.url)
       if (challenge !== undefined) {
-        const held = await attempt(where.runtime, hasPasskey())
+        const held = await attempt(where.runtime, hasPasskey(where.viewer.id))
         if (held.kind === "ok") {
           setPending({ kind: held.value ? "assert" : "enroll", candidate: exact, idem, ask: challenge })
           return
@@ -93,7 +93,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
   const approve = async (step: ApprovalPrompt) => {
     setBusy(true)
     if (step.kind === "enroll") {
-      const outcome = await attempt(where.runtime, registerPasskey())
+      const outcome = await attempt(where.runtime, registerPasskey(where.viewer.id))
       if (outcome.kind === "ok") setPending({ ...step, kind: "assert" })
       else toast({ title: outcome.error?.reason ?? "Could not add the passkey", variant: "danger" })
     } else {

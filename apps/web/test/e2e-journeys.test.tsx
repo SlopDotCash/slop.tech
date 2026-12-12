@@ -9,9 +9,10 @@ import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
+import { approvalServer, expired, pending as pendingApproval, policy, webRequest } from "./web-contract.ts"
 import { nativeTarget } from "./native-target.ts"
 import { App } from "../src/App.tsx"
-import { clearHomeDraft, saveHomeDraft } from "../src/attachments.ts"
+import { clearHomeDraft, loadHomeDraft, saveHomeDraft } from "../src/attachments.ts"
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
 import { makeHttpSession } from "../src/session.vibe"
@@ -27,10 +28,12 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 type Role = "Owner" | "Admin" | "Developer" | "Billing"
 
 interface LoopbackOptions {
+  readonly interruptFirstBuild?: boolean
   readonly anotherWorkspace?: boolean
   readonly role?: Role
   readonly staff?: boolean
   readonly signedIn?: boolean
+  readonly workspaceApproval?: boolean
   readonly stepUpTools?: ReadonlySet<string>
   readonly checkoutOrg?: string
   readonly agentProject?: string
@@ -68,12 +71,14 @@ interface ReviewState {
   since?: { readonly versions: ReadonlyArray<number>; readonly fixed: ReadonlyArray<number> }
 }
 
-const cleanups: Array<() => Promise<void>> = []
+const cleanups: Array<() => void | Promise<void>> = []
 
 afterEach(async () => {
   setConnectionState("connected")
   for (const fn of cleanups.splice(0).reverse()) await fn()
 })
+
+const sharedLink = "a".repeat(64)
 
 const readJsonBody = (req: IncomingMessage): Promise<Record<string, unknown>> =>
   new Promise((resolve) => {
@@ -108,12 +113,20 @@ const writeJson = (req: IncomingMessage, res: ServerResponse, status: number, bo
   res.end(payload)
 }
 
+const listPage = (url: URL, rows: ReadonlyArray<unknown>, maximum = 50) => {
+  const offset = Number(url.searchParams.get("offset") ?? 0)
+  const limit = Math.min(maximum, Number(url.searchParams.get("limit") ?? 50))
+  return { items: rows.slice(offset, offset + limit), limit, offset }
+}
+
 async function startLoopbackServer(options: LoopbackOptions = {}) {
   const role = options.role ?? "Owner"
   const staff = options.staff === true
   let signedIn = options.signedIn ?? true
   let organization = options.firstOrg === undefined ? { id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" } : undefined
   const organizationId = organization?.id ?? "tidewater"
+  const approval = approvalServer(organizationId, "CapRaise", 2000)
+  let preferences = policy
   const directory = [
     { id: ids.make("OrgId"), name: "Trial Heavy", slug: "trial-heavy", builders: 1, revenueCents: 0, costCents: 450, marginCents: -450 },
     { id: organizationId, name: "Tidewater Studio", slug: "tidewater", builders: 2, revenueCents: 9000, costCents: 6200, marginCents: 2800 },
@@ -169,7 +182,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const watchers = new Map<string, Set<ServerResponse>>()
 
   let projects = [
-    ...(options.agentProject ? [{ id: options.agentProject, name: "Kayak Rentals", running: 0, waiting: 1 }] : []),
+    ...(options.agentProject ? [
+      ...Array.from({ length: 50 }, (_, i) => ({ id: ids.make("ProjectId"), name: `Recent project ${i + 1}`, running: 0, waiting: 0 })),
+      { id: options.agentProject, name: "Kayak Rentals", running: 0, waiting: 1 },
+    ] : []),
     { id: "harbor", name: "Harbor Booking", running: 2, waiting: 1 },
     { id: "fieldnotes", name: "Fieldnotes", running: 0, waiting: 0 },
     ...(options.checkoutOrg ? [{ id: domainProject, name: "Domain project", running: 0, waiting: 0 }] : []),
@@ -184,7 +200,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let deletionApproved = false
   let rejectNextRestore = false
   let denyDeletedList = false
-  const waitingRows = [
+  let waitingWatches = 0
+  let waitingRows = [
+    ...(options.workspaceApproval ? [{ ask_id: pendingApproval, org_id: organizationId, data: { title: "Review spending cap increase" }, created_at: Date.now() - 120_000 }] : []),
     { id: "w1", title: "Approve deposit refund grace period", project: "harbor", minutesAgo: 10 },
   ]
   const runningRows = [
@@ -312,7 +330,6 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           logs: [{ at: "09:40", verb: "GET", path: "/api/berths", status: 200, ms: 18 }],
         },
       },
-      pwa: { installable: false, manifestUrl: "https://harbor.slop.example/manifest.webmanifest" },
       targets: [
         {
           id: "ios",
@@ -373,23 +390,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       computers: [{ id: "c1", name: "MacBook Air", online: true, lastSeenMin: 0 }],
       projects: [{ id: "harbor", name: "Harbor Booking", account: "a1" }],
     },
-    "org:tidewater/approvals/mara": {
-      passkeys: [
-        { id: "pk1", name: "MacBook Touch ID", addedMinutesAgo: 4000 },
-        { id: "pk2", name: "YubiKey 5", addedMinutesAgo: 1000 },
-      ],
-      passkeyPresentedMinutesAgo: 2,
-      sessions: [
-        { id: "s1", device: "MacBook Pro", app: "Chrome", lastMinutes: 0, here: true },
-        { id: "s2", device: "iPhone", app: "slop.tech", lastMinutes: 15, here: false },
-      ],
-      push: false,
-      telegram: { paired: false, code: "K7M-4QD" },
-      emailReplies: true,
-      quiet: { on: false, from: "22:00", to: "07:00" },
-      approvals: { passkeyFor: ["Production deploys", "Desktop releases", "Deletions", "Secret changes"], spendThresholdCents: 500, everythingElse: "any" },
-      theme: "system",
-    },
+    ...approval.frames,
+    [`org:${organizationId}/approvals/mara`]: preferences,
   }
 
   const rowsBySub = new Map<string, ReadonlyArray<unknown>>()
@@ -403,7 +405,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   }])
   const board = {
     kind: "reviewBoard", version: 2, approvals: 0, changes: 0, comments: reviewState.comments,
-    share: { on: !!options.sharedComments, link: "harbor-abc", threadId: "t1", sha: "2".repeat(40), version: 2, opens: 3 },
+    share: { on: !!options.sharedComments, link: sharedLink, threadId: "t1", sha: "2".repeat(40), version: 2, opens: 3 },
   }
   rowsBySub.set("project:tidewater/harbor/review/review", [board])
   if (options.sharedComments) rowsBySub.set("project:tidewater/harbor/hosting/", [{
@@ -516,7 +518,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           else if (ask === deletionAsk && deletionIdem !== undefined) deletionApproved = true
           else if (ask === closeAsk && closeIdem !== undefined) closeApproved = true
           else if (ask === checkoutAsk && checkoutIdem !== undefined) approvedCheckout = true
-          else return writeJson(req, res, 403, { error: "no approval" })
+          else if (!approval.verify(ask)) return writeJson(req, res, 403, { error: "no approval" })
         }
         signedIn = true
         return writeJson(req, res, 200, { user: { id: "mara" } })
@@ -646,13 +648,14 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
         if (options.projectListReady) await options.projectListReady
         const items = orgParam === joinedOrg.id ? [{ id: domainProject, name: "Marina scheduling", running: 0, waiting: 0 }] : projects
-        return writeJson(req, res, 200, { kind: "projects", org: orgParam, items, limit: 50, offset: 0 })
+        return writeJson(req, res, 200, { kind: "projects", org: orgParam, ...listPage(url, items) })
       }
       if (path === "/api/v1/lists/waiting") {
-        if (!signedIn || role === "Billing") return writeJson(req, res, 403, { error: "forbidden" })
+        if (!signedIn || url.searchParams.get("person") !== "mara") return writeJson(req, res, 403, { error: "forbidden" })
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
-        return writeJson(req, res, 200, { kind: "waiting", org: orgParam, items: waitingRows, limit: 50, offset: 0 })
+        const items = waitingRows.filter((row) => "ask_id" in row ? role === "Owner" || role === "Billing" : role !== "Billing")
+        return writeJson(req, res, 200, { kind: "waiting", org: orgParam, person: "mara", ...listPage(url, items, options.workspaceApproval ? 1 : 50) })
       }
       if (path === "/api/v1/lists/running") {
         const orgParam = url.searchParams.get("org")
@@ -681,6 +684,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       if (path === "/api/v1/watch") {
         const sub = url.searchParams.get("sub") ?? ""
         if (!signedIn) return writeJson(req, res, 401, { error: "unauthorized" })
+        if (options.workspaceApproval && sub === `list:${organizationId}:waiting`) {
+          waitingWatches += 1
+          res.writeHead(204, { ...corsHeaders(req), "cache-control": "no-store" })
+          res.end()
+          return
+        }
         res.writeHead(200, {
           ...corsHeaders(req),
           "content-type": "text/event-stream",
@@ -688,7 +697,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           connection: "keep-alive",
         })
         res.flushHeaders()
-        const list = (sub === `list:${organization?.id}:deleted` && !denyDeletedList && (role === "Owner" || role === "Admin"))
+        const list = sub === `list:${organization?.id}:waiting` || sub === `list:${joinedOrg.id}:waiting`
+          || (sub === `list:${organization?.id}:deleted` && !denyDeletedList && (role === "Owner" || role === "Admin"))
           || (sub === `list:${organization?.id}:activity` && (role === "Owner" || role === "Admin"))
           || (sub === `list:${organization?.id}:projects` && role !== "Billing")
           || (sub === `list:${joinedOrg.id}:projects` && (options.anotherWorkspace || received.status === "accepted"))
@@ -712,6 +722,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const body = await readJsonBody(req)
         const idem = req.headers["idempotency-key"]
         const ask = req.headers["x-vibecloud-ask"]
+        if (!webRequest(req.method, tool, body)) return writeJson(req, res, 400, {})
         toolCalls.push({ tool, input: body, idem, ask })
 
         if (tool === "identity_openSupportView") {
@@ -887,23 +898,32 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         }
 
         if (options.stepUpTools?.has(tool)) {
-          if (tool === "builds_submitForReview" || tool === "builds_publishDownload") {
+          if (tool === "builds_submitForReview" || tool === "builds_publishDownload" || tool === "hosting_setProductionSecret") {
             if (!ask) {
               packageAsk = ids.make("AskId")
               packageRequest = { tool, input: body, idem }
               verifiedPackage = false
-              return writeJson(req, res, 403, { kind: "refused", why: { kind: "NeedsBrowser", url: `/approve/${packageAsk}` } })
+              const cell = tool === "hosting_setProductionSecret" ? "?cell=project%3Atidewater%2Fharbor" : ""
+              return writeJson(req, res, 403, { kind: "refused", why: { kind: "NeedsBrowser", url: `/approve/${packageAsk}${cell}` } })
             }
             if (verifiedPackage && ask === packageAsk && packageRequest?.tool === tool && idem === packageRequest.idem &&
                 JSON.stringify(body) === JSON.stringify(packageRequest.input)) {
               verifiedPackage = false
+              if (tool === "hosting_setProductionSecret" && body.value === "" && body.name === "STRIPE_WEBHOOK_SECRET") {
+                publish("project:tidewater/harbor/hosting/", { productionSecrets: ["STRIPE_SECRET_KEY", body.name], previewSecrets: [] })
+                return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { name: body.name, environment: "production", declared: true } })
+              }
               return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: {} })
             }
             return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
           }
-          return writeJson(req, res, 403, { kind: "refused", why: { kind: "NeedsBrowser", url: "/approve/ask-cap" } })
+          return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
         }
 
+        if (tool === "chat_startThread" && options.interruptFirstBuild && toolCalls.filter((row) => row.tool === tool).length === 1) {
+          res.destroy()
+          return
+        }
         if (tool === "projects_create") {
           if (options.failCreateProject !== undefined) {
             return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: options.failCreateProject } })
@@ -968,7 +988,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value })
         }
         if (tool === "review_openLink") {
-          if (body.link === "ended") return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
+          if (body.link === "b".repeat(64)) return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
         }
         if (tool === "review_joinReview" && typeof body.name === "string") reviewState.me = { name: body.name }
@@ -1010,30 +1030,17 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (tool === "prd_sendToAgent") {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { thread: "t-rev" } })
         }
-        if (tool === "approvals_readPending") {
-          if (body.ask === "expired-ask") {
-            return writeJson(req, res, 200, {
-              kind: "done",
-              seq: ++seq,
-              value: { title: "Deploy v12", shown: [{ label: "Version", value: "v12" }], risk: "high", state: "expired", challenge: "Y2hhbA" },
-            })
-          }
-          return writeJson(req, res, 200, {
-            kind: "done",
-            seq: ++seq,
-            value: {
-              title: "Raise the Fieldnotes cap from $5 to $20",
-              shown: [
-                { label: "Project", value: "Fieldnotes" },
-                { label: "Requested by", value: "Priya Raman" },
-              ],
-              costCents: 2000,
-              risk: "high",
-              state: "pending",
-              challenge: "Y2hhbGxlbmdl",
-              rpId: "127.0.0.1",
-            },
-          })
+        if (tool === "approvals_setSpendLimit" || tool === "approvals_requireApproval") {
+          if (body.org !== organizationId || body.key !== "mara") return writeJson(req, res, 403, {})
+          if (tool === "approvals_setSpendLimit" && typeof body.cents === "number") preferences = { ...preferences, limit: body.cents }
+          else if (body.change === "Routine" && body.required === true) preferences = { ...preferences, needing: [...preferences.needing, "Routine"] }
+          else return writeJson(req, res, 400, {})
+          publish(`org:${organizationId}/approvals/mara`, preferences)
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: {}, after: preferences })
+        }
+        if (tool.startsWith("approvals_")) {
+          const result = approval.handle(tool, body, ask, idem)
+          return writeJson(req, res, result.status, result.reply)
         }
         return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { ok: true } })
       }
@@ -1069,6 +1076,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     domainOrder: () => domainOrder,
     domainProject,
     deletionAsk,
+    waitingWatches: () => waitingWatches,
+    answerQuestion: () => { waitingRows = waitingRows.filter((row) => "ask_id" in row) },
     interruptRestore: () => { rejectNextRestore = true },
     removeMembership: (id: string) => {
       if (id === organizationId) organization = undefined
@@ -1472,6 +1481,11 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   await clickButton("Preview")
   await page.shows(reviewed.host)
   assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), reviewed.previewUrl)
+  act(() => navigate(`/${org}`))
+  await page.shows("Recent project 50")
+  await page.shows("Kayak Rentals")
+  clickLink("Kayak Rentals")
+  await page.lands(`/${org}/${project}/chat`)
   await page.close()
 
   const direct = await mountLoopback("/signin?user_code=KQ7M2298&back=https%3A%2F%2Fother.example&agent=untrusted", { signedIn: false })
@@ -1655,17 +1669,17 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   clearHomeDraft()
   await autoFail.close()
 
-  const failing = await mountLoopback("/tidewater", { signedIn: true, staff: false, failCreateProject: "Project name is required by control" })
+  const failing = await mountLoopback("/tidewater", { checkoutOrg: org, signedIn: true, staff: false, failCreateProject: "Project name is required by control" })
   await failing.shows("Harbor Booking")
   await clickButton("New project")
   const dialogName = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#project-name") ?? assert.fail("no dialog project name"))
   setInput(dialogName, "Todo App")
-  act(() => failing.srv.publish("org:tidewater/billing/", { spent: 4200, cap: 4200, balance: 4200, buildsPaused: true }))
+  act(() => failing.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 4200, balance: 4200, buildsPaused: true }))
   await failing.shows("Paused at the spend cap")
   const create = [...document.querySelectorAll("button")].find((button) => button.textContent === "Create project") ?? assert.fail("no create button")
   assert.isTrue(create.disabled)
   assert.isFalse(failing.srv.toolCalls.some((call) => call.tool === "projects_create"))
-  act(() => failing.srv.publish("org:tidewater/billing/", { spent: 4200, cap: 20000, balance: 4200, buildsPaused: false }))
+  act(() => failing.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 4200, buildsPaused: false }))
   await vi.waitFor(() => assert.isFalse(create.disabled))
   assert.strictEqual(dialogName.value, "Todo App")
   await clickButton("Create project")
@@ -1673,7 +1687,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   assert.notInclude(failing.text(), "Check your limits and try again.")
   await failing.close()
 
-  const authed = await mountLoopback("/tidewater", { signedIn: true, staff: false })
+  const authed = await mountLoopback("/tidewater", { checkoutOrg: org, signedIn: true, staff: false })
   await authed.shows("Harbor Booking")
   const promptInput = document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]') ?? assert.fail("no project prompt")
   setInput(promptInput, "Kayak Rental")
@@ -1682,7 +1696,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const kayakId = String(authed.srv.toolCalls.find((c) => c.tool === "projects_create")?.input.project)
   assert.isDefined(ids.parse("ProjectId", kayakId))
 
-  await authed.lands(`/tidewater/${kayakId}/chat`)
+  await authed.lands(`/${org}/${kayakId}/chat`)
   await authed.shows("Booking deposits")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Merge")))
   assert.isFalse(authed.srv.toolCalls.some((c) => c.tool === "chat_mergeReady"))
@@ -1716,7 +1730,8 @@ it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Run
   act(() => closeDialog.click())
 
   await clickButton("Continue in the cloud")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "handoff_handOff")))
+  await vi.waitFor(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "handoff_handOff")?.input,
+    { org: "tidewater", project: "harbor", thread: "t1", target: "Cloud" }))
   await page.shows("Continuing in the cloud")
 
   act(() => {
@@ -1735,7 +1750,7 @@ it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Run
 }, journeyTimeout)
 
 it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts pinned comment, builder sends to agent, v3 publishes, client approves (spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client")`, async () => {
-  const client = await mountLoopback("/r/harbor-abc", { signedIn: false })
+  const client = await mountLoopback(`/r/${sharedLink}`, { signedIn: false })
   await client.shows("Harbor Booking")
   const nameField = document.querySelector<HTMLInputElement>("#review-name") ?? assert.fail("no review name")
   setInput(nameField, "Ines Ortega")
@@ -1799,7 +1814,7 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   await client.close()
 
   const builder = await mountLoopback("/tidewater/harbor/design", { sharedComments: comments })
-  await builder.shows(`${globalThis.location.origin}/r/harbor-abc`)
+  await builder.shows(`${globalThis.location.origin}/r/${sharedLink}`)
   const pin = document.querySelector<HTMLButtonElement>('button[aria-label="Comment 1"]') ?? assert.fail("no pin 1")
   act(() => pin.click())
   choose(2)
@@ -1812,7 +1827,7 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   builder.srv.reviewState.versions.unshift({ n: 3, minutesAgo: 0, url: `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"3".repeat(40)}/` })
   builder.srv.reviewState.since = { versions: [3], fixed: [1] }
 
-  act(() => navigate("/r/harbor-abc"))
+  act(() => navigate(`/r/${sharedLink}`))
   await builder.shows("What changed since your last visit: v3 · fixed comment 1")
   const clientName = document.querySelector<HTMLInputElement>("#review-name") ?? assert.fail("no review name on revisit")
   setInput(clientName, "Ines Ortega")
@@ -1859,7 +1874,9 @@ it(`Journey 5 — A limit hits: live SSE window fills to 100%, Vendor Terms matr
 }, journeyTimeout)
 
 it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA targets, checklists, TestFlight, hosted device session idle timer, and desktop release (spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
-  const page = await mountLoopback("/tidewater/harbor/ship/ios", { stepUpTools: new Set(["builds_submitForReview", "builds_publishDownload"]) })
+  const page = await mountLoopback("/tidewater/harbor/ship/ios", {
+    stepUpTools: new Set(["builds_submitForReview", "builds_publishDownload"]), interruptFirstBuild: true,
+  })
   const approve = async (tool: string) => {
     const request = await vi.waitFor(() => page.srv.toolCalls.filter((row) => row.tool === tool).at(-1) ?? assert.fail("Missing package approval"))
     assert.isUndefined(request.ask)
@@ -1930,46 +1947,132 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   await clickButton("Stop")
   await vi.waitFor(() => assert.deepStrictEqual(stops().at(-1), { ...project, key: "windows", session: "win-1" }))
 
-  await clickButton("PWA")
-  await clickButton("Make it installable")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_addTarget")))
   page.srv.publish("project:tidewater/harbor/hosting/ship", { paused: false })
-  await page.shows("Shipping is not set up")
+  await clickButton("PWA")
+  await page.shows("Start PWA build")
   await clickButton("Try PWA in browser")
   await vi.waitFor(() => assert.deepStrictEqual(launches().at(-1), { ...project, key: "pwa", target: "WebApp", device: "browser" }))
   page.srv.publish("project:tidewater/harbor/builds/pwa", { platform: "WebApp", added: true, device: "Unavailable", paused: true, idle: 0, keptRecordings: 0 })
   await page.shows("Session unavailable")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try PWA in browser"))
+  const starts = () => page.srv.toolCalls.filter((call) => call.tool === "chat_startThread")
+  assert.isEmpty(starts())
+  saveHomeDraft({ prompt: "Keep this separate draft", attachments: [] })
+  cleanups.push(clearHomeDraft)
+  await clickButton("Start PWA build")
+  await page.shows("Could not confirm the build")
+  const initial = starts()[0] ?? assert.fail("Missing Build thread")
+  const thread = ids.parse("ThreadId", initial.input.thread) ?? assert.fail("Missing fresh thread ID")
+  const clientId = ids.parse("IdemKey", initial.idem) ?? assert.fail("Missing retry key")
+  const prompt = initial.input.prompt
+  assert.isString(prompt)
+  assert.match(String(prompt), /manifest.*icons.*service worker/i)
+  assert.deepStrictEqual(initial.input, { ...project, thread, mode: "build", prompt, message: prompt, attachments: [], clientId })
+  await clickButton("Windows")
+  await clickButton("PWA")
+  await clickButton("Start PWA build")
+  await page.lands(`/tidewater/harbor/chat/${thread}`)
+  assert.deepStrictEqual(starts(), [initial, initial])
+  assert.strictEqual(loadHomeDraft().prompt, "Keep this separate draft")
+  assert.isFalse(page.srv.toolCalls.some((call) => call.tool === "builds_addTarget"))
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 7 — Out and about: notification channels, approval policy, HTTP 403 NeedsBrowser step-up redirect, and WebAuthn passkey ceremony (spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
+it(`Journey 7 — Out and about: notification channels, approval policy, workspace approval link with HTTP 403 NeedsBrowser, and WebAuthn passkey ceremony (spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
   const originalCreds = navigator.credentials
   Object.defineProperty(navigator, "credentials", {
     configurable: true,
     value: { get: fakePasskeyAssertion },
   })
   try {
-    const page = await mountLoopback("/account/notifications", { stepUpTools: new Set(["approvals_setSpendLimit"]) })
-    await page.shows("K7M-4QD")
+    const org = ids.make("OrgId")
+    const link = `/approve/${pendingApproval}?org=${org}`
+    const guest = await mountLoopback(link, { checkoutOrg: org, signedIn: false })
+    const email = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
+    setInput(email, "mara@tidewater.example")
+    await clickButton("Email me a link")
+    await clickButton("Back")
+    await clickButton("GitHub")
+    await guest.shows("Spending cap increase")
+    assert.deepStrictEqual(guest.srv.signInReturns, [link, link])
+    assert.strictEqual(guest.here(), link)
+    await clickButton("Continue to approval")
+    await guest.shows("Approve with passkey")
+    act(() => guest.srv.publish(`org:${org}/approvals/${pendingApproval}`, {
+      kind: "Approval", raisedBy: "Person", bySelf: false, change: "CapRaise", cents: 2000, status: "Refused",
+    }))
+    await guest.shows("Already declined")
+    assert.notInclude(guest.text(), "Approve with passkey")
+    assert.notInclude(guest.text(), "Decline")
+    assert.lengthOf(guest.srv.toolCalls.filter(({ tool }) => tool === "approvals_presentPasskey"), 1)
+    await guest.close()
+
+    const page = await mountLoopback("/account/notifications", { checkoutOrg: org, workspaceApproval: true })
+    await page.shows("Paired channels")
+    await page.shows("Email")
     await clickButton("Approvals")
     await page.shows("Production deploys")
-
+    const threshold = () => document.querySelector<HTMLInputElement>("#prefs-spend") ?? assert.fail("missing threshold")
+    setInput(threshold(), "3.755")
+    await page.shows("up to two decimal places")
+    assert.isFalse(page.srv.toolCalls.some(({ tool }) => tool === "approvals_setSpendLimit"))
+    setInput(threshold(), "3.75")
     await clickButton("Save")
-    await vi.waitFor(() => assert.deepStrictEqual(page.stepUps, ["/approve/ask-cap"]))
-    await page.lands("/approve/ask-cap")
-    await page.shows("Raise the Fieldnotes cap from $5 to $20")
-    await page.shows("Priya Raman")
+    await page.shows("Threshold saved.")
+    setInput(threshold(), "17.50")
+    const routine = () => document.querySelector<HTMLButtonElement>("#prefs-rest") ?? assert.fail("missing routine work switch")
+    act(() => routine().click())
+    await vi.waitFor(() => assert.strictEqual(routine().getAttribute("aria-checked"), "true"))
+    await page.shows("Routine work preference saved.")
+    assert.strictEqual(threshold().value, "17.50")
+    assert.notInclude(page.text(), "Threshold saved.")
+    await clickButton("Notifications")
+    await clickButton("Approvals")
+    await vi.waitFor(() => assert.strictEqual(threshold().value, "3.75"))
+    assert.strictEqual(routine().getAttribute("aria-checked"), "true")
+    assert.deepStrictEqual(page.srv.toolCalls.filter(({ tool }) => tool.startsWith("approvals_")).map(({ input }) => input), [
+      { org, key: "mara", cents: 375 }, { org, key: "mara", change: "Routine", required: true },
+    ])
+    act(() => navigate("/tidewater"))
+    await page.shows("Review spending cap increase")
+    await page.shows("Approve deposit refund grace period")
+    await vi.waitFor(() => assert.strictEqual(page.srv.waitingWatches(), 1))
+    page.srv.answerQuestion()
+    act(() => { window.dispatchEvent(new Event("pageshow")) })
+    await vi.waitFor(() => assert.notInclude(page.text(), "Approve deposit refund grace period"))
+    assert.strictEqual(page.srv.waitingWatches(), 1)
+    clickLink("Review spending cap increase")
+    await page.lands(`/approve/${pendingApproval}?org=${org}`)
+    await page.shows("Spending cap increase")
+    await page.shows("A workspace member")
     await page.shows("$20.00")
     await page.shows("Hard to undo")
-
+    await clickButton("Continue to approval")
+    await page.shows("Approve with passkey")
+    assert.notInclude(page.text(), "Approved. You can close this page.")
     await clickButton("Approve with passkey")
-    await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "approvals_approve")))
     await page.shows("Approved. You can close this page.")
-
-    act(() => navigate("/approve/expired-ask"))
+    const requests = page.srv.toolCalls.filter(({ tool }) => tool === "approvals_presentPasskey")
+    const action = { org, key: pendingApproval, change: "CapRaise", cents: 2000, approve: true }
+    assert.deepStrictEqual(requests.map(({ input }) => input), [action, action])
+    assert.strictEqual(requests[0]?.idem, requests[1]?.idem)
+    assert.isUndefined(requests[0]?.ask)
+    assert.isString(requests[1]?.ask)
+    assert.deepStrictEqual(page.stepUps, [])
+    act(() => navigate(`/approve/${expired}?org=${org}`))
     await page.shows("This ask has expired")
     await page.close()
+
+    const payer = await mountLoopback("/tidewater/billing", { checkoutOrg: org, role: "Billing", workspaceApproval: true })
+    const bell = await vi.waitFor(() => document.querySelector<HTMLButtonElement>('button[aria-label="1 waiting on you"]') ?? assert.fail("no Billing bell"))
+    act(() => bell.click())
+    await payer.shows("Review spending cap increase")
+    assert.notInclude(payer.text(), "Approve deposit refund grace period")
+    clickLink("Review spending cap increase")
+    await payer.shows("Spending cap increase")
+    await clickButton("Decline")
+    await payer.shows("Already declined")
+    await payer.close()
   } finally {
     Object.defineProperty(navigator, "credentials", { configurable: true, value: originalCreds })
   }
@@ -2600,7 +2703,7 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey and wait for publication, rollback, custom domain, and write-only secrets (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
+it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey and wait for publication, rollback, custom domain, and environment secret names (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
   const path = "/tidewater/harbor/ship/web"
   const sha = "b".repeat(40)
   const imported = await mountLoopback(`${path}?revision=${sha}`, { publishRelease: true })
@@ -2619,7 +2722,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
 
   const threadId = ids.make("ThreadId")
   const previewUrl = `https://tenant.slop.tech/_slop/preview/${"d".repeat(64)}/${sha}/`
-  const page = await mountLoopback(`${path}?thread=invalid&revision=${sha}`, { publishRelease: true })
+  const page = await mountLoopback(`${path}?thread=invalid&revision=${sha}`, { publishRelease: true, stepUpTools: new Set(["hosting_setProductionSecret"]) })
   await page.shows("harbor.slop.example")
   await page.shows("Review current release")
   assert.notInclude(page.text(), "Request production approval")
@@ -2720,16 +2823,22 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   ])
   for (const call of page.srv.toolCalls.filter(({ tool }) => tool === "hosting_readHosting")) assert.deepStrictEqual(call.input, scope)
 
+  act(() => page.srv.publish("project:tidewater/harbor/hosting/", { pushed: 13, production: 12, paused: false, stopped: false,
+    productionSecrets: ["STRIPE_SECRET_KEY"], previewSecrets: [] }))
   act(() => navigate("/tidewater/harbor/settings/secrets"))
   await page.shows("STRIPE_SECRET_KEY")
   const nameInput = document.querySelector<HTMLInputElement>("#secret-name") ?? assert.fail("no secret name")
-  const valInput = document.querySelector<HTMLInputElement>("#secret-value") ?? assert.fail("no secret value")
+  assert.isNull(document.querySelector("#secret-value"))
   setInput(nameInput, "STRIPE_WEBHOOK_SECRET")
-  setInput(valInput, "whsec_never_shown_in_dom")
-  await clickButton("Save secret")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "hosting_setProductionSecret")))
-  await page.shows("STRIPE_WEBHOOK_SECRET")
-  assert.notInclude(page.text(), "whsec_never_shown_in_dom")
+  await clickButton("Declare secret name")
+  await clickButton("Save with passkey")
+  await vi.waitFor(() => assert.include(document.querySelector('table[aria-label="Environment secrets"] tbody')?.textContent ?? "", "STRIPE_WEBHOOK_SECRET"))
+  const writes = page.srv.toolCalls.filter(({ tool }) => tool === "hosting_setProductionSecret")
+  const declaration = { org: "tidewater", project: "harbor", name: "STRIPE_WEBHOOK_SECRET", value: "" }
+  assert.deepStrictEqual(writes.map(({ input }) => input), [declaration, declaration])
+  assert.strictEqual(writes[0]?.idem, writes[1]?.idem)
+  assert.isUndefined(writes[0]?.ask)
+  assert.isString(writes[1]?.ask)
   await page.close()
 }, journeyTimeout)
 

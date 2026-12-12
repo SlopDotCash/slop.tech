@@ -78,7 +78,7 @@ function Quote({ where, offer, idem, blocked, onCancel }: {
     setError(undefined)
     try {
       if (step.kind === "enroll") {
-        const enrolled = await attempt(where.runtime, registerPasskey())
+        const enrolled = await attempt(where.runtime, registerPasskey(where.viewer.id))
         if (enrolled.kind === "ok") setStep({ kind: "passkey", ask: step.ask })
         else setError("Could not add a passkey. Try again.")
         return
@@ -97,7 +97,7 @@ function Quote({ where, offer, idem, blocked, onCancel }: {
       if (reply?.kind === "refused") {
         if (reply.why.kind === "NeedsBrowser") {
           const ask = releaseAsk(reply.why.url)
-          const held = await attempt(where.runtime, hasPasskey())
+          const held = await attempt(where.runtime, hasPasskey(where.viewer.id))
           if (ask && held.kind === "ok") {
             setStep({ kind: held.value ? "passkey" : "enroll", ask })
             return

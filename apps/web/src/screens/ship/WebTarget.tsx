@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"
+// spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/builds/index.md, "Story: Build for every screen"
 import {
   Alert,
   Badge,
@@ -21,13 +21,17 @@ import {
   TableHeader,
   TableRow,
 } from "@repo/ui"
+import type { ProjectId } from "@vc/kit"
 import { useState } from "react"
+import { beginPwaBuild, finishLaunch } from "../../drafts.vibe"
 import { normalizePreviewUrl } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
+import { navigate } from "../../location.ts"
 import { agoText, usd } from "../../money.ts"
-import { replyFailureMessage } from "../../projects.ts"
+import { confirmedRefusal, replyFailureMessage } from "../../projects.ts"
 import { attempt } from "../../run.ts"
-import type { Where } from "../../shell/where.ts"
+import { to, type Where } from "../../shell/where.ts"
+import { buildSendInput } from "../chat/chatFrames.ts"
 import { DomainRegistration } from "./DomainRegistration.tsx"
 import { callTool } from "../../transport.vibe"
 import { type ShipAct, stateVariant, type WebFrame } from "./frames.ts"
@@ -326,19 +330,44 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
   )
 }
 
-export function PwaTarget({ pwa, act, canBuild }: { readonly pwa: { readonly installable: boolean; readonly manifestUrl: string }; readonly act: ShipAct; readonly canBuild: boolean }) {
+const pwaPrompt = "Make this web app installable while preserving its design. Add or verify the linked web app manifest, app icons and a service worker with an offline fallback. Cache only public static assets. Keep service worker registration out of shared previews. Test installation and offline behavior, and report anything you could not verify. Leave the changes for review without publishing."
+
+export function PwaTarget({ where, project, canBuild }: { readonly where: Where; readonly project: ProjectId; readonly canBuild: boolean }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const start = async (button: HTMLButtonElement) => {
+    if (!canBuild || busy) return
+    setBusy(true)
+    setError(undefined)
+    const from = window.location.href
+    const current = () => button.isConnected && window.location.href === from
+    const intent = await attempt(where.runtime, beginPwaBuild(where.viewer.id, where.org, project, pwaPrompt))
+    if (intent.kind === "failed") {
+      setError(intent.error ?? "Could not prepare the build. Try again.")
+      setBusy(false)
+      return
+    }
+    const { thread, clientId, key, saved } = intent.value
+    const input = buildSendInput("chat_startThread", where.org, project, thread, "build", pwaPrompt, [], clientId)
+    const outcome = await attempt(where.runtime, callTool("chat_startThread", input, clientId))
+    const accepted = outcome.kind === "ok" && outcome.value.kind === "done"
+    if ((accepted && current()) || confirmedRefusal(outcome)) await attempt(where.runtime, finishLaunch(key, saved))
+    setBusy(false)
+    if (!accepted) {
+      const retry = "Could not confirm the build. Try again to check the same thread."
+      setError(replyFailureMessage(outcome, retry) ?? retry)
+    } else if (current()) {
+      navigate(to.chat(where.org, project, thread), { kept: { sentTurn: { text: pwaPrompt, attachments: [] } } })
+    }
+  }
   return (
     <Card className="gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <CardTitle>Installable web app</CardTitle>
-        <Badge variant={pwa.installable ? "success" : "neutral"} dot>{pwa.installable ? "Installable" : "Not installable yet"}</Badge>
-      </div>
-      <span className="font-mono text-xs text-muted-foreground">{pwa.manifestUrl}</span>
-      {!pwa.installable && canBuild ? (
-        <div>
-          <Button disabled={act.busy} onClick={() => void act.run("builds_addTarget", { target: "pwa" }, "Adding a manifest and service worker")}>Make it installable</Button>
-        </div>
-      ) : null}
+      <CardTitle>Installable web app</CardTitle>
+      <p className="text-sm">Start a new Build thread to add or check the manifest, app icons and offline support. Review the changes in Chat, then merge and publish them at your existing web address.</p>
+      {error ? <Alert variant="destructive">{error}</Alert> : null}
+      {canBuild ? (
+        <Button className="self-start" disabled={busy} loading={busy} onClick={(event) => void start(event.currentTarget)}>Start PWA build</Button>
+      ) : <p className="text-sm text-muted-foreground">Build access is required to start a thread.</p>}
     </Card>
   )
 }

@@ -1,4 +1,5 @@
-export { approvals, askMachine, ActOwnInput, PresentPasskeyInput } from "./area.vibe";
+export { approvals, approvalPermission, askMachine, mayReviewApproval, ActOwnInput, PresentPasskeyInput } from "./area.vibe";
+export { expiry as approvalExpiryHours, parseState as parseAsk } from "../gen/approvals.effect.vibe";
 export type { Actor, Ask, Change, Channel, Event, Kind } from "./area.vibe";
 export {
   NotifyProvider,

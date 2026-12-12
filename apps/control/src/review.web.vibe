@@ -47,6 +47,33 @@ const Published = Schema.Struct({ previews: Schema.Array(Schema.Struct({
 const visitorTools = new Set(["review_openLink", "review_joinReview", "review_addEmail", "review_comment", "review_reply",
   "review_approve", "review_wantChanges", "review_changeVerdict"])
 const shareTools = new Set(["review_share", "review_stopSharing", "review_setExpiry", "review_clearExpiry"])
+
+function shareInput(tool: string, raw: unknown) {
+  const request = Option.getOrUndefined(Schema.decodeUnknownOption(ShareRequest)(raw, { onExcessProperty: "error" }))
+  const org = ids.parse("OrgId", request?.org)
+  const project = ids.parse("ProjectId", request?.project)
+  if (!request || !org || !project) return { kind: "builder", valid: false, body: undefined } as const
+  const valid = tool === "review_share" ? !!request.threadId && !!request.sha : !!request.link
+  return { kind: "builder", valid, body: { ...request, org, project } } as const
+}
+
+export function reviewWebInput(tool: string, raw: unknown) {
+  if (shareTools.has(tool)) return shareInput(tool, raw)
+  if (!visitorTools.has(tool)) return undefined
+  const body = Option.getOrUndefined(Schema.decodeUnknownOption(GuestRequest)(raw, { onExcessProperty: "error" }))
+  const rejected = { kind: "visitor", valid: false } as const
+  if (!body) return rejected
+  const { email, verdict, version, x, y, comment } = body
+  const name = body.name?.trim()
+  const text = body.text?.trim()
+  if ((tool === "review_joinReview" && !name) || (tool === "review_addEmail" && !email) ||
+      (tool === "review_comment" && (!text || !version || x === undefined || y === undefined)) ||
+      (tool === "review_reply" && (!text || !comment)) ||
+      (tool === "review_approve" && verdict !== "approved") || (tool === "review_wantChanges" && verdict !== "changes") ||
+      (tool === "review_changeVerdict" && !verdict)) return rejected
+  return { kind: "visitor", valid: true, body: { ...body, name, text } } as const
+}
+
 const respond = (status: number, value?: unknown, cookie?: string) => HttpServerResponse.jsonUnsafe(
   status === 200 ? { kind: "done", value, seq: 0 } : { kind: "refused", why: { kind: "Rejected", event: status >= 500 ? "reviewUnavailable" : "review" } },
   { status, headers: {
@@ -68,13 +95,12 @@ effect function currentProject(cells: Cells.Shape, cell: Project) {
 }
 
 effect function forBuilder(
-  db: D1DatabaseLike, host: PreviewHost, tool: string, raw: unknown, evidence: Evidence | undefined, header: string,
+  db: D1DatabaseLike, host: PreviewHost, tool: string, input: ReturnType<typeof shareInput>, evidence: Evidence | undefined, header: string,
 ) {
   if (evidence?.kind !== "session") return respond(403)
-  const request = Option.getOrUndefined(Schema.decodeUnknownOption(ShareRequest)(raw, { onExcessProperty: "error" }))
-  const org = ids.parse("OrgId", request?.org)
-  const project = ids.parse("ProjectId", request?.project)
-  if (!request || !org || !project) return respond(400)
+  const request = input.body
+  if (!request) return respond(400)
+  const { org, project } = request
   const cell = { kind: "project" as const, org, project }
   const owner = Option.getOrUndefined(try Effect.option(acting(evidence, cell, "write", tool)))
   if (!owner || !permits(owner, "Build")) return respond(403)
@@ -82,6 +108,7 @@ effect function forBuilder(
   let checked: { readonly registration: string; readonly sha: string; readonly threadId: string } | undefined
   if (tool === "review_share") {
     if (!(try currentProject(cells, cell))) return respond(403)
+    if (!input.valid) return respond(409)
     const frame = try cells.read(cell, "hosting", "" as InstanceKey, owner)
     const row = Option.getOrUndefined(Schema.decodeUnknownOption(Published)(frame?.rows?.[0]))
     const preview = row?.previews.find((p) => p.state === "Live" && p.threadId === request.threadId && p.sha === request.sha)
@@ -89,8 +116,7 @@ effect function forBuilder(
     const receipt = /^https:\/\/(tenant(?:-stage)?\.slop\.tech)\/_slop\/preview\/([a-f0-9]{32})[a-f0-9]{32}\/([a-f0-9]{40})\/$/.exec(preview.previewUrl)
     if (receipt?.[1] !== host || !receipt[2] || receipt[3] !== preview.sha) return respond(409)
     checked = { registration: receipt[2], sha: preview.sha, threadId: preview.threadId }
-  }
-  if (tool !== "review_share" && !request.link) return respond(400)
+  } else if (!input.valid) return respond(400)
   if (tool === "review_stopSharing") {
     const frame = try cells.read(cell, "review", "review" as InstanceKey, owner)
     const board = Schema.Struct({ share: Schema.Struct({ link: Schema.String, on: Schema.Boolean }) })
@@ -120,18 +146,9 @@ effect function forBuilder(
 }
 
 effect function forVisitor(
-  db: D1DatabaseLike, host: PreviewHost, tool: string, raw: unknown, evidence: Evidence | undefined, header: string, cookies: string | undefined,
+  db: D1DatabaseLike, host: PreviewHost, tool: string, body: typeof GuestRequest.Type, evidence: Evidence | undefined, header: string, cookies: string | undefined,
 ) {
-  const body = Option.getOrUndefined(Schema.decodeUnknownOption(GuestRequest)(raw, { onExcessProperty: "error" }))
-  if (!body) return respond(400)
-  const { link, email, verdict, version, x, y, comment } = body
-  const name = body.name?.trim()
-  const text = body.text?.trim()
-  if ((tool === "review_joinReview" && !name) || (tool === "review_addEmail" && !email) ||
-      (tool === "review_comment" && (!text || !version || x === undefined || y === undefined)) ||
-      (tool === "review_reply" && (!text || !comment)) ||
-      (tool === "review_approve" && verdict !== "approved") || (tool === "review_wantChanges" && verdict !== "changes") ||
-      (tool === "review_changeVerdict" && !verdict)) return respond(400)
+  const { link, name, text, email, verdict, version, x, y, comment } = body
   const held = cookieValue(cookies, visitorCookie)
   const browser = held && token.test(held) ? held : undefined
   if (!browser && tool !== "review_openLink") return respond(403)
@@ -187,7 +204,9 @@ export effect function reviewRequest(
   if (request.headers.origin !== origin) return respond(403)
   const host = origin === "https://slop.tech" ? "tenant.slop.tech" : origin === "https://staging.slop.tech" ? "tenant-stage.slop.tech" : undefined
   if (!host) return respond(403)
-  if (visitorTools.has(tool)) return try forVisitor(db, host, tool, raw, evidence, header, request.headers.cookie)
-  if (shareTools.has(tool)) return try forBuilder(db, host, tool, raw, evidence, header)
-  return undefined
+  const input = reviewWebInput(tool, raw)
+  if (!input) return undefined
+  if (input.kind === "builder") return try forBuilder(db, host, tool, input, evidence, header)
+  if (!input.valid) return respond(400)
+  return try forVisitor(db, host, tool, input.body, evidence, header, request.headers.cookie)
 }

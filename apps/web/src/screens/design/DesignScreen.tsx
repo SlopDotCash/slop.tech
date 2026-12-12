@@ -59,7 +59,6 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   const live = useFrame(where.runtime, canBuild && projectId ? designOf(where.org, projectId) : undefined, "missing")
   const frame = valueOf(live)
   const hosting = useFrame(where.runtime, canBuild && projectId ? hostingOf(where.org, projectId) : undefined, "missing")
-  const [previewPick, setPreviewPick] = useState<string | undefined>(undefined)
   const [selected, setSelected] = useState<number | undefined>(undefined)
   const [busy, setBusy] = useState(false)
 
@@ -73,7 +72,12 @@ export function DesignScreen({ where }: { readonly where: Where }) {
     return row.state === "Live" && row.threadId && row.sha && url ? [{ ...row, url, sha: row.sha, threadId: row.threadId }] : []
   }).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)) : []
   if (!frame || (!frame.share.on && !previews.length)) return <ChatScreen where={where} />
-  const work = (view: "edit" | "review") => to.spine(where.org, projectId, "design", thread, { ...focus, view })
+  const work = (view: "edit" | "review", target?: (typeof previews)[number]) =>
+    to.spine(where.org, projectId, "design", target?.threadId ?? thread, {
+      ...(!target || target.threadId === thread ? focus : {}),
+      revision: target?.sha ?? focus.revision,
+      view,
+    })
   const editing = where.route.query.get("view") === "edit" || (!where.route.query.has("view") && (thread || focus.section || focus.revision))
   if (editing) return (
     <>
@@ -86,7 +90,11 @@ export function DesignScreen({ where }: { readonly where: Where }) {
 
   const shareOn = frame.share.on
   const preview = shareOn ? previews.find((p) => p.threadId === frame.share.threadId && p.sha === frame.share.sha)
-    : previews.find((p) => p.threadId === (previewPick ?? thread)) ?? previews[0]
+    : previews.find((p) => p.threadId === thread) ?? previews[0]
+  const selectPreview = (id: string) => {
+    const next = previews.find((p) => p.threadId === id)
+    if (next && !shareOn) navigate(work("review", next))
+  }
   const link = shareOn && frame.share.link ? `${globalThis.location.origin}/r/${frame.share.link}` : ""
   const newRevision = !shareOn && preview && frame.share.version === frame.version && frame.share.sha && frame.share.sha !== preview.sha
   const version = preview && { n: newRevision ? frame.version + 1 : frame.version, url: preview.url }
@@ -116,11 +124,11 @@ export function DesignScreen({ where }: { readonly where: Where }) {
       <section aria-label="Prototype" className="flex min-w-0 flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Link to={work("edit")} className="text-sm font-medium">Edit with Chat</Link>
+            <Link to={work("edit", preview)} className="text-sm font-medium">Edit with Chat</Link>
             {version ? (
               <>
                 <Label htmlFor="design-version">Version {version.n}</Label>
-                <Select id="design-version" value={preview?.threadId} onValueChange={setPreviewPick} disabled={shareOn || previews.length < 2} className="w-32">
+                <Select id="design-version" value={preview?.threadId} onValueChange={selectPreview} disabled={shareOn || previews.length < 2} className="w-32">
                   {previews.map((p) => <SelectOption key={p.threadId} value={p.threadId}>{p.sha.slice(0, 8)}</SelectOption>)}
                 </Select>
                 {preview?.updatedAt ? (

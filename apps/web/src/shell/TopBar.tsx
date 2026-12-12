@@ -20,7 +20,7 @@ interface TopBarProps {
   readonly meter: MeterFrame | undefined
   readonly waiting: Frame<WaitingFrame>
   readonly openRunning: () => void
-  readonly openBell: () => void
+  readonly openBell: (() => void) | undefined
 }
 
 function BuildSignal({ where }: { readonly where: Where }) {
@@ -51,7 +51,7 @@ function Right({ where, meter, waiting, openBell, extra }: Pick<TopBarProps, "wh
       <ConnectionIndicator />
       {extra}
       {meter && may(where.orgFrame?.role, "billing") ? <MeterAmount meter={meter} inRail={where.route.shell !== "project"} to={to.orgPlace(where.org, "billing")} /> : null}
-      {may(where.orgFrame?.role, "build") ? <Button variant="ghost" size="icon" aria-label={words} title={words} onClick={openBell} className="relative gap-0.5">
+      {openBell ? <Button variant="ghost" size="icon" aria-label={words} title={words} onClick={openBell} className="relative gap-0.5">
         <Icon name="bell" />
         {count ? <span className="text-xs text-warn tabular-nums">{count}</span> : null}
         {waiting.kind === "failed" ? <span aria-hidden className="text-xs text-destructive">!</span> : null}

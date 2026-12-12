@@ -56,7 +56,6 @@ const WebSchema = Schema.Struct({
 
 export const ShipFrameSchema = Schema.Struct({
   web: WebSchema,
-  pwa: Schema.Struct({ installable: Schema.Boolean, manifestUrl: Schema.String }),
 })
 
 export type WebFrame = Schema.Schema.Type<typeof WebSchema>

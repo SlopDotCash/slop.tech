@@ -101,7 +101,7 @@ function Distribution({ info, where, id, project }: { info: Target; where: Where
     setBusy(true)
     const idem = prior?.idem ?? ids.make("IdemKey")
     if (prior?.enroll) {
-      const enrolled = await attempt(where.runtime, registerPasskey())
+      const enrolled = await attempt(where.runtime, registerPasskey(where.viewer.id))
       if (enrolled.kind === "ok") setPending({ ...prior, enroll: false })
       else toast({ title: "Could not register a passkey", variant: "danger" })
       setBusy(false)
@@ -123,7 +123,7 @@ function Distribution({ info, where, id, project }: { info: Target; where: Where
       toast({ title: track ? "Store submission requested" : "Publishing download", variant: "success" })
     } else if (response.kind === "ok" && response.value.kind === "refused" && response.value.why.kind === "NeedsBrowser") {
       const ask = releaseAsk(response.value.why.url)
-      const held = await attempt(where.runtime, hasPasskey())
+      const held = await attempt(where.runtime, hasPasskey(where.viewer.id))
       if (ask && held.kind === "ok") setPending({ file, track, ask, idem, enroll: !held.value })
       else toast({ title: "Could not start passkey approval", variant: "danger" })
     } else toast({ title: "Release unavailable. Refresh to review the latest build.", variant: "danger" })

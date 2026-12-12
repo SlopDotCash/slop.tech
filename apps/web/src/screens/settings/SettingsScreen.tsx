@@ -30,28 +30,37 @@ import {
   TabsTrigger,
   useToast,
 } from "@repo/ui"
-import { ids, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
+import { type AskId, cellName, type IdemKey, ids, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { type Watch, watched } from "../../frames.vibe"
+import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { agoText, usd } from "../../money.ts"
+import { usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
+import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { may } from "../../shell/may.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
+import { releaseAsk } from "../ship/release.vibe"
 import { SourceHistoryPanel } from "./SourceHistoryPanel.tsx"
 
-const EnvName = Schema.Literals(["Production", "Previews", "Both"])
-type EnvScope = Schema.Schema.Type<typeof EnvName>
-
-const SecretEntrySchema = Schema.Struct({
-  name: Schema.String,
-  env: EnvName,
-  setMinutesAgo: Schema.Number,
+const SecretNames = Schema.Struct({
+  productionSecrets: Schema.Array(Schema.String),
+  previewSecrets: Schema.Array(Schema.String),
 })
+const recorded = Schema.is(Schema.Struct({ name: Schema.String, environment: Schema.Literals(["production", "preview"]), declared: Schema.Literal(true) }))
+const removed = Schema.is(Schema.Struct({ name: Schema.String, place: Schema.Literals(["InProduction", "InPreview", "InBoth"]), removed: Schema.Literal(true) }))
+const environments = {
+  Production: { tool: "hosting_setProductionSecret", environment: "production", place: "InProduction" },
+  Preview: { tool: "hosting_setPreviewSecret", environment: "preview", place: "InPreview" },
+} as const
+
+type Environment = keyof typeof environments
+type SecretAction = { readonly name: string; readonly env: Environment; readonly kind: "set" | "remove"; readonly idem: IdemKey }
+type SecretStep = SecretAction & ({ readonly stage: "request" } | { readonly stage: "enroll" | "passkey"; readonly ask: AskId })
 
 const ContainerSchema = Schema.Struct({
   id: Schema.String,
@@ -74,17 +83,13 @@ const SettingsFrameSchema = Schema.Struct({
   name: Schema.String,
   provisioned: Schema.Int,
   mirrored: Schema.Boolean,
-  autoMerge: Schema.optional(Schema.Boolean),
-  maxParallel: Schema.optional(Schema.Number),
   cloneUrl: Schema.optional(Schema.String),
   githubRepo: Schema.optional(Schema.String),
   cacheHitPercent: Schema.optional(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }))),
-  secrets: Schema.optional(Schema.Array(SecretEntrySchema)),
   containers: Schema.optional(Schema.Array(ContainerSchema)),
   sweeps: Schema.optional(Schema.Array(SweepSchema)),
 })
 
-type SecretRow = Schema.Schema.Type<typeof SecretEntrySchema>
 type ContainerRow = Schema.Schema.Type<typeof ContainerSchema>
 type SweepRow = Schema.Schema.Type<typeof SweepSchema>
 type SettingsFrame = Schema.Schema.Type<typeof SettingsFrameSchema>
@@ -98,51 +103,101 @@ const settingsOf = (org: OrgId, project: ProjectId): Watch<SettingsFrame> => ({
 
 const validSections = new Set(["general", "secrets", "machines", "code", "delete"])
 
-const parseEnvScope = (raw: string): EnvScope =>
-  raw === "Previews" ? "Previews" : raw === "Both" ? "Both" : "Production"
+function SecretsSection({ where, project }: { readonly where: Where; readonly project: ProjectId }) {
+  const cell = { kind: "project", org: where.org, project } as const
+  const frame = useLive(where.runtime, `secret-names/${cellName(cell)}`, () =>
+    watched({ schema: SecretNames, cell, area: "hosting", key: "" as InstanceKey }))
+  if (frame.kind === "waiting") return <p role="status">Loading secret names…</p>
+  if (frame.kind === "failed") return <Alert variant="warn">Could not load secret names. Reload to try again.</Alert>
+  return <SecretEditor where={where} project={project} names={frame.value} />
+}
 
-function SecretsSection({
-  entries,
-  canManage,
-  busy,
-  onSave,
-  onRequestRemove,
-}: {
-  readonly entries: ReadonlyArray<SecretRow>
-  readonly canManage: boolean
-  readonly busy: boolean
-  readonly onSave: (name: string, value: string, env: EnvScope) => Promise<boolean>
-  readonly onRequestRemove: (row: SecretRow) => void
-}) {
-  const [name, setName] = useState("")
-  const [val, setVal] = useState("")
-  const [env, setEnv] = useState<EnvScope>("Production")
+function SecretEditor({ where, project, names }: { readonly where: Where; readonly project: ProjectId; readonly names: typeof SecretNames.Type }) {
+  const { toast } = useToast()
+  const [step, setStep] = useState<SecretStep>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const entries = [
+    ...names.productionSecrets.map((name) => ({ name, env: "Production" as const })),
+    ...names.previewSecrets.map((name) => ({ name, env: "Preview" as const })),
+  ]
+
+  const clear = () => {
+    setStep(undefined)
+    setError(undefined)
+  }
+
+  const submit = async (action: SecretStep, element: HTMLElement) => {
+    if (busy) return
+    setBusy(true)
+    setError(undefined)
+    setStep(action)
+    try {
+      if (action.stage === "enroll") {
+        const enrolled = await attempt(where.runtime, registerPasskey(where.viewer.id))
+        if (enrolled.kind === "ok") setStep({ ...action, stage: "passkey" })
+        else setError("Could not add your passkey. Try again.")
+        return
+      }
+      if (action.stage === "passkey") {
+        const verified = await attempt(where.runtime, verifyStepUp({ ask: action.ask, person: where.viewer.id }))
+        if (verified.kind === "failed") return setError("Passkey verification failed. Try again.")
+      }
+      if (!element.isConnected) return
+      const { name, env, kind, idem } = action
+      const { tool, environment, place } = environments[env]
+      const input = { org: where.org, project, name }
+      const outcome = await attempt(where.runtime, callTool(kind === "set" ? tool : "hosting_removeSecret",
+        kind === "set" ? { ...input, value: "" } : { ...input, place }, idem,
+        action.stage === "passkey" ? { kind: "approved", ask: action.ask } : { kind: "inline" }))
+      if (!element.isConnected) return
+      const reply = outcome.kind === "ok" ? outcome.value : undefined
+      if (reply?.kind === "refused" && reply.why.kind === "NeedsBrowser" && typeof reply.why.url === "string") {
+        const ask = releaseAsk(reply.why.url)
+        const cell = cellName({ kind: "project", org: where.org, project })
+        if (ask && reply.why.url === `/approve/${ask}?${new URLSearchParams({ cell }).toString()}`) {
+          const held = await attempt(where.runtime, hasPasskey(where.viewer.id))
+          if (held.kind === "ok") {
+            setStep({ ...action, stage: held.value ? "passkey" : "enroll", ask })
+            return
+          }
+        }
+      }
+      if (action.stage === "passkey" && reply?.kind === "done" && Number.isSafeInteger(reply.seq) && reply.seq > 0) {
+        const receipt = reply.value
+        if (kind === "set" ? recorded(receipt) && receipt.name === name && receipt.environment === environment
+          : removed(receipt) && receipt.name === name && receipt.place === place) {
+          clear()
+          toast({ title: `${kind === "set" ? "Recorded" : "Removed"} secret name · ${env}`, variant: "success" })
+          return
+        }
+      }
+      setError("Could not confirm the secret change. Check the names before trying again.")
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <div className="flex flex-col gap-4 pt-2">
+      <Alert variant="info">Slop records the names each environment needs. Adding or removing a name leaves deployed Workers unchanged.</Alert>
       <Card className="p-0">
-        {entries.length === 0 ? (
-          <EmptyState title="No secrets configured yet" />
-        ) : (
+        {entries.length === 0 ? <EmptyState title="No secret names recorded" /> : (
           <Table aria-label="Environment secrets">
             <TableHeader>
               <TableRow>
                 <TableHead>Name</TableHead>
                 <TableHead>Environment</TableHead>
-                <TableHead>Updated</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {entries.map((item) => (
-                <TableRow key={`${item.name}-${item.env}`}>
-                  <TableCell className="font-mono text-xs">{item.name}</TableCell>
-                  <TableCell><Badge variant="neutral">{item.env}</Badge></TableCell>
-                  <TableCell className="text-muted-foreground">{agoText(item.setMinutesAgo)} ago</TableCell>
+              {entries.map((entry) => (
+                <TableRow key={`${entry.env}/${entry.name}`}>
+                  <TableCell className="font-mono text-xs">{entry.name}</TableCell>
+                  <TableCell><Badge variant="neutral">{entry.env}</Badge></TableCell>
                   <TableCell className="text-right">
-                    {canManage ? (
-                      <Button size="sm" variant="ghost" onClick={() => onRequestRemove(item)}>Remove</Button>
-                    ) : null}
+                    <Button size="sm" variant="ghost" disabled={!!step} onClick={() => setStep({ ...entry, kind: "remove", stage: "request", idem: ids.make("IdemKey") })}>Remove</Button>
                   </TableCell>
                 </TableRow>
               ))}
@@ -150,45 +205,57 @@ function SecretsSection({
           </Table>
         )}
       </Card>
-      {canManage ? (
-        <Card>
-          <CardTitle>Add secret (write-only)</CardTitle>
-          <form
-            className="grid grid-cols-1 gap-3 sm:grid-cols-3"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void onSave(name, val, env).then((ok) => {
-                if (ok) {
-                  setName("")
-                  setVal("")
-                }
-              })
-            }}
-          >
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="secret-name">Name</Label>
-              <Input id="secret-name" placeholder="STRIPE_SECRET_KEY" value={name} onChange={(e) => setName(e.target.value)} className="font-mono" />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="secret-value">Value</Label>
-              <Input id="secret-value" type="password" value={val} onChange={(e) => setVal(e.target.value)} className="font-mono" />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="secret-env">Environment</Label>
-              <Select id="secret-env" value={env} onValueChange={(v) => setEnv(parseEnvScope(v))}>
-                <SelectOption value="Production">Production</SelectOption>
-                <SelectOption value="Previews">Previews</SelectOption>
-                <SelectOption value="Both">Both</SelectOption>
-              </Select>
-            </div>
-            <div className="sm:col-span-3">
-              <Button type="submit" disabled={busy} loading={busy}>Save secret</Button>
-            </div>
-          </form>
-        </Card>
-      ) : (
-        <Alert variant="info">Only Owners and Admins manage project secrets.</Alert>
-      )}
+      <Card>
+        <CardTitle>Declare a secret name</CardTitle>
+        <form
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (step || busy) return
+            const form = e.currentTarget
+            const data = new FormData(form)
+            const name = data.get("name")
+            const env = data.get("env")
+            if (typeof name !== "string" || !name.trim() || (env !== "Production" && env !== "Preview")) return
+            form.reset()
+            void submit({ kind: "set", name: name.trim(), env, stage: "request", idem: ids.make("IdemKey") }, form)
+          }}
+        >
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="secret-name">Name</Label>
+            <Input id="secret-name" name="name" required pattern="[a-zA-Z_][a-zA-Z0-9_]*" placeholder="API_KEY" disabled={!!step} className="font-mono" />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="secret-env">Environment</Label>
+            <Select id="secret-env" name="env" disabled={!!step}>
+              <SelectOption value="Production">Production</SelectOption>
+              <SelectOption value="Preview">Preview</SelectOption>
+            </Select>
+          </div>
+          <div className="sm:col-span-2">
+            <Button type="submit" disabled={!!step}>Declare secret name</Button>
+          </div>
+        </form>
+      </Card>
+      <Dialog open={!!step} onOpenChange={(open) => { if (!open && !busy) clear() }}>
+        <DialogContent>
+          <DialogTitle>{step?.kind === "remove" ? "Remove" : "Save"} {step?.name} · {step?.env}</DialogTitle>
+          <p className="text-sm text-muted-foreground">This changes the list of secret names only. Deployed Workers stay unchanged.</p>
+          {step?.stage === "enroll" ? <p>Add a passkey first to confirm this change.</p> : null}
+          {error ? <Alert variant="warn">{error}</Alert> : null}
+          <CardFooter>
+            <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
+            <Button
+              variant={step?.kind === "remove" ? "destructive" : "primary"}
+              disabled={busy}
+              onClick={(event) => { if (step) void submit(step, event.currentTarget) }}
+            >
+              {step?.stage === "enroll" ? "Add a passkey" : step?.stage !== "passkey" ? "Continue to passkey" : step.kind === "remove" ? "Remove with passkey" : "Save with passkey"}
+            </Button>
+          </CardFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
@@ -333,17 +400,10 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   const activeSection = validSections.has(rawSection) && (rawSection !== "delete" || canManage) ? rawSection : "general"
 
   const [nameDraft, setNameDraft] = useState<string>()
-  const [autoMergeOverride, setAutoMergeOverride] = useState<boolean | undefined>(undefined)
-  const [maxParallelOverride, setMaxParallelOverride] = useState<number | undefined>(undefined)
-  const [localSecrets, setLocalSecrets] = useState<ReadonlyArray<SecretRow> | undefined>(undefined)
-  const [removeSecretTarget, setRemoveSecretTarget] = useState<SecretRow | undefined>(undefined)
   const [localContainers, setLocalContainers] = useState<ReadonlyArray<ContainerRow> | undefined>(undefined)
   const [githubRepo, setGithubRepo] = useState(live?.githubRepo ?? "")
   const [busy, setBusy] = useState(false)
 
-  const autoMerge = autoMergeOverride ?? live?.autoMerge ?? false
-  const maxParallel = maxParallelOverride ?? live?.maxParallel ?? 8
-  const secrets = localSecrets ?? live?.secrets ?? []
   const containers = localContainers ?? live?.containers
   const cloneUrl = live?.cloneUrl && /^https:\/\/[a-zA-Z0-9.-]+(:\d+)?\/[a-zA-Z0-9_/-]+\.git$/.test(live.cloneUrl)
     ? live.cloneUrl
@@ -381,18 +441,6 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
     return true
   }
 
-  const saveSecret = async (rawName: string, rawVal: string, env: EnvScope) => {
-    const clean = rawName.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_")
-    if (!clean || !rawVal) {
-      toast({ title: "A secret needs both a name and a value", variant: "warning" })
-      return false
-    }
-    const tool = env === "Production" ? "hosting_setProductionSecret" : "hosting_setPreviewSecret"
-    return runTool(tool, { name: clean, value: rawVal, env }, `Set ${clean} for ${env}`, () => {
-      setLocalSecrets([...secrets.filter((s) => !(s.name === clean && s.env === env)), { name: clean, env, setMinutesAgo: 0 }])
-    })
-  }
-
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
       {frame.kind === "failed" ? <Alert variant="warn">Could not load this project. Reload to try again.</Alert> : null}
@@ -422,38 +470,21 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
               </div>
               {canBuild ? <Button type="submit" disabled={!canRename}>Rename</Button> : null}
             </form>
-            <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
               <div className="flex flex-col gap-0.5">
-                <Label htmlFor="settings-auto-merge">Merge when checks pass</Label>
-                <span className="text-xs text-muted-foreground">Automatically merges reviewed threads once all checks succeed.</span>
+                <span className="text-sm font-medium">Merge when checks pass</span>
+                <span className="text-xs text-muted-foreground">{githubSync ? "Review and merge changes on GitHub." : "Open a thread in review to manage auto-merge for that thread."}</span>
               </div>
-              <Switch
-                id="settings-auto-merge"
-                checked={autoMerge && !githubSync}
-                disabled={!canBuild || githubSync || busy}
-                onCheckedChange={(checked) => void runTool("chat_setAutoMerge", { enabled: checked }, checked ? "Auto-merge turned on" : "Auto-merge turned off", () => setAutoMergeOverride(checked))}
-              />
-            </div>
-            <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
-              <Label htmlFor="settings-parallel">Threads at once</Label>
-              <Select
-                id="settings-parallel"
-                value={String(maxParallel)}
-                disabled={!canBuild || busy}
-                onValueChange={(value) => {
-                  const next = Number(value)
-                  void runTool("swarm_setAutoMerge", { maxParallel: next }, `Max parallel threads set to ${next}`, () => setMaxParallelOverride(next))
-                }}
-                className="w-28"
-              >
-                {[1, 2, 4, 8, 12, 16].map((n) => <SelectOption key={n} value={String(n)}>{n}</SelectOption>)}
-              </Select>
+              {active && !githubSync && canBuild ? <Button asChild variant="outline" size="sm"><Link to={to.chat(where.org, projectId)}>Open project chat</Link></Button> : null}
             </div>
           </Card>
         </TabsContent>
 
         <TabsContent value="secrets">
-          <SecretsSection entries={secrets} canManage={canManage} busy={busy} onSave={saveSecret} onRequestRemove={setRemoveSecretTarget} />
+          {!canManage ? <Alert variant="info">Only Owners and Admins manage project secrets.</Alert>
+            : active && where.orgFrame?.phase === "Active" && !where.orgFrame.suspended
+              ? <SecretsSection key={`${where.viewer.id}/${where.org}/${projectId}`} where={where} project={projectId} />
+              : <Alert variant="info">Secret management requires an active project and organization.</Alert>}
         </TabsContent>
 
         <TabsContent value="machines">
@@ -506,30 +537,6 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
           </TabsContent>
         ) : null}
       </Tabs>
-
-      <Dialog open={removeSecretTarget !== undefined} onOpenChange={(open) => { if (!open) setRemoveSecretTarget(undefined) }}>
-        <DialogContent>
-          <DialogTitle>Remove {removeSecretTarget?.name ?? "secret"}</DialogTitle>
-          <p className="text-sm text-muted-foreground">The next deploy runs without this secret.</p>
-          <CardFooter>
-            <DialogClose asChild><Button variant="ghost">Keep</Button></DialogClose>
-            <Button
-              variant="destructive"
-              disabled={busy}
-              onClick={() => {
-                if (!removeSecretTarget) return
-                const target = removeSecretTarget
-                void runTool("hosting_removeSecret", { name: target.name, env: target.env }, `Removed ${target.name}`, () => {
-                  setLocalSecrets(secrets.filter((s) => !(s.name === target.name && s.env === target.env)))
-                  setRemoveSecretTarget(undefined)
-                })
-              }}
-            >
-              Remove
-            </Button>
-          </CardFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   )
 }

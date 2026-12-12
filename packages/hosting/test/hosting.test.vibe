@@ -549,7 +549,7 @@ it.live(`${storyWires} — box.buildPreview, billing wires, and conformance driv
   },
 )
 
-it.live(`${storyPreview}, ${storyTakeBack} and ${storyShip} — deploy an isolated preview, then ship approved main while a newer revision passes checks`, () =>
+it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} — declare environment names, deploy an isolated preview, then ship approved main while a newer revision passes checks`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
@@ -592,6 +592,23 @@ it.live(`${storyPreview}, ${storyTakeBack} and ${storyShip} — deploy an isolat
       const threadNum = threadNumberOf(threadId)
       const ref: CellRef = { kind: "project", org, project }
       const runtime = try cells.at(ref)
+
+      for (const tool of ["hosting_setPreviewSecret", "hosting_setProductionSecret"]) {
+        for (const input of [{ name: "API_KEY", value: "not-accepted" }, { name: "BAD-NAME", value: "" }]) {
+          const denied = try callTool(cells, memberOf(org, "Owner"), tool, { org, project, ...input })
+          try check(!denied.ok && denied.why.kind === "NotAnInput", "reject invalid declarations before asking for a passkey")
+        }
+      }
+      const scope = { org, project, value: "" }
+      const preview = try runWithPasskey(cells, "hosting_setPreviewSecret", org, "Owner", { ...scope, name: "TEST_API_KEY" })
+      const production = try runWithPasskey(cells, "hosting_setProductionSecret", org, "Admin", { ...scope, name: "LIVE_API_KEY" })
+      try same(preview.value, { name: "TEST_API_KEY", environment: "preview", declared: true })
+      try same(production.value, { name: "LIVE_API_KEY", environment: "production", declared: true })
+      const declared = try readApp(cells, org, project)
+      try same([declared.previewSecrets, declared.productionSecrets], [["TEST_API_KEY"], ["LIVE_API_KEY"]])
+      try runWithPasskey(cells, "hosting_removeSecret", org, "Owner", { org, project, name: "TEST_API_KEY", place: "InPreview" })
+      const remaining = try readApp(cells, org, project)
+      try same([remaining.previewSecrets, remaining.productionSecrets], [[], ["LIVE_API_KEY"]])
 
       try runtime.command({
         kind: "signal",

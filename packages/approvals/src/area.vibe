@@ -7,8 +7,10 @@ import {
   defineArea,
   emit,
   host,
+  ids,
   parseCellName,
   shown,
+  type Acting,
   type BuildOwner,
   type CellRef,
   type GenMachine,
@@ -18,6 +20,7 @@ import {
   type OrgId,
   type ProjectId,
   type ThreadId,
+  type ToolError,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import {
@@ -36,6 +39,7 @@ import {
   emitApprovalsStopChat,
   expiry,
   initial,
+  isRisky,
   toolActOwn,
   toolAnswerAsk,
   toolApproveAsk,
@@ -61,7 +65,7 @@ import {
   type Event,
   type Kind,
 } from "../gen/approvals.effect.vibe"
-import type { Role } from "../gen/identity.effect.vibe"
+import { may, type Role } from "../gen/identity.effect.vibe"
 import {
   NotifyProvider,
   askContextOf,
@@ -129,13 +133,20 @@ schema OriginInput { org: string; key?: string; origin?: "NoChannel" | "Push" | 
 schema RequireApprovalInput { org: string; key?: string; origin?: "NoChannel" | "Push" | "Telegram" | "Email" | "Session"; change: "ProductionDeploy" | "StoreSubmission" | "DesktopRelease" | "Deletion" | "DatabaseRestore" | "EditSecrets" | "CapRaise" | "Routine"; required: boolean }
 schema SetSpendLimitInput { org: string; key?: string; origin?: "NoChannel" | "Push" | "Telegram" | "Email" | "Session"; cents: number }
 schema RequestApprovalInput { org: string; key?: string; change: "ProductionDeploy" | "StoreSubmission" | "DesktopRelease" | "Deletion" | "DatabaseRestore" | "EditSecrets" | "CapRaise" | "Routine"; cents: number; project?: string; branch?: number }
-schema ChannelDecisionInput { org: string; key?: string; channel?: "NoChannel" | "Push" | "Telegram" | "Email" | "Session"; project?: string; thread?: string; branch?: number }
+const ChannelDecisionInput = Schema.Struct({
+  org: Schema.String, key: Schema.optional(Schema.String), channel: Schema.optional(ChannelSchema),
+  project: Schema.optional(Schema.String), thread: Schema.optional(Schema.String), branch: Schema.optional(Schema.Number),
+  change: Schema.optional(ChangeSchema), cents: Schema.optional(Schema.Int),
+})
 schema ChannelThreadInput { org: string; key?: string; channel: "NoChannel" | "Push" | "Telegram" | "Email" | "Session"; role?: "Owner" | "Admin" | "Developer" | "Billing" | "Reviewer" | "Outsider" | "Staff"; project?: string; thread?: string }
 
 export class PresentPasskeyInput extends Schema.Class<PresentPasskeyInput>("PresentPasskeyInput")({
   org: shown(Schema.String),
-  key: Schema.optional(Schema.String),
+  key: Schema.optional(shown(Schema.String)),
   origin: Schema.optional(ChannelSchema),
+  approve: Schema.optionalKey(shown(Schema.Literal(true))),
+  change: Schema.optionalKey(shown(ChangeSchema)),
+  cents: Schema.optionalKey(shown(Schema.Int)),
 }) {}
 
 export class ActOwnInput extends Schema.Class<ActOwnInput>("ActOwnInput")({
@@ -170,6 +181,36 @@ schema WireAskPayload {
 
 function orgAt(input: { readonly org: string; readonly key?: string }) {
   return { cell: { kind: "org" as const, org: input.org as OrgId } as CellRef, key: (input.key ?? "") as InstanceKey }
+}
+
+const ownPreferences = (acting: Acting, key: string) =>
+  acting.principal.kind === "person" && (key === "" || (key === acting.principal.person && !ids.parse("AskId", key)))
+
+const outsideAsk = Schema.makeFilter((input: { readonly key?: string }) => ids.parse("AskId", input.key) === undefined)
+const privatePreferences = { kind: "NotPermitted", needs: "Own approval preferences" } as const
+const staleApproval = { kind: "Rejected", event: "approval" } as const
+
+export function approvalPermission(change: Change): "SetCaps" | "ApproveProduction" {
+  return change === "CapRaise" ? "SetCaps" : "ApproveProduction"
+}
+
+export function mayReviewApproval(acting: Acting, state: Ask) {
+  return acting.principal.kind === "person" && acting.principal.via === "web" &&
+    state.kind === "Approval" && !state.bySelf && may(roleForActing(acting), approvalPermission(state.change))
+}
+
+effect function pendingApproval(acting: Acting, input: typeof ChannelDecisionInput.Type): { readonly state: Ask; readonly key: InstanceKey; readonly keyed: boolean }!ToolError {
+  const key = (input.key ?? "") as InstanceKey
+  const state = try readAskState(key)
+  const keyed = ids.parse("AskId", key) !== undefined
+  const needs = approvalPermission(state.change)
+  if (keyed ? !mayReviewApproval(acting, state) : acting.principal.kind !== "person" || !may(roleForActing(acting), needs)) {
+    throw { kind: "NotPermitted" as const, needs }
+  }
+  if (state.kind !== "Approval" || state.status !== "Pending") throw staleApproval
+  if (keyed && (input.change !== state.change || input.cents !== state.cents || input.channel !== undefined ||
+      input.project !== undefined || input.thread !== undefined || input.branch !== undefined)) throw staleApproval
+  return { state, key, keyed }
 }
 
 function orgFromIdem(idem: string): OrgId | undefined {
@@ -257,31 +298,35 @@ const approvalTools = bindTools(
   },
   {
     readPending: OrgKeyInput,
-    readStatus: ChannelOnlyInput,
-    sendPairingCode: PairInput,
-    pairChannel: PairInput,
-    unpairChannel: PairInput,
-    markUrgent: MarkUrgentInput,
-    startQuietHours: OriginInput,
-    endQuietHours: OriginInput,
-    requireApproval: RequireApprovalInput,
-    setSpendLimit: SetSpendLimitInput,
+    readStatus: ChannelOnlyInput.check(outsideAsk),
+    sendPairingCode: PairInput.check(outsideAsk),
+    pairChannel: PairInput.check(outsideAsk),
+    unpairChannel: PairInput.check(outsideAsk),
+    markUrgent: MarkUrgentInput.check(outsideAsk),
+    startQuietHours: OriginInput.check(outsideAsk),
+    endQuietHours: OriginInput.check(outsideAsk),
+    requireApproval: RequireApprovalInput.check(outsideAsk),
+    setSpendLimit: SetSpendLimitInput.check(outsideAsk),
     requestApproval: RequestApprovalInput,
     presentPasskey: PresentPasskeyInput,
     approve: ChannelDecisionInput,
     refuse: ChannelDecisionInput,
-    actOwn: ActOwnInput,
-    answer: ChannelDecisionInput,
-    startThreadFromChannel: ChannelThreadInput,
-    stopThreadFromChannel: ChannelThreadInput,
+    actOwn: ActOwnInput.check(outsideAsk),
+    answer: ChannelDecisionInput.check(outsideAsk),
+    startThreadFromChannel: ChannelThreadInput.check(outsideAsk),
+    stopThreadFromChannel: ChannelThreadInput.check(outsideAsk),
   },
   {
     readPending: {
       at: orgAt,
-      run: (_acting, input) => effect {
+      run: (acting, input) => effect {
         const key = (input.key ?? "") as InstanceKey
+        if (key && !ids.parse("AskId", key) && !ownPreferences(acting, key)) throw privatePreferences
         const state = try readAskState(key)
-        return { org: input.org, key: key as string, state }
+        if (ids.parse("AskId", key) && !mayReviewApproval(acting, state)) {
+          throw { kind: "NotPermitted" as const, needs: approvalPermission(state.change) }
+        }
+        return { org: input.org, key: key as string, state, requiresPasskey: isRisky(state) }
       },
     },
     readStatus: {
@@ -354,11 +399,17 @@ const approvalTools = bindTools(
     },
     requireApproval: {
       at: orgAt,
-      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "requireApproval", origin: originChannelFor(acting, input.origin), change: input.change, required: input.required }, senderForActing(acting)),
+      run: (acting, input, send) => effect {
+        if (!ownPreferences(acting, input.key ?? "")) throw privatePreferences
+        return try send((input.key ?? "") as InstanceKey, { type: "requireApproval", origin: originChannelFor(acting, input.origin), change: input.change, required: input.required }, senderForActing(acting))
+      },
     },
     setSpendLimit: {
       at: orgAt,
-      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "setSpendLimit", origin: originChannelFor(acting, input.origin), cents: input.cents }, senderForActing(acting)),
+      run: (acting, input, send) => effect {
+        if (!ownPreferences(acting, input.key ?? "")) throw privatePreferences
+        return try send((input.key ?? "") as InstanceKey, { type: "setSpendLimit", origin: originChannelFor(acting, input.origin), cents: input.cents }, senderForActing(acting))
+      },
     },
     requestApproval: {
       at: orgAt,
@@ -369,6 +420,7 @@ const approvalTools = bindTools(
           : { type: "requestApproval", change: input.change, cents: input.cents }
         const store = try Effect.serviceOption(CellStore)
         const key = input.key ?? ""
+        if (ids.parse("AskId", key) && (input.project !== undefined || input.branch !== undefined || !Number.isSafeInteger(input.cents))) throw staleApproval
         if (input.project !== undefined || input.branch !== undefined) {
           recordAskContext(
             input.org,
@@ -385,15 +437,30 @@ const approvalTools = bindTools(
     },
     presentPasskey: {
       at: orgAt,
-      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "presentPasskey", origin: originChannelFor(acting, input.origin) }, senderForActing(acting)),
+      run: (acting, input, send) => effect {
+        const { state, key, keyed } = try pendingApproval(acting, input)
+        if (keyed !== (input.approve === true) || (keyed && (!isRisky(state) || input.origin !== undefined))) throw staleApproval
+        const by = senderForActing(acting)
+        const presented = try send(key, { type: "presentPasskey", origin: originChannelFor(acting, input.origin) }, by)
+        if (!keyed) return presented
+        const approved = try send(key, { type: "approve", channel: "Session" }, by)
+        return { before: presented.before, after: approved.after }
+      },
     },
     approve: {
       at: orgAt,
-      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "approve", channel: originChannelFor(acting, input.channel) }, senderForActing(acting), { project: input.project, branch: input.branch }),
+      run: (acting, input, send) => effect {
+        const { state, key, keyed } = try pendingApproval(acting, input)
+        if (keyed && isRisky(state)) throw staleApproval
+        return try send(key, { type: "approve", channel: originChannelFor(acting, input.channel) }, senderForActing(acting), { project: input.project, branch: input.branch })
+      },
     },
     refuse: {
       at: orgAt,
-      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "refuse", channel: originChannelFor(acting, input.channel) }, senderForActing(acting), { project: input.project, branch: input.branch }),
+      run: (acting, input, send) => effect {
+        const { key } = try pendingApproval(acting, input)
+        return try send(key, { type: "refuse", channel: originChannelFor(acting, input.channel) }, senderForActing(acting), { project: input.project, branch: input.branch })
+      },
     },
     actOwn: {
       at: orgAt,

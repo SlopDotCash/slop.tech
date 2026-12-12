@@ -16,7 +16,9 @@
     "rootDir": ".",
     "rootDirs": [
       ".",
-      ".vibe/declarations"
+      ".vibe/declarations",
+      "../control/src",
+      "../control/.vibe/declarations/src"
     ]
   },
   "include": [

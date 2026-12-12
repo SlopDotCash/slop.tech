@@ -103,6 +103,9 @@ A project keeps the selected thread across five places in this order.
 Always in view: the **Meter** (this month's spend against the cap, in the
 project header or organization navigation, for a role that sees usage), **N running** (what is running now, in
 every project's top bar while anything runs) and the **bell** (Waiting on you).
+A link to an older project or thread works even when it falls on a later
+page. The directory, trash, plan sections, running work and bell include all
+authorized pages. Recent activity shows the latest 50 entries.
 
 An action shows its button busy until the server answers; a failure keeps the
 dialog open with the reason. What each failure leaves is in its spec: a merge
@@ -309,6 +312,9 @@ Spec: [review](../review/). Prototype: `#design`, `#review`.
 
 - Every project has a clickable prototype, versioned. Agents publish a new
   version; nothing overwrites an old one.
+- In Design, choosing a preview keeps its thread and revision together.
+  Edit with Chat opens that same thread and revision. Switching threads
+  clears the previous thread’s section and story.
 - A client link opens the newest version to anyone who has it. The reviewer
   gives a name, no account, before their first comment, reply or verdict, and
   may add an email to be told of new versions.
@@ -442,7 +448,8 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   to register a domain on their behalf. The wallet pays for a confirmed
   registration or renewal once, separately from monthly hosting.
 - Secrets are set by name, never shown again, and reach only the environment
-  they were set for.
+  they were set for. Managed static sites currently support declaring
+  names for preview and production only. They cannot consume secret values.
 - Logs, requests, errors and cost per resource on one page are
   [Later](#later).
 
@@ -467,6 +474,10 @@ Spec: [builds](../builds/). Prototype: `#ship`.
 | Windows | Tauri | Windows runner | a signing identity, or ship unsigned | MSI, update feed or Microsoft Store |
 | Linux | Tauri | Linux runner | registered snap name and Snap Store credentials | AppImage, update feed, Snap candidate or stable |
 
+- Under Ship → PWA, a builder starts a new Build thread to add or check the
+  web app manifest, icons and offline fallback. The builder reviews the
+  changes in Chat, merges them and publishes to the existing web address.
+  Starting the thread leaves the current release and other drafts alone.
 - Adding a target shows a checklist of what only the user can do, each item
   with the one link that does it. A store build cannot start until its
   checklist is complete.
@@ -611,11 +622,21 @@ Spec: [approvals](../approvals/). Prototype: `#prefs`.
   The user may also add "Everything else an agent does" (running a command,
   starting a sub-agent, handing a thread in for review): each such step then
   waits for an approval sent to the Owners and Admins, which a reply can give
-  unless it spends more than the limit.
+  unless it spends more than the limit. The current hosted service stores
+  these preferences per member. Automatic enforcement for agent work and
+  quoted spending remains incomplete. Billing caps apply independently.
 - A request goes to every person who may settle it, and the first answer
   settles it for all of them; the others see who settled it. A question from
   an agent goes to the person who started its thread. The bell and Waiting on
-  you show a person only what they may answer.
+  you show a person only what they may answer. In a deployed workspace,
+  visible lists refresh after local changes, when the page resumes and once
+  a minute while active. Open conversations and approvals stream updates.
+- A workspace approval link identifies one organization and request. It
+  shows the stored change, requester type and amount. The first eligible
+  member to answer settles the request. A risky approval verifies the same
+  change and amount with a passkey. A decision records consent only. Running
+  a deployment or raising a cap requires its own action and authorization.
+  Personal actions stay in their original screen for passkey confirmation.
 - An approval is for one action. It expires after 24 hours, and once given or
   declined it cannot be used again.
 - During quiet hours only what the user marked urgent is sent; the rest

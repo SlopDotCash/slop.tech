@@ -1,2 +1,4 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"
-import "./attachments.test.tsx"
+import { attachmentJourneys } from "./attachment-journeys.tsx"
+
+attachmentJourneys()

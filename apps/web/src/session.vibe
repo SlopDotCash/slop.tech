@@ -50,7 +50,7 @@ interface OrganizationDraft {
   readonly slug: string
 }
 
-export type SignInReturn = DeviceReturn | ConsentReturn | `/signin?invite=${string}` | { readonly org: string; readonly project: ProjectId }
+export type SignInReturn = DeviceReturn | ConsentReturn | `/signin?invite=${string}` | { readonly org: string; readonly project: ProjectId } | { readonly org: OrgId; readonly key: AskId }
 
 export service Session {
   readonly staff?: ReturnType<typeof staffDirectory>
@@ -58,7 +58,7 @@ export service Session {
   refreshViewer(): (Viewer | undefined)!SignInRefused
   signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn): Entry!SignInRefused
   readonly verifyStepUp?: (stepUp: StepUp) => void!SignInRefused
-  readonly hasPasskey?: () => boolean!SignInRefused
+  readonly hasPasskey?: (person: PersonId) => boolean!SignInRefused
   readonly registerPasskey?: (person?: PersonId) => void!SignInRefused
   readonly accountAccess?: (person: PersonId) => AccountAccess!SignInRefused
   readonly changeAccess?: (person: PersonId, change: AccessChange) => void!SignInRefused
@@ -86,10 +86,10 @@ export effect function verifyStepUp(stepUp: StepUp) {
   try session.verifyStepUp(stepUp)
 }
 
-export effect function hasPasskey() {
+export effect function hasPasskey(person: PersonId) {
   const session = try Session
   if (session.hasPasskey === undefined) throw new SignInRefused({ reason: "Could not check your passkeys." })
-  return try session.hasPasskey()
+  return try session.hasPasskey(person)
 }
 
 export effect function registerPasskey(person?: PersonId) {
@@ -615,8 +615,9 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       effect signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {
         const callbackURL = typeof returnTo === "object"
           ? try Effect.try({
-            try: () => href("/:org/:project/ship/:target?", { ...returnTo, target: "web" }),
-            catch: () => new SignInRefused({ reason: "Open a valid project link to continue." }),
+            try: () => "key" in returnTo ? href("/approve/:ask", { ask: returnTo.key }, { org: returnTo.org })
+              : href("/:org/:project/ship/:target?", { ...returnTo, target: "web" }),
+            catch: () => new SignInRefused({ reason: "Open a valid workspace link to continue." }),
           })
           : returnTo ?? (mode === "join" ? "/start" : "/")
         if (door.kind === "email") {
@@ -659,10 +660,10 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         try SubscriptionRef.set(ref, who)
         throw new SignInRefused({ reason: "Use a passkey for the account that requested this approval." })
       },
-      effect hasPasskey() {
-        const result = try jsonReq("/auth/passkey/list-user-passkeys")
-        const passkeys = Schema.decodeUnknownEffect(Schema.Array(PasskeyId))(result.body) catch () => undefined
-        if (!result.ok || passkeys === undefined) throw new SignInRefused({ reason: errorReason(result.body, "Could not check your passkeys.") })
+      effect hasPasskey(person: PersonId) {
+        const body = try accountRequest(person, "passkey/list-user-passkeys")
+        const passkeys = Schema.decodeUnknownEffect(Schema.Array(PasskeyId))(body) catch () => undefined
+        if (passkeys === undefined) throw new SignInRefused({ reason: "Could not check your passkeys." })
         return passkeys.length > 0
       },
       effect accountAccess(person: PersonId) {

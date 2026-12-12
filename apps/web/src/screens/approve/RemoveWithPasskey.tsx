@@ -57,7 +57,7 @@ export function RemoveWithPasskey({ where, name, active, target }: {
   const submit = async (action: Removal) => {
     const address = window.location.href
     if (action.kind === "enroll") {
-      const result = await attempt(where.runtime, registerPasskey())
+      const result = await attempt(where.runtime, registerPasskey(where.viewer.id))
       if (result.kind === "ok") setStep({ ...action, kind: "assert" })
       else setError(result.error?.reason ?? "Could not add the passkey.")
       return
@@ -85,7 +85,7 @@ export function RemoveWithPasskey({ where, name, active, target }: {
         const ask = releaseAsk(reply.why.url)
         const cell = cellName({ ...target, org })
         if (ask && reply.why.url === `/approve/${ask}?${new URLSearchParams({ cell }).toString()}`) {
-          const held = await attempt(where.runtime, hasPasskey())
+          const held = await attempt(where.runtime, hasPasskey(where.viewer.id))
           if (held.kind === "ok") {
             setStep({ kind: held.value ? "assert" : "enroll", idem: action.idem, ask })
             return
