@@ -117,6 +117,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
     try {
       const { stdout } = await promisify(execFile)("sh", ["-c", command], { cwd: root, encoding: "utf8", env: {
         PATH: process.env.PATH,
+        TMPDIR: root,
         ...env,
         SLOP_TASK: host ? env.SLOP_TASK.replace(snapshotOrigin, host.url) : env.SLOP_TASK,
         SLOP_REPO_URL: work,
@@ -134,6 +135,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
   return {
     base, head, changed, run, archive, archivePath, repositoryCommand,
     currentMain: () => git("rev-parse", "main"),
+    moveMain: (sha: string) => git("branch", "-f", "main", sha),
     mirrorMain: () => git("-C", mirror, "rev-parse", "refs/heads/main"),
     mirrorExists: () => !!git("-C", mirror, "branch", "--list", "main"),
     renameDefault: (branch: string) => git("branch", "-m", branch),
@@ -240,6 +242,9 @@ export function stubBoatRevision(
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
     duringMirrorLookup?: () => Promise<void>;
+    afterMergeVerification?: () => Promise<void>;
+    duringWriteToken?: () => Promise<void>;
+    beforeMergePush?: () => void;
     statuses: Array<{ sha: string; state: string }>;
   } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, statuses: [] };
   const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
@@ -257,6 +262,11 @@ export function stubBoatRevision(
         const input = await request.json();
         tokens.push(input);
         const { scope } = Schema.decodeUnknownSync(Schema.Struct({ scope: Schema.Literals(["read", "write"]) }))(input);
+        if (scope === "write") {
+          const during = observations.duringWriteToken;
+          observations.duringWriteToken = undefined;
+          await during?.();
+        }
         return Response.json({
           success: true,
           result: {
@@ -281,8 +291,20 @@ export function stubBoatRevision(
       if (path === "/app/installations/1/access_tokens" && repository.publicKey) {
         const [header, payload, signature] = (request.headers.get("authorization") ?? "").slice("Bearer ".length).split(".");
         assert.isTrue(verify("RSA-SHA256", Buffer.from(header + "." + payload), repository.publicKey, Buffer.from(signature ?? "", "base64url")));
-        const scope = Schema.decodeUnknownSync(Schema.Struct({ repositories: Schema.optional(Schema.Array(Schema.String)) }))(await request.json());
+        const scope = Schema.decodeUnknownSync(Schema.Struct({
+          repositories: Schema.optional(Schema.Array(Schema.String)),
+          permissions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+        }))(await request.json());
+        if (scope.permissions?.contents === "read") {
+          assert.deepEqual(scope.permissions, { contents: "read" });
+          return Response.json({ token: "github_read" });
+        }
         return Response.json({ token: scope.repositories ? "github_repo" : "github_project" });
+      }
+      if (request.headers.get("authorization") === "Bearer github_read") {
+        assert.equal(request.method, "GET");
+        assert.equal(path, "/repos/tidewater/exit-app");
+        return Response.json({ full_name: path.slice("/repos/".length), private: true });
       }
       if (request.headers.get("authorization") === "Bearer github_repo") {
         if (path === "/repos/tidewater/exit-app/branches") {
@@ -333,8 +355,15 @@ export function stubBoatRevision(
         assert.isTrue(command.command.endsWith(repository.workspace.repositoryCommand));
         const task = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ kind: Schema.String })))(command.env.SLOP_TASK);
         assert.equal(command.env.SLOP_REPO_AUTH, task.kind === "reconcile" ? "scoped-write-token" : "scoped-read-token");
-        if (command.env.SLOP_MIRROR_AUTH) assert.equal(atob(command.env.SLOP_MIRROR_AUTH), "x-access-token:github_repo");
+        if (task.kind === "verifyMerge") assert.equal(atob(command.env.SLOP_MIRROR_AUTH), "x-access-token:github_read");
+        else if (task.kind === "reconcile") assert.isUndefined(command.env.SLOP_MIRROR_AUTH);
+        else if (command.env.SLOP_MIRROR_AUTH) assert.equal(atob(command.env.SLOP_MIRROR_AUTH), "x-access-token:github_repo");
         try {
+          if (task.kind === "reconcile") {
+            const before = observations.beforeMergePush;
+            observations.beforeMergePush = undefined;
+            before?.();
+          }
           if (task.kind === "sync") {
             observations.mirrorAttempts += 1;
             if (observations.moveDraft) {
@@ -343,6 +372,11 @@ export function stubBoatRevision(
             }
           }
           const stdout = await repository.workspace.run(command.env);
+          if (task.kind === "verifyMerge") {
+            const after = observations.afterMergeVerification;
+            observations.afterMergeVerification = undefined;
+            await after?.();
+          }
           if (task.kind === "sync" && observations.dropMirrorConfirmation) {
             observations.dropMirrorConfirmation = false;
             return Response.json({ success: false, exitCode: 1, stdout: "" });

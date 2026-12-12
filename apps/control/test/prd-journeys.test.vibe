@@ -2573,6 +2573,18 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
             db.prepare("UPDATE member SET role = ? WHERE organizationId = ? AND userId = ?").bind(role, org, person)))
         }
         provide FetchHttpClient.Fetch = localFetch {
+          const staff = env.stack.cells.transport({ ...releaseOwner(org, ids.make("PersonId")), role: "Staff" })
+          const staffAction = (action: "suspend" | "reinstate") => effect {
+            try staff.tool(`identity_${action}`, { org, key: "" }, ids.make("IdemKey"))
+            try env.stack.cells.settle()
+          }
+          const provisionStart = observations.commands.length
+          observations.duringMirrorLookup = () => Effect.runPromise(staffAction("suspend"))
+          const paused = try Effect.result(work.provision(revision, ids.make("IdemKey"), true, requester))
+          try check(Result.isFailure(paused) && !paused.failure.retryable, "A suspension during mirror lookup must stop provisioning")
+          try check(!observations.commands.slice(provisionStart).some((command) => command.env?.SLOP_SHA),
+            "A paused organization cannot check out the source into a build box")
+          try staffAction("reinstate")
           const firstBuild = try work.provision(revision, ids.make("IdemKey"), true, requester)
           try same((try work.build(revision, firstBuild.sandboxId, requester)).outcome.kind, "passed")
           try work.remove(firstBuild.sandboxId)
@@ -2613,6 +2625,20 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try same(try env.processMerge(0), { acked: 1, retried: 0 })
         env.merges[0] = queued
         try same(try Effect.try(workspace.currentMain), workspace.head)
+        const verifyOwner = async (verified: boolean) => {
+          await db.prepare("UPDATE user SET emailVerified = ? WHERE id = ?").bind(verified ? 1 : 0, owner).run()
+        }
+        for (const boundary of ["afterMergeVerification", "duringWriteToken"] as const) {
+          observations[boundary] = () => verifyOwner(false)
+          try same(try env.processMerge(0), { acked: 1, retried: 0 })
+          try same((try ceiling(org, owner)).kind, "removed")
+          try same(try Effect.try(workspace.currentMain), workspace.head)
+          try Effect.tryPromise(() => verifyOwner(true))
+        }
+        observations.beforeMergePush = () => workspace.moveMain(workspace.changed)
+        try same(try env.processMerge(0), { acked: 0, retried: 1 })
+        try same(try Effect.try(workspace.currentMain), workspace.changed)
+        try Effect.try(() => workspace.moveMain(workspace.head))
         try same(try env.processMerge(0), { acked: 1, retried: 0 })
         try same(try Effect.try(workspace.currentMain), first.merged)
         const checked = try read(ref, "checks", checksRunKey("refs/heads/main", first.merged), releaseOwner(org, owner))

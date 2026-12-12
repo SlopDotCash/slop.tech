@@ -37,7 +37,7 @@ export function makeLeasedRevisionWork(
       const outcome = try Effect.result(mirror(revision, update, Effect.isSuccess(requester)))
       if (Result.isFailure(outcome)) try Effect.logWarning("GitHub synchronization failed for " + revision.ref + " at " + revision.sha)
     }
-    if (update.state !== "pending") try requester
+    if (mirror || update.state !== "pending") try requester
   }
   const ttlSeconds = revisionLifetime + revisionSeconds.restore + revisionSeconds.generate + revisionSeconds.verify + revisionSeconds.conformance
     + (mirror ? revisionSeconds.checkout : 0)
@@ -100,7 +100,9 @@ export function makeLeasedRevisionWork(
             catch: () => ({ retryable: true }),
           })
           try syncMirror(revision, { state: "pending", sandboxId: sandbox.id, source: repo }, requester)
-          try checkoutRevisionInSandbox(sandbox.id, revision, try repo)
+          const source = try repo
+          try requester
+          try checkoutRevisionInSandbox(sandbox.id, revision, source)
           return { sandboxId: sandbox.id }
         }
         const checked = try (setup |> Effect.provideService(%, BoatProvider, guarded(boat, revision, sandbox.id, owner)) |> Effect.result(%))

@@ -403,11 +403,15 @@ Subscribe the GitHub App to pull requests at `/hooks/github`, with
 signed merge of a mirrored thread into main, verify the installation,
 unique project mapping and active mirror before accepting it into the
 control queue. Record which connection accepted the merge. At delivery
-recheck that same connection and verify the private
-repository, thread head and current GitHub main. Ignore disconnected
+recheck that same connection and verify the private repository, thread
+head and current GitHub main using read access. Recheck access after
+verification and after obtaining write access. Update local main only if
+it still points at the exact commit used for verification. Ignore disconnected
 projects and stale deliveries even if the mirror was reconnected or the
 builder rejoined. Advance local main only by fast-forward and schedule the
-same checks as a local push under the verified builder. Close the corresponding chat review only if it
+same checks as a local push under the verified builder. A build also rechecks
+its requester and project after mirror lookup and before checkout.
+Close the corresponding chat review only if it
 still points to the merged thread commit. A retry confirms the same commit without duplicating
 work. Redeliver a failed webhook after restoring access or resolving a
 divergence. A merge alone does not publish the app.

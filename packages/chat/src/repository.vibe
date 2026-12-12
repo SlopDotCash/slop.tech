@@ -22,6 +22,18 @@ const digest = bytes => createHash("sha256").update(bytes).digest("hex")
 const output = result => process.stdout.write(JSON.stringify(result))
 const ref = name => "refs/heads/" + name
 const remote = name => upstream("ls-remote", "--refs", url, name).split("\\t")[0]
+const preparedMerge = () => "../slop-merge-" + digest(q.stage)
+if (q.kind === "reconcile") {
+  fs.renameSync(preparedMerge(), ".git")
+  const main = ref("main")
+  const next = git("rev-parse", "--verify", "FETCH_HEAD")
+  if (next !== q.after || git("rev-parse", "--verify", main) !== q.base) fail("The verified merge changed. Redeliver the merge.")
+  try { git("merge-base", "--is-ancestor", q.base, next) } catch { fail("The verified commit is not a fast-forward.") }
+  upstream("push", "--force-with-lease=" + main + ":" + q.base, url, next + ":" + main)
+  if (remote(main) !== next) fail("Could not confirm the local main branch.")
+  output({ kind: "reconcile", head: next })
+  process.exit(0)
+}
 git("init", "-q")
 git("config", "core.hooksPath", "/dev/null")
 git("config", "user.name", "VibeCloud")
@@ -64,22 +76,22 @@ if (q.kind === "history") {
   if (branch !== "main") fail("Merge the first thread to main before enabling the mirror.")
   const refs = lines(git("for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads", "refs/tags"))
   output({ kind: "plan", snapshot: digest(JSON.stringify(refs.sort())) })
-} else if (q.kind === "sync" || q.kind === "reconcile") {
+} else if (q.kind === "sync" || q.kind === "verifyMerge") {
   const github = (...args) => git("-c", "http.followRedirects=false", "-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Basic " + process.env.SLOP_MIRROR_AUTH, ...args)
   const target = "https://github.com/" + q.repo + ".git"
-  if (q.kind === "reconcile") {
+  if (q.kind === "verifyMerge") {
     const main = ref("main")
     if (branch !== "main" || !branches.includes(q.thread) || git("rev-parse", ref(q.thread)) !== q.expected) fail("The merged thread changed. Check the pull request.")
     github("fetch", "-q", "--no-tags", "--no-recurse-submodules", target, main)
     const next = git("rev-parse", "FETCH_HEAD")
     if (next !== q.after) fail("GitHub main changed. Deliver the latest merge.")
     try { git("merge-base", "--is-ancestor", head, next) } catch { fail("The main branches diverged. Resolve the difference before syncing.") }
+    if (remote(main) !== head) fail("The local main branch changed. Redeliver the merge.")
     if (head !== next) {
-      if (remote(main) !== head) fail("The local main branch changed. Redeliver the merge.")
-      upstream("push", url, next + ":" + main)
+      fs.chmodSync(".git", 0o700)
+      fs.renameSync(".git", preparedMerge())
     }
-    if (remote(main) !== next) fail("Could not confirm the local main branch.")
-    output({ kind: "reconcile", head: next })
+    output({ kind: "verifyMerge", base: head, head: next })
   } else {
     if (branch !== "main") fail("Merge the first thread to main before enabling the mirror.")
     const all = lines(git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags"))
