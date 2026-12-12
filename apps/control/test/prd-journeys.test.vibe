@@ -1162,6 +1162,23 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
             const live = try serve(fixed.previewUrl)
             try same([fixed.state, fixed.sha, fixed.lastGood, live.status, live.headers.get("x-slop-revision"), (try serve(preview.previewUrl)).status],
               ["Live", replacement, undefined, 200, replacement, 404])
+            const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source"] as const) {
+              observations.failure = fault
+              const sandbox = try work.provision(source, ids.make("IdemKey"), true)
+              const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
+              try work.remove(sandbox.sandboxId)
+              if (fault === "transport" || fault === "timeout") {
+                try check(Result.isFailure(attempt) && attempt.failure.retryable === (fault === "timeout"), "only a timed out preview can retry")
+                continue
+              }
+              if (Result.isFailure(attempt) || attempt.success.outcome.kind !== "failed") return try Effect.die("Expected a failed revision")
+              const outcome = attempt.success.outcome
+              try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
+              if (fault !== "invalidReport") try same(outcome.seconds.length, 9)
+            }
+            observations.failure = undefined
+            try same((try serve(fixed.previewUrl)).headers.get("x-slop-revision"), replacement)
           }
           const legacy = openDatabase(dbPathFor(dir, projectRef))
           legacy.run("DELETE FROM row WHERE area = 'dispatch' AND kind = 'projectPolicy'")

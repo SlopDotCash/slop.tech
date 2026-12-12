@@ -1,7 +1,7 @@
 // spec/checks/index.md, "Story: Check every change"
 import { BoatProvider, type BoatCommandResult } from "@vc/containers"
 import type { RevisionIssue } from "@vc/kit"
-import { RevisionBuildFailed, prepareWorkspace, restoreDependencies, revisionEnvironment, revisionSeconds } from "./revision.build.vibe"
+import { RevisionBuildFailed, commandIssue, prepareWorkspace, restoreDependencies, revisionEnvironment, revisionSeconds } from "./revision.build.vibe"
 
 const CheckReport = Schema.fromJsonString(Schema.Struct({
   ok: Schema.Boolean,
@@ -65,16 +65,15 @@ export type CheckedRevision =
 
 function failure(outcome: BoatCommandResult, seconds: ReadonlyArray<number>, failedSeconds: number, summary = ""): CheckedRevision {
   const text = summary.slice(0, 2048) + "\n" + outcome.stderr.slice(-8192) + "\n" + outcome.stdout.slice(-8192)
+  const problem = commandIssue(outcome) ?? (summary === "invalidReport" ? "invalidReport" : undefined)
+  if (problem) return { kind: "failed", seconds, failedSeconds, issue: problem }
   let issue: RevisionIssue | undefined
-  if (outcome.timedOut) issue = "timeout"
-  else if (outcome.egressBlocked) issue = "network"
-  else if (/Unsupported Vibestack release/.test(text)) issue = "unsupportedToolchain"
+  if (/Unsupported Vibestack release/.test(text)) issue = "unsupportedToolchain"
   else if (/ERR_PNPM_(OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|NO_LOCKFILE)/.test(text)) issue = "staleLockfile"
-  else if (/ERR_(?:PNPM_WORKSPACE_PKG_NOT_FOUND|MODULE_NOT_FOUND)|TS2307\b/.test(text)) issue = "missingDependency"
-  else if (/TS(?:2322|2345|2339)\b/.test(text)) issue = "incompatibleTypes"
   else if (/unproved obligation|proof obligation failed|obligations? not proved|Dafny could not check/i.test(text)) issue = "unproved"
   else if (/spec\/lock\.json.*(?:stale|changed)|would update.*spec\/lock\.json/i.test(text)) issue = "staleSpec"
-  else if (summary === "invalidReport") issue = "invalidReport"
+  else if (/ERR_(?:PNPM_WORKSPACE_PKG_NOT_FOUND|MODULE_NOT_FOUND)|TS2307\b/.test(text)) issue = "missingDependency"
+  else if (/TS(?:2322|2345|2339)\b/.test(text)) issue = "incompatibleTypes"
   return { kind: "failed", seconds, failedSeconds, ...(issue ? { issue } : {}) }
 }
 
@@ -94,9 +93,9 @@ effect function runCheck(sandboxId: string, command: string, timeoutSeconds: num
 
 export effect function checkRevisionInSandbox(sandboxId: string): CheckedRevision!RevisionBuildFailed!BoatProvider {
   const restore = try runCheck(sandboxId, restoreCommand, revisionSeconds.restore)
-  if (!restore.outcome.success || restore.outcome.exitCode !== 0) return failure(restore.outcome, [], restore.seconds)
+  if (!restore.outcome.success || commandIssue(restore.outcome)) return failure(restore.outcome, [], restore.seconds)
   const generated = try runCheck(sandboxId, `${verifier} gen\n${prepareWorkspace}`, revisionSeconds.generate)
-  if (!generated.outcome.success || generated.outcome.exitCode !== 0) {
+  if (!generated.outcome.success || commandIssue(generated.outcome)) {
     return failure(generated.outcome, [restore.seconds], generated.seconds)
   }
 
@@ -110,23 +109,24 @@ export effect function checkRevisionInSandbox(sandboxId: string): CheckedRevisio
     const parsed = Number(duration)
     if (type !== undefined && Number.isFinite(parsed) && parsed >= 0) timings.set(type, Math.min(600, Math.max(1, Math.ceil(parsed))))
   }
-  if (Option.isNone(report)) return failure(checked.outcome, seconds, checked.seconds, "invalidReport")
+  if (Option.isNone(report) || commandIssue(checked.outcome) || report.value.ok !== checked.outcome.success ||
+      report.value.ok !== report.value.results.every((row) => row.ok)) {
+    return failure(checked.outcome, seconds, checked.seconds, "invalidReport")
+  }
   for (const stage of stages) {
     const rows = report.value.results.filter((result) => stage.labels.some((label) => label === result.stage))
     if (stage.timing === "replay" && rows.length > 0 && rows.every((result) => result.ok)) {
       const replay = try runCheck(sandboxId, `${verifier} conformance`, revisionSeconds.conformance)
-      if (!replay.outcome.success || replay.outcome.exitCode !== 0) return failure(replay.outcome, seconds, replay.seconds)
+      if (!replay.outcome.success || commandIssue(replay.outcome)) return failure(replay.outcome, seconds, replay.seconds)
       seconds.push(replay.seconds)
       continue
     }
     const elapsed = timings.get(stage.timing)
-    const failed = rows.find((result) => !result.ok)
-    if (failed) return failure(checked.outcome, seconds, elapsed ?? checked.seconds, failed.summary)
     if (elapsed === undefined || rows.length === 0) return failure(checked.outcome, seconds, checked.seconds, "invalidReport")
+    const failed = rows.find((result) => !result.ok)
+    if (failed) return failure(checked.outcome, seconds, elapsed, failed.summary)
     seconds.push(elapsed)
   }
-  if (!report.value.ok || !checked.outcome.success || checked.outcome.exitCode !== 0) {
-    return failure(checked.outcome, seconds, checked.seconds, report.value.results.find((row) => !row.ok)?.summary)
-  }
+  if (!report.value.ok) return failure(checked.outcome, seconds, checked.seconds, "invalidReport")
   return { kind: "checked", seconds }
 }

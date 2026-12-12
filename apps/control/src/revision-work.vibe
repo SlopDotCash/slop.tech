@@ -123,13 +123,14 @@ export function makeLeasedRevisionWork(
         const started = try Clock.monotonicTimeNanos
         const bundle = try Effect.result(Effect.provideService(buildRevisionInSandbox(config, sandboxId, revision, true), BoatProvider, boat))
         if (Result.isFailure(bundle)) {
-          if (bundle.failure.retryable) throw bundle.failure
+          if (bundle.failure.retryable || bundle.failure.stage === "sandbox") throw bundle.failure
+          const issue = bundle.failure.stage === "artifact" ? "invalidArtifact" as const : bundle.failure.issue
           try syncMirror(revision, { state: "failure" })
           return {
             source: revision,
             outcome: {
               kind: "failed" as const, seconds: checks.seconds, failedSeconds: try elapsedSeconds(started),
-              ...(bundle.failure.stage === "artifact" ? { issue: "invalidArtifact" as const } : {}),
+              ...(issue ? { issue } : {}),
             },
           }
         }
