@@ -2,7 +2,7 @@ export * from "./kit.ts";
 export { Permits } from "./cell.vibe";
 export { ask, attemptOf, functionTool, gatewayBase, gatewayBody, gatewayRequest, replyOf, tallyEnd, tallyFeed, tallyStart, usedTools } from "./completions.vibe";
 export type { Asked, Choice, Tally, ToolCall, Usage } from "./completions.vibe";
-export { BuildRow, MineRow, RecordRow, ReportRow, Reason, ShareCan, SharedPart, SharesRow, SpaceRow, endedLog, recordAreas, recordRow, sendTrace } from "./rows.ts";
+export { BuildRow, MineRow, RecordRow, ReportRow, Reason, ShareCan, SharedPart, SharesRow, SpaceRow, cardMoved, endedLog, recordAreas, recordRow, sendTrace } from "./rows.ts";
 export { isAppName, originLabel } from "./slugs.ts";
 export { MailRefused, emailConfigFrom, mailSecrets, sendTransactionalEmail } from "./mail.ts";
 export type { EmailDeliveryConfig, EmailSendOutcome, TransactionalMail } from "./mail.ts";

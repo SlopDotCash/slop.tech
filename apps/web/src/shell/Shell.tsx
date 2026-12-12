@@ -34,7 +34,7 @@ function CallsLeft({ runtime, viewer }: { readonly runtime: AppRuntime; readonly
   const live = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   if (live.kind !== "value") return null
   return (
-    <Link to={to.place("billing")} className="hidden rounded-md px-2 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline tabular-nums hover:bg-muted hover:text-foreground sm:block">
+    <Link to={to.place("billing")} className="rounded-md px-1.5 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline tabular-nums hover:bg-muted hover:text-foreground sm:px-2">
       {leftSaid(callsLeft(live.value.account))}
     </Link>
   )
@@ -79,7 +79,7 @@ function AccountMenu({ runtime, viewer }: { readonly runtime: AppRuntime; readon
   )
 }
 
-function Paused({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+export function Paused({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const live = useLive(runtime, `paused/${viewer.id}`, () => pausedFor(viewer.id))
   if (live.kind !== "value" || live.value === "") return null
   return (

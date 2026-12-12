@@ -340,8 +340,8 @@ it.live(`Publish and go back: the published app never sees the platform's cookie
   const waits = makeWaitCollector()
 
   const httpRes = try promise(() => dispatchWorker.fetch(makeReq("https://chat.slop.tech/echo", {
-    "x-vibecloud-env": "preview",
-    "x-vibecloud-admin": "true",
+    "x-slop-env": "preview",
+    "x-slop-admin": "true",
     "x-vc-secret": "leak-attempt",
     "x-forwarded-host": "spoofed.evil.test",
     "cf-access-jwt-assertion": "jwt.secret.token",
@@ -365,8 +365,8 @@ it.live(`Publish and go back: the published app never sees the platform's cookie
 
   try same(
     {
-      stripped: [seen["x-vibecloud-admin"], seen["x-vc-secret"], seen["cf-access-jwt-assertion"], seen["x-internal-token"], seen["authorization"]],
-      safe: [seen["x-vibecloud-env"], seen["x-forwarded-host"], seen["x-forwarded-proto"], seen["cookie"]],
+      stripped: [seen["x-slop-admin"], seen["x-vc-secret"], seen["cf-access-jwt-assertion"], seen["x-internal-token"], seen["authorization"]],
+      safe: [seen["x-slop-env"], seen["x-forwarded-host"], seen["x-forwarded-proto"], seen["cookie"]],
       appAuthKept: appAuthSeen["authorization"],
       ws: [wsRes.status, readHeader(wsForwarded, "upgrade"), readHeader(wsForwarded, "sec-websocket-protocol"), readHeader(wsForwarded, "cookie"), readWsId(wsRes)],
     },

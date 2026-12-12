@@ -47,7 +47,7 @@ const litNow = (doc: Doc, state: Web | undefined): ReadonlyArray<number> => {
 
 export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, storiesAt, ask }: CanvasProps) {
   const { toast } = useToast()
-  const place: Place = { ...where, toast }
+  const place: Place = { ...where, toast: (input) => toast({ ...input, local: true }) }
   const { state, send, can } = useMachine(where.runtime)
   const [channel] = useState(() => crypto.randomUUID())
   const [nonce] = useState(() => crypto.randomUUID())
@@ -100,7 +100,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
         }
         case "edited": {
           if (message.words === "") {
-            toast({ id: "design", title: "Type the new words, or press Esc to keep the old ones." })
+            place.toast({ id: "design", title: "Type the new words, or press Esc to keep the old ones." })
             return
           }
           if (message.words === elementIn(shown.screens, message.element)?.words) {

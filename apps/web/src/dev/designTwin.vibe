@@ -90,12 +90,12 @@ export function wholeOf(d: TwinDesign, pages: Pages) {
 
 const turnOf = Schema.decodeUnknownOption(DesignChange)
 
-export function landTurn(d: TwinDesign, pages: Pages, turn: unknown, at: number): Done | undefined {
+export function landTurn(d: TwinDesign, pages: Pages, turn: unknown, at: number, who: string): Done | undefined {
   const parsed = turnOf(turn)
   if (Option.isNone(parsed)) return undefined
   const change = parsed.value
   const { change: landing, pages: fresh } = changeOf(change, d.state.cursor)
-  return stepped(d, pages, { type: "applyTurn", turn: d.state.turns.length + 1, change: landing }, "Chat", { pages: fresh, who: "Chat", note: change.summary, at })
+  return stepped(d, pages, { type: "applyTurn", turn: d.state.turns.length + 1, change: landing }, "Chat", { pages: fresh, who, note: change.summary, at })
 }
 
 const screenOf = (doc: Design.Doc, element: number) => {

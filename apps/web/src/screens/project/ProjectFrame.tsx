@@ -92,7 +92,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const duplicate = useDuplicate(runtime)
   const [open, setOpen] = useState<Open>("none")
   const { org, project } = card
-  const place: Place = { runtime, toast, org, project }
+  const place: Place = { runtime, toast: (input) => toast({ ...input, local: true }), org, project }
   const design = useLive(runtime, `design/${org}/${project}`, () => designOf(org, project))
   const shown = design.kind === "value" ? design.value : undefined
   const actions = actionsOn(card.access, card.phase)

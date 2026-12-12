@@ -225,7 +225,7 @@ function evidenceOf(credential: string, name = "", opening = ""): Evidence | und
 }
 
 export const stubCredentials: Credentials.Shape = {
-  evidence: (request) => succeed(evidenceOf((request.headers["authorization"] ?? "").replace(/^Bearer /, ""), request.headers["x-reviewer-name"]?.trim(), request.headers["x-vibecloud-opening"]?.trim())),
+  evidence: (request) => succeed(evidenceOf((request.headers["authorization"] ?? "").replace(/^Bearer /, ""), request.headers["x-reviewer-name"]?.trim(), request.headers["x-slop-opening"]?.trim())),
 }
 
 export effect function clockTwin(scope: Scope.Scope): Endpoints!! {

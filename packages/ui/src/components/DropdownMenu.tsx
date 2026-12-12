@@ -108,7 +108,7 @@ export function DropdownMenu({ open, defaultOpen = false, onOpenChange, children
 
   return (
     <DropdownMenuContext value={{ open: isOpen, setOpen, focusTargetRef, menuId, triggerId, containerRef, triggerRef }}>
-      <div ref={containerRef} className="relative inline-flex">
+      <div ref={containerRef} className="relative inline-flex min-w-0">
         {children}
       </div>
     </DropdownMenuContext>

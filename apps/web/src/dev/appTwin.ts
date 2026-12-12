@@ -43,6 +43,7 @@ export interface AppKept {
   names: Record<string, string>
   calls: Array<CallKept>
   endings: Array<EndingKept>
+  cards: Record<string, number>
 }
 
 interface Where {
@@ -98,7 +99,7 @@ const publishing: Readonly<Record<string, Hosting.Event>> = {
 
 export const addressOf = (name: string) => ({ published: `${name}.${platformDomain}`, preview: `${name}--preview.${platformDomain}` })
 
-export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock, billing: Billing, shownIn: (at: Where) => Shown, projectAt: (at: { readonly project: string }) => Where | undefined, byHand: boolean) {
+export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock, billing: Billing, shownIn: (at: Where) => Shown, projectAt: (at: { readonly project: string }) => Where | undefined, byHand: boolean, moved: (at: Where) => void) {
   const buildsOf = (at: Where) => kept.builds[at.project] ?? Builds.initial
   const appOf = (at: Where) => kept.hosting[at.project] ?? Hosting.initial
   const holdOf = (at: Where, number: number) => `${at.org}/${at.project}/build-${number}`
@@ -106,6 +107,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
   const told = (at: Where, area: string, key: string) => {
     save()
     tell(projectSub(at, area, key), frameEvent(next()))
+    moved(at)
   }
 
   const built = (at: Where, event: Builds.Event, by: Builds.Sender): boolean => {

@@ -1,5 +1,5 @@
 // spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/builds/index.md, "Story: Wire and tool bindings for builds"
-import { CellStore, Clock, Peers, Progress, Projector, accept, ask, attemptOf, bindTools, defineArea, emit, endedLog, functionTool, gatewayBase, host, ids, replyOf, s3KeySecrets, s3KeysOf, shownBy } from "@vc/kit"
+import { CellStore, Clock, Peers, Progress, Projector, accept, ask, attemptOf, bindTools, cardMoved, defineArea, emit, endedLog, functionTool, gatewayBase, host, ids, replyOf, s3KeySecrets, s3KeysOf, shownBy } from "@vc/kit"
 import type { Acting, BuildRow, CellRef, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Builds from "../gen/builds.effect.vibe"
@@ -233,7 +233,18 @@ const endedStages: ReadonlyArray<Stage> = ["PreviewReady", "Failed", "Stopped", 
 
 const endingEvents: ReadonlyArray<Event["type"]> = ["decide", "giveUp", "ready", "finish", "expire", "stop", "withdraw"]
 
+const cardEvents: ReadonlyArray<Event["type"]> = ["create", "update", "decide", "giveUp", "ready", "finish", "expire", "dismiss", "stop", "withdraw"]
+
 const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Clock | Progress | Projector>> = [
+  {
+    name: "builds_card",
+    when: (_proof, event) => cardEvents.includes(event.type),
+    perform: (_key, _proof, _idem, cell) => effect {
+      const at = projectOf(cell)
+      if (at !== undefined) try (try Projector).project(cardMoved(at.org, at.project, try (try Clock).now))
+      return []
+    },
+  },
   {
     name: "plan",
     when: (proof, event) => event.type === "decide" && Builds.planning(proof.state, event.number) && proof.state.current.call === "",

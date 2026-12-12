@@ -53,12 +53,12 @@ const seens = new Set(["Account", "Project", "Record"])
 
 export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, staff: ReadonlyArray<string>, twins: Twins) {
   const isStaff = (who: Person) => staff.includes(who.email)
-  const supporting = (who: Person, headers: Headers, path: string) => isStaff(who) && (headers.get("x-vibecloud-support") === "1" || staffLists.test(path))
+  const supporting = (who: Person, headers: Headers, path: string) => isStaff(who) && (headers.get("x-slop-support") === "1" || staffLists.test(path))
   const people = () => [...kept.people, ...(kept.person !== undefined && !kept.people.some((p) => p.id === kept.person?.id) ? [kept.person] : [])]
   const ownerOf = (org: string) => people().find((p) => p.org === org)
 
   const opened = (who: Person, headers: Headers, org: string, record = false) => {
-    const id = headers.get("x-vibecloud-opening") ?? ""
+    const id = headers.get("x-slop-opening") ?? ""
     const found = kept.openings.find((each) => each.id === id)
     return found !== undefined && found.person === who.id && found.org === org && now() - found.at < openingLasts && (!record || found.seen === "Record")
   }

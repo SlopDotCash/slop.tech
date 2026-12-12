@@ -24,7 +24,8 @@ export function partName(element: ShownElement | undefined): string {
   if (element === undefined) return "a part that was removed"
   const label = element.label || element.words
   if (label === "") return `the ${element.kind}`
-  return element.kind === "text" ? quoted(label) : `the ${label} ${element.kind}`
+  if (element.kind === "text") return quoted(label)
+  return element.kind === "heading" ? `the heading ${quoted(label)}` : `the ${label} ${element.kind}`
 }
 
 export const elementIn = (screens: ReadonlyArray<ScreenView>, id: number): ShownElement | undefined =>

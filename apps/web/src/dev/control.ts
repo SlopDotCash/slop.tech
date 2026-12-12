@@ -60,7 +60,7 @@ const storageKey = "slop.control-twin"
 const restore = (storage: Storage | undefined): Kept => {
   const raw = storage?.getItem(storageKey)
   const parsed = raw ? parseJson(raw) : undefined
-  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, reports: [], builds: {}, hosting: {}, names: {}, calls: [], endings: [], domains: {}, suspended: {}, openings: [], reserved: [] }
+  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, reports: [], builds: {}, hosting: {}, names: {}, calls: [], endings: [], cards: {}, domains: {}, suspended: {}, openings: [], reserved: [] }
   return isRecord(parsed) ? { ...fresh, ...(parsed as unknown as Partial<Kept>) } : fresh
 }
 
@@ -147,8 +147,16 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const designOf = (p: TwinProject) => (kept.designs[p.project] ??= freshDesign(now()))
 
+  const cardMoved = (at: { readonly project: string }) => {
+    kept.cards[at.project] = (kept.cards[at.project] ?? 0) + 1
+    changed()
+  }
+
   const told = (p: TwinProject, done: Done | undefined) => {
-    if (done !== undefined && done.seq > 0) tell(designSub(p), frameEvent(done.seq))
+    if (done !== undefined && done.seq > 0) {
+      tell(designSub(p), frameEvent(done.seq))
+      cardMoved(p)
+    }
     return done
   }
 
@@ -156,12 +164,12 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const projectAt = (at: { readonly project: string }) => kept.projects.find((p) => p.project === at.project)
 
-  const landFor = (at: { readonly project: string }, change: HelperChange & { readonly comments: ReadonlyArray<number> }): Landed | undefined => {
+  const landFor = (at: { readonly project: string }, change: HelperChange & { readonly comments: ReadonlyArray<number> }, who: string): Landed | undefined => {
     const p = projectAt(at)
     if (p === undefined) return undefined
     const d = designOf(p)
     const before = d.state.doc
-    if (told(p, landTurn(d, kept.pages, change, now())) === undefined) return undefined
+    if (told(p, landTurn(d, kept.pages, change, now(), who)) === undefined) return undefined
     return { revision: d.state.cursor, screens: added(d.state.doc.screens, before.screens), stories: added(d.state.doc.stories, before.stories) }
   }
 
@@ -171,7 +179,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     return { doc: d.state.doc, comments: d.state.comments, design: wholeOf(d, kept.pages), version: d.state.cursor }
   }
 
-  const app = makeAppTwin(kept, clock, { hold, settle }, shownIn, projectAt, options.buildByHand === true)
+  const app = makeAppTwin(kept, clock, { hold, settle }, shownIn, projectAt, options.buildByHand === true, cardMoved)
 
   const domains = makeDomainTwin(kept, clock, { accountOf, setAccount })
 
@@ -355,7 +363,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       const one = url.searchParams.get("project")
       const { limit, offset } = pageOf(url)
       const items = kept.projects.filter((p) => p.org === who.org && (one === null || p.project === one)).toSorted((a, b) => b.changedAt - a.changedAt).slice(offset, offset + limit)
-      return json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner" })), limit, offset })
+      return json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner", appSeq: kept.cards[p.project] ?? 0 })), limit, offset })
     }
     if (path === "/api/v1/watch") return watching(url.searchParams.get("sub") ?? "", who, headers, signal) ?? json({ error: "not found" }, 404)
     return lists(url, who) ?? share.lists(url, who) ?? json({ error: "not found" }, 404)

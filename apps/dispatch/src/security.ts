@@ -12,7 +12,7 @@ const STRIPPED_HEADERS = new Set([
   "cf-access-client-secret",
 ])
 
-const STRIPPED_HEADER_PREFIXES = ["x-vibecloud-", "x-vc-"]
+const STRIPPED_HEADER_PREFIXES = ["x-slop-", "x-vc-"]
 
 const STRIPPED_COOKIES = new Set([
   "__host-vc_session",
@@ -114,7 +114,7 @@ export function sanitizeForwardHeaders(incoming: Headers, verifiedHost: string, 
   })
   out.set("x-forwarded-host", verifiedHost)
   out.set("x-forwarded-proto", proto)
-  out.set("x-vibecloud-env", env)
+  out.set("x-slop-env", env)
   return out
 }
 

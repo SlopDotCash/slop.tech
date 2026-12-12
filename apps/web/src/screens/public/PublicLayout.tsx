@@ -4,15 +4,18 @@ import type { ReactNode } from "react"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { to } from "../../routes.ts"
+import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
+import { Paused } from "../../shell/Shell.tsx"
 
 interface PublicLayoutProps {
+  readonly runtime: AppRuntime
   readonly viewer: Viewer | undefined
   readonly signingIn?: boolean
   readonly children: ReactNode
 }
 
-export function PublicLayout({ viewer, signingIn = false, children }: PublicLayoutProps) {
+export function PublicLayout({ runtime, viewer, signingIn = false, children }: PublicLayoutProps) {
   return (
     <div className="flex min-h-dvh flex-col bg-background pt-safe-top">
       <header className="mx-auto flex w-full max-w-5xl items-center gap-4 px-4 py-3.5">
@@ -29,6 +32,7 @@ export function PublicLayout({ viewer, signingIn = false, children }: PublicLayo
           )}
         </div>
       </header>
+      {viewer ? <Paused runtime={runtime} viewer={viewer} /> : null}
       <main className="flex-1 px-4 pt-6 pb-16">{children}</main>
       <footer className="mx-auto flex w-full max-w-5xl gap-4 px-4 py-6 text-sm text-muted-foreground">
         <Link to={to.place("pricing")} className="text-muted-foreground no-underline hover:text-foreground">Pricing</Link>

@@ -46,7 +46,7 @@ export type Place = keyof typeof places
 
 export type Route =
   | { readonly kind: "home" }
-  | { readonly kind: "signin"; readonly invite: string | undefined; readonly invitedAs: string | undefined; readonly plan: PaidPlan | undefined }
+  | { readonly kind: "signin"; readonly invite: string | undefined; readonly invitedAs: string | undefined; readonly plan: PaidPlan | undefined; readonly next: string | undefined }
   | { readonly kind: "projects"; readonly shelf: Shelf; readonly team: string | undefined }
   | { readonly kind: "project"; readonly project: string; readonly pane: Pane; readonly sharing: boolean }
   | { readonly kind: "shared"; readonly org: string; readonly project: string; readonly link: string }
@@ -103,6 +103,15 @@ const param = (search: string, name: string) => new URLSearchParams(search).get(
 
 const isPaidPlan = (value: string | undefined): value is PaidPlan => plans.some((plan) => plan === value && isPaid(plan))
 
+const printable = (value: string) => [...value].every((char) => char.charCodeAt(0) > 0x1f && char.charCodeAt(0) !== 0x7f)
+
+const isOwnPath = (value: string) => value.startsWith("/") && !value.includes("//") && !value.includes("\\") && printable(value)
+
+const nextIn = (search: string) => {
+  const next = param(search, "next")
+  return next !== undefined && isOwnPath(next) ? next : undefined
+}
+
 const planIn = (search: string) => {
   const plan = param(search, "plan")
   return isPaidPlan(plan) ? plan : undefined
@@ -112,7 +121,7 @@ export function match(pathname: string, search = "", hash = ""): Route {
   const segments = pathname.split("/").filter(Boolean).map(decodeSegment)
   const [first, second, third, ...rest] = segments
   if (segments.length === 0) return { kind: "home" }
-  if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite"), invitedAs: param(hash.slice(1), "for"), plan: planIn(search) }
+  if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite"), invitedAs: param(hash.slice(1), "for"), plan: planIn(search), next: nextIn(search) }
   if (first === "projects" && (second === undefined || ((second === "deleted" || second === "shared") && third === undefined))) {
     return { kind: "projects", shelf: second === "deleted" ? "DeletedProjects" : second === "shared" ? "SharedWithMe" : "MyProjects", team: second === undefined ? param(search, "team") : undefined }
   }

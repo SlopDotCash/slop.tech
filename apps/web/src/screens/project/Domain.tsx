@@ -288,7 +288,7 @@ function Panel({ place, view, viewer, access, hosted, published, account, paused
             <Badge variant={tone} dot>{word}</Badge>
           </span>
         )}
-        {told === "" ? null : <p className="text-sm text-muted-foreground break-all">{told}</p>}
+        {told === "" ? null : <p className="text-sm text-muted-foreground wrap-anywhere">{told}</p>}
         {dom.standing === "NeedsAttention" && view.whatToDo !== "" ? <Alert variant="warn">{view.whatToDo}</Alert> : null}
         {recordShown(dom) && owner ? <RecordToAdd view={view} /> : null}
         {dom.purchase === "Registered" || dom.purchase === "Renewing" ? (

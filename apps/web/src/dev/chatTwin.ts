@@ -66,7 +66,7 @@ interface Billing {
 
 interface Designs {
   readonly shown: (at: Where) => { readonly doc: Doc; readonly comments: ReadonlyArray<Comment>; readonly design: HelperChange }
-  readonly land: (at: Where, change: HelperChange & { readonly comments: ReadonlyArray<number> }) => Landed | undefined
+  readonly land: (at: Where, change: HelperChange & { readonly comments: ReadonlyArray<number> }, who: string) => Landed | undefined
 }
 
 const unreachable: Helper = () => ({ kind: "fail", why: "Unreachable" })
@@ -135,7 +135,7 @@ export function makeChatTwin(kept: ChatKept, { now, next, save, tell }: TwinCloc
       apply(at, { type: "giveUp", turn: t.id, why: "Unreachable" }, "Helper")
       return settled(at, t, false)
     }
-    const landed = designs.land(at, { ...change, comments: t.comments })
+    const landed = designs.land(at, { ...change, comments: t.comments }, t.who)
     apply(at, { type: "land", turn: t.id, revision: landed?.revision ?? -1, screens: [...(landed?.screens ?? [])], stories: [...(landed?.stories ?? [])] }, "Design")
     settled(at, t, landed !== undefined)
   }

@@ -182,6 +182,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS staff_access_audit (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, org_id TEXT NOT NULL, cell TEXT NOT NULL, area TEXT, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL)",
   "INSERT OR IGNORE INTO staff_openings (id, person_id, org_id, seen, why, opened_at) SELECT id, person_id, org_id, 'Record', summary, occurred_at FROM staff_access_audit",
   "DROP TABLE staff_access_audit",
+  "CREATE TABLE IF NOT EXISTS lists_card_app (org_id TEXT NOT NULL, project_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_held_deletions (person_id TEXT PRIMARY KEY, cell TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL)",
 ]
 
@@ -240,10 +241,13 @@ async function applyShares(db: D1DatabaseLike, update: SharesRow) {
 
 const sharedSql = `SELECT g.org_id AS org, g.project_id AS project, p.name, p.changed_at AS changedAt, p.state,
   CASE WHEN instr(COALESCE(u.name, ''), '@') > 0 THEN substr(u.name, 1, instr(u.name, '@') - 1) ELSE COALESCE(u.name, '') END AS owner,
-  CASE WHEN MAX(g.part = 'Design' AND g.can = 'CanEdit') = 1 THEN 'CanEdit' ELSE 'CanView' END AS access
+  CASE WHEN MAX(g.part = 'Design' AND g.can = 'CanEdit') = 1 THEN 'CanEdit' ELSE 'CanView' END AS access,
+  COALESCE(group_concat(DISTINCT CASE WHEN g.grantee != ? THEN g.grantee END), '') AS teams,
+  COALESCE(MAX(a.seq), 0) AS appSeq
 FROM lists_share_grants g
 JOIN lists_shares sh ON sh.org_id = g.org_id AND sh.project_id = g.project_id AND sh.part = g.part AND sh.audience != 'OnlyMe' AND sh.taken_down = ''
 JOIN lists_mine_cards p ON p.org_id = g.org_id AND p.project_id = g.project_id AND p.state = 'Active'
+LEFT JOIN lists_card_app a ON a.org_id = g.org_id AND a.project_id = g.project_id
 LEFT JOIN "user" u ON u.id = 'per_' || substr(g.org_id, 5)
 WHERE g.org_id != ? AND (g.grantee = ? OR g.grantee IN (SELECT org_id FROM lists_spaces WHERE person_id = ? AND space = 'Team' AND phase = 'Active' AND account_deleted = 0 AND watched IN ('Owner', 'Member')))
 GROUP BY g.org_id, g.project_id
@@ -299,8 +303,11 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     ).bind(update.orgId, update.entry, update.area, update.who, update.what, update.about, update.at).run()
     return
   }
-  if (update.op === "changed") {
-    await db.prepare("UPDATE lists_mine_cards SET changed_at = MAX(changed_at, ?) WHERE org_id = ? AND project_id = ?").bind(update.changedAt, update.orgId, update.projectId).run()
+  if (update.op === "app" || update.op === "changed") {
+    await db.batch([
+      db.prepare("INSERT INTO lists_card_app (org_id, project_id, seq) VALUES (?, ?, 1) ON CONFLICT (org_id, project_id) DO UPDATE SET seq = lists_card_app.seq + 1").bind(update.orgId, update.projectId),
+      ...(update.op === "changed" ? [db.prepare("UPDATE lists_mine_cards SET changed_at = MAX(changed_at, ?) WHERE org_id = ? AND project_id = ?").bind(update.changedAt, update.orgId, update.projectId)] : []),
+    ])
     return
   }
   await db.prepare(
@@ -363,7 +370,7 @@ async function queryListRows(
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
   if (kind === "mine") {
     if (personId === undefined) return []
-    const mine = "SELECT p.org_id AS org, p.project_id AS project, p.name, p.changed_at AS changedAt, p.state, 'Owner' AS access FROM lists_mine_cards p WHERE p.org_id = ? AND p.state != 'Purged'"
+    const mine = "SELECT p.org_id AS org, p.project_id AS project, p.name, p.changed_at AS changedAt, p.state, 'Owner' AS access, COALESCE(a.seq, 0) AS appSeq FROM lists_mine_cards p LEFT JOIN lists_card_app a ON a.org_id = p.org_id AND a.project_id = p.project_id WHERE p.org_id = ? AND p.state != 'Purged'"
     const stmt = projectId !== undefined
       ? db.prepare(`${mine} AND p.project_id = ? LIMIT 1`).bind(spaceOf(personId), projectId)
       : db.prepare(`${mine} ORDER BY p.changed_at DESC LIMIT ? OFFSET ?`).bind(spaceOf(personId), limit, offset)
@@ -378,7 +385,7 @@ async function queryListRows(
   }
   if (kind === "shared") {
     if (personId === undefined) return []
-    return (await db.prepare(sharedSql).bind(spaceOf(personId), personId, personId, limit, offset).all()).results
+    return (await db.prepare(sharedSql).bind(personId, spaceOf(personId), personId, personId, limit, offset).all()).results
   }
   if (kind === "reports") {
     const [where, binds] = placeFilter(orgId, projectId)
@@ -458,7 +465,7 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       await ensureSchema()
       const before = update.kind === "shares" ? await sharedWith(db, update) : []
       await applyProjection(db, update)
-      const updatedAt = update.kind === "mine" ? update.changedAt : update.kind === "calls" ? Math.max(update.openedAt, update.ended) : update.kind === "margins" ? update.endsAt : update.kind === "record" || update.kind === "reports" || update.kind === "builds" ? update.at : Date.now()
+      const updatedAt = update.kind === "mine" ? (update.op === "app" ? update.at : update.changedAt) : update.kind === "calls" ? Math.max(update.openedAt, update.ended) : update.kind === "margins" ? update.endsAt : update.kind === "record" || update.kind === "reports" || update.kind === "builds" ? update.at : Date.now()
       const kind = update.kind === "shares" ? "shared" : update.kind
       for (const scope of new Set([...before, ...await scopesOfUpdate(db, update)])) notify({ kind, scope, updatedAt })
       if (update.kind === "builds" && update.outcome === "Failed") notify({ kind: "failures", scope: "platform", updatedAt })
@@ -490,6 +497,7 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
         db.prepare("DELETE FROM lists_reports WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged')"),
         db.prepare("DELETE FROM lists_build_logs WHERE entry IN (SELECT entry FROM lists_builds WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged'))"),
         db.prepare("DELETE FROM lists_builds WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged')"),
+        db.prepare("DELETE FROM lists_card_app WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged')"),
         db.prepare("DELETE FROM lists_shares WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')"),
         db.prepare("DELETE FROM lists_share_grants WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') OR grantee IN (SELECT org_id FROM lists_spaces WHERE space = 'Team' AND phase = 'Purged') OR grantee IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
         db.prepare("DELETE FROM lists_record WHERE at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),

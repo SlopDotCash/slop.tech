@@ -11,8 +11,8 @@ export default {
         method: request.method,
         pathname: url.pathname,
         forwardedHost: request.headers.get("x-forwarded-host"),
-        vibecloudEnv: request.headers.get("x-vibecloud-env"),
-        spoofedOrg: request.headers.get("x-vibecloud-org"),
+        slopEnv: request.headers.get("x-slop-env"),
+        spoofedOrg: request.headers.get("x-slop-org"),
         cookie: request.headers.get("cookie"),
       }),
       {

@@ -77,11 +77,16 @@ const shows = (words: string) => vi.waitFor(() => assert.include(text(), words),
 const hides = (words: string) => vi.waitFor(() => assert.notInclude(text(), words), wait)
 const lands = (path: RegExp | string) => vi.waitFor(() => (typeof path === "string" ? assert.strictEqual(window.location.pathname, path) : assert.match(window.location.pathname, path)), wait)
 
-const find = <E extends HTMLElement>(selector: string, label: string) =>
-  vi.waitFor(() => [...document.querySelectorAll<E>(selector)].find((el) => el.getAttribute("aria-label") === label || el.textContent?.trim() === label) ?? assert.fail(`no ${selector} "${label}"`), wait)
+const pick = <E extends HTMLElement>(selector: string, label: string) =>
+  [...document.querySelectorAll<E>(selector)].find((el) => el.getAttribute("aria-label") === label || el.textContent?.trim() === label) ?? assert.fail(`no ${selector} "${label}"`)
+
+const find = <E extends HTMLElement>(selector: string, label: string) => vi.waitFor(() => pick<E>(selector, label), wait)
 
 const click = async (selector: string, label: string) => {
-  const el = await find(selector, label)
+  const el = await vi.waitFor(() => {
+    const found = pick(selector, label)
+    return found.matches(":disabled, [aria-disabled='true']") ? assert.fail(`${selector} "${label}" is disabled`) : found
+  }, wait)
   act(() => el.click())
 }
 
@@ -637,7 +642,7 @@ it('Comment on elements and send (spec/web/index.md, "Story: Send from the works
   await click('button[role="menuitem"]', "Comment")
   await type("#design-note", "Say what we sell")
   await click('button[type="submit"]', "Add comment")
-  await vi.waitFor(() => assert.deepStrictEqual(chipTexts(), ["1This part was removedBigger", "2The Plant shop headingSay what we sell"]), wait)
+  await vi.waitFor(() => assert.deepStrictEqual(chipTexts(), ["1This part was removedBigger", '2The heading "Plant shop"Say what we sell']), wait)
   await vi.waitFor(async () => assert.strictEqual((await inCanvas("Plant shop"))?.getAttribute("data-slop-marks"), "2"), wait)
   const project = /^\/p\/([^/]+)\//.exec(at)?.[1] ?? assert.fail("no project in the address")
   act(() => navigate(`/p/${project}/history`))
@@ -690,6 +695,7 @@ it('Edit a story and the design follows (spec/web/index.md, "Story: Write the st
   await shows("Join the shop")
   await click("button", "Edit Join")
   await click("button", "Add a step")
+  await vi.waitFor(() => assert.strictEqual(document.activeElement, document.querySelector('form[aria-label="Edit story"] li:last-child input')), wait)
   await type('form[aria-label="Edit story"] li:last-child input', "Get a welcome email")
   await find('button[type="submit"]', "Save and update design · 1 call")
   await click("button", "Save only")
@@ -705,7 +711,7 @@ it('Edit a story and the design follows (spec/web/index.md, "Story: Write the st
   await vi.waitFor(async () => assert.deepStrictEqual(await litInCanvas(), ["Plant shop"]), wait)
   await click("button", "Done")
   await lands(/\/stories$/)
-  await shows("The Plant shop heading")
+  await shows('The heading "Plant shop"')
   await click("button", "Save only")
   await shows('Edited the story "Join"')
   await vi.waitFor(async () => assert.notInclude((await stepRow("Get a welcome email")).textContent, "Not in the design yet"), wait)
@@ -720,7 +726,7 @@ it('Edit a story and the design follows (spec/web/index.md, "Story: Write the st
   await vi.waitFor(() => assert.strictEqual(sideShown(), "Design"), wait)
   await shows("Join · step 3 of 3: Get a welcome email")
   await vi.waitFor(async () => assert.deepStrictEqual(await litInCanvas(), ["Plant shop"]), wait)
-  await click(modes, "Comment")
+  await find(`${modes}[aria-pressed="true"]`, "Comment")
   await clickInCanvas("Plant shop")
   await vi.waitFor(async () => assert.include(await popover(), "Step 3 of 3: Get a welcome email"), wait)
 
@@ -783,6 +789,7 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await vi.waitFor(() => assert.strictEqual(document.querySelector('ol[aria-label="Versions, newest first"] button[aria-pressed="true"]')?.textContent?.includes('You deleted the story "Join"'), true), wait)
   await click("a", "Stories")
   await shows("No stories yet")
+  await hides("Took back: went back to version 2 (made the shop)")
 
   await click("button", "Undo: You deleted the story \"Join\"")
   await shows("Join the shop")
@@ -958,6 +965,12 @@ it('Work with a team (spec/web/index.md, "Story: Share a project and open what i
   assert.isNull(document.querySelector("#chat-input"))
   await vi.waitFor(() => assert.deepStrictEqual([...document.querySelectorAll('ul[aria-label="Here now"] li')].map((li) => li.getAttribute("title")), ["Ada"]), wait)
   assert.notInclude(text(), "Share")
+  await click("button", "Ada, your account")
+  await click('[role="menuitem"]', "Studio")
+  await vi.waitFor(() => assert.strictEqual(address(), `/projects?team=${org}`), wait)
+  await shows("Projects of Studio")
+  await vi.waitFor(() => assert.deepStrictEqual(cardNames(), ["A small shop that sells house"]), wait)
+  await hides("Nothing is shared with Studio yet")
   await ada()
 
   await enter(twin, "bo@example.com")
@@ -1036,12 +1049,15 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   for (const beat of [4, 5]) assert.isTrue(twin.advanceBuild(project), `beat ${beat}`)
   await shows("Almost done")
   assert.isUndefined([...document.querySelectorAll("main button")].find((b) => b.textContent?.trim() === "Stop"))
+  act(() => navigate("/projects"))
+  await shows("Building the app")
   assert.isTrue(twin.advanceBuild(project), "beat 6")
+  await shows("Preview ready")
+  await hides("Building the app")
+  act(() => navigate(app))
   await shows("Your preview is ready.")
   await shows("my-shop--preview.slop.tech")
   await shows("Not published yet")
-  act(() => navigate("/projects"))
-  await shows("Preview ready")
   act(() => navigate(at))
   await click("header button", "Publish")
   await shows("Published")
@@ -1056,6 +1072,9 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   act(() => navigate(app))
   await click("button", "Technical detail")
   await shows("call-2, recorded")
+  await shows("2, a first build, preview ready")
+  await shows("Step 1Join: done")
+  assert.notInclude(document.querySelector('section[aria-label="Technical detail"]')?.textContent ?? "", "PreviewReady")
   await shows("Version 1 of the design")
 
   act(() => navigate(at))
@@ -1124,6 +1143,18 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await shows("Something went wrong.")
   assert.deepStrictEqual([...document.querySelectorAll('section[role="alert"] button')].map((b) => b.textContent), [])
   await viewing()
+  const ticket = "/api/v1/preview-ticket?host=my-shop--preview.slop.tech&nonce=n1"
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  const invited = open(twin, `/signin?next=${encodeURIComponent(ticket)}`, (url) => left.push(url))
+  assert.strictEqual(await signInByLink(twin, "vi@example.com"), ticket)
+  await invited()
+  const returning = open(twin, `/signin?next=${encodeURIComponent(ticket)}`, (url) => left.push(url))
+  await vi.waitFor(() => assert.strictEqual(left.at(-1), ticket), wait)
+  await returning()
+  const elsewhere = open(twin, `/signin?next=${encodeURIComponent("//elsewhere.example/x")}`, (url) => left.push(url))
+  await lands("/projects")
+  assert.strictEqual(left.at(-1), ticket)
+  await elsewhere()
   await enter(twin, "ines@example.com")
   const back = open(twin, app)
   await shows("Something went wrong.")
@@ -1376,6 +1407,10 @@ it(`Answer a support question as staff (spec/web/index.md, "Story: Look after sl
   assert.notInclude(text(), "Create the app first")
   act(() => navigate("/projects"))
   await shows("Your account is paused: it sends spam")
+  for (const page of ["/", "/privacy"]) {
+    act(() => navigate(page))
+    await shows("Your account is paused: it sends spam")
+  }
   act(() => navigate("/settings"))
   await shows("Your account is paused: it sends spam")
   await shows("slop.tech support opened a record of yours")

@@ -53,8 +53,20 @@ export const MineRow = Schema.Union([
     projectId: Schema.String,
     changedAt: Schema.Number,
   }),
+  Schema.Struct({
+    kind: Schema.Literal("mine"),
+    op: Schema.Literal("app"),
+    orgId: Schema.String,
+    projectId: Schema.String,
+    at: Schema.Number,
+  }),
 ])
 export type MineRow = typeof MineRow.Type
+
+/** @throws {never} */
+export function cardMoved(orgId: string, projectId: string, at: number): MineRow {
+  return { kind: "mine", op: "app", orgId, projectId, at }
+}
 
 export const SharedPart = Schema.Literals(["Design", "AppPreview"])
 export type SharedPart = typeof SharedPart.Type

@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/names.md, "Story: Wire and tool bindings for names"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
-import { BundleRefused, CellStore, Clock, MailRefused, Projector, ProviderInputs, Reason, accept, bindTools, bundleStoreOf, cellName, bundleStoreSecrets, defineArea, dropBundle, dropBundles, dropVersionsBut, emailConfigFrom, emit, getBundle, host, ids, mailSecrets, originLabel, putBundle, recordRow, runBundle, sendTransactionalEmail, versionBundle, wholeState } from "@vc/kit"
+import { BundleRefused, CellStore, Clock, MailRefused, Projector, ProviderInputs, Reason, accept, bindTools, bundleStoreOf, cardMoved, cellName, bundleStoreSecrets, defineArea, dropBundle, dropBundles, dropVersionsBut, emailConfigFrom, emit, getBundle, host, ids, mailSecrets, originLabel, putBundle, recordRow, runBundle, sendTransactionalEmail, versionBundle, wholeState } from "@vc/kit"
 import type { TransactionalMail } from "@vc/kit"
 import type { Acting, AppAt, AppBundle, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, PersonId, ProjectId, ToolError } from "@vc/kit"
 import * as Hosting from "../gen/hosting.effect.vibe"
@@ -410,6 +410,14 @@ const staffJobs = staffParts.flatMap(({ part, said, down }) => [
 ])
 
 const hostingJobs = [
+  {
+    name: "hosting_card",
+    when: () => true,
+    perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) => effect {
+      if (cell.kind === "project") try (try Projector).project(cardMoved(cell.org, cell.project, try nowHere()))
+      return [] as ReadonlyArray<HostingEvent>
+    },
+  },
   ...recordingJobs<App, HostingEvent>(["publish", "goBack", "stopPublishing", "republish"], (_app, cell) => appOfCell(cell)),
   ...staffJobs,
   {

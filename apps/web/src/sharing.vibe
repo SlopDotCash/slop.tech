@@ -53,16 +53,17 @@ export interface SharedCard {
   readonly card: Omit<ProjectCard, "access">
   readonly owner: string
   readonly can: Can
+  readonly teams: ReadonlyArray<string>
 }
 
 const sharedOf = (row: unknown): ReadonlyArray<SharedCard> => {
   const can = isRecord(row) ? canOf(row.access) : undefined
   if (!isRecord(row) || can === undefined) return []
-  return cardsOf({ items: [{ ...row, access: "Viewer" }] }).map((card) => ({ card, owner: stringOf(row.owner), can }))
+  return cardsOf({ items: [{ ...row, access: "Viewer" }] }).map((card) => ({ card, owner: stringOf(row.owner), can, teams: stringOf(row.teams).split(",").filter((team) => team !== "") }))
 }
 
 export const sharedWithMe = (person: PersonId) =>
-  listed("/api/v1/lists/shared?limit=200", { sub: `list:${person}:shared`, areas: ["review", "projects"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(sharedOf))
+  listed("/api/v1/lists/shared", { sub: `list:${person}:shared`, areas: ["review", "projects"], paged: true }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(sharedOf))
 
 export type Here = { readonly kind: "Person"; readonly person: string; readonly name: string } | { readonly kind: "Someone" | "Visitor"; readonly name: string }
 

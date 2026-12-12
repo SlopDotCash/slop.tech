@@ -16,6 +16,7 @@ import { type StaffPage, type StaffTab, staffTabs, to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime, AppServices } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
+import { Paused } from "../../shell/Shell.tsx"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HelperLog, helperLogsOf, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, reportsOf, reserveName, sendOf, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
 import { Refused } from "../../transport.vibe"
@@ -459,7 +460,7 @@ function TakeDown({ act, label, state, offer, down, onDown, onBack }: { readonly
   return (
     <li className="flex flex-col gap-2 py-3">
       <span className="flex flex-wrap items-center gap-3">
-        <span className="flex grow flex-col"><strong>{label}</strong><span className="text-sm text-muted-foreground break-all">{state}</span></span>
+        <span className="flex grow flex-col"><strong>{label}</strong><span className="text-sm text-muted-foreground wrap-anywhere">{state}</span></span>
         {down !== "" ? <Badge variant="danger">{`Taken down: ${down}`}</Badge> : offer === "NothingUp" ? <span className="text-sm text-muted-foreground">Nothing up</span> : null}
         {offer === "PutItBack" ? <Button size="sm" variant="outline" onClick={() => void act(onBack(), `${label} put back`)}>Put back</Button> : null}
       </span>
@@ -894,6 +895,7 @@ export function Staff({ runtime, viewer, page }: { readonly runtime: AppRuntime;
           </nav>
         )}
       </header>
+      <Paused runtime={runtime} viewer={viewer} />
       <main className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-4 px-4 py-6">
         {forbidden ? (
           <EmptyState title="This page is for slop.tech staff">

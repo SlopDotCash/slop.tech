@@ -18,9 +18,12 @@ Why: [PRD, Product map](../product/prd.md#product-map),
 [Stories and links](../product/prd.md#stories-and-links),
 [Revisions and undo](../product/prd.md#revisions-and-undo),
 [Sharing and teams](../product/prd.md#sharing-and-teams),
+[App builds and progress](../product/prd.md#app-builds-and-progress),
+[Preview, publish and domains](../product/prd.md#preview-publish-and-domains),
 [Plans and payments](../product/prd.md#plans-and-payments),
-[Identity](../product/prd.md#identity) and
-[Advanced mode](../product/prd.md#advanced-mode).
+[Identity](../product/prd.md#identity),
+[Advanced mode](../product/prd.md#advanced-mode) and
+[Staff](../product/prd.md#staff).
 
 ## Story: Find and manage my projects
 
@@ -1052,9 +1055,9 @@ to sign in with it, offers a signed-in one Join while the invite waits for
 them, and, signed in with another address, names the address it is for and
 offers Sign out. The account
 menu's "Show the projects of" lists Just me and each team, only when the
-person has a team; choosing a team opens Projects for it, which lists what is
-shared with the team once a project can be shared with one ([Sharing](../review/))
-and until then says nothing is shared with it yet. A team's actions are
+person has a team; choosing a team opens Projects for it, which lists the
+projects shared with the team ([Sharing](../review/)), or says nothing is
+shared with it yet. A team's actions are
 offered once its people have loaded, so Leave is never offered to the last
 owner of others. A deleted team leaves People and the account menu for
 everyone in it at once, and its invitation says it was deleted. A new
@@ -1350,10 +1353,11 @@ until its work is merged and checked: then it says "Almost done" and offers
 no Stop. Only someone who may build sees Stop, Try again or Close.
 Leaving and coming back, on any device, shows it where it is. A finished
 build shows a banner in the project until it is dismissed, and the project's
-card says so; a failed one says "Something went wrong. Try again" and used
+card says so at once, on a Projects page already open too; a failed one says "Something went wrong. Try again" and used
 nothing. Update app lists what changed since the app was built, and its
 build names only the stories that changed. The preview shows its address
-with Open and Share; the published app its address, Publish while the
+with Open and Share; someone invited to it who is signed out signs in and is
+then taken on to it. The published app shows its address, Publish while the
 preview is newer, "Go back to the previous version", which changes the app
 and not what its users saved, and Stop publishing, whose Undo publishes it
 again; once stopped, it offers to publish that version again and, while the

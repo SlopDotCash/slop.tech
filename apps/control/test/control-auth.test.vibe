@@ -475,10 +475,10 @@ it.live(`Answer a support question: HMAC runTokens enforce scope and clock expir
     const noWhy = try promise(() => openAs("   "))
     const opened = try promise(() => openAs("Dana asked about her plan"))
     const opening = (opened.body as { readonly opening?: string }).opening ?? ""
-    const staffWatch = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${orgSub}`, { authorization: `Bearer ${staffTok}`, "x-vibecloud-opening": opening }))
+    const staffWatch = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${orgSub}`, { authorization: `Bearer ${staffTok}`, "x-slop-opening": opening }))
     const firstStaffEvent = try promise(() => staffWatch.next())
     try promise(() => staffWatch.close())
-    const otherOrgWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "org", org: ids.make("OrgId") })}/identity/`)}`, { headers: { authorization: `Bearer ${staffTok}`, "x-vibecloud-opening": opening } }))
+    const otherOrgWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "org", org: ids.make("OrgId") })}/identity/`)}`, { headers: { authorization: `Bearer ${staffTok}`, "x-slop-opening": opening } }))
     const openings = try promise(() => listStaffOpenings(mem.db, org))
     const recorded = try promise(() => listsStore.query({ kind: "record", orgId: org, area: "Staff", limit: 50, offset: 0 }))
 
@@ -662,11 +662,11 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const unopenedMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const opened = try promise(() => httpCall(handler, `${base}/api/v1/support/openings`, { method: "POST", headers: { authorization: `Bearer staff:${owner}`, "content-type": "application/json" }, body: JSON.stringify({ org, seen: "Account", why: "Checking a margin" }) }))
     const opening = (opened.body as { readonly opening?: string }).opening ?? ""
-    const staffMarginsOrg = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
-    const callsOnAnAccountOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
+    const staffMarginsOrg = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-slop-opening": opening } }))
+    const callsOnAnAccountOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-slop-opening": opening } }))
     const recordOpened = try promise(() => httpCall(handler, `${base}/api/v1/support/openings`, { method: "POST", headers: { authorization: `Bearer staff:${owner}`, "content-type": "application/json" }, body: JSON.stringify({ org, seen: "Record", why: "Explaining a margin" }) }))
     const recordOpening = (recordOpened.body as { readonly opening?: string }).opening ?? ""
-    const callsOnARecordOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": recordOpening } }))
+    const callsOnARecordOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-slop-opening": recordOpening } }))
     const marginRows = (staffMarginsAll.body as { readonly items: ReadonlyArray<{ readonly person: string; readonly revenueCents: number; readonly costCents: number; readonly marginCents: number }> }).items.map(({ person, revenueCents, costCents, marginCents }) => ({ person, revenueCents, costCents, marginCents }))
     const badKind = try promise(() => httpCall(handler, `${base}/api/v1/lists/unknown?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
 
@@ -968,7 +968,7 @@ effect function wholeStack(tag: string) {
   effect function toolAs(credential: string, name: string, input: unknown, opening = "") {
     const answered = try promise(() => httpCall(handler, `${base}/api/v1/tools/${name}`, {
       method: "POST",
-      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json", ...(opening === "" ? {} : { "x-vibecloud-opening": opening }) },
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json", ...(opening === "" ? {} : { "x-slop-opening": opening }) },
       body: JSON.stringify(input),
     }))
     try stack.cells.settle()
@@ -980,7 +980,7 @@ effect function wholeStack(tag: string) {
   }
 
   effect function list(credential: string, kind: string, org?: OrgId, also = "", opening = "") {
-    const answered = try promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}${org === undefined ? "" : `?org=${org}${also}`}`, { headers: { authorization: `Bearer ${credential}`, ...(opening === "" ? {} : { "x-vibecloud-opening": opening }) } }))
+    const answered = try promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}${org === undefined ? "" : `?org=${org}${also}`}`, { headers: { authorization: `Bearer ${credential}`, ...(opening === "" ? {} : { "x-slop-opening": opening }) } }))
     const items = (answered.body as { readonly items?: ReadonlyArray<Record<string, unknown>> } | undefined)?.items
     return { status: answered.status, items: items ?? [] }
   }

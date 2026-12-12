@@ -42,6 +42,7 @@ type Here = { readonly kind: "Person"; readonly person: string; readonly name: s
 
 interface Kept extends AccountKept, ShareKept {
   projects: Array<Shared>
+  cards: Record<string, number>
 }
 
 interface Clock {
@@ -99,7 +100,8 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
       const mine = [who.id, ...teamsOf(who)]
       const can: Can | undefined = sharing.design.editors.some((g) => mine.includes(g)) ? "CanEdit" : granted(who, p) === "Closed" ? undefined : "CanView"
       const owner = kept.people.find((each) => each.org === p.org)
-      return can === undefined ? [] : [{ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, owner: owner?.name ?? "", access: can }]
+      const teams = teamsOf(who).filter((team) => parts.map((part) => shareOf(sharing, part)).some((share) => share.audience !== "OnlyMe" && [...share.editors, ...share.viewers].includes(team)))
+      return can === undefined ? [] : [{ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, owner: owner?.name ?? "", access: can, teams: teams.join(","), appSeq: kept.cards[p.project] ?? 0 }]
     })
 
   const granteeRows = (p: Shared) =>

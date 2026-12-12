@@ -185,8 +185,8 @@ whenever the person has too few calls for it.
 
 | The project's state | Primary button | Dot |
 |---|---|---|
-| No app yet | Create app | |
 | The app is being built | Building, which opens the App tab | |
+| No app yet | Create app | |
 | The design has changed since the app was built | Update app | yes |
 | The preview is newer than the published app, or nothing is published yet | Publish | yes |
 | Design, preview and published app are in step | Open app | |
@@ -604,7 +604,8 @@ under it), `checks`, `containers`, `cache`. Prototype: `#project/app`.
     Try again", uses no calls, leaves the preview and the published app as
     they were, and tells staff. It never shows a stack trace.
 11. A project has one build at a time. The person can stop it; a stopped
-    build uses no calls and changes nothing.
+    build uses no calls and leaves the preview and the published app as they
+    were.
 12. The design stays open for changes while a build runs. Changes made
     meanwhile show afterwards as Update app.
 13. Update app builds what has changed in the design and stories since the

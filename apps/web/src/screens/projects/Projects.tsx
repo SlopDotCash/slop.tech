@@ -15,7 +15,7 @@ import {
 } from "@repo/ui"
 import { ids, type OrgId } from "@vc/kit"
 import { Stream } from "effect"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
 import { actionsOn, type CardSaid, daysLeft, dotOn, enoughToStart, sharedAccess, type Shelf, teamsOf } from "../../../gen/web.effect.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -151,7 +151,7 @@ const cardWords: Readonly<Record<CardSaid, string>> = {
 }
 
 function AppStatus({ runtime, card }: { readonly runtime: AppRuntime; readonly card: ProjectCard }) {
-  const app = useLive(runtime, `app-card/${card.org}/${card.project}`, () => cardViewOf(card.org, card.project))
+  const app = useLive(runtime, `app-card/${card.org}/${card.project}/${card.appSeq}`, () => cardViewOf(card.org, card.project))
   if (app.kind !== "value") return null
   const said = cardWords[cardSaidNow(app.value)]
   if (said === "") return null
@@ -197,16 +197,25 @@ const shelves: ReadonlyArray<readonly [Shelf, string, string]> = [
 function TeamProjects({ runtime, viewer, team }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly team: string }) {
   const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
   const name = live.kind === "value" ? teamsOf([...live.value]).find((space) => space.org === team)?.name : undefined
+  const [open, setOpen] = useState<Open>(closed)
+  const close = () => setOpen(closed)
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <h1 className="text-2xl font-semibold tracking-tight">{name === undefined ? "Projects" : `Projects of ${name}`}</h1>
       {live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Your teams" /> : null}
-      {live.kind === "waiting" ? <Skeleton className="h-28 rounded-xl" /> : (
-        <EmptyState title={name === undefined ? "You are not in this team" : `Nothing is shared with ${name} yet`}>
-          <p className="text-sm text-muted-foreground">Projects shared with the team show here. A new project is private wherever you make it.</p>
+      {live.kind === "waiting" ? <Skeleton className="h-28 rounded-xl" /> : name === undefined ? (
+        <EmptyState title="You are not in this team">
           <Button asChild variant="outline"><Link to={to.projects}>Show my projects</Link></Button>
         </EmptyState>
+      ) : (
+        <SharedShelf runtime={runtime} viewer={viewer} team={team} label={`Shared with ${name}`} onOpen={setOpen} empty={(
+          <EmptyState title={`Nothing is shared with ${name} yet`}>
+            <p className="text-sm text-muted-foreground">Projects shared with the team show here. A new project is private wherever you make it.</p>
+            <Button asChild variant="outline"><Link to={to.projects}>Show my projects</Link></Button>
+          </EmptyState>
+        )} />
       )}
+      {open.kind === "rename" ? <RenameProject key={open.card.project} runtime={runtime} card={open.card} onClose={close} /> : null}
     </div>
   )
 }
@@ -215,18 +224,20 @@ export function Projects({ runtime, viewer, shelf, team }: { readonly runtime: A
   return team === undefined ? <MyProjects runtime={runtime} viewer={viewer} shelf={shelf} /> : <TeamProjects runtime={runtime} viewer={viewer} team={team} />
 }
 
-function SharedShelf({ runtime, viewer, onOpen }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly onOpen: (open: Open) => void }) {
+const sharedEmpty = <EmptyState title="Nothing is shared with you yet"><p className="text-sm text-muted-foreground">Projects others share with you, or with your teams, show here.</p></EmptyState>
+
+function SharedShelf({ runtime, viewer, team, label, empty, onOpen }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly team?: string; readonly label: string; readonly empty: ReactNode; readonly onOpen: (open: Open) => void }) {
   const live = useLive(runtime, `shared/${viewer.id}`, () => sharedWithMe(viewer.id))
   const account = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="What is shared with you" />
   if (live.kind === "waiting" || account.kind === "waiting") return <Skeleton className="h-28 rounded-xl" />
   const plan = account.kind === "value" ? account.value.account.plan : "Free"
-  const rows = live.value.map((row) => ({ ...row, card: { ...row.card, access: sharedAccess(row.can, plan) } }))
+  const rows = live.value.filter((row) => team === undefined || row.teams.includes(team)).map((row) => ({ ...row, card: { ...row.card, access: sharedAccess(row.can, plan) } }))
   const owners = new Map(rows.map((row) => [row.card.project, row.owner]))
   const cards = onShelf(rows.map((row) => row.card), "SharedWithMe")
-  if (cards.length === 0) return <EmptyState title="Nothing is shared with you yet"><p className="text-sm text-muted-foreground">Projects others share with you, or with your teams, show here.</p></EmptyState>
+  if (cards.length === 0) return empty
   return (
-    <ul aria-label="Shared with me" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <ul aria-label={label} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {cards.map((card) => <Tile key={card.project} runtime={runtime} card={card} now={card.changedAt} owner={owners.get(card.project) ?? ""} onOpen={onOpen} />)}
     </ul>
   )
@@ -256,7 +267,7 @@ function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; 
           </Link>
         ))}
       </nav>
-      {shelf === "SharedWithMe" ? <SharedShelf runtime={runtime} viewer={viewer} onOpen={setOpen} /> : live.kind === "failed" ? (
+      {shelf === "SharedWithMe" ? <SharedShelf runtime={runtime} viewer={viewer} label="Shared with me" empty={sharedEmpty} onOpen={setOpen} /> : live.kind === "failed" ? (
         <LoadFailed why={live.error} retry={live.retry} />
       ) : cards === undefined ? (
         <ul aria-label="Loading projects" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

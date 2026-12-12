@@ -4,7 +4,7 @@ import type { Effect } from "effect"
 import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { costOf, type Work } from "../../../gen/billing__prices.ts"
-import { type Build, type Builds, canStop, type Rule, running } from "../../../gen/builds.ts"
+import { type Activity, type Build, type Builds, canStop, type Rule, running, type Stage, type StepState, type Why } from "../../../gen/builds.ts"
 import { behind, canPublish, canRepublish } from "../../../gen/hosting.ts"
 import { answersAt, bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
 import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
@@ -48,7 +48,7 @@ const addressesOf = (view: AppView) => {
 }
 
 function Dot({ label }: { readonly label: string }) {
-  return <span role="img" aria-label={label} className="size-2 shrink-0 rounded-full bg-primary" />
+  return <span role="img" aria-label={label} className="size-2 shrink-0 rounded-full bg-current" />
 }
 
 function Short({ project, work, account }: { readonly project: string; readonly work: Work; readonly account: Account }) {
@@ -76,7 +76,7 @@ export function PrimaryAction({ place, view, account, shown, onOpen }: { readonl
   const primary = primaryNow(view)
   if (primary === "NoAction" || (primary === "CreateTheApp" && (shown?.view.doc.screens.length ?? 0) === 0)) return null
   const dot = dotOn(primary) ? <Dot label="Something new to do" /> : null
-  if (account !== undefined && seePlansFor(account, primary)) return <Button asChild size="sm"><Link to={to.plansFrom(place.project)}>See plans</Link></Button>
+  if (account !== undefined && seePlansFor(account, primary)) return <Button asChild size="sm" variant="outline"><Link to={to.plansFrom(place.project)}>See plans</Link></Button>
   if (primary === "OpenTheApp") return <Button asChild size="sm" variant="outline"><a href={`https://${addressesOf(view).answers}`} target="_blank" rel="noreferrer"><Icon name="arrow" />Open app</a></Button>
   if (primary === "BuildingIt") return <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "app")}>{primarySaid.BuildingIt}</Link></Button>
   const filled = primary === "PublishIt" || (account !== undefined && heldFor(account, primary))
@@ -320,20 +320,28 @@ function Facts({ facts }: { readonly facts: ReadonlyArray<readonly [string, stri
   )
 }
 
+const stageWords: Readonly<Record<Stage, string>> = { NotStarted: "not started", Planning: "planning", Building: "building", Checking: "checking", PreviewReady: "preview ready", Failed: "failed", Stopped: "stopped", Refused: "refused" }
+
+const whyWords: Readonly<Record<Why, string>> = { NoReason: "", OutOfCalls: "not enough calls", NotOnPlan: "not on the plan", Closed: "the account is closed", Unplanned: "no plan was made", Broken: "a step kept failing", Halted: "stopped by slop.tech" }
+
+const stepWords: Readonly<Record<StepState, string>> = { Waiting: "waiting", Working: "working", Repairing: "being repaired", Done: "done" }
+
+const activityWords: Readonly<Record<Activity, string>> = { Idle: "", Starting: "starting", Reading: "reading the code", Writing: "writing code", Commanding: "running a command", Testing: "testing" }
+
 function Technical({ builds }: { readonly builds: Builds }) {
   const build = builds.current
-  const steps = Object.entries(build.steps).map(([task, step]) => [`Step ${task}`, `${step.title === "" ? "the app as a whole" : step.title}: ${step.state}, ${step.activity}`] as const)
+  const steps = Object.entries(build.steps).map(([task, step]) => [`Step ${Number(task) + 1}`, `${step.title === "" ? "the app as a whole" : step.title}: ${[stepWords[step.state], activityWords[step.activity]].filter((word) => word !== "").join(", ")}`] as const)
   const stages: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string]>]> = [
-    ["Planning", [["Call", build.call === "" ? "None yet" : `${build.call}${build.recorded ? ", recorded" : ", not recorded yet"}`], ["Stories asked", build.asked.length === 0 ? "None" : build.asked.join(", ")], ["Rules written", String(build.rules.length)]]],
+    ["Planning", [["Planner's call", build.call === "" ? "None yet" : `${build.call}, ${build.recorded ? "recorded" : "not recorded yet"}`], ["Stories asked", build.asked.length === 0 ? "None" : build.asked.join(", ")], ["Rules written", String(build.rules.length)]]],
     ["Building", [["Steps", `${steps.length} planned, ${Object.values(build.steps).filter((s) => s.state === "Done").length} done`], ...steps, ["Repaired", build.repaired ? "Yes" : "No"]]],
-    ["Checking", [["Merged into main", build.merged ? "Yes" : "No"], ["Rules", countedSaid(build.rules.map((r) => r.state))]]],
+    ["Checking", [["Merged into the app's code", build.merged ? "Yes" : "No"], ["Rules", countedSaid(build.rules.map((r) => r.state))]]],
     ["Preview ready", [["Preview live", build.previewed ? "Yes" : "No"], ["Built from", builds.built < 0 ? "Not built yet" : `Version ${builds.built} of the design`]]],
   ]
   return (
     <section data-advanced aria-label="Technical detail">
       <Disclosure summary="Technical detail" className="rounded-xl border border-border p-3">
         <div className="flex flex-col gap-3">
-          <Facts facts={[["Build", build.number === 0 ? "None yet" : `${build.number}, ${build.kind === "Create" ? "a first build" : "an update"}, ${build.stage}${build.why === "NoReason" ? "" : ` (${build.why})`}`]]} />
+          <Facts facts={[["Build", build.number === 0 ? "None yet" : `${build.number}, ${build.kind === "Create" ? "a first build" : "an update"}, ${stageWords[build.stage]}${whyWords[build.why] === "" ? "" : ` (${whyWords[build.why]})`}`]]} />
           {stages.map(([name, facts], at) => (
             <section key={name} aria-label={`${name} detail`} className="flex flex-col gap-1">
               <h3 className="text-xs font-medium text-muted-foreground">{`${name} · ${build.number === 0 ? "Not started" : seenSaid[stageSeen(build, at)]}`}</h3>
@@ -583,7 +591,7 @@ function StopBuild({ place, onClose }: { readonly place: Place; readonly onClose
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent>
         <DialogTitle>Stop building?</DialogTitle>
-        <p>No calls are used and nothing changes. You can start again whenever you like.</p>
+        <p>No calls are used, and your preview and published app stay as they are. You can start again whenever you like.</p>
         <div className="flex justify-end gap-2">
           <DialogClose asChild><Button type="button" variant="ghost">Keep going</Button></DialogClose>
           <Button variant="destructive" loading={busy} disabled={busy} onClick={() => void stop()}>Stop</Button>
