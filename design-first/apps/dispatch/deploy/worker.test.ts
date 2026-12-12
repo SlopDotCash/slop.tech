@@ -6,6 +6,7 @@ import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
 import { expect } from "vitest";
 import { resolveStage } from "vibestack/alchemy";
+import type { AppRoute, DomainRoute, NameRoute } from "../src/index.ts";
 import { dispatch } from "./dispatch.ts";
 
 const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
@@ -37,7 +38,7 @@ const gatewayUrl = Effect.gen(function* () {
   return outputs.url;
 });
 
-const put = (url: string, key: string, record: unknown) =>
+const put = (url: string, key: string, record: AppRoute | DomainRoute | NameRoute) =>
   Effect.promise(() =>
     fetch(`${url}/__test/route`, {
       method: "POST",
@@ -56,7 +57,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   const health = yield* Effect.promise(() => fetch(`${url}/__test/health`).then((r) => r.json()));
   expect(health).toEqual({ ok: true, hasKv: true, hasTenant: true });
 
-  const app = {
+  const app: AppRoute = {
     org: "org_acme",
     project: "prj_recipe",
     preview: "tenant-recipe-preview",
@@ -74,8 +75,8 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
     "x-vibecloud-org": "spoofed-org",
     cookie: "vc_session=secret; theme=dark",
   });
-  const previewJson = yield* Effect.promise(() => previewRes.json() as Promise<Record<string, unknown>>);
   expect(previewRes.status).toBe(200);
+  const previewJson = yield* Effect.promise(() => previewRes.json() as Promise<Record<string, unknown>>);
   expect(previewJson).toEqual({
     ok: true,
     tenant: "workerd-tenant",
@@ -94,13 +95,15 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   const thread = yield* visit(url, "recipe--t42.slop.tech");
   expect(thread.status).toBe(400);
 
-  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", app: "org_acme/prj_recipe", standing: "setting_up" });
-  const settingUp = yield* visit(url, "recipes.acme.example", "/menu");
+  const domain = { host: "recipes.acme.example", bare: "", app: "org_acme/prj_recipe" };
+  yield* put(url, `domain:${domain.host}`, { ...domain, standing: "setting_up" });
+  const settingUp = yield* visit(url, domain.host, "/menu", { accept: "application/json" });
   expect(settingUp.status).toBe(404);
-  yield* put(url, "domain:recipes.acme.example", { host: "recipes.acme.example", app: "org_acme/prj_recipe", standing: "active" });
-  const customRes = yield* visit(url, "recipes.acme.example", "/menu");
-  const customJson = yield* Effect.promise(() => customRes.json() as Promise<Record<string, unknown>>);
+  expect(yield* Effect.promise(() => settingUp.json())).toMatchObject({ error: "domain_setting_up" });
+  yield* put(url, `domain:${domain.host}`, { ...domain, standing: "active" });
+  const customRes = yield* visit(url, domain.host, "/menu");
   expect(customRes.status).toBe(200);
+  const customJson = yield* Effect.promise(() => customRes.json() as Promise<Record<string, unknown>>);
   expect(customJson.forwardedHost).toBe("recipes.acme.example");
   expect(customJson.vibecloudEnv).toBe("production");
 
