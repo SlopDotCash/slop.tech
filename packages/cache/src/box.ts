@@ -24,10 +24,14 @@ export interface BoxCacheResult {
   readonly trusted?: boolean;
 }
 
-function readEnv(name: string): string | undefined {
-  const proc = (globalThis as { readonly process?: { readonly env?: Readonly<Record<string, string | undefined>> } }).process;
-  const value = proc?.env?.[name];
-  return value !== undefined && value !== "" ? value : undefined;
+type Environment = Readonly<Record<string, string | undefined>>;
+
+export function boxCacheSettings(env: Environment) {
+  return {
+    cacheUrl: env.VC_CACHE_URL,
+    cacheToken: env.VC_CACHE_AUTH || env.VC_CACHE_TOKEN,
+    cacheTrustedPublicKey: env.VC_CACHE_TRUSTED_PUBLIC_KEY,
+  };
 }
 
 function entryOf(config: BoxCacheConfig) {
@@ -126,25 +130,6 @@ export function saveToGateway(config: BoxCacheConfig): Effect.Effect<BoxCacheRes
   });
 }
 
-function configFromEnv(): BoxCacheConfig | undefined {
-  const baseUrl = readEnv("VC_CACHE_URL");
-  const namespace = readEnv("VC_CACHE_NAMESPACE");
-  const kind = readEnv("VC_CACHE_KIND") ?? "BuildOutput";
-  const hash = readEnv("VC_CACHE_HASH");
-  if (baseUrl === undefined || namespace === undefined || hash === undefined) return undefined;
-  return {
-    baseUrl,
-    token: readEnv("VC_CACHE_TOKEN") ?? readEnv("VC_CACHE_AUTH"),
-    projectId: readEnv("VC_PROJECT_ID"),
-    namespace,
-    kind,
-    hash,
-    expectedSha256: readEnv("VC_CACHE_SHA256"),
-    requireTrusted: readEnv("VC_CACHE_TRUSTED") === "1",
-    trustedPublicKey: readEnv("VC_CACHE_TRUSTED_PUBLIC_KEY"),
-  };
-}
-
 export function createBoxCache(config: BoxCacheConfig): {
   readonly restore: Effect.Effect<BoxCacheResult, Error>;
   readonly save: Effect.Effect<BoxCacheResult, Error>;
@@ -155,15 +140,25 @@ export function createBoxCache(config: BoxCacheConfig): {
   };
 }
 
-export const box: { readonly restore: Effect.Effect<void>; readonly save: Effect.Effect<void> } = {
-  restore: Effect.suspend(() => {
-    const cfg = configFromEnv();
-    if (cfg === undefined) return Effect.void;
-    return restoreFromGateway(cfg).pipe(Effect.asVoid, Effect.catch(() => Effect.void));
-  }),
-  save: Effect.suspend(() => {
-    const cfg = configFromEnv();
-    if (cfg === undefined) return Effect.void;
-    return saveToGateway(cfg).pipe(Effect.asVoid, Effect.catch(() => Effect.void));
-  }),
-};
+function fromEnv(mode: "restore" | "save", run?: { readonly org: string; readonly project: string; readonly trusted: boolean }) {
+  return Effect.suspend(() => {
+    const env = (globalThis as { readonly process?: { readonly env?: Environment } }).process?.env;
+    if (!env?.VC_CACHE_NAMESPACE || !env.VC_CACHE_HASH) return Effect.void;
+    const { cacheUrl, cacheToken, cacheTrustedPublicKey } = boxCacheSettings(env);
+    if (!cacheUrl || (run && (env.VC_CACHE_NAMESPACE !== run.org || env.VC_PROJECT_ID !== run.project))) return Effect.void;
+    return createBoxCache({
+      baseUrl: cacheUrl,
+      token: cacheToken,
+      projectId: env.VC_PROJECT_ID,
+      trustedRun: run?.trusted,
+      namespace: env.VC_CACHE_NAMESPACE,
+      kind: env.VC_CACHE_KIND || "BuildOutput",
+      hash: env.VC_CACHE_HASH,
+      expectedSha256: env.VC_CACHE_SHA256 || undefined,
+      requireTrusted: env.VC_CACHE_TRUSTED === "1",
+      trustedPublicKey: cacheTrustedPublicKey,
+    })[mode].pipe(Effect.asVoid, Effect.catch(() => Effect.void));
+  });
+}
+
+export const box = { restore: fromEnv("restore"), save: fromEnv("save"), forRun: fromEnv };

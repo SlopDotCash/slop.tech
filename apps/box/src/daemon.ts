@@ -187,7 +187,7 @@ async function handleCacheEndpoint(
   const kind = strField(body, "kind", "BuildOutput");
   const hash = strField(body, "hash");
   if (baseUrl === "" || hash === "") {
-    await Effect.runPromise(mode === "restore" ? programs.cache.restore : programs.cache.save);
+    await Effect.runPromise(programs.cache.forRun(mode, claims));
     writeJson(res, 200, { ok: true, mode, delegated: "programs.cache", hit: false });
     return;
   }

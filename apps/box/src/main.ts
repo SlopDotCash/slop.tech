@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, type Scope } from "effect";
+import { boxCacheSettings } from "@vc/cache";
 import { ids } from "@vc/kit";
 import { startBoxDaemon, type BoxDaemonConfig, type BoxDaemonHandle } from "./daemon.ts";
 import type { EgressPolicy } from "./egress.ts";
@@ -34,9 +35,7 @@ export function configFromEnv(env: Readonly<Record<string, string | undefined>>)
     volumesRoot: env.VC_VOLUMES_ROOT,
     egressPolicy,
     controlUrl: env.VC_CONTROL_URL,
-    cacheUrl: env.VC_CACHE_URL,
-    cacheToken: env.VC_CACHE_AUTH,
-    cacheTrustedPublicKey: env.VC_CACHE_TRUSTED_PUBLIC_KEY,
+    ...boxCacheSettings(env),
     boatUrl: env.BOAT_API_URL,
     sandboxId: env.VC_SANDBOX_ID,
     boatApiKey: env.BOAT_API_KEY,
