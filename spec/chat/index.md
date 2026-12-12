@@ -605,9 +605,12 @@ pure def alwaysChecksAreOfHandedInWork(t: Thread): bool = t.checksPassed implies
 ### Failing checks send a thread back to work, and an agent starts on it
 
 A failed check on the submitted revision returns a short diagnosis to the
-conversation. The coordinator repairs the changed files and resubmits them
-through the same checks. After three unsuccessful repairs in a row it asks
-for direction before using more credit. A new user instruction starts a new
+conversation. For a [source failure](../checks/index.md#only-failures-in-editable-source-can-trigger-a-repair),
+the coordinator repairs the changed files and resubmits them through the
+same checks. Other failures leave the diagnosis in the thread and wait
+for direction without spending a repair attempt or calling the model.
+After three unsuccessful repairs in a row the coordinator asks for
+direction before using more credit. A new user instruction starts a new
 attempt. A superseded result cannot start work on a newer revision.
 
 Each failed check sends the thread back to work, as a fresh start that may

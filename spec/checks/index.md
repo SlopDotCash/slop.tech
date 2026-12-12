@@ -205,6 +205,24 @@ pure def alwaysOpenedWithWhatItsStageFound(r: Run): bool =
   else r.shows == NoEvidence and r.openedIn == NotOpened
 ```
 
+### Only failures in editable source can trigger a repair
+
+A failed type check, test, browser journey or preview build can send the
+agent back to the source. The check must have run. A missing import, a
+type mismatch or an ordinary failure of that stage qualifies. A reported
+problem with the build machine, network, time limit, report, artifact or
+locked project files only returns a diagnosis.
+
+```quint
+pure def canRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =
+  started and sourceFailure and (s == Types or s == Tests or s == Exploration or s == Preview)
+
+pure def lawRepairRequiresSourceFailure(s: Stage, started: bool, sourceFailure: bool): bool =
+  canRepairSource(s, started, sourceFailure) implies
+    (started and sourceFailure and s != Restore and s != Generate and s != Model and
+      s != Simulate and s != Replay and s != Proofs)
+```
+
 ### A run finds each rule broken, held on traces or held by proof, and a rule it did not reach keeps its last finished state
 
 A run that passed or failed finds a rule broken when its model, simulate
