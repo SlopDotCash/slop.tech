@@ -741,7 +741,7 @@ pure val acceptIdentityOrgRestoredProjects: W::Wire = {
 }
 pure val acceptBillingEmptyWalletProjects: W::Wire = {
   name: "billingEmptyWalletProjects", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "projects", does: "emptyWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingFillWalletProjects: W::Wire = {

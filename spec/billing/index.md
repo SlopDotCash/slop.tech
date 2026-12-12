@@ -1155,6 +1155,10 @@ pure val eval_witness_sometimesDormantClosedAndRefunded = (
 
 ### Billing declares its cross-area wires and external tools
 
+If a term expiry or a payment adjustment empties the wallet, Billing
+tells Projects and asks Checks and Hosting to pause builds. Releasing
+a hold can fund the project again.
+
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
@@ -1176,12 +1180,12 @@ pure val emitBillingStopPool: W::Wire = {
 }
 pure val emitBillingPauseChecks: W::Wire = {
   name: "billingPauseChecks", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseHostingBuilds: W::Wire = {
   name: "billingPauseHostingBuilds", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "hosting", does: "pauseBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingResumeHostingBuilds: W::Wire = {
@@ -1201,7 +1205,7 @@ pure val emitBillingRestartHostingProd: W::Wire = {
 }
 pure val emitBillingEmptyWalletProjects: W::Wire = {
   name: "billingEmptyWalletProjects", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "projects", does: "emptyWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingFillWalletProjects: W::Wire = {

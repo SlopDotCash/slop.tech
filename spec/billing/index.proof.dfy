@@ -103,7 +103,7 @@ lemma makeOrganization_ensures(w: Wallet, hadTrial: bool)
 lemma InitialUsage(w: Wallet, hadTrial: bool)
   requires w.balance == 0 && w.trialCredit == 0 && w.spent == 0 && w.markupSpent == 0
   requires w.machinePaid == 0 && w.machineProviderMilli == 0 && w.fee == Unquoted && w.feeCost == 0
-  requires w.builders >= 0 && w.billers == 0 && w.paidFor == 0 && w.included == 0 && w.heldIncluded == 0
+  requires w.builders >= 0 && w.billers == 0 && w.paidFor == 0 && w.paidThroughMs == 0 && w.included == 0 && w.heldIncluded == 0
   ensures alwaysMachineUsageIsAccountedFor(makeOrganization(w, hadTrial))
   ensures alwaysNothingIsNegative(makeOrganization(w, hadTrial))
   ensures alwaysMarkupColumnWithinTwentyPercent(makeOrganization(w, hadTrial))
