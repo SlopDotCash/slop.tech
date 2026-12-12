@@ -30,6 +30,7 @@ interface LoopbackOptions {
   readonly stepUpTools?: ReadonlySet<string>
   readonly checkoutOrg?: string
   readonly agentProject?: string
+  readonly projectListReady?: Promise<void>
   readonly firstOrg?: string
   readonly needsPasskey?: boolean
   readonly publishRelease?: boolean
@@ -518,6 +519,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!signedIn || role === "Billing") return writeJson(req, res, 403, { error: "forbidden" })
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
+        if (options.projectListReady) await options.projectListReady
         return writeJson(req, res, 200, { kind: "projects", org: orgParam, items: projects, limit: 50, offset: 0 })
       }
       if (path === "/api/v1/lists/waiting") {
@@ -1782,11 +1784,19 @@ it(`Journey 9 — A deal key: redeem VC-LAUNCH-0050 over loopback HTTP and see l
 }, journeyTimeout)
 
 it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore project, #closed org recovery, and ?invite= acceptance (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Work as a team")`, async () => {
-  const page = await mountLoopback("/tidewater/harbor/settings/code")
-  await page.shows("git clone https://slop.example/tidewater/harbor.git")
-  await clickButton("Export")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "projects_exportProject")))
-  await page.shows("harbor-export.tar.gz")
+  const projectList = Promise.withResolvers<void>()
+  const page = await mountLoopback("/tidewater/harbor/settings/code", { projectListReady: projectList.promise })
+  try {
+    await page.shows("git clone https://slop.example/tidewater/harbor.git")
+    await clickButton("Export")
+    await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "projects_exportProject")))
+    await page.shows("harbor-export.tar.gz")
+    assert.notInclude(page.text(), "Fieldnotes")
+  } finally {
+    projectList.resolve()
+  }
+  await page.shows("Fieldnotes")
+  assert.include(page.text(), "harbor-export.tar.gz")
 
   act(() => navigate("/#closed"))
   await page.shows("Your organizations are closed")

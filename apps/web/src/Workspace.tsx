@@ -43,7 +43,7 @@ function ScreenOf({ where }: { readonly where: Where }) {
   if (place === "prd") return <PrdScreen where={where} />
   if (place === "design") return <DesignScreen where={where} />
   if (place === "ship") return <ShipScreen where={where} />
-  if (place === "settings") return <SettingsScreen key={`${where.viewer.id}/${where.org}/${where.project?.id}`} where={where} />
+  if (place === "settings") return <SettingsScreen key={`${where.viewer.id}/${where.org}/${where.route.params.project}`} where={where} />
   if (place === "agents") return <AgentsScreen where={where} />
   if (place === "billing") return <BillingScreen where={where} />
   if (place === "team") return <TeamScreen where={where} />
