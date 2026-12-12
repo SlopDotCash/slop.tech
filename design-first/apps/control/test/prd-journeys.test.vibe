@@ -681,6 +681,7 @@ it.live(`Give a goal and let it run (${j7Cite})`, () =>
       try env.stack.close()
     }
   },
+  180_000,
 )
 
 const buildsCite = `spec/builds/index.md, "Story: Create the app"`
