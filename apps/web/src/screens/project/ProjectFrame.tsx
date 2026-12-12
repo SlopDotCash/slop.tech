@@ -78,7 +78,12 @@ function OpenProject({ runtime, viewer, project, pane, sharing }: FrameProps & {
           <h1 className="sr-only">Project</h1>
           <LoadFailed why={live.error} retry={live.retry} />
         </div>
-      ) : <Skeleton className="m-4 flex-1 rounded-xl" />}
+      ) : (
+        <div role="status" className="m-4 flex flex-1 flex-col">
+          <h1 className="sr-only">Opening the project</h1>
+          <Skeleton className="flex-1 rounded-xl" />
+        </div>
+      )}
     </Shell>
   )
 }

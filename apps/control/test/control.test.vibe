@@ -274,7 +274,7 @@ effect function cli(argv: ReadonlyArray<string>) {
   return { code, json: Effect.try(() => JSON.parse(text) as { readonly data?: Record<string, any> }) catch () => ({ data: undefined }) }
 }
 
-it.live(`Record every model call: a build helper's call goes through the proxy by size, streams back its tool call, and leaves one masked record with its usage, trace and size and its whole masked bodies beside it, a call that names no trace carries its build's goal, a container that holds no task is refused, a reply never waits on a store that is down and the record with its whole bodies is stored once it is back, an error inside a 200 stream and a failure and its retry are one Failed then Answered record whose attempts are stored apart, the failed attempt read until the retry is stored, and erased together by the store, a box that hangs up before reading its streamed reply leaves a Stopped call, the cell's log and held rows keep no bodies once stored, and only staff read a record or the list of calls, each reading audited with its reason, while a watch of a record, which names no reason, is refused and audits nothing (spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A record that could not be stored is tried again until it is"; spec/models/sizes.md, "Story: Ask for a size, not a model")`, () => effect {
+it.live(`Record every model call: a build helper's call goes through the proxy by size, streams back its tool call, and leaves one masked record with its usage, trace and size and its whole masked bodies beside it, a call carries its build's goal as its trace and one that names another build's trace is refused, a container that holds no task is refused, a reply never waits on a store that is down and the record with its whole bodies is stored once it is back, an error inside a 200 stream and a failure and its retry are one Failed then Answered record whose attempts are stored apart, the failed attempt read until the retry is stored, and erased together by the store, a box that hangs up before reading its streamed reply leaves a Stopped call, the cell's log and held rows keep no bodies once stored, and only staff read a record or the list of calls, each reading audited with its reason, while a watch of a record, which names no reason, is refused and audits nothing (spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A record that could not be stored is tried again until it is"; spec/models/sizes.md, "Story: Ask for a size, not a model")`, () => effect {
   provide startTwins(["clock", "llm", "r2"]) {
     const { endpoints } = try Twins
     const secrets = { GATEWAY_BUILD_KEY: "inf_twin_build", GATEWAY_CHAT_KEY: "inf_twin_chat", CALLS_BUCKET: "vc-calls", ...r2TwinSecrets }
@@ -287,7 +287,8 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const areas = [...stubAreas, models]
     const cells = try inCells(areas, { policy: policiesFor("20"), secrets, projector: projectedNow(lists), dir })
     const goal = "build-7"
-    const holding = { ...poolMachine().initial, held: [{ container, goal, task: 0, spare: "" }] }
+    const boxOf = new Map(["trace_send_1", "trace_send_2", "trace_send_3", "trace_send_4", "trace_send_5"].map((trace) => [trace, ids.make("ContainerId")]))
+    const holding = { ...poolMachine().initial, held: [{ container, goal, task: 0, spare: "" }, ...[...boxOf].map(([trace, held]) => ({ container: held, goal: trace, task: 0, spare: "" }))] }
     const handler = try serveLocal(areas, {
       at: (ref) => cells.at(ref) |> Effect.map(%, (runtime): CellRuntime => ref.kind !== "project" ? runtime : {
         ...runtime,
@@ -311,7 +312,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const late = ids.make("Call")
     const hungUp = ids.make("Call")
     const completion = (call: string, model: string, content: string, stream = true, trace = "trace_send_1") => ({
-      as: box,
+      as: `run:${org}:${project}:${boxOf.get(trace) ?? container}`,
       events: 100,
       headers: { "x-slop-call": call, "x-slop-trace": trace },
       body: { model, stream, seed: 4242424242424242, messages: [{ role: "user", content }], tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object", properties: {} } } }], allow_untrusted: true, provider: { allow_fallbacks: true } },
@@ -326,7 +327,8 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const streamed = try ask(handler, gateway, completion(toolCall, "Small", cards))
     const repeated = try ask(handler, gateway, completion(toolCall, "Small", "again"))
     try script({ kind: "text", text: "traced by the goal" })
-    const untraced = try ask(handler, gateway, { ...completion(leased, "Small", "hi"), headers: { "x-slop-call": leased } })
+    const untraced = try ask(handler, gateway, { ...completion(leased, "Small", "hi"), as: box, headers: { "x-slop-call": leased } })
+    const misfiled = try ask(handler, gateway, { ...completion(ids.make("Call"), "Small", "hi"), headers: { "x-slop-call": ids.make("Call"), "x-slop-trace": "trace_send_2" } })
     const named = try ask(handler, gateway, completion(ids.make("Call"), "claude-haiku-5.5", "hi"))
     const unsigned = try ask(handler, gateway, { ...completion(ids.make("Call"), "Small", "hi"), as: `session:${owner}` })
     const taskless = try ask(handler, gateway, { ...completion(ids.make("Call"), "Small", "hi"), as: `run:${org}:${project}:${ids.make("ContainerId")}` })
@@ -381,11 +383,12 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const traced = try cli(["calls", "list", "--trace", "trace_send_2", "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
     try script({ kind: "text", text: "nobody reads this" })
     const hanging = completion(hungUp, "Small", "hang up", true, "trace_send_5")
-    const unread = try promise(() => openEvents(handler, `${base}${gateway}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${box}`, ...hanging.headers }, body: JSON.stringify(hanging.body) }))
+    const unread = try promise(() => openEvents(handler, `${base}${gateway}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${hanging.as}`, ...hanging.headers }, body: JSON.stringify(hanging.body) }))
     try promise(() => unread.close())
     const hungShown = try show(hungUp)
     try script({ kind: "tool_use", name: "ping", input: {} })
     const probed = try cli(["gateway", "probe", "--url", endpoints.llm, "--key", "inf_twin_probe", "--json"])
+    const unprobed = try cli(["gateway", "probe", "--url", endpoints.llm, "--key", " ", "--required", "--json"])
     try promise(() => loopback.close())
     const projectDb = cellDb(dir, { kind: "project", org, project })
     const logged = try Effect.try(() => projectDb.rows<{ readonly event: string }>("select event from log where area = 'models'").map((row) => JSON.parse(row.event) as { readonly type: string; readonly request?: string; readonly response?: string }))
@@ -400,8 +403,8 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     try Effect.try(() => {
       assert.deepStrictEqual([streamed.status, String(streamed.body).includes("\"tool_calls\""), String(streamed.body).includes("\"lookup\"")], [200, true, true])
       assert.deepStrictEqual(
-        [repeated.status, kindOfError(repeated), mismatched.status, kindOfError(mismatched), untraced.status, named.status, unsigned.status, taskless.status, kindOfError(taskless), boxReads.status, unreasoned.status, staffWatch.status],
-        [409, "call_answered", 409, "call_mismatch", 200, 400, 401, 403, "no_task", 403, 400, 403],
+        [repeated.status, kindOfError(repeated), mismatched.status, kindOfError(mismatched), untraced.status, misfiled.status, kindOfError(misfiled), named.status, unsigned.status, taskless.status, kindOfError(taskless), boxReads.status, unreasoned.status, staffWatch.status],
+        [409, "call_answered", 409, "call_mismatch", 200, 400, "trace_not_its_build", 400, 401, 403, "no_task", 403, 400, 403],
       )
       assert.deepStrictEqual(
         [shown.code, record?.size, record?.model, record?.phase, record?.trace, record?.usage, record?.attempts, shown.json.data?.state?.kept],
@@ -459,7 +462,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
       assert.deepStrictEqual((listed.json.data?.calls ?? []).map((row: { readonly call: string }) => row.call).sort(), [toolCall, leased, failing, split, whole, long, refused, late].sort())
       assert.strictEqual((listed.json.data?.calls ?? []).find((row: { readonly call: string }) => row.call === leased)?.trace, goal)
       assert.deepStrictEqual((traced.json.data?.calls ?? []).map((row: { readonly call: string; readonly phase: string }) => [row.call, row.phase]).sort(), [[split, "Answered"], [whole, "Answered"]].sort())
-      assert.deepStrictEqual([probed.code, probed.json.data?.missing, probed.json.data?.streamed, probed.json.data?.toolUse], [0, [], true, true])
+      assert.deepStrictEqual([probed.code, probed.json.data?.missing, probed.json.data?.streamed, probed.json.data?.toolUse, unprobed.code], [0, [], true, true, 1])
     })
   }
 })

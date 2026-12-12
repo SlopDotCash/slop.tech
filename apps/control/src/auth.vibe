@@ -7,6 +7,7 @@ import { passkey } from "@better-auth/passkey"
 import { linkLifeMinutes } from "@vc/identity"
 import { emailConfigFrom, ids, sendTransactionalEmail } from "@vc/kit"
 import type { ClockShape, Endpoints, PersonId } from "@vc/kit"
+import { readiedOnce } from "./db.vibe"
 
 export interface TurnstileConfig {
   readonly endpoint: string
@@ -73,8 +74,7 @@ export async function ensureInviteeTable(db: AuthD1Database) {
 }
 
 export function d1Invitees(db: AuthD1Database): Invitees {
-  let ready: Promise<void> | undefined = undefined
-  const init = () => (ready ??= ensureInviteeTable(db))
+  const init = readiedOnce(() => ensureInviteeTable(db))
   const reserved = async (email: string) => {
     await init()
     const row = await db.prepare("SELECT person FROM invited_people WHERE email = ?").bind(email).first<{ readonly person: string }>()
@@ -424,6 +424,12 @@ export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
 }
 
 export type Auth = Effect.Success<ReturnType<typeof makeAuth>>
+
+export async function personSignedInWith(auth: Auth, provider: string, account: string) {
+  const context = await auth.$context
+  const found = await context.adapter.findOne<{ readonly userId: string }>({ model: "account", where: [{ field: "providerId", value: provider }, { field: "accountId", value: account }] })
+  return ids.parse("PersonId", found?.userId)
+}
 
 export async function forgetPerson(auth: Auth, person: string) {
   const context = await auth.$context

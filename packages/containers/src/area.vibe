@@ -125,13 +125,6 @@ schema BoatOutsidePayload {
   reason?: string
 }
 
-schema OrphanSweepPayload {
-  sweep: string
-  now: number
-  bucket: number
-  target: string
-}
-
 function containerClock(state: Container, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
   const secs = Math.floor(Math.max(0, now - last) / SECOND_MS)
   const events: Array<Event> = []
@@ -544,12 +537,6 @@ export const containers = defineArea({
       type: "boat.task.lost",
       decode: TaskLostPayload,
       event: (lost: TaskLostPayload) => [{ event: { type: "loseTask", container: lost.container } satisfies PoolEvent, detail: undefined, key: lost.project as InstanceKey }],
-      sender: () => succeed(undefined as unknown),
-    },
-    {
-      type: "cron.orphan_sweep",
-      decode: OrphanSweepPayload,
-      event: () => [],
       sender: () => succeed(undefined as unknown),
     },
   ],

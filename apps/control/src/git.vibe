@@ -2,7 +2,7 @@
 import type { Evidence } from "@vc/kit"
 import { ids, taskBranch } from "@vc/kit"
 import type { Cells } from "./cells.vibe"
-import type { D1DatabaseLike } from "./db.vibe"
+import { readiedOnce, type D1DatabaseLike } from "./db.vibe"
 import { acting, runTask, teamWorks } from "./edge.auth.vibe"
 import { webHeaders } from "./edge.web.ts"
 import {
@@ -101,8 +101,7 @@ export async function ensurePermitTables(db: D1DatabaseLike) {
 }
 
 export function d1PermitStore(db: D1DatabaseLike): PermitBucketStore {
-  let ready: Promise<void> | undefined = undefined
-  const init = () => (ready ??= ensurePermitTables(db))
+  const init = readiedOnce(() => ensurePermitTables(db))
   return {
     take: async (now, asks) => {
       await init()

@@ -23,7 +23,7 @@ jobs:
           node-version-file: .nvmrc
       - run: pnpm install --frozen-lockfile
       - run: pnpm all build --force
-      - run: pnpm cli gateway probe --json
+      - run: pnpm cli gateway probe --required --json
         env:
           GATEWAY_URL: ${{ vars.GATEWAY_URL }}
           GATEWAY_BUILD_KEY: ${{ secrets.GATEWAY_BUILD_KEY }}

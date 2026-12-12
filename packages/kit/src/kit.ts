@@ -7,7 +7,7 @@ import { cellName as naming, everyInstance as anyKey, everyProject as allProject
 import { lifted as lifting, wholeState as whole } from "./lens.vibe"
 import { verifiedFrom as verifying } from "./principal.ts"
 import { remoteMachine as remote } from "./remote.vibe"
-import { CellStore as storeTag, Clock as clockTag, Courier as courierTag, Peers as peersTag, Progress as progressTag, Projector as projectorTag, ProviderInputs as inputsTag, Transport as transportTag } from "./services.ts"
+import { CellStore as storeTag, Clock as clockTag, Courier as courierTag, Peers as peersTag, Progress as progressTag, Projector as projectorTag, ProviderInputs as inputsTag, SignIns as signInsTag, Transport as transportTag } from "./services.ts"
 import { cellSchema as schema } from "./store.ts"
 import type { SharedPart } from "./rows.ts"
 
@@ -260,7 +260,7 @@ export interface AreaModule<Name extends string> {
   readonly emits: ReadonlyArray<EmitRule<any, any, any>>
   readonly accepts: ReadonlyArray<AcceptRule<any, any, any, any>>
   readonly listens: ReadonlyArray<Listener<any, any, any, any>>
-  readonly webhooks: ReadonlyArray<{ readonly vendor: string; readonly verify: (headers: Headers, body: Uint8Array) => Effect.Effect<ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown }>, { readonly kind: "Unsigned" }> }>
+  readonly webhooks: ReadonlyArray<{ readonly vendor: string; readonly verify: (headers: Headers, body: Uint8Array) => Effect.Effect<ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown; readonly id?: string }>, { readonly kind: "Unsigned" }> }>
   readonly secrets: ReadonlyArray<string>
   readonly providers: (secrets: Readonly<Record<string, string>>, endpoints: Endpoints) => Layer.Any
 }
@@ -279,6 +279,12 @@ export interface ProviderInputsShape {
 }
 export const ProviderInputs: Context.Service<"ProviderInputs", ProviderInputsShape> = inputsTag
 export type ProviderInputs = "ProviderInputs"
+
+export interface SignInsShape {
+  readonly personOf: (provider: string, account: string) => Effect.Effect<PersonId | undefined>
+}
+export const SignIns: Context.Service<"SignIns", SignInsShape> = signInsTag
+export type SignIns = "SignIns"
 
 export interface ProjectorShape {
   readonly project: (row: unknown) => Effect.Effect<void, { readonly retryable: boolean }>

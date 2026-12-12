@@ -54,6 +54,8 @@ export function memoryStaffAudit() {
 
 export interface InviteMail {
   readonly email: string
+  readonly from: PersonId
+  readonly now: number
   readonly org: OrgId
   readonly project?: ProjectId
   readonly origin: string

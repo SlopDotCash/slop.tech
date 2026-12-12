@@ -38,11 +38,17 @@ function probed(ctx: CliContext, base: string, key: string): Promise<Probed | un
   });
 }
 
-async function probeGateway(ctx: CliContext, url: string | undefined, flagKey: string | undefined): Promise<CommandResult> {
+function unconfigured(required: boolean, base: string, why: string): CommandResult {
+  return required
+    ? { ok: false, message: `A deploy stops here: ${why}.`, exitCode: 1, data: { base, missing: why } }
+    : { ok: true, data: { base, skipped: why }, lines: [`skipped: ${why}`] };
+}
+
+async function probeGateway(ctx: CliContext, url: string | undefined, flagKey: string | undefined, required: boolean): Promise<CommandResult> {
   const key = (flagKey ?? process.env.GATEWAY_BUILD_KEY ?? process.env.GATEWAY_CHAT_KEY ?? "").trim();
   const base = (url ?? process.env.GATEWAY_URL ?? "").trim().replace(/\/+$/, "");
-  if (base === "") return { ok: true, data: { skipped: "no gateway address: set GATEWAY_URL or pass --url" }, lines: ["skipped: no gateway address"] };
-  if (key === "") return { ok: true, data: { base, skipped: "no gateway key: set GATEWAY_BUILD_KEY or pass --key" }, lines: [`skipped ${base}: no gateway key`] };
+  if (base === "") return unconfigured(required, base, "no gateway address: set GATEWAY_URL or pass --url");
+  if (key === "") return unconfigured(required, base, "no gateway key: set GATEWAY_BUILD_KEY or pass --key");
   const result = await probed(ctx, base, key);
   if (result === undefined) return { ok: false, message: "The probe did not finish; its output is above.", exitCode: 1 };
   const lines = [
@@ -58,14 +64,15 @@ async function probeGateway(ctx: CliContext, url: string | undefined, flagKey: s
 export const gatewayCommand = defineCommand({
   name: "gateway",
   summary: "Probe the model gateway: every size's model is offered, replies stream, and tool use works",
-  usage: "pnpm cli gateway probe [--url <base>] [--key <key>] [--json]",
+  usage: "pnpm cli gateway probe [--url <base>] [--key <key>] [--required] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Gateway base URL (defaults to GATEWAY_URL)" },
     key: { kind: "string", short: "k", description: "Gateway key (defaults to GATEWAY_BUILD_KEY, then GATEWAY_CHAT_KEY)" },
+    required: { kind: "boolean", description: "Fail, as a deploy must, when no gateway address or key is set" },
   },
   run: async ({ flags, positionals }, ctx) => {
     const [action] = positionals;
     if (action !== "probe") return { ok: false, message: "Usage: pnpm cli gateway probe [--url <base>] [--key <key>]", exitCode: 2 };
-    return probeGateway(ctx, flags.url, flags.key);
+    return probeGateway(ctx, flags.url, flags.key, flags.required);
   },
 });

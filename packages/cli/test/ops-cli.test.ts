@@ -206,6 +206,13 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     const sqliteList = await execCli(["cells", "list", "--sqlite", dir, "--json"]);
     expect(sqliteList.code).toBe(0);
     expect((sqliteList.json as { readonly data: { readonly cells: readonly unknown[] } }).data.cells).toHaveLength(2);
+    const listedExactly = [await execCli(["cells", "list", "--sqlite", dir, "--cell", "org:org_01", "--json"]), await execCli(["cells", "list", "--sqlite", dir, "--cell", "org", "--json"])]
+      .map((listed) => (listed.json as { readonly data: { readonly cells: ReadonlyArray<{ readonly cell: string }> } }).data.cells.map((cell) => cell.cell));
+    expect(listedExactly).toEqual([["org:org_01"], []]);
+    const unnamedOfMany = await execCli(["cells", "inspect", "--sqlite", dir, "--json"]);
+    const mistyped = await execCli(["cells", "inspect", "project:org_01/prj_01", "--sqlite", dir, "--json"]);
+    const mistypedReplay = await execCli(["cells", "replay", "--cell", "project:org_01/prj_01", "--sqlite", dir, "--json"]);
+    expect([unnamedOfMany.code, mistyped.code, mistypedReplay.code, (mistyped.json as { readonly data?: { readonly cells?: readonly string[] } }).data?.cells?.slice().sort()]).toEqual([2, 1, 1, ["org:org_01", "org:org_bad"]]);
 
     const sqliteInspect = await execCli(["cells", "inspect", "--sqlite", goodDb, "--json"]);
     expect(sqliteInspect.code).toBe(0);
@@ -223,30 +230,9 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
   });
 
   it('seed: resets and seeds twins, a demo team with invited people, and projects in the token\'s own space, the same ones on every run (spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team")', async () => {
-    let nsExists = false;
     const twins = await startServer((call, _req, res) => {
       if (call.method === "POST" && call.path === "/__control/reset") {
-        nsExists = false;
         sendJson(res, 200, { ok: true, reset: true });
-        return;
-      }
-      if (call.method === "POST" && call.path === "/stripe/v1/customers") {
-        expect(call.headers.authorization).toMatch(/^Bearer sk_test_/);
-        sendJson(res, 200, { id: "cus_seed_01", object: "customer" });
-        return;
-      }
-      if (call.method === "POST" && call.path.endsWith("/artifacts/namespaces")) {
-        expect(call.headers.authorization).toBe("Bearer cf_twin_token");
-        if (nsExists) {
-          sendJson(res, 409, { success: false, errors: [{ code: 10201, message: "already exists" }] });
-          return;
-        }
-        nsExists = true;
-        sendJson(res, 200, { success: true, result: { name: "acme-builders" } });
-        return;
-      }
-      if (call.method === "POST" && call.path.endsWith("/repos")) {
-        sendJson(res, 200, { success: true, result: { name: "recipe-box" } });
         return;
       }
       sendJson(res, 404, { error: `unexpected twin route ${call.method} ${call.path}` });
@@ -312,16 +298,17 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     const data = (seeded.json as {
       readonly data: {
         readonly reset: boolean;
-        readonly twins: { readonly stripeCustomerId: string };
+        readonly twins: { readonly reset: boolean };
         readonly control: { readonly members: readonly unknown[]; readonly projects: readonly unknown[] };
       };
     }).data;
     expect(data.reset).toBe(true);
-    expect(data.twins.stripeCustomerId).toBe("cus_seed_01");
+    expect(data.twins).toEqual({ reset: true });
     expect(data.control.members).toHaveLength(3);
     expect(data.control.projects).toHaveLength(2);
     expect(twins.calls[0]?.path).toBe("/__control/reset");
     expect(twins.calls[0]?.headers["x-vibestack-namespace"]).toBe("seed-ns");
+    expect(twins.calls).toHaveLength(1);
 
     const idempotent = await execCli([
       "seed",

@@ -30,7 +30,7 @@ const accountId = "0123456789abcdef0123456789abcdef"
 it.live(`Give a goal and let it run: tasks start, each in a container of its own, once their needs merge, only a task's run hands it in, checks merge its branch into main in git or repair it, a branch that conflicts with main goes back to its helper, a merge that cannot be made once its retries run out goes back too and a third such failure fails the goal, the final checks finish the goal, a lost container starts its task again, even once its work was handed in, and a late result of the lost attempt changes nothing, a container lost while its task is merged neither repairs it nor keeps its work out of main, and a merge refused after that starts the task again in a new container, a helper that cannot work gives its task up and the goal fails at once, two tasks whose checks pass together are each merged once, a task that needs one not planned before it is refused, and the project's next goal runs beside the finished one (${storyGoal}; ${storyParallel}; ${storyWires})`, () =>
   effect {
     const { endpoints } = try Twins
-    const store = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: "cf_twin_token" }
+    const store = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: "cf_twin_token" }
     const namespace = `swarm-${ids.make("IdemKey")}`
     const cells = try inCells([swarm], {
       schedule: "eager",

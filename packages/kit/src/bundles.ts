@@ -36,13 +36,14 @@ export const bundleStoreSecrets: ReadonlyArray<string> = [...s3KeySecrets, "R2_C
 /** @throws {never} */
 export function bundleStoreOf(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): BundleStoreWiring {
   const keys = s3KeysOf(secrets)
-  const missing = [...(endpoints.r2 === "" ? ["VC_ENDPOINTS.r2"] : []), ...(keys === undefined ? s3KeySecrets : [])]
+  const bucket = secrets.R2_CACHE_BUCKET ?? ""
+  const missing = [...(endpoints.r2 === "" ? ["VC_ENDPOINTS.r2"] : []), ...(keys === undefined ? s3KeySecrets : []), ...(bucket === "" ? ["R2_CACHE_BUCKET"] : [])]
   if (keys === undefined || missing.length > 0) return { kind: "unwired", missing }
   const namespace = secrets.TWIN_NAMESPACE ?? ""
   return {
     kind: "wired",
     store: {
-      bucket: `${endpoints.r2.replace(/\/+$/, "")}/${encodeURIComponent(secrets.R2_CACHE_BUCKET ?? "vibecloud-cache")}`,
+      bucket: `${endpoints.r2.replace(/\/+$/, "")}/${encodeURIComponent(bucket)}`,
       keys,
       ...(namespace === "" ? {} : { namespace }),
     },

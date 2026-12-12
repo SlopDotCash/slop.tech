@@ -37,7 +37,7 @@ const storyStale = `spec/checks/index.md, "Story: Stop paying for stale runs"`
 const storyWires = `spec/checks/index.md, "Story: Wire and tool bindings for checks"`
 
 const twinsLayer = startTwins(["boat", "r2", "artifacts", "clock"])
-const bucket = "vibecloud-cache"
+const bucket = "slop-cache"
 const accountId = "0123456789abcdef0123456789abcdef"
 const artifactsToken = "cf_twin_token"
 
@@ -67,7 +67,7 @@ function secretsFor(namespace: string) {
     TWIN_NAMESPACE: namespace,
     ARTIFACTS_API_TOKEN: artifactsToken,
     CLOUDFLARE_ACCOUNT_ID: accountId,
-    ARTIFACTS_NAMESPACE: "vibecloud",
+    ARTIFACTS_NAMESPACE: "slop",
   }
 }
 
@@ -121,7 +121,7 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
       const { endpoints } = try Twins
       const namespace = `checks-files-${ids.make("RunId")}`
       try ensureR2Bucket(endpoints.r2, namespace)
-      const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: artifactsToken }
+      const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: artifactsToken }
       const cells = try inCells([checks], { namespace, webhooks: false, secrets: secretsFor(namespace) })
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
@@ -193,7 +193,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       const { endpoints } = try Twins
       const namespace = `checks-app-${ids.make("RunId")}`
       try ensureR2Bucket(endpoints.r2, namespace)
-      const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: artifactsToken }
+      const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: artifactsToken }
       const store = bundleStoreOf(secretsFor(namespace), endpoints)
       if (store.kind === "unwired") throw new StageCacheUnwired({ missing: store.missing })
       const cells = try inCells([checks, cache], { namespace, webhooks: false, secrets: secretsFor(namespace) })

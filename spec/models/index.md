@@ -230,7 +230,9 @@ pure val fair_keep = "weak"
 
 Records are deleted with their project; a forgotten call keeps nothing of
 what it was, its input, output, usage, whose it was and its trace included,
-only that it was forgotten.
+only that it was forgotten. What it cost stays only in staff's margins, as
+an amount spent by the person who paid at the time of the call, with no
+project, trace or call to tie it to.
 
 ```quint
 pure def canForget(c: Call, by: Party): bool = by == Projects and c.phase != Unopened and c.phase != Forgotten

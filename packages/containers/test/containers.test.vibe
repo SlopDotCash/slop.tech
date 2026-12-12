@@ -78,11 +78,11 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
 
       const cmdOk = try (BoatProvider.use((boat) => boat.execCommand({
         sandboxId: created.id,
-        command: "echo hello-vibecloud",
+        command: "echo hello-slop",
       })) |> Effect.provide(%, boatLayer))
       try Effect.try(() => {
         assert.strictEqual(cmdOk.success, true)
-        assert.isTrue(cmdOk.stdout.includes("hello-vibecloud"))
+        assert.isTrue(cmdOk.stdout.includes("hello-slop"))
       })
 
       const cmdBlocked = try (BoatProvider.use((boat) => boat.execCommand({

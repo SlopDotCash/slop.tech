@@ -153,8 +153,27 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider | CellStor
       try provider.deleteArtifactsRepo(cell)
       return []
     },
+    keepsTrying: true,
+  },
+  {
+    name: "projects_erase_records",
+    when: (_accepted, event) => event.type === "purge",
+    perform: (_key, _accepted, _idem, cell) => effect {
+      if (cell.kind !== "project") return []
+      const store = try CellStore
+      const kept = [...keptAtPurge()]
+      const notKept = kept.map(() => "?").join(", ")
+      store.transaction(() => {
+        for (const table of ["machine", "row", "log", "clock"]) store.run(`delete from ${table} where area not in (${notKept})`, ...kept)
+      })
+      return []
+    },
   },
 ]
+
+function keptAtPurge(): ReadonlySet<string> {
+  return new Set(["projects", "~kit", ...projectEmits.filter((rule) => rule.wire.after.includes("purge")).map((rule) => rule.wire.to)])
+}
 
 const projectAt = (input: { readonly org: string; readonly project: string }) => ({ cell: projectCellOf(input), key: input.project as InstanceKey })
 
@@ -259,6 +278,68 @@ function sameProjectTarget(from: CellRef, key: InstanceKey): { readonly cell: Ce
   return { cell: from, key }
 }
 
+const projectEmits = [
+  emit(
+    gen.emitProjectsStopContainers.instance,
+    (accepted: Project) => ({ stopped: accepted.phase === "Deleted", halted: accepted.phase === "Deleted" }),
+    (_msg, from) => {
+      if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
+      return {
+        cell: { kind: "container", org: from.org, project: from.project, container: from.project as unknown as ContainerId },
+        key: from.project as unknown as InstanceKey,
+      }
+    },
+  ),
+  emit(
+    gen.emitProjectsStopPool.instance,
+    (accepted: Project) => ({ stopped: accepted.phase === "Deleted" }),
+    (_msg, from) => sameProjectTarget(from, (from.kind === "project" ? from.project : "") as InstanceKey),
+  ),
+  emit(
+    gen.emitProjectsStopChecks.instance,
+    (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ project: key as string }),
+    (_msg, from) => hereAt(from, everyInstance),
+  ),
+  emit(gen.emitProjectsWithdrawHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
+  emit(gen.emitProjectsStopBuilds.instance, () => ({}), (_msg, from) => hereAt(from, "builds" as InstanceKey)),
+  emit(gen.emitProjectsForgetHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
+  emit(gen.emitProjectsBringBackHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
+  emit(
+    gen.emitProjectsCopyProjects.instance,
+    (_accepted: Project, before: unknown, detail: unknown) => copyOf(before, detail)?.copy,
+    (msg) => ({ cell: copyCell(msg), key: msg.project as InstanceKey }),
+  ),
+  emit(
+    gen.emitProjectsDuplicateDesign.instance,
+    (_accepted: Project, before: unknown, detail: unknown) => {
+      const made = copyOf(before, detail)
+      return made === undefined ? undefined : { who: made.who, note: "duplicated", org: made.copy.org, project: made.copy.project }
+    },
+    (msg: { readonly org: string; readonly project: string }) => ({ cell: copyCell(msg), key: "design" as InstanceKey }),
+    true,
+  ),
+  emit(
+    gen.emitProjectsPromptChat.instance,
+    (accepted: Project, _before: unknown, detail: unknown) => {
+      const asked = promptOf(detail)
+      if (!accepted.fromPrompt || Option.isNone(asked) || asked.value.prompt === "" || asked.value.who === "") return undefined
+      return { who: asked.value.who, text: asked.value.prompt }
+    },
+    (_msg, from) => hereAt(from, "chat" as InstanceKey),
+  ),
+  emit(gen.emitProjectsPurgeModels.instance, () => ({}), (_msg, from) => hereAt(from, everyInstance)),
+  emit(
+    gen.emitProjectsReleaseDomains.instance,
+    (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => ({ app: from.kind === "project" ? `${from.org}/${key}` : key as string }),
+    () => ({ cell: { kind: "platform" } as CellRef, key: everyInstance }),
+  ),
+  emit(
+    gen.emitProjectsReleaseNames.instance,
+    (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => ({ project: from.kind === "project" ? `${from.org}/${key}` : key as string }),
+    (_msg) => ({ cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }),
+  ),
+]
+
 export const projects = defineArea({
   name: "projects",
   hosts: [
@@ -271,67 +352,7 @@ export const projects = defineArea({
     }),
   ],
   tools: projectTools,
-  emits: [
-    emit(
-      gen.emitProjectsStopContainers.instance,
-      (accepted: Project) => ({ stopped: accepted.phase === "Deleted", halted: accepted.phase === "Deleted" }),
-      (_msg, from) => {
-        if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
-        return {
-          cell: { kind: "container", org: from.org, project: from.project, container: from.project as unknown as ContainerId },
-          key: from.project as unknown as InstanceKey,
-        }
-      },
-    ),
-    emit(
-      gen.emitProjectsStopPool.instance,
-      (accepted: Project) => ({ stopped: accepted.phase === "Deleted" }),
-      (_msg, from) => sameProjectTarget(from, (from.kind === "project" ? from.project : "") as InstanceKey),
-    ),
-    emit(
-      gen.emitProjectsStopChecks.instance,
-      (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ project: key as string }),
-      (_msg, from) => hereAt(from, everyInstance),
-    ),
-    emit(gen.emitProjectsWithdrawHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
-    emit(gen.emitProjectsStopBuilds.instance, () => ({}), (_msg, from) => hereAt(from, "builds" as InstanceKey)),
-    emit(gen.emitProjectsForgetHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
-    emit(gen.emitProjectsBringBackHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
-    emit(
-      gen.emitProjectsCopyProjects.instance,
-      (_accepted: Project, before: unknown, detail: unknown) => copyOf(before, detail)?.copy,
-      (msg) => ({ cell: copyCell(msg), key: msg.project as InstanceKey }),
-    ),
-    emit(
-      gen.emitProjectsDuplicateDesign.instance,
-      (_accepted: Project, before: unknown, detail: unknown) => {
-        const made = copyOf(before, detail)
-        return made === undefined ? undefined : { who: made.who, note: "duplicated", org: made.copy.org, project: made.copy.project }
-      },
-      (msg: { readonly org: string; readonly project: string }) => ({ cell: copyCell(msg), key: "design" as InstanceKey }),
-      true,
-    ),
-    emit(
-      gen.emitProjectsPromptChat.instance,
-      (accepted: Project, _before: unknown, detail: unknown) => {
-        const asked = promptOf(detail)
-        if (!accepted.fromPrompt || Option.isNone(asked) || asked.value.prompt === "" || asked.value.who === "") return undefined
-        return { who: asked.value.who, text: asked.value.prompt }
-      },
-      (_msg, from) => hereAt(from, "chat" as InstanceKey),
-    ),
-    emit(gen.emitProjectsPurgeModels.instance, () => ({}), (_msg, from) => hereAt(from, everyInstance)),
-    emit(
-      gen.emitProjectsReleaseDomains.instance,
-      (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => ({ app: from.kind === "project" ? `${from.org}/${key}` : key as string }),
-      () => ({ cell: { kind: "platform" } as CellRef, key: everyInstance }),
-    ),
-    emit(
-      gen.emitProjectsReleaseNames.instance,
-      (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => ({ project: from.kind === "project" ? `${from.org}/${key}` : key as string }),
-      (_msg) => ({ cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }),
-    ),
-  ],
+  emits: projectEmits,
   accepts: [
     accept(
       gen.acceptProjectsCopyProjects.instance,

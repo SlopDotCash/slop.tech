@@ -275,7 +275,7 @@ export default { fetch(request, env) { return new Response(env.GREETING) } }
       journey: async (walk) => {
         await walk.ask("Google discovery", { method: "GET", path: "/google/.well-known/openid-configuration", key: false })
         await walk.ask("Google signing keys", { method: "GET", path: "/google/oauth2/v3/certs", key: false })
-        await walk.ask("Google refuses an unknown code", { method: "POST", path: "/google/token", key: false, form: { grant_type: "authorization_code", code: "4/0Atwin-verify-unknown", client_id: walk.target.key, redirect_uri: "https://vibecloud.test/auth/callback" } })
+        await walk.ask("Google refuses an unknown code", { method: "POST", path: "/google/token", key: false, form: { grant_type: "authorization_code", code: "4/0Atwin-verify-unknown", client_id: walk.target.key, redirect_uri: "https://sloptech.test/auth/callback" } })
         await walk.ask("Google refuses an unknown access token", { method: "GET", path: "/google/v1/userinfo", key: false, headers: { authorization: "Bearer ya29.twin-verify-unknown" } })
         await walk.ask("Apple discovery", { method: "GET", path: "/apple/.well-known/openid-configuration", key: false })
         await walk.ask("Apple signing keys", { method: "GET", path: "/apple/auth/keys", key: false })
@@ -341,7 +341,7 @@ export default { fetch(request, env) { return new Response(env.GREETING) } }
       }
       const type = form !== undefined ? { "content-type": "application/x-www-form-urlencoded" } : json !== undefined ? { "content-type": "application/json" } : {}
       try {
-        const response = await fetch(url(request.path), { method: request.method, headers: { accept: "application/json", "user-agent": "vibecloud-twin-verify", ...(key === undefined ? {} : contract.authorize(key)), ...type, ...request.headers }, body, redirect: "manual", signal: AbortSignal.timeout(60_000) })
+        const response = await fetch(url(request.path), { method: request.method, headers: { accept: "application/json", "user-agent": "slop-twin-verify", ...(key === undefined ? {} : contract.authorize(key)), ...type, ...request.headers }, body, redirect: "manual", signal: AbortSignal.timeout(60_000) })
         const text = await response.text()
         const headers = Object.fromEntries(response.headers.entries())
         return { status: response.status, headers, text, json: bodyOf(text, headers["content-type"] ?? "") }
@@ -353,7 +353,7 @@ export default { fetch(request, env) { return new Response(env.GREETING) } }
       const key = request.key === false ? undefined : request.key ?? target.key
       const rawHeaders: Record<string, string> = {
         accept: "application/json",
-        "user-agent": "vibecloud-twin-verify",
+        "user-agent": "slop-twin-verify",
         ...(key === undefined ? {} : contract.authorize(key)),
         ...(request.form !== undefined ? { "content-type": "application/x-www-form-urlencoded" } : request.json !== undefined ? { "content-type": "application/json" } : {}),
         ...request.headers,

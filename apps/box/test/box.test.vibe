@@ -637,21 +637,21 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
         BOAT_API_KEY: "boat_twin_box_key",
         GATEWAY_BUILD_KEY: "inf_twin_build",
         CALLS_BUCKET: "vc-calls",
-        R2_CACHE_BUCKET: "vibecloud-cache",
+        R2_CACHE_BUCKET: "slop-cache",
         ...r2TwinSecrets,
         ARTIFACTS_API_TOKEN: artifactsToken,
         CLOUDFLARE_ACCOUNT_ID: accountId,
-        ARTIFACTS_NAMESPACE: "vibecloud",
+        ARTIFACTS_NAMESPACE: "slop",
         TWIN_NAMESPACE: DEFAULT_NAMESPACE,
       }
       const pushLimit = (maxPushBytes: number) => promise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes } }))
       try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls" } }))
-      try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vibecloud-cache" } }))
+      try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "slop-cache" } }))
       try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: fixtureReplies } }))
       try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxPath() } } }))
       const artifacts = { authorization: `Bearer ${artifactsToken}` }
-      try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`, { headers: artifacts, body: { namespace: "vibecloud" } }))
-      const repo = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos`, { headers: artifacts, body: { name: `${org}--${project}` } }))
+      try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`, { headers: artifacts, body: { namespace: "slop" } }))
+      const repo = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/slop/repos`, { headers: artifacts, body: { name: `${org}--${project}` } }))
       try pushLimit(1)
 
       const lists = d1ListsStore(d1FromBridge(memorySql()))
@@ -667,7 +667,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
         lists,
         staffAudit: { open: () => Effect.void, opened: () => Effect.succeed(undefined) },
         providerInputs: { secrets, endpoints },
-        git: { apiUrl: endpoints.artifacts, accountId, namespace: "vibecloud", token: artifactsToken, permits: memoryPermitStore(), clock },
+        git: { apiUrl: endpoints.artifacts, accountId, namespace: "slop", token: artifactsToken, permits: memoryPermitStore(), clock },
       })
       try cells.at(orgRef)
       const orgDb = dbOf(orgRef)
@@ -730,7 +730,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
             return again
           })
           if (startedAgain) {
-            const minted = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos/${org}--${project}/tokens`, { headers: artifacts, body: { scope: "write", ttl: 3600 } }))
+            const minted = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/slop/repos/${org}--${project}/tokens`, { headers: artifacts, body: { scope: "write", ttl: 3600 } }))
             const writeToken = (minted.json as { readonly result: { readonly plaintext: string } }).result.plaintext
             try pushMain((repo.json as { readonly result: { readonly remote: string } }).result.remote, writeToken, { "hello.txt": "hi\n", "main.txt": "main\n" }, "Main moved on")
             stage = "repairing"

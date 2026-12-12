@@ -1,14 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { asRecord, formatHttpFailure, parseJsonSafe, requestControl, resolveToken, resolveUrl, textOf } from "../control.ts";
 import { defineCommand, type CommandResult } from "../runner.ts";
-
-interface HttpResponse {
-  readonly ok: boolean;
-  readonly status: number;
-  readonly json: unknown;
-  readonly text: string;
-}
 
 interface SqliteMachineRow {
   readonly area: string;
@@ -50,81 +44,6 @@ interface SqliteCellSummary {
   readonly outboxPending: number;
   readonly inboxCount: number;
   readonly activeLeases: number;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  return value as Record<string, unknown>;
-}
-
-function textOf(value: unknown, fallback = ""): string {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return fallback;
-}
-
-function parseJsonSafe(text: string): unknown {
-  if (text.trim() === "") return undefined;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return undefined;
-  }
-}
-
-function resolveBaseUrl(flagUrl: string | undefined): string | undefined {
-  const raw = (flagUrl ?? process.env.VC_CONTROL_URL ?? "http://127.0.0.1:8787").trim();
-  if (raw === "") return undefined;
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
-    return parsed.toString().replace(/\/+$/, "");
-  } catch {
-    return undefined;
-  }
-}
-
-function resolveToken(flagToken: string | undefined): string | undefined {
-  const raw = (flagToken ?? process.env.VC_STAFF_TOKEN ?? process.env.VC_API_TOKEN ?? "").trim();
-  return raw === "" ? undefined : raw;
-}
-
-function formatErrorMessage(status: number, body: unknown, fallback: string): string {
-  const rec = asRecord(body);
-  if (rec !== undefined) {
-    if (typeof rec.error === "string" && rec.error !== "") return `${fallback} (HTTP ${String(status)}): ${rec.error}`;
-    if (typeof rec.message === "string" && rec.message !== "") return `${fallback} (HTTP ${String(status)}): ${rec.message}`;
-    const why = asRecord(rec.why);
-    if (why !== undefined && typeof why.kind === "string") {
-      const detail = typeof why.issues === "string" ? `: ${why.issues}` : typeof why.needs === "string" ? `: needs ${why.needs}` : "";
-      return `${fallback} (HTTP ${String(status)}): ${why.kind}${detail}`;
-    }
-  }
-  return `${fallback} (HTTP ${String(status)})`;
-}
-
-async function requestJson(
-  url: string,
-  options: { readonly token?: string } = {},
-): Promise<{ readonly ok: true; readonly res: HttpResponse } | { readonly ok: false; readonly message: string }> {
-  const headers: Record<string, string> = { accept: "application/json" };
-  if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
-  try {
-    const response = await fetch(url, { headers });
-    const text = await response.text();
-    return {
-      ok: true,
-      res: {
-        ok: response.ok,
-        status: response.status,
-        json: parseJsonSafe(text),
-        text,
-      },
-    };
-  } catch (error: unknown) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return { ok: false, message: `Could not reach ${url}: ${detail}` };
-  }
 }
 
 function tableExists(db: DatabaseSync, name: string): boolean {
@@ -292,12 +211,12 @@ function replaySqliteCell(
 }
 
 async function runHealth(baseUrl: string, token: string | undefined): Promise<CommandResult> {
-  const health = await requestJson(`${baseUrl}/api/v1/health`, { token });
+  const health = await requestControl(baseUrl, token, "/api/v1/health");
   if (!health.ok) return { ok: false, message: health.message, exitCode: 1 };
   if (!health.res.ok) {
-    return { ok: false, message: formatErrorMessage(health.res.status, health.res.json, "Health check failed"), exitCode: 1, data: health.res.json };
+    return { ok: false, message: formatHttpFailure(health.res.status, health.res.json, "Health check"), exitCode: 1, data: health.res.json };
   }
-  const tools = await requestJson(`${baseUrl}/api/v1/tools`, { token });
+  const tools = await requestControl(baseUrl, token, "/api/v1/tools");
   const toolRecords = tools.ok && tools.res.ok && Array.isArray(asRecord(tools.res.json)?.tools)
     ? (asRecord(tools.res.json)?.tools as readonly unknown[])
     : [];
@@ -329,7 +248,7 @@ function runList(sqlitePath: string | undefined, cellFilter: string | undefined)
   }
   const summaries = files
     .map(readSqliteSummary)
-    .filter((item) => cellFilter === undefined || item.cell === cellFilter || item.cell.includes(cellFilter));
+    .filter((item) => cellFilter === undefined || item.cell === cellFilter);
   const lines = [
     `sqlite cells (${String(summaries.length)})`,
     ...summaries.map(
@@ -339,14 +258,24 @@ function runList(sqlitePath: string | undefined, cellFilter: string | undefined)
   return { ok: true, data: { mode: "sqlite", path: sqlitePath, cells: summaries }, lines };
 }
 
+function cellFile(sqlitePath: string, cell: string | undefined): { readonly ok: true; readonly file: string } | { readonly ok: false; readonly message: string; readonly exitCode: number; readonly data?: unknown } {
+  const files = discoverSqliteFiles(sqlitePath);
+  const [only] = files;
+  if (only === undefined) return { ok: false, message: `No SQLite cell file found at "${sqlitePath}".`, exitCode: 1 };
+  if (cell === undefined) {
+    return files.length === 1 ? { ok: true, file: only } : { ok: false, message: `"${sqlitePath}" holds ${String(files.length)} cells: name one with --cell.`, exitCode: 2, data: { cells: files.map((file) => readSqliteSummary(file).cell) } };
+  }
+  const matched = files.find((file) => readSqliteSummary(file).cell === cell);
+  if (matched !== undefined) return { ok: true, file: matched };
+  const cells = files.map((file) => readSqliteSummary(file).cell);
+  return { ok: false, message: `No cell "${cell}" at "${sqlitePath}". Cells there: ${cells.join(", ")}`, exitCode: 1, data: { cells } };
+}
+
 function runInspect(sqlitePath: string | undefined, cell: string | undefined, area: string | undefined): CommandResult {
   if (sqlitePath === undefined) return { ok: false, message: "Inspect reads a cell's own SQLite file: pass --sqlite <path>.", exitCode: 2 };
-  const files = discoverSqliteFiles(sqlitePath);
-  const firstFile = files[0];
-  if (firstFile === undefined) return { ok: false, message: `No SQLite cell file found at "${sqlitePath}".`, exitCode: 1 };
-  const matched = cell === undefined
-    ? firstFile
-    : (files.find((file) => readSqliteSummary(file).cell === cell) ?? firstFile);
+  const found = cellFile(sqlitePath, cell);
+  if (!found.ok) return found;
+  const matched = found.file;
   const inspected = inspectSqliteCell(matched, area);
   const machines = (inspected.machines as readonly Record<string, unknown>[]) ?? [];
   const outbox = (inspected.outbox as readonly unknown[]) ?? [];
@@ -375,13 +304,9 @@ function runReplay(
   }
 
   if (sqlitePath !== undefined) {
-    const files = discoverSqliteFiles(sqlitePath);
-    const firstFile = files[0];
-    if (firstFile === undefined) return { ok: false, message: `No SQLite cell file found at "${sqlitePath}".`, exitCode: 1 };
-    const matched = cell === undefined
-      ? firstFile
-      : (files.find((file) => readSqliteSummary(file).cell === cell) ?? firstFile);
-    const result = replaySqliteCell(matched, area, fromSeq);
+    const found = cellFile(sqlitePath, cell);
+    if (!found.ok) return found;
+    const result = replaySqliteCell(found.file, area, fromSeq);
     return result.ok
       ? { ok: true, data: result.data, lines: result.lines }
       : { ok: false, message: result.lines.join("\n"), exitCode: 1, data: result.data };
@@ -403,7 +328,7 @@ export const cellsCommand = defineCommand({
     "from-seq": { kind: "string", description: "Starting log sequence number for replay" },
   },
   run: async ({ flags, positionals }) => {
-    const baseUrl = resolveBaseUrl(flags.url);
+    const baseUrl = resolveUrl(flags.url);
     if (baseUrl === undefined) {
       return { ok: false, message: `Invalid --url "${String(flags.url)}". Expected an http(s) URL.`, exitCode: 2 };
     }

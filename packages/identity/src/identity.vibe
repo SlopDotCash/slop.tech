@@ -13,6 +13,7 @@ import {
   Projector,
   ProviderInputs,
   Reason,
+  SignIns,
   recordRow,
   type Acting,
   type CellRef,
@@ -29,7 +30,6 @@ import {
   type ToolError,
   type ToolInstance,
   ids,
-  ownerOfSpace,
   spaceOf,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
@@ -609,17 +609,21 @@ const appleS2sWebhook = {
   vendor: "apple-s2s",
   verify: (headers: Headers, body: Uint8Array) => effect {
     const inputs = try Effect.serviceOption(ProviderInputs)
-    if (Option.isNone(inputs)) throw { kind: "Unsigned" as const }
+    const signIns = try Effect.serviceOption(SignIns)
+    if (Option.isNone(inputs) || Option.isNone(signIns)) throw { kind: "Unsigned" as const }
     const clockOpt = try Effect.serviceOption(Clock)
     const nowMs = Option.isSome(clockOpt) ? (try clockOpt.value.now) : Date.now()
     const verified = try Effect.promise(() =>
       verifyAppleS2sJwt(headers, body, inputs.value.endpoints, inputs.value.secrets, nowMs),
     )
     if (verified === null) throw { kind: "Unsigned" as const }
+    const person = try signIns.value.personOf("apple", verified.sub)
+    if (person === undefined) return []
     return [{
-      cell: { kind: "org", org: verified.org } as CellRef,
+      cell: { kind: "org", org: spaceOf(person) } as CellRef,
       type: "apple.s2s",
-      body: { action: verified.action, person: ownerOfSpace(verified.org) },
+      body: { action: verified.action, person },
+      id: `apple-s2s/${verified.jti}`,
     }]
   },
 }

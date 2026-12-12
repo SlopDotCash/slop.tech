@@ -31,7 +31,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 par
       namespace: `proj-full-${ids.make("IdemKey")}`,
       secrets: {
         CLOUDFLARE_ACCOUNT_ID: accountId,
-        ARTIFACTS_NAMESPACE: "vibecloud",
+        ARTIFACTS_NAMESPACE: "slop",
       },
     })
     try ensuring(effect {
@@ -48,7 +48,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 par
           {
             CLOUDFLARE_ACCOUNT_ID: accountId,
             ARTIFACTS_API_TOKEN: artToken,
-            ARTIFACTS_NAMESPACE: "vibecloud",
+            ARTIFACTS_NAMESPACE: "slop",
               },
           cells.endpoints,
         ),
@@ -56,7 +56,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 par
 
       const demo = { org: ids.make("OrgId"), project: ids.make("ProjectId") }
       try (ProjectsProvider.use((p) => p.createArtifactsRepo(demo)) |> Effect.provide(%, providerLayer))
-      const opened = try Effect.tryPromise(() => openRepo({ apiUrl: cells.endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: artToken }, demo, "read"))
+      const opened = try Effect.tryPromise(() => openRepo({ apiUrl: cells.endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: artToken }, demo, "read"))
       try Effect.try(() => assert.include(opened.remote, repoName(demo)))
 
       const org: OrgId = ids.make("OrgId")
@@ -88,7 +88,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 par
         secrets: {
           CLOUDFLARE_ACCOUNT_ID: accountId,
           ARTIFACTS_API_TOKEN: artToken,
-          ARTIFACTS_NAMESPACE: "vibecloud",
+          ARTIFACTS_NAMESPACE: "slop",
           },
       })
       try ensuring(effect {

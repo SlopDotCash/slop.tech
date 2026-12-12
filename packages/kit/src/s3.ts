@@ -42,12 +42,12 @@ const decoded = (text: string): string => {
 }
 
 /** @throws {never} */
-export function canonicalPath(path: string): string {
+function canonicalPath(path: string): string {
   return path.split("/").map((segment) => rfc3986(decoded(segment))).join("/")
 }
 
 /** @throws {never} */
-export function canonicalQuery(query: string): string {
+function canonicalQuery(query: string): string {
   return [...new URLSearchParams(query)]
     .map(([name, value]) => [rfc3986(name), rfc3986(value)] as const)
     .sort(([a, x], [b, y]) => (a === b ? (x < y ? -1 : x > y ? 1 : 0) : a < b ? -1 : 1))

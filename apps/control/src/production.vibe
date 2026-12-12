@@ -1,7 +1,7 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"
 import type { AreaModule } from "@vc/kit"
 import { makeJsonWebResponse } from "./auth.platform.ts"
-import { AuthMisconfigured, ensureAuthSchema, forgetPerson, makeAuth, type Auth } from "./auth.vibe"
+import { AuthMisconfigured, ensureAuthSchema, forgetPerson, makeAuth, personSignedInWith, type Auth } from "./auth.vibe"
 import { d1Invites, d1Shares, d1StaffAudit, productionCredentials } from "./credentials.auth.vibe"
 import { controlWorker, type AuthWorkerBundle, type AuthWorkerDeps } from "./durable.vibe"
 import { nobody } from "./edge.auth.vibe"
@@ -9,7 +9,12 @@ import type { AuthService } from "./worker.vibe"
 
 function staffAllowlistFrom(raw: string | undefined): ReadonlySet<string> {
   if (raw === undefined || raw.trim() === "") return new Set()
-  return new Set(raw.split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry !== ""))
+  return new Set(raw.split(",").map((entry) => entry.trim()).filter((entry) => entry !== "").map((entry) => (entry.includes("@") ? entry.toLowerCase() : entry)))
+}
+
+function isLocal(origin: string): boolean {
+  const host = URL.parse(origin)?.hostname
+  return host === "localhost" || host === "127.0.0.1"
 }
 
 export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
@@ -17,14 +22,15 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
   const staffAudit = d1StaffAudit(deps.db)
   const authSecret = deps.secrets.AUTH_SECRET?.trim() ?? ""
   const staffSecret = deps.secrets.STAFF_SECRET?.trim() ?? ""
-  let origin = deps.secrets.VC_ORIGIN ?? "http://localhost:8787"
+  const configured = deps.secrets.VC_ORIGIN?.trim() ?? ""
+  let origin = configured === "" ? "http://localhost:8787" : configured
   let authPromise: Promise<Auth> | undefined = undefined
 
   const getAuth = (seenOrigin?: string) => {
     if (authSecret === "") {
       return Promise.reject(new AuthMisconfigured({ cause: "AUTH_SECRET is required" }))
     }
-    if (seenOrigin !== undefined && seenOrigin !== "" && authPromise === undefined) origin = seenOrigin
+    if (configured === "" && seenOrigin !== undefined && isLocal(seenOrigin) && authPromise === undefined) origin = seenOrigin
     if (authPromise !== undefined) return authPromise
     authPromise = Effect.runPromise(
       makeAuth({
@@ -66,7 +72,10 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
   })
 
   const invites = d1Invites(deps.db, deps.endpoints, deps.secrets)
-  return { auth, credentials, shares, staffAudit, invites, forget: async (person) => forgetPerson(await getAuth(), person) }
+  const signIns = {
+    personOf: (provider: string, account: string) => Effect.promise(async () => personSignedInWith(await getAuth(), provider, account).catch(() => undefined)),
+  }
+  return { auth, credentials, shares, staffAudit, invites, signIns, forget: async (person) => forgetPerson(await getAuth(), person) }
 }
 
 export function productionControlWorker(areas: ReadonlyArray<AreaModule<string>>) {

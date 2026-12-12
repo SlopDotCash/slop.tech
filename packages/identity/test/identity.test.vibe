@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, ids, spaceOf, type Acting, type CellRef, type IdemKey, type OrgId, type PersonId } from "@vc/kit"
+import { Clock, ProviderInputs, SignIns, ids, spaceOf, type Acting, type CellRef, type IdemKey, type OrgId, type PersonId, type ProviderInputsShape } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/codec.ts"
@@ -142,35 +142,35 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: invite/acc
       idem: "id-close-1" as IdemKey,
     })
 
-    const signedJwt = try promise(() => fetchTwinAppleS2sJwt(twins.endpoints.oauth, "consent-revoked"))
+    const appleClient = "tech.slop.web"
+    const appleSub = "000777.owner.0001"
+    const appleInputs = { secrets: { APPLE_CLIENT_ID: appleClient }, endpoints: twins.endpoints }
+    const signIns = { personOf: (provider: string, account: string) => succeed(provider === "apple" && account === appleSub ? ownerPerson : undefined) }
+    const appleSays = (jwt: string, body: Record<string, unknown>, inputs: ProviderInputsShape = appleInputs) =>
+      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), JSON.stringify({ ...body, payload: jwt }))
+        |> Effect.provideService(%, ProviderInputs, inputs)
+        |> Effect.provideService(%, SignIns, signIns)
+        |> Effect.provideService(%, Clock, env.clock)
+    const signedJwt = try promise(() => fetchTwinAppleS2sJwt(twins.endpoints.oauth, { type: "consent-revoked", sub: appleSub, aud: appleClient }))
     const signatureAt = signedJwt.lastIndexOf(".") + 1
     const tamperedJwt = `${signedJwt.slice(0, signatureAt)}${signedJwt[signatureAt] === "A" ? "B" : "A"}${signedJwt.slice(signatureAt + 1)}`
-    const s2sOk = try (
-      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), JSON.stringify({ org, payload: signedJwt }))
-        |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })
-        |> Effect.provideService(%, Clock, env.clock)
-    )
+    const victim = ids.make("OrgId")
+    const s2sOk = try appleSays(signedJwt, { org: victim })
+    const s2sReplayed = try appleSays(signedJwt, { org: victim, again: true })
+    const otherApp = try promise(() => fetchTwinAppleS2sJwt(twins.endpoints.oauth, { type: "account-delete", sub: appleSub, aud: "com.someone.else" }))
+    const s2sOtherApp = try appleSays(otherApp, { org: victim })
+    const stranger = try promise(() => fetchTwinAppleS2sJwt(twins.endpoints.oauth, { type: "account-delete", sub: "000999.nobody.0001", aud: appleClient }))
+    const s2sStranger = try appleSays(stranger, { org: victim })
     const s2sFakeHeader = try (
       env.receiveWebhook("apple-s2s", makeHeaders({ "x-apple-s2s-signature": "sig-valid", "content-type": "application/json" }), JSON.stringify({ org, type: "sign-out" }))
-        |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })
+        |> Effect.provideService(%, ProviderInputs, appleInputs)
+        |> Effect.provideService(%, SignIns, signIns)
         |> Effect.provideService(%, Clock, env.clock)
     )
-    const s2sTampered = try (
-      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), JSON.stringify({ org, payload: tamperedJwt }))
-        |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })
-        |> Effect.provideService(%, Clock, env.clock)
-    )
-    const s2sFailClosed = try (
-      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), JSON.stringify({ org, payload: signedJwt }))
-        |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: { ...twins.endpoints, oauth: "" } })
-        |> Effect.provideService(%, Clock, env.clock)
-    )
+    const s2sTampered = try appleSays(tamperedJwt, { org })
+    const s2sFailClosed = try appleSays(signedJwt, { org }, { secrets: {}, endpoints: twins.endpoints })
     try env.advance(360_000)
-    const s2sStale = try (
-      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), JSON.stringify({ org, payload: signedJwt }))
-        |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })
-        |> Effect.provideService(%, Clock, env.clock)
-    )
+    const s2sStale = try appleSays(signedJwt, { org })
 
     try promise(() => Promise.resolve(driver.reset()))
     const d1 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "signIn", door: "Apple" }, "Owner")))
@@ -193,7 +193,8 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: invite/acc
       assert.strictEqual(reinstated.kind, "done")
       assert.strictEqual((reinstated.kind === "done" ? (reinstated.value as Org).suspended : true), false)
       assert.strictEqual(closed.kind, "done")
-      assert.strictEqual(s2sOk.status, 200)
+      assert.deepStrictEqual([s2sOk.status, s2sOk.accepted, s2sReplayed.status], [200, 1, 200])
+      assert.deepStrictEqual([s2sOtherApp.status, s2sStranger.status, s2sStranger.accepted], [401, 200, 0])
       assert.strictEqual(s2sFakeHeader.status, 401)
       assert.strictEqual(s2sTampered.status, 401)
       assert.strictEqual(s2sFailClosed.status, 401)

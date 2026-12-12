@@ -468,6 +468,7 @@ const hostingJobs = [
         try provider.dropBuiltApps(cell)
         return [] as ReadonlyArray<HostingEvent>
       }),
+    keepsTrying: true as const,
   },
 ]
 

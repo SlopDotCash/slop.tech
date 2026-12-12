@@ -6,7 +6,7 @@ export { BuildRow, MineRow, RecordRow, ReportRow, Reason, ShareCan, SharedPart, 
 export { isAppName, originLabel } from "./slugs.ts";
 export { MailRefused, emailConfigFrom, mailSecrets, sendTransactionalEmail } from "./mail.ts";
 export type { EmailDeliveryConfig, EmailSendOutcome, TransactionalMail } from "./mail.ts";
-export { ChangeScreen, ChangeStep, ChangeStory, DesignChange, HelperChange, HelperScreen, Kept, ShownDesign, TurnMessage, WholeChange, keptId, keptIdsIn, samePage, shownBy } from "./change.vibe";
+export { ChangeScreen, ChangeStep, ChangeStory, DesignChange, HelperChange, Kept, TurnMessage, WholeChange, keptId, keptIdsIn, samePage, shownBy } from "./change.vibe";
 export type { Shown } from "./change.vibe";
 export { describe, sanitise, scan, stamp, without, withWords, wordsOf } from "./page.ts";
 export type { Attr, Described, Found, Part } from "./page.ts";
@@ -17,5 +17,5 @@ export { RepoRefused, dropRepo, headOf, makeRepo, openRepo, readRepoFile, repoSt
 export type { OpenedRepo, RepoAt, RepoStore, RepoStoreWiring } from "./artifacts.ts";
 export { BundleRefused, bundleStoreOf, bundleStoreSecrets, dropBundle, dropBundles, dropVersionsBut, getBundle, putBundle, runBundle, sendS3, versionBundle } from "./bundles.ts";
 export type { AppAt, AppBundle, AppFile, BundleStore, BundleStoreWiring } from "./bundles.ts";
-export { canonicalPath, canonicalQuery, s3KeySecrets, s3KeysOf, s3Signature, signS3 } from "./s3.ts";
+export { s3KeySecrets, s3KeysOf, s3Signature, signS3 } from "./s3.ts";
 export type { S3Keys, S3Signed, S3Signing } from "./s3.ts";

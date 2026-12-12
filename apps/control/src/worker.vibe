@@ -1,7 +1,8 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
-import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, OrgId, Reply, ToolError } from "@vc/kit"
-import { ProviderInputs, Reason, answeredOutside, cellName, ids, parseCellName, spaceOf, unwiredEndpoints } from "@vc/kit"
+import type { Acting, AreaModule, BoundTool, CellRef, Evidence, IdemKey, InstanceKey, OrgId, Reply, ToolError } from "@vc/kit"
+import { Clock, ProviderInputs, Reason, answeredOutside, cellName, ids, parseCellName, spaceOf, unwiredEndpoints } from "@vc/kit"
 import { mayReadRecord } from "@vc/models"
+import { decodeSharing, invited, shareOf } from "@vc/review"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
 import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSupport, supportOpens, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, opensAtAll, orgOf, ownSpaceTaken, paysToEdit, permits, readByReasonOnly } from "./edge.auth.vibe"
@@ -141,12 +142,22 @@ effect function madeWhereTaken(name: string, input: unknown, evidence: Evidence)
   return org === undefined || (try ownSpaceTaken(org))
 }
 
-effect function invited(raw: unknown, email: string | undefined, origin: string, idem: IdemKey) {
+schema Granting { readonly part: "Design" | "AppPreview"; readonly grantee: string }
+
+effect function newlyInvited(name: string, raw: unknown, before: unknown) {
+  const asked = Schema.decodeUnknownOption(Granting)(raw)
+  if (!sharingTools.has(name) || Option.isNone(asked)) return true
+  const was = decodeSharing(before) catch () => undefined
+  return was === undefined || !invited(shareOf(was, asked.value.part), asked.value.grantee)
+}
+
+effect function invitedBy(by: Acting, raw: unknown, email: string, origin: string, idem: IdemKey) {
   const invites = try Effect.serviceOption(Invites)
   const space = ids.parse("OrgId", typeof raw === "object" && raw !== null && "org" in raw ? raw.org : undefined)
   const project = ids.parse("ProjectId", typeof raw === "object" && raw !== null && "project" in raw ? raw.project : undefined)
-  if (Option.isNone(invites) || email === undefined || space === undefined) return
-  try (invites.value.mail({ email, org: space, origin, idem, ...(project === undefined ? {} : { project }) })
+  if (Option.isNone(invites) || space === undefined || by.principal.kind !== "person") return
+  const now = try (try Clock).now
+  try (invites.value.mail({ email, from: by.principal.person, now, org: space, origin, idem, ...(project === undefined ? {} : { project }) })
     |> Effect.catchCause(%, (cause) => Effect.logWarning("an invite was recorded and its mail was not sent") |> Effect.annotateLogs(%, { org: space, cause: Cause.pretty(cause) })))
 }
 
@@ -186,7 +197,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, asked: unkno
   if (raw === undefined) return refusedHere(name === "identity_invite" ? "invite" : "share")
   const inputs = Option.getOrElse(try Effect.serviceOption(ProviderInputs), () => ({ secrets: {}, endpoints: unwiredEndpoints }))
   const reply = try (answeredOutside(tool, raw, try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })) |> Effect.provideService(%, ProviderInputs, inputs))
-  if (reply.kind === "done" && asking.email !== undefined) try invited(raw, asking.email, origin, idem)
+  if (reply.kind === "done" && asking.email !== undefined && (try newlyInvited(name, raw, reply.before))) try invitedBy(who.value, raw, asking.email, origin, idem)
   if (reply.kind === "done" && takedownTools.has(name)) try toldWhy(raw, origin, idem)
   return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply: answerOnly(reply) }
 }
@@ -328,7 +339,7 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
       else unkept += 1
       continue
     }
-    try (try Cells).command(event.cell, { kind: "outside", type: event.type, body: event.body, id: `${delivery}/${index}` })
+    try (try Cells).command(event.cell, { kind: "outside", type: event.type, body: event.body, id: event.id ?? `${delivery}/${index}` })
   }
   const accepted = events.length - held - unkept
   if (unkept > 0) return json({ accepted, held, unkept }, 503)

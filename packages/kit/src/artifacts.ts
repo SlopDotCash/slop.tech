@@ -36,13 +36,15 @@ export const repoStoreSecrets: ReadonlyArray<string> = ["ARTIFACTS_API_TOKEN", "
 export function repoStoreOf(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): RepoStoreWiring {
   const token = secrets.ARTIFACTS_API_TOKEN ?? secrets.CLOUDFLARE_API_TOKEN ?? ""
   const accountId = secrets.CLOUDFLARE_ACCOUNT_ID ?? ""
+  const namespace = secrets.ARTIFACTS_NAMESPACE ?? ""
   const missing = [
     ...(endpoints.artifacts === "" ? ["VC_ENDPOINTS.artifacts"] : []),
     ...(token === "" ? ["ARTIFACTS_API_TOKEN"] : []),
     ...(accountId === "" ? ["CLOUDFLARE_ACCOUNT_ID"] : []),
+    ...(namespace === "" ? ["ARTIFACTS_NAMESPACE"] : []),
   ]
   if (missing.length > 0) return { kind: "unwired", missing }
-  return { kind: "wired", store: { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: secrets.ARTIFACTS_NAMESPACE ?? "vibecloud", token } }
+  return { kind: "wired", store: { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace, token } }
 }
 
 function namespacesUrl(store: RepoStore): string {

@@ -5,7 +5,7 @@ import { callRates, marginOf } from "@vc/billing"
 import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
 import { Cells, firstFrame } from "./cells.vibe"
 import { belongs, lastOwnerOfOthers, parseState } from "../gen/identity.effect.vibe"
-import type { D1DatabaseLike } from "./db.vibe"
+import { readiedOnce, type D1DatabaseLike } from "./db.vibe"
 import { acting, edgeViewer, grantsOf, paysToEdit, permits } from "./edge.auth.vibe"
 
 export const listKinds = [
@@ -136,6 +136,24 @@ export service ListsService {
   readonly store: ListsStore
 }
 
+const usageOf = (part: string) => `COALESCE(json_extract(c.data_json, '$.usage.${part}'), 0)`
+
+const cachedOf = `MIN(${usageOf("cached")}, ${usageOf("input")})`
+
+const millionthsOfCall = `CASE c.size ${callRates.map((r) => `WHEN '${r.size}' THEN (${usageOf("input")} - ${cachedOf}) * ${r.input} + ${usageOf("output")} * ${r.output} + ${cachedOf} * ${r.cached}`).join(" ")} ELSE 0 END`
+
+const forgottenCalls = "c.phase = 'Forgotten' AND c.whose <> ''"
+
+const keepSpent = (where: string) => `INSERT INTO lists_spent (person_id, at, millionths) SELECT c.whose, c.opened_at, ${millionthsOfCall} FROM lists_calls c WHERE ${where}`
+
+const blankForgotten = "trace = '', size = '', whose = '', opened_at = 0, data_json = '{}'"
+
+const theCall = "c.org_id = ? AND c.project_id = ? AND c.call_id = ? AND ? >= c.seq"
+
+const keepSpentOfCall = keepSpent(`${theCall} AND c.phase <> 'Forgotten'`)
+
+const forgetCall = `UPDATE lists_calls AS c SET phase = ?, seq = ?, ${blankForgotten} WHERE ${theCall}`
+
 const schemaStatements: ReadonlyArray<string> = [
   "DROP TABLE IF EXISTS lists_projects",
   "DROP TABLE IF EXISTS lists_activity",
@@ -157,6 +175,10 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE INDEX IF NOT EXISTS lists_calls_call ON lists_calls (call_id)",
   "CREATE INDEX IF NOT EXISTS lists_calls_trace ON lists_calls (trace)",
   "CREATE INDEX IF NOT EXISTS lists_calls_whose ON lists_calls (whose, opened_at)",
+  "CREATE TABLE IF NOT EXISTS lists_spent (person_id TEXT NOT NULL, at INTEGER NOT NULL, millionths INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS lists_spent_person ON lists_spent (person_id, at)",
+  keepSpent(forgottenCalls),
+  `UPDATE lists_calls AS c SET ${blankForgotten} WHERE ${forgottenCalls}`,
   "CREATE TABLE IF NOT EXISTS lists_spaces (person_id TEXT NOT NULL, org_id TEXT NOT NULL, space TEXT NOT NULL, name TEXT NOT NULL, watched TEXT NOT NULL, phase TEXT NOT NULL, suspended INTEGER NOT NULL, account_deleted INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (person_id, org_id))",
   "CREATE TABLE IF NOT EXISTS lists_record (org_id TEXT NOT NULL, entry TEXT NOT NULL, area TEXT NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL, about TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (org_id, entry))",
   "CREATE INDEX IF NOT EXISTS lists_record_at ON lists_record (at)",
@@ -280,9 +302,11 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
   }
   if (update.kind === "calls") {
     if (update.op === "forget") {
-      await db.prepare(
-        "UPDATE lists_calls SET phase = ?, seq = ?, data_json = json_object('usage', json(COALESCE(json_extract(data_json, '$.usage'), '{}'))) WHERE org_id = ? AND project_id = ? AND call_id = ? AND ? >= seq",
-      ).bind(update.phase, update.seq, update.orgId, update.projectId, update.callId, update.seq).run()
+      const binds = [update.orgId, update.projectId, update.callId, update.seq]
+      await db.batch([
+        db.prepare(keepSpentOfCall).bind(...binds),
+        db.prepare(forgetCall).bind(update.phase, update.seq, ...binds),
+      ])
       return
     }
     const data = { origin: update.origin, attempts: update.attempts, usage: { input: update.input, output: update.output, cached: update.cached }, ended: update.ended, kept: update.kept }
@@ -315,19 +339,16 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
   ).bind(update.orgId, update.projectId, update.name, update.state, update.changedAt, update.seq).run()
 }
 
-const usageOf = (part: string) => `COALESCE(json_extract(c.data_json, '$.usage.${part}'), 0)`
-
-const cachedOf = `MIN(${usageOf("cached")}, ${usageOf("input")})`
-
-const millionthsOfCall = `CASE c.size ${callRates.map((r) => `WHEN '${r.size}' THEN (${usageOf("input")} - ${cachedOf}) * ${r.input} + ${usageOf("output")} * ${r.output} + ${cachedOf} * ${r.cached}`).join(" ")} ELSE 0 END`
-
 const marginsSql = (months: string) => `SELECT * FROM (
-  SELECT m.person_id, m.period, m.plan, m.revenue_cents, m.starts_at, m.ends_at, (COALESCE(SUM(${millionthsOfCall}), 0) + 999999) / 1000000 AS cost_cents
+  SELECT m.person_id, m.period, m.plan, m.revenue_cents, m.starts_at, m.ends_at, (COALESCE(SUM(s.millionths), 0) + 999999) / 1000000 AS cost_cents
   FROM (
     SELECT p.person_id, p.period, p.plan, p.revenue_cents, p.starts_at, p.ends_at,
       COALESCE((SELECT q.starts_at FROM lists_plans q WHERE q.person_id = p.person_id AND q.period > p.period ORDER BY q.period ASC LIMIT 1), p.ends_at) AS until_at
     FROM lists_plans p ${months}
-  ) m LEFT JOIN lists_calls c ON c.whose = m.person_id AND c.opened_at >= m.starts_at AND c.opened_at < m.until_at
+  ) m LEFT JOIN (
+    SELECT c.whose AS person_id, c.opened_at AS at, ${millionthsOfCall} AS millionths FROM lists_calls c WHERE c.phase <> 'Forgotten'
+    UNION ALL SELECT person_id, at, millionths FROM lists_spent
+  ) s ON s.person_id = m.person_id AND s.at >= m.starts_at AND s.at < m.until_at
   GROUP BY m.person_id, m.period
 ) ORDER BY revenue_cents - cost_cents ASC, ends_at DESC`
 
@@ -451,10 +472,10 @@ async function queryListRows(
 }
 
 export function d1ListsStore(db: D1DatabaseLike): ListsStore {
-  let schemaReady: Promise<void> | undefined = undefined
+
   const listeners = new Map<string, Set<(event: ListInvalidation) => void>>()
 
-  const ensureSchema = () => (schemaReady ??= ensureListsSchema(db))
+  const ensureSchema = readiedOnce(() => ensureListsSchema(db))
 
   const notify = (event: ListInvalidation) => {
     const key = `${event.scope}:${event.kind}`

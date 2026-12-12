@@ -13,7 +13,7 @@
         "a3881bbb9d84"
       ],
       "Story: Ask for a size, not a model / Each size is one model of the gateway": [
-        "7abef809cd3b",
+        "a63a891dcb88",
         "5b83cc0be952",
         "c3e11f8f1215"
       ],
@@ -2013,7 +2013,7 @@
         "94d7aa518433"
       ],
       "Story: Record every model call / A deleted project's calls are forgotten": [
-        "9afb8d3e7e6c",
+        "3d7025c23a12",
         "fd357edbe699",
         "94d7aa518433"
       ],
@@ -2174,7 +2174,7 @@
         "67cfd60c28f1"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever": [
-        "0e411b055b58",
+        "54c8652a6ea5",
         "71fb6bf2ef6e",
         "ee95c02ad5c4"
       ],

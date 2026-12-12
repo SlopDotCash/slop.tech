@@ -1,5 +1,5 @@
+import { asArray, asRecord, formatHttpFailure, requestControl, resolveToken, resolveUrl, textOf } from "../control.ts";
 import { defineCommand, type CommandResult } from "../runner.ts";
-import { asArray, asRecord, formatHttpFailure, requestControl, resolveToken, resolveUrl, textOf } from "./staff.ts";
 
 interface Place {
   readonly org: string | undefined;

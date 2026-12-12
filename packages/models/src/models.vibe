@@ -243,6 +243,7 @@ const modelsJobs: ReadonlyArray<Job<Event, Call, CallRecords | Projector | CellS
       try (try CallRecords).remove(try placeOf(cell, key))
       return []
     },
+    keepsTrying: true,
   },
 ]
 

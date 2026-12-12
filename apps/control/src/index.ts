@@ -4,6 +4,7 @@ export {
   authPaths,
   ensureAuthSchema,
   makeAuth,
+  personSignedInWith,
   signInLimits,
   turnstileConfigFrom,
   verifyTurnstile,

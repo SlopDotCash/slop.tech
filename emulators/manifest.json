@@ -95,7 +95,7 @@
         "packages/twins/src/oauth.vibe"
       ],
       "status": "unverified",
-      "contractHash": "25d66b69eaa16d763089be7176bf2b528cb3b6a39b31417d980b40d6de8acdf0",
+      "contractHash": "466ea5f54c4f23361a5000702b7d398daa416160502d05626dc1f85068392841",
       "notes": "OAuth 2.0 / OIDC emulator for Google and Apple Sign-In with PKCE, JWKS, device flow, and token revocation (mounted at /oauth).",
       "capturesDir": "emulators/captures/oauth"
     },

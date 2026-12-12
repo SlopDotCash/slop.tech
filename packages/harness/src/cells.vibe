@@ -294,7 +294,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     const delivery = sha256Digest(vendor, bytes)
     for (const [index, event] of events.entries()) {
       const target = try cell(event.cell)
-      try target.runtime.command({ kind: "outside", type: event.type, body: event.body, id: `${delivery}/${index}` })
+      try target.runtime.command({ kind: "outside", type: event.type, body: event.body, id: event.id ?? `${delivery}/${index}` })
     }
     try settle()
     const result: WebhookResult = { status: 200, accepted: events.length }

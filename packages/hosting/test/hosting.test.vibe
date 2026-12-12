@@ -51,7 +51,7 @@ effect function hostingCells(label: string) {
     token,
     namespace,
   }
-  const made = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { namespace, body: { account: accountId, name: "vibecloud-cache" } }))
+  const made = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { namespace, body: { account: accountId, name: "slop-cache" } }))
   try check(made.status === 200, `bucket setup failed (${made.status})`)
   const cells = try inCells([hosting], {
     dir: scratchDir(),
@@ -64,7 +64,7 @@ effect function hostingCells(label: string) {
       CLOUDFLARE_DISPATCH_NAMESPACE: config.dispatchNamespace,
       CLOUDFLARE_ROUTES_NAMESPACE: config.routes,
       TWIN_NAMESPACE: namespace,
-      R2_CACHE_BUCKET: "vibecloud-cache",
+      R2_CACHE_BUCKET: "slop-cache",
       ...r2TwinSecrets,
     },
   })
@@ -108,7 +108,7 @@ effect function passMain(cells: Cells, ref: CellRef, seq: number) {
   try cells.settle()
 }
 
-const storeOf = (r2: string, namespace: string) => ({ bucket: `${r2.replace(/\/+$/, "")}/vibecloud-cache`, keys: r2TwinKeys, namespace })
+const storeOf = (r2: string, namespace: string) => ({ bucket: `${r2.replace(/\/+$/, "")}/slop-cache`, keys: r2TwinKeys, namespace })
 
 effect function scriptTags(endpoints: { readonly cloudflare: string }, config: CloudflareConfig, script: string) {
   const res = try Effect.tryPromise(() =>

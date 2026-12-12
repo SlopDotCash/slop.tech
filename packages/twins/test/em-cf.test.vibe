@@ -265,8 +265,8 @@ it.live(`Publish and go back & Use a domain I own: cloudflare enforces DO migrat
       const zoneCreate = try call("POST", `${api}/zones`, { name: "example.com", account: { id: "acc_1" } })
       const zoneId = String(asObj(asObj(zoneCreate.json).result).id)
       const zoneList = try call("GET", `${api}/zones?name=example.com`)
-      const cname = try call("POST", `${api}/zones/${zoneId}/dns_records`, { type: "CNAME", name: "app.example.com", content: "fallback.vibecloud.test", proxied: true })
-      const cnameDup = try call("POST", `${api}/zones/${zoneId}/dns_records`, { type: "CNAME", name: "app.example.com", content: "fallback.vibecloud.test" })
+      const cname = try call("POST", `${api}/zones/${zoneId}/dns_records`, { type: "CNAME", name: "app.example.com", content: "fallback.sloptech.test", proxied: true })
+      const cnameDup = try call("POST", `${api}/zones/${zoneId}/dns_records`, { type: "CNAME", name: "app.example.com", content: "fallback.sloptech.test" })
       const txt = try call("POST", `${api}/zones/${zoneId}/dns_records`, { type: "TXT", name: "_cf-custom-hostname.app.example.com", content: "tok_123" })
       const dnsFiltered = try call("GET", `${api}/zones/${zoneId}/dns_records?type=TXT`)
       const dnsDel = try call("DELETE", `${api}/zones/${zoneId}/dns_records/${String(asObj(asObj(cname.json).result).id)}`)
@@ -549,17 +549,17 @@ it.live(`Sign in and stay signed in: turnstile verifies JSON and form-urlencoded
         { first: [200, true, "example.com"], idem: true, replay: [false, ["timeout-or-duplicate"]] },
       )
 
-      try promise(() => http("POST", `${origin}/__control/turnstile/secrets`, { body: { secret: "ts_prod_secret", hostnames: ["app.vibecloud.test"] } }))
+      try promise(() => http("POST", `${origin}/__control/turnstile/secrets`, { body: { secret: "ts_prod_secret", hostnames: ["app.sloptech.test"] } }))
       const wrongHostTok = try promise(() => http("POST", `${origin}/__control/turnstile/tokens`, { body: { hostname: "evil.example.com", ttlSeconds: 60 } }))
       const wrongHostRes = try postJson({ secret: "ts_prod_secret", response: String(asObj(wrongHostTok.json).token) })
-      const rightHostTok = try promise(() => http("POST", `${origin}/__control/turnstile/tokens`, { body: { hostname: "app.vibecloud.test", action: "signup", cdata: "org_1", ttlSeconds: 60 } }))
+      const rightHostTok = try promise(() => http("POST", `${origin}/__control/turnstile/tokens`, { body: { hostname: "app.sloptech.test", action: "signup", cdata: "org_1", ttlSeconds: 60 } }))
       const rightHostRes = try postJson({ secret: "ts_prod_secret", response: String(asObj(rightHostTok.json).token) })
-      const expiringTok = try promise(() => http("POST", `${origin}/__control/turnstile/tokens`, { body: { hostname: "app.vibecloud.test", ttlSeconds: 60 } }))
+      const expiringTok = try promise(() => http("POST", `${origin}/__control/turnstile/tokens`, { body: { hostname: "app.sloptech.test", ttlSeconds: 60 } }))
       try promise(() => http("POST", `${origin}/__control/clock`, { body: { advance: 61_000 } }))
       const expiredRes = try postJson({ secret: "ts_prod_secret", response: String(asObj(expiringTok.json).token) })
       try same(
         { wrongHost: [asObj(wrongHostRes.json).success, asObj(wrongHostRes.json)["error-codes"]], rightHost: [asObj(rightHostRes.json).success, asObj(rightHostRes.json).hostname, asObj(rightHostRes.json).action, asObj(rightHostRes.json).cdata], expired: [asObj(expiredRes.json).success, asObj(expiredRes.json)["error-codes"]] },
-        { wrongHost: [false, ["invalid-input-response"]], rightHost: [true, "app.vibecloud.test", "signup", "org_1"], expired: [false, ["timeout-or-duplicate"]] },
+        { wrongHost: [false, ["invalid-input-response"]], rightHost: [true, "app.sloptech.test", "signup", "org_1"], expired: [false, ["timeout-or-duplicate"]] },
       )
 
       const nsA = { [NAMESPACE_HEADER]: "ts-ns-a" }
