@@ -141,7 +141,7 @@ effect function mergeTasks(goal: InstanceKey, cell: CellRef): ReadonlyArray<Even
     for (;;) {
       const now = try readGoalState(goal)
       const attemptOf = (each: number) => `${each}:${Swarm.taskAt(now, each).repairs}`
-      const [task] = tasksWhere(now, (each) => Swarm.taskAt(now, each).stage === "Merging" && !tried.has(attemptOf(each)))
+      const [task] = tasksWhere(now, (each) => Swarm.canMerge(now, each, "Platform") && !tried.has(attemptOf(each)))
       if (task === undefined) return [] as ReadonlyArray<Event>
       tried.add(attemptOf(task))
       const outcome = try (merger.merge({ org: cell.org, project: cell.project }, goal, task) |> Effect.tapError(%, (failed) =>
