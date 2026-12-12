@@ -19,7 +19,10 @@ caught up with ("Update design"). The sender's calls are held on their own
 plan before the helper is asked; billing answers yes, or no because the plan
 does not send at that size, too few calls are left or the account is closed. The helper's answer is
 a change the [design](../design/) takes whole as one version or refuses
-whole. The reply streams while the helper writes, and ends as a plain
+whole. The helper names a screen it keeps unchanged by its id and name
+alone, and the chat gives the design that screen's page as it was shown, so
+what a send costs to write grows with what it changes, not with the size of
+the design. The reply streams while the helper writes, and ends as a plain
 summary that links the screens and stories it touched; it never shows code
 or the helper's thinking. Every call the helper makes is recorded by
 [models](../models/).
@@ -236,7 +239,8 @@ against the design the helper was shown: every id the change keeps is one
 that design has, every id that design has is kept or named as removed, and
 no id is kept twice; otherwise it drops ids. A change that goes past the
 send's scope is out of scope, and a story edit whose story is not saved as
-the person wrote it is not as written. For a refused answer the helper asks
+the person wrote it, or a story edit or update whose change still marks
+its story behind the design, is not as written. For a refused answer the helper asks
 once more, saying what was wrong, at no further cost; if that answer is
 refused too, the turn fails with why and uses nothing. A send is repaired
 only once its first call was opened, and a waiting send has not been asked
@@ -475,7 +479,9 @@ pure def sometimesAskedBack(c: Conversation): bool = c.done.some(t => t.phase ==
 ### A send fails when the helper cannot be reached or is busy, or its repaired answer is refused again, and then it gives its calls back
 
 A refused answer says why: malformed, dropped ids, out of scope, or a story
-not saved as written.
+not saved as written. A helper that stops before it answers fails its send
+as unreachable, so the sends waiting behind it go on, and each call it left
+open is recorded as stopped.
 
 ```quint
 pure def refusedAnswer(why: Why): bool = why == Malformed or why == DroppedIds or why == OutOfScope or why == NotAsWritten

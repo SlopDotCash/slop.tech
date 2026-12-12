@@ -183,7 +183,7 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
     if (tool === "projects_readProject") return { value: { phase: p.phase }, seq: 0 }
     if (tool !== "design_readDocument" && tool !== "design_readScreen" && tool !== "design_comment") return undefined
     const done = designed(tool, input)
-    return done !== undefined && isRecord(done.value) && Array.isArray(done.value.comments) ? { ...done, value: { ...done.value, comments: done.value.comments.filter((c) => isRecord(c) && c.visitor === true) } } : done
+    return done !== undefined && isRecord(done.value) && Array.isArray(done.value.comments) ? { ...done, value: { ...done.value, comments: done.value.comments.filter((c) => isRecord(c) && c.visitor === true && c.author === visitor.name) } } : done
   }
 
   const visitorReply = (name: string, body: unknown, visitor: Visitor, designed: Designed, changed: () => void) => {

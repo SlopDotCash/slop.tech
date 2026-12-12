@@ -780,11 +780,11 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   const copy = JSON.parse(await (saved[0] ?? new Blob()).text()) as { readonly version: number; readonly doc: { readonly stories: ReadonlyArray<{ readonly title: string }> } }
   assert.deepStrictEqual([copy.version, copy.doc.stories.map((story) => story.title)], [1, ["Join"]])
   await click("button", "Restore this version")
-  await shows('Restored "made the shop"')
-  await vi.waitFor(() => assert.deepStrictEqual(versions(), ['You restored "made the shop"', 'You deleted the story "Join"', "Made the shop", "Started the design"]), wait)
+  await shows("Went back to version 2 (made the shop)")
+  await vi.waitFor(() => assert.deepStrictEqual(versions(), ["You went back to version 2 (made the shop)", 'You deleted the story "Join"', "Made the shop", "Started the design"]), wait)
 
-  await click("button", "Undo: You restored \"made the shop\"")
-  await shows('Took back: restored "made the shop"')
+  await click("button", "Undo: You went back to version 2 (made the shop)")
+  await shows("Took back: went back to version 2 (made the shop)")
   await vi.waitFor(() => assert.strictEqual(document.querySelector('ol[aria-label="Versions, newest first"] button[aria-pressed="true"]')?.textContent?.includes('You deleted the story "Join"'), true), wait)
   await click("a", "Stories")
   await shows("No stories yet")

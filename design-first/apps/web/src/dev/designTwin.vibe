@@ -1,5 +1,5 @@
 // spec/design/index.md, "Story: Reach the design from the web"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Comment on an element"; spec/design/index.md, "Story: Undo, redo and restore"
-import { changeOf, DesignChange, describe, pageOf, stamp, without, withWords, wordsOf } from "@vc/design"
+import { changeOf, DesignChange, describe, pageOf, restoredNote, stamp, without, withWords, wordsOf } from "@vc/design"
 import * as Design from "../../gen/design.ts"
 
 interface KeptVersion {
@@ -213,7 +213,7 @@ export function designTool(tool: string, input: Readonly<Record<string, unknown>
       const version = count(input.version)
       const kept = d.versions[version]
       if (kept === undefined) return undefined
-      return person({ type: "restore", revision: version, doc: kept.doc }, { note: `restored ${kept.note === "" ? `version ${version + 1}` : quoted(kept.note)}` })
+      return person({ type: "restore", revision: version, doc: kept.doc }, { note: restoredNote(version, kept.note) })
     }
     case "design_undo": {
       const back = d.versions[Design.parentOf(d.state)]
