@@ -39,7 +39,7 @@ function ScreenOf({ where }: { readonly where: Where }) {
     </>
   }
   if (place === "projects") return <ProjectsScreen where={where} />
-  if (place === "chat") return <ChatScreen where={where} />
+  if (place === "chat" || place === "build") return <ChatScreen where={where} />
   if (place === "prd") return <PrdScreen where={where} />
   if (place === "design") return <DesignScreen where={where} />
   if (place === "ship") return <ShipScreen where={where} />

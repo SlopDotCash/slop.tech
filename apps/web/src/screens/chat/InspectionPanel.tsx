@@ -47,6 +47,7 @@ interface InspectionPanelProps {
   readonly preview: ResolvedPreview
   readonly previewVersion?: string
   readonly isWorking: boolean
+  readonly design?: boolean
 }
 
 export function InspectionPanel({
@@ -57,6 +58,7 @@ export function InspectionPanel({
   preview,
   previewVersion,
   isWorking,
+  design,
 }: InspectionPanelProps) {
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop")
   const [reloadTick, setReloadTick] = useState(0)
@@ -65,7 +67,7 @@ export function InspectionPanel({
   const totalDeletions = diffFiles.reduce((sum, file) => sum + file.deletions, 0)
 
   return (
-    <Card className="flex flex-col gap-4 p-4">
+    <Card className="flex min-w-0 flex-col gap-4 p-3 sm:p-4">
       <Tabs value={tab} onValueChange={(next) => onTabChange(next as InspectionTab)} variant="segmented">
         <TabsList aria-label="Inspect thread">
           <TabsTrigger value="changes">Changes</TabsTrigger>
@@ -219,7 +221,8 @@ export function InspectionPanel({
                   title="Live preview"
                   url={preview.url}
                   className={cn(
-                    "block h-96 rounded-md border-0 bg-background transition-all",
+                    "block rounded-md border-0 bg-background transition-all",
+                    design ? "h-[62dvh]" : "h-96",
                     viewport === "mobile" ? "mx-auto w-[375px] max-w-full shadow-sm" : "w-full",
                   )}
                 />

@@ -21,9 +21,11 @@ import { type AppRuntime, projectsOf, useFrame, valueOf } from "../../shell/watc
 import { to } from "../../shell/where.ts"
 import { agentDeeplinks, agentPrompt } from "./agentLinks.ts"
 import { AgentMark } from "./AgentMark.tsx"
+import { Orbit, Showcase } from "./Showcase.tsx"
 import { useProjectDraft } from "./useProjectDraft.tsx"
 
 const statusOf = (project: ProjectRow): { readonly variant: "warning" | "info" | "success"; readonly label: string } => {
+  if (project.settingUp !== undefined) return { variant: "info", label: "Setting up" }
   if (project.waiting > 0) return { variant: "warning", label: `${project.waiting} waiting` }
   if (project.running > 0) return { variant: "info", label: `${project.running} running` }
   return { variant: "success", label: "Ready" }
@@ -178,16 +180,12 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
   }
 
   return (
-    <div className={`mx-auto flex w-full max-w-4xl flex-col gap-10 ${viewer ? "pt-6 sm:pt-12" : "pt-10 sm:pt-20"}`}>
-      <section className="mx-auto flex w-full max-w-3xl flex-col gap-7">
-        <div className="flex flex-col items-center gap-3 text-center">
-          <h1 className="text-4xl leading-[1.08] font-semibold tracking-tighter text-balance sm:text-5xl">
-            What do you want to build?
-          </h1>
-          <p className="max-w-xl text-base text-balance text-muted-foreground">
-            Build, ship, and run apps from your coding agent or start right here.
-          </p>
-        </div>
+    <div className="mx-auto flex w-full max-w-295 flex-col gap-16 md:gap-24">
+      <section className="relative isolate pt-5 md:pt-10">
+        <Orbit />
+        <h1 className="mb-9 text-[clamp(2.5rem,15vw,7rem)] leading-[0.88] font-extrabold tracking-[-0.053em] uppercase md:text-[clamp(4rem,8.78vw,7.875rem)]">
+          What will<br />you <span className="text-primary">build?</span>
+        </h1>
         <form
           data-dragging={dragging ? "true" : "false"}
           onDragEnter={(event) => {
@@ -203,7 +201,7 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
           }}
           onDrop={handleDrop}
           className={cn(
-            "mx-auto flex w-full max-w-2xl flex-col gap-2 rounded-xl border border-input bg-card p-3 shadow-sm transition-all focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20",
+            "flex w-full max-w-180 flex-col gap-2 rounded-xl border border-input bg-card p-4 transition-colors md:w-[61%] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20",
             dragging && "border-ring bg-accent/20 ring-2 ring-ring/20",
           )}
           onSubmit={(event) => {
@@ -221,21 +219,23 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
               onChange={handleFileChange}
             />
           </span>
+          <label className="sr-only" htmlFor="app-brief">What do you want to build?</label>
           <Textarea
             ref={fieldRef}
+            id="app-brief"
             aria-label="What do you want to build?"
-            placeholder="A booking page for my yoga studio with class passes"
+            placeholder="Describe the app you want to build…"
             value={prompt}
             disabled={starting}
             onChange={(event) => updatePrompt(event.target.value)}
             onPaste={handlePaste}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
                 void start()
               }
             }}
-            className="min-h-26 resize-none border-0 bg-transparent px-1 py-1 text-base focus-visible:ring-0"
+            className="min-h-20 resize-none border-0 bg-transparent px-1 py-1 text-lg font-medium shadow-none focus-visible:ring-0"
           />
           <AttachmentChips attachments={attachments} onRemove={removeAttachment} className="px-1 pt-0.5" />
           {attachError ? (
@@ -251,23 +251,23 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
                 size="sm"
                 disabled={busy}
                 onClick={() => fileInputRef.current?.click()}
-                className="h-8 gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
+                title="Attach images, PDFs and other files"
+                className="h-11 gap-2 px-2 text-sm font-medium text-muted-foreground hover:text-foreground"
               >
                 <Icon name="paperclip" className="size-3.5" />
                 Add files
               </Button>
-              <span className="hidden text-xs text-muted-foreground sm:inline">⌘↵ to start</span>
             </div>
-            <Button type="submit" disabled={busy} loading={busy} className="ml-auto">
-              <Icon name="arrow" className="size-3.5" />
-              Start
+            <Button type="submit" disabled={busy} loading={busy} className="ml-auto h-12 px-5 text-base font-bold">
+              Start <Icon name="arrow" className="size-4" />
             </Button>
           </div>
-          {!viewer ? <p className="text-xs text-muted-foreground">Sign in to generate your first app. We’ll save your draft in this tab while you sign in.</p> : null}
+          {!viewer && (prompt.trim() || attachments.length > 0) ? <p className="px-1 text-xs text-muted-foreground">We’ll keep your draft in this tab while you sign in.</p> : null}
         </form>
-        <AgentBar draft={prompt} />
       </section>
       {viewer ? <RecentProjects runtime={runtime} viewer={viewer} /> : null}
+      <Showcase />
+      <AgentBar draft={prompt} />
     </div>
   )
 }

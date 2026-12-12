@@ -4,7 +4,7 @@ import type { OrgId, ProjectId } from "@vc/kit"
 import { useState } from "react"
 import type { OrgFrame, ProjectRow } from "../frames.vibe"
 import { navigate } from "../location.ts"
-import { href, type Route } from "../routes.ts"
+import { href, placePattern, type Route, type spine } from "../routes.ts"
 import { attempt } from "../run.ts"
 import { signOut, type Viewer } from "../session.vibe"
 import type { AppRuntime } from "./watches.ts"
@@ -19,12 +19,35 @@ export interface Where {
   readonly project: ProjectRow | undefined
 }
 
+export const studioThread = ({ route }: Where) => route.params.thread ?? route.query.get("thread") ?? undefined
+
+interface StudioFocus {
+  readonly section?: string
+  readonly story?: string
+  readonly revision?: string
+}
+
+export function studioFocus({ route }: Where): StudioFocus {
+  const section = route.place === "prd" ? route.params.section : route.query.get("section") ?? undefined
+  return {
+    section,
+    story: section ? route.query.get("story") ?? undefined : undefined,
+    revision: route.query.get("revision") ?? undefined,
+  }
+}
+
 export const to = {
   org: (org: OrgId) => href("/:org", { org }),
   home: (viewer: Viewer) => (viewer.orgs[0] === undefined ? href("/start") : href("/:org", { org: viewer.orgs[0].id })),
   chat: (org: OrgId, project: string, thread?: string, query: Record<string, string | undefined> = {}) => href("/:org/:project/chat/:thread?", { org, project, thread }, query),
   settings: (org: OrgId, project: string, section?: string) => href("/:org/:project/settings/:section?", { org, project, section }),
-  spine: (org: OrgId, project: string, place: "chat" | "prd" | "design" | "ship") => href(`/:org/:project/${place}` as "/:org/:project/design", { org, project }),
+  spine: (org: OrgId, project: string, place: (typeof spine)[number][0], thread?: string, focus: StudioFocus = {}) =>
+    href(placePattern(place), { org, project, thread, section: place === "prd" ? focus.section : undefined }, {
+      thread: place === "chat" || place === "build" ? undefined : thread,
+      section: place === "design" || place === "build" || place === "chat" ? focus.section : undefined,
+      story: place === "ship" ? undefined : focus.story,
+      revision: place === "chat" || place === "prd" ? undefined : focus.revision,
+    }),
   orgPlace: (org: OrgId, place: "agents" | "billing" | "team") => href(`/:org/${place}` as "/:org/billing", { org }),
   account: () => href("/account/:section?"),
   staff: () => href("/staff/:section?"),

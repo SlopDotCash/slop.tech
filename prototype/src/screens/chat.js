@@ -616,6 +616,22 @@
     return "";
   };
 
+  VC.pendingPlan = (s) => !s.threads.length && s.messages.root.some((m) => m.brief);
+  VC.on("approve-plan", () => {
+    const s = VC.state;
+    if (!VC.pendingPlan(s) || !VC.may("build") || s.ui.prdEdit) return;
+    if (VC.project().capPaused) return VC.toast(VC.pauseWord(s, VC.project()));
+    const overview = s.prd[0];
+    if (!overview) return VC.toast("Add a requirement first");
+    build(s, s.prd.map((part) => part.body || part.title).join("\n"));
+    if (!s.threads.length) return;
+    s.ui.buildMode = "build";
+    s.design.screen.panels[0].rows[0][0] = overview.body || overview.title;
+    s.design.versions.unshift({ n: 1, minutesAgo: 0, by: s.me.name, note: "First screen", fixes: [] });
+    s.ui.designVersion = 1;
+    VC.go("design");
+  });
+
   const message = (s, m, t, at) => {
     if (m.from === "me") {
       const atts = ui.attachmentsList(m.attachments);
@@ -628,7 +644,7 @@
     if (m.stoppedBy) m = { ...m, text: `${stopper(s, m.stoppedBy)}. Its work is kept.` };
     if (m.from === "system") return `<div class="chat-line quiet chat-system">${m.text ? `<span>${esc(m.text)}</span>` : ""}${m.card ? card(s, m.card, t) : ""}</div>`;
     const a = VC.account(t ? t.account : s.failover.order[0]);
-    const inner = `${m.text ? `<p>${esc(m.text)}</p>` : ""}${m.card ? card(s, m.card, t) : ""}${m.build ? `<div class="row">${ui.btn("Build this", "build-plan", { size: "sm", icon: "play", data: { at } })}</div>` : ""}${m.choose && goalOpen(chat(s)) ? `<div class="row wrap goal-choice">${ui.btn(`Add to ${chat(s).goal.text}`, "goal-choose", { size: "sm", data: { at, add: "1" } })}${ui.btn(`Stop ${chat(s).goal.text} and start this`, "goal-stop-ask", { size: "sm", data: { at } })}</div>` : ""}`;
+    const inner = `${m.text ? `<p>${esc(m.text)}</p>` : ""}${m.card ? card(s, m.card, t) : ""}${m.brief && VC.pendingPlan(s) ? ui.btn("Review plan", null, { go: "prd", kind: "primary", size: "sm" }) : ""}${m.build ? `<div class="row">${ui.btn("Build this", "build-plan", { size: "sm", icon: "play", data: { at } })}</div>` : ""}${m.choose && goalOpen(chat(s)) ? `<div class="row wrap goal-choice">${ui.btn(`Add to ${chat(s).goal.text}`, "goal-choose", { size: "sm", data: { at, add: "1" } })}${ui.btn(`Stop ${chat(s).goal.text} and start this`, "goal-stop-ask", { size: "sm", data: { at } })}</div>` : ""}`;
     if (!inner.trim()) return "";
     return `<div class="msg">${t ? ui.mark(m.vendor || a.vendor) : coordinator}<div class="body grow">${inner}</div></div>`;
   };
@@ -936,6 +952,72 @@
   /* The conversation in view: null is the thread list (phones), "root" the project chat, anything else a thread of this project. */
   const viewing = (s) => (s.ui.thread === null ? null : thread(s, s.ui.thread) ? s.ui.thread : "root");
 
+  VC.css(`
+.build-work { display: grid; gap: 2rem; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.build-work h1 { font-size: 2rem; line-height: 1.1; font-weight: 750; }
+.build-work slop-studio { min-width: 0; }
+.build-work .build-run { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding-block: 0.875rem; border-bottom: 1px solid var(--border); color: var(--foreground); }
+.build-work .build-run[aria-current] { color: var(--primary); font-weight: 600; }
+@media (max-width: 52rem) { .build-work { grid-template-columns: minmax(0, 1fr); } }
+`);
+
+  const buildRun = (s) => {
+    const choice = VC.route().params.run;
+    const chosen = s.runs.find((r) => r.id === choice);
+    const selected = thread(s, VC.route().seg || s.ui.thread);
+    return chosen || (selected && !merged(selected) && runOf(s, selected)) || s.runs.find((r) => r.state === "run") || s.runs.find((r) => !r.cancelled);
+  };
+  VC.screen("build", {
+    shell: "project", title: "Build",
+    render: (s) => {
+      const plan = VC.pendingPlan(s);
+      const r = buildRun(s);
+      if (!r) return `<div class="page narrow"><h1>${plan ? "Review your plan" : s.threads.length ? "Preparing the build" : "No build yet"}</h1><div>${ui.btn(plan ? "Open plan" : "Open chat", null, { go: plan ? "prd" : "chat", kind: "primary" })}</div></div>`;
+      const t = thread(s, r.thread);
+      const trace = s.runTraces[r.id];
+      const issue = r.stages.find((stage) => stage[1] === "fail");
+      const checked = ready(s);
+      const latest = s.runs.find((other) => !other.cancelled && other.thread === r.thread) === r;
+      const publish = latest && r.trigger === "merge" && r.state === "ok" && !r.cancelled;
+      const merge = VC.may("build") && !VC.project().capPaused && !s.repo.mirror.on && latest && checked.includes(t);
+      const selected = s.runs.filter((item) => !item.cancelled && s.runs.find((now) => now.thread === item.thread && !now.cancelled) === item);
+      const title = r.cancelled ? "Build cancelled" : issue ? "Checks failed" : publish ? "Ready to review" : r.state === "ok" ? "Checks passed" : "Running checks";
+      const label = r.trigger === "merge" ? "Main" : r.title;
+      return `<div class="page"><div class="build-work">
+        <section class="stack loose">
+          <div class="stack tight"><span class="quiet">${esc(label)}</span><h1 role="status">${title}</h1></div>
+          ${issue ? `<div class="well stack" role="alert">${esc(trace?.rule || issue[3] || STAGE[issue[0]])}${t?.checksFailed ? "<span>Waiting to retry this change.</span>" : ""}</div>` : ""}
+          <div class="row wrap">
+            ${publish ? ui.btn("Review release", null, { go: "ship?version=" + encodeURIComponent(s.envs.find((e) => e.id === r.env)?.version || ""), kind: "primary" }) : ""}
+            ${merge ? checked.length > 1 ? ui.btn(`Merge all ready (${checked.length})`, "merge-ready", { kind: "primary" }) : VC.mergeButton(s, t, "primary", "sm") : ""}
+            ${ui.btn(trace ? "Review requirement" : "View plan", null, { go: trace ? ruleLink(s, trace) : "prd", size: "sm" })}
+            ${ui.btn(issue ? "Discuss in Chat" : "Open chat", null, { go: t ? "chat/" + t.id : "chat", kind: "ghost", size: "sm" })}
+          </div>
+          <div><h2>Latest checks</h2>${selected.map((item) => `<a class="build-run" href="#build?run=${item.id}" data-go="build?run=${item.id}"${item === r ? ' aria-current="page"' : ""}><span>${esc(item.title)}</span><span class="row small">${runDot(item)}${WORD[item.state]}</span></a>`).join("")}</div>
+        </section>
+        <slop-studio view="build"></slop-studio>
+      </div></div>`;
+    },
+  });
+  VC.afterRender((s, name) => {
+    const view = name === "build" && document.querySelector('slop-studio[view="build"]');
+    if (!view) return;
+    const run = buildRun(s);
+    const t = thread(s, run.thread);
+    const env = s.envs.find((e) => e.id === run.env);
+    const latest = s.runs.find((r) => !r.cancelled && r.thread === run.thread) === run;
+    const source = t && sourceOf(s, t);
+    const files = t ? filesOf(s, t).map(([path, additions, deletions]) => ({
+      path, additions, deletions,
+      patch: source?.path === path ? [...source.kept.map((line) => " " + line), ...source.removed.map((line) => "-" + line), ...source.added.map((line) => "+" + line)].join("\n") : "",
+    })) : [];
+    const stages = run.stages.map(([id, state, secs, log]) => [STAGE[id] || id, state === "cut" ? "off" : state, secs, state === "fail" ? log : undefined]);
+    const preview = latest && env?.state === "ok" && run.state === "ok" && VC.may("preview") && s.design.versions.length
+      ? { state: "Live", displayUrl: env.url, url: view.preview(VC.mock(s, s.design.versions[0].n)) }
+      : { state: run.state === "run" ? "Building" : run.state === "fail" ? "Failed" : "None" };
+    view.inspection = Studio.inspect({ ...run, stages }, preview, files);
+  });
+
   VC.screen("chat", {
     shell: "project", title: "Chat", flush: true,
     enter: (s, r) => {
@@ -1023,7 +1105,11 @@
     s.ui.draftAttachmentError = "";
     say(c, id, { from: "me", text, ...(attachments.length ? { attachments } : {}) });
     const promptForWork = text || attachments.map((a) => a.name).join(", ");
-    if (plan) {
+    if (VC.pendingPlan(s) && c.prd.length) {
+      c.prd[0].body += "\n" + promptForWork;
+      c.messages.root.filter((m) => m.brief).forEach((m) => { m.brief = false; });
+      say(c, id, { from: "agent", text: "Added to the plan.", brief: true });
+    } else if (plan) {
       const pieces = piecesOf(c, goalText(promptForWork));
       say(c, id, { from: "agent", text: pieces.length > 1 ? `${pieces.length} pieces: ${pieces.join(", ").toLowerCase()}.` : "One thread, about ten minutes.", build: promptForWork });
     } else buildOrAsk(s, promptForWork);
@@ -1602,7 +1688,10 @@
     s.records[id].repo.mirror.target = `github.com/${s.github.account}/${id}`;
     if (repo) imported(s, s.records[id], p, repo, from);
     VC.focus(id);
-    if (!repo) VC.charge(s.runs[0].costCents, "Checks", s.runs[0].secs);
+    if (promptForWork && !agent) {
+      s.runs = [];
+      s.envs = [];
+    } else if (!repo) VC.charge(s.runs[0].costCents, "Checks", s.runs[0].secs);
     Object.assign(s.ui, { newProject: { name: "", prompt: "", attachments: [], attachmentError: "", start: "browser", from: "prompt", repo: null }, project: id, thread: "root", dialog: null });
     const c = chat(s);
     if (prompt || attachments.length) say(c, "root", { from: "me", text: prompt, ...(attachments.length ? { attachments } : {}) });
@@ -1610,7 +1699,10 @@
       const by = mine(s).find((a) => a.where === "local" && a.device === s.ui.newProject.device) || mine(s).find((a) => a.where === "local");
       build(s, promptForWork, false, by && by.id);
       say(c, "root", { from: "agent", card: { kind: "made", env: s.envs[0].id } });
-    } else if (prompt || attachments.length) build(s, promptForWork);
+    } else if (promptForWork) {
+      s.ui.buildMode = "plan";
+      say(c, "root", { from: "agent", text: "Your first plan is ready.", brief: true });
+    }
     if (!agent) VC.toast(repo ? `${name} created. Checking` : `${name} created`);
     if (!stay) VC.go("chat");
   });

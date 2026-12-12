@@ -55,14 +55,17 @@ const typeCode = (code: string) => {
 
 const journey = 60_000
 
-it(`Connect the agent I already use: home shows slop.tech branding, Open in your agent deeplinks below the chat with no diagram, price cards, header Pricing/agent link, or Open app button, and device codes keep a way back only to this site (spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
+it(`Connect the agent I already use: home shows slop.tech branding, Open in your agent deeplinks below the chat with inline prices, examples and no header Pricing/agent link, or Open app button, and device codes keep a way back only to this site (spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
   const home = open("/")
   await home.shows("Open in your agent")
   await vi.waitFor(() => assert.strictEqual(document.title, "slop.tech"))
   assert.notInclude(home.text(), "VibeCloud")
   assert.notInclude(home.text(), "per builder, a month")
   assert.notInclude(home.text(), "$15")
-  assert.notInclude(home.text(), "$25")
+  assert.include(home.text(), "$25 per builder / month")
+  assert.deepStrictEqual([...document.querySelectorAll<HTMLAnchorElement>('a[href^="/examples/"]')].map((link) => link.pathname), [
+    "/examples/feed", "/examples/cash", "/examples/operator",
+  ])
   assert.isNull(document.querySelector("figure"))
 
   const header = document.querySelector("header") ?? assert.fail("no header")

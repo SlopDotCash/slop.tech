@@ -1,4 +1,4 @@
-import { ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, pushId } from "@vc/kit";
+import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, pushId } from "@vc/kit";
 import type { ClockShape, OrgId, ProjectId } from "@vc/kit";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -352,23 +352,6 @@ export async function mintDirectRepoToken(config: GitEdgeConfig, repo: RepoRef, 
   return { remote, token: token.plaintext, expiresAt: token.expiresAt };
 }
 
-function allPktLines(bytes: Uint8Array): ReadonlyArray<Uint8Array> {
-  const lines: Array<Uint8Array> = [];
-  let at = 0;
-  while (at + 4 <= bytes.byteLength) {
-    const size = Number.parseInt(decoder.decode(bytes.subarray(at, at + 4)), 16);
-    if (Number.isNaN(size)) break;
-    if (size === 0) {
-      at += 4;
-      continue;
-    }
-    if (size < 4 || at + size > bytes.byteLength) break;
-    lines.push(bytes.subarray(at + 4, at + size));
-    at += size;
-  }
-  return lines;
-}
-
 export async function advertisedShaOf(config: GitEdgeConfig, repo: RepoRef, subject: string, ref: string): Promise<string | undefined> {
   const { remote, token } = await edgeUpstreamOf(config, repo, subject, "read");
   const response = await fetchWithoutRedirect(`${remote}/info/refs?service=git-upload-pack`, {
@@ -376,13 +359,7 @@ export async function advertisedShaOf(config: GitEdgeConfig, repo: RepoRef, subj
   });
   if (response.status === 401 || response.status === 403 || response.status === 404) forgetRepo(config, repo);
   if (!response.ok) return undefined;
-  const lines = allPktLines(new Uint8Array(await response.arrayBuffer()));
-  for (const line of lines) {
-    const [head = ""] = decoder.decode(line).trim().split("\0");
-    const [sha, name] = head.split(" ");
-    if (name === ref && sha !== undefined && /^[0-9a-f]{40}$/.test(sha)) return sha;
-  }
-  return undefined;
+  return advertisedCommit(new Uint8Array(await response.arrayBuffer()), ref);
 }
 
 /** @throws {Error} */

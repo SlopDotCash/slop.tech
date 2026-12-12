@@ -413,12 +413,7 @@ const VC = (() => {
   const MAY = { agents: ["Owner", "Admin", "Developer"], usage: ["Owner", "Admin", "Billing"], team: ["Owner", "Admin", "Developer"], topUp: ["Owner", "Billing"], caps: ["Owner", "Billing"], build: ["Owner", "Admin", "Developer"], preview: ["Owner", "Admin", "Developer"], deleteProject: ["Owner", "Admin"] };
   const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())));
 
-  const SPINE = [
-    ["chat", "Chat", "chat"],
-    ["prd", "PRD", "doc"],
-    ["design", "Design", "design"],
-    ["ship", "Ship", "ship"],
-  ];
+  const SPINE = Studio.spine;
   const ORG_NAV = [
     ["agents", "Agents", "agents"],
     ["usage", "Billing", "receipt"],
@@ -447,6 +442,7 @@ const VC = (() => {
       chat: worst(waiting && ["warn", `${ui.plural(waiting, "thread")} waiting on you`], paused && ["warn", VC.pauseWord(state, p).replace(/^./, (c) => c.toLowerCase())]),
       prd: worst(failing && ["fail", `${ui.plural(failing, "rule")} failing`], behind && ["warn", `${ui.plural(behind, "section")} out of date`]),
       design: p.spine && p.spine.design && p.spine.design[0] === "wait" ? ["warn", p.spine.design[1]] : null,
+      build: worst(r.runs.some((x) => x.state === "run") && ["run", "checks running"], main?.state === "fail" && ["fail", "checks failed"], main?.state === "ok" && !live && ["ok", "ready to review"]),
       ship: worst(live && live.state === "stopped" && ["fail", "production stopped"], main && main.state === "fail" && ["fail", "a check failed on the merged version"], rejected && ["fail", "a store rejected a build"], deploy && ["warn", "deploy waiting on you"], held && ["warn", `store builds ${VC.heldAs(state, p)}`]),
     };
   };
@@ -568,7 +564,7 @@ const VC = (() => {
 
   const ownPrimary = (name) => { const own = screens[name].ownPrimary; return typeof own === "function" ? own(state) : !!own; };
   const publicNav = (name) => `<header class="public-nav">
-      <a class="brand" href="#home" data-go="home" aria-label="slop.tech">${ui.icon("cloud", 22)}<span class="wordmark">slop.tech</span></a>
+      <a class="brand" href="#home" data-go="home" aria-label="slop.tech"><slop-studio view="brand"></slop-studio><span class="wordmark">slop<span class="tone-brand">.</span>tech</span></a>
       <nav class="links" aria-label="Site">
         ${state.me.signedIn
           ? ui.btn("Sign in", null, { go: "projects", kind: ownPrimary(name) ? "" : "primary", size: "sm" })
@@ -614,6 +610,7 @@ const VC = (() => {
     return (linked && linked.id) || (sp && sp.prd && sp.prd[0]) || null;
   };
   const ALIASES = {
+    made: () => "home?at=made",
     specs: (r) => {
       const section = r.seg && sectionOf(r.seg);
       if (!section) return "prd";
@@ -740,7 +737,7 @@ const VC = (() => {
     if (!state.me.signedIn || !r.name) return null;
     if (!screens[r.name]) return "Page";
     if (!r.seg) return null;
-    if (r.name === "chat" && rec && !rec.threads.some((t) => t.id === r.seg)) return "Thread";
+    if ((r.name === "chat" || r.name === "build") && rec && !rec.threads.some((t) => t.id === r.seg)) return "Thread";
     if (r.name === "prd" && rec && !rec.prd.some((x) => x.id === r.seg)) return "PRD section";
     if (r.name === "ship" && !TARGETS.includes(r.seg)) return "Ship target";
     if (r.name === "settings" && !SETTINGS.some(([id]) => id === r.seg)) return "Setting";
@@ -785,8 +782,8 @@ const VC = (() => {
 
   const setTheme = (mode) => {
     state.prefs.theme = mode;
-    if (mode === "system") delete document.documentElement.dataset.theme;
-    else document.documentElement.dataset.theme = mode;
+    document.documentElement.classList.toggle("dark", mode === "dark");
+    document.documentElement.classList.toggle("light", mode === "light");
   };
 
   on("set", (el) => {

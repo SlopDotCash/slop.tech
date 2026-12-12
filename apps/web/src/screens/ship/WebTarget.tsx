@@ -42,7 +42,7 @@ function ReleaseHistory({ web, act, canApprove }: { readonly web: WebFrame; read
     <section aria-label="Release history" className="flex flex-col gap-4">
       <Card className="gap-0 p-0">
         <div className="px-4 pt-4 pb-2 text-sm font-medium text-muted-foreground">Previews</div>
-        {web.previews.length === 0 ? <p className="px-4 pb-4 text-sm text-muted-foreground">A merged thread's preview appears here.</p> : null}
+        {web.previews.length === 0 ? <p className="px-4 pb-4 text-sm text-muted-foreground">Checked thread previews appear here.</p> : null}
         {web.previews.map((p) => {
           const previewHref = p.state === "ok" ? normalizePreviewUrl(p.url, undefined, window.location.hostname) : undefined
           return (
@@ -282,9 +282,14 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
   const live = useLive(where.runtime, `hosting/${scope}`, () => watchHosting(project))
   const hosting = live.kind === "value" ? live.value : undefined
   const awaitingMain = (hosting?.publication === "platform" || hosting?.publication === "platformAndCustom") && !hosting.release
+  const candidate = hosting?.release?.candidate
   return (
     <div className="flex flex-col gap-8">
-      <ProductionRelease key={scope} where={where} project={project} canApprove={canApprove} canBuild={canBuild} release={hosting?.release} loading={live.kind === "waiting"} awaitingMain={awaitingMain} />
+      <ProductionRelease
+        key={JSON.stringify([scope, where.viewer.id, where.route.query.toString(), candidate])}
+        where={where} project={project} canApprove={canApprove} canBuild={canBuild} release={hosting?.release}
+        previews={hosting?.previews ?? []} loading={live.kind === "waiting"} awaitingMain={awaitingMain}
+      />
       <DomainRegistration key={`registrar/${project.org}/${project.project}/${where.viewer.id}`} where={where} project={project} />
       {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
       <Domains key={`domain/${scope}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} loading={live.kind === "waiting"}

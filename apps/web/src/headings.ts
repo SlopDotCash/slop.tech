@@ -1,0 +1,60 @@
+// spec/prd/index.md, "Story: Follow a link both ways"; spec/projects/index.md, "Story: Start a project from a prompt"
+import { Lexer } from "marked"
+
+export const clean = (s: string) =>
+  s
+    .replace(/^Story:\s*/, "")
+    .replaceAll("`", "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+
+export const slug = (s: string) =>
+  clean(s)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N} -]/gu, "")
+    .replaceAll(" ", "-")
+
+interface PlanStory {
+  readonly id: string
+  readonly title: string
+  body: string
+}
+
+interface PlanSection extends PlanStory {
+  introduction: string
+  readonly proposals: PlanStory[]
+}
+
+function anchor(title: string, used: Set<string>) {
+  const name = Array.from(slug(title)).slice(0, 80).join("") || "untitled"
+  let key = name
+  for (let n = 2; used.has(key); n++) key = name + "-" + n
+  used.add(key)
+  return key
+}
+
+export function outline(text: string) {
+  const sections: PlanSection[] = []
+  const headings = new Set<string>()
+  const stories = new Set<string>()
+  for (const token of Lexer.lex(text)) {
+    const heading = token.type === "heading" ? token : undefined
+    if (!sections.length && token.type === "space") continue
+    if (!sections.length || (heading && heading.depth <= 2)) {
+      const title = heading && heading.depth <= 2 ? clean(heading.text) : "Brief"
+      sections.push({ id: "plan-" + anchor(title, headings), title, body: "", introduction: "", proposals: [] })
+      stories.clear()
+      if (heading && heading.depth <= 2) continue
+    }
+    const section = sections.at(-1)
+    if (!section) continue
+    section.body += token.raw
+    if (heading?.depth === 3) {
+      section.proposals.push({ id: anchor(heading.text, stories), title: clean(heading.text), body: "" })
+    } else {
+      const story = section.proposals.at(-1)
+      if (story) story.body += token.raw
+      else section.introduction += token.raw
+    }
+  }
+  return sections
+}

@@ -1,7 +1,7 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
 import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer } from "@vc/billing"
-import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, cellName, ids, parseCellName } from "@vc/kit"
+import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, cellName, ids, parseCellName, publicGitHubRepo } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
 import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, organizationState, permits, scoped } from "./edge.auth.vibe"
@@ -290,6 +290,28 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
   }
 }
 
+effect function verifyPublicImport(url: string) {
+  const config = try Effect.serviceOption(ProviderInputs)
+  if (Option.isNone(config)) return "unavailable"
+  const { github, artifacts } = config.value.endpoints
+  const source = /^http:\/\/(?:localhost|127\.0\.0\.1):[0-9]+\/github$/.test(github)
+    ? github + "/git/" + url.slice("https://github.com/".length)
+    : artifacts === "https://api.cloudflare.com" ? url : undefined
+  if (!source) return "unavailable"
+  const readHead = effect {
+    const request = HttpClientRequest.setHeader(HttpClientRequest.get(`${source}.git/info/refs?service=git-upload-pack`), "user-agent", "git/slop.tech")
+    const response = try HttpClient.execute(request)
+    if (response.status === 401 || response.status === 404) return "missing"
+    if (response.status !== 200) return "unavailable"
+    const refs = new Uint8Array(try response.arrayBuffer)
+    return advertisedCommit(refs, "HEAD") ? "ready" : "missing"
+  }
+  return (readHead
+    |> Effect.provideService(%, FetchHttpClient.RequestInit, { redirect: "manual" })
+    |> Effect.provide(%, FetchHttpClient.layer)
+    |> Effect.timeout(%, "10 seconds")) catch () => "unavailable"
+}
+
 const FeeReceipt = Schema.Struct({ fee: Schema.Literals(["Quoted", "Accepted"]), feeCost: Schema.Int })
 
 effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown, evidence: Evidence, idem: IdemKey, url: URL) {
@@ -310,7 +332,24 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if ((name === "prd_sendToAgent" || name === "swarm_retryTask") && !(try mayOpenWork(at.cell, "generation"))) {
     return { status: 409, reply: refused({ kind: "NoLease" }) }
   }
-  const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
+  const cells = try Cells
+  if (name === "projects_create" && isRecord(input.value) && typeof input.value.importRepo === "string") {
+    const source = publicGitHubRepo(input.value.importRepo)
+    if (!source || input.value.origin !== "Imported") {
+      return { status: 400, reply: refused({ kind: "NotAnInput", issues: "Enter a public GitHub repository URL or owner/repository." }) }
+    }
+    const current = try cells.read(at.cell, "projects", at.key, who.value)
+    if (!current?.seq) {
+      const access = try verifyPublicImport(source)
+      if (access !== "ready") return {
+        status: access === "missing" ? 400 : 503,
+        reply: refused({ kind: "NotAnInput", issues: access === "missing"
+          ? "Check that the GitHub repository is public and has at least one commit."
+          : "Could not reach GitHub. Try again in a moment." }),
+      }
+    }
+  }
+  const reply = try cells.command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
   if ((name === "identity_restore" || name === "identity_reinstate") && reply.kind === "done" && at.cell.kind === "org") {
     const auth = try Effect.serviceOption(AuthService)
     const project = Option.getOrUndefined(auth)?.projectRoster

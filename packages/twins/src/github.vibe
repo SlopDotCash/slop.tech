@@ -671,15 +671,17 @@ effect function serveGit(state: GithubState, request: HttpServerRequest.HttpServ
   const repo = state.repos.get(repoKeyOf(owner, name))
   const challenge = { "www-authenticate": 'Basic realm="GitHub"' }
   const auth = try authenticateInstallation(state, request)
-  if (auth === undefined) return HttpServerResponse.text("Authentication required", { status: 401, headers: challenge })
-  if (repo === undefined) return HttpServerResponse.text("Repository not found", { status: 404 })
-  if (!canReachRepo(auth, repo.owner.login, repo.name)) return HttpServerResponse.text("Repository not accessible by installation", { status: 403 })
-
   const params = query(request)
   const service = more[0] === "info" ? params.get("service") ?? "" : more[0] ?? ""
   const writes = service === "git-receive-pack"
-  if (writes && !hasPermission(auth.token, "contents", "write")) return HttpServerResponse.text("Installation token lacks contents:write permission", { status: 403 })
-  if (!writes && !hasPermission(auth.token, "contents", "read")) return HttpServerResponse.text("Installation token lacks contents:read permission", { status: 403 })
+  const publicClone = repo?.isPrivate === false && service === "git-upload-pack" &&
+    ((request.method === "GET" && more.join("/") === "info/refs") ||
+     (request.method === "POST" && more.join("/") === "git-upload-pack"))
+  if (!auth && !publicClone) return HttpServerResponse.text("Authentication required", { status: 401, headers: challenge })
+  if (repo === undefined) return HttpServerResponse.text("Repository not found", { status: 404 })
+  if (auth && !canReachRepo(auth, repo.owner.login, repo.name)) return HttpServerResponse.text("Repository not accessible by installation", { status: 403 })
+  if (auth && writes && !hasPermission(auth.token, "contents", "write")) return HttpServerResponse.text("Installation token lacks contents:write permission", { status: 403 })
+  if (auth && !writes && !hasPermission(auth.token, "contents", "read")) return HttpServerResponse.text("Installation token lacks contents:read permission", { status: 403 })
 
   const beforeRefs = writes && request.method === "POST" ? try readRefs(state, repo) : undefined
   const input = try bodyBytes(request)
@@ -691,7 +693,7 @@ effect function serveGit(state: GithubState, request: HttpServerRequest.HttpServ
       PATH_INFO: `/${repo.dirId}.git/${more.join("/")}`,
       QUERY_STRING: params.toString(),
       CONTENT_TYPE: header(request, "content-type") ?? "",
-      REMOTE_USER: `installation-${auth.installation.id}`,
+      REMOTE_USER: auth ? `installation-${auth.installation.id}` : "",
       REMOTE_ADDR: "127.0.0.1",
       GIT_PROTOCOL: writes ? "" : header(request, "git-protocol") ?? "",
       HTTP_CONTENT_ENCODING: header(request, "content-encoding") ?? "",
@@ -699,7 +701,7 @@ effect function serveGit(state: GithubState, request: HttpServerRequest.HttpServ
     input,
   })
   const answered = parseCgi(ran.stdout)
-  if (writes && request.method === "POST" && answered.status === 200) {
+  if (auth && writes && request.method === "POST" && answered.status === 200) {
     const now = try state.controls.now
     repo.pushedAt = now
     repo.updatedAt = now

@@ -1,7 +1,7 @@
 import { ids, isReservedSlug, type ReservedSlug } from "@vc/kit"
 
 export type Place =
-  | "home" | "pricing" | "connect" | "start" | "signin" | "closed" | "review" | "approve"
+  | "home" | "example" | "build" | "pricing" | "connect" | "start" | "signin" | "closed" | "review" | "approve"
   | "projects" | "chat" | "prd" | "design" | "ship" | "settings" | "agents" | "billing" | "team" | "account" | "staff"
 
 export type Shell = "public" | "bare" | "org" | "project" | "person"
@@ -23,6 +23,7 @@ interface RouteDef {
 
 export const routes = {
   "/": { place: "home", shell: "public", who: "anyone", title: "", watches: [] },
+  "/examples/:project?": { place: "example", shell: "bare", who: "anyone", title: "Explore", watches: [] },
   "/pricing": { place: "pricing", shell: "public", who: "anyone", title: "Pricing", watches: [] },
   "/connect": { place: "connect", shell: "public", who: "anyone", title: "Use your agent", watches: [] },
   "/start": { place: "start", shell: "public", who: "anyone", title: "Connect your agent", watches: [] },
@@ -32,9 +33,10 @@ export const routes = {
   "/approve/:ask": { place: "approve", shell: "bare", who: "person", title: "Approve", watches: ["org › approvals"] },
   "/:org": { place: "projects", shell: "org", who: "person", title: "Projects", watches: ["org › billing", "D1 projects of the org"] },
   "/:org/:project/chat/:thread?": { place: "chat", shell: "project", who: "person", title: "Chat", watches: ["project › projects, pool", "thread › chat, checks, handoff"] },
-  "/:org/:project/prd/:section?": { place: "prd", shell: "project", who: "person", title: "PRD", watches: ["project › prd"] },
+  "/:org/:project/prd/:section?": { place: "prd", shell: "project", who: "person", title: "Plan", watches: ["project › prd"] },
   "/:org/:project/design": { place: "design", shell: "project", who: "person", title: "Design", watches: ["project › review"] },
-  "/:org/:project/ship/:target?": { place: "ship", shell: "project", who: "person", title: "Ship", watches: ["project › hosting, builds"] },
+  "/:org/:project/build/:thread?": { place: "build", shell: "project", who: "person", title: "Build", watches: ["thread › chat, checks"] },
+  "/:org/:project/ship/:target?": { place: "ship", shell: "project", who: "person", title: "Publish", watches: ["project › hosting, builds"] },
   "/:org/:project/settings/:section?": { place: "settings", shell: "org", who: "person", title: "Project settings", watches: ["project › projects, hosting, pool", "container › containers"] },
   "/:org/agents": { place: "agents", shell: "org", who: "person", title: "Agents", watches: ["person › agents"] },
   "/:org/billing": { place: "billing", shell: "org", who: "person", title: "Billing", watches: ["org › billing, keys"] },
@@ -49,9 +51,10 @@ export type Route = (typeof routes)[Pattern] & { readonly pattern: Pattern; read
 
 export const spine = [
   ["chat", "Chat", "chat"],
-  ["prd", "PRD", "doc"],
+  ["prd", "Plan", "doc"],
   ["design", "Design", "design"],
-  ["ship", "Ship", "ship"],
+  ["build", "Build", "check"],
+  ["ship", "Publish", "ship"],
 ] as const
 
 export const orgPlaces = [
@@ -205,6 +208,7 @@ const aliases: Readonly<Record<string, Resolve>> = {
   chat: inProject("chat"),
   prd: inProject("prd"),
   design: inProject("design"),
+  build: inProject("build"),
   ship: inProject("ship"),
   settings: inProject("settings"),
   agents: inOrg("agents"),
@@ -241,6 +245,7 @@ export function awaited(route: Route | undefined, hash: string): Awaited | undef
 
 export function canonical(url: Address, facts: AliasFacts = {}): string | undefined {
   const route = match(url.pathname, url.search)
+  if (route?.place === "example") return undefined
   const segments = segmentsOf(url.pathname)
   const bareProject = route === undefined && segments.length === 2 && !isReservedSlug(segments[0]) && !reservedProjectNames.has(segments[1]) && !segments.some(dotSegment)
   const at: Where = bareProject

@@ -1,6 +1,8 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { type AskId, ids, type IdemKey, type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
+import { type AskId, ids, type IdemKey, type OrgId, type ProjectId } from "@vc/kit"
+import { type HostingCellFrame, watched } from "../../frames.vibe"
 import { callTool, notifyInvalidation, subscribeInvalidation } from "../../transport.vibe"
+import { hostingOf } from "../chat/chatFrames.ts"
 
 const Revision = Schema.Struct({
   revisionId: Schema.String.check(Schema.isMinLength(1)),
@@ -25,6 +27,7 @@ schema Release {
 schema ReadHosting {
   publication?: "unavailable" | "platform" | "platformAndCustom"
   release?: Release
+  app?: { stopped: boolean }
 }
 const Nonempty = Schema.String.check(Schema.isMinLength(1))
 schema RecordValue { type: "CNAME" | "TXT"; name: Nonempty; value: Nonempty }
@@ -62,15 +65,30 @@ const hostingTopic = (project: ReleaseProject) => `hosting:${project.org}/${proj
 export const refreshHosting = (project: ReleaseProject) => notifyInvalidation(hostingTopic(project))
 type Refresh = "idle" | "publishing" | "retry"
 
+function availableRelease(hosting: typeof ReadHosting.Type | undefined): HostingRelease | undefined {
+  const release = hosting?.release
+  if (!release?.candidate) return release
+  if (hosting?.publication === "unavailable" || hosting?.app?.stopped || release.production?.status === "stopped"
+    || release.candidate.version <= (release.production?.version ?? 0)
+    || (release.approval && !sameRelease(release.approval, release.candidate))) {
+    return release.production ? { production: release.production } : undefined
+  }
+  return release
+}
+
 export function watchHosting(project: ReleaseProject) {
   return Stream.unwrap(effect {
+    const frames = watched(try Effect.try(() => hostingOf(project.org, project.project)))
     const changes = try Queue.sliding<void>(1)
     const unsubscribe = subscribeInvalidation((topic) => {
       if (hostingChanges.has(topic) || topic === hostingTopic(project)) Queue.offerUnsafe(changes, undefined)
     })
     try Effect.addFinalizer(() => Effect.sync(unsubscribe))
-    const frames = (try Transport).watch({ kind: "project", ...project }, "hosting", "" as InstanceKey)
-    try Effect.forkScoped(Effect.ignore(Stream.runForEach(frames, () => Queue.offer(changes, undefined))))
+    let previews: HostingCellFrame["previews"] = []
+    try Effect.forkScoped(Effect.ignore(Stream.runForEach(frames, (frame) => {
+      previews = frame.paused || frame.stopped ? [] : frame.previews
+      return Queue.offer(changes, undefined)
+    })))
     try Queue.offer(changes, undefined)
     return Stream.unfold("idle" as Refresh, (refresh) => effect {
       if (refresh === "idle") try Queue.take(changes)
@@ -79,18 +97,26 @@ export function watchHosting(project: ReleaseProject) {
       if (reply === undefined) return [undefined, "retry"] as const
       if (reply.kind !== "done") return [undefined, "idle"] as const
       const hosting = Option.getOrUndefined(Schema.decodeUnknownOption(ReadHosting)(reply.value))
-      const release = hosting?.release
+      const release = availableRelease(hosting)
       const domain = Option.getOrUndefined(Schema.decodeUnknownOption(DomainInfoSchema)(reply.value))
       const approval = release?.approval
       const publishing = approval?.status === "publishing" && !sameRelease(release?.production, approval)
-      return [{ publication: hosting?.publication, release, domain }, publishing ? "publishing" : "idle"] as const
+      return [{ publication: hosting?.publication, release, domain, previews }, publishing ? "publishing" : "idle"] as const
     })
   })
 }
 
-export function releaseCommand(project: ReleaseProject, candidate: ReleaseCandidate, action: ReleaseAction, idem: IdemKey, ask?: AskId) {
+export effect function releaseCommand(project: ReleaseProject, candidate: ReleaseCandidate, action: ReleaseAction, idem: IdemKey, ask?: AskId) {
+  const reply = try callTool("hosting_readHosting", project)
+  if (reply.kind !== "done") return reply
+  const release = availableRelease(Option.getOrUndefined(Schema.decodeUnknownOption(ReadHosting)(reply.value)))
+  const status = release?.approval?.status
+  const allowed = action === "approve" ? status === "requested" : action === "promote" ? status === "approved" : !status || status === "failed"
+  if (!allowed || !sameRelease(release?.candidate, candidate) || release?.candidate?.version !== candidate.version) {
+    return { kind: "refused" as const, why: { kind: "NotAnInput" as const, issues: "The release changed. Review the current version." } }
+  }
   const { branch, revisionId, sha } = candidate
-  return callTool(`hosting_${action}`, { ...project, branch, revisionId, sha }, idem,
+  return try callTool(`hosting_${action}`, { ...project, branch, revisionId, sha }, idem,
     ask === undefined ? { kind: "inline" } : { kind: "approved", ask })
 }
 

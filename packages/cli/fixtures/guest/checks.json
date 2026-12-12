@@ -1,0 +1,130 @@
+{
+  "feed": {
+    "sha": "7fcb18b688339a5e0e2eeebb70990a3d19cda33a",
+    "verifiedAt": "2026-12-12T04:25:22.387Z",
+    "database": "In-memory PGlite",
+    "routerHash": "d888a41f371274af1b2c9848749c7db75b62d7f63d4552890795556b0831cd67",
+    "scope": "Fresh synthetic account. Original request router, local schema, seed, scheduled tick, prediction preview, confirm and retry. External network disabled.",
+    "startPoints": 100,
+    "afterPreview": 100,
+    "afterConfirm": 90,
+    "afterRetry": 90,
+    "ledgerUnchangedOnRetry": true,
+    "summary": "The original router ran against a fresh local database. A sample prediction cost 10 virtual points. Retrying the same action left the balance and ledger unchanged.",
+    "checks": [
+      {
+        "name": "Local web rebuild",
+        "result": "675 of 675 files matched"
+      },
+      {
+        "name": "Preview",
+        "result": "100 points"
+      },
+      {
+        "name": "Confirm",
+        "result": "90 points"
+      },
+      {
+        "name": "Retry",
+        "result": "90 points"
+      },
+      {
+        "name": "App tests",
+        "result": "468 passed"
+      },
+      {
+        "name": "Browser tests",
+        "result": "47 passed"
+      },
+      {
+        "name": "Local Worker test",
+        "result": "Passed"
+      }
+    ],
+    "rebuild": {
+      "revision": "7fcb18b688339a5e0e2eeebb70990a3d19cda33a",
+      "verifiedAt": "2026-12-12T05:42:36+00:00",
+      "scope": "Fresh source and frozen dependencies. Local model generation and web build. Compared every public file against the delivery record. Excludes hosted services and native builds.",
+      "files": 675,
+      "digest": "40d94fa8aee8c75af7c9207a1042d99df2c9078bcd77c9466d9330293706ccd2",
+      "bytes": 37029465
+    }
+  },
+  "cash": {
+    "sha": "82d95fe18063eeafbf064b59a46af3834d916fdd",
+    "verifiedAt": "2026-12-12T04:27:27.779729+00:00",
+    "commands": [
+      "pnpm --filter @repo/operations build",
+      "pnpm test:deploy"
+    ],
+    "testSha256": "897a55e431c2df0cac77586798b570cab9a50875b1d2c749a606fde61225cb16",
+    "workerSha256": "176c8c4cddf9cdc6bfbab734b32639dadc0b0681cab2622ec615b72fcdbd2023",
+    "summary": "The original site, identity, notification and backup Workers ran in a local Cloudflare environment. The preview replays reads captured from five test roles. No write reaches a live account.",
+    "checks": [
+      {
+        "name": "Local web rebuild",
+        "result": "111 files served"
+      },
+      {
+        "name": "Compared with previous build",
+        "result": "Only the timestamp changed"
+      },
+      {
+        "name": "Offline deployment tests",
+        "result": "8 passed"
+      },
+      {
+        "name": "Recorded route visits",
+        "result": "42 across 5 roles"
+      },
+      {
+        "name": "Upstream proofs",
+        "result": "Failed"
+      }
+    ],
+    "rebuild": {
+      "revision": "82d95fe18063eeafbf064b59a46af3834d916fdd",
+      "verifiedAt": "2026-12-12T05:35:58.728Z",
+      "scope": "Fresh source and frozen dependencies. Local model generation and web build. All public files were served by a local Worker. The earlier build differed only in skill-manifest.json at generatedAt.",
+      "files": 111,
+      "digest": "b8f0c77fd4f8b9a50d37524fdd35e07514cc89477b52e53fe498b40a982fb3e7",
+      "bytes": 4275885,
+      "comparison": {
+        "earlierDigest": "2486d2f2ee72d8a2285da930bed5eb0efae7c941aeec1410ece22b05eb85990b",
+        "identicalFiles": 110,
+        "earlierGeneratedAt": "2026-12-12T03:34:36.767Z",
+        "generatedAt": "2026-12-12T05:25:18.755Z"
+      }
+    }
+  },
+  "operator": {
+    "sha": "16c339553a2d28d6144f56dde97de640fefb1b55",
+    "summary": "The browser demo passed account switching and reload. The desktop view uses a simulated host and sample repositories. Native sign-in and live GitHub activity were outside these checks.",
+    "checks": [
+      {
+        "name": "Local web rebuild",
+        "result": "38 of 38 files matched"
+      },
+      {
+        "name": "App tests",
+        "result": "215 passed"
+      },
+      {
+        "name": "Local Worker tests",
+        "result": "4 passed"
+      },
+      {
+        "name": "Terminal tests",
+        "result": "13 of 34 run, all passed"
+      }
+    ],
+    "rebuild": {
+      "revision": "16c339553a2d28d6144f56dde97de640fefb1b55",
+      "verifiedAt": "2026-12-12T04:47:18+00:00",
+      "scope": "Fresh source and frozen dependencies. Local model generation and web build. Compared every public file against the delivery record. Excludes hosted services and native builds.",
+      "files": 38,
+      "digest": "c26f2c30a73f1108b93694c87d0a653db69e8f95317e9b456fbe76bffcadd1f9",
+      "bytes": 2291814
+    }
+  }
+}

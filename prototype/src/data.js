@@ -435,7 +435,7 @@ const VC_SEED = {
       ["Devices", "harbor", "Pixel 9 emulator, build 8", 1, 6],
       ["Checks", "harbor", "38 checks", 1, 2.6],
       ["Checks", "fieldnotes", "9 checks", 1, 1.2],
-      ["Checks", "fieldnotes", "Store build check", 1, 0.139],
+      ["Checks", "fieldnotes", "Store build check", 1, 1.139],
       ["Inference", "harbor", "Studio API key", 2, 0, null, 0],
     ],
     daily: [190, 122, 264, 408, 0, 0, 88, 176, 240, 330, 140, 0, 0, 96, 210, 284, 316, 402, 0, 0, 268, 446, 512, 478, 560, 0, 0, 884, 1406, 1778],

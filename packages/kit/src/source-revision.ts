@@ -2,6 +2,12 @@
 import { Schema } from "effect"
 import type { InstanceKey } from "./kit.ts"
 
+export const ListingSchema = Schema.Struct({
+  title: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
+  description: Schema.NonEmptyString.check(Schema.isMaxLength(320)),
+  image: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\/[^\s?#@]+$/))),
+})
+
 export const SourceRevisionSchema = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1)),
   org: Schema.String,
@@ -29,6 +35,12 @@ export const RevisionArtifactSchema = Schema.Struct({
   etag: Schema.NonEmptyString,
 })
 
+const revisionIssue = Schema.Literals([
+  "unsupportedToolchain", "staleLockfile", "missingDependency", "network", "timeout",
+  "invalidReport", "invalidArtifact", "incompatibleTypes", "unproved", "staleSpec",
+])
+export type RevisionIssue = typeof revisionIssue.Type
+
 export const RevisionChecksSchema = Schema.Struct({
   source: SourceRevisionSchema,
   outcome: Schema.Union([
@@ -41,6 +53,7 @@ export const RevisionChecksSchema = Schema.Struct({
       kind: Schema.Literal("failed"),
       seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(9)),
       failedSeconds: stageSeconds,
+      issue: Schema.optionalKey(revisionIssue),
     }),
     Schema.Struct({
       kind: Schema.Literal("failed"),

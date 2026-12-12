@@ -118,19 +118,19 @@ export function DiffView({
                 <>
                   <span
                     aria-hidden
-                    className="w-9 shrink-0 pr-2 text-right text-muted-foreground tabular-nums select-none"
+                    className="w-9 shrink-0 pr-2 text-right text-foreground tabular-nums select-none"
                   >
                     {entry.oldNumber ?? ""}
                   </span>
                   <span
                     aria-hidden
-                    className="w-9 shrink-0 pr-3 text-right text-muted-foreground tabular-nums select-none"
+                    className="w-9 shrink-0 pr-3 text-right text-foreground tabular-nums select-none"
                   >
                     {entry.newNumber ?? ""}
                   </span>
                 </>
               ) : null}
-              <span aria-hidden className="w-4 shrink-0 text-muted-foreground select-none">
+              <span aria-hidden className="w-4 shrink-0 text-foreground select-none">
                 {prefixOf[entry.type]}
               </span>
               <span className="flex-1">{entry.content || " "}</span>

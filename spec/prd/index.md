@@ -18,6 +18,21 @@ or a Developer,
 a Billing member only reads; a Reviewer reaches only the share link
 ([Review](../review/)).
 
+A text edit saves the wording and its version together. The editor sends
+the version it opened. If someone saved a newer version first, the older
+draft stays with its editor for review and leaves the saved wording intact.
+The full plan lists every written section and the standing of its linked
+stories, including after reopening the project. Removing a section removes
+its wording from the plan. A reconciliation uses the selected story and the
+wording at the version the agent read.
+
+Sending a section starts one Chat thread with the saved wording, the
+selected story and the requesting builder. Only Chat generates the change.
+It checks that the builder still has access and the trial or subscription
+still includes generation when the request runs. If access has expired,
+the saved section and story stay available for review without another
+model request.
+
 On screen, a section whose text is ahead of a story says "Story out of date"
 ("2 stories out of date", with the count, for several), and "Send to an agent" starts the work
 that rewrites the story; a section a story has moved ahead of says "PRD out
@@ -104,9 +119,11 @@ pure def stepSpecChangeMarksSpecAhead(before: Section, after: Section): bool =
 
 ### A mark is cleared by bringing the other side up to date
 
-Send to an agent starts a thread that reads the section as it stands, while
-the story is PRD ahead, and records the version it read; sending again starts
-a thread on the text as it then stands. Merging that thread, whether the
+Send to an agent starts a thread that reads the section as it stands while
+the story is PRD ahead. A new request uses a new thread. The link records
+the thread and version it read. Only a merge from that thread returning
+that version reconciles the story. A superseded request or a section removed
+and rewritten cannot claim the result. Merging that thread, whether the
 agent or a person in the thread wrote the change, rewrites the story, a new
 version of it, and records the link as reconciled at the story's
 new version and at the version of the section the thread read, which is
@@ -218,6 +235,20 @@ pure def sometimesOneStoryLeftBehind(s: Section): bool =
 The PRD shows each story under the section it implements, so following a
 link from a section opens its stories, and following one from a story opens
 its section.
+
+A proposed plan has an editable source in the conversation. The full PRD
+shows that text, including each screen, service, state transition, permission,
+failure path and acceptance check. Each story heading belongs to the section
+above it. Selecting a story carries the thread and a link to that section
+into Design and Build. Returning opens the same story. Reordering unrelated
+headings does not change the link. If the story has gone, show the current
+plan and say that the selection changed. Never substitute another story
+based on its position.
+
+A proposed story is a requirement. Only a linked specification with a result
+can show a rule as proved or tested. A build checks a revision as a whole.
+If the person follows a link for an older revision, show that the build
+changed before offering a decision about the new one.
 
 ### A section links to a story exactly when the story links back, and a link has both its ends
 

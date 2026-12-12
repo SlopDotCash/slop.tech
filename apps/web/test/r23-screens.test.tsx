@@ -11,6 +11,8 @@ import { navigate } from "../src/location.ts"
 import { makeHttpSession } from "../src/session.vibe"
 import { makeHttpTransport, setConnectionState } from "../src/transport.vibe"
 
+await import("../src/Workspace.tsx")
+
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
 }
@@ -318,7 +320,7 @@ function makeServer(options: ServerOptions = {}) {
           },
         })
       }
-      if (tool === "prd_writeStory") return jsonResponse({ kind: "done", seq: 1, value: { thread: "t-prd" } })
+      if (tool === "prd_sendToAgent") return jsonResponse({ kind: "done", seq: 1, value: { thread: "t-prd" } })
       if (tool === "review_sendToAgent") return jsonResponse({ kind: "done", seq: 1, value: { thread: "t-rev" } })
       return jsonResponse({ kind: "done", seq: toolCalls.length, value: { ok: true } })
     }
@@ -397,7 +399,7 @@ const clickByText = (label: string) => {
   act(() => el.click())
 }
 
-it(`PRD screen edits sections, shows bidirectional links, drift badges, rule status counts, Quint viewer, and spawns a Write the story thread (spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds")`, async () => {
+it(`PRD screen edits sections, shows bidirectional links, drift badges, rule status counts, Quint viewer, and sends an existing story to its update thread (spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds")`, async () => {
   const page = mountApp("/tidewater/harbor/prd/deposits?story=s4")
   await page.shows("Deposits and refunds")
   await page.shows("PRD ahead")
@@ -418,8 +420,8 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_editPrd")))
   await page.shows("Saved Deposits and refunds")
 
-  clickByText("Write the story")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_writeStory")))
+  clickByText("Update story")
+  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_sendToAgent" && typeof c.input === "object" && c.input !== null && "id" in c.input && c.input.id === 4)))
   await page.close()
 })
 

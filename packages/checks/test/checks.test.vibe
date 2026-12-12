@@ -321,6 +321,52 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
   },
 )
 
+it.live(`${storyCheck}; ${storyWires} — report the failing check privately to the thread that submitted the revision`, () =>
+  effect {
+    provide twinsLayer {
+      const notices: Array<{ target: string; message: string }> = []
+      const cells = try inCells([leasedChecks], {
+        webhooks: false,
+        afterPump: (_ref, db) => effect {
+          const rows = db.rows<{ target: string; message: string }>(
+            "SELECT json_extract(body, '$.to.thread') AS target, json_extract(body, '$.body.msg') AS message FROM outbox WHERE kind = 'signal' AND json_extract(body, '$.body.wire') = 'checksResultChat'",
+          )
+          notices.push(...rows)
+        },
+      })
+      try ensuring(effect {
+        const org = ids.make("OrgId")
+        const project = ids.make("ProjectId")
+        const thread = ids.make("ThreadId")
+        const source = { id: "push-issue", org, project, ref: `refs/heads/thread/${thread}`, sha: "a".repeat(40) }
+        const key = checksRunKey(source.ref, source.sha)
+        const to = { kind: "project" as const, org, project }
+        const runtime = try cells.at(to)
+        const from = { kind: "container" as const, org, project, container: ids.make("ContainerId") }
+        try runtime.command({ kind: "outside", type: "repo.pushed", id: source.id, body: { ...source, thread, via: "edge" } })
+        try runtime.command({
+          kind: "signal",
+          signal: {
+            id: "report-issue", from, to, key,
+            body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
+              source, outcome: { kind: "failed", seconds: [1, 1, 1, 1, 1], failedSeconds: 2, issue: "missingDependency", stderr: "private-token" },
+            } },
+            cause: { cell: from, area: "containers", key: "" as InstanceKey, seq: 1 },
+          },
+        })
+        try cells.settle()
+        const [notice] = notices
+        if (!notice) return try Effect.die("The failed check must return to the originating thread")
+        const report = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+          passed: Schema.Boolean, failedStage: Schema.String, diagnostic: Schema.NonEmptyString, runKey: Schema.String,
+        })))(notice.message)
+        try same([notice.target, report.runKey, report.passed, report.failedStage], [thread, key, false, "Types"])
+        try check(report.diagnostic.includes("dependency") && report.diagnostic.length <= 320 && !notice.message.includes("private-token"), "send only the recognized failure and safe guidance")
+      }, cells.close())
+    }
+  },
+)
+
 it.live(`${storyStale} — stale push supersedes, pause grace finishes or cuts off, and org stop cancels`, () =>
   effect {
     provide twinsLayer {
@@ -422,7 +468,7 @@ it.live(`${storyWires} — box.run executes full pipeline and conformance driver
     try same(try box.run(-3), "failed")
 
     try same(checks.emits.length, 7)
-    try same(checks.accepts.length, 5)
+    try same(checks.accepts.length, 6)
     try same(checks.tools.length, 1)
 
     for (const stage of orderedStages) {

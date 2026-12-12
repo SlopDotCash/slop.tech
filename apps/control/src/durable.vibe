@@ -8,7 +8,6 @@ import { chatWithAdmission } from "@vc/chat"
 import { checksForRevision } from "@vc/checks"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { hostingWithPublication } from "@vc/hosting"
-import { prdWithAdmission } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
 import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
 import { type ActiveBuilds, CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
@@ -345,7 +344,6 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       ? admit : () => Effect.succeed("unavailable" as const), attachmentReader(env?.STORAGE), builds)
     const admitGeneration = generationAdmission(workCells)
     let active = areas.map((area) => {
-      if (area.name === "prd") return prdWithAdmission(admitGeneration)
       if (area.name === "swarm") return swarmWithAdmission(admitGeneration)
       if (area.name === "chat") return coordinator
       if (area.name === "checks") return checksForRevision(() => false)
