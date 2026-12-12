@@ -71,7 +71,9 @@ jobs:
       run:
         working-directory: design-first
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
+    env:
+      TURBO_CACHE_DIR: .turbo/ci-cache
     steps:
       - uses: actions/checkout@v7
         with:
@@ -97,6 +99,11 @@ jobs:
           path: design-first/.spec-cache/action-*.json.zst
           key: design-first-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/pnpm-lock.yaml', 'design-first/spec/**', 'design-first/vibestack.json') }}
           restore-keys: design-first-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache@v6
+        with:
+          path: design-first/${{ env.TURBO_CACHE_DIR }}
+          key: draft-tasks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/turbo.json', 'design-first/vibestack.json') }}-${{ github.sha }}
+          restore-keys: draft-tasks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/turbo.json', 'design-first/vibestack.json') }}-
       - run: pnpm check --frozen
       - run: pnpm lint
       - run: pnpm all build
