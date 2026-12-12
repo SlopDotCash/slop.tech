@@ -1383,6 +1383,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const activityList = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
 
     try cells.deliverAll()
+    try cells.advance(60_000)
 
     const watchedBuilt = try promise(async () => {
       const opened = await openSse(handler, `${base}/api/v1/watch?sub=${threadSub}`, { cookie })

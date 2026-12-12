@@ -77,7 +77,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
     <Card aria-label="Production" className="gap-3">
       {production && url ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <a href={url.href} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-lg font-medium text-foreground">{url.host}</a>
+          <a href={url.href} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-lg font-medium text-foreground">{url.host}{url.pathname === "/" ? "" : url.pathname}</a>
           <Badge variant={production.status === "live" ? "success" : "danger"} dot>{production.status === "live" ? `v${production.version} live` : "Production stopped"}</Badge>
         </div>
       ) : <span className="text-lg font-medium">{loading ? "Loading production" : release === undefined ? "Production publishing is unavailable" : "Not live yet"}</span>}

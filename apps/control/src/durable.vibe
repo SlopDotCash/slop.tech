@@ -18,7 +18,7 @@ import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from
 import { ListsService, d1ListsStore, projectAfterPump, type ListsStore } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
 import { SmokeTarget, customerDomains, tenantPublication } from "./revision.publish.vibe"
-import { productionAreas } from "./revision.policy.vibe"
+import { productionAreas, restorePolicy, restoreProjectPolicy } from "./revision.policy.vibe"
 import { makeLeasedRevisionWork } from "./revision-work.vibe"
 import { dispatchQueue, dispatchScheduled, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
@@ -187,7 +187,7 @@ effect function readWatch(header: string | undefined) {
   return { area: raw.area, key: raw.key, viewer: viewerFromJson(raw.viewer) } satisfies Watching
 }
 
-export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists?: ListsStore) {
+export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists?: ListsStore, policies?: D1DatabaseLike) {
   return effect {
     const state = try Cloudflare.DurableObjectState
     return effect {
@@ -216,6 +216,8 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
         try sure(() => store.run("insert or ignore into cell (name) values (?)", name))
         const runtime = try served(ref, store)
         running = runtime
+        if (ref.kind === "org" && policies) try restorePolicy(policies, ref.org, store, try time.clock.now)
+        if (ref.kind === "project" && policies) try restoreProjectPolicy(policies, ref.org, ref.project, store)
         for (const { socket, watch } of watching(state.raw)) try follow(runtime, socket, watch)
         return runtime
       }
@@ -332,13 +334,13 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
         return area
       })
     }
-    if (isD1Like(routes) && publicationTarget !== undefined) {
-      active = [...productionAreas(active, routes, courierOver(reach))]
-    }
-    const defs = try Effect.orDie(Effect.try(() => cellsOf(active)))
+    const policies = isD1Like(routes) && publicationTarget !== undefined ? routes : undefined
+    const withPolicy = (modules: ReadonlyArray<AreaModule<string>>) =>
+      policies ? productionAreas(modules, policies, courierOver(reach)) : modules
+    const defs = try Effect.orDie(Effect.try(() => cellsOf(withPolicy(active))))
     return Layer.mergeAll(
-      OrgCell.make(lower(defs.org, wired, reach, lists)),
-      ProjectCell.make(lower(defs.project, wired, reach, lists)),
+      OrgCell.make(lower(defs.org, wired, reach, lists, policies)),
+      ProjectCell.make(lower(defs.project, wired, reach, lists, policies)),
       ThreadCell.make(lower(defs.thread, wired, reach, lists)),
       ContainerCell.make(lower(defs.container, wired, reach, lists)),
       PersonCell.make(lower(defs.person, wired, reach, lists)),
