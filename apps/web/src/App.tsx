@@ -26,6 +26,15 @@ import { to } from "./shell/where.ts"
 
 const modeOf = (route: Route): Mode => (route.query.get("mode") === "join" ? "join" : "in")
 
+function WorkspaceLoading() {
+  return (
+    <div role="status" className="flex items-center justify-center gap-2 p-8">
+      <Spinner aria-hidden />
+      <h1 className="text-sm font-medium">Loading workspace…</h1>
+    </div>
+  )
+}
+
 function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly kept: Kept }) {
   const codes = [...route.query.getAll("user_code"), ...route.query.getAll("code")]
   const back = route.query.get("back")
@@ -50,7 +59,12 @@ function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRun
   }
   if (viewer) {
     const home = to.home(viewer)
-    return <Settle runtime={runtime} id={`home${home}`} facts={() => Stream.make({ home })} />
+    return (
+      <>
+        <WorkspaceLoading />
+        <Settle runtime={runtime} id={`home${home}`} facts={() => Stream.make({ home })} />
+      </>
+    )
   }
   const mode = modeOf(route)
   const entered = (who: Viewer) => navigate(mode === "join" && !invite ? "/start" : to.home(who), { replace: true, kept })
@@ -125,7 +139,7 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
     )
   }
   if (route.shell !== "public" && viewer) return (
-    <Suspense fallback={<Bare><div role="status" className="flex items-center justify-center gap-2 p-8"><Spinner aria-hidden />Loading workspace…</div></Bare>}>
+    <Suspense fallback={<Bare><WorkspaceLoading /></Bare>}>
       <Workspace runtime={runtime} viewer={viewer} route={route} here={here} />
     </Suspense>
   )
