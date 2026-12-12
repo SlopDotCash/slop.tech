@@ -72,9 +72,9 @@ function OpenProject({ runtime, viewer, project, pane, sharing }: FrameProps & {
   if (opened !== undefined) return <Workspace runtime={runtime} viewer={viewer} opened={opened} pane={pane} sharing={sharing} />
   return (
     <Shell runtime={runtime} viewer={viewer} title={live.kind === "waiting" ? <Skeleton className="h-5 w-32" /> : null} full>
+      <h1 className="sr-only">{live.kind === "failed" ? "Project" : "Loading project"}</h1>
       {live.kind === "failed" ? (
         <div className="mx-auto w-full max-w-5xl p-4">
-          <h1 className="sr-only">Project</h1>
           <LoadFailed why={live.error} retry={live.retry} />
         </div>
       ) : <Skeleton className="m-4 flex-1 rounded-xl" />}
