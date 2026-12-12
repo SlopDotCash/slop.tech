@@ -11,6 +11,7 @@ import { acting, edgeViewer, membership, permits } from "./edge.auth.vibe"
 import { digest } from "./edge.web.ts"
 import { GitEdge } from "./git.vibe"
 import { mintBuildRepoRead, mintDirectRepoToken, pushId, type GitEdgeConfig } from "./git.platform.ts"
+import { parsePersonId } from "./lists.vibe"
 import { projectAdmission } from "./policies.vibe"
 import { bootstrapRevisionSandbox, revisionEnvironment, revisionSeconds, type BuildRepository } from "./revision.build.vibe"
 import { downloadArtifact } from "./revision.platform.ts"
@@ -166,9 +167,11 @@ effect function mirrorProof(cell: Project, repo: string, person: string, epoch: 
 }
 
 effect function verifiedMirror(cells: WorkCells, cell: Project, repo: string, authority: typeof MirrorAuthority.Type) {
-  const person = ids.parse("PersonId", authority.person)
+  const person = parsePersonId(authority.person)
   if (!person) return undefined
-  const member = try membership(cells, cell.org, person)
+  const result = try Effect.exit(membership(cells, cell.org, person))
+  if (Exit.isFailure(result)) throw unavailable
+  const member = result.value
   if (!member || !builds(member.role)) return undefined
   const { epoch, proof } = authority
   if (proof !== (try mirrorProof(cell, repo, person, epoch, member.owner))) return undefined
@@ -216,13 +219,15 @@ effect function command(sandboxId: string, source: BuildRepository, operation: u
 
 export type MirrorUpdate = { readonly state: "pending"; readonly sandboxId: string; readonly source: BuildRepository!{ readonly retryable: boolean } } | { readonly state: "success" | "failure" }
 
-effect function openReviews(token: string, repo: string, branches: ReadonlyArray<string>) {
+effect function openReviews(cells: WorkCells, cell: Project, epoch: string, token: string, repo: string, branches: ReadonlyArray<string>) {
   for (const branch of branches) {
     const query = new URLSearchParams({ state: "open", base: "main", head: repo.split("/")[0] + ":" + branch })
     const path = "/repos/" + repo + "/pulls"
     const pulls = Schema.decodeUnknownOption(Schema.Array(Pull))(try githubRequest(token, path + "?" + query.toString()))
     if (Option.isNone(pulls)) throw mirrorAccess
-    if (!pulls.value.length && !Schema.is(Pull)(try githubRequest(token, path, { title: "Review " + branch, head: branch, base: "main" }))) throw mirrorAccess
+    if (pulls.value.length) continue
+    if (!(try activeMirror(cells, cell, epoch))) return
+    if (!Schema.is(Pull)(try githubRequest(token, path, { title: "Review " + branch, head: branch, base: "main" }))) throw mirrorAccess
   }
 }
 
@@ -242,8 +247,7 @@ export function mirrorForChecks(config: ProviderInputsShape, cells: WorkCells) {
       if (!(try activeMirror(cells, project, epoch))) return
       const result = try command(update.sandboxId, source, { kind: "sync", repo, empty: false, only: revision.ref, expected: revision.sha }, token)
       if (result.kind !== "sync") throw mirrorAccess
-      if (result.reviews.length && !(try activeMirror(cells, project, epoch))) return
-      try openReviews(token, repo, result.reviews)
+      try openReviews(cells, project, epoch, token, repo, result.reviews)
     }
     if (!(try activeMirror(cells, project, epoch))) return
     const response = try githubRequest(token, "/repos/" + repo + "/statuses/" + revision.sha, { context: "VibeCloud", state: update.state })
@@ -504,8 +508,8 @@ effect function enableMirror(
     kind: "tool", tool: "projects_startMirror", acting: viewer, idem,
     input: { ...cell, repo, target: "EmptyRepository", ticket, mirrorAuthority: authority },
   })
-  if (reply.kind === "done" && synced.reviews.length && (try activeMirror(cells, cell, authority.epoch))) {
-    openReviews(token, repo, synced.reviews) catch effect () => { try Effect.logWarning("Open the outstanding reviews on GitHub for " + repo) }
+  if (reply.kind === "done") {
+    openReviews(cells, cell, authority.epoch, token, repo, synced.reviews) catch effect () => { try Effect.logWarning("Open the outstanding reviews on GitHub for " + repo) }
   }
   return reply
 }
