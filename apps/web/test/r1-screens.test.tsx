@@ -10,9 +10,11 @@ import { App } from "../src/App.tsx"
 import { Lists } from "../src/frames.vibe"
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
-import { acceptInvite, askOf, makeHttpSession, respondToDevice, signIn, signOut, viewer } from "../src/session.vibe"
+import { acceptInvite, askOf, makeHttpSession, respondToDevice, reviewInvite, signIn, signOut, viewer } from "../src/session.vibe"
 import type { AppRuntime } from "../src/shell/watches.ts"
 import { connectionState, makeHttpTransport, setConnectionState } from "../src/transport.vibe"
+
+await import("../src/Workspace.tsx")
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
@@ -55,7 +57,8 @@ const chatChecks = `project:${chatOrg}/${chatProject}/checks/${chatRun}`
 const chatPreview = `https://tenant.slop.tech/_slop/preview/${"f".repeat(64)}/${chatSha}/`
 
 interface FakeServerOptions {
-  readonly membership?: unknown
+  readonly closed?: boolean
+  readonly membership?: Readonly<Record<string, unknown>>
   readonly authResponse?: (path: string) => Response | undefined
   readonly role?: Role
   readonly signedIn?: boolean
@@ -74,9 +77,15 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   ]
   const watchCounts = new Map<string, number>()
   let sendDeal: ((text: string) => void) | undefined
+  const mara = { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
+  const devon = { id: "devon", name: "Devon Brooks", email: "devon@tidewater.example" }
+  const membership = { id: "m-1", organizationId: "tidewater", userId: mara.id, role: role.toLowerCase() }
+  const pending = { organizationId: "tidewater", status: "pending", expiresAt: new Date(Date.now() + 5 * 86_400_000).toISOString() }
+  const invitation = { ...pending, id: "inv-123", role: membership.role, email: mara.email, organizationName: "Tidewater Studio", inviterEmail: devon.email }
 
+  const status = { phase: options.closed ? "Deleted" : "Active", suspended: false, daysDeleted: 0 }
   const scenes: Record<string, unknown> = {
-    "org:tidewater/identity/mara": options.membership ?? { name: "Tidewater Studio", role },
+    "org:tidewater/identity/mara": { ...(options.membership ?? { name: "Tidewater Studio", role }), ...status },
     "org:tidewater/keys/": { held: false, kind: "Percent", percent: 50, allowance: 0, label: "Launch promo" },
     "org:tidewater/billing/": {
       spentCents: 16500,
@@ -95,19 +104,8 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         { month: "November", totalCents: 3800, providerCents: 3100, status: "Paid" },
       ],
     },
-    "org:tidewater/identity/team": {
-      closed: false,
-      members: [
-        { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example", role },
-        { id: "devon", name: "Devon Brooks", email: "devon@tidewater.example", role: "Developer" },
-        { id: "sam", name: "sam@tidewater.example", email: "sam@tidewater.example", role: "Billing", pending: true, expiresDays: 5 },
-      ],
-      activity: [
-        { id: "a1", what: "Deployed v12 of Harbor Booking", by: "Mara Okafor", channel: "Browser", kind: "shipping", minutesAgo: 15 },
-        { id: "a2", what: "Invited sam@tidewater.example", by: "Mara Okafor", channel: "Browser", kind: "members", minutesAgo: 90 },
-      ],
-    },
-    [`org:${chatOrg}/identity/mara`]: { name: "Tidewater Studio", role },
+    "org:tidewater/identity/": status,
+    [`org:${chatOrg}/identity/mara`]: { name: "Tidewater Studio", role, ...status },
     [`org:${chatOrg}/billing/`]: { made: true, spent: 0, cap: 20000, balance: 4200 },
     [chatHosting]: { pushed: 1, production: 0, paused: false, stopped: false },
     [chatChecks]: { trigger: "Push", position: 10, result: "Passed" },
@@ -164,7 +162,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
 
     if (path === "/auth/get-session") {
       if (!isSignedIn) return jsonResponse(null)
-      return jsonResponse({ user: { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff: true } })
+      return jsonResponse({ user: { ...mara, staff: true } })
     }
     if (path === "/auth/organization/list") {
       if (!isSignedIn) return jsonResponse([], 401)
@@ -196,8 +194,26 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     if (path === "/auth/oauth2/public-client" && isSignedIn && url.searchParams.get("client_id") === "cli") {
       return jsonResponse({ client_id: "cli" })
     }
+    if (path === "/auth/organization/list-members" && url.searchParams.get("organizationId") === "tidewater") {
+      const members = [
+        { ...membership, user: mara },
+        { id: "m-2", organizationId: "tidewater", userId: devon.id, role: role === "Owner" ? "developer" : "owner", user: devon },
+      ]
+      return jsonResponse({ members, total: members.length })
+    }
+    if (path === "/auth/organization/list-invitations" && url.searchParams.get("organizationId") === "tidewater") {
+      if (role !== "Owner" && role !== "Admin") return jsonResponse({}, 403)
+      return jsonResponse([
+        { ...pending, id: "invite-sam", email: "sam@tidewater.example", role: "billing" },
+        { ...pending, id: "expired", email: "expired@tidewater.example", role: "developer", expiresAt: new Date(0).toISOString() },
+        { ...pending, id: "canceled", email: "canceled@tidewater.example", role: "developer", status: "canceled" },
+      ])
+    }
+    if (path === "/auth/organization/get-invitation") {
+      return url.searchParams.get("id") === invitation.id ? jsonResponse(invitation) : jsonResponse({}, 403)
+    }
     if (path === "/auth/organization/accept-invitation") {
-      return jsonResponse({ organization: { slug: "tidewater", name: "Tidewater Studio" } })
+      return jsonResponse({ invitation: { ...invitation, status: "accepted" }, member: membership })
     }
 
     if (path.startsWith("/api/v1/tools/")) {
@@ -223,6 +239,12 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       return jsonResponse({ kind: "done", value: { ok: true }, seq: toolCalls.length })
     }
 
+    if (path === "/api/v1/lists/activity") {
+      if (role === "Admin") return jsonResponse({ error: "unavailable" }, 404)
+      return jsonResponse({ kind: "activity", org: "tidewater", items: [
+        { org_id: "tidewater", project_id: "harbor", event_id: "a1", event_kind: "approvals_approve", actor: "mara", summary: "Deployed v12 of Harbor Booking", occurred_at: Date.now() },
+      ] })
+    }
     if (path === "/api/v1/lists/projects") {
       if (!isSignedIn) return jsonResponse({ error: "forbidden" }, 403)
       return jsonResponse({ seq: 1, state: { projects } })
@@ -333,6 +355,7 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
     stepUpTools: new Set(["billing_refund"]),
     authResponse(path) {
       if (accountChanged && path === "/auth/get-session") return jsonResponse({ user: { id: "devon", email: "devon@tidewater.example" } })
+      if (accountChanged && path === "/auth/organization/get-invitation") return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
       if (path === "/auth/device/approve" || path === "/auth/device/deny") {
         deviceDecisions++
         return jsonResponse({ success: false })
@@ -396,7 +419,8 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   assert.strictEqual((await rt.runPromiseExit(respondToDevice(request, "approve")))._tag, "Failure")
   assert.strictEqual(deviceDecisions, 1)
 
-  const inviteResult = await rt.runPromise(acceptInvite("inv-123"))
+  const review = await rt.runPromise(reviewInvite("inv-123"))
+  const inviteResult = await rt.runPromise(acceptInvite(review))
   assert.strictEqual(inviteResult.orgId, "tidewater")
   assert.strictEqual((await currentViewer(rt))?.orgs[0]?.id, "tidewater")
 
@@ -417,6 +441,9 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   )
   assert.strictEqual(listFrame._tag, "Some")
 
+  accountChanged = true
+  assert.strictEqual((await rt.runPromiseExit(reviewInvite("inv-123")))._tag, "Failure")
+  assert.strictEqual((await currentViewer(rt))?.id, "devon")
   await rt.runPromise(signOut())
   assert.isUndefined(await currentViewer(rt))
   await rt.dispose()
@@ -630,7 +657,11 @@ it(`Billing screen renders caps, wallet, itemized usage, deal keys, and blocks D
   assert.notInclude(admin.text(), "Redeem key")
   await admin.close()
 
-  const devPage = mountApp("/tidewater/billing", { role: "Developer", membership: { role: "Developer", watched: "Owner", name: "Tidewater Labs" } })
+  const devPage = mountApp("/tidewater/billing", {
+    role: "Developer",
+    membership: { role: "Developer", watched: "Owner", name: "Tidewater Studio" },
+    authResponse: (path) => path === "/auth/organization/list" ? jsonResponse([{ slug: "tidewater", name: "Tidewater Labs" }]) : undefined,
+  })
   await devPage.shows("Billing is only visible to Owners, Admins, and Billing members.")
   await devPage.shows("Tidewater Labs")
   assert.isTrue(devPage.server.watchCounts.has("org:tidewater/identity/mara"))
@@ -649,18 +680,43 @@ it(`Team screen renders 4 seated roles, invites, activity log export, #closed la
   await page.shows("Mara Okafor")
   await page.shows("Devon Brooks")
   await page.shows("Invited · 5d")
+  assert.notInclude(page.text(), "expired@tidewater.example")
+  assert.notInclude(page.text(), "canceled@tidewater.example")
+  assert.isNull(document.querySelector('[aria-label="Role for Mara Okafor"]'))
 
   clickByText("Activity")
   await page.shows("Deployed v12 of Harbor Booking")
   clickByText("Export activity")
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "identity_exportRecord")))
+  await page.shows("Could not prepare this export.")
+  assert.isNull(document.querySelector("a[download]"))
   await page.close()
+
+  const admin = mountApp("/tidewater/team", { role: "Admin" })
+  await admin.shows("Invited · 5d")
+  assert.isNull(document.querySelector('[aria-label="Role for Devon Brooks"]'))
+  assert.notInclude(admin.text(), "Rename organization")
+  clickByText("Activity")
+  await admin.shows("Recent activity is unavailable.")
+  assert.notInclude(admin.text(), "Export activity")
+  clickByText("Members")
+  clickByText("Invite member")
+  assert.isNull(document.querySelector('#invite-role option[value="Owner"]'))
+  await admin.close()
+
+  const developer = mountApp("/tidewater/team", { role: "Developer" })
+  await developer.shows("Devon Brooks")
+  assert.notInclude(developer.text(), "$")
+  assert.notInclude(developer.text(), "sam@tidewater.example")
+  assert.notInclude(developer.text(), "Invite member")
+  assert.notInclude(developer.text(), "Rename organization")
+  await developer.close()
 
   const billingPage = mountApp("/tidewater/team", { role: "Billing" })
   await billingPage.shows("Team management is available to Owners, Admins, and Developers.")
   await billingPage.close()
 
-  const closedPage = mountApp("/#closed")
+  const closedPage = mountApp("/#closed", { closed: true })
   await closedPage.shows("Your organizations are closed")
   await closedPage.shows("Restore organization")
   await closedPage.close()
@@ -669,4 +725,11 @@ it(`Team screen renders 4 seated roles, invites, activity log export, #closed la
   await invitePage.shows("Accept invitation")
   await invitePage.shows("You have been invited to join an organization on slop.tech.")
   await invitePage.close()
+
+  const wrongAccount = mountApp("/signin?invite=inv-99")
+  await wrongAccount.shows("Use the account with the verified email address")
+  assert.notInclude(wrongAccount.text(), "Accept invite")
+  clickByText("Sign out")
+  await wrongAccount.shows("You have been invited to join an organization on slop.tech.")
+  await wrongAccount.close()
 })

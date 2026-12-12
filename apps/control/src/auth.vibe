@@ -10,6 +10,7 @@ import { oauthDeviceAuthorization, verifyOAuthQueryParams } from "@better-auth/o
 import { passkey } from "@better-auth/passkey"
 import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, ids, isReservedSlug } from "@vc/kit"
 import type { AskId, ClockShape, Endpoints, PersonId } from "@vc/kit"
+import { appoints, builds, inviteLifeDays } from "../gen/identity.effect.vibe"
 import type { OrganizationBootstrap } from "./organization.auth.vibe"
 
 export interface EmailDeliveryConfig {
@@ -109,6 +110,12 @@ export const memberRoles = { owner: "Owner", admin: "Admin", developer: "Develop
 
 const orgRoles = { owner: ownerAc, admin: adminAc, developer: memberAc, billing: memberAc }
 
+schema OrganizationTarget { readonly organizationId?: string; readonly organizationSlug?: string; readonly userId?: string }
+schema ActiveOrganization { readonly activeOrganizationId: string }
+schema OrganizationReference { readonly organizationId: string }
+schema InvitationGrant { readonly id: string; readonly organizationId: string; readonly inviterId: string; readonly role: string }
+const rosterPaths = new Set(["/organization/list-members", "/organization/get-full-organization", "/organization/get-active-member-role", "/organization/list-invitations"])
+
 export const agentScope = "mcp"
 
 export const agentScopes = ["openid", "profile", "email", "offline_access", agentScope]
@@ -176,8 +183,12 @@ async function slugAllowed(slug: string | undefined, tombstones: SlugTombstones)
   return undefined
 }
 
+function isMemberRole(role: string): role is keyof typeof memberRoles {
+  return Object.hasOwn(memberRoles, role)
+}
+
 function oneRole(role: string) {
-  if (Object.hasOwn(memberRoles, role)) return Promise.resolve(undefined)
+  if (isMemberRole(role)) return Promise.resolve(undefined)
   return Promise.reject(new APIError("BAD_REQUEST", { message: "a member holds exactly one role: owner, admin, developer or billing" }))
 }
 
@@ -351,13 +362,32 @@ function askIdFromAuthContext(context: { readonly headers?: Headers; readonly re
 
 function passkeysNeedAPasskey(clock: ClockShape, stepUps?: AuthPasskeyStepUps) {
   const now = () => Effect.runPromise(clock.now)
+  const lastPasskey = () => new APIError("CONFLICT", { message: "Keep at least one passkey on your account." })
   return {
     id: "passkeys-need-a-passkey",
     schema: { session: { fields: { passkeyAt: { type: "number", required: false, input: false } } } },
-    init: () => ({
+    init: ({ adapter }) => ({
+      context: {
+        adapter: {
+          ...adapter,
+          delete: async (entry) => {
+            try {
+              await adapter.delete(entry)
+            } catch (cause) {
+              if (entry.model === "passkey" && cause instanceof Error && cause.message.includes("control_keep_last_passkey")) throw lastPasskey()
+              throw cause
+            }
+          },
+        },
+      },
       options: {
         databaseHooks: {
-          session: { create: { before: async (session, context) => (context?.path === passkeySignIn ? { data: { ...session, passkeyAt: await now() } } : undefined) } },
+          session: { create: { before: async (session, context) => {
+            if (context?.path !== passkeySignIn) return
+            const person = context.headers?.get("x-slop-person")
+            if (person && person !== session.userId) throw new APIError("FORBIDDEN", { message: "Use a passkey for your current account." })
+            return { data: { ...session, passkeyAt: await now() } }
+          } } },
         },
       },
     }),
@@ -368,9 +398,14 @@ function passkeysNeedAPasskey(clock: ClockShape, stepUps?: AuthPasskeyStepUps) {
           const signedIn = await getSessionFromCtx(context)
           if (signedIn === null) return
           const held = await context.context.adapter.count({ model: "passkey", where: [{ field: "userId", value: signedIn.user.id }] })
+          const removing = context.path === "/passkey/delete-passkey"
+          if (held === 0 && !removing) return
           const at = presentedAt(signedIn.session)
-          if (held === 0 || (at !== undefined && (await now()) - at <= passkeyFreshMs)) return
-          throw new APIError("FORBIDDEN", { message: "adding or removing a passkey needs a passkey you already have, presented in the last five minutes" })
+          const time = await now()
+          if (at === undefined || at > time || time - at > passkeyFreshMs) {
+            throw new APIError("FORBIDDEN", { message: "Adding or removing a passkey needs a passkey you already have, presented in the last five minutes." })
+          }
+          if (removing && held < 2) throw lastPasskey()
         }),
       }],
       after: [{
@@ -440,9 +475,8 @@ function browserConsent() {
       before: [{
         matcher: (ctx) => ctx.path === "/oauth2/consent",
         handler: createAuthMiddleware(async (ctx) => {
-          const person = ctx.headers?.get("x-slop-person")
           const session = await getSessionFromCtx(ctx)
-          if (!session || (person !== null && person !== undefined && session.user.id !== person)) throw new APIError("FORBIDDEN")
+          if (!session) throw new APIError("FORBIDDEN")
           const { identifier, expiresAt, loginAfter } = await signedConsent(ctx.body?.oauth_query, ctx.context.secret)
           if (typeof ctx.body?.accept !== "boolean" || session.session.createdAt.getTime() < loginAfter) throw new APIError("BAD_REQUEST")
           if (!await ctx.context.internalAdapter.reserveVerificationValue({ identifier, expiresAt, value: "decided" })) {
@@ -453,6 +487,21 @@ function browserConsent() {
     },
   } satisfies BetterAuthPlugin
 }
+
+const bindSession = {
+  id: "slop-session-person",
+  hooks: {
+    before: [{
+      matcher: (context) => context.headers?.has("x-slop-person") === true,
+      handler: createAuthMiddleware(async (context) => {
+        const session = await getSessionFromCtx(context, { disableCookieCache: true })
+        if (!session || session.user.id !== context.headers?.get("x-slop-person")) {
+          throw new APIError("FORBIDDEN", { code: "ACCOUNT_CHANGED", message: "Your account changed. Reload and try again." })
+        }
+      }),
+    }],
+  },
+} satisfies BetterAuthPlugin
 
 const turnstileProtected: ReadonlySet<string> = new Set(["/sign-in/magic-link", "/sign-up/email", "/redeem-key"])
 
@@ -573,6 +622,30 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
   if (turnstileCfg !== undefined) extraPlugins.push(turnstileGuard(turnstileCfg))
   extraPlugins.push(magicLinkEmailRateLimit(setup.clock, setup.emailRateLimit ?? defaultEmailRateLimit))
   const bootstrap = setup.organizationBootstrap
+  const invitationMail = emailConfigFrom(setup.endpoints, setup.secrets)
+  const requireOpen = async (organizationId: string, leaving = false) => {
+    if (bootstrap && !await bootstrap.active(organizationId, leaving)) {
+      throw new APIError("FORBIDDEN", { message: "This organization cannot change members right now" })
+    }
+  }
+  const invitationWindow = async (organizationId: string, invitationId?: string) => {
+    if (!bootstrap) return { closureRevision: null }
+    const window = await bootstrap.invitationWindow(organizationId, invitationId)
+    if (!window) throw new APIError("CONFLICT", {
+      code: "ORGANIZATION_NOT_OPEN",
+      message: invitationId ? "This invitation is unavailable. Ask the inviter for a new one." : "This organization cannot accept new members right now",
+    })
+    return window
+  }
+  const requireInviter = async ({ id, organizationId, inviterId, role }: InvitationGrant) => {
+    if (!bootstrap) return oneRole(role)
+    await invitationWindow(organizationId, id)
+    const org = ids.parse("OrgId", organizationId)
+    const inviter = org && inviterId ? await bootstrap.membershipCeiling({ org, person: inviterId as PersonId }) : undefined
+    if (inviter?.kind !== "member" || !isMemberRole(role) || !appoints(inviter.role, memberRoles[role])) {
+      throw new APIError("CONFLICT", { code: "INVITATION_AUTHORITY_CHANGED", message: "This invitation is no longer valid. Ask an Owner for a new one." })
+    }
+  }
   if (bootstrap !== undefined) extraPlugins.push({
     id: "control-organization-bootstrap",
     hooks: {
@@ -581,6 +654,90 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
         handler: createAuthMiddleware(async (context) => {
           const session = await getSessionFromCtx(context)
           if (session?.user.emailVerified === true) await bootstrap.reconcile({ founder: session.user.id })
+        }),
+      }, {
+        matcher: (context) => rosterPaths.has(context.path ?? ""),
+        handler: createAuthMiddleware(async (context) => {
+          const session = await getSessionFromCtx(context)
+          if (!session) return
+          const target = Option.getOrUndefined(Schema.decodeUnknownOption(OrganizationTarget)(context.query ?? {}))
+          if (!target) throw new APIError("BAD_REQUEST", { message: "Invalid organization query" })
+          if (context.path === "/organization/get-active-member-role" && (!target.userId || target.userId === session.user.id)) return
+          const current = Option.getOrUndefined(Schema.decodeUnknownOption(ActiveOrganization)(session.session))
+          const id = target.organizationSlug
+            ? (await context.context.adapter.findOne<{ readonly id: string }>({
+                model: "organization", where: [{ field: "slug", value: target.organizationSlug }],
+              }))?.id
+            : target.organizationId || current?.activeOrganizationId
+          const org = ids.parse("OrgId", id)
+          const member = org === undefined ? undefined : await bootstrap.membershipCeiling({ org, person: session.user.id as PersonId })
+          if (member?.kind !== "member" || !builds(member.role)) throw new APIError("FORBIDDEN", { message: "You cannot view this team" })
+          if (org && (context.path === "/organization/list-invitations" || context.path === "/organization/get-full-organization")) {
+            await invitationWindow(org)
+          }
+        }),
+      }, {
+        matcher: (context) => context.path === "/organization/leave" || context.path === "/organization/invite-member",
+        handler: createAuthMiddleware(async (context) => {
+          const session = await getSessionFromCtx(context)
+          if (!session?.user.emailVerified) throw new APIError("FORBIDDEN", { message: "Verify your email first" })
+          if (context.path === "/organization/invite-member" && !invitationMail) {
+            throw new APIError("SERVICE_UNAVAILABLE", { message: "Invitation email is not configured" })
+          }
+          const body = Schema.decodeUnknownOption(OrganizationTarget)(context.body)
+          const current = Schema.decodeUnknownOption(ActiveOrganization)(session.session)
+          const id = Option.getOrUndefined(body)?.organizationId ?? Option.getOrUndefined(current)?.activeOrganizationId
+          if (!id) throw new APIError("BAD_REQUEST", { message: "Organization is required" })
+          if (context.path === "/organization/leave") await requireOpen(id, true)
+          else await invitationWindow(id)
+        }),
+      }],
+      after: [{
+        matcher: (context) => context.path === "/organization/leave",
+        handler: createAuthMiddleware(async (context) => {
+          const member = Schema.decodeUnknownOption(OrganizationReference)(context.context.returned)
+          if (Option.isSome(member)) await bootstrap.project(member.value.organizationId)
+        }),
+      }, {
+        matcher: (context) => context.path === "/organization/list-user-invitations",
+        handler: createAuthMiddleware(async (context) => {
+          const invitations: unknown = context.context.returned
+          if (!Schema.is(Schema.Array(InvitationGrant))(invitations)) return
+          const pending: InvitationGrant[] = []
+          for (const invitation of invitations) {
+            if (await bootstrap.invitationWindow(invitation.organizationId, invitation.id)) pending.push(invitation)
+          }
+          return context.json(pending)
+        }),
+      }, {
+        matcher: (context) => context.path === "/organization/get-invitation",
+        handler: createAuthMiddleware(async (context) => {
+          const invite = Schema.decodeUnknownOption(InvitationGrant)(context.context.returned)
+          if (Option.isNone(invite)) return
+          await requireInviter(invite.value)
+        }),
+      }, {
+        matcher: (context) => context.path === "/organization/invite-member",
+        handler: createAuthMiddleware(async (context) => {
+          const reply = Schema.decodeUnknownOption(Schema.Struct({
+            id: Schema.NonEmptyString, email: Schema.NonEmptyString, status: Schema.Literal("pending"),
+          }))(context.context.returned)
+          if (Option.isNone(reply) || !invitationMail) return
+          const { id, email } = reply.value
+          const url = new URL(authPaths.signIn, setup.origin)
+          url.searchParams.set("invite", id)
+          try {
+            await sendTransactionalEmail(invitationMail, {
+              to: email,
+              subject: "Join a workspace on slop.tech",
+              text: `You were invited to join a workspace on slop.tech. Sign in with this email address to accept within ${inviteLifeDays} days.\n\n${url.href}\n`,
+            })
+          } catch {
+            await context.context.adapter.update({
+              model: "invitation", where: [{ field: "id", value: id }, { field: "status", value: "pending" }], update: { status: "canceled" },
+            })
+            throw new APIError("BAD_GATEWAY", { message: "Could not deliver the invitation. Check the email address and try again." })
+          }
         }),
       }],
     },
@@ -600,12 +757,18 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
     advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },
     ...(nativeSocial !== undefined ? { socialProviders: nativeSocial } : {}),
     plugins: [
+      bindSession,
       passkey({ rpID: new URL(setup.origin).hostname, rpName: "slop.tech", origin: setup.origin }),
       passkeysNeedAPasskey(setup.clock, setup.passkeyStepUps),
       magicLink({ storeToken: "hashed", sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
       organization({
         roles: orgRoles,
+        schema: { invitation: { additionalFields: {
+          issuedAfterClosure: { type: "number", required: false, input: false, returned: false },
+        } } },
         disableOrganizationDeletion: true,
+        invitationExpiresIn: inviteLifeDays * 86_400,
+        requireEmailVerificationOnInvitation: true,
         organizationHooks: {
           beforeCreateOrganization: async ({ organization, user }) => {
             await slugAllowed(organization.slug, tombstones)
@@ -623,10 +786,30 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
             }
             await bootstrap.reconcile({ founder: user.id, org })
           },
-          beforeUpdateOrganization: ({ organization, member }) => slugNeverFreed(organization.slug, member.organizationId, storedSlug),
+          beforeUpdateOrganization: async ({ organization, member }) => {
+            if (member.role !== "owner") throw new APIError("FORBIDDEN", { message: "Only an Owner may rename the organization" })
+            await requireOpen(member.organizationId)
+            await slugNeverFreed(organization.slug, member.organizationId, storedSlug)
+          },
           beforeAddMember: ({ member }) => oneRole(member.role),
-          beforeUpdateMemberRole: ({ newRole }) => oneRole(newRole),
-          beforeCreateInvitation: ({ invitation }) => oneRole(invitation.role),
+          beforeUpdateMemberRole: async ({ newRole, member }) => {
+            await oneRole(newRole)
+            await requireOpen(member.organizationId)
+          },
+          afterUpdateMemberRole: async ({ member }) => { await bootstrap?.project(member.organizationId) },
+          beforeRemoveMember: ({ member }) => requireOpen(member.organizationId),
+          afterRemoveMember: async ({ member }) => { await bootstrap?.project(member.organizationId) },
+          beforeCreateInvitation: async ({ invitation }) => {
+            await oneRole(invitation.role)
+            const { closureRevision } = await invitationWindow(invitation.organizationId)
+            return { data: { issuedAfterClosure: closureRevision } }
+          },
+          beforeCancelInvitation: async ({ invitation }) => {
+            if (invitation.status !== "pending") throw new APIError("BAD_REQUEST", { message: "This invitation is no longer pending" })
+            await requireOpen(invitation.organizationId)
+          },
+          beforeAcceptInvitation: ({ invitation }) => requireInviter(invitation),
+          afterAcceptInvitation: async ({ member }) => { await bootstrap?.project(member.organizationId) },
         },
       }),
       jwt({ disableSettingJwtHeader: true }),
@@ -668,8 +851,19 @@ export effect function makeAuth(setup: AuthSetup) {
 
 export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
   const migrations = await getMigrations(auth.options)
-  await migrations.runMigrations()
-  if (db !== undefined) await ensureTombstoneTable(db)
+  try {
+    await migrations.runMigrations()
+  } catch (error) {
+    if (!(error instanceof Error) || !/duplicate column name: issuedAfterClosure\b/i.test(error.message)) throw error
+    const remaining = await getMigrations(auth.options)
+    await remaining.runMigrations()
+  }
+  if (db === undefined) return
+  await ensureTombstoneTable(db)
+  await db.prepare(`CREATE TRIGGER IF NOT EXISTS control_keep_last_passkey BEFORE DELETE ON passkey
+    WHEN EXISTS (SELECT 1 FROM user WHERE id = OLD.userId)
+      AND NOT EXISTS (SELECT 1 FROM passkey WHERE userId = OLD.userId AND id <> OLD.id)
+    BEGIN SELECT RAISE(ABORT, 'control_keep_last_passkey'); END`).run()
 }
 
 export type Auth = Effect.Success<ReturnType<typeof makeAuth>>

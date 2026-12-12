@@ -117,6 +117,11 @@ const openWatch = <State = { readonly notes: ReadonlyArray<string> }>(watched: U
 
 const authCookies = (response: Response) => response.headers.getSetCookie().map((cookie) => cookie.split(";", 1)[0]).join("; ");
 
+const useSession = (page: Page, origin: string, cookie: string) => page.context().addCookies(cookie.split("; ").map((pair) => {
+  const separator = pair.indexOf("=");
+  return { name: pair.slice(0, separator), value: pair.slice(separator + 1), url: origin };
+}));
+
 async function verifyInstalledApp(page: Page, origin: string) {
   const session = await page.context().newCDPSession(page);
   const manifest = await session.send("Page.getAppManifest");
@@ -202,23 +207,8 @@ function stageBrief(
   });
 }
 
-test("Work as a team and fund the wallet: a founder signs in, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
-  const { control: url } = yield* urls;
-  const origin = new URL(url).origin;
-  const email = "checkout-owner@slop.test";
-  const post = (route: string, body: unknown, headers: Record<string, string> = {}) => Effect.promise(() => fetch(`${url}${route}`, {
-    method: "POST", headers: { origin, "content-type": "application/json", ...headers }, body: JSON.stringify(body), redirect: "manual",
-  }));
-  expect((yield* post("/auth/sign-in/magic-link", { email, callbackURL: `${url}/start` })).status).toBe(200);
-  const inbox = yield* Effect.promise(() => fetch(`${endpoints.email}/__twin/messages`).then((r) => r.json()));
-  const messages = Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({ to: Schema.Array(Schema.String), links: Schema.Array(Schema.String) })) }))(inbox).messages;
-  const signInLink = messages.find((message) => message.to.includes(email))?.links.find((link) => link.includes("/auth/magic-link/verify"));
-  if (!signInLink) throw new Error("Expected a magic link for the checkout founder");
-  const signedIn = yield* Effect.promise(() => fetch(signInLink, { redirect: "manual" }));
-  const cookie = authCookies(signedIn);
-  expect(cookie).not.toBe("");
-
-  yield* Effect.promise(async () => {
+function verifyBrowserSignIn({ origin, cookie, email }: { origin: string; cookie: string; email: string }) {
+  return Effect.promise(async () => {
     const initialize = async (token: string, extra: Record<string, string> = {}) => {
       const response = await fetch(`${origin}/mcp`, {
         method: "POST",
@@ -246,10 +236,7 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     expect(scripts.some((path) => path.startsWith("/assets/"))).toBe(true);
     expect(scripts.filter((path) => workspace.test(path))).toEqual([]);
     await verifyInstalledApp(page, origin);
-    await page.context().addCookies(cookie.split("; ").map((pair) => {
-      const separator = pair.indexOf("=");
-      return { name: pair.slice(0, separator), value: pair.slice(separator + 1), url: origin };
-    }));
+    await useSession(page, origin, cookie);
     await page.emulateMedia({ colorScheme: "light" });
     await page.route(`${origin}/assets/Workspace-*.js`, (route) => route.abort(), { times: 1 });
     const appearance = `${origin}/account/appearance`;
@@ -322,6 +309,29 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
       }
     }
   });
+}
+
+test("Work as a team and fund the wallet: a founder signs in, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
+  const { control: url } = yield* urls;
+  const origin = new URL(url).origin;
+  const post = (route: string, body: unknown, headers: Record<string, string> = {}) => Effect.promise(() => fetch(`${url}${route}`, {
+    method: "POST", headers: { origin, "content-type": "application/json", ...headers }, body: JSON.stringify(body), redirect: "manual",
+  }));
+  const signIn = (email: string) => Effect.gen(function* () {
+    expect((yield* post("/auth/sign-in/magic-link", { email, callbackURL: `${url}/start` })).status).toBe(200);
+    const inbox = yield* Effect.promise(() => fetch(`${endpoints.email}/__twin/messages`).then((r) => r.json()));
+    const messages = Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({ to: Schema.Array(Schema.String), links: Schema.Array(Schema.String) })) }))(inbox).messages;
+    const signInLink = messages.filter((message) => message.to.includes(email)).flatMap((message) => message.links).find((link) => link.includes("/auth/magic-link/verify"));
+    if (!signInLink) throw new Error("Expected a magic link for the team member");
+    const signedIn = yield* Effect.promise(() => fetch(signInLink, { redirect: "manual" }));
+    const sessionCookie = authCookies(signedIn);
+    expect(sessionCookie).not.toBe("");
+    return sessionCookie;
+  });
+  const email = "checkout-owner@slop.test";
+  const cookie = yield* signIn(email);
+
+  yield* verifyBrowserSignIn({ origin, cookie, email });
 
   const create = yield* post("/auth/organization/create", { name: "Checkout founder", slug: "workerd-checkout-founder" }, { cookie });
   expect(create.status).toBe(200);
@@ -399,6 +409,52 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     expect(refs.headers.get("content-type")).toContain("application/x-git-upload-pack-advertisement");
     expect(yield* Effect.promise(() => refs.text())).toContain("# service=git-upload-pack");
   }).pipe(Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 30 }));
+  const teammate = "checkout-builder@slop.test";
+  const builderCookie = yield* signIn(teammate);
+  const cloneStatus = async () => {
+    const refs = await fetch(`${url}/git/${org}/${todoProject}.git/info/refs?service=git-upload-pack`, { headers: { cookie: builderCookie } });
+    await refs.body?.cancel();
+    return refs.status;
+  };
+  const { member } = yield* Effect.promise(async () => {
+    await using browser = await chromium.launch();
+    const team = await browser.newPage();
+    team.setDefaultTimeout(10000);
+    await useSession(team, origin, ownerCookie);
+    await team.goto(`${origin}/${org}/team`);
+    await team.getByRole("button", { name: "Invite member" }).click();
+    await team.getByRole("dialog").getByLabel("Email", { exact: true }).fill(teammate);
+    const pending = team.waitForResponse(`${origin}/auth/organization/invite-member`);
+    await team.getByRole("button", { name: "Send invite" }).click();
+    const invitation = await pending;
+    expect(invitation.status()).toBe(200);
+    await team.getByRole("row").filter({ hasText: teammate }).getByRole("button", { name: "Cancel invite" }).waitFor();
+    const invitationId = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.NonEmptyString }))(await invitation.json()).id;
+    expect(await cloneStatus()).toBe(403);
+    const invitee = await browser.newPage();
+    invitee.setDefaultTimeout(10000);
+    await useSession(invitee, origin, builderCookie);
+    await invitee.goto(`${origin}/signin?invite=${invitationId}`);
+    const [joined] = await Promise.all([
+      invitee.waitForResponse(`${origin}/auth/organization/accept-invitation`),
+      invitee.getByRole("button", { name: "Accept invite" }).click(),
+    ]);
+    expect(joined.status()).toBe(200);
+    await invitee.waitForURL(`${origin}/${org}`);
+    return Schema.decodeUnknownSync(Schema.Struct({
+      member: Schema.Struct({ id: Schema.NonEmptyString, userId: Schema.NonEmptyString, organizationId: Schema.Literal(org) }),
+    }))(await joined.json());
+  });
+  expect(yield* Effect.promise(cloneStatus)).toBe(200);
+  for (const action of ["remove", "deleteAccount", "signOut", "addPasskey"]) {
+    const legacy = yield* post(`/api/v1/tools/identity_${action}`, { org, key: member.userId }, { cookie: ownerCookie });
+    expect(legacy.status).toBe(404);
+  }
+  expect((yield* post("/api/v1/tools/identity_closeOrganization", { org, key: member.userId }, { cookie: ownerCookie })).status).toBe(400);
+  expect(yield* Effect.promise(cloneStatus)).toBe(200);
+  expect((yield* post("/auth/organization/remove-member", { organizationId: org, memberIdOrEmail: member.id }, { cookie: ownerCookie })).status).toBe(200);
+  expect(yield* Effect.promise(cloneStatus)).toBe(403);
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
   const address = { org, project: todoProject, thread: rootThread };
   const guest = yield* post("/api/v1/tools/chat_startThread", { ...address, mode: "Plan", prompt: "Generate a guest app" });
   expect(guest.status).toBe(401);
@@ -440,6 +496,32 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     }),
   }))(threadFrame?.rows?.[0]);
   expect([buildState.phase, buildState.sha, buildState.previewUrl]).toEqual(["failed", undefined, undefined]);
+  const close = (headers: Record<string, string>) => post("/api/v1/tools/identity_closeOrganization", { org }, { "idempotency-key": "workerd-close-founded", ...headers });
+  const closeRequest = yield* close({ cookie: ownerCookie });
+  expect(closeRequest.status).toBe(403);
+  const closeUrl = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ url: Schema.String }) }))(yield* Effect.promise(() => closeRequest.json())).why.url;
+  const closeAsk = ids.parse("AskId", new URL(closeUrl, url).pathname.split("/").at(-1));
+  if (!closeAsk) throw new Error("Expected a workspace closure challenge");
+  const challenged = yield* challengeOf("generate-authenticate-options");
+  const confirmed = yield* post("/auth/passkey/verify-authentication", { response: device.assert(challenged.challenge) }, { cookie: challenged.cookie, "x-vibecloud-ask": closeAsk });
+  expect(confirmed.status).toBe(200);
+  const recovery = { cookie: authCookies(confirmed) };
+  const liveSession = new AbortController();
+  yield* Effect.addFinalizer(() => Effect.sync(() => liveSession.abort()));
+  const nextIdentity = yield* openWatch<{ readonly phase: string }>(
+    watchOf(url, `${cellName({ kind: "org", org })}/identity/${founderId}`), recovery, liveSession.signal,
+  );
+  expect((yield* nextIdentity())?.frame?.state.phase).toBe("Active");
+  expect((yield* close({ ...recovery, "x-vibecloud-ask": closeAsk })).status).toBe(200);
+  expect((yield* nextIdentity())?.frame?.state.phase).toBe("Deleted");
+  const projects = () => Effect.promise(() => fetch(`${url}/api/v1/lists/projects?org=${encodeURIComponent(org)}`, { headers: recovery }));
+  expect((yield* projects()).status).toBe(403);
+  expect((yield* post("/api/v1/tools/identity_restore", { org }, recovery)).status).toBe(200);
+  expect((yield* nextIdentity())?.frame?.state.phase).toBe("Active");
+  liveSession.abort();
+  const reopened = yield* projects();
+  expect(reopened.status).toBe(200);
+  expect(Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ project_id: Schema.String })) }))(yield* Effect.promise(() => reopened.json())).items).toEqual([{ project_id: todoProject }]);
 }));
 
 test("Connect the agent I already use: in local workerd the control Worker answers its routes, sends an agent that has not signed in to where it signs in, and a signed-in CLI's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/handoff/index.md, \"Story: Connect the agent I already use\")", Effect.gen(function* () {

@@ -30,20 +30,18 @@ import {
   TabsTrigger,
   useToast,
 } from "@repo/ui"
-import { type AskId, cellName, ids, type IdemKey, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
+import { ids, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { type Watch, watched } from "../../frames.vibe"
-import { forgetSeededProject } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { agoText, usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
-import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { may } from "../../shell/may.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
-import { releaseAsk } from "../ship/release.vibe"
+import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
 
 const EnvName = Schema.Literals(["Production", "Previews", "Both"])
 type EnvScope = Schema.Schema.Type<typeof EnvName>
@@ -303,11 +301,6 @@ function MachinesSection({
 }
 
 const renamed = Schema.is(Schema.Struct({ phase: Schema.Literal("Active"), name: Schema.String }))
-const deleted = Schema.is(Schema.Struct({ phase: Schema.Literal("Deleted") }))
-
-type Removal =
-  | { readonly kind: "confirm"; readonly idem: IdemKey }
-  | { readonly kind: "enroll" | "assert"; readonly idem: IdemKey; readonly ask: AskId }
 
 function DeleteProject({ where, project, name, active }: {
   readonly where: Where
@@ -315,83 +308,11 @@ function DeleteProject({ where, project, name, active }: {
   readonly name: string
   readonly active: boolean
 }) {
-  const { toast } = useToast()
-  const [step, setStep] = useState<Removal>()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string>()
-  const target = { org: where.org, project }
-
-  const submit = async (action: Removal) => {
-    if (action.kind === "enroll") {
-      const result = await attempt(where.runtime, registerPasskey())
-      if (result.kind === "ok") setStep({ ...action, kind: "assert" })
-      else setError(result.error?.reason ?? "Could not add the passkey.")
-      return
-    }
-    if (action.kind === "assert") {
-      const verified = await attempt(where.runtime, verifyStepUp({ ask: action.ask, person: where.viewer.id }))
-      if (verified.kind === "failed") {
-        setError(verified.error?.reason ?? "Passkey verification failed.")
-        return
-      }
-    }
-    const result = await attempt(where.runtime, callTool("projects_remove", target, action.idem,
-      action.kind === "assert" ? { kind: "approved", ask: action.ask } : { kind: "inline" }))
-    if (result.kind === "ok") {
-      const reply = result.value
-      if (action.kind === "assert" && reply.kind === "done" && deleted(reply.value)) {
-        forgetSeededProject(where.org, project)
-        navigate(to.org(where.org), { replace: true })
-        toast({ title: `Moved ${name} to Deleted`, variant: "success" })
-        return
-      }
-      if (reply.kind === "refused" && reply.why.kind === "NeedsBrowser" && typeof reply.why.url === "string") {
-        const ask = releaseAsk(reply.why.url)
-        const cell = cellName({ kind: "project", ...target })
-        if (ask && reply.why.url === `/approve/${ask}?${new URLSearchParams({ cell }).toString()}`) {
-          const held = await attempt(where.runtime, hasPasskey())
-          if (held.kind === "ok") {
-            setStep({ kind: held.value ? "assert" : "enroll", idem: action.idem, ask })
-            return
-          }
-        }
-      }
-    }
-    setError("Could not confirm deletion. Check Projects before trying again.")
-  }
-
-  const confirm = async () => {
-    if (!step || !active || busy) return
-    setError(undefined)
-    setBusy(true)
-    await submit(step)
-    setBusy(false)
-  }
-
   return (
     <Card className="gap-3">
       <CardTitle>Delete {name}</CardTitle>
       <p className="text-sm text-muted-foreground">Production stops and the project moves to Deleted. You can restore it for 30 days.</p>
-      <div>
-        <Button variant="destructive" disabled={!active || busy} onClick={() => {
-          setError(undefined)
-          setStep({ kind: "confirm", idem: ids.make("IdemKey") })
-        }}>Delete project</Button>
-      </div>
-      <Dialog open={step !== undefined} onOpenChange={(open) => { if (!open && !busy) setStep(undefined) }}>
-        <DialogContent>
-          <DialogTitle>Delete {name}?</DialogTitle>
-          <p className="text-sm text-muted-foreground">Production stops and open threads close without merging. Monthly fees stop. An Owner or Admin can restore the project within 30 days.</p>
-          {step?.kind === "enroll" ? <p>Add a passkey first. You’ll use it in the next step to confirm deletion.</p> : null}
-          {error ? <Alert variant="warn">{error}</Alert> : null}
-          <CardFooter>
-            <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
-            <Button variant="destructive" disabled={!active || busy} onClick={() => void confirm()}>
-              {step?.kind === "enroll" ? "Add a passkey" : step?.kind === "assert" ? "Delete with passkey" : "Continue to passkey"}
-            </Button>
-          </CardFooter>
-        </DialogContent>
-      </Dialog>
+      <RemoveWithPasskey where={where} name={name} active={active} target={{ kind: "project", project }} />
     </Card>
   )
 }

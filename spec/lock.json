@@ -262,7 +262,7 @@
       ],
       "Story: Sign in and stay signed in / Each device holds its own sign-in, and only the person signs a device out": [
         "3ba4196327a2",
-        "b7c3ce9999c4",
+        "22c69441a371",
         "f6a40a4cd519"
       ],
       "Story: Sign in and stay signed in / A person can be signed in on two devices": [
@@ -281,12 +281,12 @@
         "0138e32b713d"
       ],
       "Story: Sign in and stay signed in / A person without a passkey adds one when a step asks for it, and the step goes on": [
-        "0e3598cacf90",
+        "03eadf199cee",
         "658826fe86d9",
         "0138e32b713d"
       ],
       "Story: Sign in and stay signed in / A signed-in person removes one of their passkeys, never the last": [
-        "694cf3fe1216",
+        "636be1706526",
         "22dcb2f27a85",
         "0138e32b713d"
       ],
@@ -303,7 +303,7 @@
         "f6a40a4cd519"
       ],
       "Story: Work as a team / Each role may do what its row of the permission table says, and nothing else": [
-        "0fd9ed4b983b",
+        "8b03c0a8b6a2",
         "a0cc24a987f6",
         "f6a40a4cd519"
       ],
@@ -323,9 +323,14 @@
         "9a139fda8198"
       ],
       "Story: Work as a team / A person joins in a seat given by a member who may give it": [
-        "58b9b0a771b2",
+        "d39532cac1dc",
         "a9d026ad35de",
         "e538e0f17314"
+      ],
+      "Story: Work as a team / Only the control plane confirms a person's role from the verified roster": [
+        "7fdc8730b62f",
+        "485695d660ae",
+        "b3f819f62b0c"
       ],
       "Story: Work as a team / An invited person holds no seat and is not billed until they accept": [
         "38971fedd693",
@@ -348,9 +353,9 @@
         "ff7a269b0ba8"
       ],
       "Story: Work as a team / An open organization always has an owner: its last one cannot leave or be demoted": [
-        "946a0b3bf99c",
-        "13e6c00efe24",
-        "1c3bc5f92373"
+        "163acd472025",
+        "5850e2ec9906",
+        "cd02e62e5219"
       ],
       "Story: Work as a team / An organization is named by its maker, and only an Owner renames it": [
         "cb6d5c963749",
@@ -358,8 +363,8 @@
         "c18bf23d9dfb"
       ],
       "Story: Work as a team / Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record": [
-        "105688325821",
-        "191b3548fab2",
+        "5fe0ebe53494",
+        "f4ae051f9179",
         "9a139fda8198"
       ],
       "Story: Work as a team / A team can have someone in every role": [
@@ -456,7 +461,7 @@
       ],
       "Story: Suspend an organization / While suspended, members only read and pay": [
         "2420601e3587",
-        "4a584178fb8e",
+        "416a4a7f458f",
         "c18bf23d9dfb"
       ],
       "Story: Suspend an organization / An organization can be suspended": [
@@ -492,7 +497,7 @@
       ],
       "Story: Wire and tool bindings for identity / Identity declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "da53916e784d",
+        "ad12b094dc9c",
         "678a048cc563"
       ]
     },
@@ -732,8 +737,8 @@
         "9d0f1a8d5a1a"
       ],
       "Story: Know what everything costs / Each paid builder includes generation and shared infrastructure credit": [
-        "73b19f86f88c",
-        "415bd0e40e71",
+        "2724427e57d0",
+        "f61f8b5545fa",
         "f46aaa3eaa50"
       ],
       "## Story: Never be surprised by a bill": [
@@ -767,7 +772,7 @@
       "Story: Never be surprised by a bill / A declined plan charge pauses builds and previews until the plan is paid, and alerts the Owners and Billing members": [
         "a76ceec7b1ea",
         "6b6e2a2e8f3b",
-        "99599c9db92c"
+        "57216524f1f7"
       ],
       "Story: Never be surprised by a bill / A refund pays back only the paid balance, never trial credit or included usage": [
         "dd871c056f31",
@@ -843,7 +848,7 @@
         "568f9ada408c"
       ],
       "Story: Try before paying / A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made": [
-        "fcee9f4423a5",
+        "388752c53d24",
         "954f4483023c",
         "9d0f1a8d5a1a"
       ],
@@ -885,7 +890,7 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "44584a867362",
+        "fed0daf906dd",
         "678a048cc563"
       ]
     },
@@ -2056,7 +2061,7 @@
     },
     "spec/delivery/index.md": {
       "@document": [
-        "e2c9bdf79e8d"
+        "07d3aef47d6c"
       ],
       "## Story: A message between cells is applied once": [
         "dedf8612e056"
@@ -3490,7 +3495,7 @@
       "Story: Work runs only while the organization may pay for it / The world: the organization made, a card added, a top-up, a cap changed, another project spending, the plan paid or declined, a suspension": [
         "fd3b6d0007c8",
         "aeab5a2a4339",
-        "cb7ec6edee3a"
+        "1ae123e3fbee"
       ],
       "Story: Work runs only while the organization may pay for it / The network repeats any message and delivers in any order": [
         "e3b0c44298fc",
@@ -3533,7 +3538,7 @@
       "Story: Pay once for what was used / A reading is taken once; a repeat changes nothing; a reading the wallet refuses is absorbed": [
         "6cf757f6db92",
         "a7dc5ab3e2d3",
-        "4def8d22f7dd"
+        "713b989553f5"
       ],
       "Story: Pay once for what was used / Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight": [
         "e3b0c44298fc",
@@ -3563,7 +3568,7 @@
       "Story: Pay once for what was used / Each part keeps its own rules": [
         "310fa68b544d",
         "cbb73b0acb83",
-        "7b3362838c53"
+        "510309f40c71"
       ],
       "Story: Pay once for what was used / Sometimes: work paused and slept, a repeated reading was ignored, a reading was absorbed, work resumed after a stop, an ask waited for its reading, a stop absorbed most of a quantum of one box's work, a declined plan stopped work, a suspension put a box that had worked to sleep at once": [
         "e3b0c44298fc",

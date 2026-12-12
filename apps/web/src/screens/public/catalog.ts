@@ -24,6 +24,7 @@ export const targets = [
 export const trial = { cents: trialGrant, days: trialLength } as const
 
 export const builder = { cents: planPrice, includedCents: includedPerBuilder } as const
+export const builderApproval = "On a paid plan, an Owner or Billing member must approve the prorated charge and Stripe must confirm payment before a new builder can generate apps."
 
 export type Group = "Think" | "Build" | "Run" | "Service or Postgres"
 

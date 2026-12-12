@@ -1,13 +1,16 @@
 // spec/chat/index.md, "Story: See what is running"; spec/identity/index.md, "Story: Work as a team"
 import { cn, Skeleton } from "@repo/ui"
+import { useState } from "react"
 import type { MeterFrame, ProjectRow } from "../frames.vibe"
 import { Icon } from "../Icon.tsx"
 import { Link } from "../Link.tsx"
-import { orgPlaces } from "../routes.ts"
+import { href, orgPlaces } from "../routes.ts"
+import type { OrgLink } from "../session.vibe"
 import { AccountItems } from "./Account.tsx"
 import { Menu, MenuLink } from "./Menu.tsx"
 import { may } from "./may.ts"
 import { RailMeter } from "./meter/Meter.tsx"
+import { orgOf, useFrame, valueOf } from "./watches.ts"
 import { to, type Where } from "./where.ts"
 
 interface RailProps {
@@ -23,16 +26,28 @@ function ProjectDot({ project }: { readonly project: ProjectRow }) {
   return <span role="img" aria-label={word} title={word} className={cn("size-2 shrink-0 rounded-full", tone)} />
 }
 
-function OrgSwitcher({ where }: { readonly where: Where }) {
-  const name = where.orgFrame?.name || where.viewer.orgs.find((o) => o.id === where.org)?.name || ""
+function OrgChoice({ org, where, open }: { readonly org: OrgLink; readonly where: Where; readonly open: boolean }) {
+  const current = org.id === where.org
+  const frame = useFrame(where.runtime, open && !current ? orgOf(org.id, where.viewer.id) : undefined, "missing")
+  const state = current ? where.orgFrame : valueOf(frame)
+  if (state?.phase === "Purged") return null
+  const closed = state?.phase === "Deleted"
   return (
-    <Menu label={`${name}, switch organization`} side="left" buttonClassName="w-full px-2 py-1.5 font-semibold tracking-tight" button={<><span className="min-w-0 flex-1 truncate text-left">{name}</span><Icon name="down" className="size-3.5" /></>}>
-      {where.viewer.orgs.map((o) => (
-        <MenuLink key={o.id} to={to.org(o.id)} aria-current={o.id === where.org ? "true" : undefined}>
-          <span className="min-w-0 flex-1 truncate">{o.name}</span>
-          {o.id === where.org ? <Icon name="check" className="size-3.5" /> : null}
-        </MenuLink>
-      ))}
+    <MenuLink to={closed ? href("/account/closed", {}, { org: org.id }) : to.org(org.id)} aria-current={current ? "true" : undefined}>
+      <span className="min-w-0 flex-1 truncate">{org.name}</span>
+      {current ? <Icon name="check" className="size-3.5" /> : null}
+      {closed ? <span className="text-xs">Closed · {Math.max(0, 30 - state.daysDeleted)} days left</span> : null}
+      {closed && state.role === "Owner" && !state.suspended && state.daysDeleted < 30 ? <span>Restore</span> : null}
+    </MenuLink>
+  )
+}
+
+function OrgSwitcher({ where }: { readonly where: Where }) {
+  const [open, setOpen] = useState(false)
+  const name = where.viewer.orgs.find((o) => o.id === where.org)?.name || where.orgFrame?.name || ""
+  return (
+    <Menu label={`${name}, switch organization`} side="left" onOpenChange={setOpen} buttonClassName="w-full px-2 py-1.5 font-semibold tracking-tight" button={<><span className="min-w-0 flex-1 truncate text-left">{name}</span><Icon name="down" className="size-3.5" /></>}>
+      {where.viewer.orgs.map((org) => <OrgChoice key={org.id} where={where} org={org} open={open} />)}
     </Menu>
   )
 }

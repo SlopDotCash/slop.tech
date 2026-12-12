@@ -5,6 +5,7 @@ import { Session, SignInRefused, type Viewer } from "./session.vibe"
 
 const noSession = Layer.succeed(Session, {
   viewer: Stream.concat(Stream.make<[Viewer | undefined]>(undefined), Stream.never),
+  refreshViewer: () => succeed(undefined),
   signIn: () => Effect.fail(new SignInRefused({ reason: "Sign-in is not open yet" })),
   signOut: () => Effect.void,
   askOf: () => succeed({ kind: "unknown" } as const),

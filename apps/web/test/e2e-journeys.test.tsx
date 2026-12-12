@@ -24,6 +24,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 type Role = "Owner" | "Admin" | "Developer" | "Billing"
 
 interface LoopbackOptions {
+  readonly anotherWorkspace?: boolean
   readonly role?: Role
   readonly staff?: boolean
   readonly signedIn?: boolean
@@ -36,6 +37,7 @@ interface LoopbackOptions {
   readonly publishRelease?: boolean
   readonly failCreateProject?: string
   readonly failCreateOrg?: string
+  readonly interruptAcceptance?: boolean
 }
 
 interface ToolRecord {
@@ -106,6 +108,19 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const staff = options.staff ?? true
   let signedIn = options.signedIn ?? true
   let organization = options.firstOrg === undefined ? { id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" } : undefined
+  const organizationId = organization?.id ?? "tidewater"
+  let replacement: typeof organization
+  const joinedOrg = { id: ids.make("OrgId"), slug: "harbor-group", name: "Harbor Group" }
+  const expiresAt = new Date(Date.now() + 5 * 86_400_000).toISOString()
+  const received = {
+    id: "inv-99", email: "mara@tidewater.example", organizationId: joinedOrg.id, organizationName: joinedOrg.name,
+    inviterEmail: "sam@harbor.example", role: "developer", status: "pending", expiresAt,
+  }
+  const members = [
+    { id: "m-1", organizationId, userId: "mara", role: role.toLowerCase(), user: { id: "mara", name: "Mara Okafor", email: received.email } },
+    { id: "m-2", organizationId, userId: "devon", role: "developer", user: { id: "devon", name: "Devon Brooks", email: "devon@tidewater.example" } },
+  ]
+  const invitations: Array<{ id: string; organizationId: string; email: string; role: string; status: string; expiresAt: string }> = []
   let hasPasskey = options.needsPasskey !== true
   const toolCalls: Array<ToolRecord> = []
   const pending = new Set(["HBRK4472", "KQ7M2298"])
@@ -144,6 +159,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   ]
   const deletedProjects: Array<{ id: string; name: string; daysLeft: number }> = [{ id: ids.make("ProjectId"), name: "Old Landing", daysLeft: 18 }]
   const deletionAsk = ids.make("AskId")
+  const closeAsk = ids.make("AskId")
+  let closeIdem: ToolRecord["idem"]
+  let closeApproved = false
+  let unconfirmedRestore = false
   let deletionIdem: ToolRecord["idem"]
   let deletionApproved = false
   let rejectNextRestore = false
@@ -172,10 +191,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     cashSpent: 3200, markupSpent: 700, paidFor: 3, planCharged: 7500, buildsPaused: false,
     projectCap: 6543, projectSpent: 347, dormantClosed: false,
   }
+  const active = { phase: "Active", suspended: false, daysDeleted: 0 }
+  const joinedIdentity = { name: joinedOrg.name, role: "Developer", ...active }
   const scenes: Record<string, unknown> = {
-    "org:tidewater/identity/mara": { name: "Tidewater Studio", role },
+    "org:tidewater/identity/mara": { name: "Tidewater Studio", role, ...active },
+    ...(options.anotherWorkspace ? { [`org:${joinedOrg.id}/identity/mara`]: joinedIdentity } : {}),
     ...(options.checkoutOrg === undefined ? {} : {
-      [`org:${options.checkoutOrg}/identity/mara`]: { name: "Tidewater Studio", role },
+      [`org:${options.checkoutOrg}/identity/mara`]: { name: "Tidewater Studio", role, ...active },
       [`org:${options.checkoutOrg}/billing/`]: wallet,
       [`project:${options.checkoutOrg}/${domainProject}/projects/${domainProject}`]: {
         phase: "Active", name: "", provisioned: 4, mirrored: false, running: 0, waiting: 0,
@@ -199,17 +221,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         { month: "November", totalCents: 3800, providerCents: 3100, status: "Paid" },
       ],
     },
-    "org:tidewater/identity/team": {
-      closed: false,
-      members: [
-        { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example", role },
-        { id: "devon", name: "Devon Brooks", email: "devon@tidewater.example", role: "Developer" },
-        { id: "sam", name: "sam@tidewater.example", email: "sam@tidewater.example", role: "Billing", pending: true, expiresDays: 5 },
-      ],
-      activity: [
-        { id: "a1", what: "Deployed v12 of Harbor Booking", by: "Mara Okafor", channel: "Browser", kind: "shipping", minutesAgo: 15 },
-      ],
-    },
+    [`org:${organizationId}/identity/`]: active,
     "project:tidewater/harbor/hosting/": { pushed: 1, production: 0, paused: false, stopped: false },
     "thread:tidewater/harbor/t1/chat/": {
       autoMerge: false,
@@ -363,7 +375,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       approvals: { passkeyFor: ["Production deploys", "Desktop releases", "Deletions", "Secret changes"], spendThresholdCents: 500, everythingElse: "any" },
       theme: "system",
     },
-    "org:tidewater/keys/staff": {
+    [`org:${options.anotherWorkspace ? joinedOrg.id : organizationId}/keys/staff`]: {
       month: "December",
       tenants: [
         { id: "profitable", name: "Anchor Labs", plan: "Builder", builders: 4, revenueCents: 18000, costCents: 6000, containers: 2, suspended: false },
@@ -422,21 +434,30 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           : { id: "mara", name: "mara.okafor@tidewater.example", email: "mara.okafor@tidewater.example", staff }
         return writeJson(req, res, 200, { user })
       }
+      if (path.startsWith("/auth/organization/") && req.headers["x-slop-person"] !== "mara") {
+        return writeJson(req, res, 403, { code: "ACCOUNT_CHANGED" })
+      }
       if (path === "/auth/organization/list") {
         if (!signedIn) return writeJson(req, res, 401, [])
-        return writeJson(req, res, 200, organization === undefined ? [] : [organization])
+        const orgs = organization === undefined ? [] : [organization]
+        if (replacement) orgs.push(replacement)
+        if (options.anotherWorkspace) orgs.unshift(joinedOrg)
+        if (received.status === "accepted") orgs.push(joinedOrg)
+        return writeJson(req, res, 200, orgs)
       }
-      if (path === "/auth/organization/create" && options.firstOrg !== undefined) {
+      if (path === "/auth/organization/create") {
         const { name, slug } = await readJsonBody(req)
         if (options.failCreateOrg !== undefined) {
           return writeJson(req, res, 400, { message: options.failCreateOrg })
         }
-        if (!signedIn || typeof name !== "string" || typeof slug !== "string" || organization !== undefined) {
+        if (!signedIn || typeof name !== "string" || typeof slug !== "string" || replacement || organization?.slug === slug) {
           return writeJson(req, res, 400, { error: "Could not create the organization." })
         }
-        organization = { id: options.firstOrg, slug, name }
-        scenes[`org:${organization.id}/identity/mara`] = { name, role: "Owner" }
-        scenes[`org:${organization.id}/billing/`] = { spent: 0, cap: 20000, balance: 0 }
+        const created = { id: options.firstOrg ?? ids.make("OrgId"), slug, name }
+        if (organization) replacement = created
+        else organization = created
+        scenes[`org:${created.id}/identity/mara`] = { name, role: "Owner", ...active }
+        scenes[`org:${created.id}/billing/`] = { spent: 0, cap: 20000, balance: 0 }
         return writeJson(req, res, 503, { error: "Try again." })
       }
       if (path === "/auth/sign-in/magic-link") {
@@ -479,6 +500,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           }
           if (ask === releaseAsk && releaseIdem !== undefined && releaseStatus === "requested") assertedRelease = true
           else if (ask === deletionAsk && deletionIdem !== undefined) deletionApproved = true
+          else if (ask === closeAsk && closeIdem !== undefined) closeApproved = true
           else if (ask === checkoutAsk && checkoutIdem !== undefined) approvedCheckout = true
           else return writeJson(req, res, 403, { error: "no approval" })
         }
@@ -530,8 +552,64 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         }
         return writeJson(req, res, 200, { success: true })
       }
-      if (path === "/auth/organization/accept-invitation") {
-        return writeJson(req, res, 200, { organization: { slug: "tidewater", name: "Tidewater Studio" } })
+      if (signedIn && path === "/auth/organization/get-invitation" && url.searchParams.get("id") === received.id) {
+        return writeJson(req, res, 200, received)
+      }
+      if (signedIn && path === "/auth/organization/accept-invitation" && req.method === "POST") {
+        const body = await readJsonBody(req)
+        if (body.invitationId !== received.id || received.status !== "pending") return writeJson(req, res, 400, {})
+        received.status = "accepted"
+        scenes[`org:${joinedOrg.id}/identity/mara`] = joinedIdentity
+        if (options.interruptAcceptance) return writeJson(req, res, 500, { message: "Response interrupted after acceptance." })
+        const member = { id: "m-3", userId: "mara", organizationId: joinedOrg.id, role: received.role }
+        return writeJson(req, res, 200, { invitation: received, member })
+      }
+      if (signedIn && path === "/auth/organization/leave" && req.method === "POST") {
+        const body = await readJsonBody(req)
+        if (received.status === "accepted" && body.organizationId === joinedOrg.id) {
+          received.status = "left"
+          return writeJson(req, res, 503, { message: "Response interrupted after leaving." })
+        }
+        if (!organization || body.organizationId !== organizationId) return writeJson(req, res, 400, {})
+        if (role === "Owner") return writeJson(req, res, 400, { code: "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER" })
+        organization = undefined
+        return writeJson(req, res, 200, members[0])
+      }
+      if (signedIn && url.searchParams.get("organizationId") === organizationId) {
+        if (path === "/auth/organization/list-members") {
+          const offset = Number(url.searchParams.get("offset"))
+          return writeJson(req, res, 200, { members: members.slice(offset, offset + 1), total: members.length })
+        }
+        if (path === "/auth/organization/list-invitations") return writeJson(req, res, 200, invitations)
+      }
+      if (signedIn && path.startsWith("/auth/organization/") && req.method === "POST" && organization && role === "Owner") {
+        const body = await readJsonBody(req)
+        if (path === "/auth/organization/cancel-invitation") {
+          const invitation = invitations.find((item) => item.id === body.invitationId)
+          if (!invitation) return writeJson(req, res, 404, {})
+          invitation.status = "canceled"
+          return writeJson(req, res, 200, invitation)
+        }
+        if (body.organizationId !== organizationId) return writeJson(req, res, 400, {})
+        if (path === "/auth/organization/invite-member" && typeof body.email === "string" && body.role === "developer") {
+          const invitation = { id: "inv-56", organizationId, email: body.email, role: body.role, status: "pending", expiresAt }
+          invitations.push(invitation)
+          return writeJson(req, res, 200, invitation)
+        }
+        if (path === "/auth/organization/update" && body.data && typeof body.data === "object" && "name" in body.data && typeof body.data.name === "string") {
+          organization.name = body.data.name
+          return writeJson(req, res, 200, organization)
+        }
+        if (path === "/auth/organization/update-member-role" && body.memberId === "m-2" && body.role === "billing") {
+          const target = members.find((item) => item.id === body.memberId)
+          if (!target) return writeJson(req, res, 404, {})
+          target.role = body.role
+          return writeJson(req, res, 503, { message: "The team update was interrupted." })
+        }
+        if (path === "/auth/organization/remove-member" && body.memberIdOrEmail === "m-2") {
+          return writeJson(req, res, 200, { member: members.pop() })
+        }
+        return writeJson(req, res, 400, {})
       }
 
       if (path === "/api/v1/lists/deleted") {
@@ -545,7 +623,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
         if (options.projectListReady) await options.projectListReady
-        return writeJson(req, res, 200, { kind: "projects", org: orgParam, items: projects, limit: 50, offset: 0 })
+        const items = orgParam === joinedOrg.id ? [{ id: domainProject, name: "Marina scheduling", running: 0, waiting: 0 }] : projects
+        return writeJson(req, res, 200, { kind: "projects", org: orgParam, items, limit: 50, offset: 0 })
       }
       if (path === "/api/v1/lists/waiting") {
         if (!signedIn || role === "Billing") return writeJson(req, res, 403, { error: "forbidden" })
@@ -557,6 +636,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
         return writeJson(req, res, 200, { kind: "running", org: orgParam, items: runningRows, limit: 50, offset: 0 })
+      }
+      if (path === "/api/v1/lists/activity" && url.searchParams.get("org") === organizationId) {
+        return writeJson(req, res, 200, { kind: "activity", org: organizationId, items: [
+          { org_id: organizationId, project_id: domainProject, event_id: "a1", actor: "mara", event_kind: "approvals_approve",
+            summary: "Deployed v12 of Harbor Booking", occurred_at: 1_750_000_000_000, data: { private: true } },
+        ] })
       }
       if (path === "/api/v1/lists/sections") {
         const orgParam = url.searchParams.get("org")
@@ -581,7 +666,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         })
         res.flushHeaders()
         const list = (sub === `list:${organization?.id}:deleted` && !denyDeletedList && (role === "Owner" || role === "Admin"))
+          || (sub === `list:${organization?.id}:activity` && (role === "Owner" || role === "Admin"))
           || (sub === `list:${organization?.id}:projects` && role !== "Billing")
+          || (sub === `list:${joinedOrg.id}:projects` && (options.anotherWorkspace || received.status === "accepted"))
         if (!list && !Object.hasOwn(scenes, sub)) {
           res.end(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
           return
@@ -604,6 +691,30 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const ask = req.headers["x-vibecloud-ask"]
         toolCalls.push({ tool, input: body, idem, ask })
 
+        if (tool === "identity_exportRecord" && body.org === organizationId) {
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { recordExports: 1 } })
+        }
+        if ((tool === "identity_closeOrganization" || tool === "identity_restore") && body.org === organizationId && role === "Owner") {
+          const closing = tool === "identity_closeOrganization"
+          if (closing && !ask) {
+            closeIdem = idem
+            const url = `/approve/${closeAsk}?cell=${encodeURIComponent(`org:${organizationId}`)}`
+            return writeJson(req, res, 403, { kind: "refused", why: { kind: "NeedsBrowser", url } })
+          }
+          if (closing && (!closeApproved || ask !== closeAsk || !idem || closeIdem !== idem)) {
+            return writeJson(req, res, 403, { kind: "refused", why: { kind: "NotPermitted", needs: "Passkey" } })
+          }
+          if (!closing && unconfirmedRestore) {
+            unconfirmedRestore = false
+            return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { ok: true } })
+          }
+          closeApproved = false
+          unconfirmedRestore = closing
+          const value = { phase: closing ? "Deleted" : "Active", suspended: false, daysDeleted: 0 }
+          publish(`org:${organizationId}/identity/`, value)
+          publish(`org:${organizationId}/identity/mara`, { ...value, name: organization?.name, role })
+          return writeJson(req, res, 200, { kind: "done", seq, value })
+        }
         if (tool === "builds_readTarget") {
           const { org, project, key, target } = body
           if (typeof org !== "string" || typeof project !== "string" || typeof key !== "string" || typeof target !== "string") {
@@ -873,11 +984,19 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     decisions,
     invalidateCallback: () => { invalidCallback = true },
     signInReturns,
+    joinedOrg,
     checkoutUrl,
     domainOrder: () => domainOrder,
     domainProject,
     deletionAsk,
     interruptRestore: () => { rejectNextRestore = true },
+    removeMembership: (id: string) => {
+      if (id === organizationId) organization = undefined
+      else if (id === joinedOrg.id) received.status = "removed"
+      const sub = `org:${id}/identity/mara`
+      delete scenes[sub]
+      for (const watcher of watchers.get(sub) ?? []) watcher.end(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
+    },
     revokeTrash: () => {
       denyDeletedList = true
       const sub = `list:${options.checkoutOrg}:deleted`
@@ -996,9 +1115,9 @@ const setSelect = (el: HTMLSelectElement, value: string) => {
   })
 }
 
-const clickButton = async (label: string) => {
+const clickButton = async (label: string, scope: ParentNode = document) => {
   const el = await vi.waitFor(() => {
-    const button = [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.trim() === label)
+    const button = [...scope.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.trim() === label)
     if (!button) assert.fail(`no button "${label}"`)
     assert.isFalse(button.disabled, `button "${label}" is disabled`)
     return button
@@ -1210,8 +1329,8 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const firstThread = setup.srv.toolCalls.find((c) => c.tool === "chat_startThread")
   assert.strictEqual(firstThread?.input.thread, `thr_${firstProjectId.slice(4)}`)
   await setup.lands(`/${org}/${firstProjectId}/chat`)
-  await vi.waitFor(() => assert.exists(document.querySelector(`a[href="/${org}/billing"]`)))
   await setup.shows("Booking deposits")
+  assert.exists(document.querySelector(`a[href="/${org}/billing"]`))
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Merge")))
   const ready = publishCheckedReview(setup.srv, org, firstProjectId, "Booking deposits")
   await setup.shows("Preview ready")
@@ -1790,10 +1909,10 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.isFalse(next.form?.querySelector("button")?.disabled)
     assert.strictEqual(reservations().length, 2)
 
-    act(() => checkout.srv.publish(`org:${org}/identity/mara`, { name: "Tidewater Studio", role: "Admin" }))
+    act(() => checkout.srv.publish(`org:${org}/identity/mara`, { name: "Tidewater Studio", role: "Admin", phase: "Active", suspended: false, daysDeleted: 0 }))
     update(funded, pilot)
     await vi.waitFor(() => assert.isNull(document.querySelector("#domain-search")))
-    act(() => checkout.srv.publish(`org:${org}/identity/mara`, { name: "Tidewater Studio", role: "Billing" }))
+    act(() => checkout.srv.publish(`org:${org}/identity/mara`, { name: "Tidewater Studio", role: "Billing", phase: "Active", suspended: false, daysDeleted: 0 }))
     await checkout.shows("Live purchase")
     const liveSearch = document.querySelector<HTMLInputElement>("#domain-search") ?? assert.fail("no pilot search")
     setInput(liveSearch, "slop-test.new")
@@ -1924,7 +2043,7 @@ it(`Journey 9 — A deal key: redeem VC-LAUNCH-0050 over loopback HTTP and see l
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore project, #closed org recovery, and ?invite= acceptance (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Work as a team")`, async () => {
+it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore project, #closed org recovery, ?invite= acceptance and revocation (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely")`, async () => {
   const projectList = Promise.withResolvers<void>()
   const page = await mountLoopback("/tidewater/harbor/settings/code", { projectListReady: projectList.promise })
   try {
@@ -1939,6 +2058,8 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   await page.shows("Fieldnotes")
   assert.include(page.text(), "harbor-export.tar.gz")
 
+  page.srv.publish("org:tidewater/identity/", { phase: "Deleted", suspended: false, daysDeleted: 1 })
+  page.srv.publish("org:tidewater/identity/mara", { name: "Tidewater Studio", role: "Owner", phase: "Deleted", suspended: false, daysDeleted: 1 })
   act(() => navigate("/#closed"))
   await page.shows("Your organizations are closed")
   await clickButton("Restore organization")
@@ -1947,9 +2068,66 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
 
   act(() => navigate("/signin?invite=inv-99"))
   await page.shows("Accept invitation")
+  await page.shows("Harbor Group")
   await clickButton("Accept invite")
+  await page.lands(`/${page.srv.joinedOrg.id}`)
+  await page.shows("Marina scheduling")
+  assert.notInclude(page.text(), "Harbor Booking")
+  act(() => navigate("/account"))
+  const leaveOrg = async (name: string) => {
+    const button = await vi.waitFor(() => document.querySelector<HTMLButtonElement>(`button[aria-label="Leave ${name}"]`) ?? assert.fail("No leave button"))
+    act(() => button.click())
+    await clickButton("Leave organization")
+  }
+  await leaveOrg("Harbor Group")
   await page.lands("/tidewater")
+  act(() => navigate("/account"))
+  await leaveOrg("Tidewater Studio")
+  await page.shows("Make another member an Owner before you leave.")
+  assert.isNull(document.querySelector('button[aria-label="Leave Harbor Group"]'))
+  assert.strictEqual(page.here(), "/account")
   await page.close()
+
+  const billing = await mountLoopback("/account", { role: "Billing", checkoutOrg: ids.make("OrgId") })
+  await leaveOrg("Tidewater Studio")
+  await billing.lands("/signin?mode=in")
+  await billing.shows("Sign in with passkey")
+  act(() => navigate("/account"))
+  await billing.shows("Sign in with passkey")
+  assert.isNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]'))
+  await billing.close()
+
+  const invitation = "/signin?invite=inv-99"
+  const guest = await mountLoopback(invitation, { signedIn: false, interruptAcceptance: true })
+  const email = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
+  setInput(email, "mara@tidewater.example")
+  await clickButton("Email me a link")
+  await clickButton("Back")
+  await clickButton("Google")
+  await guest.shows("Harbor Group")
+  assert.deepStrictEqual(guest.srv.signInReturns, [invitation, invitation])
+  assert.strictEqual(guest.here(), invitation)
+  await clickButton("Sign out")
+  await clickButton("Sign in with passkey")
+  await guest.shows("Harbor Group")
+  assert.strictEqual(guest.here(), invitation)
+  await clickButton("Accept invite")
+  await guest.shows("Your account already has access to")
+  assert.strictEqual(guest.here(), invitation)
+  await clickButton("Open Harbor Group")
+  await guest.lands(`/${guest.srv.joinedOrg.id}`)
+  await guest.shows("Marina scheduling")
+  act(() => navigate("/tidewater"))
+  await guest.shows("Harbor Booking")
+  guest.srv.removeMembership("tidewater")
+  await clickButton("Your projects")
+  await guest.lands(`/${guest.srv.joinedOrg.id}?missing=org`)
+  await guest.shows("Marina scheduling")
+  assert.notInclude(guest.text(), "Harbor Booking")
+  guest.srv.removeMembership(guest.srv.joinedOrg.id)
+  await guest.shows("Name your organization")
+  assert.notInclude(guest.text(), "Marina scheduling")
+  await guest.close()
 
   const org = ids.make("OrgId")
   const owner = await mountLoopback(`/${org}`, { checkoutOrg: org, needsPasskey: true })
@@ -2146,8 +2324,9 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only support view, suspend, deal key issue, orphan cleanup, and team activity export (spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"; spec/identity/index.md, "Story: Work as a team")`, async () => {
-  const page = await mountLoopback("/staff/organizations", { staff: true })
+it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only support view, suspend, deal key issue, orphan cleanup, team activity export and passkey closure (spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization")`, async () => {
+  const teamOrg = ids.make("OrgId")
+  const page = await mountLoopback("/staff/organizations", { staff: true, checkoutOrg: teamOrg, anotherWorkspace: true })
   await page.shows("Trial Heavy")
   const rows = [...document.querySelectorAll("tbody tr")].map((tr) => tr.textContent ?? "")
   assert.include(rows[0] ?? "", "Trial Heavy")
@@ -2173,9 +2352,91 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
 
   act(() => navigate("/tidewater/team"))
   await page.shows("Mara Okafor")
+  await page.shows("Devon Brooks")
+  const members = () => document.querySelector('table[aria-label="Organization members"]')?.textContent ?? assert.fail("Team has not loaded")
+  const dialog = () => document.querySelector('[role="dialog"]') ?? assert.fail("Expected confirmation")
+  await clickButton("Invite member")
+  setInput(document.querySelector<HTMLInputElement>("#invite-email") ?? assert.fail("no invite email"), "avery@tidewater.example")
+  await clickButton("Send invite")
+  await vi.waitFor(() => assert.include(members(), "avery@tidewater.example"))
+  await clickButton("Cancel invite")
+  await clickButton("Cancel invite", dialog())
+  await vi.waitFor(() => assert.notInclude(members(), "avery@tidewater.example"))
+  const rolePicker = () => document.querySelector<HTMLSelectElement>('[aria-label="Role for Devon Brooks"]') ?? assert.fail("no member role selector")
+  setSelect(rolePicker(), "Billing")
+  await page.shows("The team update was interrupted.")
+  await vi.waitFor(() => assert.strictEqual(rolePicker().value, "Billing"))
+  await clickButton("Remove")
+  await clickButton("Remove", dialog())
+  await vi.waitFor(() => assert.notInclude(members(), "devon@tidewater.example"))
+  await clickButton("Rename organization")
+  setInput(document.querySelector<HTMLInputElement>("#org-name-input") ?? assert.fail("no organization name"), "Tidewater Labs")
+  await clickButton("Save name")
+  await vi.waitFor(() => assert.isNotNull(document.querySelector('[aria-label="Tidewater Labs, switch organization"]')))
+  act(() => navigate(`/${teamOrg}/team`))
+  await vi.waitFor(() => assert.isTrue(members().includes("mara@tidewater.example") && !members().includes("devon@tidewater.example")))
   await clickButton("Activity")
   await page.shows("Deployed v12 of Harbor Booking")
   await clickButton("Export activity")
   await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "identity_exportRecord")))
+  const exportLink = await vi.waitFor(() => document.querySelector<HTMLAnchorElement>("a[download]") ?? assert.fail("Expected a downloadable activity record"))
+  assert.deepStrictEqual(JSON.parse(decodeURIComponent(exportLink.href.split(",")[1] ?? "")), [{
+    event_id: "a1", event_kind: "approvals_approve", actor: "mara", project_id: page.srv.domainProject,
+    summary: "Deployed v12 of Harbor Booking", occurred_at: new Date(1_750_000_000_000).toISOString(),
+  }])
+  await clickButton("Members")
+  await clickButton("Close organization")
+  const confirmation = () => dialog().querySelector<HTMLInputElement>("input") ?? assert.fail("No organization name confirmation")
+  setInput(confirmation(), "Tidewater Studio")
+  const advance = [...dialog().querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Continue to passkey")
+  assert.isTrue(advance?.disabled)
+  setInput(confirmation(), "Tidewater Labs")
+  await clickButton("Continue to passkey")
+  await clickButton("Close with passkey")
+  await page.lands(`/${page.srv.joinedOrg.id}`)
+  await page.shows("Marina scheduling")
+  act(() => navigate(`/${teamOrg}/team`))
+  await page.shows("Closed · 30 days left")
+  assert.notInclude(page.text(), "Invite member")
+  act(() => navigate(`/account/closed?org=${teamOrg}`))
+  await page.lands(`/account/closed?org=${teamOrg}`)
+  await clickButton("Restore organization")
+  await page.shows("Could not confirm restoration of Tidewater Labs")
+  assert.strictEqual(page.here(), `/account/closed?org=${teamOrg}`)
+  await clickButton("Restore organization")
+  await page.lands(`/${teamOrg}`)
+  assert.deepStrictEqual(page.srv.toolCalls.filter((c) => c.tool === "identity_restore").map((c) => c.input), [{ org: teamOrg }, { org: teamOrg }])
+  page.srv.publish(`org:${page.srv.joinedOrg.id}/identity/mara`, { name: page.srv.joinedOrg.name, role: "Developer", phase: "Deleted", daysDeleted: 4, suspended: false })
+  act(() => navigate("/account/closed"))
+  await page.shows("Closed · 26 days left")
+  await page.shows("Open Tidewater Labs")
+  assert.notInclude(page.text(), "Your organizations are closed")
+  act(() => navigate("/signin?mode=in"))
+  await page.lands(`/${teamOrg}`)
+  act(() => navigate(`/${page.srv.joinedOrg.id}`))
+  await page.shows("Closed · 26 days left")
+  assert.notInclude(page.text(), "Restore organization")
   await page.close()
+
+  const single = ids.make("OrgId")
+  const last = await mountLoopback(`/${single}/team`, { checkoutOrg: single })
+  await clickButton("Close organization")
+  setInput(confirmation(), "Tidewater Studio")
+  await clickButton("Continue to passkey")
+  await clickButton("Close with passkey")
+  await last.lands("/signin?mode=in")
+  await clickButton("Sign in with passkey")
+  await last.lands("/account/closed")
+  await last.shows("Restore organization")
+  act(() => navigate("/"))
+  await last.shows("Your organizations are closed")
+  clickLink("Start a new organization")
+  await last.shows("Name your organization")
+  setInput(document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("Missing name field"), "New Dock")
+  await clickButton("Continue")
+  await last.shows("Start your first project")
+  await last.shows("New Dock")
+  const workspace = document.querySelector<HTMLAnchorElement>('a[href^="/org_"]') ?? assert.fail("Missing workspace link")
+  assert.notStrictEqual(workspace.getAttribute("href"), `/${single}`)
+  await last.close()
 }, journeyTimeout)

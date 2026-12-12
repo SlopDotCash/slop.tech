@@ -39,7 +39,7 @@ export const routes = {
   "/:org/agents": { place: "agents", shell: "org", who: "person", title: "Agents", watches: ["person › agents"] },
   "/:org/billing": { place: "billing", shell: "org", who: "person", title: "Billing", watches: ["org › billing, keys"] },
   "/:org/team/:section?": { place: "team", shell: "org", who: "person", title: "Team", watches: ["org › identity"] },
-  "/account/closed": { place: "closed", shell: "bare", who: "person", title: "Your organizations are closed", watches: [] },
+  "/account/closed": { place: "closed", shell: "bare", who: "person", title: "Your organizations", watches: [] },
   "/account/:section?": { place: "account", shell: "person", who: "person", title: "Your account", watches: ["org › approvals"] },
   "/staff/:section?": { place: "staff", shell: "person", who: "person", title: "Staff console", watches: ["org › keys", "D1 margins, sweeps"] },
 } as const satisfies Partial<Record<RoutePattern, RouteDef>>

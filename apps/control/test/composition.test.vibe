@@ -204,7 +204,13 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       assert.strictEqual(unmatchedEmits.length, 0, `unmatched emits: ${unmatchedEmits.join(", ")}`)
       assert.strictEqual(unmatchedAccepts.length, 0, `unmatched accepts: ${unmatchedAccepts.join(", ")}`)
       assert.strictEqual(mismatchedEndpoints.length, 0, `mismatched wire endpoints: ${mismatchedEndpoints.join(", ")}`)
-      assert.strictEqual(emitMap.size, 80, `expected 80 matched wire pairs, got ${emitMap.size}`)
+      assert.strictEqual(emitMap.size, 79, `expected 79 matched wire pairs, got ${emitMap.size}`)
+      const snapshots = areas.flatMap((area) => area.listens.filter((listener) => listener.snapshotRevision)
+        .map((listener) => [area.name, listener.type] as const))
+      assert.deepStrictEqual(snapshots.sort(([a], [b]) => a.localeCompare(b)), [
+        ["billing", "billing.rosterConfirmed"], ["identity", "identity.membershipConfirmed"],
+      ])
+      assert.isFalse(emitMap.has("identitySeatsToBilling"))
       assert.strictEqual(duplicateVendors.length, 0, `duplicate webhook vendors: ${JSON.stringify(duplicateVendors)}`)
       assert.strictEqual(providerLayers.length, 16)
       for (const kind of domainCellKinds) {

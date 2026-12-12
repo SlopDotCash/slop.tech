@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
 import { assert, it } from "@effect/vitest"
-import { artifactsRepoName, ids } from "@vc/kit"
+import { artifactsRepoName, builderPerson, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -11,6 +11,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_TOTAL_ATTACHMENT_BYTES,
   chat,
+  chatWithAdmission,
   classifyAttachment,
   makeChatProviders,
   validateAttachmentBatch,
@@ -103,12 +104,15 @@ function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, 
 it.live(`Talk to one chat per project: mode switching, thread start triggers coordinator LLM job via endpoints.llm, steering, and discard (${storyChat}; ${storyWires})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([chat], { secrets: buildSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
     try createRepo(endpoints.artifacts, org, project)
     const acting = memberOf(org)
+    const person = builderPerson(acting)
+    const admitted = chatWithAdmission((_cell, _operation, requester) =>
+      Effect.succeed(requester && requester === person ? "ready" as const : "membership" as const))
+    const cells = try inCells([admitted], { secrets: buildSecrets })
     const transport = cells.transport(acting)
     const base = { org, project, thread }
 
@@ -136,6 +140,27 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
 
     const discarded = try done<ThreadSnapshot>(try transport.tool("chat_discard", base, ids.make("IdemKey")), "discard")
     try same(discarded.group, "Done")
+
+    const followUp = { org, project, thread: ids.make("ThreadId") }
+    const ref: CellRef = { kind: "thread", ...followUp }
+    const key = followUp.thread as unknown as InstanceKey
+    try scriptReplies(endpoints.llm, { kind: "text", text: "Draft plan" }, { kind: "text", text: "Revised plan" })
+    try done<ThreadSnapshot>(try transport.tool("chat_startThread", { ...followUp, mode: "Plan", prompt: "Plan the weekly menu" }, ids.make("IdemKey")), "start a plan")
+    const answer = (seq: number, requester?: string) => effect {
+      const signal = wireSignal({ kind: "org", org }, ref, key, "approvalsAnswerChat", { thread: ref.thread, person: requester }, seq)
+      try (try cells.at(ref)).command({ kind: "signal", signal })
+      try cells.crash(ref)
+      try cells.at(ref)
+      try cells.deliverAll()
+      const snap = try done<ThreadSnapshot>(try transport.tool("chat_readThread", followUp, ids.make("IdemKey")), "read answered plan")
+      return snap.buildState.phase
+    }
+    try same(try answer(1), "failed")
+    try same(try answer(2, ids.make("PersonId")), "failed")
+    try same(try answer(3, person), "waiting")
+    const afterAnswers = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const log = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(afterAnswers.json)
+    try same(log.messages.length, recorded.length + 2)
   }
 })
 
@@ -552,16 +577,36 @@ export default function App({ state }: AppProps) {
   }
 })
 
-it.live(`Decide what waits on me: Plan mode asks for confirmation before building, and terminal LLM errors surface cleanly as Waiting instead of hanging in Working (${storyChat}; ${storyDecide})`, () => effect {
-  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
-    const { endpoints } = try Twins
-    const cells = try inCells([chat], { secrets: buildSecrets })
-    const org = ids.make("OrgId")
-    const project = ids.make("ProjectId")
-    const repo = try createRepo(endpoints.artifacts, org, project)
-    const acting = memberOf(org)
-    const transport = cells.transport(acting)
+effect function chatWorkspace() {
+  const { endpoints } = try Twins
+  const cells = try inCells([chat], { secrets: buildSecrets })
+  const org = ids.make("OrgId")
+  const project = ids.make("ProjectId")
+  const repo = try createRepo(endpoints.artifacts, org, project)
+  const acting = memberOf(org)
+  const transport = cells.transport(acting)
+  const twinOrigin = endpoints.llm.replace(/\/llm$/, "")
+  const sandboxes = `${endpoints.boat}/sandboxes`
+  const headers = { authorization: `Bearer ${buildSecrets.BOAT_API_KEY}` }
+  effect function boatFault(method: string, path: string, status: number, body?: unknown) {
+    const result = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
+      body: { method, path: `/boat/sandboxes${path}`, status, count: 1, body },
+    }))
+    try same(result.status, 200)
+  }
+  effect function editors() {
+    const response = try Effect.tryPromise(() => sendHttp("GET", sandboxes, { headers }))
+    const inventory = try Schema.decodeUnknownEffect(Schema.Struct({
+      sandboxes: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, name: Schema.NonEmptyString })),
+    }))(response.json)
+    return inventory.sandboxes
+  }
+  return { endpoints, cells, org, project, repo, transport, twinOrigin, sandboxes, headers, boatFault, editors }
+}
 
+it.live(`Decide what waits on me: Plan mode waits for confirmation and a rejected merge can resume safely (${storyChat}; ${storyDecide})`, () => effect {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
+    const { endpoints, cells, org, project, repo, transport, boatFault, editors } = try chatWorkspace()
     try scriptReplies(endpoints.llm,
       { kind: "text", text: "Track a daily goal and mark each completion. Shall I build it?" },
       appReply("Habit tracker"),
@@ -582,22 +627,6 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
     try same(planned.buildState.phase, "waiting")
     try check(planned.messages.some((m) => m.role === "assistant" && m.kind === "question"), "plan mode posts assistant question turn")
 
-    const twinOrigin = endpoints.llm.replace(/\/llm$/, "")
-    const sandboxes = `${endpoints.boat}/sandboxes`
-    const headers = { authorization: `Bearer ${buildSecrets.BOAT_API_KEY}` }
-    effect function boatFault(method: string, path: string, status: number, body?: unknown) {
-      const result = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
-        body: { method, path: `/boat/sandboxes${path}`, status, count: 1, body },
-      }))
-      try same(result.status, 200)
-    }
-    effect function editors() {
-      const response = try Effect.tryPromise(() => sendHttp("GET", sandboxes, { headers }))
-      const inventory = try Schema.decodeUnknownEffect(Schema.Struct({
-        sandboxes: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, name: Schema.NonEmptyString })),
-      }))(response.json)
-      return inventory.sandboxes
-    }
     try boatFault("POST", "", 409, { code: "idempotency_in_progress" })
     try done<ThreadSnapshot>(try transport.tool("chat_setMode", { ...planBase, mode: "Build" }, ids.make("IdemKey")), "switch to Build mode")
     try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...planBase, answer: "Looks good, build it" }, ids.make("IdemKey")), "answer plan confirmation")
@@ -611,6 +640,47 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
     if (!editor) throw new UnexpectedReply({ label: "plan editor is live" })
     try same(editor.id, builtFromPlan.buildState.sandboxId)
 
+    const rejected = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes: 1 } }))
+    try same(rejected.status, 200)
+    try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "merge during rejected push")
+    try cells.deliverAll()
+    const unmerged = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after rejected merge")
+    try same(unmerged.buildState.phase, "failed")
+    try same([unmerged.state.stage, unmerged.state.merging, unmerged.state.merged], ["Review", false, false])
+    try same(try head(repo, "main"), undefined)
+    try check(unmerged.messages.at(-1)?.kind === "error" && !unmerged.messages.some((m) => m.action === "merge" && m.kind === "summary"), "an unconfirmed merge only reports failure")
+    const restored = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes: 64 * 1024 * 1024 } }))
+    try same(restored.status, 200)
+    try boatFault("GET", `/${editor.id}`, 200, { ok: true, type: "sandbox.info", sandbox: { ...editor, name: "another-project", state: "ready" } })
+    try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "merge with a mismatched editor")
+    try cells.deliverAll()
+    try same(try head(repo, "main"), undefined)
+    try check((try editors()).some((item) => item.id === editor.id), "an unverified editor is never deleted")
+    const command = { ok: true, type: "command.finished", commandId: "cmd_twin", success: true, exitCode: 0, stdout: unmerged.buildState.sha }
+    for (const invalid of [{ timedOut: true }, { signal: "SIGKILL" }, { commandId: "" }, { stdoutTruncated: true }, { ok: false }]) {
+      try boatFault("POST", `/${editor.id}/commands`, 200, { ...command, ...invalid })
+      try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "merge during interrupted command")
+      try cells.deliverAll()
+      const interrupted = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after interrupted merge")
+      try same([interrupted.state.stage, interrupted.state.merging, interrupted.state.merged], ["Review", false, false])
+      try same(try head(repo, "main"), undefined)
+    }
+    try boatFault("GET", `/${editor.id}`, 200, { ok: true, type: "sandbox.info", sandbox: { ...editor, state: "idle" } })
+    try boatFault("DELETE", `/${editor.id}`, 503)
+    const beforeMerge = try editors()
+    try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "retry the same rejected merge")
+    try cells.deliverAll()
+    const recoveredMerge = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after retrying the merge")
+    try same([recoveredMerge.state.stage, recoveredMerge.state.merging, recoveredMerge.state.merged], ["Done", false, true])
+    try same(try head(repo, "main"), unmerged.buildState.sha)
+    try same(recoveredMerge.messages.filter((m) => m.action === "merge" && m.kind === "summary").length, 1)
+    try same(try editors(), beforeMerge.filter((item) => item.id !== editor.id))
+  }
+})
+
+it.live(`Recover a thread after model errors, a rejected Boat start and a failed Git push (${storyChat}; ${storyDecide})`, () => effect {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
+    const { endpoints, cells, org, project, repo, transport, twinOrigin, sandboxes, headers, boatFault, editors } = try chatWorkspace()
     const errThread = ids.make("ThreadId")
     const errBase = { org, project, thread: errThread }
     const armed = try Effect.tryPromise(() => sendHttp("POST", `${twinOrigin}/__control/fault`, {
@@ -704,13 +774,6 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
     try same(try head(repo, `thread/${errThread}`), recovered.buildState.sha)
     try check(unpushed.messages.at(-1)?.kind === "error", "a rejected push never produces another successful summary")
 
-    try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "merge during rejected push")
-    try cells.deliverAll()
-    const unmerged = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after rejected merge")
-    try same(unmerged.buildState.phase, "failed")
-    try same([unmerged.state.stage, unmerged.state.merging, unmerged.state.merged], ["Review", false, false])
-    try same(try head(repo, "main"), undefined)
-    try check(unmerged.messages.at(-1)?.kind === "error" && !unmerged.messages.some((m) => m.action === "merge" && m.kind === "summary"), "an unconfirmed merge only reports failure")
     const restored = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes: 64 * 1024 * 1024 } }))
     try same(restored.status, 200)
     const replay = { ...write, operationId: ids.make("IdemKey") }
@@ -739,31 +802,12 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
       try check(resumed.sandboxId !== former.id, "a legacy editor without project identity is never reused")
       try same((try editors()).find((item) => item.id === former.id), former)
     }
-    try boatFault("GET", `/${editor.id}`, 200, { ok: true, type: "sandbox.info", sandbox: { ...editor, name: "another-project", state: "ready" } })
-    try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "merge with a mismatched editor")
-    try cells.deliverAll()
-    try same(try head(repo, "main"), undefined)
-    try check((try editors()).some((item) => item.id === editor.id), "an unverified editor is never deleted")
-    const command = { ok: true, type: "command.finished", commandId: "cmd_twin", success: true, exitCode: 0, stdout: unmerged.buildState.sha }
-    for (const invalid of [{ timedOut: true }, { signal: "SIGKILL" }, { commandId: "" }, { stdoutTruncated: true }, { ok: false }]) {
-      try boatFault("POST", `/${editor.id}/commands`, 200, { ...command, ...invalid })
-      try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "merge during interrupted command")
-      try cells.deliverAll()
-      const interrupted = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after interrupted merge")
-      try same([interrupted.state.stage, interrupted.state.merging, interrupted.state.merged], ["Review", false, false])
-      try same(try head(repo, "main"), undefined)
-    }
-    try boatFault("GET", `/${editor.id}`, 200, { ok: true, type: "sandbox.info", sandbox: { ...editor, state: "idle" } })
-    try boatFault("DELETE", `/${editor.id}`, 503)
-    const beforeMerge = try editors()
-    try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", planBase, ids.make("IdemKey")), "retry the same rejected merge")
-    try cells.deliverAll()
-    const recoveredMerge = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "read after retrying the merge")
-    try same([recoveredMerge.state.stage, recoveredMerge.state.merging, recoveredMerge.state.merged], ["Done", false, true])
-    try same(try head(repo, "main"), unmerged.buildState.sha)
-    try same(recoveredMerge.messages.filter((m) => m.action === "merge" && m.kind === "summary").length, 1)
-    try same(try editors(), beforeMerge.filter((item) => item.id !== editor.id))
+  }
+})
 
+it.live(`Rebase a concurrent chat branch after a conflict and a revert (${storyChat}; ${storyDecide})`, () => effect {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
+    const { endpoints, cells, org, project, repo, transport } = try chatWorkspace()
     const competing = { org, project, thread: ids.make("ThreadId") }
     const toRebase = { org, project, thread: ids.make("ThreadId") }
     const overlap = { org, project, thread: ids.make("ThreadId") }
@@ -774,7 +818,11 @@ it.live(`Decide what waits on me: Plan mode asks for confirmation before buildin
       try cells.deliverAll()
       return try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "read after " + tool)
     }
-    try scriptReplies(endpoints.llm, appReply("Current schedule"), appReply("Upcoming habits"), appReply("Daily progress"), appReply("Habit tracker"))
+    try scriptReplies(endpoints.llm, appReply("Habit tracker"), appReply("Current schedule"), appReply("Upcoming habits"), appReply("Daily progress"), appReply("Habit tracker"))
+    const base = { org, project, thread: ids.make("ThreadId") }
+    try submit("chat_startThread", base)
+    const initialMerge = try submit("chat_mergeThread", base)
+    try same(initialMerge.state.merged, true)
     try submit("chat_startThread", competing)
     const original = try submit("chat_startThread", toRebase)
     const conflicting = try submit("chat_startThread", overlap)

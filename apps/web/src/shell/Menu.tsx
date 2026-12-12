@@ -8,9 +8,10 @@ interface MenuProps {
   readonly buttonClassName?: string
   readonly side: "left" | "right"
   readonly children: ReactNode
+  readonly onOpenChange?: (open: boolean) => void
 }
 
-export function Menu({ label, button, buttonClassName, side, children }: MenuProps) {
+export function Menu({ label, button, buttonClassName, side, children, onOpenChange }: MenuProps) {
   const id = useId()
   return (
     <>
@@ -20,6 +21,7 @@ export function Menu({ label, button, buttonClassName, side, children }: MenuPro
       <div
         id={id}
         popover="auto"
+        onToggle={(event) => onOpenChange?.(event.newState === "open")}
         role="menu"
         aria-label={label}
         className={cn(
