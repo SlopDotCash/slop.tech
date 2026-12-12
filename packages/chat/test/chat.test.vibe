@@ -608,7 +608,10 @@ export default function App({ state }: AppProps) {
     try check(updatedHead !== undefined && updatedHead !== branchHead, "the follow-up reached the same branch")
     try same(afterSteer.buildState.sha, updatedHead)
 
-    const issue = (tool: string) => threadRt.command({ kind: "tool", tool, acting, input: base, idem: ids.make("IdemKey") })
+    const issue = (tool: string, input = base) => effect {
+      const target = try cells.at({ kind: "thread", ...input })
+      return try target.command({ kind: "tool", tool, acting, input, idem: ids.make("IdemKey") })
+    }
     const requested = try done<ThreadSnapshot>(try issue("chat_mergeThread"), "mergeThread")
     try same([requested.state.stage, requested.state.merging, requested.state.merged], ["Review", true, false])
     try same((try issue("chat_mergeThread")).kind, "refused")
@@ -710,7 +713,8 @@ export default function App({ state }: AppProps) {
     const recoveredPrompt = JSON.stringify(messages.at(-1))
     try check(recoveredPrompt.includes("Buy bread") && !recoveredPrompt.includes("const dueDate"), "follow-up edits receive the restored files")
 
-    try done<ThreadSnapshot>(try transport.tool("chat_mergeThread", recovery, ids.make("IdemKey")), "queue a local merge")
+    const queued = try done<ThreadSnapshot>(try issue("chat_mergeThread", recovery), "queue a local merge")
+    try same([queued.state.stage, queued.state.merging, queued.state.merged], ["Review", true, false])
     mirrored = true
     try cells.settle()
     const deferred = try done<ThreadSnapshot>(try transport.tool("chat_readThread", recovery, ids.make("IdemKey")), "read the deferred merge")
