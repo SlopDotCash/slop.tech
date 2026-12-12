@@ -1,0 +1,45 @@
+// spec/builds/index.md, "Story: Try it on a device I don't own"
+import { type InstanceKey, Transport } from "@vc/kit"
+import { callTool } from "../../transport.vibe"
+import { deviceTargets, type TargetId } from "./frames.ts"
+import type { ReleaseProject } from "./release.vibe"
+
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const SessionId = Schema.NonEmptyString.check(Schema.isTrimmed())
+schema DeviceState {
+  platform: string
+  device: "NoDevice" | "Starting" | "Live" | "Unavailable" | "Closing" | "Ended"
+  paused: boolean
+  idle: Count
+  keptRecordings: Count
+}
+schema DeviceMetadata {
+  org: string
+  project: string
+  key: string
+  activeDeviceSessionId?: SessionId
+  lastDeviceSeconds?: Count
+  lastRecordingUrl?: string
+}
+schema DeviceReceipt { state: DeviceState; platform: string; deviceAvailable: boolean; metadata: DeviceMetadata }
+
+export function watchDevice(project: ReleaseProject, key: TargetId) {
+  return Stream.unwrap(effect {
+    const transport = try Transport
+    const cell = { kind: "project" as const, ...project }
+    const { target, device } = deviceTargets[key]
+    const builds = transport.watch(cell, "builds", key as InstanceKey)
+    const frames = device === "browser"
+      ? Stream.merge(builds, Stream.drop(Stream.ignore(transport.watch(cell, "hosting", "" as InstanceKey)), 1))
+      : builds
+    return frames |> Stream.mapEffect(%, () => effect {
+      const reply = try Effect.retry(callTool("builds_readTarget", { ...project, key, target }), { times: 1 })
+      const result = Schema.decodeUnknownOption(DeviceReceipt)(reply.kind === "done" ? reply.value : undefined)
+      if (Option.isNone(result)) return undefined
+      const { state, metadata } = result.value
+      if (metadata.org !== project.org || metadata.project !== project.project || metadata.key !== key) return undefined
+      if (result.value.platform !== target || (state.device !== "NoDevice" && state.platform !== target)) return undefined
+      return result.value
+    })
+  })
+}

@@ -12,6 +12,7 @@
   "dependencies": {
     "@repo/design-system": "workspace:*",
     "@repo/ui": "workspace:*",
+    "@vc/billing": "workspace:*",
     "@vc/kit": "workspace:*",
     "effect": "catalog:",
     "react": "catalog:",

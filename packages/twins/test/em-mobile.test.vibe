@@ -651,9 +651,16 @@ it.live(`Try it on a device I don't own: devices serve PNG screenshots via creat
     const hooks = try acquireRelease(promise(() => hookReceiver()), (h) => promise(() => h.close()))
     try webhookTo("devices", hooks.url)
 
-    const s1 = try promise(() => http("POST", `${endpoints.devices}/v1/sessions`, {
-      body: { platform: "ios", device: "iPhone 16 Pro", osVersion: "18.4", artifactUrl: "https://r2.test/app.ipa" },
+    const request = {
+      headers: { "idempotency-key": "attempt-1" },
+      body: { platform: "ios", device: "iPhone 16 Pro", osVersion: "18.4", artifactUrl: "https://r2.test/app.ipa", clientReference: "ios-run" },
+    }
+    const s1 = try promise(() => http("POST", `${endpoints.devices}/v1/sessions`, request))
+    const retried = try promise(() => http("POST", `${endpoints.devices}/v1/sessions`, request))
+    const conflicting = try promise(() => http("POST", `${endpoints.devices}/v1/sessions`, {
+      ...request, body: { ...request.body, platform: "android" },
     }))
+    try same([retried.json.id, retried.json.clientReference, conflicting.status], [s1.json.id, "ios-run", 409])
     const s1Id = String(s1.json.id)
     try promise(() => http("POST", `${base}/__control/clock`, { body: { advance: 120_000 } }))
     const s1Mid = try promise(() => http("GET", `${endpoints.devices}/v1/sessions/${s1Id}`))

@@ -1,4 +1,5 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
+// spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
 import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer } from "@vc/billing"
 import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, cellName, ids, parseCellName } from "@vc/kit"
 import { makeWebRequest } from "./auth.platform.ts"
@@ -7,6 +8,7 @@ import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNoth
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectThreadState, type ListSubscription } from "./lists.vibe"
+import { mayStartWork, wholeOrg } from "./policies.vibe"
 
 export service AuthService {
   readonly handle: (request: globalThis.Request) => Promise<globalThis.Response>
@@ -115,7 +117,21 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
 }
 
 schema CheckoutWallet { readonly made: boolean; readonly dormantClosed: boolean }
-schema CheckoutWalletStatus { readonly kind: "walletRefunds"; readonly organizationActive: boolean }
+schema WalletStatus { readonly kind: "walletRefunds"; readonly organizationActive: boolean; readonly organizationSuspended?: boolean }
+
+effect function mayOpenDevice(cell: CellRef, viewer: Acting) {
+  if (cell.kind !== "project" || parseCellName(cellName(cell)) === undefined) return false
+  const org = { kind: "org" as const, org: cell.org }
+  const cells = try Cells
+  return try mayStartWork((area, key) => effect {
+    const frame = try cells.read(org, area, key, viewer)
+    if (area === "billing" && key === wholeOrg) {
+      const status = Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0])
+      if (Option.isNone(status) || !status.value.organizationActive || status.value.organizationSuspended) return undefined
+    }
+    return frame?.state
+  }, cell.project, "device")
+}
 
 const checkoutApprovalMs = 15 * 60_000
 
@@ -132,9 +148,9 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
   if (Option.isNone(config) || !config.value.secrets.STRIPE_SECRET_KEY || !config.value.endpoints.stripe) {
     return { status: 503, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout is unavailable" }) }
   }
-  const frame = try (try Cells).read(cell, "billing", "" as InstanceKey, viewer)
+  const frame = try (try Cells).read(cell, "billing", wholeOrg, viewer)
   const wallet = try Effect.option(Schema.decodeUnknownEffect(CheckoutWallet)(frame?.state))
-  const status = Schema.decodeUnknownOption(CheckoutWalletStatus)(frame?.rows?.[0])
+  const status = Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0])
   if (Option.isNone(wallet) || !wallet.value.made || wallet.value.dormantClosed || Option.isNone(status) || !status.value.organizationActive) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet is unavailable for Checkout" }) }
   }
@@ -361,6 +377,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   const needs = tool.instance.needs
   if (Option.isNone(who) || !permits(who.value, needs, mode)) return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
   if (tool.instance.stepUp === "Passkey" && !mayStepUp(who.value)) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Passkey" }) }
+  if (name === "builds_openDevice" && !(try mayOpenDevice(at.cell, who.value))) return { status: 409, reply: refused({ kind: "NoLease" }) }
   const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
   if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem, url)
   if ((name === "billing_quoteFee" || name === "billing_acceptFee") && reply.kind === "done") {

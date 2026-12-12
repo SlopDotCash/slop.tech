@@ -49,6 +49,7 @@ interface DeviceSession {
   readonly osVersion: string
   readonly artifactUrl: string | null
   readonly url: string | null
+  readonly clientReference: string | null
   readonly idleTimeoutSeconds: number
   readonly maxDurationSeconds: number
   readonly startedAtMs: number
@@ -67,6 +68,7 @@ interface DeviceSession {
 interface DevicesWorld {
   readonly controls: Controls
   readonly sessions: Map<string, DeviceSession>
+  readonly starts: Map<string, { readonly fingerprint: string; readonly session: DeviceSession }>
 }
 
 const defaultDevices: Readonly<Record<DevicePlatform, { readonly device: string; readonly osVersion: string; readonly rgba: readonly [number, number, number, number] }>> = {
@@ -129,6 +131,7 @@ function sessionView(session: DeviceSession, now: number, base: string) {
     osVersion: session.osVersion,
     artifactUrl: session.artifactUrl,
     url: session.url,
+    clientReference: session.clientReference,
     streamUrl: `${base}/devices/v1/sessions/${session.id}/stream`,
     startedAt: iso(session.startedAtMs),
     endedAt: session.endedAtMs === null ? null : iso(session.endedAtMs),
@@ -235,6 +238,14 @@ effect function handleDeviceRequest(world: DevicesWorld, request: HttpServerRequ
         return try reply({ error: "invalid_timeout", message: "idleTimeoutSeconds and maxDurationSeconds must be positive integers." }, 400)
       }
       const defaults = defaultDevices[platform]
+      const idem = header(request, "idempotency-key")
+      const fingerprint = sha256Hex(JSON.stringify(body))
+      const existing = idem ? world.starts.get(idem) : undefined
+      if (existing !== undefined) {
+        if (existing.fingerprint !== fingerprint) return try reply({ error: "idempotency_key_conflict" }, 409)
+        try sweepSession(world, existing.session, now, base)
+        return try reply(sessionView(existing.session, now, base), 201)
+      }
       const session: DeviceSession = {
         id: `dev_${randomToken(8)}`,
         platform,
@@ -242,6 +253,7 @@ effect function handleDeviceRequest(world: DevicesWorld, request: HttpServerRequ
         osVersion: asString(body.osVersion) ?? defaults.osVersion,
         artifactUrl: asString(body.artifactUrl) ?? null,
         url: asString(body.url) ?? null,
+        clientReference: asString(body.clientReference) ?? null,
         idleTimeoutSeconds,
         maxDurationSeconds,
         startedAtMs: now,
@@ -257,6 +269,7 @@ effect function handleDeviceRequest(world: DevicesWorld, request: HttpServerRequ
         actions: [],
       }
       world.sessions.set(session.id, session)
+      if (idem) world.starts.set(idem, { fingerprint, session })
       return try reply(sessionView(session, now, base), 201)
     }
     const sessionId = segs[2]
@@ -283,7 +296,7 @@ effect function handleDeviceRequest(world: DevicesWorld, request: HttpServerRequ
 export const devices: Twin = {
   name: "devices",
   start: (controls: Controls) => effect {
-    const world: DevicesWorld = { controls, sessions: new Map() }
+    const world: DevicesWorld = { controls, sessions: new Map(), starts: new Map() }
     return {
       answer: (request, path) => handleDeviceRequest(world, request, path),
       control: (request, action) => effect {

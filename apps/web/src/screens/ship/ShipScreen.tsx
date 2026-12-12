@@ -8,18 +8,9 @@ import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
-import { emptyTarget, isTarget, type SessionRow, shipOf, type ShipAct, targets, type TargetId } from "./frames.ts"
+import { emptyTarget, isTarget, shipOf, type ShipAct, targets, type TargetId } from "./frames.ts"
 import { DeviceSessions, NativeTarget } from "./NativeTarget.tsx"
 import { PwaTarget, WebTarget } from "./WebTarget.tsx"
-
-const deviceFor: Readonly<Record<TargetId, SessionRow["device"]>> = {
-  web: "browser",
-  pwa: "browser",
-  ios: "ios",
-  android: "android",
-  macos: "desktop",
-  windows: "desktop",
-}
 
 export function ShipScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
@@ -68,7 +59,7 @@ export function ShipScreen({ where }: { readonly where: Where }) {
         </TabsList>
       </Tabs>
       {body()}
-      {frame ? <DeviceSessions device={deviceFor[target]} sessions={frame.sessions} act={act} canBuild={canBuild} /> : null}
+      {canBuild && projectId ? <DeviceSessions runtime={where.runtime} project={{ org: where.org, project: projectId }} target={target} act={act} /> : null}
     </div>
   )
 }

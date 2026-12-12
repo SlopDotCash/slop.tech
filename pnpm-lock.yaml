@@ -524,6 +524,9 @@ importers:
       '@repo/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@vc/billing':
+        specifier: workspace:*
+        version: link:../../packages/billing
       '@vc/kit':
         specifier: workspace:*
         version: link:../../packages/kit

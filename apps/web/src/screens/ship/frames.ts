@@ -74,27 +74,16 @@ const TargetSchema = Schema.Struct({
   feedUrl: Schema.optional(Schema.String),
 })
 
-const SessionSchema = Schema.Struct({
-  id: Schema.String,
-  device: Schema.Literals(["ios", "android", "browser", "desktop"]),
-  state: Schema.Literals(["run", "ended"]),
-  idleMinutes: Schema.Number,
-  recordingUrl: Schema.optional(Schema.String),
-  daysLeft: Schema.optional(Schema.Number),
-})
-
 export const ShipFrameSchema = Schema.Struct({
   web: WebSchema,
   pwa: Schema.Struct({ installable: Schema.Boolean, manifestUrl: Schema.String }),
   targets: Schema.Array(TargetSchema),
-  sessions: Schema.Array(SessionSchema),
 })
 
 export type WebFrame = Schema.Schema.Type<typeof WebSchema>
 export type TargetFrame = Schema.Schema.Type<typeof TargetSchema>
 export type NeedRow = Schema.Schema.Type<typeof NeedSchema>
 export type BuildRow = Schema.Schema.Type<typeof BuildSchema>
-export type SessionRow = Schema.Schema.Type<typeof SessionSchema>
 export type ShipFrame = Schema.Schema.Type<typeof ShipFrameSchema>
 
 export const shipOf = (org: OrgId, project: ProjectId): Watch<ShipFrame> => ({
@@ -111,11 +100,19 @@ export const storeNames: Readonly<Record<StoreTargetId, { readonly track: string
   android: { track: "Play testing", review: "Play review", store: "Google Play" },
 }
 
-export const deviceNames: Readonly<Record<SessionRow["device"], string>> = {
-  ios: "iOS Simulator",
-  android: "Android Emulator",
-  browser: "Browser",
-  desktop: "Desktop",
+export const deviceTargets = {
+  web: { target: "Web", device: "browser", action: "Try in browser" },
+  pwa: { target: "WebApp", device: "browser", action: "Try PWA in browser" },
+  ios: { target: "Ios", device: "ios", action: "Try on iPhone" },
+  android: { target: "Android", device: "android", action: "Try on Android" },
+  macos: { target: "MacOs", device: "desktop", action: "Try on Mac" },
+  windows: { target: "Windows", device: "desktop", action: "Try on PC" },
+} as const satisfies Record<TargetId, { readonly target: string; readonly device: string; readonly action: string }>
+
+export const secureUrl = (target: string | undefined) => {
+  if (target === undefined || !URL.canParse(target)) return undefined
+  const url = new URL(target)
+  return url.protocol === "https:" && !url.username && !url.password ? url : undefined
 }
 
 export const SESSION_IDLE_LIMIT = 10

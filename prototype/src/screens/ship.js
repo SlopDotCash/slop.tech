@@ -119,8 +119,8 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   const COPY_SECS = 4;
   const when = (minutesAgo) => new Date(NOW - minutesAgo * 60000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).replace(",", "");
   const listed = (item, fallback) => ((VC_SEED.prices || []).find((p) => p.item === item) || { provider: fallback }).provider * 100;
-  const DEVICE = { provider: listed("Simulator or emulator session", 0.1), secs: 60 };
-  const RATES = { ios: DEVICE, android: DEVICE, browser: { provider: listed("Browser session", 0.018), secs: 3600 }, desktop: { provider: listed("Mac runner", 0.16), secs: 60 }, windows: { provider: listed("Windows runner", 0.08), secs: 60 } };
+  const DEVICE = VC_RATE("Simulator or emulator session", 60) / 3600;
+  const RATES = { ios: DEVICE, android: DEVICE, browser: VC_RATE("Browser session", 1) / 3600, desktop: VC_RATES["M4, 8 cores"] / 3600, windows: VC_RATES["Windows, 4 cores"] / 3600 };
   const FRESH_DEVICES = { windows: ["Windows PC", "Computer use"] };
 
   Object.assign(VC_SEED.ui, { shipTarget: "web", shipDomain: "", tryOpen: null, shipReplay: null, shipPart: null, shipNeed: {} });
@@ -932,8 +932,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     });
     s.devices.forEach((d) => {
       if (d.state !== "run") return;
-      const rate = RATES[d.id] || DEVICE;
-      const cents = VC.charge((rate.provider * (1 + VC_MARKUP)) / rate.secs, "Devices", 1);
+      const cents = VC.charge(RATES[d.id] || DEVICE, "Devices", 1);
       d.secs += 1;
       d.costCents += cents;
       const t = s.threads.find((x) => x.id === d.thread);

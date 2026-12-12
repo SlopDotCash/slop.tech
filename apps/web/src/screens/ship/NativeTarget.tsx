@@ -6,24 +6,30 @@ import {
   Card,
   CardTitle,
   CopyButton,
-  EmptyState,
   FileUpload,
   Input,
   Label,
 } from "@repo/ui"
+import { deviceCents, devicePeriod, minuteSeconds } from "@vc/billing"
 import { useState } from "react"
+import { useLive } from "../../live.ts"
+import { usd } from "../../money.ts"
+import type { AppRuntime } from "../../shell/watches.ts"
+import { watchDevice } from "./device.vibe"
 import {
   type BuildRow,
-  deviceNames,
+  deviceTargets,
   type NeedRow,
+  secureUrl,
   SESSION_IDLE_LIMIT,
-  type SessionRow,
   type ShipAct,
   stateVariant,
   storeNames,
   type TargetFrame,
+  type TargetId,
   toBase64,
 } from "./frames.ts"
+import type { ReleaseProject } from "./release.vibe"
 
 function Need({ target, need, act, canBuild }: { readonly target: TargetFrame["id"]; readonly need: NeedRow; readonly act: ShipAct; readonly canBuild: boolean }) {
   const upload = async (files: ReadonlyArray<File>) => {
@@ -168,35 +174,46 @@ export function NativeTarget({ frame, name, act, canBuild, canApprove }: { reado
   )
 }
 
-export function DeviceSessions({ device, sessions, act, canBuild }: { readonly device: SessionRow["device"]; readonly sessions: ReadonlyArray<SessionRow>; readonly act: ShipAct; readonly canBuild: boolean }) {
-  const mine = sessions.filter((s) => s.device === device)
-  const running = mine.find((s) => s.state === "run")
-  const recordings = mine.filter((s) => s.state === "ended" && s.recordingUrl)
+export function DeviceSessions({ runtime, project, target: key, act }: {
+  readonly runtime: AppRuntime
+  readonly project: ReleaseProject
+  readonly target: TargetId
+  readonly act: ShipAct
+}) {
+  const live = useLive(runtime, `device/${project.org}/${project.project}/${key}`, () => watchDevice(project, key))
+  if (live.kind === "waiting") return <p role="status">Checking device availability…</p>
+  if (live.kind !== "value" || !live.value) return <Alert variant="destructive">Could not verify this device session. Refresh to try again.</Alert>
+  const { state, metadata, deviceAvailable } = live.value
+  const { device, target, action } = deviceTargets[key]
+  const browser = device === "browser"
+  const rate = `${usd(deviceCents(browser, devicePeriod(browser)))} per ${browser ? "hour" : "minute"}`
+  const session = metadata.activeDeviceSessionId
+  const recording = state.keptRecordings > 0 ? secureUrl(metadata.lastRecordingUrl) : undefined
+  const idleMinutes = Math.floor(state.idle / minuteSeconds)
+  const ready = state.device === "NoDevice" || state.device === "Ended" || state.device === "Unavailable"
   return (
     <section aria-label="Try it" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <CardTitle>Try it on {deviceNames[device]}</CardTitle>
-        {running ? (
-          <Button size="sm" variant="destructive" disabled={act.busy} onClick={() => void act.run("builds_endRun", { session: running.id }, "Session stopped")}>Stop</Button>
-        ) : canBuild ? (
-          <Button size="sm" variant="outline" disabled={act.busy} onClick={() => void act.run("builds_openDevice", { device }, `Starting ${deviceNames[device]}`)}>Start session</Button>
+        <CardTitle>Device test</CardTitle>
+        {state.device === "Live" && session ? (
+          <Button size="sm" variant="destructive" disabled={act.busy} onClick={() => void act.run("builds_endRun", { key, session }, "Stop requested")}>Stop</Button>
+        ) : ready && !state.paused && deviceAvailable ? (
+          <Button size="sm" variant="outline" disabled={act.busy} onClick={() => void act.run("builds_openDevice", { key, target, device }, "Session requested")}>{action}</Button>
         ) : null}
       </div>
-      {running ? (
-        <Badge variant={running.idleMinutes >= SESSION_IDLE_LIMIT - 2 ? "warning" : "info"} dot className="w-fit">
-          Idle {running.idleMinutes}m of {SESSION_IDLE_LIMIT}m · ends when idle
-        </Badge>
-      ) : null}
-      {recordings.length > 0 ? (
-        <ul aria-label="Recordings" className="flex flex-col gap-1">
-          {recordings.map((r) => (
-            <li key={r.id} className="flex items-center justify-between gap-2 text-sm">
-              <a href={r.recordingUrl} target="_blank" rel="noopener noreferrer">Recording {r.id}</a>
-              <span className="text-xs text-muted-foreground">kept {r.daysLeft ?? 30}d</span>
-            </li>
-          ))}
-        </ul>
-      ) : running ? null : <EmptyState title="No sessions yet" />}
+      <p className="text-sm text-muted-foreground">{rate}, billed by the second for confirmed usage. Sessions end after {SESSION_IDLE_LIMIT} idle minutes.</p>
+      {state.paused ? <p>Builds are paused. New sessions are disabled and live sessions incur no charge.</p>
+        : ready && !deviceAvailable ? <p>{device === "browser" ? "Publish a live release before testing in a browser." : "Build this target before starting a device test."}</p>
+        : null}
+      <div role="status" className="text-sm">
+        {state.device === "Starting" ? "Waiting for the device to start." : null}
+        {state.device === "Live" && session ? <Badge variant={idleMinutes >= SESSION_IDLE_LIMIT - 2 ? "warning" : "info"} dot>Live · Idle {idleMinutes}m of {SESSION_IDLE_LIMIT}m</Badge> : null}
+        {state.device === "Live" && !session ? <Alert variant="destructive">The session is live but its ID is missing. Refresh to stop it.</Alert> : null}
+        {state.device === "Closing" ? "Stopping the session. Billing has stopped." : null}
+        {state.device === "Ended" ? <span>Session ended.{metadata.lastDeviceSeconds !== undefined ? ` Confirmed usage · ${metadata.lastDeviceSeconds.toLocaleString("en-US")} seconds` : ""}</span> : null}
+        {state.device === "Unavailable" ? "Session unavailable. You were not charged." : null}
+      </div>
+      {recording ? <a href={recording.href} target="_blank" rel="noopener noreferrer" className="text-sm underline">Watch latest recording</a> : null}
     </section>
   )
 }

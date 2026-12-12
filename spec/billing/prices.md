@@ -9,10 +9,11 @@ Money is whole cents. Why: [PRD, Pricing](../product/prd.md#pricing).
 
 ### Usage costs what the provider charged plus 20%, rounded down to the cent
 
-Usage is building (builds and previews), production, pay-as-you-go
+Variable-price usage is building (builds and previews), production, pay-as-you-go
 inference on VibeCloud's key (the model's meter MeteredInference), or
 inference on the user's own subscription or key, which costs nothing. Each line shows both
-parts: $20.00 of Postgres is $20.00 and $4.00.
+parts: $20.00 of Postgres is $20.00 and $4.00. Machines have a separate
+hourly quote that already includes this markup.
 
 ```quint
 type Meter = Building | Production | MeteredInference | OwnInference
@@ -31,11 +32,95 @@ pure def lawPriceIsCostPlusTwentyPercent(cost: int, meter: Meter): bool =
      paid * 100 <= cost * (100 + markupPercent) and paid * 100 > cost * (100 + markupPercent) - 100)
 ```
 
+### A machine's hourly quote rounds up once and splitting a reading never changes the bill
+
+[Boat sandbox rates](https://docs.boat.dev/pricing) are $0.018, $0.036 and
+$0.072 per hour for small, default and large machines. Apply 20% to the
+exact hourly amount, then round up to the nearest whole cent. The resulting
+hourly quotes are $0.03, $0.05 and $0.09. This tariff covers sandbox time.
+CI runners, snapshots and extra starts have different provider prices.
+
+The container fleet requests the default size. Its $0.05 hourly quote
+includes $0.036 of provider cost, $0.0072 of markup and $0.0068 of rounding.
+Each project carries eligible seconds at this rate across readings, machines and days.
+Debit a cent for each completed 720 seconds. No minimum applies per report.
+Discard the last fraction when the project ends. A rejected reading adds
+no seconds. A retry never adds seconds twice.
+
+```quint
+pure val milliPerCent = 1000
+pure val smallHourlyMillicents = 1800
+pure val defaultHourlyMillicents = 3600
+pure val largeHourlyMillicents = 7200
+pure val hourSeconds = 3600
+pure val providerMillicentsValues = Set(0, 1800, 3600, 7200, 20000)
+pure val carryValues = Set(0, 719)
+pure val secondsValues = Set(1, 720, 3600)
+pure val laterValues = Set(0, 1, 719, 3600)
+
+pure def machineHourlyCents(providerMillicents: int): int =
+  if (providerMillicents <= 0) 0 else (providerMillicents * (100 + markupPercent) + 99999) / 100000
+pure val secondsPerCent = hourSeconds / machineHourlyCents(defaultHourlyMillicents)
+pure def machineDue(carry: int, seconds: int): int =
+  if (carry + seconds <= 0) 0 else (carry + seconds) / secondsPerCent
+pure def machineCarry(carry: int, seconds: int): int =
+  carry + seconds - machineDue(carry, seconds) * secondsPerCent
+
+pure def lawHourlyQuoteIsTheSmallestWholeCent(providerMillicents: int): bool =
+  val quoted = machineHourlyCents(providerMillicents) * 100000
+  val exact = providerMillicents * (100 + markupPercent)
+  providerMillicents >= 0 implies (exact <= quoted and quoted < exact + 100000)
+pure def lawMachineReadingsAreAdditive(carry: int, seconds: int, later: int): bool =
+  val rest = machineCarry(carry, seconds)
+  (carry >= 0 and carry < secondsPerCent and seconds >= 0 and later >= 0) implies and {
+    secondsPerCent * machineHourlyCents(defaultHourlyMillicents) == hourSeconds,
+    0 <= rest, rest < secondsPerCent,
+    machineDue(carry, seconds) + machineDue(rest, later) == machineDue(carry, seconds + later),
+    machineCarry(rest, later) == machineCarry(carry, seconds + later),
+  }
+```
+
+### Device sessions pay by the second without rounding each reading
+
+Browser testing uses the small machine at $0.03 per hour, with a provider
+cost of $0.018. Other device tests cost $0.12 per minute, including the
+markup on $0.10. Each project carries browser seconds and other device
+seconds separately across sessions. Count the new whole cents and the new
+whole thousandths of a cent of provider cost since the last reading.
+One complete hour or minute leaves no fraction of either.
+
+```quint
+pure val nativeMinuteCents = 10
+pure val minuteSeconds = 60
+pure def devicePeriod(browser: bool): int = if (browser) hourSeconds else minuteSeconds
+pure def deviceCarry(browser: bool, carry: int, seconds: int): int =
+  val period = devicePeriod(browser)
+  carry + seconds - (carry + seconds) / period * period
+pure def deviceCents(browser: bool, elapsed: int): int =
+  if (browser) elapsed * machineHourlyCents(smallHourlyMillicents) / hourSeconds
+  else elapsed * price(nativeMinuteCents, Building) / minuteSeconds
+pure def deviceProvider(browser: bool, elapsed: int): int =
+  if (browser) elapsed * smallHourlyMillicents / hourSeconds
+  else elapsed * nativeMinuteCents * milliPerCent / minuteSeconds
+pure def deviceDue(browser: bool, carry: int, seconds: int): int =
+  deviceCents(browser, carry + seconds) - deviceCents(browser, carry)
+pure def deviceProviderMilli(browser: bool, carry: int, seconds: int): int =
+  deviceProvider(browser, carry + seconds) - deviceProvider(browser, carry)
+
+pure def lawDeviceReadingsAreAdditive(browser: bool, carry: int, seconds: int, later: int): bool =
+  val rest = deviceCarry(browser, carry, seconds)
+  (carry >= 0 and carry < devicePeriod(browser) and seconds >= 0 and later >= 0) implies and {
+    0 <= rest, rest < devicePeriod(browser),
+    deviceDue(browser, carry, seconds) + deviceDue(browser, rest, later) == deviceDue(browser, carry, seconds + later),
+    deviceProviderMilli(browser, carry, seconds) + deviceProviderMilli(browser, rest, later) == deviceProviderMilli(browser, carry, seconds + later),
+    deviceCarry(browser, rest, later) == deviceCarry(browser, carry, seconds + later),
+  }
+```
+
 ### A meter's line for a day is what it accrued, rounded down to whole cents, with the fraction carried to its next day
 
-A meter accrues what the provider charges in thousandths of a cent, one
-reading at a time: a container second, a request, a minute. A 4 vCPU machine
-at $0.036 an hour accrues 1 a second. When a day closes, each meter that
+A variable-price meter accrues what the provider charges in thousandths of a cent, one
+reading at a time, such as a request or a minute. When a day closes, each meter that
 accrued anything gets one line for that day: its provider price is what it
 accrued, with the fraction of a cent it carried in from the day before,
 rounded down to whole cents, and the fraction left is carried into its next
@@ -45,15 +130,11 @@ line's markup is 20% of its own provider price, rounded down. Until the day
 closes, Billing shows the month's running total from what has accrued so
 far, to the cent.
 
-Example: the machine above, awake all day, accrues 86,400, or 86.4 cents.
-Its first day's line is 86 cents and 17 cents of markup, with 0.4 cents
-carried; its second day's 86.8 cents is a line of 86 cents, and its third
-day's 87.2 cents one of 87. Over a 30-day month its lines add up to $25.92
-and $5.10 of markup, which gives up 8 cents of the $5.18 that 20% would be,
-less than a cent a line, and never charges more.
+A default machine running all day costs $1.20 at the quoted rate. Over
+30 days its provider cost is $25.92 and the customer pays $36.00 before
+credits. It never passes through the variable-price calculation a second time.
 
 ```quint
-pure val milliPerCent = 1000
 pure val accruedValues = Set(0, 999, 86400, 86800, 2592000)
 pure val carriedInValues = Set(0, 400, 999)
 pure val nextDayValues = Set(0, 600, 86400)

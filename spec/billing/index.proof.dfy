@@ -17,6 +17,7 @@ lemma InitialWarned()
 }
 
 lemma InitialMoneyHolds()
+  ensures alwaysMachineUsageIsAccountedFor(initial)
   ensures alwaysNothingIsNegative(initial) && alwaysMarkupColumnWithinTwentyPercent(initial)
   ensures alwaysAFeeKeepsItsQuotedPrice(initial) && alwaysIncludedUsageWithinWhatWasPaidFor(initial)
 {
@@ -40,6 +41,7 @@ lemma InitialTrialHolds()
 }
 
 lemma makeOrganization_ensures(w: Wallet, hadTrial: bool)
+  ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysMachineUsageIsAccountedFor(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysNothingIsNegative(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysMarkupColumnWithinTwentyPercent(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysAFeeKeepsItsQuotedPrice(makeOrganization(w, hadTrial)))

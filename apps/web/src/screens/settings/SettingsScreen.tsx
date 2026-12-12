@@ -447,7 +447,7 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
             sweeps={sweeps}
             cacheHitPercent={live?.cacheHitPercent ?? 92}
             canBuild={canBuild}
-            onSleep={(id) => void runTool("containers_hibernate", { container: id }, `${id} put to sleep`, () => setLocalContainers(containers.map((c) => (c.id === id ? { ...c, state: "hibernated", rateCentsPerHour: 0 } : c))))}
+            onSleep={(id) => void runTool("containers_hibernate", { container: id }, `${id} put to sleep`, () => setLocalContainers(containers.map((c) => (c.id === id ? { ...c, state: "hibernated" } : c))))}
             onDelete={(id) => void runTool("containers_destroy", { container: id }, `Deleted ${id}`, () => setLocalContainers(containers.filter((c) => c.id !== id)))}
             onWake={(id) => void runTool("containers_wake", { container: id }, `Woke ${id}`, () => setLocalContainers(containers.map((c) => (c.id === id ? { ...c, state: "ready" } : c))))}
           />

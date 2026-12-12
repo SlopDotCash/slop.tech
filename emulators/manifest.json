@@ -82,7 +82,7 @@
         "packages/twins/src/devices.vibe"
       ],
       "status": "unverified",
-      "contractHash": "089ddd43444f98de571d0f3c81891e0e73f8600beca4303857102d221042ea12",
+      "contractHash": "28cff599fea28d7d105958329e662a5d8d869ad5f0ec71c375f454c791bffbe7",
       "notes": "Hosted iOS/Android/browser/desktop simulator sessions with PNG screenshots, clock-driven idle auto-end, and MP4 recordings (mounted at /devices)."
     },
     {
@@ -219,7 +219,7 @@
         "packages/twins/src/runners.vibe"
       ],
       "status": "unverified",
-      "contractHash": "7f6de30ed1d55741a1efa804efc43d2b03e7683781c61de58caad02005491bf4",
+      "contractHash": "b254dd1bd90444598e976c0215d604d6963880c564a720c5d57da5e6765f1a4d",
       "notes": "Mobile build runner emulator (EAS / macOS & Android build jobs, artifact outputs, and signing state; mounted at /runners)."
     },
     {
