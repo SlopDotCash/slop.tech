@@ -189,17 +189,26 @@ export async function ensureDomainAliases(db: DispatchRouteDatabase): Promise<vo
   )`).bind().run()
 }
 
-export async function storeProductionPolicy(db: DispatchRouteDatabase, org: string, seq: number, stopAt: number | null, paused: boolean) {
+export async function storeProductionPolicy(db: DispatchRouteDatabase, org: string, seq: number, stopAt: number | null, paused: boolean, funded?: boolean) {
   if (!ids.parse("OrgId", org) || !Number.isSafeInteger(seq) || seq <= 0 ||
       (stopAt !== null && (!Number.isSafeInteger(stopAt) || stopAt < 0))) throw new Error("Invalid production policy")
   await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_org_policy (
-    org_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, stop_at INTEGER, paused INTEGER NOT NULL
+    org_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, stop_at INTEGER, paused INTEGER NOT NULL, funded INTEGER
   )`).bind().run()
-  const current = await db.prepare(`INSERT INTO dispatch_org_policy (org_id, seq, stop_at, paused) VALUES (?, ?, ?, ?)
-    ON CONFLICT(org_id) DO UPDATE SET seq = excluded.seq, stop_at = excluded.stop_at, paused = excluded.paused
+  const installed = () => db.prepare("SELECT name FROM pragma_table_info('dispatch_org_policy') WHERE name = 'funded'").bind().first()
+  if (await installed() === null) {
+    try {
+      await db.prepare("ALTER TABLE dispatch_org_policy ADD COLUMN funded INTEGER").bind().run()
+    } catch (error) {
+      if (await installed() === null) throw error
+    }
+  }
+  const current = await db.prepare(`INSERT INTO dispatch_org_policy (org_id, seq, stop_at, paused, funded) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(org_id) DO UPDATE SET seq = excluded.seq, stop_at = excluded.stop_at, paused = excluded.paused, funded = excluded.funded
     WHERE excluded.seq > dispatch_org_policy.seq OR (excluded.seq = dispatch_org_policy.seq
-      AND excluded.stop_at IS dispatch_org_policy.stop_at AND excluded.paused = dispatch_org_policy.paused)
-    RETURNING seq`).bind(org, seq, stopAt, paused ? 1 : 0).first()
+      AND excluded.stop_at IS dispatch_org_policy.stop_at AND excluded.paused = dispatch_org_policy.paused
+      AND excluded.funded IS dispatch_org_policy.funded)
+    RETURNING seq`).bind(org, seq, stopAt, paused ? 1 : 0, funded === undefined ? null : Number(funded)).first()
   return current !== null
 }
 
