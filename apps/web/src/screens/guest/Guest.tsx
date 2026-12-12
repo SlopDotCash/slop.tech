@@ -56,7 +56,7 @@ function Loading() {
   )
 }
 
-function Content({ pack, route, name }: { pack: Preview; route: string; name: string }) {
+function Content({ pack, route, name, standalone }: { pack: Preview; route: string; name: string; standalone?: boolean }) {
   const { item, scenes, live } = useLibrary()
   const data = use(preview(item.id, pack))
   const html = useMemo(
@@ -81,7 +81,7 @@ function Content({ pack, route, name }: { pack: Preview; route: string; name: st
             if (message.type === "guest:screen" && "path" in message) {
               const index = scenes.findIndex((scene) => scene.path === message.path)
               if (index >= 0) {
-                location.hash = sceneOf(index)
+                location.hash = sceneOf(index, standalone)
                 return
               }
             } else if (message.type !== "guest:readonly") return
@@ -117,7 +117,7 @@ const refresh = (fn: () => void) => {
   window.addEventListener("hashchange", fn)
   return () => window.removeEventListener("hashchange", fn)
 }
-const sceneOf = (n: number) => "#design/app/" + n
+const sceneOf = (n: number, standalone = false) => (standalone ? "#preview/" : "#design/app/") + n
 const nameOf = (key: string) =>
   key === "prd" ? "Full PRD" : key === "stories" ? "Stories" : key === "models" ? "Models" : "Files"
 const external = (label: string, href: string) => (
@@ -279,7 +279,7 @@ function Plan({
   part: string
   example: string
 }) {
-  const { item, docs, linksByPart, scenes, chapters, file, codeAt, matches, read } = useLibrary()
+  const { item, docs, linksByPart, scenes, chapters, documentSections, file, codeAt, matches, read } = useLibrary()
   const section =
     mode === "unlocked"
       ? "models"
@@ -295,7 +295,8 @@ function Plan({
   const sub = current !== chapters[0] ? current : undefined
   const visible = sub ? chapters.filter((h) => h.line >= sub.line && h.line < sub.end) : chapters
   const head = sheet?.headings.find((h) => h.line === line)
-  const start = head?.line ?? 1
+  const excerpt = !isDoc && line > 1 ? documentSections(path).find((h) => h.line === line) : undefined
+  const start = head?.line ?? excerpt?.line ?? 1
   const broad = head && head.level > 1 ? head : undefined
   const proof = path.replace(/\.md$/, ".proof.dfy")
   const end = broad
@@ -442,7 +443,12 @@ function Plan({
           ) : (
             <>
               <h1>{path.split("/").at(-1)}</h1>
-              {path.endsWith(".md") ? (
+              {excerpt ? (
+                <>
+                  <a href={pathOf(path)}>Full document</a>
+                  <Text body={item.contents[path].split("\n").slice(start - 1, excerpt.end - 1).join("\n")} path={path} go={read} />
+                </>
+              ) : path.endsWith(".md") ? (
                 <Text body={item.contents[path]} path={path} go={read} />
               ) : (
                 <pre>{item.contents[path]}</pre>
@@ -673,7 +679,7 @@ function Design({ mode, id, example, last }: { mode: string; id: string; example
               </button>
             )}
             <a
-              href={"#preview/" + which}
+              href={sceneOf(which, true)}
               className={styles.pop}
               target="_blank"
               rel="noreferrer"
@@ -1067,7 +1073,7 @@ function Explore() {
     return (
       <main className={styles.guest}>
         <header className="sr-only"><h1>{item.name} · {full.name}</h1></header>
-        <Frame name={item.name} pack={full.path.startsWith("/prototype/") ? "prototype" : "app"} route={full.path} />
+        <Frame standalone name={item.name} pack={full.path.startsWith("/prototype/") ? "prototype" : "app"} route={full.path} />
       </main>
     )
   return (

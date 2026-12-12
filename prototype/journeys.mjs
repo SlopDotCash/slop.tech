@@ -488,7 +488,7 @@ const JOURNEYS = [
     try {
       const origin = "http://127.0.0.1:" + server.address().port;
       const leaks = [];
-      page.on("request", (request) => {
+      page.context().on("request", (request) => {
         if (/^https?:/.test(request.url()) && (new URL(request.url()).origin !== origin || request.method() !== "GET")) leaks.push(request.url());
       });
       await page.goto(origin + "/prototype/index.html#home");
@@ -525,9 +525,54 @@ const JOURNEYS = [
         await page.getByRole("article").getByRole("heading", { name: title }).waitFor({ timeout: 4000 });
         await open("Plan");
         const source = await link("Source").getAttribute("href");
+        if (id === "cash") {
+          at("follow a story across slop.cash plans");
+          await page.goto(new URL("#plan/file/spec%2Ffrontend%2FrecordPages.md/1", page.url()).href);
+          await page.getByRole("button", { name: "members who chose to be named" }).first().click();
+          await page.waitForURL(/publicRecords\.md\/139$/, { timeout: 4000 });
+          await page.getByRole("article").getByRole("heading", { name: "Name a paid member on the earnings board only with their consent" }).waitFor({ timeout: 4000 });
+        } else if (id === "operator") {
+          at("read the referenced section in Sloperator research");
+          await page.goto(new URL("#plan/prd/378", page.url()).href);
+          await page.getByRole("button", { name: "open problem", exact: true }).click();
+          await page.getByRole("article").getByRole("heading", { name: "13. Open problems", exact: true }).waitFor({ timeout: 4000 });
+          if (!(await link("Source").getAttribute("href")).endsWith("/research.md#L643")) throw new Error("Research link lost its section");
+          await link("Full document").click();
+          await page.getByRole("button", { name: "Open problems", exact: true }).click();
+          await page.waitForURL(/research\.md\/643$/, { timeout: 4000 });
+        }
 
         await open("Design");
-        await page.getByRole("combobox", { name: "Start screen" }).selectOption({ label: screen });
+        const picker = page.getByRole("combobox", { name: "Start screen" });
+        if (id === "cash") {
+          at("navigate within the contributor prototype");
+          await picker.selectOption({ label: "Projects" });
+          const cash = app.contentFrame();
+          await cash.getByRole("link", { name: "How It Works", exact: true }).first().click();
+          await cash.getByRole("link", { name: control }).first().waitFor({ timeout: 4000 });
+          await cash.getByRole("button", { name: /^Scenarios/ }).click();
+          await cash.getByRole("complementary", { name: "Prototype scenario controls" }).getByRole("combobox").first().selectOption("#home");
+          await cash.getByRole("link", { name: control }).first().waitFor({ state: "hidden", timeout: 4000 });
+          await cash.getByRole("link", { name: "How It Works", exact: true }).first().waitFor({ timeout: 4000 });
+        } else {
+          at(name + " · navigate between screens in a standalone preview");
+          await picker.selectOption({ label: id === "feed" ? "Social feed" : "Browser demo" });
+          const [popup] = await Promise.all([
+            page.waitForEvent("popup"),
+            link("Open preview in a new tab").click(),
+          ]);
+          try {
+            const frame = popup.getByTitle(name, { exact: true }).contentFrame();
+            if (id === "feed") await frame.getByRole("button", { name: /^Prototype:/ }).click();
+            await frame.getByRole("link", { name: id === "feed" ? "markets.html" : "Back to overview" }).click();
+            await popup.getByRole("heading", { name: name + " · " + (id === "feed" ? "Markets" : "Website") }).waitFor({ timeout: 10000 });
+            if (id === "feed") await frame.getByRole("button", { name: /^Predictions/ }).first().waitFor({ timeout: 10000 });
+            else await frame.getByRole("link", { name: /Download/ }).first().waitFor({ timeout: 10000 });
+          } finally {
+            await popup.close();
+          }
+        }
+        await picker.selectOption({ label: screen });
         const action = app.contentFrame().getByRole(role, { name: control }).first();
         await action.waitFor({ timeout: 10000 });
 
@@ -570,7 +615,9 @@ for (const [i, [name, start, walk]] of JOURNEYS.entries()) {
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
-    page.on("popup", (p) => p.close().catch(() => {}));
+    page.on("popup", (p) => {
+      if (!new URL(p.url()).hash.startsWith("#preview/")) return p.close().catch(() => {});
+    });
     await page.clock.install({ time: new Date("2026-12-02T09:00:00") });
     await page.goto(`${page0}#${start}`);
     const w = walker(page);

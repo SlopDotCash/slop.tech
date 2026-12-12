@@ -181,7 +181,10 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
 - Before sign-in, the homepage presents a single brief with file attachments,
   a five-stage walkthrough, catalog prices and three read-only examples.
   Each example identifies its source and separates the captured application
-  from its build evidence. No visitor can mutate the original project.
+  from its build evidence. Links in a plan open the referenced story.
+  Visitors can follow links and change scenarios inside a captured app.
+  A preview opened in its own tab stays there as they navigate between
+  screens. No visitor can mutate the original project.
 - The repository is managed and hidden. Every thread that changes code works on its own branch.
   A change is reviewed in VibeCloud, inside its thread: files, diff, checks,
   preview, merge.

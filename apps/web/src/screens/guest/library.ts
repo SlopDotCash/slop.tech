@@ -284,9 +284,14 @@ export function library(value: unknown, id: Project) {
     return { pack: path, route: "/iframe.html?id=" + encodeURIComponent(story) + "&viewMode=story&embed=true" } as const
   }
 
+  const documentSections = (path: string) => path.endsWith(".md") && !docs.has(path) ? sections(path) : []
   const read = (path: string, hash = "") => {
-    const row = docs.get(path)?.headings.find((h) => slug(h.title) === hash)
-    if (path === item.prd) location.hash = "plan/prd/" + (chapters.find((h) => slug(h.title) === hash)?.line ?? 1)
+    const headings = path === item.prd ? chapters : docs.get(path)?.headings ?? documentSections(path)
+    const row = headings.find((h) => {
+      const anchor = slug(h.title)
+      return anchor === hash || (h.title.startsWith("Story:") && "story-" + anchor === hash)
+    })
+    if (path === item.prd) location.hash = "plan/prd/" + (row?.line ?? 1)
     else location.hash = pathOf(path, row?.line)
   }
   return {
@@ -305,6 +310,7 @@ export function library(value: unknown, id: Project) {
     canned,
     scenes,
     chapters,
+    documentSections,
     file,
     codeAt,
     matches,
