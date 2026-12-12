@@ -65,13 +65,6 @@ export type DropdownMenuItemProps = ComponentProps<"button"> & {
   onSelect?: (event: { preventDefault: () => void }) => void;
 };
 
-export type DropdownMenuCheckboxItemProps = Omit<ComponentProps<"button">, "onChange"> & {
-  /** Whether this menu option is currently checked. */
-  checked?: boolean;
-  /** Called with the toggled checked state. */
-  onCheckedChange?: (checked: boolean) => void;
-};
-
 export type DropdownMenuLabelProps = ComponentProps<"div">;
 export type DropdownMenuSeparatorProps = ComponentProps<"div">;
 
@@ -85,7 +78,7 @@ const sideClasses: Record<MenuSide, string> = {
   top: "bottom-full mb-1",
 };
 
-const menuItemSelector = '[role="menuitem"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)';
+const menuItemSelector = '[role="menuitem"]:not(:disabled)';
 
 /** An anchored action menu with roving arrow-key navigation: holds a `DropdownMenuTrigger` and a `DropdownMenuContent`. */
 export function DropdownMenu({ open, defaultOpen = false, onOpenChange, children }: DropdownMenuProps) {
@@ -108,7 +101,7 @@ export function DropdownMenu({ open, defaultOpen = false, onOpenChange, children
 
   return (
     <DropdownMenuContext value={{ open: isOpen, setOpen, focusTargetRef, menuId, triggerId, containerRef, triggerRef }}>
-      <div ref={containerRef} className="relative inline-flex">
+      <div ref={containerRef} className="relative inline-flex min-w-0">
         {children}
       </div>
     </DropdownMenuContext>
@@ -278,53 +271,6 @@ export function DropdownMenuItem({
       )}
       {...props}
     />
-  );
-}
-
-/** A selectable option with a check mark inside `DropdownMenuContent`. */
-export function DropdownMenuCheckboxItem({
-  checked = false,
-  disabled = false,
-  onCheckedChange,
-  onClick,
-  className,
-  children,
-  ...props
-}: DropdownMenuCheckboxItemProps) {
-  const { setOpen, triggerRef } = useDropdownMenuContext();
-
-  const handleClick: ComponentProps<"button">["onClick"] = (event) => {
-    onClick?.(event);
-    if (event.defaultPrevented || disabled) return;
-    onCheckedChange?.(!checked);
-    setOpen(false);
-    triggerRef.current?.focus();
-  };
-
-  return (
-    <button
-      type="button"
-      role="menuitemcheckbox"
-      aria-checked={checked}
-      disabled={disabled}
-      onClick={handleClick}
-      className={cn(
-        focusRing,
-        "flex w-full cursor-pointer items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-sm text-popover-foreground transition-colors duration-fast hover:bg-muted focus-visible:bg-muted disabled:pointer-events-none disabled:opacity-50",
-        checked && "bg-accent font-medium text-accent-foreground",
-        className,
-      )}
-      {...props}
-    >
-      <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center">
-        {checked ? (
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="size-3.5">
-            <path d="m3 8.5 3.5 3.5 6.5-8" />
-          </svg>
-        ) : null}
-      </span>
-      <span className="min-w-0 flex-1 truncate">{children}</span>
-    </button>
   );
 }
 

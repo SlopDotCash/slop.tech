@@ -78,11 +78,11 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
 
       const cmdOk = try (BoatProvider.use((boat) => boat.execCommand({
         sandboxId: created.id,
-        command: "echo hello-vibecloud",
+        command: "echo hello-slop",
       })) |> Effect.provide(%, boatLayer))
       try Effect.try(() => {
         assert.strictEqual(cmdOk.success, true)
-        assert.isTrue(cmdOk.stdout.includes("hello-vibecloud"))
+        assert.isTrue(cmdOk.stdout.includes("hello-slop"))
       })
 
       const cmdBlocked = try (BoatProvider.use((boat) => boat.execCommand({
@@ -133,7 +133,7 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
   } |> Effect.provide(%, fullTwinLayer(["boat", "clock"])),
 )
 
-it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool, a task container per started task that takes the spare and is deleted when let go, no container while the project is stopped, build gating, and 24h orphan sweep (${cleanUp}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
+it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool, a task container per started task that takes the spare and is deleted when let go, another organization's project of the same id never touching them, no container while the project is stopped, build gating, and 24h orphan sweep (${cleanUp}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
   effect {
     const cells = try inCells([containers], { schedule: "eager", namespace: `cont-wires-${ids.make("IdemKey")}`, secrets: { BOAT_API_KEY: "boat_test_key" } })
     try ensuring(effect {
@@ -195,8 +195,8 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         try cells.settle()
       }
       const boatLayer = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_test_key" }, cells.endpoints))
-      const sandboxesOf = (role: string) =>
-        BoatProvider.use((boat) => boat.listSandboxes({ role, project }))
+      const sandboxesOf = (role: string, of: OrgId = org) =>
+        BoatProvider.use((boat) => boat.listSandboxes({ role, org: of, project }))
           |> Effect.provide(%, boatLayer)
           |> Effect.map(%, (all) => all.map((s) => ({ id: s.id, labels: s.labels })))
       const firstTask = ids.make("ContainerId")
@@ -218,6 +218,34 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         ],
       ))
       try Effect.try(() => assert.strictEqual(tasks.find((s) => s.labels?.container === secondTask)?.id, poolAfterTask.spare))
+      const otherOrg: OrgId = ids.make("OrgId")
+      const otherRef: CellRef = { kind: "project", org: otherOrg, project }
+      const otherRt = try cells.at(otherRef)
+      const toOther = (wire: string, msg: unknown) => effect {
+        const ack = try otherRt.command({
+          kind: "signal",
+          signal: {
+            id: `other:${wire}:${ids.make("IdemKey")}`,
+            from: otherRef,
+            to: otherRef,
+            key: project as unknown as InstanceKey,
+            body: { kind: "wire", wire, msg },
+            cause: { cell: otherRef, area: wire === "projectsStopPool" ? "projects" : "swarm", key: "g1" as InstanceKey, seq: 1 },
+          },
+        })
+        try Effect.try(() => assert.strictEqual(ack.kind, "ack"))
+        try cells.settle()
+      }
+      const otherTask = ids.make("ContainerId")
+      try toOther("swarmStartPool", { container: otherTask, goal: "g1", task: 0 })
+      try toOther("projectsStopPool", { stopped: true })
+      const ownAfterOther = try sandboxesOf("task")
+      const otherAfterStop = try sandboxesOf("task", otherOrg)
+      const otherSpares = try sandboxesOf("spare", otherOrg)
+      try Effect.try(() => assert.deepStrictEqual(
+        [ownAfterOther.map((s) => s.labels?.container).sort(), otherAfterStop, otherSpares.length],
+        [[firstTask, secondTask].sort(), [], 1],
+      ))
       try fromSwarm("swarmReleasePool", { container: firstTask })
       try fromSwarm("swarmReleasePool", { container: firstTask })
       const left = try sandboxesOf("task")

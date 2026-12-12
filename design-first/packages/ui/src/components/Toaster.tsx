@@ -8,6 +8,10 @@ type ToasterPosition = "bottom-center" | "bottom-right" | "top-right";
 export type ToastProviderProps = {
   /** Initial toast notifications, useful for server-rendered or story states. */
   initialToasts?: readonly ToastItem[];
+  /** Where the person is now: a toast raised with `local` shows only while the scope stays the one it was raised in. */
+  scope?: string;
+  /** How many of the newest toasts are kept; older ones go. */
+  limit?: number;
   /** Application subtree able to call `useToast()`. */
   children?: ReactNode;
 };
@@ -30,24 +34,26 @@ const positionClasses: Record<ToasterPosition, string> = {
 };
 
 /** Supplies `useToast()` state to its subtree without timers or effects. */
-export function ToastProvider({ initialToasts = [], children }: ToastProviderProps) {
+export function ToastProvider({ initialToasts = [], scope = "", limit = 3, children }: ToastProviderProps) {
   const counterRef = useRef(0);
-  const [toasts, setToasts] = useState<readonly ToastItem[]>(initialToasts);
+  const [kept, setKept] = useState<readonly ToastItem[]>(initialToasts);
+  const current = (item: ToastItem) => item.scope === undefined || item.scope === scope;
+  const toasts = kept.filter(current);
 
-  const toast = (input: ToastInput): string => {
+  const toast = ({ local = false, ...input }: ToastInput): string => {
     counterRef.current += 1;
     const id = input.id ?? `toast-${counterRef.current}`;
-    const entry: ToastItem = { ...input, id };
-    setToasts((prev) => [...prev.filter((item) => item.id !== id), entry]);
+    const entry: ToastItem = local ? { ...input, id, scope } : { ...input, id };
+    setKept((prev) => [...prev.filter((item) => item.id !== id && current(item)), entry].slice(-limit));
     return id;
   };
 
   const dismiss = (id: string) => {
-    setToasts((prev) => prev.filter((item) => item.id !== id));
+    setKept((prev) => prev.filter((item) => item.id !== id));
   };
 
   const clear = () => {
-    setToasts([]);
+    setKept([]);
   };
 
   return <ToastContext value={{ toasts, toast, dismiss, clear }}>{children}</ToastContext>;

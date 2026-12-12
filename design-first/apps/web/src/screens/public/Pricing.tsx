@@ -8,10 +8,12 @@ import { choiceOn, type PlanChoice } from "../../../gen/web.effect.vibe"
 import { accountOf, choosePlan, openPortal } from "../../account.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
+import { mine } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
+import { ids, type ProjectId } from "@vc/kit"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import { CancelPlan } from "../account/Billing.tsx"
@@ -45,21 +47,21 @@ const answers: ReadonlyArray<readonly [string, string]> = [
 
 const usesText = (weight: number) => (weight >= quarters ? (weight === quarters ? "1 call a message" : `${weight / quarters} calls a message`) : `${quarters / weight} messages a call`)
 
-function useStripe(runtime: AppRuntime, viewer: Viewer | undefined, plan: Plan, choice: PlanChoice) {
+function useStripe(runtime: AppRuntime, viewer: Viewer | undefined, plan: Plan, choice: PlanChoice, back: string) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
   const go = async () => {
     if (viewer === undefined || plan === "Free") return
     setBusy(true)
-    const outcome = await attempt(runtime, choice === "Checkout" ? choosePlan(viewer.id, plan) : openPortal(viewer.id))
+    const outcome = await attempt(runtime, choice === "Checkout" ? choosePlan(viewer.id, plan, back) : openPortal(viewer.id))
     setBusy(false)
     if (outcome.kind === "failed") toast({ title: outcome.error?.reason ?? "Stripe's page did not open. Try again.", variant: "danger" })
   }
   return { busy, go }
 }
 
-function PlanButton({ runtime, viewer, account, plan, choice }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly plan: Plan; readonly choice: PlanChoice }) {
-  const { busy, go } = useStripe(runtime, viewer, plan, choice)
+function PlanButton({ runtime, viewer, account, plan, choice, back }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly plan: Plan; readonly choice: PlanChoice; readonly back: string }) {
+  const { busy, go } = useStripe(runtime, viewer, plan, choice, back)
   const [cancelling, setCancelling] = useState(false)
   switch (choice) {
     case "SignInFirst":
@@ -87,7 +89,7 @@ function PlanButton({ runtime, viewer, account, plan, choice }: { readonly runti
 }
 
 function Chosen({ runtime, viewer, plan }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly plan: PaidPlan }) {
-  const { busy, go } = useStripe(runtime, viewer, plan, "Checkout")
+  const { busy, go } = useStripe(runtime, viewer, plan, "Checkout", "")
   return (
     <Alert role="status">
       <div className="flex flex-wrap items-center gap-3">
@@ -98,26 +100,35 @@ function Chosen({ runtime, viewer, plan }: { readonly runtime: AppRuntime; reado
   )
 }
 
-function YourPlans({ runtime, viewer, chosen }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly chosen: PaidPlan | undefined }) {
+function BackTo({ runtime, viewer, project }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly project: ProjectId }) {
+  const live = useLive(runtime, `mine/${viewer.id}/${project}`, () => mine(viewer.id, project))
+  const name = live.kind === "value" ? live.value.cards[0]?.name : undefined
+  return <Link to={to.tab(project, "design")} className="flex items-center gap-1.5 self-start text-sm text-muted-foreground hover:text-foreground"><Icon name="back" />{name === undefined ? "Back to the project" : `Back to ${name}`}</Link>
+}
+
+function YourPlans({ runtime, viewer, chosen, from }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly chosen: PaidPlan | undefined; readonly from: string | undefined }) {
   const live = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   const account = live.kind === "value" ? live.value.account : undefined
   const notice = live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Your plan" />
     : chosen !== undefined && choiceFor(viewer, account, chosen) === "Checkout" ? <Chosen runtime={runtime} viewer={viewer} plan={chosen} />
     : undefined
-  return <Plans runtime={runtime} viewer={viewer} account={account} notice={notice} />
+  const project = from === undefined ? undefined : ids.parse("ProjectId", from)
+  const back = project === undefined ? undefined : <BackTo runtime={runtime} viewer={viewer} project={project} />
+  return <Plans runtime={runtime} viewer={viewer} account={account} notice={notice} back={back} returnTo={project === undefined ? "" : to.tab(project, "design")} />
 }
 
-export function Pricing({ runtime, viewer, chosen }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly chosen: PaidPlan | undefined }) {
-  return viewer === undefined ? <Plans runtime={runtime} viewer={undefined} account={undefined} notice={undefined} /> : <YourPlans runtime={runtime} viewer={viewer} chosen={chosen} />
+export function Pricing({ runtime, viewer, chosen, from }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly chosen: PaidPlan | undefined; readonly from: string | undefined }) {
+  return viewer === undefined ? <Plans runtime={runtime} viewer={undefined} account={undefined} notice={undefined} back={undefined} returnTo="" /> : <YourPlans runtime={runtime} viewer={viewer} chosen={chosen} from={from} />
 }
 
 const choiceFor = (viewer: Viewer | undefined, account: Account | undefined, plan: Plan): PlanChoice =>
   viewer === undefined ? "SignInFirst" : account === undefined ? "NoChoice" : choiceOn(account, true, plan)
 
-function Plans({ runtime, viewer, account, notice }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly notice: ReactNode }) {
+function Plans({ runtime, viewer, account, notice, back, returnTo }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly notice: ReactNode; readonly back: ReactNode; readonly returnTo: string }) {
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-10">
       <div className="flex flex-col gap-4">
+        {back}
         <h1 className="text-3xl font-semibold tracking-tight">Pricing</h1>
         {notice}
       </div>
@@ -127,7 +138,7 @@ function Plans({ runtime, viewer, account, notice }: { readonly runtime: AppRunt
             <h2 className="flex items-baseline gap-1.5"><span className="text-2xl font-semibold tracking-tight">{priceText(plan)}</span>{plan === "Free" ? null : <span className="text-sm text-muted-foreground">a month</span>}</h2>
             <p><strong className="tabular-nums">{count(callsOf(plan))}</strong> calls a month</p>
             <ul className="flex flex-1 flex-col gap-1 text-sm text-muted-foreground">{gives[plan].map((give) => <li key={give}>{give}</li>)}</ul>
-            <div><PlanButton runtime={runtime} viewer={viewer} account={account} plan={plan} choice={choiceFor(viewer, account, plan)} /></div>
+            <div><PlanButton runtime={runtime} viewer={viewer} account={account} plan={plan} choice={choiceFor(viewer, account, plan)} back={returnTo} /></div>
           </li>
         ))}
       </ul>

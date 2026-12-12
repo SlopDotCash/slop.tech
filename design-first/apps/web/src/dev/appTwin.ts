@@ -1,5 +1,5 @@
-// spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/names.md, "Story: Name my app"
-import { type AppBundle, isAppName } from "@vc/kit"
+// spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/names.md, "Story: Name my app"; spec/builds/index.md, "Story: Download the app's code"
+import { type AppBundle, type BuildRow, endedLog, isAppName } from "@vc/kit"
 import * as Builds from "../../gen/builds.ts"
 import * as Hosting from "../../gen/hosting.ts"
 import type { Doc } from "../../gen/design.ts"
@@ -33,6 +33,8 @@ export interface EndingKept {
   readonly why: string
   readonly who: string
   readonly at: number
+  readonly log: BuildRow["log"]
+  readonly failing: string
 }
 
 export interface AppKept {
@@ -42,6 +44,7 @@ export interface AppKept {
   names: Record<string, string>
   calls: Array<CallKept>
   endings: Array<EndingKept>
+  cards: Record<string, number>
 }
 
 interface Where {
@@ -97,7 +100,7 @@ const publishing: Readonly<Record<string, Hosting.Event>> = {
 
 export const addressOf = (name: string) => ({ published: `${name}.${platformDomain}`, preview: `${name}--preview.${platformDomain}` })
 
-export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock, billing: Billing, shownIn: (at: Where) => Shown, projectAt: (at: { readonly project: string }) => Where | undefined, byHand: boolean) {
+export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock, billing: Billing, shownIn: (at: Where) => Shown, projectAt: (at: { readonly project: string }) => Where | undefined, byHand: boolean, moved: (at: Where) => void) {
   const buildsOf = (at: Where) => kept.builds[at.project] ?? Builds.initial
   const appOf = (at: Where) => kept.hosting[at.project] ?? Hosting.initial
   const holdOf = (at: Where, number: number) => `${at.org}/${at.project}/build-${number}`
@@ -105,6 +108,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
   const told = (at: Where, area: string, key: string) => {
     save()
     tell(projectSub(at, area, key), frameEvent(next()))
+    moved(at)
   }
 
   const built = (at: Where, event: Builds.Event, by: Builds.Sender): boolean => {
@@ -113,7 +117,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     const after = Builds.step(before, event, by)
     kept.builds[at.project] = after
     if (after.current.number > 0 && endedStages.includes(after.current.stage) && (before.current.stage !== after.current.stage || before.current.number !== after.current.number)) {
-      kept.endings.push({ entry: `${at.org}/${at.project}/build-${after.current.number}`, org: at.org, project: at.project, trace: `build-${after.current.number}`, outcome: after.current.stage, why: after.current.why, who: after.current.who, at: now() })
+      kept.endings.push({ entry: `${at.org}/${at.project}/build-${after.current.number}`, org: at.org, project: at.project, trace: `build-${after.current.number}`, outcome: after.current.stage, why: after.current.why, who: after.current.who, at: now(), ...endedLog(after.current) })
     }
     if (Builds.uses(before, after)) billing.settle(after.current.who, holdOf(at, after.current.number), true, "Builds")
     if (Builds.givesBack(before, after)) billing.settle(after.current.who, holdOf(at, after.current.number), false, "Builds")
@@ -158,10 +162,20 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     built(at, { type: "check", number: b.number, task: -1, result: "Proved" }, "Checks")
     hosted(at, { type: "passMainChecks", runKey: `build-${b.number}/main-1` }, "Owner")
     const { preview } = appOf(at)
-    const files = shownIn(at).design.screens.map((screen, index) => ({
-      path: index === 0 ? "index.html" : `screen-${index}.html`,
-      base64: btoa(Array.from(new TextEncoder().encode(screen.html), (byte) => String.fromCharCode(byte)).join("")),
-    }))
+    const encoded = (value: string) => btoa(Array.from(new TextEncoder().encode(value), (byte) => String.fromCharCode(byte)).join(""))
+    const manifest = { name: buildsOf(at).app, private: true, scripts: { build: "mkdir -p dist && cp screens/*.html dist/" } }
+    const code = [{ path: "package.json", base64: encoded(JSON.stringify(manifest, null, 2)) }]
+    const names = new Set<string>()
+    const files = shownIn(at).design.screens.map((screen, index) => {
+      const base64 = encoded(screen.html)
+      const slug = screen.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")
+      let name = slug
+      for (let n = 2; names.has(name); n++) name = `${slug}-${n}`
+      names.add(name)
+      code.push({ path: `screens/${name}.html`, base64 })
+      return { path: index === 0 ? "index.html" : `screen-${index}.html`, base64 }
+    })
+    kept.bundles[`${at.project}/code`] = { files: code }
     kept.bundles[`${at.project}/${preview}`] = { files, source: files, commit: digest(JSON.stringify(files)).repeat(5) }
     hosted(at, { type: "goLive", upTo: preview }, "Owner")
     built(at, { type: "ready", number: b.number }, "Hosting")
@@ -227,6 +241,11 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
   const answered = (tool: string, input: Record<string, unknown>, who: Person, at: Where, role: Role): unknown => {
     const name = text(input.name)
     if (tool === "builds_readBuild") return { builds: buildsOf(at), outOfDate: Builds.outOfDate(buildsOf(at), wholeOf(shownIn(at))) }
+    if (tool === "builds_download") {
+      const code = kept.bundles[`${at.project}/code`]
+      const builds = buildsOf(at)
+      return code && Builds.codeOffered(builds) ? { app: builds.app, files: code.files } : undefined
+    }
     if (tool === "builds_create") return started(at, "create", who)
     if (tool === "builds_update") return started(at, "update", who)
     if (tool === "builds_stop") return built(at, { type: "stop" }, "Person") ? buildsOf(at) : undefined

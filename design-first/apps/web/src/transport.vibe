@@ -166,10 +166,10 @@ const frameOf = (item: SseEvent): Frame | undefined => {
 }
 
 const visitorHeaders = (visiting: Visiting | undefined): Readonly<Record<string, string>> =>
-  visiting === undefined ? {} : { "x-review-link": visiting.link, ...(visiting.name === "" ? {} : { "x-reviewer-name": visiting.name }) }
+  visiting === undefined ? {} : { "x-review-link": visiting.link, ...(visiting.name === "" ? {} : { "x-reviewer-name": encodeURIComponent(visiting.name) }) }
 
 export const supportHeaders = (supporting: Supporting | undefined): Readonly<Record<string, string>> =>
-  supporting === undefined ? {} : { "x-vibecloud-support": "1", ...(supporting.opening === "" ? {} : { "x-vibecloud-opening": supporting.opening }) }
+  supporting === undefined ? {} : { "x-slop-support": "1", ...(supporting.opening === "" ? {} : { "x-slop-opening": supporting.opening }) }
 
 const readsOnly = /^[a-z_]+_(read[A-Z]|download$)/
 

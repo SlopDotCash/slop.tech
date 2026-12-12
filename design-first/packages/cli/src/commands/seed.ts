@@ -1,12 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { asRecord, requestJson, resolveToken, resolveUrl } from "../control.ts";
 import { defineCommand, type CommandResult } from "../runner.ts";
-
-interface HttpCallResult {
-  readonly ok: boolean;
-  readonly status: number;
-  readonly json: unknown;
-  readonly text: string;
-}
 
 interface SeedStep {
   readonly step: string;
@@ -14,36 +8,6 @@ interface SeedStep {
   readonly ok: boolean;
   readonly status: number;
   readonly detail?: string;
-}
-
-const DEFAULT_STRIPE_KEY = "sk_test_vibecloud_seed";
-const DEFAULT_CF_TOKEN = "cf_twin_token";
-const DEFAULT_CF_ACCOUNT = "00000000000000000000000000000001";
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  return value as Record<string, unknown>;
-}
-
-function parseJsonSafe(text: string): unknown {
-  if (text.trim() === "") return undefined;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return undefined;
-  }
-}
-
-function resolveHttpUrl(raw: string | undefined, envKey: string, fallback: string): string | undefined {
-  const value = (raw ?? process.env[envKey] ?? fallback).trim();
-  if (value === "") return undefined;
-  try {
-    const parsed = new URL(value);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
-    return parsed.toString().replace(/\/+$/, "");
-  } catch {
-    return undefined;
-  }
 }
 
 function slugOf(name: string): string {
@@ -54,116 +18,15 @@ function slugOf(name: string): string {
   return clean === "" ? "acme-demo" : clean;
 }
 
-async function callHttp(
-  url: string,
-  options: {
-    readonly method?: "GET" | "POST";
-    readonly headers?: Readonly<Record<string, string>>;
-    readonly json?: unknown;
-    readonly form?: Readonly<Record<string, string>>;
-  } = {},
-): Promise<{ readonly ok: true; readonly res: HttpCallResult } | { readonly ok: false; readonly message: string }> {
-  const method = options.method ?? "GET";
-  const headers: Record<string, string> = { accept: "application/json", ...options.headers };
-  let body: string | undefined;
-  if (options.json !== undefined) {
-    headers["content-type"] = "application/json";
-    body = JSON.stringify(options.json);
-  } else if (options.form !== undefined) {
-    headers["content-type"] = "application/x-www-form-urlencoded";
-    body = new URLSearchParams(options.form).toString();
-  }
-  try {
-    const response = await fetch(url, { method, headers, body });
-    const text = await response.text();
-    return {
-      ok: true,
-      res: {
-        ok: response.ok,
-        status: response.status,
-        json: parseJsonSafe(text),
-        text,
-      },
-    };
-  } catch (error: unknown) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return { ok: false, message: `Could not reach ${url}: ${detail}` };
-  }
-}
-
-async function seedTwins(
+async function resetTwins(
   twinsUrl: string,
-  orgSlug: string,
-  orgName: string,
   namespace: string | undefined,
-  reset: boolean,
   steps: SeedStep[],
-): Promise<
-  | {
-      readonly ok: true;
-      readonly state: {
-        readonly reset: boolean;
-        readonly stripeCustomerId: string | undefined;
-        readonly artifactsNamespace: string;
-        readonly artifactsRepo: string;
-      };
-    }
-  | { readonly ok: false; readonly message: string }
-> {
-  const nsHeaders: Record<string, string> = namespace !== undefined ? { "x-vibestack-namespace": namespace } : {};
-
-  if (reset) {
-    const res = await callHttp(`${twinsUrl}/__control/reset`, { method: "POST", headers: nsHeaders, json: {} });
-    if (!res.ok) return res;
-    steps.push({ step: "twins:reset", target: "twins", ok: res.res.ok, status: res.res.status });
-    if (!res.res.ok) return { ok: false, message: `Failed to reset twins at ${twinsUrl} (HTTP ${String(res.res.status)}).` };
-  }
-
-  const stripeHeaders = { ...nsHeaders, authorization: `Bearer ${DEFAULT_STRIPE_KEY}` };
-  const cusRes = await callHttp(`${twinsUrl}/stripe/v1/customers`, {
-    method: "POST",
-    headers: stripeHeaders,
-    form: { name: orgName, email: `owner@${orgSlug}.demo`, "metadata[org]": orgSlug },
-  });
-  if (!cusRes.ok) return cusRes;
-  steps.push({ step: "twins:stripe:customer", target: "twins", ok: cusRes.res.ok, status: cusRes.res.status });
-  if (!cusRes.res.ok) return { ok: false, message: `Stripe customer seed failed (HTTP ${String(cusRes.res.status)}).` };
-  const customerId = typeof asRecord(cusRes.res.json)?.id === "string" ? String(asRecord(cusRes.res.json)?.id) : undefined;
-
-  const cfHeaders = { ...nsHeaders, authorization: `Bearer ${DEFAULT_CF_TOKEN}` };
-  const nsRes = await callHttp(`${twinsUrl}/artifacts/client/v4/accounts/${DEFAULT_CF_ACCOUNT}/artifacts/namespaces`, {
-    method: "POST",
-    headers: cfHeaders,
-    json: { namespace: orgSlug },
-  });
-  if (!nsRes.ok) return nsRes;
-  const nsOk = nsRes.res.ok || nsRes.res.status === 409;
-  steps.push({ step: "twins:artifacts:namespace", target: "twins", ok: nsOk, status: nsRes.res.status });
-  if (!nsOk) return { ok: false, message: `Artifacts namespace seed failed (HTTP ${String(nsRes.res.status)}).` };
-
-  const repoName = "recipe-box";
-  const repoRes = await callHttp(
-    `${twinsUrl}/artifacts/client/v4/accounts/${DEFAULT_CF_ACCOUNT}/artifacts/namespaces/${orgSlug}/repos`,
-    {
-      method: "POST",
-      headers: cfHeaders,
-      json: { name: repoName, default_branch: "main" },
-    },
-  );
-  if (!repoRes.ok) return repoRes;
-  const repoOk = repoRes.res.ok || repoRes.res.status === 409;
-  steps.push({ step: "twins:artifacts:repo", target: "twins", ok: repoOk, status: repoRes.res.status });
-  if (!repoOk) return { ok: false, message: `Artifacts repo seed failed (HTTP ${String(repoRes.res.status)}).` };
-
-  return {
-    ok: true,
-    state: {
-      reset,
-      stripeCustomerId: customerId,
-      artifactsNamespace: orgSlug,
-      artifactsRepo: repoName,
-    },
-  };
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }> {
+  const res = await requestJson(`${twinsUrl}/__control/reset`, { method: "POST", headers: namespace !== undefined ? { "x-vibestack-namespace": namespace } : {}, json: {} });
+  if (!res.ok) return res;
+  steps.push({ step: "twins:reset", target: "twins", ok: res.res.ok, status: res.res.status });
+  return res.res.ok ? { ok: true } : { ok: false, message: `Failed to reset twins at ${twinsUrl} (HTTP ${String(res.res.status)}).` };
 }
 
 async function callControlTool(
@@ -175,7 +38,7 @@ async function callControlTool(
 ): Promise<{ readonly ok: true; readonly body: unknown } | { readonly ok: false; readonly message: string }> {
   const headers: Record<string, string> = { "idempotency-key": `cli-seed-${toolName}-${randomUUID()}` };
   if (token !== undefined) headers.authorization = `Bearer ${token}`;
-  const res = await callHttp(`${controlUrl}/api/v1/tools/${encodeURIComponent(toolName)}`, {
+  const res = await requestJson(`${controlUrl}/api/v1/tools/${encodeURIComponent(toolName)}`, {
     method: "POST",
     headers,
     json: input,
@@ -203,7 +66,7 @@ async function ownSpaceOf(
   headers: Readonly<Record<string, string>>,
   steps: SeedStep[],
 ): Promise<{ readonly ok: true; readonly org: string } | { readonly ok: false; readonly message: string }> {
-  const spaces = await callHttp(`${controlUrl}/api/v1/lists/spaces`, { headers });
+  const spaces = await requestJson(`${controlUrl}/api/v1/lists/spaces`, { headers });
   if (!spaces.ok) return spaces;
   steps.push({ step: "control:spaces", target: "control", ok: spaces.res.ok, status: spaces.res.status });
   const items = asRecord(spaces.res.json)?.items;
@@ -233,7 +96,7 @@ async function seedControl(
   | { readonly ok: false; readonly message: string }
 > {
   const authHeaders: Record<string, string> = token !== undefined ? { authorization: `Bearer ${token}` } : {};
-  const health = await callHttp(`${controlUrl}/api/v1/health`, { headers: authHeaders });
+  const health = await requestJson(`${controlUrl}/api/v1/health`, { headers: authHeaders });
   if (!health.ok) return health;
   steps.push({ step: "control:health", target: "control", ok: health.res.ok, status: health.res.status });
   if (!health.res.ok) {
@@ -286,7 +149,7 @@ async function seedControl(
 
 export const seedCommand = defineCommand({
   name: "seed",
-  summary: "Seed a local slop.tech dev/twin environment: a demo team with invited people, projects in the token's own space, and twin state",
+  summary: "Seed a local slop.tech dev/twin environment: a demo team with invited people and projects in the token's own space, after resetting the twins with --reset",
   usage: "pnpm cli seed [--control-url <url>] [--twins-url <url>] [--token <token>] [--org <name>] [--namespace <ns>] [--reset] [--json]",
   flags: {
     "control-url": { kind: "string", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
@@ -297,28 +160,28 @@ export const seedCommand = defineCommand({
     reset: { kind: "boolean", description: "Reset twins state before seeding" },
   },
   run: async ({ flags }): Promise<CommandResult> => {
-    const controlUrl = resolveHttpUrl(flags["control-url"], "VC_CONTROL_URL", "http://127.0.0.1:8787");
+    const controlUrl = resolveUrl(flags["control-url"]);
     if (controlUrl === undefined) {
       return { ok: false, message: `Invalid --control-url "${String(flags["control-url"])}". Expected an http(s) URL.`, exitCode: 2 };
     }
-    const twinsUrl = resolveHttpUrl(flags["twins-url"], "VC_TWINS_URL", "http://127.0.0.1:8788");
+    const twinsUrl = resolveUrl(flags["twins-url"], "VC_TWINS_URL", "http://127.0.0.1:8788");
     if (twinsUrl === undefined) {
       return { ok: false, message: `Invalid --twins-url "${String(flags["twins-url"])}". Expected an http(s) URL.`, exitCode: 2 };
     }
-    const tokenRaw = (flags.token ?? process.env.VC_STAFF_TOKEN ?? process.env.VC_API_TOKEN ?? "").trim();
-    const token = tokenRaw === "" ? undefined : tokenRaw;
+    const token = resolveToken(flags.token);
     const orgName = (flags.org ?? "Acme Demo").trim() || "Acme Demo";
     const orgSlug = slugOf(orgName);
     const steps: SeedStep[] = [];
 
-    const twinsResult = await seedTwins(twinsUrl, orgSlug, orgName, flags.namespace, flags.reset, steps);
+    const twinsResult = flags.reset ? await resetTwins(twinsUrl, flags.namespace, steps) : { ok: true as const };
     if (!twinsResult.ok) {
       return { ok: false, message: twinsResult.message, exitCode: 1, data: { steps } };
     }
+    const twinsState = { reset: flags.reset };
 
     const controlResult = await seedControl(controlUrl, token, orgSlug, orgName, steps);
     if (!controlResult.ok) {
-      return { ok: false, message: controlResult.message, exitCode: 1, data: { twins: twinsResult.state, steps } };
+      return { ok: false, message: controlResult.message, exitCode: 1, data: { twins: twinsState, steps } };
     }
 
     const data = {
@@ -327,7 +190,7 @@ export const seedCommand = defineCommand({
       reset: flags.reset,
       orgSlug,
       orgName,
-      twins: twinsResult.state,
+      twins: twinsState,
       control: controlResult.seeded,
       steps,
     };
@@ -337,7 +200,7 @@ export const seedCommand = defineCommand({
       lines: [
         `seeded ${orgName} (${orgSlug})`,
         `  control: ${controlUrl}  members:${String(controlResult.seeded.members.length)}  projects:${String(controlResult.seeded.projects.length)}`,
-        `  twins:   ${twinsUrl}  customer:${twinsResult.state.stripeCustomerId ?? "-"}  repo:${twinsResult.state.artifactsNamespace}/${twinsResult.state.artifactsRepo}`,
+        `  twins:   ${twinsUrl}${flags.reset ? "  reset" : ""}`,
       ],
     };
   },

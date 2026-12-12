@@ -1,5 +1,6 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/names.md, "Story: Wire and tool bindings for names"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
-import { BundleRefused, CellStore, Clock, Projector, ProviderInputs, Reason, accept, bindTools, bundleStoreOf, cellName, bundleStoreSecrets, defineArea, dropBundle, dropBundles, dropVersionsBut, emit, getBundle, host, ids, putBundle, recordRow, runBundle, versionBundle, wholeState } from "@vc/kit"
+import { BundleRefused, CellStore, Clock, MailRefused, Projector, ProviderInputs, Reason, accept, bindTools, bundleStoreOf, cardMoved, cellName, bundleStoreSecrets, defineArea, dropBundle, dropBundles, dropVersionsBut, emailConfigFrom, emit, getBundle, host, ids, mailSecrets, originLabel, putBundle, recordRow, runBundle, sendTransactionalEmail, versionBundle, wholeState } from "@vc/kit"
+import type { TransactionalMail } from "@vc/kit"
 import type { Acting, AppAt, AppBundle, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, PersonId, ProjectId, ToolError } from "@vc/kit"
 import * as Hosting from "../gen/hosting.effect.vibe"
 import type { App, Event as HostingEvent, Part, Sender as HostingSender } from "../gen/hosting.effect.vibe"
@@ -32,7 +33,7 @@ Names.opaque.imitatesABrand = imitatesABrand
 export error HostingProviderError { retryable: boolean; message: string }
 
 export const platformDomain = "slop.tech"
-export const domainTarget = `origin.${platformDomain}`
+export const domainTarget = `${originLabel}.${platformDomain}`
 
 export interface AppRoute {
   readonly org: string
@@ -75,6 +76,7 @@ export service HostingProvider {
   checkHostname(host: string): (CustomHostnameResult | undefined)!HostingProviderError
   removeHostname(id: string): void!HostingProviderError
   pointsAt(name: string): string!HostingProviderError
+  mail(mail: TransactionalMail): void!HostingProviderError
 }
 
 export const servesItsFiles = [
@@ -156,7 +158,15 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
       })
   const tidying = (work: (store: Extract<typeof bundles, { readonly kind: "wired" }>["store"]) => Promise<void>) =>
     bundles.kind === "unwired" ? Effect.void : storing(work)
+  const mailer = emailConfigFrom(endpoints, secrets)
   return {
+    mail: (mail) =>
+      mailer === undefined
+        ? Effect.fail(new HostingProviderError({ retryable: false, message: "transactional email is not wired" }))
+        : Effect.tryPromise({
+          try: () => sendTransactionalEmail(mailer, mail),
+          catch: (cause) => new HostingProviderError({ retryable: cause instanceof MailRefused ? cause.retryable : true, message: String(cause) }),
+        }),
     upload: (script, version, built) =>
       calling(async (cf) => {
         await uploadDispatchWorker(cf, {
@@ -409,6 +419,14 @@ const staffJobs = staffParts.flatMap(({ part, said, down }) => [
 ])
 
 const hostingJobs = [
+  {
+    name: "hosting_card",
+    when: () => true,
+    perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) => effect {
+      if (cell.kind === "project") try (try Projector).project(cardMoved(cell.org, cell.project, try nowHere()))
+      return [] as ReadonlyArray<HostingEvent>
+    },
+  },
   ...recordingJobs<App, HostingEvent>(["publish", "goBack", "restoreRelease", "stopPublishing", "republish"], (_app, cell) => appOfCell(cell)),
   ...staffJobs,
   {
@@ -443,6 +461,7 @@ const hostingJobs = [
         try routed(cell)
         return [] as ReadonlyArray<HostingEvent>
       }),
+    keepsTrying: true as const,
   },
   {
     name: "hosting_gone",
@@ -458,12 +477,14 @@ const hostingJobs = [
         try provider.dropBuiltApps(cell)
         return [] as ReadonlyArray<HostingEvent>
       }),
+    keepsTrying: true as const,
   },
 ]
 
 const hostingHost = host<App, HostingEvent, HostingSender, App, Passed | undefined, HostingProvider | Projector | CellStore>(hostingMachine, {
   cell: "project",
   lens: hostingLens,
+  view: (key) => hostingLens.load(key) |> Effect.map(%, (app) => ({ live: app.live })),
   self: Effect.succeed("Owner" as HostingSender),
   reads: () => "Nothing",
   jobs: hostingJobs,
@@ -541,6 +562,7 @@ const namesJobs = [
           })
         return [] as ReadonlyArray<NamesEvent>
       }),
+    keepsTrying: true as const,
   },
 ]
 
@@ -589,12 +611,12 @@ const standingOfRoute: Readonly<Record<Exclude<Standing, "NoDomain">, DomainRout
 
 const domainAt = (host: string) => stateOf("hosting__domains", decodeDomain, Domains.initial, host)
 
-effect function domainKeysOf(app: string): ReadonlyArray<InstanceKey>!!(CellStore) {
+effect function domainKeysWhere(field: "app" | "owner", value: string): ReadonlyArray<InstanceKey>!!(CellStore) {
   const store = try CellStore
   return store.rows<{ readonly key: string }>(
-    "select key from machine where area = ? and json_extract(state, '$.app') = ?",
+    `select key from machine where area = ? and json_extract(state, '$.${field}') = ?`,
     "hosting__domains",
-    app,
+    value,
   ).map((row) => row.key as InstanceKey)
 }
 
@@ -664,7 +686,8 @@ function seen(domain: Domain, found: CustomHostnameResult | "refused", target: s
   if (found !== "refused" && found.active && here) return domain.standing === "Active" ? [] : [{ type: "seeRecord", token }]
   if (Domains.canAbandon(domain, token, now, "Platform")) return [{ type: "abandon", token, now }]
   const elsewhere = found !== "refused" && (found.status === "moved" || (target !== "" && !here))
-  const problem = Domains.problemSeen(domain, elsewhere, found === "refused")
+  const refuses = found === "refused" || found.status === "blocked" || found.status === "pending_blocked"
+  const problem = Domains.problemSeen(domain, elsewhere, refuses)
   return problem === "NoProblem" || domain.problem === problem ? [] : [{ type: "findProblem", problem, now }]
 }
 
@@ -708,20 +731,40 @@ function domainsClock(domain: Domain, last: Instant, now: Instant): { readonly e
     events.push({ type: "expire", now })
     d = Domains.expire(d, now, platform)
   }
-  const interval = Domains.minutesToNextCheck(d) * minuteMs
-  const checking = interval > 0 && now - last >= interval
-  if (checking) events.push({ type: "checkAgain" })
-  const upTo = interval > 0 && !checking ? last : now
+  const minutes = Domains.minutesToNextCheck(d)
+  const checking = minutes > 0 && now - last >= minutes * minuteMs
+  if (checking) {
+    events.push({ type: "checkAgain" })
+    d = Domains.checkAgain(d, platform)
+  }
+  if (d.standing === "SettingUp" && Domains.canFindProblem(d, "RecordMissing", now, platform)) {
+    events.push({ type: "findProblem", problem: "RecordMissing", now })
+    d = Domains.findProblem(d, "RecordMissing", now, platform)
+  }
+  const checked = checking || minutes === 0 ? now : last
+  const nextMinutes = Domains.minutesToNextCheck(d)
   const due = Domains.dueAt(domain)
   const wakes = [
-    ...(interval > 0 ? [upTo + interval] : []),
+    ...(nextMinutes > 0 ? [Math.max(checked + nextMinutes * minuteMs, now + 1)] : []),
     ...(due >= 0 ? [Math.max(due, now + 1)] : []),
   ]
-  return wakes.length === 0 ? { events, upTo } : { events, upTo, next: Math.min(...wakes) as Instant }
+  return wakes.length === 0 ? { events, upTo: checked } : { events, upTo: checked, next: Math.min(...wakes) as Instant }
 }
 
 const registrarWork = <A>(work: (registrar: Registrar.Shape) => A!{ readonly retryable: boolean }) =>
   retrying(effect { return try work(try Registrar) })
+
+function handOverText(domain: Domain, code: string): { readonly subject: string; readonly text: string } {
+  const ends = new Date(domain.expires).toISOString().slice(0, 10)
+  const movable = new Date(Math.max(domain.expires - 365 * 24 * 60 * 60 * 1000 + 60 * 24 * 60 * 60 * 1000, 0)).toISOString().slice(0, 10)
+  const kept = `You deleted your slop.tech account. Your domain ${domain.bare} is still yours until ${ends}, and it will not renew here or be charged again.`
+  return code === ""
+    ? { subject: `Moving ${domain.bare} away from slop.tech`, text: `${kept} The domain registrar lets it move from ${movable}. Write to help@slop.tech then and we will send you its transfer code.` }
+    : { subject: `Moving ${domain.bare} away from slop.tech`, text: `${kept} To keep it, move it to another domain company with this transfer code:
+
+${code}
+` }
+}
 
 const domainsJobs = [
   ...recordingJobs<Domain, DomainEvent>(["connect", "disconnect", "buy", "use"], (domain) => domain.app === "" ? undefined : domain.app),
@@ -816,6 +859,19 @@ const domainsJobs = [
       }),
     giveUp: (_key: InstanceKey, accepted: Domain): ReadonlyArray<DomainEvent> =>
       [accepted.order === "" ? { type: "quoted", price: accepted.price } : { type: "notQuoted" }],
+  },
+  {
+    name: "hosting_domain_hand_over",
+    when: (_accepted: Domain, event: DomainEvent) => event.type === "buyerLeave",
+    perform: (key: InstanceKey, _accepted: Domain, idem: string) =>
+      retrying(effect {
+        const domain = try domainAt(key)
+        if (!Domains.owned(domain) || domain.registrant.email === "") return [] as ReadonlyArray<DomainEvent>
+        const registrar = try Registrar
+        const code = try (registrar.transferCode(domain.bare) |> Effect.catchIf(%, (refused) => refused.reached && !refused.retryable, () => Effect.succeed("")))
+        try (try HostingProvider).mail({ to: domain.registrant.email, ...handOverText(domain, code), idempotencyKey: `hand-over:${idem}` })
+        return [] as ReadonlyArray<DomainEvent>
+      }),
   },
   {
     name: "hosting_domain_renew",
@@ -1340,6 +1396,7 @@ schema BillingApp { app: string }
 schema Withdrawn {}
 schema ReleasedApp { project: string }
 schema ReleasedDomainApp { app: string }
+schema LeftBuyer { person: string }
 schema MovedDomain { org: string; project: string }
 const PaidOrder = Schema.Struct({ order: Schema.String, registrant: Domains.Schemas.Registrant })
 schema UnpaidOrder { order: string; opened: boolean }
@@ -1380,7 +1437,14 @@ const hostingAccepts = [
     ReleasedDomainApp,
     (msg) => ({ event: { type: "disconnect", app: msg.app }, detail: undefined }),
     () => Effect.succeed("Projects" as DomainSender),
-    (msg) => domainKeysOf(msg.app),
+    (msg) => domainKeysWhere("app", msg.app),
+  ),
+  accept<DomainEvent, DomainSender, void, LeftBuyer>(
+    Domains.acceptIdentityLeftDomains.instance,
+    LeftBuyer,
+    (msg) => ({ event: { type: "buyerLeave", person: msg.person }, detail: undefined }),
+    () => Effect.succeed(platform),
+    (msg) => domainKeysWhere("owner", msg.person),
   ),
   accept<DomainEvent, DomainSender, void, typeof PaidOrder.Type>(
     Domains.acceptBillingPaidHosting.instance,
@@ -1428,6 +1492,6 @@ export const hosting: AreaModule<"hosting"> = defineArea<"hosting", HostingProvi
   accepts: hostingAccepts,
   listens: [],
   webhooks: [],
-  secrets: [...new Set([...Object.values(cloudflareSecrets), ...Object.values(registrarSecrets), "TWIN_NAMESPACE", ...bundleStoreSecrets])],
+  secrets: [...new Set([...Object.values(cloudflareSecrets), ...Object.values(registrarSecrets), "TWIN_NAMESPACE", ...bundleStoreSecrets, ...mailSecrets])],
   providers: (secrets, endpoints) => Layer.merge(Layer.succeed(HostingProvider, makeHostingProvider(secrets, endpoints)), registrarLayer(secrets, endpoints)),
 })

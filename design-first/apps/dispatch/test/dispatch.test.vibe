@@ -19,7 +19,6 @@ module node {
   import { DatabaseSync } from "node:sqlite"
   import {
     analyticsEngineSink,
-    httpMeteringSink,
     kvRouteStore,
     type AnalyticsEngineDataPoint,
     type DispatchNamespaceBinding,
@@ -201,20 +200,6 @@ module node {
   }
 
   /** @throws {never} */
-  export function makeHttpSinkCapture(): { readonly sink: MeteringSink; readonly urls: Array<string> } {
-    const urls: Array<string> = []
-    const sink = httpMeteringSink(
-      "https://metering.internal",
-      async (input) => {
-        urls.push(String(input))
-        return new Response("ok", { status: 202 })
-      },
-      "secret-tok",
-    )
-    return { sink, urls }
-  }
-
-  /** @throws {never} */
   export function makeBrokenSink(): MeteringSink {
     return {
       recordUsage: async () => {
@@ -245,7 +230,6 @@ import {
   makeEchoDispatcher,
   makeFailingDispatcher,
   makeHeaderAndWsDispatcher,
-  makeHttpSinkCapture,
   makeKvStore,
   makeReq,
   makeSend,
@@ -357,8 +341,8 @@ it.live(`Publish and go back: the published app never sees the platform's cookie
   const waits = makeWaitCollector()
 
   const httpRes = try promise(() => dispatchWorker.fetch(makeReq("https://chat.slop.tech/echo", {
-    "x-vibecloud-env": "preview",
-    "x-vibecloud-admin": "true",
+    "x-slop-env": "preview",
+    "x-slop-admin": "true",
     "x-vc-secret": "leak-attempt",
     "x-forwarded-host": "spoofed.evil.test",
     "cf-access-jwt-assertion": "jwt.secret.token",
@@ -382,8 +366,8 @@ it.live(`Publish and go back: the published app never sees the platform's cookie
 
   try same(
     {
-      stripped: [seen["x-vibecloud-admin"], seen["x-vc-secret"], seen["cf-access-jwt-assertion"], seen["x-internal-token"], seen["authorization"]],
-      safe: [seen["x-vibecloud-env"], seen["x-forwarded-host"], seen["x-forwarded-proto"], seen["cookie"]],
+      stripped: [seen["x-slop-admin"], seen["x-vc-secret"], seen["cf-access-jwt-assertion"], seen["x-internal-token"], seen["authorization"]],
+      safe: [seen["x-slop-env"], seen["x-forwarded-host"], seen["x-forwarded-proto"], seen["cookie"]],
       appAuthKept: appAuthSeen["authorization"],
       ws: [wsRes.status, readHeader(wsForwarded, "upgrade"), readHeader(wsForwarded, "sec-websocket-protocol"), readHeader(wsForwarded, "cookie"), readWsId(wsRes)],
     },
@@ -463,10 +447,8 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
   const aeWaits = makeWaitCollector()
   try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/ae"), { DISPATCHER: timed.binding, ROUTE_STORE: store, METERING_SINK: ae.sink, CLOCK_NOW: () => clock.now }, aeWaits.ctx))
   try promise(() => aeWaits.flush())
-  const httpCap = makeHttpSinkCapture()
-  const httpWaits = makeWaitCollector()
-  try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/http-sink"), { DISPATCHER: timed.binding, ROUTE_STORE: store, METERING_SINK: httpCap.sink, CLOCK_NOW: () => clock.now }, httpWaits.ctx))
-  try promise(() => httpWaits.flush())
+  const unmeteredWaits = makeWaitCollector()
+  try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/unmetered"), { DISPATCHER: timed.binding, ROUTE_STORE: store, CLOCK_NOW: () => clock.now }, unmeteredWaits.ctx))
   const brokenWaits = makeWaitCollector()
   const resilient = try promise(() => dispatchWorker.fetch(makeReq("https://api.slop.tech/v1/resilient"), { DISPATCHER: timed.binding, ROUTE_STORE: store, METERING_SINK: makeBrokenSink(), CLOCK_NOW: () => clock.now }, brokenWaits.ctx))
   try promise(() => brokenWaits.flush())
@@ -485,7 +467,7 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
       usage: [firstEvent?.orgId, firstEvent?.projectId, firstEvent?.scriptName, firstEvent?.env, firstEvent?.status, firstEvent?.durationMs, firstEvent?.egressBytes],
       logRetentionMs: firstLog === undefined ? 0 : firstLog.expiresAt - firstLog.timestamp,
       aeIndexes: ae.points[0]?.indexes,
-      httpPosted: [...httpCap.urls].sort(),
+      unmeteredWaits: unmeteredWaits.count(),
       resilientStatus: resilient.status,
     },
     {
@@ -499,7 +481,7 @@ it.live(`Keep the app up: a paused, taken-down or failing app shows a safe page,
       usage: [org, "prj_api", api.published, "production", 200, 12, 19],
       logRetentionMs: LOG_RETENTION_MS,
       aeIndexes: [org],
-      httpPosted: ["https://metering.internal/logs", "https://metering.internal/usage"],
+      unmeteredWaits: 0,
       resilientStatus: 200,
     },
   )
@@ -626,7 +608,7 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
   store.put(routeKeys.app(appKey(org, "prj_shop")), appRoute(org, "prj_shop", { ...checkedApp, audience: "Anyone", epoch: 6 }, try scriptsOf("prj_shop")))
   const keptBehindAnyone = try visit("/menu", keptNewer)
   const ticketWhileOpen = try visit(ticket(try passFor("", 6)), "")
-  for (const back of ["/\t/evil.example", "/\n/evil.example", "//evil.example", "/\\evil.example", "https://evil.example/", "/menu/..//evil.example", "/%2e%2e//evil.example"]) {
+  for (const back of ["/\t/evil.example", "/\n/evil.example", "//evil.example", "/\\evil.example", "https://evil.example/", "/menu/..//evil.example", "/%2e%2e//evil.example", "/.//evil.example/login", "/x/..//evil.example"]) {
     const answered = try visit(ticket(try passFor("", 6), back), "")
     try same([answered.status, answered.headers.get("location")], [302, "/"])
   }
@@ -634,7 +616,7 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
 
   try same(
     {
-      sent: [first.sent.status, first.location.origin + first.location.pathname, first.location.searchParams.get("host"), first.location.searchParams.get("back"), first.nonce.startsWith(`${nonceCookie}_`), setCookies(first.sent)[0]?.includes("HttpOnly; SameSite=Lax")],
+      sent: [first.sent.status, first.location.origin + first.location.pathname, first.location.searchParams.get("host"), first.location.searchParams.get("back"), first.nonce.startsWith(`${nonceCookie}_`), setCookies(first.sent)[0]?.includes("HttpOnly; SameSite=Lax"), setCookies(first.sent)[0]?.endsWith("Max-Age=1800")],
       exchanged: [exchanged.status, exchanged.headers.get("location"), kept.startsWith(`${passCookie}=`), setCookies(exchanged).some((cookie) => cookie.startsWith(`${nonceCookieFor(first.digest)}=;`) && cookie.includes("Max-Age=0"))],
       served: [served.status, seenByApp, setCookies(served)],
       tenMinutesOn: tenMinutesOn.map((answered) => [answered.status, new URL(answered.headers.get("location") ?? "https://nowhere.invalid/").pathname, setCookies(answered).filter((cookie) => cookie.startsWith(nonceCookie)).length]),
@@ -649,7 +631,7 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
       reached: dispatcher.calls.map((call) => [call.scriptName, new URL(call.request.url).pathname]),
     },
     {
-      sent: [302, "https://slop.tech/api/v1/preview-ticket", host, "/menu?day=1", true, true],
+      sent: [302, "https://slop.tech/api/v1/preview-ticket", host, "/menu?day=1", true, true, true],
       exchanged: [302, "/menu?day=1", true, true],
       served: [200, "theme=light", ["sid=s1; Path=/; HttpOnly", "theme=dark; Path=/"]],
       tenMinutesOn: [[302, "/api/v1/preview-ticket", 1], [200, "/", 0], [200, "/", 0]],

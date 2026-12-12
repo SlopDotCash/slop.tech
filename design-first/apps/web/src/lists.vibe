@@ -11,7 +11,7 @@ export interface Unavailable {
 
 export type NotLoaded = Forbidden | Unavailable
 
-export type ProjectCard = Omit<Card, "org" | "project"> & { readonly org: OrgId; readonly project: ProjectId }
+export type ProjectCard = Omit<Card, "org" | "project"> & { readonly org: OrgId; readonly project: ProjectId; readonly appSeq: number }
 
 export interface Listed {
   readonly cards: ReadonlyArray<ProjectCard>
@@ -21,6 +21,7 @@ export interface Listed {
 export interface Reloads {
   readonly sub?: string
   readonly areas: ReadonlyArray<string>
+  readonly paged?: boolean
 }
 
 export service Lists {
@@ -53,6 +54,10 @@ export effect function read<A>(fullName: string, input: unknown, shape: Schema.D
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 
+const itemsIn = (payload: unknown): ReadonlyArray<unknown> => (isRecord(payload) && Array.isArray(payload.items) ? payload.items : [])
+
+const pageSize = 200
+
 const decodeCard = Schema.decodeUnknownOption(Schemas.Card)
 
 const cardOf = (row: unknown): ReadonlyArray<ProjectCard> => {
@@ -60,42 +65,60 @@ const cardOf = (row: unknown): ReadonlyArray<ProjectCard> => {
   const org = ids.parse("OrgId", row.org)
   const project = ids.parse("ProjectId", row.project)
   const card = decodeCard({ org: row.org, project: row.project, name: row.name, changedAt: row.changedAt, phase: row.state, access: row.access })
-  return org !== undefined && project !== undefined && Option.isSome(card) ? [{ ...card.value, org, project }] : []
+  return org !== undefined && project !== undefined && Option.isSome(card) ? [{ ...card.value, org, project, appSeq: typeof row.appSeq === "number" ? row.appSeq : 0 }] : []
 }
 
-export const cardsOf = (payload: unknown): ReadonlyArray<ProjectCard> =>
-  isRecord(payload) && Array.isArray(payload.items) ? payload.items.flatMap(cardOf) : []
+export const cardsOf = (payload: unknown): ReadonlyArray<ProjectCard> => itemsIn(payload).flatMap(cardOf)
 
 export function makeHttpLists(options: HttpOptions = {}) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
 
-  const reloading = <A>(path: string, decode: (payload: unknown, readAt: number) => A, sub: string | undefined, concerns: (area: string) => boolean) =>
+  const fetched = (path: string) => effect {
+    const support = try (options.supporting ?? succeed(undefined))
+    const response = Effect.tryPromise({
+      try: () => fetcher(`${baseUrl}${path}`, { method: "GET", credentials: "include", headers: { accept: "application/json", ...supportHeaders(support) } }),
+      catch: () => "network" as const,
+    }) catch () => "network" as const
+    if (response === "network") return response
+    if (response.status === 401 || response.status === 403) return { kind: "Forbidden" as const } satisfies NotLoaded
+    const payload = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined
+    if (!response.ok || payload === undefined) return { kind: "Unavailable" as const, status: response.status } satisfies NotLoaded
+    return { kind: "Loaded" as const, payload: payload as unknown }
+  }
+
+  const everyPage = (path: string, first: unknown) => effect {
+    const items: Array<unknown> = [...itemsIn(first)]
+    let last = items.length
+    while (last === pageSize) {
+      const next = try fetched(`${path}&offset=${items.length}`)
+      if (next === "network" || next.kind !== "Loaded") return next
+      const more = itemsIn(next.payload)
+      items.push(...more)
+      last = more.length
+    }
+    return { kind: "Loaded" as const, payload: { ...(isRecord(first) ? first : {}), items } as unknown }
+  }
+
+  const reloading = <A>(path: string, decode: (payload: unknown, readAt: number) => A, sub: string | undefined, concerns: (area: string) => boolean, paged = false) =>
     Stream.callback<A, NotLoaded>((queue) => effect {
       const trigger = try Queue.unbounded<void>()
       const load = effect {
-        const support = try (options.supporting ?? succeed(undefined))
-        const response = Effect.tryPromise({
-          try: () => fetcher(`${baseUrl}${path}`, { method: "GET", credentials: "include", headers: { accept: "application/json", ...supportHeaders(support) } }),
-          catch: () => "network" as const,
-        }) catch () => "network" as const
-        if (response === "network") {
+        const asked = paged ? `${path}${path.includes("?") ? "&" : "?"}limit=${pageSize}` : path
+        const first = try fetched(asked)
+        const answer = paged && first !== "network" && first.kind === "Loaded" ? try everyPage(asked, first.payload) : first
+        if (answer === "network") {
           setConnectionState("reconnecting")
           try Effect.sleep(Duration.seconds(2))
           try Queue.offer(trigger, undefined)
           return
         }
-        if (response.status === 401 || response.status === 403) {
-          try Queue.fail(queue, { kind: "Forbidden" as const })
-          return
-        }
-        const payload = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined
-        if (!response.ok || payload === undefined) {
-          try Queue.fail(queue, { kind: "Unavailable" as const, status: response.status })
+        if (answer.kind !== "Loaded") {
+          try Queue.fail(queue, answer)
           return
         }
         setConnectionState("connected")
-        try Queue.offer(queue, decode(payload, try Clock.currentTimeMillis))
+        try Queue.offer(queue, decode(answer.payload, try Clock.currentTimeMillis))
       }
       const unsubscribe = subscribeInvalidation((area) => {
         if (concerns(area)) Queue.offerUnsafe(trigger, undefined)
@@ -132,7 +155,7 @@ export function makeHttpLists(options: HttpOptions = {}) {
   return Layer.succeed(Lists, {
     posted: sentTo,
     mine: (person: PersonId, project?: ProjectId) =>
-      reloading(`/api/v1/lists/mine?${project === undefined ? "limit=200" : `project=${project}`}`, (payload, readAt) => ({ cards: cardsOf(payload), readAt }), `list:${person}:mine`, () => true),
-    listed: (path: string, reloads: Reloads) => reloading(path, (payload) => payload, reloads.sub, (area) => reloads.areas.includes(area)),
+      reloading(`/api/v1/lists/mine${project === undefined ? "" : `?project=${project}`}`, (payload, readAt) => ({ cards: cardsOf(payload), readAt }), `list:${person}:mine`, () => true, project === undefined),
+    listed: (path: string, reloads: Reloads) => reloading(path, (payload) => payload, reloads.sub, (area) => reloads.areas.includes(area), reloads.paged === true),
   })
 }

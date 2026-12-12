@@ -2,7 +2,6 @@ import { expect, fn, userEvent, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import { Button } from "./Button.tsx";
 import {
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -20,7 +19,7 @@ const children = (
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start">
       <DropdownMenuLabel>Environment</DropdownMenuLabel>
-      <DropdownMenuCheckboxItem checked>Production</DropdownMenuCheckboxItem>
+      <DropdownMenuItem>Production</DropdownMenuItem>
       <DropdownMenuItem onSelect={onSelect}>Roll back</DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuItem variant="destructive">Stop service</DropdownMenuItem>
@@ -41,7 +40,7 @@ export const meta: ComponentMeta<DropdownMenuProps> = {
       const trigger = canvas.getByRole("button", { name: "Actions" });
       trigger.focus();
       await userEvent.keyboard("{ArrowDown}");
-      const firstItem = canvas.getByRole("menuitemcheckbox", { name: "Production" });
+      const firstItem = canvas.getByRole("menuitem", { name: "Production" });
       const secondItem = canvas.getByRole("menuitem", { name: "Roll back" });
       await expect(document.activeElement).toBe(firstItem);
       await userEvent.keyboard("{ArrowDown}");

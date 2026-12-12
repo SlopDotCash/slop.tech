@@ -52,17 +52,25 @@ export const granteesOf = (org: OrgId, project: ProjectId) =>
 export interface SharedCard {
   readonly card: Omit<ProjectCard, "access">
   readonly owner: string
-  readonly can: Can
+  readonly held: Can | "Own"
+  readonly preview: boolean
+  readonly teams: ReadonlyArray<string>
+}
+
+export interface Shared {
+  readonly rows: ReadonlyArray<SharedCard>
+  readonly readAt: number
 }
 
 const sharedOf = (row: unknown): ReadonlyArray<SharedCard> => {
-  const can = isRecord(row) ? canOf(row.access) : undefined
-  if (!isRecord(row) || can === undefined) return []
-  return cardsOf({ items: [{ ...row, access: "Viewer" }] }).map((card) => ({ card, owner: stringOf(row.owner), can }))
+  const held = isRecord(row) ? (row.access === "Owner" ? "Own" : canOf(row.access)) : undefined
+  if (!isRecord(row) || held === undefined) return []
+  return cardsOf({ items: [{ ...row, access: "Viewer" }] }).map((card) => ({ card, owner: stringOf(row.owner), held, preview: row.preview === 1 || row.preview === true, teams: stringOf(row.teams).split(",").filter((team) => team !== "") }))
 }
 
 export const sharedWithMe = (person: PersonId) =>
-  listed("/api/v1/lists/shared?limit=200", { sub: `list:${person}:shared`, areas: ["review", "projects"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(sharedOf))
+  listed("/api/v1/lists/shared", { sub: `list:${person}:shared`, areas: ["review", "projects"], paged: true })
+    |> Stream.mapEffect(%, (payload) => Effect.map(Clock.currentTimeMillis, (readAt): Shared => ({ rows: itemsOf(payload).flatMap(sharedOf), readAt })))
 
 export type Here = { readonly kind: "Person"; readonly person: string; readonly name: string } | { readonly kind: "Someone" | "Visitor"; readonly name: string }
 

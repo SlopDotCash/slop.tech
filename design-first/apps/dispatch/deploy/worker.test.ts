@@ -76,7 +76,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   yield* put(url, "app:org_acme/prj_recipe", app);
 
   const previewRes = yield* visit(url, "recipe--preview.slop.tech", "/hello", {
-    "x-vibecloud-org": "spoofed-org",
+    "x-slop-org": "spoofed-org",
     cookie: "vc_session=secret; theme=dark",
   });
   expect(previewRes.status).toBe(200);
@@ -87,7 +87,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
     method: "GET",
     pathname: "/hello",
     forwardedHost: "recipe--preview.slop.tech",
-    vibecloudEnv: "preview",
+    slopEnv: "preview",
     spoofedOrg: null,
     cookie: "theme=dark",
   });
@@ -110,7 +110,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
 
   const publishedRes = yield* visit(url, "recipe.slop.tech", "/menu");
   const publishedJson = yield* Effect.promise(() => publishedRes.json() as Promise<Record<string, unknown>>);
-  expect([publishedRes.status, publishedJson.vibecloudEnv]).toEqual([200, "production"]);
+  expect([publishedRes.status, publishedJson.slopEnv]).toEqual([200, "production"]);
 
   const thread = yield* visit(url, "recipe--t42.slop.tech");
   expect(thread.status).toBe(400);
@@ -125,7 +125,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   expect(customRes.status).toBe(200);
   const customJson = yield* Effect.promise(() => customRes.json() as Promise<Record<string, unknown>>);
   expect(customJson.forwardedHost).toBe("recipes.acme.example");
-  expect(customJson.vibecloudEnv).toBe("production");
+  expect(customJson.slopEnv).toBe("production");
 
   const telemetry = yield* Effect.promise(() =>
     fetch(`${url}/__test/telemetry`).then((r) => r.json() as Promise<{ readonly usage: ReadonlyArray<unknown>; readonly logs: ReadonlyArray<unknown> }>),

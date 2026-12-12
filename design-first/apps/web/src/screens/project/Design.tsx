@@ -24,6 +24,7 @@ import { to } from "../../routes.ts"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
 import { acted, type Place, undoOrRedo } from "./acting.tsx"
 import { type Box, frameDocument, type FrameView, fromFrame, toFrame } from "./bridge.ts"
+import { Thumb } from "./Thumb.tsx"
 import { capital, elementIn, lostScreens, partName, removedSaid } from "./words.ts"
 
 interface CanvasProps {
@@ -47,7 +48,7 @@ const litNow = (doc: Doc, state: Web | undefined): ReadonlyArray<number> => {
 
 export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, storiesAt, ask }: CanvasProps) {
   const { toast } = useToast()
-  const place: Place = { ...where, toast }
+  const place: Place = { ...where, toast: (input) => toast({ ...input, local: true }) }
   const { state, send, can } = useMachine(where.runtime)
   const [channel] = useState(() => crypto.randomUUID())
   const [nonce] = useState(() => crypto.randomUUID())
@@ -63,7 +64,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
   const mode = state?.mode ?? "Use"
   const linking = linkingStep(state)
   const lit = litNow(doc, state)
-  const { runtime, org, project } = where
+  const { runtime, org, project, nameOf } = where
 
   const marks = (screen?.elements ?? []).flatMap((e) => {
     const numbers = marksOn([...shown.view.comments], talk, e.id)
@@ -74,7 +75,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
   const attach = useCallback((node: HTMLIFrameElement | null) => {
     frameRef.current = node
     if (node === null) return
-    const placed: Place = { runtime, org, project, toast }
+    const placed: Place = { runtime, org, project, nameOf, toast: (input) => toast({ ...input, local: true }) }
     const tell = () => node.contentWindow?.postMessage(toFrame.view(channel, view), "*")
     const heard = (event: MessageEvent) => {
       if (event.source !== node.contentWindow) return
@@ -100,7 +101,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
         }
         case "edited": {
           if (message.words === "") {
-            toast({ id: "design", title: "Type the new words, or press Esc to keep the old ones." })
+            placed.toast({ id: "design", title: "Type the new words, or press Esc to keep the old ones." })
             return
           }
           if (message.words === elementIn(shown.screens, message.element)?.words) {
@@ -126,7 +127,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
     tell()
     window.addEventListener("message", heard)
     return () => window.removeEventListener("message", heard)
-  }, [channel, view, doc, shown.screens, shown.view, canEdit, runtime, org, project, toast, send, linking])
+  }, [channel, view, doc, shown.screens, shown.view, canEdit, runtime, org, project, nameOf, toast, send, linking])
 
   if (screen === undefined) {
     return (
@@ -394,22 +395,6 @@ function Strip({ shown, talk, current, onShow }: { readonly shown: Shown; readon
         )
       })}
     </nav>
-  )
-}
-
-function Thumb({ view }: { readonly view: ScreenView | undefined }) {
-  return (
-    <span aria-hidden className="relative block h-16 w-full overflow-hidden rounded-sm border border-border bg-background">
-      {view === undefined ? null : (
-        <iframe
-          tabIndex={-1}
-          title=""
-          sandbox=""
-          srcDoc={view.html}
-          className="pointer-events-none absolute top-0 left-0 h-[400%] w-[400%] origin-top-left scale-25"
-        />
-      )}
-    </span>
   )
 }
 

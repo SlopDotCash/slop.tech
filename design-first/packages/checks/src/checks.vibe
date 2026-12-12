@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { BoatRefused, BundleRefused, CellStore, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, dropOneOff, emit, host, makeOneOff, openRepo, putBundle, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, taskBranch, wholeState } from "@vc/kit"
-import type { AppBundle, AreaModule, BoatAt, BoatRan, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, RepoAt, SqlDriver } from "@vc/kit"
+import { BoatRefused, BundleRefused, CellStore, PACKAGE_SOURCES, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, dropOneOff, emit, headOf, host, makeOneOff, openRepo, putBundle, readRepoFile, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, taskBranch } from "@vc/kit"
+import type { AppBundle, AreaModule, BoatRan, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, RepoAt } from "@vc/kit"
 import {
   acceptIdentityStopChecks,
   acceptProjectsStopChecks,
@@ -8,10 +8,13 @@ import {
   acceptSwarmHandInChecks,
   emitChecksFailSwarm,
   emitChecksFinalSwarm,
+  emitChecksHitCache,
+  emitChecksHitTrustedCache,
   emitChecksPassMainHosting,
   emitChecksPassSwarm,
   emitChecksRulesBuilds,
   emitChecksStoreCache,
+  emitChecksStoreTrustedCache,
   stageAt,
   stageCount,
   toolReadChecks,
@@ -21,57 +24,86 @@ import {
 import type { Event as ChecksEvent, Run, Stage, Trigger } from "../gen/checks.ts"
 import { apply as applyGen, decodeEvent, decodeState, initial } from "../gen/checks.effect.vibe"
 import {
+  appOf,
   batchesOf,
-  branchCommit,
   buildsTheApp,
-  commandForStage,
-  isMainBranchRef,
+  codeScript,
+  folderSaid,
+  keepStage,
   listScript,
   listed,
-  lookupStageCache,
+  lookupStage,
   mostBatches,
   orderedStages,
   packScript,
+  stageCommand,
   stageDisplayNames,
-  storeStageCache,
+  stageEntry,
+  stageSeconds,
   unpacked,
   type CacheProbe,
-  type ChecksProviderConfig,
+  type Folder,
+  type KeptStage,
+  type Pin,
+  type SiteFile,
   type StageExecution,
 } from "./providers.ts"
 
 export error ChecksRunnerError { retryable: boolean; message: string }
 
+export interface ShipTo {
+  readonly repo: RepoAt
+  readonly runKey: string
+  readonly pin: Pin
+}
+
 export service ChecksRunner {
-  resolve(repo: RepoAt, ref: string): (string | undefined)!ChecksRunnerError
-  checkCache(runKey: string, stage: Stage, trigger: Trigger, repo: RepoAt | undefined): CacheProbe!ChecksRunnerError
-  executeStage(runKey: string, stage: Stage, trigger: Trigger, repo: RepoAt | undefined, commit: string | undefined): StageExecution!ChecksRunnerError
-  storeCache(runKey: string, stage: Stage, trigger: Trigger, output: string, repo: RepoAt | undefined): boolean!ChecksRunnerError
+  pin(runKey: string, trigger: Trigger, repo: RepoAt): (Pin | undefined)!ChecksRunnerError
+  lookup(entry: string): CacheProbe!ChecksRunnerError
+  machine(runKey: string, repo: RepoAt, pin: Pin): string!ChecksRunnerError
+  current(repo: RepoAt, pin: Pin): boolean!ChecksRunnerError
+  execute(sandbox: string, stage: Stage, command: string, shipTo: ShipTo | undefined): (StageExecution | { readonly superseded: true; readonly seconds: number })!ChecksRunnerError
+  keep(entry: string, trusted: boolean, body: string): KeptStage!ChecksRunnerError
+  release(sandbox: string): void!ChecksRunnerError
 }
 
 export interface StageStatus {
   readonly index: number
   readonly stage: Stage
   readonly displayName: string
-  readonly status: "passed" | "failed" | "running" | "pending" | "cancelled"
+  readonly status: "passed" | "failed" | "running" | "pending" | "cancelled" | "skipped"
+}
+
+export interface Found {
+  readonly stage: string
+  readonly output: string
 }
 
 export interface ChecksSummary {
   readonly run: Run
   readonly nextStage: Stage
   readonly stages: ReadonlyArray<StageStatus>
+  readonly found?: Found
+}
+
+export interface CacheDetail {
+  readonly commit: string
+  readonly entry: string
+  readonly trusted: boolean
+  readonly kept?: KeptStage
 }
 
 schema StopPayload { spent?: number }
 schema HandInPayload { trigger?: "Push" | "Merge" }
 schema ReadChecksInput { org: string; project: string; key?: string }
-schema RepoPushedBody {
-  id: string
-  org: string
-  project: string
-  thread: string
+
+schema FoundRow { stage: string; output: string }
+
+schema PinRow {
+  ref: string
   sha: string
-  via: "edge" | "direct"
+  app: { kind: "files" } | { kind: "package"; scripts: string[] }
+  sandbox?: string
 }
 
 const checksSelf = Effect.succeed("checks" as unknown)
@@ -95,33 +127,17 @@ function projectOrgOf(from: CellRef): OrgId {
     : ("org_default" as OrgId)
 }
 
-export function summarizeRun(run: Run): ChecksSummary {
+export function summarizeRun(run: Run, found?: Found): ChecksSummary {
   const stages: Array<StageStatus> = orderedStages.map((stage, idx) => {
     const place = idx + 1
     let status: StageStatus["status"] = "pending"
-    if (place <= run.position) status = "passed"
+    if (place <= run.position) status = run.skipped.includes(stage) ? "skipped" : "passed"
     else if (run.result === "Failed" && place === run.position + 1) status = "failed"
     else if (run.result === "Cancelled" && place === run.position + 1) status = "cancelled"
     else if (run.result === "Running" && run.trigger !== "NotArrived" && place === run.position + 1) status = "running"
     return { index: place, stage, displayName: stageDisplayNames[stage], status }
   })
-  return { run, nextStage: upNext(run), stages }
-}
-
-function pinned(store: SqlDriver, key: InstanceKey) {
-  return store.rows<{ readonly body: string }>("select body from row where area = 'checks' and kind = 'commit' and id = ?", key)[0]?.body
-}
-
-type CheckedRun = Run & { readonly commit?: string }
-const runs = wholeState<Run, Run>(decodeState, initial)
-const checksLens = {
-  load: (key: InstanceKey) => effect {
-    const run = try runs.load(key)
-    if (run.trigger !== "Push" || run.position !== stageCount - 1) return run
-    const commit = pinned(try CellStore, key)
-    return commit === undefined ? run : { ...run, commit }
-  },
-  write: runs.write,
+  return found === undefined || run.result !== "Failed" ? { run, nextStage: upNext(run), stages } : { run, nextStage: upNext(run), stages, found }
 }
 
 effect function readChecksState(key: InstanceKey): Run!! {
@@ -138,25 +154,57 @@ effect function readChecksState(key: InstanceKey): Run!! {
   return decodeState(decoded) catch () => initial
 }
 
-const checksMachine: GenMachine<CheckedRun, ChecksEvent, unknown, Run> = {
+effect function pinned(key: InstanceKey): (Pin | undefined)!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return undefined
+  const [row] = store.value.rows<{ readonly body: string }>("select body from row where area = 'checks' and kind = 'pin' and id = ?", key)
+  if (row === undefined) return undefined
+  const raw = Effect.try(() => JSON.parse(row.body) as unknown) catch () => undefined
+  return Schema.decodeUnknownEffect(PinRow)(raw) catch () => undefined
+}
+
+effect function keepPin(key: InstanceKey, pin: Pin): void!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return
+  store.value.run("insert into row (area, kind, id, body) values ('checks', 'pin', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", key, JSON.stringify(pin))
+}
+
+const foundLimit = 8000
+
+function clippedFound(output: string): string {
+  return output.length <= foundLimit ? output : `[${output.length - foundLimit} characters cut]\n${output.slice(-foundLimit)}`
+}
+
+effect function keepFound(key: InstanceKey, stage: Stage, output: string): void!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return
+  store.value.run("insert into row (area, kind, id, body) values ('checks', 'found', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", key, JSON.stringify({ stage: stageDisplayNames[stage], output: clippedFound(output) }))
+}
+
+effect function foundIn(key: InstanceKey): (Found | undefined)!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return undefined
+  const [row] = store.value.rows<{ readonly body: string }>("select body from row where area = 'checks' and kind = 'found' and id = ?", key)
+  if (row === undefined) return undefined
+  const raw = Effect.try(() => JSON.parse(row.body) as unknown) catch () => undefined
+  return Schema.decodeUnknownEffect(FoundRow)(raw) catch () => undefined
+}
+
+effect function forgetPin(key: InstanceKey): void!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return
+  store.value.run("delete from row where area = 'checks' and kind = 'pin' and id = ?", key)
+}
+
+const checksMachine: GenMachine<Run, ChecksEvent, unknown, Run> = {
   module: "checks",
   initial,
-  apply: ({ commit: _commit, ...current }, event) =>
+  apply: (current, event) =>
     applyGen(current, event)
       |> Effect.map(%, (next) => next as Run)
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent,
   decodeState,
-}
-
-function configFrom(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): ChecksProviderConfig {
-  return {
-    r2Url: endpoints.r2,
-    r2Token: secrets.R2_TOKEN ?? "",
-    r2AccountId: secrets.R2_ACCOUNT_ID ?? "",
-    r2Bucket: secrets.R2_CACHE_BUCKET ?? "vibecloud-cache",
-    namespace: secrets.TWIN_NAMESPACE,
-  }
 }
 
 export function refOfRun(runKey: string, trigger: Trigger): string | undefined {
@@ -165,144 +213,156 @@ export function refOfRun(runKey: string, trigger: Trigger): string | undefined {
   return found[2] === undefined ? "refs/heads/main" : `refs/heads/${taskBranch(found[1] ?? "", Number(found[2]))}`
 }
 
-const missingRef = 3
-
 const checkoutScript = [
   "git init -q app && cd app || exit 1",
-  "heads=$(git ls-remote \"$REMOTE\" \"$REF\") || exit 1",
-  `[ -n "$heads" ] || { echo "$REF is not in the repository"; exit ${missingRef}; }`,
-  "git fetch -q --depth 1 \"$REMOTE\" \"$REF\" && git checkout -q FETCH_HEAD || exit 1",
-  "git rev-parse HEAD || exit 1",
+  "git fetch -q \"$REMOTE\" \"$REF\" && git checkout -q \"$SHA\" || exit 1",
 ].join("\n")
-
-interface Checkout {
-  readonly commit: string
-  readonly env: Readonly<Record<string, string>>
-  readonly reaches: ReadonlyArray<string>
-}
 
 function runnerFailed(cause: unknown): ChecksRunnerError {
   return new ChecksRunnerError({ retryable: cause instanceof BoatRefused || cause instanceof RepoRefused || cause instanceof BundleRefused ? cause.retryable : true, message: String(cause) })
 }
 
-function scopeOf(repo: RepoAt | undefined): string {
-  return repo === undefined ? "" : `${repo.org}/${repo.project}`
-}
-
 const quickSeconds = 60
-const stageSeconds = 540
-const machineSeconds = (collects: boolean) => quickSeconds + stageSeconds + (collects ? 2 * quickSeconds * (mostBatches + 1) : 0) + quickSeconds
+const runSeconds = quickSeconds + stageCount * (stageSeconds + quickSeconds) + quickSeconds * (2 * (mostBatches + 1) + 1)
 
 export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): ChecksRunner.Shape {
-  const config = configFrom(secrets, endpoints)
   const store = repoStoreOf(secrets, endpoints)
   const bundles = bundleStoreOf(secrets, endpoints)
   const boat = boatOf(secrets, endpoints.boat)
-  const kept = (repo: RepoAt, runKey: string, bundle: AppBundle): void!ChecksRunnerError => effect {
-    if (bundles.kind === "unwired") throw new ChecksRunnerError({ retryable: false, message: `keeping the built app is not wired: ${bundles.missing.join(", ")} missing` })
-    try Effect.tryPromise({ try: () => putBundle(bundles.store, runBundle(repo, runKey), bundle), catch: runnerFailed })
+  const unwired = (what: string, missing: ReadonlyArray<string>) => new ChecksRunnerError({ retryable: false, message: `${what} is not wired: ${missing.join(", ")} missing` })
+  const ranIn = (sandbox: string, command: string, timeoutSeconds: number = quickSeconds, env: Readonly<Record<string, string>> = {}, reaches: ReadonlyArray<string> = []) =>
+    effect {
+      if (boat === undefined) throw unwired("checks", ["VC_ENDPOINTS.boat or BOAT_API_KEY"])
+      return try Effect.tryPromise({ try: () => runIn(boat, sandbox, { command, env, reaches, timeoutSeconds }), catch: runnerFailed })
+    }
+  const stateOf = (sandbox: string): string!ChecksRunnerError => effect {
+    if (boat === undefined) throw unwired("checks", ["VC_ENDPOINTS.boat or BOAT_API_KEY"])
+    return try (readied(boat, sandbox) |> Effect.mapError(%, runnerFailed))
   }
-  const checkoutOf = (runKey: string, trigger: Trigger, repo: RepoAt | undefined, commit: string | undefined): (Checkout | undefined)!ChecksRunnerError => effect {
-    const ref = refOfRun(runKey, trigger)
-    if (ref === undefined || repo === undefined) return undefined
-    if (store.kind === "unwired") throw new ChecksRunnerError({ retryable: false, message: `checking a build's work is not wired: ${store.missing.join(", ")} missing` })
-    if (!commit) throw new ChecksRunnerError({ retryable: false, message: "the check run has no source revision" })
-    const opened = try Effect.tryPromise({ try: () => openRepo(store.store, repo, "read"), catch: runnerFailed })
-    return { commit, env: { ...opened.env, REMOTE: opened.remote, REF: ref }, reaches: [new URL(opened.remote).hostname] }
-  }
-  const ranIn = (at: BoatAt, sandbox: string, command: string, checkout: Checkout | undefined, timeoutSeconds: number = quickSeconds) =>
-    Effect.tryPromise({ try: () => runIn(at, sandbox, { command, env: checkout?.env ?? {}, reaches: checkout?.reaches ?? [], timeoutSeconds }), catch: runnerFailed })
-  const vanished = (at: BoatAt, sandbox: string, ran: BoatRan): boolean!ChecksRunnerError => effect {
+  const vanished = (sandbox: string, ran: BoatRan): boolean!ChecksRunnerError => effect {
     if (ran.exitCode !== undefined || ran.timedOut) return false
-    return (try (readied(at, sandbox) |> Effect.mapError(%, runnerFailed))) !== "ready"
+    return (try stateOf(sandbox)) !== "ready"
   }
-  const collected = (at: BoatAt, sandbox: string, source: boolean): ({ readonly kind: "built"; readonly bundle: AppBundle } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
-    const listing = try ranIn(at, sandbox, listScript(source), undefined)
-    if (try vanished(at, sandbox, listing)) throw new ChecksRunnerError({ retryable: true, message: "the check machine went away while the built app was listed" })
-    if (listing.exitCode !== 0 || listing.timedOut || listing.truncated) return { kind: "refused" as const, why: listing.truncated ? "it has too many files" : listing.output.slice(0, 2000) || "its files could not be listed" }
-    const site = listed(listing.stdout)
-    if (site.kind === "refused") return site
-    if (!source && site.files.length === 0) return { kind: "refused" as const, why: "the build produced no files to serve" }
+  const sited = (sandbox: string, folder: Folder): ({ readonly kind: "files"; readonly files: ReadonlyArray<SiteFile> } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
+    const listing = try ranIn(sandbox, listScript(folder))
+    if (try vanished(sandbox, listing)) throw new ChecksRunnerError({ retryable: true, message: `the check machine went away while ${folderSaid[folder]} was listed` })
+    if (listing.exitCode !== 0 || listing.truncated) return { kind: "refused" as const, why: listing.truncated ? "it has too many files" : listing.output.slice(0, 2000) }
+    return listed(listing.stdout, folder)
+  }
+  const collected = (sandbox: string, folder: Folder, site: ReadonlyArray<SiteFile>): ({ readonly kind: "built"; readonly bundle: AppBundle } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
     const files: Array<AppBundle["files"][number]> = []
-    for (const batch of batchesOf(site.files)) {
-      const packed = try ranIn(at, sandbox, packScript(batch, source), undefined)
-      if (try vanished(at, sandbox, packed)) throw new ChecksRunnerError({ retryable: true, message: "the check machine went away while the built app was collected" })
-      const part = packed.exitCode === 0 && !packed.timedOut && !packed.truncated ? unpacked(packed.stdout, site.files.slice(batch.from - 1, batch.to)) : undefined
-      if (part === undefined) return { kind: "refused" as const, why: packed.truncated ? "one of its files is too large" : "its files changed or could not be read while they were collected" }
+    for (const batch of batchesOf(site)) {
+      const packed = try ranIn(sandbox, packScript(folder, batch))
+      if (try vanished(sandbox, packed)) throw new ChecksRunnerError({ retryable: true, message: `the check machine went away while ${folderSaid[folder]} was collected` })
+      const part = packed.exitCode === 0 && !packed.truncated ? unpacked(packed.stdout, site.slice(batch.from - 1, batch.to)) : undefined
+      if (part === undefined) return { kind: "refused" as const, why: packed.truncated ? "one of its files is too large" : packed.output.slice(0, 2000) || "its files changed while they were collected" }
       files.push(...part)
     }
     return { kind: "built" as const, bundle: { files } }
   }
-  const stageIn = (at: BoatAt, sandbox: string, stage: Stage, checkout: Checkout | undefined, shipTo: { readonly repo: RepoAt; readonly runKey: string } | undefined): StageExecution!ChecksRunnerError => effect {
-    const state = try (readied(at, sandbox) |> Effect.mapError(%, runnerFailed))
-    if (state !== "ready") throw new ChecksRunnerError({ retryable: true, message: `the check machine is ${state}, not ready` })
-    const started = try Clock.currentTimeMillis
-    let snapshot: Pick<AppBundle, "commit" | "source"> = {}
-    if (checkout !== undefined) {
-      const fetched = try ranIn(at, sandbox, checkoutScript, checkout)
-      if (fetched.exitCode === missingRef) return { passed: false, exitCode: missingRef, seconds: 1, output: fetched.output, sandboxId: sandbox }
-      if (fetched.exitCode !== 0) throw new ChecksRunnerError({ retryable: true, message: `the repository could not be fetched: ${fetched.output.slice(0, 2000)}` })
-      if (fetched.truncated || fetched.stdout.trim() !== checkout.commit) return { passed: false, seconds: 1, output: "The branch changed during checks. Run checks again.", sandboxId: sandbox }
-      if (shipTo !== undefined) {
-        const source = try collected(at, sandbox, true)
-        if (source.kind === "refused") return { passed: false, seconds: 1, output: `The app source could not be collected: ${source.why}`, sandboxId: sandbox }
-        snapshot = { commit: checkout.commit, source: source.bundle.files }
-      }
-    }
-    const command = commandForStage(stage, config.stageCommands)
-    const ran = try ranIn(at, sandbox, checkout === undefined ? command : `cd app && ${command}`, undefined, stageSeconds)
-    if (try vanished(at, sandbox, ran)) throw new ChecksRunnerError({ retryable: true, message: `the check machine went away during ${stage}: ${ran.output.slice(0, 2000)}` })
-    const ended = try Clock.currentTimeMillis
-    const execution: StageExecution = {
-      passed: ran.exitCode === 0 && !ran.timedOut,
-      ...(ran.exitCode === undefined ? {} : { exitCode: ran.exitCode }),
-      seconds: Math.max(1, Math.ceil((ended - started) / 1000)),
-      output: ran.output,
-      sandboxId: sandbox,
-    }
-    if (!execution.passed || shipTo === undefined) return execution
-    const built = try collected(at, sandbox, false)
-    if (built.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe built app could not be collected: ${built.why}` }
-    try kept(shipTo.repo, shipTo.runKey, { ...built.bundle, ...snapshot })
-    return execution
+  const current = (repo: RepoAt, pin: Pin): boolean!ChecksRunnerError => effect {
+    if (store.kind === "unwired") throw unwired("checking a build's work", store.missing)
+    return pin.sha === (try Effect.tryPromise({ try: () => headOf(store.store, repo, pin.ref), catch: runnerFailed }))
+  }
+  const kept = (sandbox: string, sha: string): ({ readonly kind: "built"; readonly bundle: AppBundle } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
+    const made = try ranIn(sandbox, codeScript, quickSeconds, { SHA: sha })
+    if (try vanished(sandbox, made)) throw new ChecksRunnerError({ retryable: true, message: "the check machine went away while the app's code was taken out of git" })
+    if (made.exitCode !== 0) return { kind: "refused" as const, why: made.output.slice(0, 2000) }
+    const code = try sited(sandbox, "code")
+    return code.kind === "refused" ? code : try collected(sandbox, "code", code.files)
   }
   return {
-    resolve: (repo, ref) => store.kind === "wired"
-      ? Effect.tryPromise({ try: () => branchCommit(store.store, repo, ref), catch: runnerFailed })
-      : Effect.fail(new ChecksRunnerError({ retryable: false, message: "the repository store is unavailable" })),
-    checkCache: (runKey, stage, trigger, repo) =>
-      buildsTheApp(stage, trigger) ? Effect.succeed({ hit: false, trusted: false }) : Effect.tryPromise({
-        try: () => lookupStageCache(config, scopeOf(repo), runKey, stage),
-        catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
-      }),
-    executeStage: (runKey, stage, trigger, repo, commit) =>
+    current,
+    pin: (runKey, trigger, repo) =>
       effect {
-        if (boat === undefined) throw new ChecksRunnerError({ retryable: false, message: "checks are not wired: VC_ENDPOINTS.boat or BOAT_API_KEY missing" })
-        const checkout = try checkoutOf(runKey, trigger, repo, commit)
-        const shipTo = checkout !== undefined && repo !== undefined && buildsTheApp(stage, trigger) ? { repo, runKey } : undefined
-        const name = `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 18) || "run"}-${stage.toLowerCase()}`
+        const ref = refOfRun(runKey, trigger)
+        if (ref === undefined) throw new ChecksRunnerError({ retryable: false, message: `the run ${runKey} names no branch to check` })
+        if (store.kind === "unwired") throw unwired("checking a build's work", store.missing)
+        const sha = try Effect.tryPromise({ try: () => headOf(store.store, repo, ref), catch: runnerFailed })
+        if (sha === undefined) return undefined
+        const manifest = try Effect.tryPromise({ try: () => readRepoFile(store.store, repo, sha, "package.json"), catch: runnerFailed })
+        return { ref, sha, app: appOf(manifest) }
+      },
+    lookup: (entry) =>
+      bundles.kind === "unwired"
+        ? Effect.succeed({ hit: false, trusted: false })
+        : Effect.tryPromise({ try: () => lookupStage(bundles.store, entry), catch: runnerFailed }),
+    machine: (runKey, repo, pin) =>
+      effect {
+        if (boat === undefined) throw unwired("checks", ["VC_ENDPOINTS.boat or BOAT_API_KEY"])
+        if (store.kind === "unwired") throw unwired("checking a build's work", store.missing)
+        if (pin.sandbox !== undefined && (try stateOf(pin.sandbox)) === "ready") return pin.sandbox
+        const opened = try Effect.tryPromise({ try: () => openRepo(store.store, repo, "read"), catch: runnerFailed })
+        const repoHost = new URL(opened.remote).hostname
         const sandbox = try Effect.tryPromise({
-          try: () => makeOneOff(boat, { name, ttlSeconds: machineSeconds(shipTo !== undefined), labels: { role: "check" } }),
+          try: () => makeOneOff(boat, { name: `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 40) || "run"}-${pin.sha.slice(0, 8)}`, ttlSeconds: runSeconds, labels: { role: "check" }, reaches: [...PACKAGE_SOURCES, repoHost] }),
           catch: runnerFailed,
         })
-        return try ensuring(stageIn(boat, sandbox, stage, checkout, shipTo), Effect.promise(() => dropOneOff(boat, sandbox)))
+        const state = try stateOf(sandbox)
+        if (state !== "ready") {
+          try Effect.promise(() => dropOneOff(boat, sandbox))
+          throw new ChecksRunnerError({ retryable: true, message: `the check machine is ${state}, not ready` })
+        }
+        const fetched = try ranIn(sandbox, checkoutScript, quickSeconds, { ...opened.env, REMOTE: opened.remote, REF: pin.ref, SHA: pin.sha }, [repoHost])
+        if (fetched.exitCode !== 0) {
+          try Effect.promise(() => dropOneOff(boat, sandbox))
+          throw new ChecksRunnerError({ retryable: true, message: `the repository could not be fetched: ${fetched.output.slice(0, 2000)}` })
+        }
+        return sandbox
       },
-    storeCache: (runKey, stage, trigger, output, repo) =>
-      buildsTheApp(stage, trigger) ? Effect.succeed(false) : Effect.tryPromise({
-        try: () => storeStageCache(config, scopeOf(repo), runKey, stage, trigger, output),
-        catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
-      }),
+    execute: (sandbox, stage, command, shipTo) =>
+      effect {
+        const started = try Clock.currentTimeMillis
+        const ran = try ranIn(sandbox, `cd app && ${command}`, stageSeconds)
+        if (try vanished(sandbox, ran)) throw new ChecksRunnerError({ retryable: true, message: `the check machine went away during ${stage}: ${ran.output.slice(0, 2000)}` })
+        const finished = try Clock.currentTimeMillis
+        const execution: StageExecution = {
+          passed: ran.exitCode === 0 && !ran.timedOut,
+          ...(ran.exitCode === undefined ? {} : { exitCode: ran.exitCode }),
+          seconds: Math.max(1, Math.ceil((finished - started) / 1000)),
+          output: ran.output,
+        }
+        if (!execution.passed || stage !== "Preview") return execution
+        const site = try sited(sandbox, "site")
+        if (site.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe built app could not be collected: ${site.why}` }
+        if (shipTo === undefined) return execution
+        if (bundles.kind === "unwired") throw unwired("keeping the built app", bundles.missing)
+        const built = try collected(sandbox, "site", site.files)
+        if (built.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe built app could not be collected: ${built.why}` }
+        const code = try kept(sandbox, shipTo.pin.sha)
+        if (code.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe app's code could not be kept: ${code.why}` }
+        if (!(try current(shipTo.repo, shipTo.pin))) return { superseded: true as const, seconds: execution.seconds }
+        const version = { ...built.bundle, source: code.bundle.files, commit: shipTo.pin.sha }
+        try Effect.tryPromise({ try: () => putBundle(bundles.store, runBundle(shipTo.repo, shipTo.runKey), version), catch: runnerFailed })
+        return execution
+      },
+    keep: (entry, trusted, body) =>
+      bundles.kind === "unwired"
+        ? Effect.fail(unwired("the stage cache", bundles.missing))
+        : Effect.tryPromise({ try: () => keepStage(bundles.store, entry, trusted, body), catch: runnerFailed }),
+    release: (sandbox) =>
+      boat === undefined ? Effect.void : Effect.promise(() => dropOneOff(boat, sandbox)),
   }
 }
 
-effect function pinnedCommit(key: InstanceKey, run: Run, repo: RepoAt, ref: string) {
-  const store = try CellStore
-  const saved = pinned(store, key)
-  if (saved || run.position > 0) return saved
-  const commit = try (try ChecksRunner).resolve(repo, ref)
-  if (!commit) return undefined
-  store.run("insert or ignore into row(area, kind, id, body) values ('checks', 'commit', ?, ?)", key, commit)
-  return pinned(store, key)
+function repoOf(cell: CellRef): RepoAt | undefined {
+  return cell.kind === "project" ? { org: cell.org, project: cell.project } : undefined
+}
+
+effect function pinFor(key: InstanceKey, trigger: Trigger, repo: RepoAt): (Pin | undefined)!{ retryable: boolean }!ChecksRunner {
+  const kept = try pinned(key)
+  if (kept !== undefined) return kept
+  const runner = try ChecksRunner
+  const found = runner.pin(key, trigger, repo) catch effect (err) => { throw { retryable: err.retryable } }
+  if (found !== undefined) try keepPin(key, found)
+  return found
+}
+
+const missed: CacheProbe = { hit: false, trusted: false }
+
+effect function stillAt(key: InstanceKey, position: number): boolean!! {
+  const now = try readChecksState(key)
+  return now.result === "Running" && now.position === position
 }
 
 const runStageJob = {
@@ -310,31 +370,67 @@ const runStageJob = {
   when: (accepted: Run, event: ChecksEvent) =>
     accepted.trigger !== "NotArrived" &&
     accepted.result === "Running" &&
-    (event.type === "arrive" || event.type === "runStage" || event.type === "reuseStage"),
+    (event.type === "arrive" || event.type === "runStage" || event.type === "reuseStage" || event.type === "skipStage"),
   perform: (key: InstanceKey, accepted: Run, _idem: unknown, cell: CellRef) =>
     effect {
+      const now = try readChecksState(key)
+      if (now.result !== "Running" || now.position !== accepted.position) return []
+      const repo = repoOf(cell)
+      if (repo === undefined) throw { retryable: false }
       const runner = try ChecksRunner
       const stage = upNext(accepted)
-      const repo = cell.kind === "project" ? { org: cell.org, project: cell.project } : undefined
-      const ref = refOfRun(key, accepted.trigger)
-      const commit = repo && ref ? try pinnedCommit(key, accepted, repo, ref) : undefined
-      if (ref && !commit) return [{ type: "failStage" as const, seconds: 1 }]
-      const cacheKey = commit ?? key
-      const cached = runner.checkCache(cacheKey, stage, accepted.trigger, repo) catch () => ({ hit: false, trusted: false })
-      const mayReuse = cached.hit && (accepted.trigger !== "Merge" || !trustSensitive(stage) || cached.trusted)
-      if (mayReuse) {
-        return [{ type: "reuseStage" as const, trustedResult: cached.trusted }]
+      const pin = try pinFor(key, accepted.trigger, repo)
+      if (pin === undefined) {
+        try keepFound(key, stage, `${refOfRun(key, accepted.trigger) ?? "The branch"} is not in the app's repository: nothing was handed in on it.`)
+        return [{ type: "failStage" as const, seconds: 1 }]
       }
-      const outcome = runner.executeStage(key, stage, accepted.trigger, repo, commit) catch effect (err) => {
+      const command = stageCommand(stage, pin.app)
+      if (command === undefined) return [{ type: "skipStage" as const }]
+      const current = () => runner.current(repo, pin) |> Effect.mapError(%, (err) => ({ retryable: err.retryable }))
+      if (!(try current())) return [{ type: "supersede" as const, spent: 0 }]
+      const trusted = accepted.trigger === "Merge"
+      const entry = try Effect.promise(() => stageEntry(repo, pin.sha, stage, command, trusted && trustSensitive(stage)))
+      const detail: CacheDetail = { commit: pin.sha, entry, trusted }
+      const fresh = buildsTheApp(stage, accepted.trigger)
+      const cached = fresh ? missed : (runner.lookup(entry) catch () => undefined)
+      if (cached?.hit === true && (!trusted || !trustSensitive(stage) || cached.trusted)) {
+        return [{ event: { type: "reuseStage" as const, trustedResult: cached.trusted }, detail }]
+      }
+      const sandbox = runner.machine(key, repo, pin) catch effect (err) => { throw { retryable: err.retryable } }
+      if (sandbox !== pin.sandbox) try keepPin(key, { ...pin, sandbox })
+      if (!(try stillAt(key, accepted.position))) {
+        runner.release(sandbox) catch () => undefined
+        try forgetPin(key)
+        return []
+      }
+      const outcome = runner.execute(sandbox, stage, command, fresh ? { repo, runKey: key, pin } : undefined) catch effect (err) => {
         throw { retryable: err.retryable }
       }
-      if (outcome.passed) {
-        runner.storeCache(cacheKey, stage, accepted.trigger, outcome.output, repo) catch () => false
-        return [{ type: "runStage" as const, seconds: Math.max(1, outcome.seconds) }]
+      const seconds = Math.max(1, outcome.seconds)
+      if ("superseded" in outcome || (!fresh && !(try current()))) return [{ type: "supersede" as const, spent: seconds }]
+      if (!outcome.passed) {
+        try keepFound(key, stage, outcome.output)
+        return [{ type: "failStage" as const, seconds }]
       }
-      return [{ type: "failStage" as const, seconds: Math.max(1, outcome.seconds) }]
+      const kept = fresh || cached === undefined || cached.hit ? undefined : (runner.keep(entry, trusted, JSON.stringify({ stage, sha: pin.sha, command, output: outcome.output })) catch () => undefined)
+      return [{ event: { type: "runStage" as const, seconds }, detail: kept === undefined ? detail : { ...detail, kept } }]
     },
   giveUp: () => [{ type: "stopWithItsWork" as const, spent: 0 }],
+}
+
+const releaseJob = {
+  name: "checks_release",
+  when: (accepted: Run, event: ChecksEvent) => accepted.result !== "Running" && event.type !== "openFailure",
+  perform: (key: InstanceKey) =>
+    effect {
+      const pin = try pinned(key)
+      if (pin?.sandbox !== undefined) {
+        const runner = try ChecksRunner
+        runner.release(pin.sandbox) catch () => undefined
+      }
+      try forgetPin(key)
+      return []
+    },
 }
 
 const openFailureJob = {
@@ -344,12 +440,11 @@ const openFailureJob = {
   perform: () => Effect.succeed([{ type: "openFailure" as const }]),
 }
 
-const checksHost = host<CheckedRun, ChecksEvent, unknown, Run, void, ChecksRunner | CellStore>(checksMachine, {
+const checksHost = host<Run, ChecksEvent, unknown, Run, CacheDetail | undefined, ChecksRunner>(checksMachine, {
   cell: "project",
-  lens: checksLens,
   self: checksSelf,
   reads: () => "Build",
-  jobs: [runStageJob, openFailureJob],
+  jobs: [runStageJob, releaseJob, openFailureJob],
 })
 
 const readTool = bindTools(
@@ -365,7 +460,7 @@ const readTool = bindTools(
         effect {
           const key = (input.key ?? "") as InstanceKey
           const run = try readChecksState(key)
-          return summarizeRun(run)
+          return summarizeRun(run, try foundIn(key))
         },
     },
   },
@@ -382,8 +477,38 @@ function ruleResultOf(after: Run, before: Run): "Proved" | "Tested" | "Failing" 
   return found ? "Failing" : undefined
 }
 
+type Detail = CacheDetail | undefined
+
+function kindOf(stage: Stage): "BuildOutput" | "InstalledPackages" | "ProofResults" {
+  return stage === "Model" || stage === "Proofs" ? "ProofResults" : stage === "Restore" ? "InstalledPackages" : "BuildOutput"
+}
+
+interface StoreMsg {
+  readonly entry: string
+  readonly kind: "BuildOutput" | "InstalledPackages" | "ProofResults"
+  readonly recorded: number
+  readonly digest: number
+  readonly gb: number
+}
+
+function storedBy(trusted: boolean) {
+  return (after: Run, _before: unknown, detail: Detail): StoreMsg | undefined =>
+    detail?.kept === undefined || detail.trusted !== trusted
+      ? undefined
+      : { entry: detail.entry, kind: kindOf(stageAt(after.position)), recorded: detail.kept.digest, digest: detail.kept.digest, gb: Math.max(1, Math.ceil(detail.kept.bytes / 1e9)) }
+}
+
+function hitBy(trusted: boolean) {
+  return (_after: Run, _before: unknown, detail: Detail): { readonly entry: string } | undefined =>
+    detail === undefined || detail.trusted !== trusted ? undefined : { entry: detail.entry }
+}
+
+function toCache(msg: { readonly entry: string }, from: CellRef) {
+  return { cell: { kind: "cache" as const, scope: projectOrgOf(from) }, key: msg.entry as InstanceKey }
+}
+
 const checksEmits = [
-  emit<Run, void, { readonly build: number; readonly task: number; readonly result: "Proved" | "Tested" | "Failing" }>(
+  emit<Run, Detail, { readonly build: number; readonly task: number; readonly result: "Proved" | "Tested" | "Failing" }>(
     emitChecksRulesBuilds,
     (after, before, _detail, key) => {
       const run = buildRunOf(key)
@@ -392,7 +517,7 @@ const checksEmits = [
     },
     (_msg, from) => ({ cell: from, key: "builds" as InstanceKey }),
   ),
-  emit<Run, void, { readonly runKey: string; readonly billed: number; readonly reused: number }>(
+  emit<Run, Detail, { readonly runKey: string; readonly billed: number; readonly reused: number }>(
     emitChecksPassMainHosting,
     (after, _before, _detail, key) =>
       after.result === "Passed" && after.trigger === "Merge"
@@ -400,15 +525,15 @@ const checksEmits = [
         : undefined,
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, void, { readonly runKey: InstanceKey; readonly commit: string }>(
+  emit<Run, Detail, { readonly runKey: InstanceKey; readonly commit: string }>(
     emitChecksPassSwarm,
-    (after, before, _detail, key) => {
-      const { commit } = before as CheckedRun
-      return after.result === "Passed" && after.trigger === "Push" && goalOfRun(key) !== undefined && commit !== undefined ? { runKey: key, commit } : undefined
-    },
+    (after, _before, detail, key) =>
+      after.result === "Passed" && after.trigger === "Push" && goalOfRun(key) !== undefined && detail !== undefined
+        ? { runKey: key, commit: detail.commit }
+        : undefined,
     (msg, from) => toGoal(msg.runKey, from),
   ),
-  emit<Run, void, { readonly runKey: InstanceKey }>(
+  emit<Run, Detail, { readonly runKey: InstanceKey }>(
     emitChecksFailSwarm,
     (after, _before, _detail, key) =>
       after.trigger === "Push" && goalOfRun(key) !== undefined &&
@@ -417,7 +542,7 @@ const checksEmits = [
         : undefined,
     (msg, from) => toGoal(msg.runKey, from),
   ),
-  emit<Run, void, { readonly runKey: InstanceKey; readonly passed: boolean }>(
+  emit<Run, Detail, { readonly runKey: InstanceKey; readonly passed: boolean }>(
     emitChecksFinalSwarm,
     (after, _before, _detail, key) =>
       after.trigger === "Merge" && ended(after) && goalOfRun(key) !== undefined
@@ -425,68 +550,37 @@ const checksEmits = [
         : undefined,
     (msg, from) => toGoal(msg.runKey, from),
   ),
-  emit<Run, void, { readonly runKey: string; readonly stage: Stage; readonly trusted: boolean; readonly seconds: number; readonly kind: "BuildOutput" | "PackageStore" | "ProofResults"; readonly recorded: boolean; readonly digest: "Good"; readonly gb: number }>(
-    emitChecksStoreCache,
-    (after, before, _detail, key) => {
-      const prev = before as Run
-      if (after.position <= prev.position || after.reused !== prev.reused) return undefined
-      const stage = stageAt(after.position)
-      const kind = stage === "Proofs" ? ("ProofResults" as const) : stage === "Restore" ? ("PackageStore" as const) : ("BuildOutput" as const)
-      return {
-        runKey: key,
-        stage,
-        trusted: after.trigger === "Merge",
-        seconds: Math.max(1, after.billed - prev.billed),
-        kind,
-        recorded: true,
-        digest: "Good" as const,
-        gb: 1,
-      }
-    },
-    (_msg, from) => ({ cell: { kind: "cache", scope: projectOrgOf(from) }, key: "" as InstanceKey }),
-  ),
+  emit<Run, Detail, StoreMsg>(emitChecksStoreCache, storedBy(false), toCache),
+  emit<Run, Detail, StoreMsg>(emitChecksStoreTrustedCache, storedBy(true), toCache),
+  emit<Run, Detail, { readonly entry: string }>(emitChecksHitCache, hitBy(false), toCache),
+  emit<Run, Detail, { readonly entry: string }>(emitChecksHitTrustedCache, hitBy(true), toCache),
 ]
 
 const checksAccepts = [
-  accept<ChecksEvent, unknown, void, StopPayload>(
+  accept<ChecksEvent, unknown, Detail, StopPayload>(
     acceptIdentityStopChecks,
     StopPayload,
     (msg) => ({ event: { type: "stopWithItsWork", spent: Math.max(0, msg.spent ?? 0) }, detail: undefined }),
     () => checksSelf,
   ),
-  accept<ChecksEvent, unknown, void, StopPayload>(
+  accept<ChecksEvent, unknown, Detail, StopPayload>(
     acceptProjectsStopChecks,
     StopPayload,
     (msg) => ({ event: { type: "stopWithItsWork", spent: Math.max(0, msg.spent ?? 0) }, detail: undefined }),
     () => checksSelf,
   ),
-  accept<ChecksEvent, unknown, void, StopPayload>(
+  accept<ChecksEvent, unknown, Detail, StopPayload>(
     acceptSwarmDiscardChecks,
     StopPayload,
     (msg) => ({ event: { type: "stopWithItsWork", spent: Math.max(0, msg.spent ?? 0) }, detail: undefined }),
     () => checksSelf,
   ),
-  accept<ChecksEvent, unknown, void, HandInPayload>(
+  accept<ChecksEvent, unknown, Detail, HandInPayload>(
     acceptSwarmHandInChecks,
     HandInPayload,
     (msg) => ({ event: { type: "arrive", trigger: msg.trigger ?? "Push" }, detail: undefined }),
     () => checksSelf,
   ),
-]
-
-const checksListeners = [
-  {
-    type: "repo.pushed",
-    decode: RepoPushedBody,
-    event: (pushed: RepoPushedBody) => {
-      const trigger: Trigger = isMainBranchRef(pushed.thread) ? "Merge" : "Push"
-      return [
-        { event: { type: "supersede" as const, spent: 0 }, detail: undefined },
-        { event: { type: "arrive" as const, trigger }, detail: undefined },
-      ]
-    },
-    sender: () => checksSelf,
-  },
 ]
 
 export const checks: AreaModule<"checks"> = defineArea({
@@ -495,9 +589,9 @@ export const checks: AreaModule<"checks"> = defineArea({
   tools: readTool,
   emits: checksEmits,
   accepts: checksAccepts,
-  listens: checksListeners,
+  listens: [],
   webhooks: [],
-  secrets: [...new Set(["BOAT_API_KEY", "R2_TOKEN", "R2_ACCOUNT_ID", "R2_CACHE_BUCKET", "TWIN_NAMESPACE", ...repoStoreSecrets, ...bundleStoreSecrets])],
+  secrets: [...new Set(["BOAT_API_KEY", "TWIN_NAMESPACE", ...repoStoreSecrets, ...bundleStoreSecrets])],
   providers: (secrets, endpoints) => Layer.succeed(ChecksRunner, makeChecksRunner(secrets, endpoints)),
 })
 

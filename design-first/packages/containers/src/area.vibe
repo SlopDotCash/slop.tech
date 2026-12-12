@@ -110,9 +110,12 @@ export function heldTask(state: unknown, container: string): Held | undefined {
   return poolGen.parseState(state)?.held.find((each) => each.container === container)
 }
 
+function projectLabels(cell: CellRef): Readonly<Record<string, string>> {
+  return cell.kind === "project" ? { org: cell.org as string, project: cell.project as string } : { org: "", project: "" }
+}
+
 function taskLabels(cell: CellRef, held: Held): Readonly<Record<string, string>> {
-  const where: Readonly<Record<string, string>> = cell.kind === "project" ? { org: cell.org as string, project: cell.project as string } : {}
-  return { ...where, role: "task", goal: held.goal, task: String(held.task), container: held.container }
+  return { ...projectLabels(cell), role: "task", goal: held.goal, task: String(held.task), container: held.container }
 }
 
 schema BoatOutsidePayload {
@@ -120,13 +123,6 @@ schema BoatOutsidePayload {
   state?: string
   host?: string
   reason?: string
-}
-
-schema OrphanSweepPayload {
-  sweep: string
-  now: number
-  bucket: number
-  target: string
 }
 
 function containerClock(state: Container, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
@@ -330,7 +326,7 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
       (event.type === "elapse" && accepted.held.length > 0),
     perform: (key, accepted, _idem, cell) => effect {
       const boat = try BoatProvider
-      const present = try boat.listSandboxes({ role: "task", project: key as string })
+      const present = try boat.listSandboxes({ ...projectLabels(cell), role: "task" })
       const pool = try currentPool(key, accepted)
       const held = new Set(pool.stopped ? [] : pool.held.map((h) => h.container))
       for (const sandbox of present) {
@@ -347,23 +343,24 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
         }
         if (!given) lost.push({ type: "loseTask", container: each.container })
       }
-      const given = try boat.listSandboxes({ role: "task", project: key as string })
+      const given = try boat.listSandboxes({ ...projectLabels(cell), role: "task" })
       return [...lost, ...(try launchHeld(cell, given, pool.held.filter((each) => !lost.some((gone) => gone.type === "loseTask" && gone.container === each.container))))]
     },
   },
   {
     name: "pool_warm_spare",
     when: (accepted, event) => event.type === "startTask" && !accepted.stopped && accepted.spares === 0,
-    perform: (key, accepted) => effect {
+    perform: (key, accepted, _idem, cell) => effect {
       const pool = try currentPool(key, accepted)
       if (pool.stopped || pool.spares > 0) return []
       try (try Permits).take("boatStart")
       const boat = try BoatProvider
-      const name = `spare-${key as string}-${pool.warmed}`
+      const where = projectLabels(cell)
+      const name = `spare-${where.org}-${where.project}-${pool.warmed}`
       const spare = try boat.createSandbox({
         name,
         ttlSeconds: gen.idleLimit,
-        labels: { role: "spare", project: key as string },
+        labels: { ...where, role: "spare" },
         idempotencyKey: name,
       })
       return [{ type: "warm" as const, spare: spare.id, generation: pool.warmed }]
@@ -540,12 +537,6 @@ export const containers = defineArea({
       type: "boat.task.lost",
       decode: TaskLostPayload,
       event: (lost: TaskLostPayload) => [{ event: { type: "loseTask", container: lost.container } satisfies PoolEvent, detail: undefined, key: lost.project as InstanceKey }],
-      sender: () => succeed(undefined as unknown),
-    },
-    {
-      type: "cron.orphan_sweep",
-      decode: OrphanSweepPayload,
-      event: () => [],
       sender: () => succeed(undefined as unknown),
     },
   ],

@@ -54,6 +54,8 @@ export function memoryStaffAudit() {
 
 export interface InviteMail {
   readonly email: string
+  readonly from: PersonId
+  readonly now: number
   readonly org: OrgId
   readonly project?: ProjectId
   readonly origin: string
@@ -206,7 +208,7 @@ schema ProjectPhase {
   phase: string
 }
 
-effect function opensAtAll(cell: ProjectCell) {
+export effect function opensAtAll(cell: ProjectCell) {
   const frame = try (try Cells).read(cell, "projects", cell.project as unknown as InstanceKey, edgeViewer)
   const project = Schema.decodeUnknownOption(ProjectPhase)(frame?.state)
   return Option.isSome(project) && project.value.phase === "Active"

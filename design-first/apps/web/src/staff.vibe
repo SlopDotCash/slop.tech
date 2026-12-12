@@ -14,7 +14,11 @@ import { asked, Refused } from "./transport.vibe"
 
 const MarginRowShape = Schema.Struct({ person: Schema.String, name: Schema.String, email: Schema.String, period: Schema.Number, plan: Schema.String, startsAt: Schema.Number, endsAt: Schema.Number, revenueCents: Schema.Number, costCents: Schema.Number, marginCents: Schema.Number })
 
-const BuildRowShape = Schema.Struct({ entry: Schema.String, org: Schema.String, project: Schema.String, name: Schema.String, trace: Schema.String, outcome: BuildSchemas.Stage, why: Schema.String, who: Schema.String, whoName: Schema.String, at: Schema.Number })
+const BuildRowShape = Schema.Struct({ entry: Schema.String, org: Schema.String, project: Schema.String, name: Schema.String, trace: Schema.String, outcome: BuildSchemas.Stage, why: Schema.String, who: Schema.String, whoName: Schema.String, at: Schema.Number, log: Schema.Array(Schema.Struct({ task: Schema.Number, title: Schema.String, state: BuildSchemas.StepState })), failing: Schema.String })
+
+const ExecFrameShape = Schema.Struct({ type: Schema.String, cmd: Schema.optionalKey(Schema.Array(Schema.String)), data: Schema.optionalKey(Schema.String), exitCode: Schema.optionalKey(Schema.NullOr(Schema.Number)) })
+
+const HelperLogShape = Schema.Struct({ task: Schema.Number, attempt: Schema.Number, run: Schema.String, exec: Schema.Array(ExecFrameShape), egress: Schema.Array(Schema.Struct({ host: Schema.String, allowed: Schema.Boolean })) })
 
 const PlanRowShape = Schema.Struct({ plan: Schema.String, people: Schema.Number, revenueCents: Schema.Number, costCents: Schema.Number, marginCents: Schema.Number })
 
@@ -59,6 +63,7 @@ export type PlanRow = typeof PlanRowShape.Type
 export type Found = typeof FoundShape.Type
 export type ReportRow = typeof ReportRowShape.Type
 export type CallRow = typeof CallRowShape.Type
+export type HelperLog = typeof HelperLogShape.Type
 export type Names = typeof NamesShape.Type
 
 const rowsOf = <A>(shape: Schema.Decoder<A>) => {
@@ -138,6 +143,12 @@ export effect function callRecord(call: string, org: string, project: string) {
   const found = try Effect.mapError(listed(`/api/v1/calls/${encodeURIComponent(call)}?${query({ org, project })}`, { areas: [] }) |> Stream.runHead(%), () => unread)
   if (Option.isNone(found)) throw unread
   return try Effect.mapError(Schema.decodeUnknownEffect(CallRecord)(found.value), () => unread)
+}
+
+export effect function helperLogsOf(trace: string, org: string, project: string) {
+  const found = try Effect.mapError(listed(`/api/v1/calls/traces/${encodeURIComponent(trace)}?${query({ org, project })}`, { areas: [] }) |> Stream.runHead(%), () => unread)
+  if (Option.isNone(found)) throw unread
+  return (try Effect.mapError(Schema.decodeUnknownEffect(Schema.Struct({ runs: Schema.Array(HelperLogShape) }))(found.value), () => unread)).runs
 }
 
 const identityFrames = (person: PersonId) =>
