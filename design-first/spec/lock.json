@@ -2287,14 +2287,14 @@
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A task whose checks pass is merged with nobody asked": [
-        "1f413329400d",
-        "8bafa927c730",
+        "5f9b92153cf5",
+        "f78bc0c8ce24",
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A task that fails is repaired at most twice, and a third failure fails the goal": [
         "276d7eead780",
-        "a906be7c3d91",
-        "d44766a194f0"
+        "408fa84cc653",
+        "3513155d7d94"
       ],
       "Story: Give a goal and let it run / A helper that cannot work at all gives its task up, and the goal fails at once": [
         "f19fa4554fd5",
@@ -2304,7 +2304,7 @@
       "Story: Give a goal and let it run / A goal is done only when every task is merged and the checks on the result pass": [
         "9aaf2e89a2f6",
         "d794853bac08",
-        "f376035b1ab6"
+        "910fcab77f54"
       ],
       "Story: Give a goal and let it run / A task starts only after every task it needs is merged": [
         "e3b0c44298fc",
@@ -2338,12 +2338,12 @@
       ],
       "Story: Give a goal and let it run / A goal can finish after a task was repaired": [
         "e3b0c44298fc",
-        "92d31908d64a",
+        "8d08c3fbb009",
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A goal can finish after the checks on its result sent it back for a fix": [
         "e3b0c44298fc",
-        "0afafa0ffe50",
+        "fec646280cf3",
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A goal can fail once a task has failed three times": [
@@ -2358,12 +2358,12 @@
       ],
       "Story: Give a goal and let it run / A goal whose tasks depend on one another can finish": [
         "e3b0c44298fc",
-        "fc07bdfcf15f",
+        "46ba51b49d09",
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A stopped goal ends what was at work and keeps what was merged": [
         "e3b0c44298fc",
-        "e28615955384",
+        "52fffb50d6bf",
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / Suspending the organization can stop a goal while its tasks work": [
