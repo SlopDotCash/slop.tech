@@ -108,3 +108,12 @@ jobs:
       - run: pnpm lint
       - run: pnpm all build
       - run: pnpm test:deploy
+      - name: Verify the Studio prototype and guest examples
+        working-directory: .
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @repo/design-system build
+          git ls-files --error-unmatch prototype/index.html prototype/artifact.html
+          pnpm exec node prototype/build.mjs
+          git diff --exit-code --stat -- prototype/index.html prototype/artifact.html
+          pnpm exec node prototype/journeys.mjs

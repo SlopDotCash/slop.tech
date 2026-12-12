@@ -93,6 +93,12 @@ export type AgentClient = "claude-code" | "codex" | "antigravity" | "grok-build"
 
 export interface Passkey { readonly ask: AskId; readonly at: Instant }
 
+// spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"
+export const suspensionActivity = {
+  identity_suspend: { actor: "Slop staff", summary: "Slop staff suspended the organization" },
+  identity_reinstate: { actor: "Slop staff", summary: "Slop staff reinstated the organization" },
+} as const
+
 export type Principal =
   | { readonly kind: "person"; readonly person: PersonId; readonly via: Channel; readonly passkey?: Passkey }
   | { readonly kind: "agent"; readonly person: PersonId; readonly client: AgentClient; readonly grantId: AgentGrantId; readonly scopes: ReadonlySet<string> }
@@ -224,7 +230,7 @@ export interface ToolInstance {
 
 export interface ToolHandler<Input, Out> {
   /** @throws {never} */ readonly at: (input: Input) => { readonly cell: CellRef; readonly key: InstanceKey }
-  readonly run: (acting: Acting, input: Input, send: SendIn, read: Effect.Effect<Frame>) => Effect.Effect<Out, ToolError>
+  readonly run: (acting: Acting, input: Input, send: SendIn, read: Effect.Effect<Frame>, now: Instant) => Effect.Effect<Out, ToolError>
 }
 export type SendIn = <Ev, By>(key: InstanceKey, event: Ev, by: By, detail?: unknown) => Effect.Effect<{ readonly before: unknown; readonly after: unknown }, ToolError>
 

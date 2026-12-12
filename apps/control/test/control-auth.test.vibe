@@ -270,13 +270,18 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
   }
 }
 
-it.live(`Work as a team: resume interrupted setup, recover the roster, require a paid seat on rejoining and close only after the plan ends (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky")`, () => effect {
+it.live(`Work as a team: resume interrupted setup, recover the roster, require a paid seat on rejoining and close only after the plan ends (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky")`, () => effect {
   provide startTwins(["clock", "email", "llm", "stripe", "boat", "artifacts", "cloudflare", "r2"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     let lostFounderInsert = true
     let loseDeleteReceipt = false
-    const mem = memoryD1(({ sql }) => {
+    let delaySuspension = false
+    const mem = memoryD1(({ sql, binds }) => {
+      if (delaySuspension && binds.includes("identity_suspend") && /INSERT INTO lists_activity/.test(sql)) {
+        delaySuspension = false
+        return true
+      }
       if (loseDeleteReceipt && /UPDATE control_active_build SET deleted/.test(sql)) {
         loseDeleteReceipt = false
         return true
@@ -301,7 +306,11 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       read: (...args) => read(...args),
       membershipCeiling: (org, person) => Effect.orDie(Effect.tryPromise(() => membershipCeiling(mem.db, org, person))),
     })
-    const modules = [identity, { ...billing, hosts: organizationListHosts(billing.hosts, lists) }, projects, prd, chatWithAdmission(admission, undefined, builds)]
+    const modules = [
+      { ...identity, hosts: organizationListHosts(identity.hosts, lists) },
+      { ...billing, hosts: organizationListHosts(billing.hosts, lists) },
+      projects, prd, chatWithAdmission(admission, undefined, builds),
+    ]
     const cells = try inCells(modules, { policy: policiesFor("20"), dir: scratchDir(), secrets })
     read = readCells(cells)
     let unavailable = true
@@ -379,7 +388,8 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
     const integrated = try control(undefined, builds)
     try cells.settle()
     const now = try clock.now
-    const staff = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp: now + 60_000 }, staffSecret))
+    const staffPerson = ids.make("PersonId")
+    const staff = try promise(() => mintStaffToken({ person: staffPerson, exp: now + 60_000 }, staffSecret))
     const pending = try tryPromise(async () => {
       const organizationId = ids.parse("OrgId", firstOrg)
       if (!organizationId) throw new Error("Organization ID is missing")
@@ -506,18 +516,30 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       assert.deepStrictEqual((await httpCall(recovered, `${base}/auth/organization/list`, { headers: operatorHeaders })).body, [])
       const directory = (offset: number, headers = operatorHeaders) =>
         httpCall(recovered, `${base}/api/v1/lists/orgs?limit=1&offset=${offset}`, { headers })
+      const missing = ids.make("OrgId")
+      await mem.db.batch([
+        mem.db.prepare("INSERT INTO organization (id, name, slug, createdAt) VALUES (?, 'Missing', 'missing', CURRENT_TIMESTAMP)").bind(missing),
+        mem.db.prepare("INSERT INTO control_organization_bootstrap (org_id, founder_id, slug, email_key, ready) VALUES (?, ?, 'missing', 'missing@slop.test', 1)").bind(missing, founder.userId),
+      ])
       assert.strictEqual((await directory(0, { cookie, "x-slop-person": founder.userId })).status, 403)
       const firstPage = await directory(0)
       assert.strictEqual(firstPage.status, 200)
       assert.deepStrictEqual(firstPage.body, {
-        kind: "orgs", items: [{ id: firstOrg, name: "First Studio", slug: "first-studio", builders: 2, revenueCents: 0, costCents: 0, marginCents: 0 }],
+        kind: "orgs", items: [{ id: firstOrg, name: "First Studio", slug: "first-studio", builders: 2, suspended: false, revenueCents: 0, costCents: 0, marginCents: 0 }],
         limit: 1, offset: 0,
       })
       assert.deepStrictEqual((await directory(1)).body, {
-        kind: "orgs", items: [{ id: secondOrg, name: "Second Studio", slug: "second-studio", builders: 1, revenueCents: 0, costCents: 0, marginCents: 0 }],
+        kind: "orgs", items: [{ id: secondOrg, name: "Second Studio", slug: "second-studio", builders: 1, suspended: false, revenueCents: 0, costCents: 0, marginCents: 0 }],
         limit: 1, offset: 1,
       })
+      assert.deepStrictEqual((await directory(2)).body, {
+        kind: "orgs", items: [{ id: missing, name: "Missing", slug: "missing", builders: 0 }],
+        limit: 1, offset: 2,
+      })
+      assert.deepStrictEqual(await listStaffAudit(mem.db, missing), [])
       const opening = { ...operatorHeaders, "x-vibecloud-support": "1", "idempotency-key": "first-studio-support" }
+      assert.strictEqual((await tool("identity_openSupportView", { ...opening, "idempotency-key": "missing-support" }, { org: missing })).status, 503)
+      assert.deepStrictEqual(await listStaffAudit(mem.db, missing), [])
       assert.strictEqual((await tool("identity_openSupportView", operatorHeaders)).status, 403)
       assert.strictEqual((await tool("identity_openSupportView", { ...opening, cookie, "x-slop-person": founder.userId })).status, 403)
       assert.strictEqual((await tool("identity_openSupportView", opening, { org: otherOrg })).status, 403)
@@ -530,6 +552,7 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       })
       const opened = await tool("identity_openSupportView", opening)
       assert.strictEqual(opened.status, 200, JSON.stringify(opened.body))
+      await Effect.runPromise(cells.advance(1_000))
       const repeated = await tool("identity_openSupportView", opening)
       assert.deepStrictEqual(repeated.body, opened.body)
       const visits = await listStaffAudit(mem.db, organizationId)
@@ -542,8 +565,8 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
         activity: [],
       })
       assert.sameMembers(Object.keys(opened.body as Record<string, unknown>), ["kind", "seq", "value"])
-      const log = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ summary: Schema.String, event_kind: Schema.String })) }))
-      assert.deepStrictEqual(log((await activity(cookie)).body).items, [{ summary, event_kind: "identity_openSupportView" }])
+      const log = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ summary: Schema.String, event_kind: Schema.String, occurred_at: Schema.Int })) }))
+      assert.deepStrictEqual(log((await activity(cookie)).body).items, [{ summary, event_kind: "identity_openSupportView", occurred_at: visits[0]?.occurred_at }])
       assert.strictEqual((await activity(joinedCookie)).status, 403)
       await lists.project({
         kind: "projects", op: "upsert", orgId: organizationId, projectId: project, name: "Updated app", slug: "first-app",
@@ -568,12 +591,30 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
         const { why } = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ kind: Schema.String }) }))(response.body)
         return why.kind
       }
+      const stopped = { actor: "Slop staff", project_id: "", event_kind: "identity_suspend", summary: "Slop staff suspended the organization" }
+      const resumed = { actor: "Slop staff", project_id: "", event_kind: "identity_reinstate", summary: "Slop staff reinstated the organization" }
+      const staffChanges = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({
+        actor: Schema.String, project_id: Schema.String, event_kind: Schema.String, summary: Schema.String,
+      })) }))
+      const statuses = async () => {
+        const result = await httpCall(recovered, `${base}/api/v1/lists/orgs`, { headers: operatorHeaders })
+        return Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({
+          id: Schema.String, suspended: Schema.optional(Schema.Boolean),
+        })) }))(result.body).items
+      }
       const suspension = async (as: "admin" | "billing") => {
-        assert.strictEqual((await tool("identity_suspend", staffHeaders)).status, 200)
+        const visitsBefore = await listStaffAudit(mem.db, organizationId)
+        const pause = () => tool("identity_suspend", { ...staffHeaders, "idempotency-key": `pause-${as}` })
+        const resume = () => tool("identity_reinstate", { ...staffHeaders, "idempotency-key": `resume-${as}` })
+        delaySuspension = as === "billing"
+        const paused = await pause()
+        assert.strictEqual(paused.status, 200)
+        assert.deepStrictEqual((await pause()).body, paused.body)
         const suspended = async () => Schema.decodeUnknownSync(Schema.Struct({ state: Schema.Struct({
           suspended: Schema.Boolean,
         }) }))(await identityFrame()).state.suspended
         assert.isTrue(await suspended())
+        assert.deepStrictEqual(await statuses(), [{ id: firstOrg, suspended: true }, { id: secondOrg, suspended: false }, { id: missing }])
         for (const memberCookie of [cookie, joinedCookie]) {
           assert.isDefined(await frame("billing/", memberCookie))
           assert.strictEqual((await tool("billing_readWallet", { cookie: memberCookie })).status, 200)
@@ -581,13 +622,38 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           assert.strictEqual((await tool("billing_changeCap", { cookie: memberCookie }, { cap: 8_000 })).status, 403)
           assert.strictEqual((await tool("billing_quoteFee", { cookie: memberCookie }, { cost: 200 })).status, 403)
         }
-        assert.strictEqual((await activity(cookie)).status, 200)
-        assert.strictEqual((await activity(joinedCookie)).status, as === "admin" ? 200 : 403)
+        const ownerHistory = await activity(cookie)
+        const memberHistory = await activity(joinedCookie)
+        assert.strictEqual(ownerHistory.status, 200)
+        assert.strictEqual(memberHistory.status, as === "admin" ? 200 : 403)
+        if (as === "admin") {
+          assert.deepStrictEqual(memberHistory.body, ownerHistory.body)
+          assert.deepStrictEqual(staffChanges(memberHistory.body).items[0], stopped)
+        } else {
+          assert.deepStrictEqual(staffChanges(ownerHistory.body).items.filter((item) => item.actor === "Slop staff"), [resumed, stopped])
+        }
         assert.strictEqual(await confirmTopUp(cookie), "NeedsBrowser")
         assert.strictEqual(await confirmTopUp(joinedCookie), as === "billing" ? "NeedsBrowser" : "NotPermitted")
         assert.strictEqual((await role("developer")).status, 403)
-        assert.strictEqual((await tool("identity_reinstate", staffHeaders)).status, 200)
+        const reinstated = await resume()
+        assert.strictEqual(reinstated.status, 200)
+        assert.deepStrictEqual((await resume()).body, reinstated.body)
+        assert.deepStrictEqual((await pause()).body, paused.body)
         assert.isFalse(await suspended())
+        assert.deepStrictEqual(await statuses(), [{ id: firstOrg, suspended: false }, { id: secondOrg, suspended: false }, { id: missing }])
+        assert.deepStrictEqual(await listStaffAudit(mem.db, organizationId), visitsBefore)
+        if (as === "billing") await Effect.runPromise(cells.advance(1_000))
+        const history = (await activity(cookie)).body
+        const changes = staffChanges(history).items.filter((entry) => entry.event_kind !== "identity_openSupportView")
+        assert.deepStrictEqual(changes, as === "admin" ? [resumed, stopped] : [resumed, stopped, resumed, stopped])
+        assert.notInclude(JSON.stringify(history), staffPerson)
+        assert.notInclude(JSON.stringify(history), staff)
+        const support = await tool("identity_openSupportView", { ...opening, "idempotency-key": `after-${as}` })
+        assert.strictEqual(support.status, 200)
+        const details = Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({
+          activity: Schema.Array(Schema.Struct({ summary: Schema.String })),
+        }) }))(support.body)
+        assert.deepStrictEqual(details.value.activity.slice(0, 2).map((item) => item.summary), [resumed.summary, stopped.summary])
       }
       const paid = { paidFor: 0, included: 0 }
       const twoBuilders = { builders: 2, billers: 0, ...paid }

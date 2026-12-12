@@ -537,7 +537,7 @@ effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): Reply!
   const read = Effect.provideService(effect {
     return try frameOf(r.cell, area, bound.handler.at(input).key)
   }, CellStore, store)
-  const value = try bound.handler.run(c.acting, input, send, read)
+  const value = try bound.handler.run(c.acting, input, send, read, r.now as Instant)
   const reply: Reply = { kind: "done", value, before: first.stepped?.before, after: first.stepped?.after, seq: first.stepped?.seq ?? 0 }
   if (asked !== undefined) try run("insert into commands (key, result, at) values (?, ?, ?)", key, toJson({ digest: asked.digest, reply }), r.now)
   if (approval !== undefined) {
@@ -966,8 +966,9 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     return outcome
   }
 
-  effect function exclusive<A>(now: number, program: (r: Run) => A!ToolError!Store) {
+  effect function exclusive<A>(scheduled: number | undefined, program: (r: Run) => A!ToolError!Store) {
     return try Semaphore.withPermit(lock, effect {
+      const now = scheduled ?? try clock.now
       const [ended] = holdsLeases(cell) ? try inStore(rows<{ readonly id: string }>("select id from lease where id like 'lse_%' and until > 0 and until <= ? limit 1", now)) : []
       if (ended !== undefined) {
         const outcome = try once(now, endLeases)
@@ -984,12 +985,11 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   }
 
   effect function command(c: Command): Reply!! {
-    const now = c.kind === "alarm" ? c.now : try clock.now
     const asked = try askedFor(def, c, askingKey)
-    const outcome = try exclusive(now, (r) => dispatch(r, c, asked))
+    const outcome = try exclusive(c.kind === "alarm" ? c.now : undefined, (r) => dispatch(r, c, asked))
     if (Exit.isSuccess(outcome)) return outcome.value
     const why = try errorOf(outcome.cause)
-    if (why.kind === "NoLease") try settle(now, (r) => ask(r))
+    if (why.kind === "NoLease") try settle(try clock.now, (r) => ask(r))
     return { kind: "refused", why }
   }
 

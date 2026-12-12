@@ -128,10 +128,17 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const approval = approvalServer(organizationId, "CapRaise", 2000)
   let preferences = policy
   const directory = [
-    { id: ids.make("OrgId"), name: "Trial Heavy", slug: "trial-heavy", builders: 1, revenueCents: 0, costCents: 450, marginCents: -450 },
-    { id: organizationId, name: "Tidewater Studio", slug: "tidewater", builders: 2, revenueCents: 9000, costCents: 6200, marginCents: 2800 },
-    { id: ids.make("OrgId"), name: "Anchor Labs", slug: "anchor", builders: 4, revenueCents: 18000, costCents: 6000, marginCents: 12000 },
+    { id: ids.make("OrgId"), name: "Trial Heavy", slug: "trial-heavy", suspended: true, builders: 1, revenueCents: 0, costCents: 450, marginCents: -450 },
+    { id: organizationId, name: "Tidewater Studio", slug: "tidewater", suspended: false, builders: 2, revenueCents: 9000, costCents: 6200, marginCents: 2800 },
+    { id: ids.make("OrgId"), name: "Anchor Labs", slug: "anchor", status: "Active", builders: 4, revenueCents: 18000, costCents: 6000, marginCents: 12000 },
   ]
+  const suspensionHistory = [
+    { org_id: organizationId, project_id: "", event_id: "a3", event_kind: "identity_reinstate", actor: "Slop staff",
+      summary: "Slop staff reinstated the organization", occurred_at: 1_750_050_000_000 },
+    { org_id: organizationId, project_id: "", event_id: "a2", event_kind: "identity_suspend", actor: "Slop staff",
+      summary: "Slop staff suspended the organization", occurred_at: 1_750_020_000_000 },
+  ]
+  const exportDelays = new Array<Promise<void>>()
   const visits = new Map<string, { org_id: string; project_id: string; event_id: string; actor: string; event_kind: string; summary: string; occurred_at: number }>()
   let replacement: typeof organization
   const joinedOrg = { id: ids.make("OrgId"), slug: "harbor-group", name: "Harbor Group" }
@@ -669,6 +676,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       if (path === "/api/v1/lists/activity" && url.searchParams.get("org") === organizationId) {
         return writeJson(req, res, 200, { kind: "activity", org: organizationId, items: [
           ...[...visits.values()].filter((visit) => visit.org_id === organizationId),
+          ...suspensionHistory,
           { org_id: organizationId, project_id: domainProject, event_id: "a1", actor: "mara", event_kind: "approvals_approve",
             summary: "Deployed v12 of Harbor Booking", occurred_at: 1_750_000_000_000, data: { private: true } },
         ] })
@@ -746,12 +754,16 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             event_kind: tool, summary, occurred_at: 1_750_100_000_000,
           })
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: {
-            org: row.id, name: row.name, builders: row.builders, suspended: false, billCents: row.revenueCents,
+            org: row.id, name: row.name, builders: row.builders, suspended: row.suspended, billCents: row.revenueCents,
             projects: row.id === organizationId ? [{ id: domainProject, name: "Harbor Booking" }] : [],
-            activity: row.id === organizationId ? [{ id: "a1", summary: "Deployed v12 of Harbor Booking", occurredAt: 1_750_000_000_000 }] : [],
+            activity: row.id === organizationId ? [
+              ...suspensionHistory.map(({ event_id, summary, occurred_at }) => ({ id: event_id, summary, occurredAt: occurred_at })),
+              { id: "a1", summary: "Deployed v12 of Harbor Booking", occurredAt: 1_750_000_000_000 },
+            ] : [],
           } })
         }
         if (tool === "identity_exportRecord" && body.org === organizationId) {
+          await exportDelays.shift()
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { recordExports: 1 } })
         }
         if ((tool === "identity_closeOrganization" || tool === "identity_restore") && body.org === organizationId && role === "Owner") {
@@ -1078,6 +1090,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   return {
     baseUrl,
     toolCalls,
+    suspensionHistory,
+    exportDelays,
     decisions,
     connections,
     invalidateCallback: () => { invalidCallback = true },
@@ -2891,7 +2905,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only support view, restricted key and cleanup actions, team activity export and passkey closure (spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization")`, async () => {
+it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only support view, suspension status, restricted key and cleanup actions, team activity export and passkey closure (spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization")`, async () => {
   const teamOrg = ids.make("OrgId")
   const page = await mountLoopback("/staff/organizations", { staff: true, checkoutOrg: teamOrg, anotherWorkspace: true })
   await page.shows("Trial Heavy")
@@ -2899,10 +2913,16 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   assert.include(rows[0] ?? "", "Trial Heavy")
   assert.include(rows[1] ?? "", "Tidewater Studio")
   assert.include(rows[2] ?? "", "Anchor Labs")
+  assert.include(rows[0] ?? "", "Suspended")
+  assert.include(rows[1] ?? "", "Not suspended")
+  assert.include(rows[2] ?? "", "Status unavailable")
+  assert.notInclude(rows[2] ?? "", "Active")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Suspend", "Reinstate"].includes(button.textContent ?? "")))
 
   const readOnlyButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent?.trim() === "Open read-only")
   act(() => readOnlyButtons[0]?.click())
   await page.shows("Support view · read-only for Trial Heavy")
+  await page.shows("Suspended")
   await page.shows("No recent activity")
   assert.notInclude(page.text(), "Slop support opened Trial Heavy read-only")
   assert.notInclude(page.text(), "Harbor Booking")
@@ -2910,6 +2930,9 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await page.shows("Tidewater Studio")
   await clickButton("Open read-only", [...document.querySelectorAll("tbody tr")][1] ?? assert.fail("Missing Tidewater Studio"))
   await page.shows("Support view · read-only for Tidewater Studio")
+  await page.shows("Not suspended")
+  await page.shows("Slop staff reinstated the organization")
+  await page.shows("Slop staff suspended the organization")
   await page.shows("Deployed v12 of Harbor Booking")
   assert.notInclude(page.text(), "Slop support opened Tidewater Studio read-only")
   await page.shows("$90.00")
@@ -2951,17 +2974,63 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await clickButton("Activity")
   await page.shows("Deployed v12 of Harbor Booking")
   await page.shows("Slop support opened Tidewater Studio read-only")
+  await page.shows("Slop staff reinstated the organization")
+  await page.shows("Slop staff suspended the organization")
   assert.notInclude(page.text(), "Slop support opened Trial Heavy read-only")
-  await clickButton("Export activity")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "identity_exportRecord")))
-  const exportLink = await vi.waitFor(() => document.querySelector<HTMLAnchorElement>("a[download]") ?? assert.fail("Expected a downloadable activity record"))
-  assert.deepStrictEqual(JSON.parse(decodeURIComponent(exportLink.href.split(",")[1] ?? "")), [{
+  const exportActivity = async () => {
+    await clickButton("Export activity")
+    const link = await vi.waitFor(() => document.querySelector<HTMLAnchorElement>("a[download]") ?? assert.fail("Expected a downloadable activity record"))
+    return JSON.parse(decodeURIComponent(link.href.split(",")[1] ?? "")) as unknown
+  }
+  const suspended = {
+    event_id: "a2", event_kind: "identity_suspend", actor: "Slop staff", project_id: "",
+    summary: "Slop staff suspended the organization", occurred_at: new Date(1_750_020_000_000).toISOString(),
+  }
+  assert.deepStrictEqual(await exportActivity(), [{
     event_id: `identity_openSupportView:${teamOrg}`, event_kind: "identity_openSupportView", actor: "Slop support", project_id: "",
     summary: "Slop support opened Tidewater Studio read-only", occurred_at: new Date(1_750_100_000_000).toISOString(),
   }, {
+    event_id: "a3", event_kind: "identity_reinstate", actor: "Slop staff", project_id: "",
+    summary: "Slop staff reinstated the organization", occurred_at: new Date(1_750_050_000_000).toISOString(),
+  }, suspended, {
     event_id: "a1", event_kind: "approvals_approve", actor: "mara", project_id: page.srv.domainProject,
     summary: "Deployed v12 of Harbor Booking", occurred_at: new Date(1_750_000_000_000).toISOString(),
   }])
+  setSelect(document.querySelector<HTMLSelectElement>("#activity-filter") ?? assert.fail("No activity filter"), "identity_suspend")
+  assert.isNull(document.querySelector("a[download]"))
+  assert.notInclude(page.text(), "Slop staff reinstated the organization")
+  assert.deepStrictEqual(await exportActivity(), [suspended])
+  assert.lengthOf(page.srv.toolCalls.filter((c) => c.tool === "identity_exportRecord"), 2)
+  const resumeAfterSuspension = async (id: string, at: number, count: number) => {
+    const entry = { ...suspended, event_id: id, occurred_at: at }
+    page.srv.suspensionHistory.unshift({ ...entry, org_id: teamOrg })
+    act(() => { window.dispatchEvent(new Event("pageshow")) })
+    await vi.waitFor(() => assert.lengthOf(document.querySelectorAll('table[aria-label="Recent activity"] tbody tr'), count))
+    assert.strictEqual(document.querySelector<HTMLSelectElement>("#activity-filter")?.value, "identity_suspend")
+    assert.isNull(document.querySelector("a[download]"))
+    return { ...entry, occurred_at: new Date(at).toISOString() }
+  }
+  const reinstated = page.srv.suspensionHistory[0] ?? assert.fail("No reinstatement in staff history")
+  const second = await resumeAfterSuspension("a4", 1_750_200_000_000, 2)
+  const pending = Promise.withResolvers<void>()
+  page.srv.exportDelays.push(pending.promise)
+  try {
+    await clickButton("Export activity")
+    await vi.waitFor(() => assert.isEmpty(page.srv.exportDelays))
+    page.srv.suspensionHistory.unshift({ ...reinstated, event_id: "a5", occurred_at: 1_750_250_000_000 })
+    const third = await resumeAfterSuspension("a6", 1_750_300_000_000, 3)
+    assert.deepStrictEqual(await exportActivity(), [third, second, suspended])
+  } finally {
+    pending.resolve()
+  }
+  await clickButton("Members")
+  const unredacted = page.srv.suspensionHistory[0] ?? assert.fail("No staff history")
+  unredacted.actor = "individual@staff.example"
+  await clickButton("Activity")
+  await page.shows("Recent activity is unavailable.")
+  assert.notInclude(page.text(), unredacted.actor)
+  assert.notInclude(page.text(), "Export activity")
+  assert.isNull(document.querySelector("a[download]"))
   await clickButton("Members")
   await clickButton("Close organization")
   const confirmation = () => dialog().querySelector<HTMLInputElement>("input") ?? assert.fail("No organization name confirmation")

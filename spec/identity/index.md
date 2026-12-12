@@ -697,6 +697,11 @@ entry, and nothing else adds one. Confirmation records a change to the
 watched person's role once. Refreshing counts or replaying the same role
 adds no entry. Nothing ever takes an entry away.
 
+For suspension and reinstatement the customer sees Slop staff, the action
+and its time. The entry belongs to the organization as a whole. It never
+contains the staff member's login, a private reason or a project. Delivering
+the same change again creates no second entry.
+
 ```quint
 pure def recordedEvent(via: str): bool =
   via == "admit" or via == "adminAdmit" or via == "invite" or via == "adminInvite" or via == "acceptInvite" or
@@ -1102,11 +1107,18 @@ Team › Activity, under Staff: "Slop support opened <organization>
 read-only". Only staff open it, and not once the
 organization is purged.
 
-The server checks the staff identity on each request. A visit is bound
+The server checks the staff identity on each request. The visit time on
+both the private audit and the shared record is when the organization
+accepted the opening. Retrying preserves that time. A visit is bound
 to the staff member, organization and summary they opened. Retrying a
 visit returns the same summary or requires a new opening if it changed.
 No summary is shown until the audit entry is recorded. Directory access
-alone never counts as a visit. An unavailable measurement stays visibly
+alone never counts as a visit. The directory reads suspension from the
+organization's current state. An active organization may still be suspended.
+The founder's record establishes that a new organization exists before
+its first organization-wide action. A directory entry alone cannot
+establish this. Until the identity record is available, the status is
+unknown and support cannot open the summary. An unavailable measurement stays visibly
 unavailable. It must never be reported as zero.
 
 ```quint

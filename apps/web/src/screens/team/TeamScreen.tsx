@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import {
   Alert,
@@ -28,7 +28,7 @@ import {
   TabsTrigger,
   useToast,
 } from "@repo/ui"
-import type { OrgId } from "@vc/kit"
+import { type OrgId, suspensionActivity } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useReducer, useState } from "react"
 import type { Watch } from "../../frames.vibe"
@@ -53,7 +53,17 @@ const AuditEntrySchema = Schema.Struct({
   project_id: Schema.String,
   summary: Schema.String,
   occurred_at: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000_000 })),
-}).check(Schema.makeFilter((entry) => entry.project_id !== "" || entry.event_kind === "identity_openSupportView"))
+}).check(Schema.makeFilter((entry) => {
+  switch (entry.event_kind) {
+    case "identity_openSupportView": return entry.project_id === "" && entry.actor === "Slop support"
+    case "identity_suspend":
+    case "identity_reinstate": {
+      const expected = suspensionActivity[entry.event_kind]
+      return entry.project_id === "" && entry.actor === expected.actor && entry.summary === expected.summary
+    }
+    default: return entry.project_id !== ""
+  }
+}))
 
 type AuditEntry = typeof AuditEntrySchema.Type
 const Activity = Schema.Union([Schema.Struct({ activity: Schema.Array(AuditEntrySchema) }), Schema.Struct({ unavailable: Schema.Literal(true) })])
@@ -143,11 +153,14 @@ function MembersTable({
   )
 }
 
-function ActivityPanel({ entries, where }: { readonly entries: ReadonlyArray<AuditEntry>; readonly where: Where }) {
-  const [kind, setKind] = useState("all")
+function ActivityControls({ where, kinds, kind, setKind, filtered }: {
+  readonly where: Where
+  readonly kinds: ReadonlyArray<string>
+  readonly kind: string
+  readonly setKind: (kind: string) => void
+  readonly filtered: ReadonlyArray<AuditEntry>
+}) {
   const [download, setDownload] = useState<"busy" | "failed" | { readonly url: string }>()
-  const kinds = [...new Set(entries.map((item) => item.event_kind))]
-  const filtered = entries.filter((entry) => kind === "all" || entry.event_kind === kind)
   const prepareExport = async () => {
     setDownload("busy")
     const result = await attempt(where.runtime, callTool("identity_exportRecord", { org: where.org }))
@@ -161,14 +174,11 @@ function ActivityPanel({ entries, where }: { readonly entries: ReadonlyArray<Aud
     setDownload({ url: `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(rows, null, 2))}` })
   }
   return (
-    <div className="flex flex-col gap-4">
-      <p className="text-sm text-muted-foreground">
-        Up to 50 recent project, chat and approval events. Team changes and billing history aren’t included. Export saves only the rows you select here.
-      </p>
+    <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Label htmlFor="activity-filter">Filter</Label>
-          <Select disabled={download === "busy"} id="activity-filter" value={kind} onValueChange={(next) => { setKind(next); setDownload(undefined) }} className="w-44">
+          <Select disabled={download === "busy"} id="activity-filter" value={kind} onValueChange={setKind} className="w-44">
             <SelectOption value="all">All events</SelectOption>
             {kinds.map((value) => <SelectOption key={value} value={value}>{value}</SelectOption>)}
           </Select>
@@ -180,6 +190,22 @@ function ActivityPanel({ entries, where }: { readonly entries: ReadonlyArray<Aud
         )}
       </div>
       {download === "failed" ? <Alert variant="destructive">Could not prepare this export. Try again.</Alert> : null}
+    </>
+  )
+}
+
+function ActivityPanel({ entries, where }: { readonly entries: ReadonlyArray<AuditEntry>; readonly where: Where }) {
+  const [kind, setKind] = useState("all")
+  const kinds = new Set(entries.map((item) => item.event_kind))
+  if (kind !== "all") kinds.add(kind)
+  const filtered = entries.filter((entry) => kind === "all" || entry.event_kind === kind)
+  const selection = JSON.stringify([kind, ...filtered.map((entry) => entry.event_id)])
+  return (
+    <div className="flex flex-col gap-4">
+      <p className="text-sm text-muted-foreground">
+        Up to 50 recent project, chat and approval events, support visits, suspensions and reinstatements. Export saves only the rows shown here.
+      </p>
+      <ActivityControls key={selection} where={where} kinds={[...kinds]} kind={kind} setKind={setKind} filtered={filtered} />
       <Card className="p-0">
         {filtered.length === 0 ? (
           <EmptyState title="No matching events" />
@@ -213,7 +239,7 @@ function ActivityPanel({ entries, where }: { readonly entries: ReadonlyArray<Aud
 function ActivityView({ where }: { readonly where: Where }) {
   const audit = useFrame(where.runtime, activityOf(where.org), "missing")
   if (audit.kind === "waiting") return <Spinner aria-label="Loading activity" />
-  if (audit.kind === "value" && "activity" in audit.value) return <ActivityPanel entries={audit.value.activity} where={where} />
+  if (audit.kind === "value" && "activity" in audit.value) return <ActivityPanel key={`${where.viewer.id}/${where.org}`} entries={audit.value.activity} where={where} />
   return <Alert variant="destructive">Recent activity is unavailable. Reopen this tab to try again.</Alert>
 }
 

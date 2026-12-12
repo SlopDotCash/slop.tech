@@ -1330,7 +1330,7 @@ const VC = (() => {
     if (r.name === "prd" && rec && !rec.prd.some((x) => x.id === r.seg)) return "PRD section";
     if (r.name === "ship" && !TARGETS.includes(r.seg)) return "Ship target";
     if (r.name === "settings" && !SETTINGS.some(([id]) => id === r.seg)) return "Setting";
-    if (r.name === "admin" && r.seg === "org") return state.tenants.some((t) => t.name === decodeURIComponent(r.segs[1] || "")) ? null : "Organization";
+    if (r.name === "admin" && r.seg === "org") return state.tenants.some((t) => t.slug === decodeURIComponent(r.segs[1] || "")) ? null : "Organization";
     if (SEGS[r.name] && !SEGS[r.name].includes(r.seg)) return "Page";
     return null;
   };
@@ -2295,10 +2295,10 @@ const VC_SEED = {
   /* Each organization's month: what its providers charged (costCents) and its deal key. Its revenue is its bill, worked out as #usage works out this one's; a trial pays nothing. */
   tenants: [
     { name: "Bay Works", slug: "bay-works", plan: "No plan", builders: 1, containers: 0 },
-    { name: "Tidewater Studio", slug: "tidewater", plan: "Builder", builders: 3, costCents: 0, flag: "" },
-    { name: "Northlight Labs", slug: "northlight", plan: "Builder", builders: 7, costCents: 15350, containers: 14, flag: "" },
-    { name: "kite.dev", slug: "kite-dev", plan: "Trial", builders: 1, costCents: 417, containers: 0, flag: "stopped at zero" },
-    { name: "Brightwater Co-op", slug: "brightwater", plan: "Key: Design partners", key: "VC-FRIENDS-9Q2M", builders: 2, costCents: 6120, containers: 3, flag: "" },
+    { name: "Tidewater Studio", slug: "tidewater", plan: "Builder", builders: 3, suspended: false, costCents: 0, flag: "" },
+    { name: "Northlight Labs", slug: "northlight", plan: "Builder", builders: 7, suspended: false, costCents: 15350, containers: 14, flag: "" },
+    { name: "kite.dev", slug: "kite-dev", plan: "Trial", builders: 1, suspended: false, costCents: 417, containers: 0, flag: "stopped at zero" },
+    { name: "Brightwater Co-op", slug: "brightwater", plan: "Key: Design partners", key: "VC-FRIENDS-9Q2M", builders: 2, suspended: false, costCents: 6120, containers: 3, flag: "" },
   ],
   platform: { tenants: 412, activeContainers: 287, monthRevenueCents: 2184000, monthCostCents: 1702000, sweptToday: 96 },
 };
@@ -2841,7 +2841,7 @@ const VC_DERIVE = (o) => {
 
   /* An organization's month as its own Billing would bill it: plan fees for each builder, usage at provider price plus markup, less the usage the plan includes, all under its deal key. A trial pays nothing. */
   const month = (s, t) => {
-    if (t.name === s.org.name) { const b = VC.bill(s); return { revenue: b.total, cost: b.provider }; }
+    if (t.slug === s.org.slug) { const b = VC.bill(s); return { revenue: b.total, cost: b.provider }; }
     if (t.costCents == null) return null;
     if (t.plan === "Trial") return { revenue: 0, cost: t.costCents };
     const key = s.keys.find((k) => k.code === t.key) || null;
@@ -2849,19 +2849,20 @@ const VC_DERIVE = (o) => {
     return { revenue: VC.applyKey(key, { plan: b.planCents * t.builders, provider: t.costCents, markup: Math.round(t.costCents * b.markup), included: b.planIncludedCents * t.builders }).total, cost: t.costCents };
   };
   /* An organization's awake machines: this one's from its projects' records, any other's as reported; none while suspended. */
-  const awake = (s, t) => (t.suspended ? 0 : t.name === s.org.name ? s.projects.reduce((n, p) => n + VC.records(p.id).containers.filter((c) => c.state !== "hibernated").length, 0) : t.containers);
+  const awake = (s, t) => (t.suspended ? 0 : t.slug === s.org.slug ? s.projects.reduce((n, p) => n + VC.records(p.id).containers.filter((c) => c.state !== "hibernated").length, 0) : t.containers);
   const amount = (cents) => cents == null ? "Unavailable" : ui.money(cents);
   const margin = (m) => !m ? "Unavailable" : `<span class="${m.revenue < m.cost ? "tone-fail" : ""}">${ui.money(m.revenue - m.cost)}</span>`;
   /* Open read-only is the support view: it changes nothing and adds one Staff entry to that organization's Activity. */
-  const open = (t) => ui.btn("Open read-only", "admin-open", { kind: "ghost", size: "sm", label: `Open ${t.name} read-only`, data: { name: t.name } });
-  const staffNote = (s, t, what) => { if (t.name === s.org.name) s.audit.unshift({ icon: "eye", what, by: "Slop support", channel: "staff", minutesAgo: 0 }); };
-  const action = (t) => t.suspended ? ui.btn("Reinstate", "restore-org", { kind: "ghost", size: "sm", data: { name: t.name } }) : ui.btn("Suspend", "open-dialog", { kind: "ghost", size: "sm", label: `Suspend ${t.name}`, data: { name: "suspend-org", arg: t.name } });
+  const open = (t) => ui.btn("Open read-only", "admin-open", { kind: "ghost", size: "sm", label: `Open ${t.name} read-only`, data: { slug: t.slug } });
+  const activityFor = (s, t) => t.slug === s.org.slug ? s.audit : s.orgs.find((o) => o.org.slug === t.slug)?.audit ?? (t.audit ??= []);
+  const staffNote = (s, t, what, by = "Slop staff") => activityFor(s, t).unshift({ icon: "eye", what, by, channel: "staff", minutesAgo: 0 });
+  const status = (t) => t.suspended === undefined ? "Status unavailable" : t.suspended ? "Suspended" : "Not suspended";
+  const action = (t) => t.suspended === undefined ? "" : t.suspended ? ui.btn("Reinstate", "restore-org", { kind: "ghost", size: "sm", data: { slug: t.slug } }) : ui.btn("Suspend", "open-dialog", { kind: "ghost", size: "sm", label: `Suspend ${t.name}`, data: { name: "suspend-org", arg: t.slug } });
 
-  const preview = (label, content) => `<details class="card stack"><summary class="small">Preview planned ${label}</summary>
-    <div class="stack loose">
+  const preview = (label, content) => ui.disclosure(`staff-${label}`, `Preview planned ${label}`, `<div class="stack loose">
       <p class="well small">Design preview · These actions change sample data only. They’re unavailable in the live staff console.</p>
       ${content}
-    </div></details>`;
+    </div>`, { cls: "card" });
 
   const organizations = (s) => {
     const find = (s.ui.adminFind || "").trim().toLowerCase();
@@ -2869,7 +2870,7 @@ const VC_DERIVE = (o) => {
       .map((t) => ({ t, m: month(s, t) }))
       .sort((a, b) => a.m && b.m ? (a.m.revenue - a.m.cost) - (b.m.revenue - b.m.cost) : Number(!!b.m) - Number(!!a.m));
     const none = find && !rows.length ? `<div class="row wrap"><p class="quiet grow">No matching organizations on this page</p>${ui.btn("Clear", "admin-find-clear", { kind: "ghost", size: "sm" })}</div>` : "";
-    const identity = (t) => `<div class="stack tight"><strong>${esc(t.name)}</strong><span class="small quiet">${esc(t.slug)}${t.suspended ? " · Suspended" : ""}</span></div>`;
+    const identity = (t) => `<div class="stack tight"><strong>${esc(t.name)}</strong><span class="small quiet">${esc(t.slug)} · ${status(t)}</span></div>`;
     return `<div class="admin-head">
         <label class="grow" style="max-width:20rem"><span class="sr">Find an organization on this page</span><input class="input" type="search" id="admin-find" data-model="ui.adminFind" data-model-live value="${esc(s.ui.adminFind || "")}" placeholder="Search this page" autocomplete="off"></label>
         <span class="small quiet">This month · Lowest known margin first</span>
@@ -2883,7 +2884,7 @@ const VC_DERIVE = (o) => {
         <div class="admin-cards">${rows.map(({ t, m }) => `<div>${identity(t)}<span class="big nowrap"><small class="small quiet">Margin</small> ${margin(m)}</span>
           <span class="small quiet admin-full">Revenue ${amount(m?.revenue)} · Provider cost ${amount(m?.cost)}</span><span class="small quiet">Builders ${t.builders}</span><span>${open(t)}</span></div>`).join("")}</div>
       </section>`}
-      ${rows.length ? preview("suspension", `<div class="list">${rows.map(({t}) => `<div class="row wrap"><span class="grow">${esc(t.name)}${t.suspended ? " · Suspended" : ""}</span>${action(t)}</div>`).join("")}</div>`) : ""}`;
+      ${rows.length ? preview("suspension", `<div class="list">${rows.map(({t}) => `<div class="row wrap"><span class="grow">${esc(t.name)} · ${status(t)}</span>${action(t)}</div>`).join("")}</div>`) : ""}`;
   };
 
   const keys = (s) => `<div class="admin-head"><span class="small quiet">${ui.plural(s.keys.filter((k) => k.state === "active").length, "active deal key")}</span>${ui.btn("New deal key", "admin-new-key", { kind: "primary", icon: "plus" })}</div>
@@ -2916,14 +2917,14 @@ const VC_DERIVE = (o) => {
   };
 
   const support = (s) => {
-    const t = s.tenants.find((x) => x.name === s.ui.adminOrg);
+    const t = s.tenants.find((x) => x.slug === s.ui.adminOrg);
     if (!t) return `<p class="quiet">Organization not found</p>`;
-    const here = t.name === s.org.name;
+    const here = t.slug === s.org.slug;
     const facts = [["Plan", esc(t.plan)], ["Builders", t.builders], ["Machines awake", "Unavailable"], ["Paid this month", amount(month(s, t)?.revenue)]];
     const activity = s.ui.supportActivity ?? [];
     return `<div class="well row wrap">${ui.icon("eye", 14)}<span class="grow">Support view · read-only for ${esc(t.name)}</span><a href="#admin/organizations" data-go="admin/organizations">Close support view</a></div>
       <p class="small quiet">This visit is recorded in the organization’s Activity.</p>
-      <h2>${esc(t.name)}${t.suspended ? " · Suspended" : ""}</h2>
+      <h2>${esc(t.name)} · ${status(t)}</h2>
       <div class="card flush list">${facts.map(([k, v]) => `<div><span class="grow quiet">${k}</span>${v}</div>`).join("")}</div>
       <section class="stack tight" aria-label="Project spend"><strong class="small">Project spend</strong>
         ${here ? `<div class="card flush list">${s.projects.map((p) => `<div><span class="grow clip">${esc(p.name)}</span><span class="small quiet">Unavailable</span></div>`).join("")}</div>` : `<span class="small quiet">Unavailable</span>`}
@@ -2941,13 +2942,13 @@ const VC_DERIVE = (o) => {
     shell: "app", title: "Staff console",
     enter: (s, r) => {
       s.ui.adminTab = BODY[r.seg] ? r.seg : "organizations";
-      const name = r.seg === "org" ? decodeURIComponent(r.segs[1] || "") : null;
-      const t = name && name !== s.ui.adminOrg && s.tenants.find((x) => x.name === name);
+      const slug = r.seg === "org" ? decodeURIComponent(r.segs[1] || "") : null;
+      const t = slug && slug !== s.ui.adminOrg && s.tenants.find((x) => x.slug === slug);
       if (t) {
-        s.ui.supportActivity = t.name === s.org.name ? VC.record(s).slice(0, 5) : [];
-        staffNote(s, t, `Slop support opened ${t.name} read-only`);
+        s.ui.supportActivity = (t.slug === s.org.slug ? VC.record(s) : activityFor(s, t)).slice(0, 5);
+        staffNote(s, t, `Slop support opened ${t.name} read-only`, "Slop support");
       }
-      s.ui.adminOrg = name;
+      s.ui.adminOrg = slug;
     },
     live: (s) => ({ "admin-sample": sample(s.ui.newKey), "admin-size": size(s.ui.newKey) }),
     render: (s) => {
@@ -3018,42 +3019,44 @@ const VC_DERIVE = (o) => {
   });
 
   VC.dialog("suspend-org", {
-    get title() { return `Suspend ${VC.state.ui.dialogArg}`; },
+    get title() { const t = VC.state.tenants.find((x) => x.slug === VC.state.ui.dialogArg); return `Suspend ${t?.name ?? "organization"}`; },
     render: (s) => {
-      const t = s.tenants.find((x) => x.name === s.ui.dialogArg);
+      const t = s.tenants.find((x) => x.slug === s.ui.dialogArg);
       if (!t) return "";
       const n = awake(s, t);
-      const working = t.name === s.org.name ? s.projects.reduce((k, p) => k + VC.records(p.id).threads.filter((x) => x.state === "working" || x.state === "waiting").length, 0) : 0;
+      const working = t.slug === s.org.slug ? s.projects.reduce((k, p) => k + VC.records(p.id).threads.filter((x) => x.state === "working" || x.state === "waiting").length, 0) : 0;
       const stops = [n && `${ui.plural(n, "machine")} stop`, working && `${ui.plural(working, "working thread")} close without merging (branches kept); their questions and approvals end`].filter(Boolean).join(" and ");
       return `<div class="stack loose"><p>${esc(`${stops ? `${stops}. ` : ""}Nothing new starts until it is reinstated. Production keeps serving and data is kept; members can still sign in, read and pay.`)}</p>
-        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ui.passkey("suspend-org", { name: t.name }, `Suspend ${t.name}`, "", { label: "Suspend", kind: "destructive" })}</div></div>`;
+        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ui.passkey("suspend-org", { slug: t.slug }, `Suspend ${t.name}`, "", { label: "Suspend", kind: "destructive" })}</div></div>`;
     },
   });
   VC.on("suspend-org", (el) => {
     const s = VC.state;
-    const t = s.tenants.find((x) => x.name === el.dataset.name);
-    t.suspended = { machines: awake(s, t) };
-    s.platform.activeContainers -= t.suspended.machines;
+    const t = s.tenants.find((x) => x.slug === el.dataset.slug);
+    if (t?.suspended !== false) return;
+    s.platform.activeContainers -= awake(s, t);
+    t.suspended = true;
     t.containers = 0;
-    if (t.name === s.org.name) { s.org.suspended = true; VC.halt(s); }
-    staffNote(s, t, `slop.tech suspended ${t.name}`);
+    if (t.slug === s.org.slug) { s.org.suspended = true; VC.halt(s); }
+    staffNote(s, t, "Slop staff suspended the organization");
     s.ui.dialog = null;
     VC.toast(`Suspended ${t.name}`);
   });
   VC.on("restore-org", (el) => {
     const s = VC.state;
-    const t = s.tenants.find((x) => x.name === el.dataset.name);
-    t.suspended = null;
-    if (t.name === s.org.name) delete s.org.suspended;
-    staffNote(s, t, `slop.tech reinstated ${t.name}`);
+    const t = s.tenants.find((x) => x.slug === el.dataset.slug);
+    if (!t?.suspended) return;
+    t.suspended = false;
+    if (t.slug === s.org.slug) delete s.org.suspended;
+    staffNote(s, t, "Slop staff reinstated the organization");
     VC.toast(`Reinstated ${t.name}`);
   });
 
   VC.on("admin-find-clear", () => { VC.state.ui.adminFind = ""; VC.state.ui.focus = "admin-find"; });
   VC.on("admin-open", (el) => {
     const s = VC.state;
-    const t = s.tenants.find((x) => x.name === el.dataset.name);
-    VC.go(`admin/org/${encodeURIComponent(t.name)}`);
+    const t = s.tenants.find((x) => x.slug === el.dataset.slug);
+    VC.go(`admin/org/${encodeURIComponent(t.slug)}`);
     VC.toast(`Opened ${t.name} read-only · its Owners and Admins see the visit in Activity`);
   });
 
