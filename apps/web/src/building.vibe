@@ -49,10 +49,10 @@ export interface AppView extends CardView {
 
 export error NameRefused { refusal: Refusal; suggestion: string }
 
-const watched = (org: OrgId, project: ProjectId, area: string, key: string) =>
+export const watched = (org: OrgId, project: ProjectId, area: string, key: string) =>
   Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "project", org, project }, area, key as InstanceKey))))
 
-const invalidations = (areas: ReadonlyArray<string>) =>
+export const invalidations = (areas: ReadonlyArray<string>) =>
   Stream.callback<void>((queue) => effect {
     const off = subscribeInvalidation((changed) => {
       if (areas.includes(changed)) Queue.offerUnsafe(queue, undefined)
@@ -86,7 +86,7 @@ export const primaryNow = (view: CardView) => primaryOf(view.build.builds, view.
 
 export const cardSaidNow = (view: CardView) => cardSaid(view.build.builds, view.build.outOfDate, view.hosting.app)
 
-const latest = <E, R>(triggers: Stream.Stream<void, E, R>) => Stream.concat(Stream.make(undefined), triggers) |> Stream.buffer(%, { capacity: 1, strategy: "sliding" })
+export const latest = <E, R>(triggers: Stream.Stream<void, E, R>) => Stream.concat(Stream.make(undefined), triggers) |> Stream.buffer(%, { capacity: 1, strategy: "sliding" })
 
 export const appViewOf = (org: OrgId, project: ProjectId) => latest(changes(org, project)) |> Stream.mapEffect(%, () => appNow(org, project))
 

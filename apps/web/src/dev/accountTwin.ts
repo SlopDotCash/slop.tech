@@ -4,7 +4,7 @@ import { type Account, type Party, canCancelPlan, canChanged, canCommit, canOpen
 import { allowanceOf, allowed, type PaidPlan, shownCalls, type Work } from "../../gen/billing__prices.ts"
 import type { Why } from "../../gen/chat.ts"
 import type { Size } from "../../gen/models__sizes.ts"
-import type { Phase, Role } from "../../gen/identity.ts"
+import { initial as noOrg, type Phase, type Role } from "../../gen/identity.ts"
 import { memberActions, teamActions } from "../../gen/web.ts"
 import type { Done } from "./designTwin.vibe"
 
@@ -51,6 +51,7 @@ export interface AccountKept {
   record: Record<string, Array<RecordEntry>>
   passkeys: Record<string, Array<Passkey>>
   passkeyAt: Record<string, number>
+  suspended: Record<string, boolean>
 }
 
 export type Spender = Extract<Party, "Chat" | "Builds">
@@ -153,7 +154,7 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     else if (!used && canRelease(a, held, party)) setAccount(id, release(a, held, party))
   }
 
-  return { billingTool, stripe, billingFrame, hold, settle }
+  return { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf }
 }
 
 export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: TwinClock) {
@@ -184,6 +185,8 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
 
   const identitySub = (who: Person) => `org:${who.org}/identity/${who.id}`
 
+  const orgFrame = (who: Person) => frameEvent(next(), { ...noOrg, space: "Own", watched: "Owner", hasAccount: true, advanced: kept.advanced[who.id] === true, suspended: kept.suspended[who.id] === true })
+
   const without = (list: Array<string>, item: string) => list.filter((each) => each !== item)
 
   const lastOwnerOfOthers = (who: Person) => kept.teams.some((t) => t.phase === "Active" && t.owners.length === 1 && t.owners[0] === who.id && t.members.length > 0)
@@ -199,7 +202,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     if (tool === "identity_setAdvanced") {
       if (org !== who.org || key !== who.id || typeof input.on !== "boolean") return false
       kept.advanced[who.id] = input.on
-      tell(identitySub(who), frameEvent(next(), { advanced: input.on }))
+      tell(identitySub(who), orgFrame(who))
       return true
     }
     if (tool === "identity_deleteAccount") {
@@ -345,9 +348,31 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     return undefined
   }
 
-  const identityFrame = (sub: string, who: Person) => (sub === identitySub(who) ? frameEvent(next(), { advanced: kept.advanced[who.id] === true }) : undefined)
+  const identityFrame = (sub: string, who: Person) => (sub === identitySub(who) ? orgFrame(who) : undefined)
 
-  return { someone, addDevice, teamTool, lists, revoke, identityFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn }
+  const recorded = (email: string, times: number, entry: (p: Person, at: number) => RecordEntry) => {
+    const p = someone(email)
+    const at = now()
+    kept.record[p.id] = [...(kept.record[p.id] ?? []), ...Array.from({ length: times }, (_, n) => entry(p, at + n))]
+    save()
+    tell(`list:${p.org}:record`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "record", updatedAt: now() })}\n\n`)
+  }
+
+  const controls = {
+    signInElsewhere: (email: string, userAgent: string) => {
+      addDevice(someone(email), userAgent)
+      save()
+    },
+    staffRead: (email: string, what: string, about: string, times = 1) => recorded(email, times, (_p, at) => ({ entry: ids.make("IdemKey"), area: "Staff", who: `staff:${ids.make("PersonId")}`, what, about, at })),
+    published: (email: string, times: number) => recorded(email, times, (p, at) => ({ entry: ids.make("IdemKey"), area: "Publishing", who: `person:${p.id}`, what: "publish", about: "shop", at: at + 1 })),
+    passkey: (email: string, id: string) => {
+      const p = someone(email)
+      kept.passkeys[p.id] = [...(kept.passkeys[p.id] ?? []), { id, createdAt: now() }]
+      save()
+    },
+  }
+
+  return { someone, addDevice, teamTool, lists, revoke, identityFrame, identitySub, orgFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn, controls }
 }
 
 export function pageOf(url: URL): { readonly limit: number; readonly offset: number } {

@@ -44,4 +44,6 @@ const snapshot = () => (here ??= read())
 
 export const linkVisited = (): string | undefined => visitedLink(window.location.pathname)
 
+export const staffHere = (): boolean => match(window.location.pathname, "", "").kind === "staff"
+
 export const useHere = (): Here => useSyncExternalStore(subscribe, snapshot)

@@ -7,8 +7,19 @@ import type { Done } from "./designTwin.vibe"
 
 type Designed = (tool: string, input: Record<string, unknown>) => Done | undefined
 
+export interface ReportKept {
+  readonly entry: string
+  readonly org: string
+  readonly project: string
+  readonly part: Part
+  readonly why: string
+  readonly who: string
+  readonly at: number
+}
+
 export interface ShareKept {
   sharing: Record<string, Sharing>
+  reports: Array<ReportKept>
 }
 
 interface Shared {
@@ -49,6 +60,8 @@ const tools: Readonly<Record<string, Event["type"]>> = {
   review_uninvite: "uninvite",
   review_uninviteViewer: "uninviteViewer",
   review_report: "report",
+  review_takeDown: "takeDown",
+  review_putBack: "putBack",
 }
 
 const partOf = (value: unknown): Part => (value === "AppPreview" ? "AppPreview" : "Design")
@@ -124,10 +137,12 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
       : type === "invite" ? (grantee === undefined ? undefined : { type, part, grantee, can: canOf(input.can), link })
       : type === "inviteViewer" ? (grantee === undefined ? undefined : { type, part, grantee, link })
       : type === "uninvite" || type === "uninviteViewer" ? { type, part, grantee: grantee ?? "" }
-      : { type: "report", part, why: text(input.why).trim() }
+      : type === "putBack" ? { type, part }
+      : { type, part, why: text(input.why).trim() }
     const allowed: ReadonlyArray<Sender> = admits[type]
     if (event === undefined || !allowed.includes(by) || !enabled(sharingOf(p.project), event, by)) return undefined
     kept.sharing[p.project] = step(sharingOf(p.project), event, by)
+    if (event.type === "report") kept.reports.push({ entry: ids.make("IdemKey"), org: p.org, project: p.project, part, why: event.why, who: who === undefined ? "visitor" : `person:${who.id}`, at: now() })
     save()
     tellShared()
     return { value: kept.sharing[p.project], seq: next() }

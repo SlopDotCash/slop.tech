@@ -1,0 +1,139 @@
+// spec/web/index.md, "Story: Look after slop.tech as staff"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Suspend an account"; spec/models/index.md, "Story: Read a call's record"; spec/billing/index.md, "Story: Watch each person's margin"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/hosting/names.md, "Story: Name my app"
+import { type InstanceKey, type OrgId, type PersonId, type ProjectId, spaceOf, Transport } from "@vc/kit"
+import { Schemas as BillingSchemas, toolReadAccount } from "../gen/billing.effect.vibe"
+import { Schemas as BuildSchemas, toolReadBuild } from "../gen/builds.effect.vibe"
+import { Schemas as HostingSchemas, toolReadHosting, toolReinstate as toolPutBackHosted, toolTakeDown as toolTakeDownHosted } from "../gen/hosting.effect.vibe"
+import { Schemas as IdentitySchemas, toolReinstate as toolReinstateAccount, toolSuspend } from "../gen/identity.effect.vibe"
+import { Schemas as ReviewSchemas, toolPutBack, toolReadSharing, toolTakeDown as toolTakeDownLink } from "../gen/review.effect.vibe"
+import { invalidations, latest, watched } from "./building.vibe"
+import { listed, read } from "./lists.vibe"
+import { asked, Refused } from "./transport.vibe"
+
+const MarginRowShape = Schema.Struct({ person: Schema.String, period: Schema.Number, plan: Schema.String, startsAt: Schema.Number, endsAt: Schema.Number, revenueCents: Schema.Number, costCents: Schema.Number, marginCents: Schema.Number })
+
+const FailureRowShape = Schema.Struct({ entry: Schema.String, org: Schema.String, project: Schema.String, trace: Schema.String, why: Schema.String, who: Schema.String, at: Schema.Number })
+
+const ReportRowShape = Schema.Struct({ entry: Schema.String, org: Schema.String, project: Schema.String, part: ReviewSchemas.Part, why: Schema.String, who: Schema.String, at: Schema.Number })
+
+schema Usage {
+  readonly input: number
+  readonly output: number
+  readonly cached: number
+}
+
+const CallRowShape = Schema.Struct({
+  call: Schema.String,
+  org: Schema.String,
+  project: Schema.String,
+  trace: Schema.String,
+  phase: Schema.String,
+  size: Schema.String,
+  openedAt: Schema.Number,
+  data: Schema.Struct({ attempts: Schema.optionalKey(Schema.Number), usage: Schema.optionalKey(Usage) }),
+})
+
+const CallRecord = Schema.Struct({ call: Schema.String, record: Schema.optionalKey(Schema.Unknown), whole: Schema.optionalKey(Schema.Unknown) })
+
+const AccountShape = Schema.Struct({ account: BillingSchemas.Account, calls: Schema.Number, allowance: Schema.Number })
+
+const BuildShape = Schema.Struct({ builds: BuildSchemas.Builds })
+
+const HostingShape = Schema.Struct({ app: HostingSchemas.App })
+
+const NamesShape = Schema.Struct({ claims: Schema.Array(Schema.Struct({ name: Schema.String, project: Schema.String })), reserved: Schema.Array(Schema.String) })
+
+export type MarginRow = typeof MarginRowShape.Type
+export type FailureRow = typeof FailureRowShape.Type
+export type ReportRow = typeof ReportRowShape.Type
+export type CallRow = typeof CallRowShape.Type
+export type Names = typeof NamesShape.Type
+
+const rowsOf = <A>(shape: Schema.Decoder<A>) => {
+  const decode = Schema.decodeUnknownOption(shape)
+  return (payload: unknown): ReadonlyArray<A> => {
+    const items = typeof payload === "object" && payload !== null && Array.isArray(Reflect.get(payload, "items")) ? (Reflect.get(payload, "items") as ReadonlyArray<unknown>) : []
+    return items.flatMap((item) => Option.toArray(decode(item)))
+  }
+}
+
+const query = (params: Readonly<Record<string, string>>) => Object.entries(params).filter(([, value]) => value !== "").map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&")
+
+const staffList = <A>(kind: string, params: Readonly<Record<string, string>>, shape: Schema.Decoder<A>, areas: ReadonlyArray<string>) =>
+  listed(`/api/v1/lists/${kind}?${query({ ...params, limit: "200" })}`, { areas }) |> Stream.map(%, rowsOf(shape))
+
+export const marginsOf = (person: string) => staffList("margins", { person }, MarginRowShape, ["billing"])
+
+export const failuresOf = (org: string) => staffList("failures", { org }, FailureRowShape, ["builds"])
+
+export const reportsOf = (org: string) => staffList("reports", { org }, ReportRowShape, ["review"])
+
+const unread = new Refused({ reason: "Those records did not load. Try again." })
+
+export effect function callsOf(trace: string, org: string, project: string, reason: string) {
+  const found = try Effect.mapError(staffList("calls", { trace, org, project, reason: reason.trim() }, CallRowShape, []) |> Stream.runHead(%), () => unread)
+  return Option.getOrElse(found, () => [] as ReadonlyArray<CallRow>)
+}
+
+export effect function callRecord(call: string, org: string, project: string, reason: string) {
+  const found = try Effect.mapError(listed(`/api/v1/calls/${encodeURIComponent(call)}?${query({ org, project, reason: reason.trim() })}`, { areas: [] }) |> Stream.runHead(%), () => unread)
+  if (Option.isNone(found)) throw unread
+  return try Effect.mapError(Schema.decodeUnknownEffect(CallRecord)(found.value), () => unread)
+}
+
+const identityFrames = (person: PersonId) =>
+  Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "org", org: spaceOf(person) }, "identity", (person as string) as InstanceKey))))
+
+const decodeOrg = Schema.decodeUnknownOption(IdentitySchemas.Org)
+
+export const ownSpaceOf = (person: PersonId) => identityFrames(person) |> Stream.map(%, (frame) => Option.getOrUndefined(decodeOrg(frame.state)))
+
+const billingFrames = (person: PersonId) =>
+  Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "person", person }, "billing", "" as InstanceKey))))
+
+export const staffAccountOf = (person: PersonId) => billingFrames(person) |> Stream.mapEffect(%, () => read(toolReadAccount.instance.fullName, { person }, AccountShape))
+
+export const suspend = (person: PersonId) => Effect.asVoid(asked(toolSuspend.instance.fullName, { person }))
+
+export const reinstate = (person: PersonId) => Effect.asVoid(asked(toolReinstateAccount.instance.fullName, { person }))
+
+export interface ProjectSeen {
+  readonly builds: typeof BuildShape.Type.builds
+  readonly app: typeof HostingShape.Type.app
+  readonly sharing: typeof ReviewSchemas.Sharing.Type
+}
+
+effect function projectNow(org: OrgId, project: ProjectId) {
+  const [build, hosting, sharing] = try Effect.all([
+    read(toolReadBuild.instance.fullName, { org, project }, BuildShape),
+    read(toolReadHosting.instance.fullName, { org, project }, HostingShape),
+    read(toolReadSharing.instance.fullName, { org, project }, ReviewSchemas.Sharing),
+  ], { concurrency: 3 })
+  return { builds: build.builds, app: hosting.app, sharing } satisfies ProjectSeen
+}
+
+export const projectSeen = (org: OrgId, project: ProjectId) =>
+  latest(Stream.mergeAll([
+    watched(org, project, "hosting", "") |> Stream.map(%, () => undefined),
+    watched(org, project, "builds", "builds") |> Stream.map(%, () => undefined),
+    invalidations(["hosting", "review"]),
+  ], { concurrency: "unbounded" })) |> Stream.mapEffect(%, () => projectNow(org, project))
+
+export type HostedPart = "ThePreview" | "ThePublished"
+export type LinkPart = "Design" | "AppPreview"
+
+export const takeDownHosted = (org: OrgId, project: ProjectId, part: HostedPart, why: string) => Effect.asVoid(asked(toolTakeDownHosted.instance.fullName, { org, project, part, why: why.trim() }))
+
+export const putBackHosted = (org: OrgId, project: ProjectId, part: HostedPart) => Effect.asVoid(asked(toolPutBackHosted.instance.fullName, { org, project, part }))
+
+export const takeDownLink = (org: OrgId, project: ProjectId, part: LinkPart, why: string) => Effect.asVoid(asked(toolTakeDownLink.instance.fullName, { org, project, part, why: why.trim() }))
+
+export const putBackLink = (org: OrgId, project: ProjectId, part: LinkPart) => Effect.asVoid(asked(toolPutBack.instance.fullName, { org, project, part }))
+
+const decodeNames = Schema.decodeUnknownOption(NamesShape)
+
+export const namesNow = Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "platform" }, "hosting__names", "" as InstanceKey))))
+  |> Stream.map(%, (frame) => Option.getOrElse(decodeNames(frame.state), () => ({ claims: [], reserved: [] }) as Names))
+
+export const reserveName = (name: string) => Effect.asVoid(asked("hosting_reserveName", { name: name.trim().toLowerCase() }))
+
+export const freeName = (name: string) => Effect.asVoid(asked("hosting_unreserveName", { name }))

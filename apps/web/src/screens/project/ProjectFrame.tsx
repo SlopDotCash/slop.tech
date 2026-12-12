@@ -27,13 +27,14 @@ import { type Place, undoOrRedo } from "./acting.tsx"
 import { type AppDialog, AppDialogs, AppPane, BuildNotice, PrimaryAction } from "./App.tsx"
 import { Composer } from "./Composer.tsx"
 import { DesignCanvas } from "./Design.tsx"
+import { DomainPane } from "./Domain.tsx"
 import { HistoryPane } from "./History.tsx"
 import { Presence } from "./Presence.tsx"
 import { ShareDialog } from "./ShareDialog.tsx"
 import { StoriesPane } from "./Stories.tsx"
 import { versionSaid } from "./words.ts"
 
-const paneIcons: Readonly<Record<Pane, IconName>> = { design: "design", stories: "story", app: "app", history: "history" }
+const paneIcons: Readonly<Record<Pane, IconName>> = { design: "design", stories: "story", app: "app", history: "history", domain: "link" }
 
 const sidesOf = (pane: Pane): ReadonlyArray<readonly [Side, string, IconName]> => [["Chat", "Chat", "chat"], ["Canvas", paneTitle(pane), paneIcons[pane]]]
 
@@ -170,7 +171,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
           key={id}
           to={to.tab(project, id)}
           onClick={toCanvas}
-          aria-current={pane === id ? "page" : undefined}
+          aria-current={pane === id || (pane === "domain" && id === "app") ? "page" : undefined}
           className="rounded-md px-3 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline hover:text-foreground aria-[current=page]:bg-background aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:shadow-sm"
         >
           {label}
@@ -208,12 +209,14 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       <Presence runtime={runtime} org={org} project={project} as={viewer.id} />
       {shares ? <Button asChild size="sm" variant="outline"><Link to={to.share(project, pane)}><Icon name="share" />Share</Link></Button> : null}
       {undo}
-      {canEdit && pane !== "app" && view !== undefined ? <PrimaryAction place={place} view={view} account={account.kind === "value" ? account.value.account : undefined} shown={shown} onOpen={setAppDialog} /> : null}
+      {canEdit && pane !== "app" && pane !== "domain" && view !== undefined ? <PrimaryAction place={place} view={view} account={account.kind === "value" ? account.value.account : undefined} shown={shown} onOpen={setAppDialog} /> : null}
     </div>
   )
 
   const canvas = pane === "history" ? (
     <HistoryPane place={place} viewer={viewer.id} canEdit={canEdit} />
+  ) : pane === "domain" ? (
+    <DomainPane place={place} viewer={viewer.id} access={card.access} hosting={view?.hosting} account={account.kind === "value" ? account.value.account : undefined} />
   ) : pane === "app" ? (
     <AppPane
       place={place}

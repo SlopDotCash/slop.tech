@@ -20,6 +20,7 @@ export interface Visiting {
 
 export interface HttpOptions {
   readonly visiting?: (Visiting | undefined)!!
+  readonly supporting?: boolean!!
   readonly baseUrl?: string
   readonly fetch?: typeof globalThis.fetch
   readonly initialBackoffMs?: number
@@ -163,17 +164,20 @@ const frameOf = (item: SseEvent): Frame | undefined => {
 const visitorHeaders = (visiting: Visiting | undefined): Readonly<Record<string, string>> =>
   visiting === undefined ? {} : { "x-review-link": visiting.link, ...(visiting.name === "" ? {} : { "x-reviewer-name": visiting.name }) }
 
+const supportHeaders = (supporting: boolean): Readonly<Record<string, string>> => (supporting ? { "x-vibecloud-support": "1" } : {})
+
 const readsOnly = /^[a-z_]+_(read[A-Z]|download$)/
 
 export function httpTransport(options: HttpOptions = {}) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
   const visiting = options.visiting ?? succeed(undefined)
+  const supporting = options.supporting ?? succeed(false)
 
   return {
     tool: (fullName: string, input: unknown, idem: IdemKey) => effect {
       const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
-      const headers: Record<string, string> = { ...visitorHeaders(try visiting), "content-type": "application/json", "idempotency-key": idem, accept: "application/json" }
+      const headers: Record<string, string> = { ...visitorHeaders(try visiting), ...supportHeaders(try supporting), "content-type": "application/json", "idempotency-key": idem, accept: "application/json" }
       if (csrf !== undefined) headers["x-csrf-token"] = csrf
       const response = try Effect.tryPromise({
         try: () => fetcher(`${baseUrl}/api/v1/tools/${encodeURIComponent(fullName)}`, { method: "POST", credentials: "include", headers, body: JSON.stringify(input ?? {}) }),
@@ -186,7 +190,7 @@ export function httpTransport(options: HttpOptions = {}) {
     },
     watch: (cell: CellRef, area: string, key: InstanceKey) => {
       const sub = `${cellName(cell)}/${area}/${key}`
-      const events = Stream.unwrap(visiting |> Effect.map(%, (visitor) => sseEvents(`${baseUrl}/api/v1/watch?sub=${encodeURIComponent(sub)}`, options, visitorHeaders(visitor))))
+      const events = Stream.unwrap(Effect.all([visiting, supporting]) |> Effect.map(%, ([visitor, support]) => sseEvents(`${baseUrl}/api/v1/watch?sub=${encodeURIComponent(sub)}`, options, { ...visitorHeaders(visitor), ...supportHeaders(support) })))
       return Stream.filterMap(events, (item) => {
         const frame = frameOf(item)
         return frame === undefined ? Result.failVoid : Result.succeed(frame)

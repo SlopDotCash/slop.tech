@@ -1,0 +1,105 @@
+// spec/web/index.md, "Story: Give the app a domain"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"
+import { type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
+import { Schemas, toolBuyDomain, toolConnectDomain, toolDisconnectDomain, toolMoveOutDomain, toolReadDomain, toolRenewAgain, toolSearchDomains, toolSetRenewal, toolUseDomain } from "../gen/hosting__domains.effect.vibe"
+import { domainsOffered, orderCheckout } from "../gen/web.effect.vibe"
+import { leaveFor } from "./account.vibe"
+import { invalidations, latest, watched } from "./building.vibe"
+import { read } from "./lists.vibe"
+import { asked, Refused } from "./transport.vibe"
+
+schema RecordShape {
+  readonly type: string
+  readonly name: string
+  readonly value: string
+}
+
+schema ForwardShape {
+  readonly from: string
+  readonly to: string
+  readonly how: string
+}
+
+const KeptShape = Schema.Struct({ host: Schema.String, bare: Schema.String, price: Schema.Number, renews: Schema.Boolean, expires: Schema.Number, renewalFailed: Schema.Boolean })
+
+const NotBoughtShape = Schema.Struct({ name: Schema.String, because: Schemas.NotBoughtBecause, why: Schema.String })
+
+const DomainShape = Schema.Struct({
+  domain: Schemas.Domain,
+  whatToDo: Schema.String,
+  record: Schema.optionalKey(RecordShape),
+  forward: Schema.optionalKey(ForwardShape),
+  notBought: Schema.Array(NotBoughtShape),
+  mayMoveOut: Schema.Boolean,
+  kept: Schema.Array(KeptShape),
+})
+
+const OfferShape = Schema.Struct({ name: Schema.String, price: Schema.Number, available: Schema.Boolean })
+
+const OffersShape = Schema.Struct({ offers: Schema.Array(OfferShape), whatToDo: Schema.optionalKey(Schema.String) })
+
+const AnsweredShape = Schema.Struct({ connected: Schema.optionalKey(Schema.Boolean), used: Schema.optionalKey(Schema.Boolean), whatToDo: Schema.optionalKey(Schema.String) })
+
+const BoughtShape = Schema.Struct({ bought: Schema.Boolean, whatToDo: Schema.String, order: Schema.optionalKey(Schema.String) })
+
+schema MovingShape {
+  readonly name: string
+  readonly code: string
+  readonly whatToDo: string
+}
+
+export type DomainView = typeof DomainShape.Type
+export type KeptDomain = typeof KeptShape.Type
+export type DomainOffer = typeof OfferShape.Type
+
+const billingFrames = (person: PersonId) =>
+  Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "person", person }, "billing", "" as InstanceKey))))
+
+const readDomain = (org: OrgId, project: ProjectId) => read(toolReadDomain.instance.fullName, { org, project }, DomainShape)
+
+export const domainOf = (org: OrgId, project: ProjectId, person: PersonId) =>
+  latest(Stream.mergeAll([
+    watched(org, project, "hosting", "") |> Stream.map(%, () => undefined),
+    billingFrames(person) |> Stream.map(%, () => undefined),
+    invalidations(["hosting"]),
+  ], { concurrency: "unbounded" })) |> Stream.mapEffect(%, () => readDomain(org, project))
+
+const unread = new Refused({ reason: "That could not be read. Try again." })
+
+effect function answered(fullName: string, input: unknown) {
+  const reply = try asked(fullName, input)
+  const answer = try Effect.mapError(Schema.decodeUnknownEffect(AnsweredShape)(reply.value), () => unread)
+  if ((answer.connected ?? answer.used ?? true) && (answer.whatToDo ?? "") === "") return
+  throw new Refused({ reason: answer.whatToDo === undefined || answer.whatToDo === "" ? "That can't be done right now." : answer.whatToDo })
+}
+
+export const connectDomain = (org: OrgId, project: ProjectId, host: string) => answered(toolConnectDomain.instance.fullName, { org, project, host: host.trim().toLowerCase() })
+
+export const putOnApp = (org: OrgId, project: ProjectId, host: string) => answered(toolUseDomain.instance.fullName, { org, project, host })
+
+export const disconnectDomain = (org: OrgId, project: ProjectId, host: string) => Effect.asVoid(asked(toolDisconnectDomain.instance.fullName, { org, project, host }))
+
+export const setRenewal = (org: OrgId, project: ProjectId, host: string, on: boolean) => Effect.asVoid(asked(toolSetRenewal.instance.fullName, { org, project, host, on }))
+
+export const renewAgain = (org: OrgId, project: ProjectId, host: string) => Effect.asVoid(asked(toolRenewAgain.instance.fullName, { org, project, host }))
+
+export effect function searchDomains(org: OrgId, project: ProjectId, query: string) {
+  const reply = try asked(toolSearchDomains.instance.fullName, { org, project, query: query.trim().toLowerCase() })
+  const found = try Effect.mapError(Schema.decodeUnknownEffect(OffersShape)(reply.value), () => unread)
+  if ((found.whatToDo ?? "") !== "") throw new Refused({ reason: found.whatToDo ?? "" })
+  return domainsOffered([...found.offers])
+}
+
+export effect function buyDomain(org: OrgId, project: ProjectId, person: PersonId, offer: DomainOffer) {
+  const reply = try asked(toolBuyDomain.instance.fullName, { org, project, name: offer.name, price: offer.price })
+  const bought = try Effect.mapError(Schema.decodeUnknownEffect(BoughtShape)(reply.value), () => unread)
+  if (!bought.bought || bought.order === undefined) throw new Refused({ reason: bought.whatToDo === "" ? "That domain can't be bought right now." : bought.whatToDo })
+  const order = bought.order
+  try leaveFor(person, (view) => orderCheckout(view.account, order))
+}
+
+export effect function moveOut(org: OrgId, project: ProjectId, host: string) {
+  const reply = try asked(toolMoveOutDomain.instance.fullName, { org, project, host })
+  const moving = try Effect.mapError(Schema.decodeUnknownEffect(MovingShape)(reply.value), () => unread)
+  if (moving.whatToDo !== "") throw new Refused({ reason: moving.whatToDo })
+  return moving
+}

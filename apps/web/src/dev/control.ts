@@ -1,7 +1,9 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Send from the workspace"; spec/chat/index.md, "Story: Design by chatting"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids } from "@vc/kit"
-import { type AccountKept, frameEvent, type RecordEntry, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
+import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
 import { type AppKept, makeAppTwin } from "./appTwin.ts"
+import { type DomainKept, domainTools, makeDomainTwin } from "./domainTwin.ts"
+import { makeStaffTwin, type StaffKept } from "./staffTwin.ts"
 import { type ChatKept, type HelperChange, type Helper, type Landed, makeChatTwin } from "./chatTwin.ts"
 import { type Done, designTool, freshDesign, landTurn, reads, type TwinDesign, wholeOf } from "./designTwin.vibe"
 import { parseJson } from "../shell/browser.ts"
@@ -18,7 +20,7 @@ export interface TwinProject {
   readonly prompt?: string
 }
 
-interface Kept extends AccountKept, ChatKept, ShareKept, AppKept {
+interface Kept extends AccountKept, ChatKept, ShareKept, AppKept, DomainKept, StaffKept {
   projects: Array<TwinProject>
   replies: Record<string, unknown>
   designs: Record<string, TwinDesign>
@@ -42,6 +44,7 @@ export interface ControlTwin {
   readonly failBuild: (project: string) => boolean
   readonly takeDown: (project: string, part: "ThePreview" | "ThePublished", why: string) => boolean
   readonly reinstate: (project: string, part: "ThePreview" | "ThePublished") => boolean
+  readonly domainSeen: (project: string) => boolean
 }
 
 export interface ControlTwinOptions {
@@ -49,6 +52,7 @@ export interface ControlTwinOptions {
   readonly now?: () => number
   readonly helper?: Helper
   readonly buildByHand?: boolean
+  readonly staff?: ReadonlyArray<string>
 }
 
 const storageKey = "slop.control-twin"
@@ -56,13 +60,13 @@ const storageKey = "slop.control-twin"
 const restore = (storage: Storage | undefined): Kept => {
   const raw = storage?.getItem(storageKey)
   const parsed = raw ? parseJson(raw) : undefined
-  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, builds: {}, hosting: {}, names: {} }
+  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, reports: [], builds: {}, hosting: {}, names: {}, calls: [], failures: [], domains: {}, suspended: {}, reserved: [] }
   return isRecord(parsed) ? { ...fresh, ...(parsed as unknown as Partial<Kept>) } : fresh
 }
 
 const added = (now: ReadonlyArray<{ readonly id: number }>, was: ReadonlyArray<{ readonly id: number }>) => now.map((x) => x.id).filter((id) => !was.some((w) => w.id === id))
 
-const appReads = ["builds_readBuild", "hosting_readHosting", "hosting_checkName"]
+const appReads = ["builds_readBuild", "hosting_readHosting", "hosting_checkName", "hosting_readDomain"]
 
 const readTools = new Set([...reads, ...appReads, "billing_readAccount", "chat_readConversation", "review_readSharing"])
 
@@ -119,8 +123,8 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const { tell, watch } = makeWatchers()
 
   const clock = { now, next, save, tell }
-  const { billingTool, stripe, billingFrame, hold, settle } = makeBillingTwin(kept, clock)
-  const { someone, addDevice, teamTool, lists, revoke, identityFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn } = makePeopleTwin(kept, clock)
+  const { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf } = makeBillingTwin(kept, clock)
+  const { someone, addDevice, teamTool, lists, revoke, identityFrame, identitySub, orgFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn, controls: peopleControls } = makePeopleTwin(kept, clock)
 
   const share = makeShareTwin(kept, clock, someone)
 
@@ -168,6 +172,15 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   }
 
   const app = makeAppTwin(kept, clock, { hold, settle }, shownIn, projectAt, options.buildByHand === true)
+
+  const domains = makeDomainTwin(kept, clock, { accountOf, setAccount })
+
+  const staffProject = (tool: string, input: Record<string, unknown>, owner: Person, at: { readonly project: string }) => {
+    const p = projectAt(at)
+    return p === undefined ? undefined : tool.startsWith("review_") ? share.reviewTool(tool, input, "Staff", undefined, p) : app.appTool(tool, input, owner, p, "Owner")
+  }
+
+  const staff = makeStaffTwin(kept, clock, options.staff ?? [], { accountOf, viewOf, billingFrame, identitySub, orgFrame, projectTool: staffProject, takeDown: app.controls.takeDown, reinstate: app.controls.reinstate })
 
   const chat = makeChatTwin(kept, clock, { hold, settle }, { shown: shownIn, land: landFor }, chatSub, options.helper)
 
@@ -226,6 +239,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     if (at === undefined || role === undefined || !mayUse(tool, role)) return undefined
     if (tool.startsWith("review_")) return share.reviewTool(tool, input, role, who, at)
     if (tool === "projects_duplicate") return duplicate(at, who)
+    if (domainTools.has(tool)) return at.phase === "Deleted" ? undefined : domains.domainTool(tool, input, who, at, role)
     if (tool.startsWith("builds_") || tool.startsWith("hosting_")) return at.phase === "Deleted" ? undefined : app.appTool(tool, input, who, at, role)
     if (!tool.startsWith("design_") && !tool.startsWith("chat_")) return projectTool(tool, input, who) ? { value: null, seq: called.length } : undefined
     if (at.phase === "Deleted") return undefined
@@ -242,6 +256,8 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     }, changed)
     const who = person()
     if (who === undefined) return json({ kind: "refused", why: { kind: "NotPermitted", needs: "a session" } }, 401)
+    const supported = staff.tool(name, body, who, headers)
+    if (supported !== undefined) return supported
     const replayed = kept.replies[idem]
     if (replayed !== undefined) return json(replayed)
     const reading = readTools.has(name)
@@ -258,7 +274,10 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     return json(reply)
   }
 
-  const watching = (sub: string, who: Person, signal: AbortSignal | undefined): Response | undefined => {
+  const watching = (sub: string, who: Person, headers: Headers, signal: AbortSignal | undefined): Response | undefined => {
+    const supported = staff.watched(sub, who, headers)
+    if (supported !== undefined) return watch(sub, signal, supported)
+    if (staff.supporting(who, headers, "")) return projectWatch(sub, kept.projects, who, signal, () => false)
     if (sub === `list:${who.id}:mine`) {
       const listening = watch(sub, signal)
       setUp()
@@ -333,16 +352,8 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       const items = kept.projects.filter((p) => p.org === who.org && (one === null || p.project === one)).toSorted((a, b) => b.changedAt - a.changedAt).slice(offset, offset + limit)
       return json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner" })), limit, offset })
     }
-    if (path === "/api/v1/watch") return watching(url.searchParams.get("sub") ?? "", who, signal) ?? json({ error: "not found" }, 404)
-    return lists(url, who) ?? share.lists(url, who) ?? json({ error: "not found" }, 404)
-  }
-
-  const recorded = (email: string, times: number, entry: (p: Person, at: number) => RecordEntry) => {
-    const p = someone(email)
-    const at = now()
-    kept.record[p.id] = [...(kept.record[p.id] ?? []), ...Array.from({ length: times }, (_, n) => entry(p, at + n))]
-    save()
-    tell(`list:${p.org}:record`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "record", updatedAt: now() })}\n\n`)
+    if (path === "/api/v1/watch") return watching(url.searchParams.get("sub") ?? "", who, headers, signal) ?? json({ error: "not found" }, 404)
+    return staff.lists(url, who, headers) ?? lists(url, who) ?? share.lists(url, who) ?? json({ error: "not found" }, 404)
   }
 
   const fetch: typeof globalThis.fetch = (input, init) => {
@@ -365,19 +376,10 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     tools: () => called,
     failNextList: (status) => void failing.push(status),
     failNextRead: () => void (refusedReads += 1),
-    stripe,
-    signInElsewhere: (email, userAgent) => {
-      addDevice(someone(email), userAgent)
-      save()
-    },
-    staffRead: (email, what, about, times = 1) => recorded(email, times, (p, at) => ({ entry: ids.make("IdemKey"), area: "Staff", who: `staff:${ids.make("PersonId")}`, what, about, at })),
-    published: (email, times) => recorded(email, times, (p, at) => ({ entry: ids.make("IdemKey"), area: "Publishing", who: `person:${p.id}`, what: "publish", about: "shop", at: at + 1 })),
-    passkey: (email, id) => {
-      const p = someone(email)
-      kept.passkeys[p.id] = [...(kept.passkeys[p.id] ?? []), { id, createdAt: now() }]
-      save()
-    },
+    stripe: (url) => domains.stripe(url) ?? stripe(url),
     teams: () => kept.teams,
+    ...peopleControls,
     ...app.controls,
+    domainSeen: domains.domainSeen,
   }
 }

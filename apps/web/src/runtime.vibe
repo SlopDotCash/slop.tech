@@ -8,7 +8,7 @@ import { designViews } from "./design.vibe"
 import { makeHttpLists } from "./lists.vibe"
 import { type HttpSessionOptions, makeHttpSession } from "./session.vibe"
 import { Transport } from "@vc/kit"
-import { linkVisited } from "./location.ts"
+import { linkVisited, staffHere } from "./location.ts"
 import { type HttpOptions, httpTransport } from "./transport.vibe"
 
 const machineKey = "slop.web"
@@ -51,7 +51,7 @@ const visitingTransport = (options: HttpOptions) => Layer.effect(Transport, effe
     const web = try machine.get()
     return link === undefined ? undefined : { link, name: web.visitor }
   }
-  return httpTransport({ ...options, visiting })
+  return httpTransport({ ...options, visiting, supporting: sync(staffHere) })
 })
 
 export function appLayer(options: AppOptions) {

@@ -1,4 +1,4 @@
-// spec/web/index.md, "My projects lists the live projects and Deleted the deleted ones, each most recently changed first"; spec/web/index.md, "A part belongs to each story step linked to it or to a part it is inside"; spec/web/index.md, "The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal"; spec/web/index.md, "Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves"; spec/web/index.md, "The account menu offers Just me and each team the person is in, and only when they have a team"; spec/web/index.md, "An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them"; spec/web/index.md, "A deleted team leaves People and the account menu, and its invitation says it was deleted"
+// spec/web/index.md, "My projects lists the live projects and Deleted the deleted ones, each most recently changed first"; spec/web/index.md, "A part belongs to each story step linked to it or to a part it is inside"; spec/web/index.md, "The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal"; spec/web/index.md, "Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves"; spec/web/index.md, "The account menu offers Just me and each team the person is in, and only when they have a team"; spec/web/index.md, "An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them"; spec/web/index.md, "A deleted team leaves People and the account menu, and its invitation says it was deleted"; spec/web/index.md, "A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan"
 lemma lawShelvedNewestFirst_ensures(cards: seq<Card>, shelf: Shelf)
   ensures (lawShelvedNewestFirst(cards, shelf) == true)
 {
@@ -616,5 +616,28 @@ lemma LineIsKnown(b: builds_Build, l: Line)
     }
   } else {
     assert linesOf(b) == [];
+  }
+}
+
+lemma lawOnlyAnOpenOrderIsPaid_ensures(account: billing_Account, order: string)
+  ensures (lawOnlyAnOpenOrderIsPaid(account, order) == true)
+{
+  AnOpenOrderIsOrdered(account, order);
+}
+
+lemma AnOpenOrderIsOrdered(a: billing_Account, order: string)
+  ensures billing_orderAt(a, order).stage.Open? ==> billing_ordered(a, order)
+  decreases |a.orders|
+{
+  reveal Std.Collections.Seq.Filter();
+  if |a.orders| > 0 {
+    var b := a.(orders := a.orders[1..]);
+    AnOpenOrderIsOrdered(b, order);
+    if a.orders[0].id == order {
+      assert a.orders[0] in a.orders;
+    } else {
+      assert billing_orderAt(a, order) == billing_orderAt(b, order);
+      assert forall o :: o in b.orders ==> o in a.orders;
+    }
   }
 }

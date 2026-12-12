@@ -267,6 +267,11 @@ function Details({ place, view, canEdit, onOpen }: { readonly place: Place; read
         <strong className="grow break-all">{addressesOf(view).published}</strong>
         {canEdit ? <Button size="sm" variant="outline" aria-label="Change the app's address" onClick={() => onOpen("rename")}>Change</Button> : null}
       </li>
+      <li className="flex flex-wrap items-center gap-3 p-3">
+        <span className="w-20 text-xs text-muted-foreground">Domain</span>
+        <span className="grow text-sm text-muted-foreground">An address of your own, like myshop.com</span>
+        <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "domain")} aria-label="Open the app's domain">Domain</Link></Button>
+      </li>
       {view.hosting.app.previous > 0 && view.hosting.takenDown.published === "" ? (
         <li className="flex flex-wrap items-center gap-3 p-3">
           <span className="w-20 text-xs text-muted-foreground">Previous</span>

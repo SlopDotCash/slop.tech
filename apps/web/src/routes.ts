@@ -9,7 +9,29 @@ export const tabs = [
 
 export type Tab = (typeof tabs)[number][0]
 
-export type Pane = Tab | "history"
+export type Pane = Tab | "history" | "domain"
+
+const panePath = (pane: Pane) => (pane === "domain" ? "app/domain" : pane)
+
+export type StaffPage =
+  | { readonly kind: "find" }
+  | { readonly kind: "cost" }
+  | { readonly kind: "builds" }
+  | { readonly kind: "reports" }
+  | { readonly kind: "names" }
+  | { readonly kind: "person"; readonly person: string }
+  | { readonly kind: "project"; readonly org: string; readonly project: string }
+  | { readonly kind: "record"; readonly trace: string; readonly org: string; readonly project: string }
+
+export const staffTabs = [
+  ["find", "Find"],
+  ["cost", "Cost"],
+  ["builds", "Failed builds"],
+  ["reports", "Reports"],
+  ["names", "Reserved names"],
+] as const
+
+export type StaffTab = (typeof staffTabs)[number][0]
 
 const places = {
   pricing: "Pricing",
@@ -29,6 +51,7 @@ export type Route =
   | { readonly kind: "project"; readonly project: string; readonly pane: Pane; readonly sharing: boolean }
   | { readonly kind: "shared"; readonly org: string; readonly project: string; readonly link: string }
   | { readonly kind: "place"; readonly place: Place; readonly plan: PaidPlan | undefined }
+  | { readonly kind: "staff"; readonly page: StaffPage }
   | { readonly kind: "notFound" }
 
 export const to = {
@@ -41,11 +64,24 @@ export const to = {
   team: (org: string) => (org === "" ? "/projects" : `/projects?team=${encodeURIComponent(org)}`),
   deleted: "/projects/deleted",
   sharedWithMe: "/projects/shared",
-  tab: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${pane}`,
-  share: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${pane}?dialog=share`,
+  tab: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${panePath(pane)}`,
+  share: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${panePath(pane)}?dialog=share`,
   shared: (org: string, project: string, link: string) => `/s/${encodeURIComponent(org)}/${encodeURIComponent(project)}/${encodeURIComponent(link)}`,
   place: (place: Place) => `/${place}`,
+  staff: (tab: StaffTab) => (tab === "find" ? "/staff" : `/staff/${tab}`),
+  staffPerson: (person: string) => `/staff/person?id=${encodeURIComponent(person)}`,
+  staffProject: (org: string, project: string) => `/staff/project?org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}`,
+  staffRecord: (trace: string, org: string, project: string) => `/staff/record?trace=${encodeURIComponent(trace)}&org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}`,
 } as const
+
+const staffPageOf = (segment: string | undefined, search: string): StaffPage | undefined => {
+  if (segment === undefined) return { kind: "find" }
+  if (segment === "cost" || segment === "builds" || segment === "reports" || segment === "names") return { kind: segment }
+  if (segment === "person") return { kind: "person", person: param(search, "id") ?? "" }
+  if (segment === "project") return { kind: "project", org: param(search, "org") ?? "", project: param(search, "project") ?? "" }
+  if (segment === "record") return { kind: "record", trace: param(search, "trace") ?? "", org: param(search, "org") ?? "", project: param(search, "project") ?? "" }
+  return undefined
+}
 
 const decodeSegment = (segment: string) => {
   try {
@@ -79,6 +115,9 @@ export function match(pathname: string, search = "", hash = ""): Route {
   if (first === "s" && second !== undefined && third !== undefined && rest.length === 1 && rest[0] !== "") return { kind: "shared", org: second, project: third, link: rest[0] ?? "" }
   if (isPlace(first) && second === undefined) return { kind: "place", place: first, plan: first === "pricing" ? planIn(search) : undefined }
   if (first === "p" && second !== undefined && isPane(third) && rest.length === 0) return { kind: "project", project: second, pane: third, sharing: param(search, "dialog") === "share" }
+  if (first === "p" && second !== undefined && third === "app" && rest.length === 1 && rest[0] === "domain") return { kind: "project", project: second, pane: "domain", sharing: param(search, "dialog") === "share" }
+  const staff = first === "staff" && third === undefined ? staffPageOf(second, search) : undefined
+  if (staff !== undefined) return { kind: "staff", page: staff }
   return { kind: "notFound" }
 }
 
@@ -101,7 +140,9 @@ export function canonical(pathname: string, hash = ""): string | undefined {
   return undefined
 }
 
-export const paneTitle = (pane: Pane): string => pane === "history" ? "Version history" : tabs.find(([tab]) => tab === pane)?.[1] ?? "Project"
+export const paneTitle = (pane: Pane): string => pane === "history" ? "Version history" : pane === "domain" ? "Domain" : tabs.find(([tab]) => tab === pane)?.[1] ?? "Project"
+
+const staffTitles: Readonly<Record<StaffPage["kind"], string>> = { find: "Find", cost: "Cost", builds: "Failed builds", reports: "Reports", names: "Reserved names", person: "Person", project: "Project", record: "Record" }
 
 export function titleOf(route: Route): string {
   if (route.kind === "signin") return "Sign in"
@@ -109,6 +150,7 @@ export function titleOf(route: Route): string {
   if (route.kind === "shared") return "Shared design"
   if (route.kind === "project") return paneTitle(route.pane)
   if (route.kind === "place") return places[route.place]
+  if (route.kind === "staff") return `${staffTitles[route.page.kind]} · Staff`
   if (route.kind === "notFound") return "Not found"
   return ""
 }

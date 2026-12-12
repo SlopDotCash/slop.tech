@@ -2,8 +2,9 @@
 
 What a person sees in the browser: Home with its one prompt box, Pricing,
 Sign in, Privacy, the grid of projects, a project with its Design, Stories and
-App tabs and its Version history, and the places of the account menu: Plan and
-billing, People, Settings and Help.
+App tabs, its Domain and its Version history, the places of the account menu:
+Plan and billing, People, Settings and Help, and, apart from all of them, the
+staff console.
 There is no sidebar: one top bar on every signed-in page, with the logo back
 to Projects, the calls left, and the account menu. The rules of the projects
 themselves are in [Projects](../projects/), those of the design and its
@@ -786,7 +787,9 @@ pure val accountValues = Set(
   { ...B::initial, plan: Pr::P100, subscription: "sub_1", customer: "cus_1", ending: true },
   { ...B::initial, plan: Pr::P200, next: Pr::P20, subscription: "sub_1", customer: "cus_1" },
   { ...B::initial, customer: "cus_1" },
-  { ...B::initial, closed: true }
+  { ...B::initial, closed: true },
+  { ...B::initial, plan: Pr::P20, subscription: "sub_1", customer: "cus_1",
+    orders: List({ ...B::noOrder, id: "ord_1", about: "www.shop.example", name: "shop.example", amount: 1200, stage: B::Open, checkout: "https://checkout.stripe.com/c/pay/cs_1" }) }
 )
 ```
 
@@ -1665,6 +1668,148 @@ pure def lawATakenDownPartIsNotOffered(a: H::App, part: H::Part): bool =
 pure def lawNoGoingBackFromATakedown(a: H::App): bool = H::isDown(a, H::ThePublished) implies not(H::canGoBack(a, H::Owner))
 ```
 
+## Story: Give the app a domain
+
+> As a person with a published app, I want to connect a domain I already own
+> or buy one here and see where it stands in plain words, so that my app
+> answers at an address that is mine without my learning how domains work.
+
+App's details have a Domain row that opens Domain, at
+`/p/<project>/app/domain`. While the app holds no domain, its owner is
+offered two ways: "I already own one", which asks for the domain and then
+shows the one record to add at the domain company, named as domain
+companies name its fields ("Name, or Host", "Value, or Points to"), with a
+way to copy the steps to send someone, and how to forward the whole name;
+and a search, which shows each name no one holds with its price for a year
+and buys it on Stripe's page, after which the domain sets itself up with
+nothing to add. A domain reads Setting up, Active, Needs attention, which
+says what to do, or Disconnecting; while staff took the published app down
+it reads "Paused while the app is taken down". A name that was not bought
+says why. A domain the person bought is theirs: on the app, and taken off it
+under Domain on any of their apps, it shows its renewal switch, Renew again
+after a renewal failed, and Move out, which gives the transfer code; taken
+off an app it is offered again with Use on this app. Someone who can edit or
+view sees where the domain stands and nothing to change. What a domain is,
+and what each step does, is in [Domains](../hosting/domains.md).
+
+### Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused
+
+```quint
+import domains as Dm from "../hosting/domains"
+
+type DomainSaid = NoDomainYet | SaysSettingUp | SaysActive | SaysNeedsAttention | SaysDisconnecting | SaysPausedWhileTakenDown
+
+pure def domainSaid(dom: Dm::Domain, a: H::App): DomainSaid =
+  if (dom.standing == Dm::NoDomain) NoDomainYet
+  else if (dom.standing == Dm::Disconnecting) SaysDisconnecting
+  else if (H::isDown(a, H::ThePublished)) SaysPausedWhileTakenDown
+  else if (dom.standing == Dm::SettingUp) SaysSettingUp
+  else if (dom.standing == Dm::Active) SaysActive
+  else SaysNeedsAttention
+
+pure def lawPausedOnlyWhileTheAppIsTakenDown(dom: Dm::Domain, a: H::App): bool =
+  (domainSaid(dom, a) == SaysPausedWhileTakenDown) iff
+    (H::isDown(a, H::ThePublished) and dom.standing != Dm::NoDomain and dom.standing != Dm::Disconnecting)
+
+pure def lawActiveOnlyWhileItAnswers(dom: Dm::Domain, a: H::App): bool =
+  domainSaid(dom, a) == SaysActive implies (dom.standing == Dm::Active and not(H::isDown(a, H::ThePublished)))
+
+pure val connected: Dm::Domain = { ...Dm::initial, host: "www.shop.example", bare: "shop.example", app: "o1/p1", standing: Dm::SettingUp }
+pure val domValues = Set(
+  Dm::initial,
+  connected,
+  { ...connected, standing: Dm::Active },
+  { ...connected, standing: Dm::NeedsAttention, problem: Dm::RecordMissing },
+  { ...connected, standing: Dm::Disconnecting },
+  { ...connected, standing: Dm::Active, purchase: Dm::Registered, owner: "per_1", price: 1200, renews: true, expires: 31536000000 },
+  { ...Dm::initial, host: "www.shop.example", bare: "shop.example", purchase: Dm::Registered, owner: "per_1", price: 1200, renews: false, expires: 31536000000, renewalFailed: true }
+)
+```
+
+### Only the project's owner is offered a way to connect or buy a domain, and only while the app holds none
+
+```quint
+pure def domainSenderOf(access: Access): Dm::Sender =
+  if (access == Owner) Dm::Owner else if (access == Editor) Dm::Editor else Dm::Viewer
+
+pure def waysOffered(dom: Dm::Domain, access: Access): bool =
+  Dm::mayManage(domainSenderOf(access)) and dom.standing == Dm::NoDomain and dom.purchase == Dm::NotBought
+
+pure def lawAWayOfferedIsOneDomainsTakes(dom: Dm::Domain, access: Access): bool =
+  waysOffered(dom, access) implies
+    (Dm::canConnect(dom, "www.shop.example", "shop.example", "o1/p1", domainSenderOf(access)) and
+     Dm::canBuy(dom, "www.shop.example", "shop.example", "o1/p1", "per_1", "ord_1", 1200, domainSenderOf(access)))
+
+pure def lawOnlyTheOwnerManagesADomain(access: Access): bool = Dm::mayManage(domainSenderOf(access)) iff access == Owner
+```
+
+### The one record to add is shown only for a domain the person connected themselves, until it is disconnecting
+
+```quint
+pure def recordShown(dom: Dm::Domain): bool =
+  dom.purchase == Dm::NotBought and
+  (dom.standing == Dm::SettingUp or dom.standing == Dm::Active or dom.standing == Dm::NeedsAttention)
+
+pure def lawABoughtDomainAsksForNoRecord(dom: Dm::Domain): bool = Dm::owned(dom) implies not(recordShown(dom))
+```
+
+### A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan
+
+A person on Free sees the prices and is offered See plans instead of Buy.
+Buy takes the person to Stripe's page for that order once Billing has
+opened it, and Stripe brings them back to Domain.
+
+```quint
+type DomainOffer = { name: str, price: int, available: bool }
+
+pure def domainsOffered(offers: List[DomainOffer]): List[DomainOffer] = offers.select(o => o.available and o.price > 0)
+
+pure def buysOn(account: B::Account): bool = B::mayOrder(account, false)
+
+pure def lawEveryOfferIsFreeAndPriced(offers: List[DomainOffer]): bool = domainsOffered(offers).every(o => o.available and o.price > 0)
+
+pure def lawBuyingNeedsAPaidPlan(account: B::Account): bool = buysOn(account) implies Pr::isPaid(account.plan)
+
+pure def orderCheckout(account: B::Account, order: str): str =
+  if (order != "" and B::orderAt(account, order).stage == B::Open) B::orderAt(account, order).checkout else ""
+
+pure def lawOnlyAnOpenOrderIsPaid(account: B::Account, order: str): bool =
+  orderCheckout(account, order) != "" implies (B::ordered(account, order) and B::orderAt(account, order).stage == B::Open)
+
+pure val orderValues = Set("", "ord_1")
+
+pure val offersValues = Set(
+  List(),
+  List({ name: "shopfront.com", price: 1200, available: true }, { name: "shopfront.net", price: 1400, available: false })
+)
+```
+
+### Disconnect, Use on this app, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person
+
+```quint
+pure def disconnectOffered(dom: Dm::Domain, access: Access): bool = Dm::canDisconnect(dom, dom.app, domainSenderOf(access))
+
+pure def useOffered(dom: Dm::Domain, app: str, person: str, access: Access): bool = Dm::canUse(dom, app, person, domainSenderOf(access))
+
+pure def renewalOffered(dom: Dm::Domain, person: str, access: Access): bool =
+  Dm::canSetRenews(dom, not(dom.renews), person, domainSenderOf(access))
+
+pure def renewAgainOffered(dom: Dm::Domain, person: str, access: Access): bool =
+  Dm::canRenewAgain(dom, "next", person, domainSenderOf(access))
+
+pure def moveOutOffered(dom: Dm::Domain, person: str, access: Access): bool =
+  Dm::mayManage(domainSenderOf(access)) and Dm::mayMoveOut(dom, person)
+
+pure def lawOnlyItsBuyerKeepsABoughtDomain(dom: Dm::Domain, person: str, access: Access): bool =
+  (renewalOffered(dom, person, access) or renewAgainOffered(dom, person, access) or moveOutOffered(dom, person, access)) implies
+    (access == Owner and person != "" and dom.owner == person)
+
+pure def lawDisconnectOnlyAnAppsDomain(dom: Dm::Domain, access: Access): bool =
+  disconnectOffered(dom, access) implies (access == Owner and dom.standing != Dm::NoDomain and dom.standing != Dm::Disconnecting)
+
+pure val personValues = Set("", "per_1", "per_2")
+```
+
 ## Story: Choose what I see
 
 > As a person, I want Settings to hold my theme, my Advanced switch, the
@@ -1754,4 +1899,134 @@ pure def lawAStoryShowsOnlyItsOwnRules(bs: Bu::Builds, storyId: int): bool = sto
 pure def lawCreateAppIsNamedOnlyBeforeTheFirstBuild(bs: Bu::Builds, storyId: int): bool =
   rulesSaid(bs, storyId) == WrittenWhenCreated implies bs.built < 0
 
+```
+
+## Story: Look after slop.tech as staff
+
+> As slop.tech staff, I want one console, apart from the product people use,
+> where I find a person or a project, see their plan, calls used and builds,
+> open the records of one send or build for a reason they will see, watch
+> revenue against cost, follow the builds that failed, act on what was
+> reported, pause an account and keep the reserved names, so that I help
+> people and keep the service safe and paying for itself.
+
+The console is at `/staff` and the pages under it: Find, Cost, Failed
+builds, Reports and Reserved names, and a person, a project and a record.
+No customer page, menu or link leads there, and someone who is not staff who
+opens it is told it is for staff, with a way back to Projects. Find takes a
+person's id, a project's place (its space and project) or a trace id. A
+person shows their plan, calls used this month, revenue against cost and
+the builds of their own space that failed, with Suspend account or
+Reinstate. A project shows its builds and their outcome, its preview and
+published app, what of it is shared, and what was reported about it, with
+Take down and Put back. A record asks why before it opens, sends that
+reason with each reading, and lists the calls of the send or build with
+their size, usage and outcome; each opens to what it was asked and
+answered. The person whose record it is reads each opening in Settings.
+Cost lists each person's month, lowest margin first. Failed builds lists
+each build that ended in "Something went wrong", newest first, with its
+trace. Staff never send a message, publish or spend calls as a customer:
+the console offers none of that. Who reads a record is in
+[Models](../models/index.md#story-read-a-calls-record), suspending in
+[Identity](../identity/index.md#story-suspend-an-account), cost in
+[Billing](../billing/index.md#story-watch-each-persons-margin), takedowns in
+[Sharing](../review/index.md#story-take-down-what-breaks-the-rules) and
+[Hosting](../hosting/), and reserved names in [Names](../hosting/names.md).
+
+### Staff open the records of a send or a build only once they name a reason, and every reading carries it
+
+A reason of only spaces is no reason. The control plane refuses a reading
+without one and records each one it allows, as
+[Models](../models/index.md#only-staff-read-a-record-and-each-reading-is-recorded) says.
+
+```quint
+pure def recordOpens(reason: str): bool = reason != ""
+
+pure def lawNoRecordWithoutAReason(reason: str): bool = recordOpens(reason) iff reason != ""
+
+pure val reasonValues = Set("", "a ticket")
+```
+
+### Cost says of each person's month whether what they used cost more than they paid, more than three fifths of it, or less
+
+```quint
+type MarginTone = InTheBlack | CloseToCost | LosingMoney
+
+pure def toneOf(margin: B::Margin): MarginTone =
+  if (margin.cost > margin.revenue) LosingMoney
+  else if (5 * margin.cost > 3 * margin.revenue) CloseToCost
+  else InTheBlack
+
+pure def lawLosingMoneyIsANegativeMargin(margin: B::Margin): bool = (toneOf(margin) == LosingMoney) iff B::marginOf(margin) < 0
+
+pure val marginValues = Set({ revenue: 0, cost: 100 }, { revenue: 2000, cost: 400 }, { revenue: 2000, cost: 1500 }, { revenue: 2000, cost: 2000 })
+```
+
+### Suspend account is offered while the person's own space is not suspended, and Reinstate while it is
+
+```quint
+type AccountAct = SuspendIt | ReinstateIt | NoAccountAct
+
+pure def accountAct(own: I::Org): AccountAct =
+  if (I::canSuspend(own, I::Staff)) SuspendIt
+  else if (I::canReinstate(own, I::Staff)) ReinstateIt
+  else NoAccountAct
+
+pure def lawEachAccountActIsOneIdentityTakes(own: I::Org): bool =
+  (accountAct(own) == SuspendIt implies I::canSuspend(own, I::Staff)) and
+  (accountAct(own) == ReinstateIt implies I::canReinstate(own, I::Staff))
+
+pure val ownValues = Set(I::initial, { ...I::initial, space: I::Own }, { ...I::initial, space: I::Own, suspended: true })
+```
+
+### Staff take down a reported link, preview or published app only with the reason its owner is told, and put back only what is down
+
+A shared link taken down closes to everyone but its owner; a preview or a
+published app taken down answers nobody. Something not up offers nothing.
+
+```quint
+type PartAct = TakeItDown | PutItBack | NothingUp
+
+pure def hostedAct(a: H::App, hostedPart: H::Part): PartAct =
+  if (H::isDown(a, hostedPart)) PutItBack
+  else if (if (hostedPart == H::ThePreview) a.preview > 0 else (a.published > 0 and a.online)) TakeItDown
+  else NothingUp
+
+pure def linkAct(sharing: R::Sharing, part: R::Part): PartAct =
+  if (R::shareOf(sharing, part).takenDown != "") PutItBack
+  else if (R::shareOf(sharing, part).audience != R::OnlyMe) TakeItDown
+  else NothingUp
+
+pure def lawAHostedActIsOneHostingTakes(a: H::App, hostedPart: H::Part, why: str): bool =
+  ((hostedAct(a, hostedPart) == TakeItDown and why != "") implies H::canTakeDown(a, hostedPart, why, H::Staff)) and
+  (hostedAct(a, hostedPart) == PutItBack implies H::canReinstate(a, hostedPart, H::Staff))
+
+pure def lawALinkActIsOneSharingTakes(sharing: R::Sharing, part: R::Part, why: str): bool =
+  ((linkAct(sharing, part) == TakeItDown and why != "") implies R::canTakeDown(sharing, part, why, R::Staff)) and
+  (linkAct(sharing, part) == PutItBack implies R::canPutBack(sharing, part, R::Staff))
+
+pure val hostedPartValues = Set(H::ThePreview, H::ThePublished)
+pure val whyValues = Set("", "it copies a shop")
+```
+
+### Staff reserve a name that is not an app's and not reserved yet, and free a reserved one
+
+The names an app holds and the names reserved are the Platform's, in
+[Names](../hosting/names.md#staff-reserve-a-name-nobody-holds-and-let-a-reserved-name-go),
+which refuses the rest.
+
+```quint
+type ReserveSaid = MayReserve | AlreadyReserved | AnAppHoldsIt | NotAName
+
+pure def reserveSaid(reserved: List[str], held: List[str], name: str): ReserveSaid =
+  if (name == "") NotAName
+  else if (reserved.includes(name)) AlreadyReserved
+  else if (held.includes(name)) AnAppHoldsIt
+  else MayReserve
+
+pure def lawReserveOnlyANameNobodyHas(reserved: List[str], held: List[str], name: str): bool =
+  reserveSaid(reserved, held, name) == MayReserve implies (name != "" and not(reserved.includes(name)) and not(held.includes(name)))
+
+pure val reservedValues = Set(List(), List("admin"))
+pure val heldValues = Set(List(), List("yoga"))
 ```

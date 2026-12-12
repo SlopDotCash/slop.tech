@@ -18,6 +18,7 @@ import { Privacy } from "./screens/public/Privacy.tsx"
 import { PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { SignIn } from "./screens/public/SignIn.tsx"
 import { SharedView } from "./screens/shared/SharedView.tsx"
+import { Staff } from "./screens/staff/Staff.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
 import { LearnAdvanced, Redirect } from "./shell/Notices.tsx"
 import { Shell } from "./shell/Shell.tsx"
@@ -79,6 +80,8 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
       if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} /></Shell> : <PublicLayout viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} /></PublicLayout>
       if (route.place === "privacy") return <PublicLayout viewer={viewer}><Privacy viewer={viewer} /></PublicLayout>
       return viewer ? <Shell runtime={runtime} viewer={viewer}><AccountPlace runtime={runtime} viewer={viewer} place={route.place} /></Shell> : signIn
+    case "staff":
+      return viewer ? <Staff runtime={runtime} viewer={viewer} page={route.page} /> : signIn
     case "notFound":
       return viewer ? <Redirect runtime={runtime} to={to.projects} notice="Page not found" /> : (
         <PublicLayout viewer={viewer}>

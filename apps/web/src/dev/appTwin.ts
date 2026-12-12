@@ -9,10 +9,36 @@ import { type Person, text, type TwinClock, frameEvent, type Spender } from "./a
 import type { HelperChange } from "./chatTwin.ts"
 import { projectSub, type Role } from "./shareTwin.ts"
 
+export interface CallKept {
+  readonly call: string
+  readonly org: string
+  readonly project: string
+  readonly trace: string
+  readonly phase: string
+  readonly size: Size
+  readonly whose: string
+  readonly openedAt: number
+  readonly data: { readonly attempts: number; readonly usage: { readonly input: number; readonly output: number; readonly cached: number }; readonly ended: number }
+  readonly asked: string
+  readonly answered: string
+}
+
+export interface FailureKept {
+  readonly entry: string
+  readonly org: string
+  readonly project: string
+  readonly trace: string
+  readonly why: string
+  readonly who: string
+  readonly at: number
+}
+
 export interface AppKept {
   builds: Record<string, Builds.Builds>
   hosting: Record<string, Hosting.App>
   names: Record<string, string>
+  calls: Array<CallKept>
+  failures: Array<FailureKept>
 }
 
 interface Where {
@@ -109,6 +135,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
       built(at, { type: "planStep", number: b.number, story, needs: [], rules, brief: `Build ${title}` }, "Planner")
     }
     built(at, { type: "record", number: b.number, call, ending: "Answered", response: "", input: 0, output: 0, cached: 0, began, ended: now() }, "Planner")
+    kept.calls.push({ call, org: at.org, project: at.project, trace: `build-${b.number}`, phase: "Answered", size: "Large", whose: b.who, openedAt: began, data: { attempts: 1, usage: { input: 2400, output: 900, cached: 0 }, ended: now() }, asked: "Plan the build", answered: stories.map((story) => b.marks.find((m) => m.story === story)?.title ?? "the app").join(", ") })
     built(at, { type: "go", number: b.number }, "Planner")
   }
 
@@ -140,7 +167,9 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
 
   const fail = (at: Where): boolean => {
     const b = buildsOf(at).current
-    return b.stage === "Planning" ? built(at, { type: "giveUp", number: b.number }, "Planner") : built(at, { type: "finish", number: b.number, close: "GoalFailed" }, "Swarm")
+    const failed = b.stage === "Planning" ? built(at, { type: "giveUp", number: b.number }, "Planner") : built(at, { type: "finish", number: b.number, close: "GoalFailed" }, "Swarm")
+    if (failed) kept.failures.push({ entry: `failure-${at.project}-${b.number}`, org: at.org, project: at.project, trace: `build-${b.number}`, why: b.stage === "Planning" ? "The plan could not be made." : "A check kept failing.", who: b.who, at: now() })
+    return failed
   }
 
   const runOn = (at: Where) => {

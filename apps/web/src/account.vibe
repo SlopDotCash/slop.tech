@@ -51,7 +51,7 @@ const notOpened = new Refused({ reason: "Stripe's page did not open. Try again."
 
 const stripeOpensWithin = Duration.seconds(30)
 
-effect function leaveFor(person: PersonId, url: (view: AccountView) => string) {
+export effect function leaveFor(person: PersonId, url: (view: AccountView) => string) {
   const away = try Away
   const found = try Effect.mapError(accountOf(person) |> Stream.map(%, url) |> Stream.filter(%, (each) => each !== "") |> Stream.runHead(%) |> Effect.timeoutOption(%, stripeOpensWithin), () => notOpened)
   if (Option.isNone(found) || Option.isNone(found.value)) throw notOpened
