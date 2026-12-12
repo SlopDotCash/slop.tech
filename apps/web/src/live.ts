@@ -39,11 +39,9 @@ function storeOf<A, E, R>(runtime: ManagedRuntime.ManagedRuntime<R, never>, key:
       listeners.add(notify)
       stop ??= start()
       return () => {
-        listeners.delete(notify)
-        if (listeners.size > 0) return
+        if (!listeners.delete(notify) || listeners.size > 0) return
+        byKey.delete(key)
         stop?.()
-        stop = undefined
-        seen = waiting
       }
     },
   }
@@ -52,7 +50,7 @@ function storeOf<A, E, R>(runtime: ManagedRuntime.ManagedRuntime<R, never>, key:
 }
 
 export function useLive<A, E, R>(runtime: ManagedRuntime.ManagedRuntime<R, never>, key: string, open: () => Stream.Stream<A, E, R>): Live<A, E> {
-  const store = storeOf(runtime, key, open)
-  const get = useCallback(() => store.get(), [store])
-  return useSyncExternalStore(store.subscribe, get, get)
+  const get = useCallback(() => stores.get(runtime)?.get(key)?.get() ?? waiting, [runtime, key])
+  const subscribe = useCallback((notify: () => void) => storeOf(runtime, key, open).subscribe(notify), [runtime, key])
+  return useSyncExternalStore(subscribe, get, get) as Live<A, E>
 }

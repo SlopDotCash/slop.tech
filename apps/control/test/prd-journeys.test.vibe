@@ -802,7 +802,7 @@ effect function deliverCheckedWindows(cells: Effect.Success<ReturnType<typeof in
 effect function shareCheckedPreview(
   cells: Effect.Success<ReturnType<typeof inCells>>, areas: ReturnType<typeof productionAreas>, routes: ReturnType<typeof d1FromBridge>,
   cell: Extract<CellRef, { kind: "project" }>, person: PersonId, threadId: string, sha: string,
-  request: ReturnType<typeof publishedRoute>,
+  request: ReturnType<typeof publishedRoute>, setUnavailable: (offline: boolean) => void,
 ) {
   const { org, project } = cell
   const wallet = try cells.at({ kind: "org", org })
@@ -823,7 +823,8 @@ effect function shareCheckedPreview(
     }))
   }
   const target = { org, project, threadId, sha }
-  try same((try submit("share", target, { authorization: `Bearer session:${ids.make("PersonId")}` })).status, 403)
+  const outsider = { authorization: `Bearer session:${ids.make("PersonId")}` }
+  try same((try submit("share", target, outsider)).status, 403)
   try same((try submit("share", { ...target, sha: "d".repeat(40) }, builder)).status, 409)
   const share = (revision: string = sha) => effect {
     const response = try submit("share", { ...target, sha: revision }, builder)
@@ -832,8 +833,35 @@ effect function shareCheckedPreview(
     return parsed.value.link
   }
   const link = try share()
+  const publication = { org, project, link }
+  const status = (token = link) => effect {
+    const response = try submit("readReview", { org, project, link: token }, builder)
+    try expectStatus(response, 200, "check the shared preview")
+    try same(response.headers["set-cookie"], undefined)
+    const result = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+      kind: Schema.Literal("done"), value: Schema.Unknown,
+    })))(response.text)
+    return result.value
+  }
+  const available = { linkOpens: true, link, threadId, sha, version: 1 }
+  const closed = { linkOpens: false }
+  try same((try submit("readReview", publication)).status, 403)
+  try same((try submit("readReview", publication, outsider)).status, 403)
+  try same((try submit("readReview", { ...publication, link: "bad" }, builder)).status, 400)
+  try same((try submit("readReview", { ...publication, threadId }, builder)).status, 400)
+  try same(try status(), available)
+  setUnavailable(true)
+  try same((try submit("readReview", publication, builder)).status, 503)
+  setUnavailable(false)
+  try same(try status(), available)
+  try Effect.tryPromise(() => routes.prepare("DELETE FROM dispatch_review WHERE org_id = ? AND project_id = ?").bind(org, project).run())
+  try same(try status(), closed)
   try same((try submit("setExpiry", { org, project, link }, builder)).status, 200)
+  try same(try status(), available)
+  try Effect.tryPromise(() => routes.prepare("UPDATE dispatch_review SET expires_at = expires_at + 1 WHERE org_id = ? AND project_id = ?").bind(org, project).run())
+  try same(try status(), closed)
   try same((try submit("clearExpiry", { org, project, link }, builder)).status, 200)
+  try same(try status(), available)
   const opened = try submit("openLink", { link })
   try expectStatus(opened, 200, "open as a client")
   const receipt = opened.headers["set-cookie"] ?? ""
@@ -894,14 +922,17 @@ effect function shareCheckedPreview(
   }))(watched?.rows?.[0])
   try same([board.share.opens, board.share.link, board.approvals, board.comments.length], [3, link, 1, 1])
   try same((try submit("stopSharing", { org, project, link }, builder)).status, 200)
+  try same(try status(), closed)
   try same([(try submit("openLink", { link }, { cookie })).status, (try submit("comment", post, retry)).status, (try serve(current.url)).status], [404, 404, 404])
   const renewed = try share()
   try check(renewed !== link, "A new publication never reactivates the revoked link")
+  try same([try status(), try status(renewed)], [closed, { ...available, link: renewed }])
   try same([(try submit("openLink", { link })).status, (try submit("openLink", { link: renewed })).status, (try serve(current.url)).status], [404, 200, 404])
   try same((try submit("stopSharing", { org, project, link }, builder)).status, 409)
   try same((try submit("stopSharing", { org, project, link: renewed }, builder)).status, 200)
   return (replacement: string) => effect {
     const updated = try share(replacement)
+    try same(try status(updated), { ...available, link: updated, sha: replacement, version: current.n + 1 })
     const response = try submit("openLink", { link: updated }, { cookie })
     const latest = (try Schema.decodeUnknownEffect(feedback)(response.text)).value
     const build = latest.versions[0]
@@ -1213,7 +1244,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           const response = try serve(preview.previewUrl)
           try same([response.status, response.headers.get("x-slop-revision"), try Effect.promise(() => response.text())], [200, nextSha, served.text])
           try same((try serve(preview.previewUrl.replace(nextSha, sha))).status, 404)
-          const reshare = stage === "staging" ? try shareCheckedPreview(cells, active, routes, projectRef, person, thread, nextSha, request) : undefined
+          const reshare = stage === "staging" ? try shareCheckedPreview(cells, active, routes, projectRef, person, thread, nextSha, request,
+            (offline) => { unavailable = offline }) : undefined
           if (stage === "staging") {
             const broken = ids.make("ThreadId")
             const ref = `refs/heads/thread/${broken}`

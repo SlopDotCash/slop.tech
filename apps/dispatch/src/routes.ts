@@ -382,20 +382,21 @@ export async function storeReviewPublication(db: DispatchRouteDatabase, share: R
 export async function lookupReviewPublication(
   db: D1DatabaseLike, host: PreviewHost, key: { readonly token: string } | { readonly linkHash: string }, now: number,
 ) {
-  const row = await db.prepare(`SELECT s.token,r.payload FROM dispatch_review s
+  const row = await db.prepare(`SELECT s.token,s.expires_at,r.payload FROM dispatch_review s
     JOIN dispatch_private_preview r ON r.handle = s.handle
     JOIN dispatch_org_policy p ON p.org_id = s.org_id
     WHERE s.${"token" in key ? "token" : "link_hash"} = ? AND s.active = 1 AND (s.expires_at IS NULL OR s.expires_at > ?)
       AND s.sha = json_extract(r.payload, '$.sha') AND s.org_id = json_extract(r.payload, '$.org')
       AND s.project_id = json_extract(r.payload, '$.project') AND ${currentPreview}`)
     .bind("token" in key ? key.token : key.linkHash, now, now)
-    .first<{ token: string; payload: unknown }>()
+    .first<{ token: string; expires_at: number | null; payload: unknown }>()
   if (!row || !/^[a-f0-9]{64}$/.test(row.token)) return undefined
   const preview = validAt(row.payload, host, now)
   if (!preview) return undefined
   return {
     url: `https://${host}/_slop/review/${row.token}/${preview.sha}/`,
     route: previewRecord(preview),
+    expiresAt: row.expires_at ?? undefined,
   }
 }
 

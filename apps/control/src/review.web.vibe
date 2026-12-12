@@ -37,8 +37,16 @@ const ShareRequest = Schema.Struct({
   org: Schema.String, project: Schema.String, link: Schema.optional(Schema.String.check(Schema.isPattern(token))),
   threadId: Schema.optional(Schema.String), sha: Schema.optional(Schema.String),
 })
+const SharedPreview = Schema.Struct({ threadId: Schema.String, sha: Schema.String })
+const ShareBoard = Schema.Struct({
+  version: Schema.Int,
+  share: Schema.Struct({
+    link: Schema.String, on: Schema.Boolean, expired: Schema.Boolean, expiresAt: Schema.optional(Schema.Int),
+    threadId: Schema.optional(Schema.String), sha: Schema.optional(Schema.String), version: Schema.optional(Schema.Int),
+  }),
+})
 const ShareReceipt = Schema.Struct({
-  binding: Schema.optional(Schema.Struct({ link: Schema.String, registration: Schema.String, sha: Schema.String })),
+  binding: Schema.optional(Schema.Struct({ link: Schema.String, registration: Schema.String, ...SharedPreview.fields })),
   expiresAt: Schema.optional(Schema.Int), linkOpens: Schema.Boolean,
 })
 const Published = Schema.Struct({ previews: Schema.Array(Schema.Struct({
@@ -58,6 +66,7 @@ function shareInput(tool: string, raw: unknown) {
 }
 
 export function reviewWebInput(tool: string, raw: unknown) {
+  if (tool === "review_readReview" && typeof raw === "object" && raw !== null && "link" in raw) return shareInput(tool, raw)
   if (shareTools.has(tool)) return shareInput(tool, raw)
   if (!visitorTools.has(tool)) return undefined
   const body = Option.getOrUndefined(Schema.decodeUnknownOption(GuestRequest)(raw, { onExcessProperty: "error" }))
@@ -84,6 +93,15 @@ const respond = (status: number, value?: unknown, cookie?: string) => HttpServer
 
 type Project = Extract<CellRef, { kind: "project" }>
 
+async function publicationMatches(
+  db: D1DatabaseLike, host: PreviewHost, cell: Project, linkHash: string, preview: typeof SharedPreview.Type, expiresAt?: number,
+) {
+  const publication = await lookupReviewPublication(db, host, { linkHash }, Date.now())
+  if (!publication || publication.expiresAt !== expiresAt) return false
+  const { route } = publication
+  return route.orgId === cell.org && route.projectId === cell.project && route.threadId === preview.threadId && route.revisionSha === preview.sha
+}
+
 effect function currentProject(cells: Cells.Shape, cell: Project) {
   const org = try organizationState(cells, cell.org)
   if (!org || org.phase !== "Active" || org.suspended) return undefined
@@ -102,9 +120,24 @@ effect function forBuilder(
   if (!request) return respond(400)
   const { org, project } = request
   const cell = { kind: "project" as const, org, project }
-  const owner = Option.getOrUndefined(try Effect.option(acting(evidence, cell, "write", tool)))
+  const owner = Option.getOrUndefined(try Effect.option(acting(evidence, cell, tool === "review_readReview" ? "read" : "write", tool)))
   if (!owner || !permits(owner, "Build")) return respond(403)
   const cells = try Cells
+  if (tool === "review_readReview") {
+    const { link } = request
+    if (!link || request.threadId !== undefined || request.sha !== undefined) return respond(400)
+    if (!(try currentProject(cells, cell))) return respond(403)
+    const frame = try cells.read(cell, "review", "review" as InstanceKey, owner)
+    const board = Option.getOrUndefined(Schema.decodeUnknownOption(ShareBoard)(frame?.rows?.[0]))
+    if (!board) return respond(503)
+    const { share, version } = board
+    const { threadId, sha } = share
+    if (!share.on || share.expired || share.link !== link || share.version !== version || !threadId || !sha) {
+      return respond(200, { linkOpens: false })
+    }
+    const linkOpens = try promise(async () => publicationMatches(db, host, cell, await digest("review", link), { threadId, sha }, share.expiresAt))
+    return respond(200, linkOpens ? { linkOpens, link, threadId, sha, version } : { linkOpens })
+  }
   let checked: { readonly registration: string; readonly sha: string; readonly threadId: string } | undefined
   if (tool === "review_share") {
     if (!(try currentProject(cells, cell))) return respond(403)
@@ -139,7 +172,7 @@ effect function forBuilder(
   const share = { org, project, seq: reply.seq, linkHash, registration: binding.registration, sha: binding.sha, active: linkOpens, expiresAt }
   const stored = try Effect.option(Effect.tryPromise(async () => {
     await storeReviewPublication(db, share)
-    return !linkOpens || !!(await lookupReviewPublication(db, host, { linkHash }, Date.now()))
+    return !linkOpens || await publicationMatches(db, host, cell, linkHash, binding, expiresAt)
   }))
   if (!Option.getOrUndefined(stored)) return respond(503)
   return respond(200, { linkOpens, ...(linkOpens ? { link: binding.link } : {}) })
@@ -206,6 +239,10 @@ export effect function reviewRequest(
   if (!host) return respond(403)
   const input = reviewWebInput(tool, raw)
   if (!input) return undefined
+  if (input.kind === "builder" && tool === "review_readReview") {
+    const read = try Effect.exit(forBuilder(db, host, tool, input, evidence, header))
+    return Exit.isSuccess(read) ? read.value : respond(503)
+  }
   if (input.kind === "builder") return try forBuilder(db, host, tool, input, evidence, header)
   if (!input.valid) return respond(400)
   return try forVisitor(db, host, tool, input.body, evidence, header, request.headers.cookie)

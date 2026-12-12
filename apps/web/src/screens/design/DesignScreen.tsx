@@ -11,15 +11,16 @@ import {
   useToast,
 } from "@repo/ui"
 import { ReviewComment, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
-import { Schema } from "effect"
+import { Schema, Stream } from "effect"
 import { useState } from "react"
-import { normalizePreviewUrl, type Watch } from "../../frames.vibe"
+import { normalizePreviewUrl, quoteExpiredAt, type Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
+import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
-import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
+import { studioFocus, studioSelection, studioThread, to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { hostingOf } from "../chat/chatFrames.ts"
 import { ChatScreen } from "../chat/ChatScreen.tsx"
@@ -45,12 +46,73 @@ const DesignFrameSchema = Schema.Struct({
 
 type DesignFrame = Schema.Schema.Type<typeof DesignFrameSchema>
 
+const shareToken = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+const isShareLink = Schema.is(shareToken)
+const opened = Schema.is(Schema.Struct({ linkOpens: Schema.Literal(true), link: shareToken }))
+const published = Schema.is(Schema.Struct({
+  linkOpens: Schema.Literal(true), link: shareToken, threadId: Schema.String, sha: Schema.String, version: Schema.Int,
+}))
+const closed = Schema.is(Schema.Struct({ linkOpens: Schema.Literal(false) }))
+
 const designOf = (org: OrgId, project: ProjectId): Watch<DesignFrame> => ({
   schema: DesignFrameSchema,
   cell: { kind: "project", org, project },
   area: "review",
   key: "review" as InstanceKey,
 })
+
+function SharedReview({ where, project, frame, current, busy, changeExpiry }: {
+  readonly where: Where
+  readonly project: ProjectId
+  readonly frame: DesignFrame
+  readonly current: string | undefined
+  readonly busy: boolean
+  readonly changeExpiry: () => void
+}) {
+  const { share } = frame
+  const { link, threadId, sha, expiresAt } = share
+  const [retry, setRetry] = useState(0)
+  const expiry = useLive(where.runtime, `review-expiry/${expiresAt}`, () =>
+    expiresAt === undefined ? Stream.empty : quoteExpiredAt(expiresAt))
+  const expired = share.expired || expiry.kind === "value"
+  const check = !!current && !expired && !busy
+  const result = useLive(where.runtime, check
+    ? `publication/${where.viewer.id}/${where.org}/${project}/${link}/${threadId}/${sha}/${frame.version}/${expiresAt}/${current}/${retry}`
+    : "publication/inactive", () => check
+    ? Stream.fromEffect(callTool("review_readReview", { org: where.org, project, link }))
+    : Stream.empty)
+  const receipt = result.kind === "value" && result.value.kind === "done" ? result.value.value : undefined
+  const ready = check && published(receipt) && receipt.link === link && receipt.threadId === threadId &&
+    receipt.sha === sha && receipt.version === frame.version
+  const url = `${globalThis.location.origin}/r/${link}`
+  return (
+    <>
+      <div className="flex items-center gap-2 rounded-md bg-muted px-2 py-1">
+        {ready ? (
+          <>
+            <span className="min-w-0 flex-1 truncate font-mono text-xs">{url}</span>
+            <CopyButton value={url} label="Copy share link" />
+          </>
+        ) : (
+          <span className="text-sm" role="status">
+            {expired ? "The link expired." : !current ? "The shared preview is unavailable." :
+              busy || result.kind === "waiting" ? "Checking the share link…" : "Could not verify the link. Check again or turn sharing off and back on."}
+          </span>
+        )}
+      </div>
+      {check && !ready && result.kind !== "waiting" ? (
+        <Button variant="outline" size="sm" onClick={() => setRetry((n) => n + 1)}>Check again</Button>
+      ) : null}
+      <span className="text-xs text-muted-foreground">
+        {ready && expiresAt ? `Expires ${new Date(expiresAt).toLocaleDateString()} · ` : ""}opened {share.opens} {share.opens === 1 ? "time" : "times"} by people outside the team
+      </span>
+      <Button variant="outline" size="sm" disabled={busy} onClick={changeExpiry}>
+        {expiresAt ? "Remove expiry" : "Expire in seven days"}
+      </Button>
+      {ready ? <Link to={`/r/${link}`} className="text-sm font-medium">Reply as a reviewer</Link> : null}
+    </>
+  )
+}
 
 export function DesignScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
@@ -71,14 +133,26 @@ export function DesignScreen({ where }: { readonly where: Where }) {
     const url = normalizePreviewUrl(row.previewUrl, row.sha, globalThis.location.hostname)
     return row.state === "Live" && row.threadId && row.sha && url ? [{ ...row, url, sha: row.sha, threadId: row.threadId }] : []
   }).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)) : []
-  if (!frame || (!frame.share.on && !previews.length)) return <ChatScreen where={where} />
+  const views = where.route.query.getAll("view")
+  const review = views[0] === "review"
+  const shareOn = frame?.share.on
+  const available = !!frame && (shareOn || previews.length > 0)
+  const recovery = () => (
+    <EmptyState title="This review link no longer identifies an available preview.">
+      <Link to={to.spine(where.org, projectId, "design", undefined, { view: available ? "review" : "edit" })}>
+        {shareOn ? "Open current review" : available ? "Choose a current preview" : "Edit with Chat"}
+      </Link>
+    </EmptyState>
+  )
+  if (views.length > 1 || (views.length && !review && views[0] !== "edit")) return recovery()
+  if (!frame || !available) return review ? recovery() : <ChatScreen where={where} />
   const work = (view: "edit" | "review", target?: (typeof previews)[number]) =>
     to.spine(where.org, projectId, "design", target?.threadId ?? thread, {
       ...(!target || target.threadId === thread ? focus : {}),
       revision: target?.sha ?? focus.revision,
       view,
     })
-  const editing = where.route.query.get("view") === "edit" || (!where.route.query.has("view") && (thread || focus.section || focus.revision))
+  const editing = views[0] === "edit" || (!review && (thread || focus.section || focus.revision))
   if (editing) return (
     <>
       <div className="mx-auto mb-3 flex max-w-screen-2xl justify-end text-sm">
@@ -88,24 +162,33 @@ export function DesignScreen({ where }: { readonly where: Where }) {
     </>
   )
 
-  const shareOn = frame.share.on
-  const preview = shareOn ? previews.find((p) => p.threadId === frame.share.threadId && p.sha === frame.share.sha)
-    : previews.find((p) => p.threadId === thread) ?? previews[0]
+  const { selected: requestedThread, revision, invalid } = studioSelection(where)
+  const pinned = requestedThread !== undefined || revision !== undefined
+  const matches = pinned ? previews.filter((p) =>
+    (requestedThread === undefined || p.threadId === requestedThread) &&
+    (revision === undefined || p.sha === revision)) : previews
+  const preview = shareOn ? previews.find((p) => p.threadId === frame.share.threadId && p.sha === frame.share.sha) : matches[0]
+  if (invalid || (pinned && (matches.length !== 1 || preview !== matches[0] || (shareOn && frame.share.version !== frame.version)))) {
+    return recovery()
+  }
   const selectPreview = (id: string) => {
     const next = previews.find((p) => p.threadId === id)
     if (next && !shareOn) navigate(work("review", next))
   }
-  const link = shareOn && frame.share.link ? `${globalThis.location.origin}/r/${frame.share.link}` : ""
   const newRevision = !shareOn && preview && frame.share.version === frame.version && frame.share.sha && frame.share.sha !== preview.sha
   const version = preview && { n: newRevision ? frame.version + 1 : frame.version, url: preview.url }
-  const currentShare = shareOn && !frame.share.expired && version && frame.share.version === frame.version
+  const currentShare = isShareLink(frame.share.link) && frame.share.version === frame.version ? version?.url : undefined
   const comments = frame.comments
 
   const run = async (tool: string, input: Record<string, unknown>, message: string) => {
     setBusy(true)
     const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...input }))
     setBusy(false)
-    if (outcome.kind === "failed" || outcome.value.kind !== "done") {
+    if (outcome.kind === "failed" || outcome.value.kind !== "done" ||
+      (tool === "review_share" && !opened(outcome.value.value)) ||
+      ((tool === "review_setExpiry" || tool === "review_clearExpiry") &&
+        (!opened(outcome.value.value) || outcome.value.value.link !== input.link)) ||
+      (tool === "review_stopSharing" && !closed(outcome.value.value))) {
       toast({ title: "Could not complete that", variant: "danger" })
       return undefined
     }
@@ -159,24 +242,17 @@ export function DesignScreen({ where }: { readonly where: Where }) {
             />
           </div>
           {shareOn ? (
-            <>
-              <div className="flex items-center gap-2 rounded-md bg-muted px-2 py-1">
-                {currentShare ? (
-                  <>
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs">{link}</span>
-                    <CopyButton value={link} label="Copy share link" />
-                  </>
-                ) : <span className="text-sm">{frame.share.expired ? "The link expired." : "The shared preview is unavailable."}</span>}
-              </div>
-              <span className="text-xs text-muted-foreground">
-                {frame.share.expiresAt ? `Expires ${new Date(frame.share.expiresAt).toLocaleDateString()} · ` : ""}opened {frame.share.opens} {frame.share.opens === 1 ? "time" : "times"} by people outside the team
-              </span>
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => void run(
+            <SharedReview
+              where={where}
+              project={projectId}
+              frame={frame}
+              current={currentShare}
+              busy={busy}
+              changeExpiry={() => void run(
                 frame.share.expiresAt ? "review_clearExpiry" : "review_setExpiry", { link: frame.share.link },
                 frame.share.expiresAt ? "Removed the link expiry" : "Link expires in seven days",
-              )}>{frame.share.expiresAt ? "Remove expiry" : "Expire in seven days"}</Button>
-              {currentShare ? <Link to={`/r/${frame.share.link}`} className="text-sm font-medium">Reply as a reviewer</Link> : null}
-            </>
+              )}
+            />
           ) : null}
         </Card>
 

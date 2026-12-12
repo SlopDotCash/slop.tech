@@ -323,8 +323,13 @@ Spec: [review](../review/). Prototype: `#design`, `#review`.
   version; nothing overwrites an old one.
 - In Design, choosing a preview keeps its thread and revision together.
   Edit with Chat opens that same thread and revision. Switching threads
-  clears the previous thread’s section and story.
-- A client link opens the newest version to anyone who has it. The reviewer
+  clears the previous thread’s section and story. A saved review link
+  that no longer identifies one checked preview offers a fresh choice.
+  Opening the stale link never substitutes another version or shares it.
+- A client link opens the shared, checked version to anyone who has it.
+  Copy and Reply require confirmation that the link serves that version.
+  If confirmation fails, the builder can check again or stop sharing.
+  The reviewer
   gives a name, no account, before their first comment, reply or verdict, and
   may add an email to be told of new versions.
   The link has no expiry unless a builder sets one, and can be turned off.

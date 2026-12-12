@@ -22,6 +22,16 @@ export interface Where {
 
 export const studioThread = ({ route }: Where) => route.params.thread ?? route.query.get("thread") ?? undefined
 
+// spec/review/index.md, "Story: Share a prototype with a client"; spec/hosting/index.md, "Story: Ship to production safely"
+export function studioSelection(where: Where) {
+  const query = where.route.query
+  const thread = studioThread(where)
+  const selected = ids.parse("ThreadId", thread)
+  const revision = query.get("revision") ?? undefined
+  const invalid = (thread !== undefined && !selected) || query.getAll("thread").length > 1 || query.getAll("revision").length > 1
+  return { selected, revision, invalid }
+}
+
 interface StudioFocus {
   readonly section?: string
   readonly story?: string
