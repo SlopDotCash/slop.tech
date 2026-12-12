@@ -125,8 +125,13 @@ export function makeBuildsProviders(endpoints: Endpoints, token = "", services?:
   };
   const publish = desktopFeed(endpoints, services?.storage);
   return {
+    checkedFiles: (source: SourceRevision) => tryProvider(async () => {
+      if (!services) throw new RunnerError(400, "Configure a checked source");
+      return services.checkedFiles(source);
+    }),
     submitRunnerJob: (input: {
       readonly source: SourceRevision;
+      readonly files: Awaited<ReturnType<NativeServices["checkedFiles"]>>;
       readonly target: Platform;
       readonly clientReference: string;
       readonly appId: string;
@@ -139,11 +144,10 @@ export function makeBuildsProviders(endpoints: Endpoints, token = "", services?:
       const target = runnerTargetOf(input.target);
       if (!target || !services || (!input.unsigned && !input.key)) throw new RunnerError(400, "Configure a source and signing identity");
       const host = builtOn(input.target);
-      const files = await services.checkedFiles(input.source);
       return client(input.target).start({
         org: input.source.org, project: input.source.project,
         platform: host === "MacRunner" ? "macos" : host === "WindowsRunner" ? "windows" : "linux",
-        target, files, ref: input.source.sha, build: input.build, version: input.version,
+        target, files: input.files, ref: input.source.sha, build: input.build, version: input.version,
         appId: input.appId, unsigned: input.unsigned, clientReference: input.clientReference,
         signingSecrets: input.key?.kind === "azure_artifact_signing" && !input.unsigned ? signingSecrets(input.key) : undefined,
       }, input.idempotencyKey);

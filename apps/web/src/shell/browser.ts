@@ -66,7 +66,7 @@ let current: "system" | "light" | "dark" = "system"
 export const deviceTheme = () => current
 
 function applyTheme(value: unknown) {
-  current = value === "system" || value === "light" ? value : "dark"
+  current = value === "dark" || value === "light" ? value : "system"
   const classes = document.documentElement.classList
   classes.toggle("dark", current === "dark")
   classes.toggle("light", current === "light")
@@ -86,14 +86,15 @@ export function initializeTheme() {
       if ((event.key === themeKey || event.key === null) && event.storageArea === store) applyTheme(event.newValue)
     })
   } catch {
-    applyTheme("dark")
+    applyTheme("system")
   }
 }
 
 export function setDeviceTheme(value: string) {
   applyTheme(value)
   try {
-    window.localStorage.setItem(themeKey, current)
+    if (current === "system") window.localStorage.removeItem(themeKey)
+    else window.localStorage.setItem(themeKey, current)
     return true
   } catch {
     return false
