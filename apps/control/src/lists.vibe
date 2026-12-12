@@ -317,7 +317,9 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
 
 const usageOf = (part: string) => `COALESCE(json_extract(c.data_json, '$.usage.${part}'), 0)`
 
-const millionthsOfCall = `CASE c.size ${callRates.map((r) => `WHEN '${r.size}' THEN ${usageOf("input")} * ${r.input} + ${usageOf("output")} * ${r.output} + ${usageOf("cached")} * ${r.cached}`).join(" ")} ELSE 0 END`
+const cachedOf = `MIN(${usageOf("cached")}, ${usageOf("input")})`
+
+const millionthsOfCall = `CASE c.size ${callRates.map((r) => `WHEN '${r.size}' THEN (${usageOf("input")} - ${cachedOf}) * ${r.input} + ${usageOf("output")} * ${r.output} + ${cachedOf} * ${r.cached}`).join(" ")} ELSE 0 END`
 
 const marginsSql = (months: string) => `SELECT * FROM (
   SELECT m.person_id, m.period, m.plan, m.revenue_cents, m.starts_at, m.ends_at, (COALESCE(SUM(${millionthsOfCall}), 0) + 999999) / 1000000 AS cost_cents

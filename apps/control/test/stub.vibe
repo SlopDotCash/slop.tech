@@ -8,6 +8,14 @@ import type { Credentials } from "../src/edge.auth.vibe"
 import { needsNothing } from "../src/edge.auth.vibe"
 import { hmacOf } from "./http.ts"
 
+export function sameDayNextMonth(at: number): number {
+  const from = new Date(at)
+  const year = from.getUTCFullYear() + (from.getUTCMonth() === 11 ? 1 : 0)
+  const month = (from.getUTCMonth() + 1) % 12
+  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate()
+  return Date.UTC(year, month, Math.min(from.getUTCDate(), last), from.getUTCHours(), from.getUTCMinutes(), from.getUTCSeconds(), from.getUTCMilliseconds())
+}
+
 const fixed = (prefix: string, n: number) => `${prefix}01JDW${String(n).padStart(21, "0")}`
 
 export const org = fixed("org_", 1) as OrgId

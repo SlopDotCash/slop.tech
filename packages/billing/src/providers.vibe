@@ -48,6 +48,8 @@ export service BillingProviders {
 
 export const stripeApiVersion = "2025-03-31.basil"
 
+const gone: ReadonlySet<string> = new Set(["canceled", "incomplete_expired"])
+
 export function lookupKeyOf(plan: PaidPlan): string {
   return `slop_${plan.toLowerCase()}`
 }
@@ -229,7 +231,10 @@ export function billingProvidersLayer(
         },
         effect cancelSubscription(subscription) {
           const { status } = try answered("DELETE", `/v1/subscriptions/${encodeURIComponent(subscription)}`, {}, `cancel-${subscription}`)
-          if (status >= 400 && status !== 404) throw failed("subscription cancel", status)
+          if (status < 400 || status === 404) return
+          if (status >= 500 || status === 429) throw failed("subscription cancel", status)
+          const read = try found<{ readonly status?: string }>(`/v1/subscriptions/${encodeURIComponent(subscription)}`)
+          if (read !== undefined && !gone.has(read.status ?? "")) throw failed("subscription cancel", status)
         },
         effect endAtPeriodEnd(input) {
           try stripe<unknown>("POST", `/v1/subscriptions/${encodeURIComponent(input.subscription)}`, { cancel_at_period_end: "true" }, input.idempotencyKey)

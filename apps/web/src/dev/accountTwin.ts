@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids, type RecordRow, spaceOf } from "@vc/kit"
-import { type Account, type Party, canCancelPlan, canChanged, canCommit, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, left, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
+import { type Account, type Party, canCancelPlan, canChanged, canCommit, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, left, monthEnd, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
 import { allowanceOf, allowed, type PaidPlan, shownCalls, type Work } from "../../gen/billing__prices.ts"
 import type { Why } from "../../gen/chat.ts"
 import type { Size } from "../../gen/models__sizes.ts"
@@ -71,15 +71,13 @@ export const text = (value: unknown) => (typeof value === "string" ? value : "")
 
 export const frameEvent = (seq: number, state: unknown = {}) => `event: frame\ndata: ${JSON.stringify({ frame: { seq, state } })}\n\n`
 
-const month = 30 * 24 * 60 * 60 * 1000
-
 const nameOf = (email: string) => {
   const local = email.split("@")[0] ?? email
   return local.charAt(0).toUpperCase() + local.slice(1)
 }
 
 export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: TwinClock) {
-  const accountOf = (id: string) => (kept.accounts[id] ??= newPeriod(noAccount, now(), now() + month, "Platform"))
+  const accountOf = (id: string) => (kept.accounts[id] ??= newPeriod(noAccount, now(), monthEnd(now(), now()), "Platform"))
 
   const billingSub = (id: string) => `person:${id}/billing/`
 
@@ -107,14 +105,15 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       const started = startCheckout(a, plan, back, "Person")
       setAccount(who.id, started)
       const session = `cs_${ids.make("IdemKey").slice(-12)}`
-      later(() => setAccount(who.id, opened(accountOf(who.id), session, `http://slop.localhost/__stripe/checkout/${session}`, started.session, "Platform")))
+      later(() => setAccount(who.id, opened(accountOf(who.id), session, `http://slop.localhost/__stripe/checkout/${session}`, started.session, plan, "Platform")))
       return { value: viewOf(accountOf(who.id)), seq: next() }
     }
     if (tool === "billing_cancelPlan" && canCancelPlan(a, "Person")) {
       const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
       later(() => {
-        const now = accountOf(who.id)
-        if (canChanged(now, eventId, now.subscription, now.plan, true, "Stripe")) setAccount(who.id, changed(now, eventId, now.subscription, now.plan, true, "Stripe"))
+        const current = accountOf(who.id)
+        const made = now()
+        if (canChanged(current, eventId, current.subscription, current.plan, true, made, "Stripe")) setAccount(who.id, changed(current, eventId, current.subscription, current.plan, true, made, "Stripe"))
       })
       return { value: viewOf(a), seq: next() }
     }
@@ -133,7 +132,9 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
       const sub = `sub_${ids.make("IdemKey").slice(-12)}`
       const customer = `cus_${id.slice(-12)}`
-      if (canSubscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe")) setAccount(id, subscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe"))
+      const starts = now()
+      const ends = monthEnd(starts, starts)
+      if (canSubscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe")) setAccount(id, subscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe"))
       return `${a.back === "" ? "/plan" : a.back}?checkout=done`
     }
     return url.startsWith("http://slop.localhost/__stripe/portal/") ? "/plan" : url
