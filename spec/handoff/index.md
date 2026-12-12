@@ -20,6 +20,11 @@ the same person signed in through the browser can disconnect their client.
 Each request and renewal checks the grant. A new approval after disconnect
 has a new identity, so an earlier credential cannot regain access.
 
+The sign-in service owns these credentials and the browser's authorization
+directory. The terminal model below describes the additional computer
+pairing flow. Its code is for pairing a harness to a thread. An OAuth
+client signing in to the MCP endpoint alone has no such pairing.
+
 ### The person's terminal is signed out, showing a code or signed in, and a thread is driven by nobody, my computer or the cloud
 
 It also knows whether the person has ever paired a computer, where the

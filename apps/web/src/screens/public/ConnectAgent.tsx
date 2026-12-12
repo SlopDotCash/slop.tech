@@ -11,7 +11,7 @@ import { VendorMark } from "./VendorMark.tsx"
 
 export function VendorPicker({ vendor, onPick }: { readonly vendor: Vendor; readonly onPick: (vendor: Vendor) => void }) {
   return (
-    <div role="radiogroup" aria-label="Agent" className="grid grid-cols-5 gap-2">
+    <div role="radiogroup" aria-label="Agent" className="@container flex flex-wrap gap-2">
       {(Object.keys(vendors) as Vendor[]).map((id) => (
         <button
           key={id}
@@ -20,10 +20,10 @@ export function VendorPicker({ vendor, onPick }: { readonly vendor: Vendor; read
           aria-label={vendors[id].name}
           aria-checked={vendor === id}
           onClick={() => onPick(id)}
-          className="flex min-w-0 flex-col items-center gap-1.5 rounded-lg border border-border bg-card px-1 py-3 transition-colors hover:border-input aria-checked:border-info aria-checked:ring-1 aria-checked:ring-info"
+          className="flex min-w-0 grow basis-1/4 flex-col items-center gap-1.5 rounded-lg border border-border bg-card px-1 py-3 transition-colors hover:border-input aria-checked:border-info aria-checked:ring-1 aria-checked:ring-info @lg:basis-0"
         >
           <VendorMark vendor={id} large />
-          <span className="max-w-full truncate text-xs sm:text-sm">{vendors[id].name}</span>
+          <span className="max-w-full text-xs @lg:text-sm">{vendors[id].name}</span>
         </button>
       ))}
     </div>
@@ -35,7 +35,7 @@ export function Command({ text }: { readonly text: string }) {
   const done = copied === text
   return (
     <div className="flex min-w-0 items-center gap-2 rounded-md bg-card py-1.5 pr-2 pl-3 font-mono text-sm">
-      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap">{text}</code>
+      <code className="min-w-0 flex-1 text-xs wrap-anywhere sm:text-sm">{text}</code>
       <Button
         variant="ghost"
         size="icon"
