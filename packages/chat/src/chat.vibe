@@ -4,7 +4,7 @@ import {
   BuildRequester, CellStore, SourceRecovery, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
-  Acting, ActiveBuilds, BuildOwner, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, SourceRevision, ThreadId,
+  Acting, ActiveBuilds, BuildOwner, CellRef, GenMachine, InstanceKey, Job, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
 } from "@vc/kit"
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, AttachmentKind, Event, Halt, Mode, Need, Thread } from "../gen/chat.effect.vibe"
@@ -56,6 +56,7 @@ export interface ThreadSnapshot {
 
 export interface ChatMetaRow {
   readonly kind: "chat_meta"
+  readonly requiresFreshInstruction?: true
   readonly title: string
   readonly turns: ReadonlyArray<ThreadTurn>
   readonly draftAttachments: ReadonlyArray<PromptAttachment>
@@ -141,7 +142,15 @@ effect function writeRowJson(kind: string, key: InstanceKey, value: unknown): vo
   )
 }
 
-effect function readThreadState(key: InstanceKey): Thread!! {
+function draftOwner(acting: Acting) {
+  return acting.principal.kind === "person" ? acting.principal.person : undefined
+}
+
+function withDraft(state: Thread, files: ReadonlyArray<PromptAttachment>): Thread {
+  return { ...state, draftAttachments: files.length, draftBytes: files.reduce((sum, file) => sum + file.bytes, 0) }
+}
+
+effect function readThreadState(key: InstanceKey, acting?: Acting): Thread!! {
   const store = try Effect.serviceOption(CellStore)
   if (Option.isNone(store)) return Chat.initial
   const [row] = store.value.rows<{ readonly state: string }>(
@@ -152,28 +161,44 @@ effect function readThreadState(key: InstanceKey): Thread!! {
   if (row === undefined) return Chat.initial
   const raw = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
   const parsed = Chat.parseState(storedThread(raw))
-  return parsed ?? Chat.initial
+  return withDraft(parsed ?? Chat.initial, acting ? try readDraftAttachments(key, draftOwner(acting)) : [])
 }
 
-effect function readDraftAttachments(key: InstanceKey): ReadonlyArray<PromptAttachment>!! {
-  const parsed = try readRowJson<unknown>("draft_attachments", key)
-  return Array.isArray(parsed) ? (parsed as ReadonlyArray<PromptAttachment>) : []
+const DraftFiles = Schema.Array(Schema.Struct({
+  id: Schema.String, name: Schema.String, mimeType: Schema.String, bytes: Schema.Int,
+  kind: Schema.Literals(["Image", "Html", "Pdf", "Markdown", "Text"]),
+  sha256: Schema.optional(Schema.String), content: Schema.optional(Schema.String),
+  encoding: Schema.optional(Schema.Literals(["utf8", "base64"])),
+}))
+
+effect function readDraftAttachments(key: InstanceKey, person?: PersonId): ReadonlyArray<PromptAttachment>!! {
+  if (!person) return []
+  const raw = try readRowJson<unknown>(`draft:${person}`, key)
+  return raw === undefined ? [] : try Effect.orDie(Schema.decodeUnknownEffect(DraftFiles)(raw))
 }
 
-effect function writeDraftAttachments(key: InstanceKey, items: ReadonlyArray<PromptAttachment>): void!! {
-  const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return
-  if (items.length === 0) {
-    store.value.run("delete from row where area = 'chat' and kind = 'draft_attachments' and id = ?", key)
-    return
-  }
-  try writeRowJson("draft_attachments", key, items)
+effect function writeDraftAttachments(key: InstanceKey, acting: Acting, items: ReadonlyArray<PromptAttachment>) {
+  const person = draftOwner(acting)
+  if (!person) throw { kind: "Rejected" as const, event: "attachFile" }
+  try writeRowJson(`draft:${person}`, key, items)
 }
 
-effect function readTurns(key: InstanceKey): ReadonlyArray<ThreadTurn>!! {
+const PreviewContext = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("marked"), sha: SourceRevisionSchema.fields.sha }),
+  Schema.Struct({ kind: Schema.Literal("retired") }),
+])
+
+interface StoredTurn extends ThreadTurn {
+  readonly preview?: typeof PreviewContext.Type
+}
+
+const requiresFreshInstruction = (turns: ReadonlyArray<StoredTurn>) =>
+  turns.findLast((turn) => turn.kind !== "progress" && turn.kind !== "ack")?.preview?.kind === "retired"
+
+effect function readTurns(key: InstanceKey): ReadonlyArray<StoredTurn>!! {
   const parsed = try readRowJson<unknown>("turns", key)
   if (!Array.isArray(parsed)) return []
-  return (parsed as ReadonlyArray<Partial<ThreadTurn>>).map((item, idx) => ({
+  return (parsed as ReadonlyArray<Partial<StoredTurn>>).map((item, idx) => ({
     seq: typeof item.seq === "number" ? item.seq : idx + 1,
     id: typeof item.id === "string" && item.id !== "" ? item.id : `turn_${idx + 1}`,
     ...(typeof item.clientId === "string" ? { clientId: item.clientId } : {}),
@@ -186,12 +211,13 @@ effect function readTurns(key: InstanceKey): ReadonlyArray<ThreadTurn>!! {
     createdAt: typeof item.createdAt === "number" ? item.createdAt : 0,
     ...(typeof item.previewUrl === "string" ? { previewUrl: item.previewUrl } : {}),
     ...(typeof item.diffSummary === "string" ? { diffSummary: item.diffSummary } : {}),
+    ...(item.preview && Schema.is(PreviewContext)(item.preview) ? { preview: item.preview } : {}),
   }))
 }
 
 effect function appendTurn(
   key: InstanceKey,
-  turn: Omit<ThreadTurn, "seq" | "id">,
+  turn: Omit<StoredTurn, "seq" | "id">,
 ): ReadonlyArray<ThreadTurn>!! {
   const existing = try readTurns(key)
   const seq = existing.length + 1
@@ -230,16 +256,28 @@ effect function writeBuildState(key: InstanceKey, state: ThreadBuildState): void
   try writeRowJson("build_state", key, state)
 }
 
-const threadLens = {
-  load: baseThreadLens.load,
-  write: baseThreadLens.write,
+const threadView = (person?: PersonId) => ({
+  load: (key: InstanceKey) => effect {
+    const state = try baseThreadLens.load(key)
+    return withDraft(state, try readDraftAttachments(key, person))
+  },
+  write: (key: InstanceKey, accepted: Thread) => effect {
+    try baseThreadLens.write(key, withDraft(accepted, []), undefined)
+    const store = try CellStore
+    if (accepted.stage === "Done") {
+      store.run("delete from row where area = 'chat' and id = ? and (kind like 'draft:%' or kind = 'draft_attachments')", key)
+    } else if (person && accepted.draftAttachments === 0) {
+      store.run("delete from row where area = 'chat' and kind = ? and id = ?", `draft:${person}`, key)
+    }
+  },
   rows: (key: InstanceKey) => effect {
     const title = try readTitle(key)
     const turns = try readTurns(key)
-    const draftAttachments = try readDraftAttachments(key)
+    const draftAttachments = try readDraftAttachments(key, person)
     const buildState = try readBuildState(key)
     const meta: ChatMetaRow = {
       kind: "chat_meta",
+      ...(requiresFreshInstruction(turns) ? { requiresFreshInstruction: true } : {}),
       title,
       turns,
       draftAttachments,
@@ -247,11 +285,26 @@ const threadLens = {
     }
     return [meta] as ReadonlyArray<unknown>
   },
+})
+
+function publicState(state: unknown) {
+  return typeof state === "object" && state !== null && "draftAttachments" in state
+    ? { ...state, draftAttachments: 0, draftBytes: 0 } : state
 }
 
-effect function snapshotFor(key: InstanceKey, state: Thread): ThreadSnapshot!! {
+const threadLens = {
+  ...threadView(),
+  forPerson: threadView,
+  receipt: ({ value, before, after, ...reply }: Extract<Reply, { kind: "done" }>) => ({
+    ...reply, before: publicState(before), after: publicState(after),
+    value: typeof value === "object" && value !== null && "state" in value
+      ? { ...value, state: publicState(value.state), draftAttachments: [] } : value,
+  }),
+}
+
+effect function snapshotFor(key: InstanceKey, state: Thread, acting: Acting): ThreadSnapshot!! {
   const title = try readTitle(key)
-  const draftAttachments = state.draftAttachments === 0 ? [] : (try readDraftAttachments(key))
+  const draftAttachments = state.draftAttachments === 0 ? [] : (try readDraftAttachments(key, draftOwner(acting)))
   const turns = try readTurns(key)
   const buildState = try readBuildState(key)
   return snapshotOf(state, { title, draftAttachments, turns, buildState })
@@ -324,8 +377,11 @@ schema StartThreadInput {
   recovery?: SourceRecovery
 }
 
+const Revision = SourceRevisionSchema.fields.sha
+
 schema SteerInput {
   expectedPlan?: string
+  expectedSha?: Revision
   org: string
   project: string
   thread: string
@@ -422,6 +478,7 @@ type PreparedChanges = Extract<ParsedCodePlan, { readonly kind: "changes" }>
 
 interface CoordinateJobInput {
   readonly prepared?: PreparedChanges & { readonly baseSha: string | null }
+  readonly expectedSha?: string
   readonly queuedAt: number
   readonly waitMs?: number
   readonly person?: string
@@ -453,7 +510,7 @@ type CoordinateJobResult =
   | { readonly kind: "reported" }
   | { readonly kind: "plan"; readonly text: string; readonly base: string | null }
   | { readonly kind: "question"; readonly text: string }
-  | { readonly kind: "error"; readonly message: string; readonly refreshSha?: string }
+  | { readonly kind: "error"; readonly message: string; readonly refreshSha?: string; readonly retirePreview?: boolean }
   | {
       readonly kind: "coded"
       readonly listing?: ThreadBuildState["listing"]
@@ -507,18 +564,23 @@ function currentTurn(state: Thread | undefined, job: CoordinateJobInput) {
   return state?.stage === "Working" && state.agents > 0 && state.steers === job.steers
 }
 
-function pendingContext(turns: ReadonlyArray<ThreadTurn>) {
-  const meaningful = turns.filter((turn) => turn.kind !== "ack" && turn.kind !== "progress")
+function pendingContext(turns: ReadonlyArray<StoredTurn>) {
+  const fresh = turns.slice(turns.findLastIndex((turn) => turn.preview?.kind === "retired") + 1)
+  const meaningful = fresh.filter((turn) => turn.kind !== "ack" && turn.kind !== "progress")
   const start = meaningful.findLastIndex((turn) => turn.role === "assistant" && turn.kind === "summary") + 1
   const attachments: Array<PromptAttachment> = []
+  let expectedSha: string | undefined
   for (const turn of meaningful.slice(start)) {
     if (turn.role !== "user") continue
+    if (turn.preview?.kind === "marked") expectedSha = turn.preview.sha
     for (const file of turn.attachments) {
       if (!file.sha256 || !attachments.some((item) => file.sha256 === item.sha256 && file.name === item.name)) attachments.push(file)
     }
   }
   return {
     attachments,
+    expectedSha,
+    latest: meaningful.findLast((turn) => turn.role === "user")?.text,
     history: meaningful.slice(Math.min(start, Math.max(0, meaningful.length - 8))).map(({ role, text }) => ({ role, text })),
   }
 }
@@ -531,9 +593,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     const jobInput = input as CoordinateJobInput | undefined
     if (!jobInput || cell.kind !== "thread" || jobInput.org !== cell.org || jobInput.project !== cell.project ||
         jobInput.thread !== cell.thread || cell.thread !== String(key)) return []
-    const stopped = (message: string, refreshSha?: string) => ({
+    const stopped = (message: string, options: { refreshSha?: string; retirePreview?: boolean } = {}) => ({
       events: [{ type: "ask" as const, what: "Question" as Need }],
-      result: { kind: "error" as const, message, refreshSha },
+      result: { kind: "error" as const, message, ...options },
     })
     const admission = effect {
       const operation = jobInput.rebaseSha === undefined && !jobInput.recovery ? "generation" : "infrastructure"
@@ -592,7 +654,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       }
       const refreshed = providers.readWorkspace({ ...jobInput, operationId, canPublish, threadSha: rebased.sha }) catch () => undefined
       if (refreshed?.kind !== "ready") {
-        return stopped(refreshed?.kind === "blocked" ? refreshed.message : "The branch was rebased but I could not verify the updated files. Retry to reload the branch.", rebased.sha)
+        return stopped(refreshed?.kind === "blocked" ? refreshed.message : "The branch was rebased but I could not verify the updated files. Retry to reload the branch.", { refreshSha: rebased.sha })
       }
       const result: CoordinateJobResult = {
         kind: "coded",
@@ -612,14 +674,19 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       ? { kind: "empty" as const }
       : (providers.readWorkspace({
           ...jobInput, operationId, canPublish,
-          cache: { kind: jobInput.repairs ? "repair" : "instruction", files: jobInput.previousFiles },
+          cache: { kind: jobInput.repairs || jobInput.expectedSha ? "repair" : "instruction", files: jobInput.previousFiles },
         }) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
           return undefined
         })
     if (!seed) return stopped("I could not read the current project. Retry when the repository is available.")
+    const sourceSha = seed.kind === "ready" ? seed.sha : jobInput.prepared?.baseSha
+    const stalePreview = () => stopped("The marked preview is no longer current. Review the latest version and send a new instruction.", { retirePreview: true })
+    if (jobInput.expectedSha !== undefined && jobInput.expectedSha !== sourceSha) {
+      return stalePreview()
+    }
     if (seed.kind === "blocked") return stopped(seed.message)
-    const base = seed.kind === "ready" ? seed.sha : jobInput.prepared?.baseSha ?? jobInput.threadSha ?? null
+    const base = sourceSha ?? jobInput.threadSha ?? null
     const changed = jobInput.planBase !== undefined && jobInput.planBase !== base
     if (changed && jobInput.mode !== "Plan") return stopped("The project changed after this plan was drafted. Review an updated plan before building.")
     const previousFiles = seed.kind === "ready" ? seed.files : jobInput.previousFiles
@@ -710,11 +777,13 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       files: generated.files,
       previousEntry: previousFiles["index.html"],
       baseSha: base,
+      expectedSha: jobInput.expectedSha,
       createOnly: jobInput.threadSha === undefined,
       context,
       commitMessage,
     }) catch () => ({ pushed: false as const, message: "Could not reach the build machine. Check the connection and retry." })
     if (!exec.pushed) {
+      if (jobInput.expectedSha && exec.changed) return stalePreview()
       const result: CoordinateJobResult = { kind: "error", message: exec.message }
       return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
     }
@@ -803,8 +872,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           updatedAt: now,
         })
       }
-      const latest = turns.findLast((turn) => turn.role === "user")
-      const pending = pendingContext(turns)
+      const { latest, ...pending } = pendingContext(turns)
       if (pending.attachments.length > MAX_ATTACHMENTS_PER_MESSAGE || pending.attachments.reduce((sum, item) => sum + item.bytes, 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
         throw { kind: "NotAnInput" as const, issues: "The pending build already has files. Wait for it to finish or remove files from this message before sending." }
       }
@@ -827,7 +895,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         reportOnly: checking && !repairing,
         latestText: repairing
           ? `The submitted change failed verification. ${buildState.error ?? ""} Explain the cause in plain language in the summary. Correct the files and resubmit. Do not weaken tests. If blocked, ask one specific question.`
-          : latest?.text ?? "",
+          : latest ?? "",
         requirements: buildState.requirements,
         listing: buildState.listing,
         ...pending,
@@ -898,10 +966,12 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           role: "assistant",
           kind: "error",
           text: result.message,
+          ...(result.retirePreview ? { preview: { kind: "retired" as const } } : {}),
           attachments: [],
           createdAt: now,
         })
-        if (result.refreshSha) try writeFiles(key, {})
+        const refresh = result.refreshSha || result.retirePreview
+        if (refresh) try writeFiles(key, {})
         const failedSteps = current.steps.map((step) =>
           step.status === "running" || step.id === "code"
             ? { ...step, status: "failed" as const, finishedAt: now, detail: result.message }
@@ -909,7 +979,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         )
         try writeBuildState(key, {
           ...current,
-          ...(result.refreshSha ? { threadSha: result.refreshSha, planBase: undefined, requirements: undefined, listing: undefined, diff: undefined, diffFiles: undefined } : {}),
+          ...(refresh ? { threadSha: result.refreshSha ?? current.threadSha, planBase: undefined, requirements: undefined, listing: undefined, diff: undefined, diffFiles: undefined } : {}),
           phase: "failed",
           currentStep: "Build failed",
           previewUrl: undefined,
@@ -1033,7 +1103,6 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
 
 effect function recordMerge(key: InstanceKey, current: ThreadBuildState, outcome: WorkspaceMergeResult) {
   const now = Date.now()
-  if (outcome.merged) try writeDraftAttachments(key, [])
   try appendTurn(key, {
     role: "system",
     kind: outcome.merged ? "summary" : "error",
@@ -1087,17 +1156,16 @@ effect function requireReviewedPlan(key: InstanceKey, input: SteerInput | Answer
 effect function stageInlineAttachments(
   key: InstanceKey,
   incoming: ReadonlyArray<PromptAttachmentInput> | undefined,
-  actor: Actor,
+  acting: Acting,
   detail: ThreadDetail,
   send: SendIn,
 ) {
-  const existing = try readDraftAttachments(key)
-  if (incoming === undefined) return existing
-  if (existing.some((file) => !incoming.some((input) => input.id?.trim() === file.id))) {
+  const existing = try readDraftAttachments(key, draftOwner(acting))
+  if (existing.some((file) => !incoming?.some((input) => input.id?.trim() === file.id))) {
     throw { kind: "Rejected" as const, event: "attachFile" }
   }
   const combined: Array<PromptAttachment> = [...existing]
-  for (const raw of incoming) {
+  for (const raw of incoming ?? []) {
     const normalized = normalizeAttachment(raw, combined.length)
     const prior = normalized && combined.find((item) => item.id === normalized.id)
     if (prior && normalized) {
@@ -1109,8 +1177,10 @@ effect function stageInlineAttachments(
       continue
     }
     const { supported, kind, bytes } = classifyForEvent(raw)
-    try send(key, { type: "attachFile", supported, kind, bytes }, actor, detail)
-    if (normalized !== undefined) combined.push(normalized)
+    try send(key, { type: "attachFile", supported, kind, bytes }, actorFor(acting), detail)
+    if (!normalized) throw { kind: "Rejected" as const, event: "attachFile" }
+    combined.push(normalized)
+    try writeDraftAttachments(key, acting, combined)
   }
   return combined
 }
@@ -1129,6 +1199,7 @@ effect function recordUserAndAck(
   text: string | undefined,
   attachments: ReadonlyArray<PromptAttachment>,
   clientId: string | undefined,
+  expectedSha?: string,
 ) {
   const now = Date.now()
   if (text !== undefined || attachments.length > 0) {
@@ -1136,6 +1207,7 @@ effect function recordUserAndAck(
       ...(clientId === undefined ? {} : { clientId }),
       role: "user",
       kind: "message",
+      ...(expectedSha ? { preview: { kind: "marked" as const, sha: expectedSha } } : {}),
       action,
       mode,
       text: text ?? "",
@@ -1166,7 +1238,6 @@ effect function recordUserAndAck(
       ...(existing.diff === undefined ? {} : { diff: existing.diff }),
     })
   }
-  try writeDraftAttachments(key, [])
 }
 
 const threadHost = (admit?: ProjectAdmission, readFile?: AttachmentReader) => host(threadMachine, {
@@ -1221,10 +1292,10 @@ const chatTools = bindTools(
   {
     readThread: {
       at: threadAt,
-      run: (_acting, input) => effect {
+      run: (acting, input) => effect {
         const key = input.thread as InstanceKey
-        const state = try readThreadState(key)
-        return try snapshotFor(key, state)
+        const state = try readThreadState(key, acting)
+        return try snapshotFor(key, state, acting)
       },
     },
     setMode: {
@@ -1232,7 +1303,7 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         const { after } = try send(key, { type: "setMode", m: input.mode as Mode }, actorFor(acting), baseDetail(acting, input))
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     startThread: {
@@ -1244,9 +1315,9 @@ const chatTools = bindTools(
           throw { kind: "Rejected" as const, event: "startThread" }
         }
         const detail: ThreadDetail = { ...baseDetail(acting, input), section: input.section, storyId: input.storyId, recovery: input.recovery }
-        const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
+        const turnAttachments = try stageInlineAttachments(key, input.attachments, acting, detail, send)
         const requestedMode = normalizeMode(input.mode)
-        const current = try readThreadState(key)
+        const current = try readThreadState(key, acting)
         if (requestedMode !== undefined && requestedMode !== current.mode && actor === "Person") {
           try send(key, { type: "setMode", m: requestedMode }, actor, detail)
         }
@@ -1254,7 +1325,7 @@ const chatTools = bindTools(
         const text = input.prompt ?? input.message
         try recordUserAndAck(key, "startThread", effectiveMode, text, turnAttachments, input.clientId)
         const { after } = try send(key, { type: "startThread" }, actor, detail)
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     steer: {
@@ -1263,18 +1334,27 @@ const chatTools = bindTools(
         const key = input.thread as InstanceKey
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
-        const current = try readThreadState(key)
+        const current = try readThreadState(key, acting)
+        const text = input.note ?? input.message
+        if (input.expectedSha !== undefined) {
+          const build = try readBuildState(key)
+          if (current.stage !== "Review" || !current.checksPassed || !Chat.canSteer(current, actor) ||
+              (!text?.trim() && !input.attachments?.length && !current.draftAttachments) ||
+              build.sha !== input.expectedSha || (build.threadSha ?? build.sha) !== input.expectedSha ||
+              build.runKey !== checksRunKey(`refs/heads/thread/${key}`, input.expectedSha)) {
+            throw { kind: "Rejected" as const, event: "steer" }
+          }
+        }
         try requireReviewedPlan(key, input, current, actor)
-        const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
+        const turnAttachments = try stageInlineAttachments(key, input.attachments, acting, detail, send)
         const requestedMode = normalizeMode(input.mode)
         if (requestedMode !== undefined && requestedMode !== current.mode && actor === "Person") {
           try send(key, { type: "setMode", m: requestedMode }, actor, detail)
         }
         const effectiveMode = requestedMode ?? current.mode
-        const text = input.note ?? input.message
-        try recordUserAndAck(key, "steer", effectiveMode, text, turnAttachments, input.clientId)
+        try recordUserAndAck(key, "steer", effectiveMode, text, turnAttachments, input.clientId, input.expectedSha)
         const { after } = try send(key, { type: "steer" }, actor, detail)
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     discard: {
@@ -1282,10 +1362,9 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         const { after } = try send(key, { type: "discard" }, actorFor(acting), baseDetail(acting, input))
-        try writeDraftAttachments(key, [])
         const current = try readBuildState(key)
         try writeBuildState(key, { ...current, phase: "done", currentStep: "Closed without merging", updatedAt: Date.now() })
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     stopAgent: {
@@ -1293,7 +1372,7 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         const { after } = try send(key, { type: "stopAgent" }, actorFor(acting), baseDetail(acting, input))
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     stopSubagent: {
@@ -1301,7 +1380,7 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         const { after } = try send(key, { type: "stopSubagent" }, actorFor(acting), baseDetail(acting, input))
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     stopCommand: {
@@ -1309,7 +1388,7 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         const { after } = try send(key, { type: "stopCommand" }, actorFor(acting), baseDetail(acting, input))
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     answer: {
@@ -1318,15 +1397,19 @@ const chatTools = bindTools(
         const key = input.thread as InstanceKey
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
-        const current = try readThreadState(key)
+        const current = try readThreadState(key, acting)
         try requireReviewedPlan(key, input, current, actor)
-        const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
-        if (input.approvePlan) try send(key, { type: "setMode", m: "Build" }, actor, detail)
         const answer = input.answer ?? input.message
+        if (!current.draftAttachments && !input.attachments?.length && (!answer?.trim() || /^retry(?: build)?$/i.test(answer.trim())) &&
+            requiresFreshInstruction(try readTurns(key))) {
+          throw { kind: "NotAnInput" as const, issues: "The preview changed. Send a new instruction for the latest version." }
+        }
+        const turnAttachments = try stageInlineAttachments(key, input.attachments, acting, detail, send)
+        if (input.approvePlan) try send(key, { type: "setMode", m: "Build" }, actor, detail)
         const text = input.approvePlan && !answer?.trim() ? "Build the approved plan." : answer
         try recordUserAndAck(key, "answer", input.approvePlan ? "Build" : current.mode, text, turnAttachments, input.clientId)
         const { after } = try send(key, { type: "answer" }, actor, detail)
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     continueThread: {
@@ -1337,7 +1420,7 @@ const chatTools = bindTools(
         if (!detail.person) throw { kind: "Rejected" as const, event: "continueThread" }
         const { after } = try send(key, { type: "continueThread" }, actorFor(acting), detail)
         try writeRowJson("meta", key, { title: try readTitle(key), starter: detail.person })
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     setAutoMerge: {
@@ -1345,7 +1428,7 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         const { after } = try send(key, { type: "setAutoMerge", allowed: input.allowed }, actorFor(acting), baseDetail(acting, input))
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     mergeThread: {
@@ -1358,7 +1441,7 @@ const chatTools = bindTools(
           actorFor(acting),
           baseDetail(acting, input),
         )
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     mergeReady: {
@@ -1371,7 +1454,7 @@ const chatTools = bindTools(
           actorFor(acting),
           baseDetail(acting, input),
         )
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     rebase: {
@@ -1379,7 +1462,7 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         const { after } = try send(key, { type: "rebase" }, actorFor(acting), baseDetail(acting, input))
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     stopGoal: {
@@ -1387,7 +1470,7 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         const { after } = try send(key, { type: "stopGoal" }, actorFor(acting), baseDetail(acting, input))
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     addToGoal: {
@@ -1396,12 +1479,12 @@ const chatTools = bindTools(
         const key = input.thread as InstanceKey
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
-        const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
-        const current = try readThreadState(key)
+        const turnAttachments = try stageInlineAttachments(key, input.attachments, acting, detail, send)
+        const current = try readThreadState(key, acting)
         const text = input.note ?? input.message
         try recordUserAndAck(key, "addToGoal", current.mode, text, turnAttachments, input.clientId)
         const { after } = try send(key, { type: "addToGoal" }, actor, detail)
-        return try snapshotFor(key, after as Thread)
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     attachFile: {
@@ -1410,20 +1493,20 @@ const chatTools = bindTools(
         const key = input.thread as InstanceKey
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
-        const existing = try readDraftAttachments(key)
+        const existing = try readDraftAttachments(key, draftOwner(acting))
         const normalized = normalizeAttachment(input, existing.length)
         if (!normalized || existing.some((file) => file.id === normalized.id)) throw { kind: "Rejected" as const, event: "attachFile" }
         const { supported, kind, bytes } = classifyForEvent(input)
         const { after } = try send(key, { type: "attachFile", supported, kind, bytes }, actor, detail)
-        try writeDraftAttachments(key, [...existing, normalized])
-        return try snapshotFor(key, after as Thread)
+        try writeDraftAttachments(key, acting, [...existing, normalized])
+        return try snapshotFor(key, after as Thread, acting)
       },
     },
     clearAttachments: {
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
-        const existing = try readDraftAttachments(key)
+        const existing = try readDraftAttachments(key, draftOwner(acting))
         const expected = input.expectedIds
         const remaining = existing.filter((file) => input.keepIds?.includes(file.id))
         if ((expected && (existing.length !== expected.length || existing.some((file) => !expected.includes(file.id)))) ||
@@ -1431,9 +1514,11 @@ const chatTools = bindTools(
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
         try send(key, { type: "clearDraftAttachments" }, actor, detail)
-        for (const { kind, bytes } of remaining) try send(key, { type: "attachFile", supported: true, kind, bytes }, actor, detail)
-        try writeDraftAttachments(key, remaining)
-        return try snapshotFor(key, try readThreadState(key))
+        for (const [index, { kind, bytes }] of remaining.entries()) {
+          try send(key, { type: "attachFile", supported: true, kind, bytes }, actor, detail)
+          try writeDraftAttachments(key, acting, remaining.slice(0, index + 1))
+        }
+        return try snapshotFor(key, try readThreadState(key, acting), acting)
       },
     },
   },

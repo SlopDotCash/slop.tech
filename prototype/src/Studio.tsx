@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client"
 import brand from "../../apps/web/public/icon.svg?inline"
 import { spine } from "../../apps/web/src/routes.ts"
 import { resolveChecks, type CheckStage, type DiffFile, type ResolvedPreview } from "../../apps/web/src/screens/chat/chatFrames.ts"
-import { InspectionPanel, type InspectionTab } from "../../apps/web/src/screens/chat/InspectionPanel.tsx"
+import { InspectionPanel, type InspectionTab, type PreviewPoint, previewLocation } from "../../apps/web/src/screens/chat/InspectionPanel.tsx"
 import Guest from "../../apps/web/src/screens/guest/Guest.tsx"
 import { Orbit, Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
 import "../../apps/web/src/main.css"
@@ -20,14 +20,14 @@ interface Run {
 
 const result = { ok: "Passed", fail: "Failed", run: "Running", off: "Cancelled" } as const
 
-export function inspect(run: Run | undefined, preview: ResolvedPreview, diffFiles: DiffFile[]) {
+export function inspect(run: Run | undefined, preview: ResolvedPreview, diffFiles: DiffFile[], mark?: (label: string) => void) {
   const checks = resolveChecks(run && {
     stages: run.stages.map(([name, state, secs, log]) => ({ name, label: name, state, secs, log })),
     result: result[run.state],
     trigger: run.trigger === "merge" ? "Merge" : "Push",
     position: 0, reused: 0, billed: run.secs, shows: "NoEvidence", opened: false,
   })
-  return { checks, diffFiles, preview, isWorking: run?.state === "run" }
+  return { checks, diffFiles, preview, isWorking: run?.state === "run", onPoint: mark && ((point: PreviewPoint) => mark(previewLocation(point))) }
 }
 
 function Inspector({ data }: { data: ReturnType<typeof inspect> }) {

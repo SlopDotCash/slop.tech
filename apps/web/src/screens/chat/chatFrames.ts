@@ -121,6 +121,7 @@ export const ThreadSchema = Schema.Struct({
   failures: Schema.optional(Schema.Number),
   steers: Schema.optional(Schema.Number),
   stopped: Schema.optional(Schema.Boolean),
+  requiresFreshInstruction: Schema.optional(Schema.Boolean),
   restarted: Schema.optional(Schema.Boolean),
   paused: Schema.optional(Schema.Boolean),
   starterLeft: Schema.optional(Schema.Boolean),

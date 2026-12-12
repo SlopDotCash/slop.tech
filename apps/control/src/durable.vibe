@@ -16,6 +16,7 @@ import { attachmentReader, stageAttachments } from "./attachments.vibe"
 import { loadSigningIdentity, nativeBuilds, publicDownload } from "./native.vibe"
 import { Cells, firstFrame, sure } from "./cells.vibe"
 import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
+import { hostedReview } from "./credentials.auth.vibe"
 import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
 import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
@@ -52,6 +53,7 @@ export class PlatformCell extends Cloudflare.DurableObject<PlatformCell, Platfor
 
 export interface AuthWorkerDeps {
   readonly db: D1DatabaseLike
+  readonly routes?: D1DatabaseLike
   readonly builds?: ActiveBuilds
   readonly cells?: Pick<Cells.Shape, "command" | "read">
   readonly clock: ClockShape
@@ -368,6 +370,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     const native = nativeBuilds(env?.STORAGE, wired.inputs, workCells)
     const admitGeneration = generationAdmission(workCells)
     let active = areas.map((area) => {
+      if (area.name === "review" && isD1Like(env?.DB)) return hostedReview(env.DB, secrets.VC_ORIGIN)
       if (area.name === "swarm") return swarmWithAdmission(admitGeneration)
       if (area.name === "builds") return native
       if (area.name === "chat") return coordinator
@@ -499,7 +502,8 @@ export function controlWorker(
     }
     const builds = wired.inputs.secrets.BOAT_API_KEY?.trim()
       ? activeBuilds(db, makeBoatProviderLayer(wired.inputs.secrets, wired.inputs.endpoints)) : undefined
-    const authBundle = makeAuthBundle?.({ db, builds, cells: runtimeCells, clock: wired.clock, endpoints: wired.inputs.endpoints, secrets: wired.inputs.secrets })
+    const routes = isD1Like(workerEnv?.DISPATCH_ROUTES_DB) ? workerEnv.DISPATCH_ROUTES_DB : undefined
+    const authBundle = makeAuthBundle?.({ db, routes, builds, cells: runtimeCells, clock: wired.clock, endpoints: wired.inputs.endpoints, secrets: wired.inputs.secrets })
     const cells = authBundle?.membershipCeiling === undefined ? runtimeCells : { ...runtimeCells, membershipCeiling: authBundle.membershipCeiling }
     const resolvedCredentials = authBundle?.credentials ?? credentials
 

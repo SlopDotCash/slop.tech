@@ -1,0 +1,23 @@
+{
+  "origin": "journey \"Story: Attach files to a prompt or message\" / \"A builder can attach files of the supported kinds and send them on a thread\"",
+  "seed": 1,
+  "trace": [
+    [
+      "thr-1",
+      {
+        "type": "attachFile",
+        "supported": true,
+        "kind": "Image",
+        "bytes": 1024,
+        "by": "Person"
+      }
+    ],
+    [
+      "thr-1",
+      {
+        "type": "startThread",
+        "by": "Person"
+      }
+    ]
+  ]
+}

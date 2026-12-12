@@ -670,6 +670,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         setAside: raw.setAside === true,
         messages,
         ...(draftAttachments !== undefined ? { draftAttachments } : {}),
+        ...(metaRec?.requiresFreshInstruction === true ? { requiresFreshInstruction: true } : {}),
         ...(buildState !== undefined ? { buildState } : {}),
         ...(buildDiffFiles !== undefined ? { diffFiles: buildDiffFiles } : {}),
         ...(diff !== undefined ? { diff } : {}),

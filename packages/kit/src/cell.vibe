@@ -1,7 +1,7 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import type {
   Acting, AskId, CellDef, CellKind, CellRef, CellRuntime, Command, Frame, IdemKey, InstanceKey, Instant, JobPlan, LogPosition,
-  Policies, Principal, Reply, ServiceName, Signal, SqlValue, ToolError, Verified,
+  PersonId, Policies, Principal, Reply, ServiceName, Signal, SqlValue, ToolError, Verified,
 } from "./kit.ts"
 import { CellStore, Clock, Courier, CurrentArea, ProviderInputs } from "./services.ts"
 import type { CellStore as Store } from "./services.ts"
@@ -66,7 +66,7 @@ interface AskBody { readonly key: string; readonly tool: string; readonly digest
 
 type ToolCommand = Extract<Command, { kind: "tool" }>
 
-interface Published { readonly area: string; readonly key: InstanceKey; readonly frame: Frame }
+interface Published { readonly area: string; readonly key: InstanceKey; readonly person?: PersonId; readonly frame: Frame }
 
 interface JobPermits {
   readonly granted: Readonly<Partial<Record<Bucket, number>>>
@@ -203,10 +203,15 @@ effect function logged(r: Run, area: string, key: InstanceKey, event: unknown, b
   return seq
 }
 
-effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly type: string }, by: unknown, cause: LogPosition, detail: unknown, gated: boolean): Stepped!ToolError!Store {
+function lensFor(host: AnyHost, person?: PersonId) {
+  return person && host.lens.forPerson ? host.lens.forPerson(person) : host.lens
+}
+
+effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly type: string }, by: unknown, cause: LogPosition, detail: unknown, gated: boolean, person?: PersonId): Stepped!ToolError!Store {
   const area = host.module
   try elapse(r, host, key, r.now)
-  const before = try inArea(area, host.lens.load(key))
+  const lens = lensFor(host, person)
+  const before = try inArea(area, lens.load(key))
   if (gated && host.lease !== undefined && host.lease.gated.includes(event.type) && (try liveLease(r)) === undefined) {
     try fail({ kind: "NoLease" })
   }
@@ -219,7 +224,7 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
       : try inArea(area, prepare({ cell: r.cell.ref, key, before, accepted: after, event, detail, now: r.now as Instant }))
     if (plan.kind === "run") planned.push({ name: job.name, input: plan.input })
   }
-  try inArea(area, host.lens.write(key, after, detail))
+  try inArea(area, lens.write(key, after, detail))
   const seq = try logged(r, area, key, host.redact(event), by, cause)
   if (host.clock !== undefined) {
     try run("insert into clock (area, key, last) values (?, ?, ?) on conflict (area, key) do nothing", area, key, r.now)
@@ -510,6 +515,8 @@ effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): Reply!
   const bound = r.cell.def.tools.find((t) => t.instance.fullName === c.tool)
   if (bound === undefined) return try fail({ kind: "NotAnInput", issues: `no tool ${c.tool} in this cell` })
   const input = decodeWith(bound.input, c.input) catch effect (error) => { try fail({ kind: "NotAnInput", issues: String(error) }) }
+  const area = c.tool.split("_")[0] ?? ""
+  const receipt = hostOf(r.cell, area)?.lens.receipt
   if (asked !== undefined) {
     const [done] = try rows<{ readonly result: string }>("select result from commands where key = ?", key)
     if (done !== undefined) {
@@ -517,29 +524,30 @@ effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): Reply!
       if (Option.isNone(saved) || saved.value.digest !== asked.digest) {
         return try fail({ kind: "NotAnInput", issues: "Cannot reuse an idempotency key without matching the original input" })
       }
-      return { ...saved.value.reply, value: saved.value.reply.value }
+      const reply = { ...saved.value.reply, value: saved.value.reply.value }
+      return receipt ? receipt(reply) : reply
     }
   }
   const approval = bound.instance.stepUp === "Passkey" ? try stepUp(r, c, key, asked) : undefined
   if (approval !== undefined && approval.kind === "refused") return approval
   const store = try CellStore
-  const area = c.tool.split("_")[0] ?? ""
   const hosts = hostsOfArea(r.cell, area)
   const cause = position(r.cell, "~tool", c.idem, 0)
+  const person = c.acting.principal.kind === "person" ? c.acting.principal.person : undefined
   const first: { stepped?: Stepped } = {}
   const send = (target: InstanceKey, event: unknown, by: unknown, detail?: unknown) => Effect.provideService(effect {
     const found = try decodedBy(hosts, event)
     if (found === undefined) return try fail({ kind: "NotAnInput", issues: `${c.tool} sent an event no machine of its area takes here` })
-    const stepped = try step(r, found.host, target, found.event, by, cause, detail, true)
+    const stepped = try step(r, found.host, target, found.event, by, cause, detail, true, person)
     first.stepped ??= stepped
     return { before: stepped.before, after: stepped.after }
   }, CellStore, store)
   const read = Effect.provideService(effect {
-    return try frameOf(r.cell, area, bound.handler.at(input).key)
+    return try frameOf(r.cell, area, bound.handler.at(input).key, person)
   }, CellStore, store)
   const value = try bound.handler.run(c.acting, input, send, read, r.now as Instant)
   const reply: Reply = { kind: "done", value, before: first.stepped?.before, after: first.stepped?.after, seq: first.stepped?.seq ?? 0 }
-  if (asked !== undefined) try run("insert into commands (key, result, at) values (?, ?, ?)", key, toJson({ digest: asked.digest, reply }), r.now)
+  if (asked !== undefined) try run("insert into commands (key, result, at) values (?, ?, ?)", key, toJson({ digest: asked.digest, reply: receipt ? receipt(reply) : reply }), r.now)
   if (approval !== undefined) {
     try dropAsks(r, "id = ?", approval.ask.id)
     const passkey = c.acting.principal.kind === "person" ? c.acting.principal.passkey : undefined
@@ -858,12 +866,13 @@ effect function askedBy(key: InstanceKey) {
   return row?.by
 }
 
-effect function frameOf(cell: Cell, area: string, key: InstanceKey) {
+effect function frameOf(cell: Cell, area: string, key: InstanceKey, person?: PersonId) {
   if (area === kitArea) return try askFrame(key)
   const host = hostOf(cell, area)
   const [last] = try rows<{ readonly seq: number | null }>("select max(seq) as seq from log where area = ? and key = ?", area, key)
-  const state = host === undefined ? undefined : try inArea(area, host.lens.load(key))
-  const listed = host?.lens.rows
+  const lens = host && lensFor(host, person)
+  const state = lens === undefined ? undefined : try inArea(area, lens.load(key))
+  const listed = lens?.rows
   const frame: Frame = listed === undefined
     ? { seq: last?.seq ?? 0, state }
     : { seq: last?.seq ?? 0, state, rows: try inArea(area, listed(key)) }
@@ -916,12 +925,16 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   const lock = try Semaphore.make(1)
   const frames = try PubSub.unbounded<Published>()
   const sending = new Set<string>()
-  const watchers = new Map<string, Map<InstanceKey, number>>()
+  type Viewers = Map<PersonId | undefined, number>
+  const watchers = new Map<string, Map<InstanceKey, Viewers>>()
 
-  function follow(area: string, key: InstanceKey, by: number) {
-    const keys = watchers.get(area) ?? new Map<InstanceKey, number>()
-    const n = (keys.get(key) ?? 0) + by
-    if (n > 0) keys.set(key, n)
+  function follow(area: string, key: InstanceKey, person: PersonId | undefined, by: number) {
+    const keys = watchers.get(area) ?? new Map<InstanceKey, Viewers>()
+    const viewers = keys.get(key) ?? new Map<PersonId | undefined, number>()
+    const n = (viewers.get(person) ?? 0) + by
+    if (n > 0) viewers.set(person, n)
+    else viewers.delete(person)
+    if (viewers.size > 0) keys.set(key, viewers)
     else keys.delete(key)
     if (keys.size > 0) watchers.set(area, keys)
     else watchers.delete(area)
@@ -959,8 +972,10 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     if (Exit.isSuccess(outcome)) {
       commit(r)
       for (const { area, key } of changed(r.touched)) {
-        const frame = try inStore(frameOf(cell, area, key))
-        try PubSub.publish(frames, { area, key, frame })
+        for (const person of watchers.get(area)?.get(key)?.keys() ?? []) {
+          const frame = try inStore(frameOf(cell, area, key, person))
+          try PubSub.publish(frames, { area, key, person, frame })
+        }
       }
     }
     return outcome
@@ -1057,7 +1072,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     if (!host || !job) return try drop(row, { job: jobRef, why: "no such job here" })
     if (try settle(try clock.now, (r) => unleased(r, row, target))) return
     const permitted = permitsFor(row.id)
-    const currentState = Effect.suspend(() => inStore(inArea(target.module, host.lens.load(target.key))))
+    const currentState = Effect.suspend(() => inStore(inArea(target.module, job.readForDelivery?.(target.key) ?? host.lens.load(target.key))))
     const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey, { cell: ref, currentState, input: target.input, now: (try clock.now) as Instant, lastAttempt: row.attempts + 1 >= jobAttempts })
       |> Effect.provideService(%, Permits, permitted.permits)
       |> Effect.provideService(%, ProviderInputs, definedByArea(job) ? inputs : { secrets: {}, endpoints: inputs.endpoints })
@@ -1115,16 +1130,17 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
         if (host && due <= now) try settle(now, (r) => elapse(r, host, key, now))
       }
       const subscription = try PubSub.subscribe(frames)
+      const person = viewer.principal.kind === "person" && hostOf(cell, area)?.lens.forPerson ? viewer.principal.person : undefined
       const current = try Semaphore.withPermit(lock, effect {
         if (!(try mayRead(area, key, viewer))) return undefined
-        follow(area, key, 1)
-        return try inStore(frameOf(cell, area, key))
+        follow(area, key, person, 1)
+        return try inStore(frameOf(cell, area, key, person))
       })
       if (current === undefined) return Stream.fail({ kind: "Forbidden" as const })
       const later = Stream.fromSubscription(subscription)
-        |> Stream.filter(%, (published) => published.area === area && published.key === key)
+        |> Stream.filter(%, (published) => published.area === area && published.key === key && published.person === person)
         |> Stream.map(%, (published) => published.frame)
-      return Stream.concat(Stream.succeed(current), later) |> Stream.ensuring(%, sync(() => follow(area, key, -1)))
+      return Stream.concat(Stream.succeed(current), later) |> Stream.ensuring(%, sync(() => follow(area, key, person, -1)))
     })
   }
 

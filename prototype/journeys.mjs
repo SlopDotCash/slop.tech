@@ -269,7 +269,7 @@ const JOURNEYS = [
     await press("Simulate payment of $25.00");
     if (!await page.evaluate(() => VC.canGenerate(VC.state) && VC.wallet(VC.state).included === 500 && VC.bill(VC.state).plan === 2500)) throw new Error("the original invoice was not restored exactly once");
   }],
-  ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect }) => {
+  ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect, page, open, route, has, wait }) => {
     at("pair a computer for one thread"); await thread("t1"); await tap('[data-act="menu"][data-id="thread-t1"]'); await tap('[data-act="thread-computer"]');
     await press("Refresh", dialog()); await fill("#thread-pair-code", "ae721-db894"); await press("Approve pairing", dialog());
     at("forget the paired computer"); await press("Disconnect computer", dialog()); await press("Confirm disconnect", dialog()); await press("Close", dialog());
@@ -279,17 +279,68 @@ const JOURNEYS = [
     at("see what moves"); await tap('.chat-foot .strip [data-act="handoff-ask"]'); await see("Uncommitted changes", "A note of where it stopped", "The login stays on MacBook Pro");
     at("continue in the cloud"); await press("Continue", dialog()); await toast("Continuing on Claude work seat"); await see("Claude Code · Your cloud box");
     at("reply from the phone"); await demo("phone"); await fill("#phone-input", "Show the berth length too"); await press("Send", dialog()); await see("Show the berth length too", "On it.");
+    at("leave an unsent file and message in the berth thread");
+    const berth = "Only the berth view needs these dimensions";
+    const report = "Move the totals here";
+    const files = ".composer-attachments .att-chip";
+    await fill("#chat-input", berth);
+    await page.locator("#chat-input-files").setInputFiles({ name: "berths.txt", mimeType: "text/plain", buffer: Buffer.from("16m") });
+    await expect(files);
+    at("mark a spot in the daily report preview");
+    const markReport = async () => {
+      await open("build/t4");
+      await page.getByRole("tab", { name: "Preview" }).click();
+      await press("Mark a spot");
+      await tap('[aria-label="Place a mark on the preview"]', [0.25, 0.4]);
+      await route("chat/t4");
+      await expect('[data-act="remove-mark"]');
+    };
+    await markReport();
+    if (await page.locator("#chat-input").inputValue() || await has(files)) throw new Error("berth draft carried into the report");
+    await fill("#chat-input", report);
+    await press("Remove mark");
+    if ((await page.locator("#chat-input").inputValue()) !== report) throw new Error("removing the mark lost the report draft");
+    await markReport();
+    at("return to the unsent berth draft");
+    await thread("t1");
+    if ((await page.locator("#chat-input").inputValue()) !== berth || await has('[data-act="remove-mark"]')) throw new Error("the berth draft was lost or gained a mark");
+    await expect('.composer-attachments [title="berths.txt"]');
+    await demo("phone");
+    await expect('.dialog .composer-attachments [title="berths.txt"]');
+    await press("Close", dialog());
+    at("send only the marked report change from the phone after a build slot opens");
+    await wait(90);
+    await thread("t4");
+    await demo("phone");
+    if ((await page.locator("#phone-input").inputValue()) !== report || await has(".dialog " + files)) throw new Error("wrong draft in Phone");
+    await press("Send", dialog());
+    const sent = page.locator(".chat-msgs .msg.me").filter({ hasText: report });
+    if ((await sent.count()) !== 1) throw new Error(`report wasn't sent once: ${await page.locator("#toasts").innerText()}`);
+    if (!/25%.*40%/s.test(await sent.innerText()) || await sent.locator(".msg-attachments").count() || await has('[data-act="remove-mark"]')) throw new Error("sent message did not carry just the marked point and direction");
+    at("the client review cannot expose a builder's phone draft");
+    await thread("t1");
+    await open("review");
+    await demo("phone");
+    if (await has("#phone-input") || await has(".dialog " + files)) throw new Error("private draft visible in client review");
   }],
   ["Client review", "design", async ({ at, press, toast, see, tap, fill, wait, open, demo, route, expect, visible, page }) => {
     at("copy the client link"); await press("Copy link"); await toast("Copied");
     at("the client opens v4"); await open("review"); await see("v4", "Approve v4");
     at("the client pins a comment"); await tap(".review-drop", [0.25, 0.38]); await fill("#review-new", "Show the tide time beside each arrival"); if (await visible("#review-name").count()) await fill("#review-name", "Ines Ortega"); await press("Post"); await toast("Comment 4 posted");
     at("and leaves an email"); await fill("#review-email input, input#review-email", "ines@portofastoria.example"); await page.locator('form[data-submit="review-email"]').evaluate((f) => f.requestSubmit()); await toast("ines@portofastoria.example");
+    at("stop and restart version emails"); await press("Stop emailing me"); await press("Email me new versions"); await fill("input#review-email", "ines@portofastoria.example"); await press("Save");
     at("the builder selects the pin"); await demo("builder"); await route("design"); await tap('[data-act="design-pin"][data-n="4"]');
     at("the builder sends it to an agent"); await press("Send to an agent"); await toast("Sent to an agent");
     at("the agent's fix is merged"); await wait(60); await press("Merge"); await wait(2); await see("v5");
     at("the client sees what changed"); await open("review"); await expect(".review-since", "no New since your last visit"); await see("New since your last visit", "v5");
     at("and approves"); await press("Approve v5"); await toast("Approved v5"); await see("You approved v5");
+    at("open the example email without changing anything"); await press("Stop version emails");
+    const stop = await page.evaluate(() => location.hash.slice(1));
+    await open("review"); await see("Version emails on", "You approved v5");
+    at("the builder closes the review"); await demo("builder"); await tap("#design-share"); await open("review"); await see("This link has ended");
+    at("the email still lets the client unsubscribe"); await open(stop); await press("Stop emailing me"); await see("Version emails stopped");
+    at("old mail cannot stop a later subscription"); await open("design"); await tap("#design-share"); await open("review"); await see("You approved v5"); await press("Email me new versions"); await fill("input#review-email", "ines@portofastoria.example"); await press("Save");
+    await open(stop); await press("Stop emailing me"); await open("review"); await see("Version emails on", "You approved v5");
   }],
   ["A limit hits", "agents", async ({ at, press, toast, see, tap, fill, demo, expect, project, page, has, dialog }) => {
     at("the 5-hour window fills"); await demo("limit"); await toast("ChatGPT Pro");

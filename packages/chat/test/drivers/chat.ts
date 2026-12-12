@@ -114,24 +114,28 @@ function sampleFileFor(supported: boolean, kind: AttachmentKind): { readonly nam
   }
 }
 
-function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly tool: string; readonly input: unknown } | undefined {
+async function toolFor(run: Run, key: string, event: Event, by: unknown) {
   if (by !== "Person") return undefined;
   const base = { org: run.org, project: run.project, thread: key };
+  const turn = async (tool: string) => ({
+    tool,
+    input: { ...base, attachments: (await readThread(run, key)).draftAttachments },
+  });
   switch (event.type) {
     case "setMode": return { tool: "chat_setMode", input: { ...base, mode: event.m } };
-    case "startThread": return { tool: "chat_startThread", input: base };
-    case "steer": return { tool: "chat_steer", input: base };
+    case "startThread": return turn("chat_startThread");
+    case "steer": return turn("chat_steer");
     case "discard": return { tool: "chat_discard", input: base };
     case "stopAgent": return { tool: "chat_stopAgent", input: base };
     case "stopSubagent": return { tool: "chat_stopSubagent", input: base };
     case "stopCommand": return { tool: "chat_stopCommand", input: base };
-    case "answer": return { tool: "chat_answer", input: base };
+    case "answer": return turn("chat_answer");
     case "continueThread": return { tool: "chat_continueThread", input: base };
     case "setAutoMerge": return { tool: "chat_setAutoMerge", input: { ...base, allowed: event.allowed } };
     case "requestMerge": return { tool: event.readyOnly ? "chat_mergeReady" : "chat_mergeThread", input: base };
     case "rebase": return { tool: "chat_rebase", input: base };
     case "stopGoal": return { tool: "chat_stopGoal", input: base };
-    case "addToGoal": return { tool: "chat_addToGoal", input: base };
+    case "addToGoal": return turn("chat_addToGoal");
     case "attachFile": {
       const sample = sampleFileFor(event.supported, event.kind);
       return { tool: "chat_attachFile", input: { ...base, ...sample, bytes: event.bytes } };
@@ -162,7 +166,7 @@ function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly t
   }
 }
 
-async function readState(run: Run, key: string): Promise<Thread> {
+async function readThread(run: Run, key: string): Promise<ThreadSnapshot> {
   const { runtime } = await cellFor(run, key);
   run.seq += 1;
   const reply = await Effect.runPromise(
@@ -175,12 +179,12 @@ async function readState(run: Run, key: string): Promise<Thread> {
     }),
   );
   if (reply.kind !== "done") throw new Error("chat_readThread failed");
-  return (reply.value as ThreadSnapshot).state;
+  return reply.value as ThreadSnapshot;
 }
 
 async function dispatchEvent(run: Run, key: string, event: Event, by: unknown): Promise<"accepted" | "refused"> {
   const live = await cellFor(run, key);
-  const mapped = toolFor(run, key, event, by);
+  const mapped = await toolFor(run, key, event, by);
   if (mapped !== undefined) {
     run.seq += 1;
     const reply = await Effect.runPromise(
@@ -194,7 +198,7 @@ async function dispatchEvent(run: Run, key: string, event: Event, by: unknown): 
     );
     return reply.kind === "done" ? "accepted" : "refused";
   }
-  const before = await readState(run, key);
+  const before = (await readThread(run, key)).state;
   const applied = await Effect.runPromise(
     Effect.result(chatHost.apply(before, event, by)),
   );
@@ -230,7 +234,7 @@ export const driver: Driver<Thread> = {
     return dispatchEvent(activeRun(), key, decoded.success as Event, by);
   },
   async observe(key) {
-    return readState(activeRun(), key);
+    return (await readThread(activeRun(), key)).state;
   },
 };
 

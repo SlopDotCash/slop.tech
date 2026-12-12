@@ -8,7 +8,7 @@ import { CommentThreads, PrototypeViewer } from "../design/Prototype.tsx"
 import { useLive } from "../../live.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
-import { callTool } from "../../transport.vibe"
+import { callTool, stopReviewEmails } from "../../transport.vibe"
 
 const Verdict = Schema.Literals(["approved", "changes"])
 
@@ -18,7 +18,7 @@ const ReviewOpenSchema = Schema.Struct({
   comments: Schema.Array(ReviewComment),
   posted: Schema.optional(Schema.Int),
   since: Schema.optional(Schema.Struct({ versions: Schema.Array(Schema.Number), fixed: Schema.Array(Schema.Number) })),
-  me: Schema.optional(Schema.Struct({ name: Schema.String, verdict: Schema.optional(Verdict) })),
+  me: Schema.optional(Schema.Struct({ name: Schema.String, subscribed: Schema.Boolean, verdict: Schema.optional(Verdict) })),
 })
 
 type ReviewOpen = Schema.Schema.Type<typeof ReviewOpenSchema>
@@ -78,6 +78,59 @@ function Identify({ busy, onIdentify }: IdentifyProps) {
   )
 }
 
+function EmailPreference({ subscribed, busy, onSave, onStop }: {
+  readonly subscribed: boolean
+  readonly busy: boolean
+  readonly onSave: (email: string) => void
+  readonly onStop: () => void
+}) {
+  const [editing, setEditing] = useState(false)
+  if (subscribed) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        Version emails on
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onStop}>Stop emailing me</Button>
+      </div>
+    )
+  }
+  if (!editing) return <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(true)}>Email me new versions</Button>
+  return (
+    <form className="flex flex-col gap-2" onSubmit={(event) => {
+      event.preventDefault()
+      const email = new FormData(event.currentTarget).get("email")
+      if (!busy && typeof email === "string" && email.trim()) onSave(email.trim())
+    }}>
+      <Label htmlFor="review-email">Email me new versions</Label>
+      <Input id="review-email" name="email" type="email" required autoComplete="email" disabled={busy} />
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
+        <Button type="submit" size="sm" disabled={busy}>Save email</Button>
+      </div>
+    </form>
+  )
+}
+
+export function StopReviewEmails({ runtime, hash }: { readonly runtime: AppRuntime; readonly hash: string }) {
+  const [request, setRequest] = useState<{ readonly hash: string; readonly status: "pending" | "stopped" | "failed" }>()
+  const status = request?.hash === hash ? request.status : undefined
+  const token = hash.slice(1)
+  if (!/^[a-f0-9]{64}$/.test(token)) return <h1>This email link is incomplete. Open the link in your latest version email.</h1>
+  if (status === "stopped") return <h1 role="status">Version emails stopped</h1>
+  const confirm = async () => {
+    setRequest({ hash, status: "pending" })
+    const result = await attempt(runtime, stopReviewEmails(token))
+    setRequest((current) => current?.hash === hash ? { hash, status: result.kind === "ok" ? "stopped" : "failed" } : current)
+  }
+  return (
+    <Card className="mx-auto w-full max-w-sm gap-3 p-5">
+      <h1 className="text-lg font-semibold">Stop version emails?</h1>
+      <p className="text-sm text-muted-foreground">This stops new version emails for one review. Your comments and verdict will stay.</p>
+      {status === "failed" ? <Alert variant="destructive">Could not confirm the change. Try again or use the link from your latest email.</Alert> : null}
+      <Button disabled={status === "pending"} onClick={() => void confirm()}>Stop emailing me</Button>
+    </Card>
+  )
+}
+
 function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppRuntime; readonly link: string; readonly review: ReviewOpen }) {
   const [review, setReview] = useState(initial)
   const versions = [...review.versions].sort((a, b) => b.n - a.n)
@@ -103,13 +156,13 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
   const comments = review.comments.filter((c) => c.v <= version.n)
   const nextN = Math.max(0, ...comments.map((c) => c.n)) + 1
 
-  const send = async (tool: string, input: Record<string, unknown>, ok: string) => {
+  const send = async (tool: string, input: Record<string, unknown>, ok: string, subscribed?: boolean) => {
     setBusy(true)
     const outcome = await attempt(runtime, callTool(tool, { link, ...input }))
     setBusy(false)
     const result = outcome.kind === "ok" && outcome.value.kind === "done"
       ? Option.getOrUndefined(Schema.decodeUnknownOption(ReviewOpenSchema)(outcome.value.value)) : undefined
-    if (!result) {
+    if (!result?.me || (subscribed !== undefined && result.me.subscribed !== subscribed)) {
       setNotice({ tone: "destructive", text: "That did not go through. Reopen the link to check whether it is still available." })
       return undefined
     }
@@ -164,7 +217,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
           {!me ? (
             <Identify
               busy={busy}
-              onIdentify={(name, email) => void send("review_joinReview", { name, email: email || undefined }, `Thanks, ${name}`)}
+              onIdentify={(name, email) => void send("review_joinReview", { name, email: email || undefined }, `Thanks, ${name}`, !!email)}
             />
           ) : version.n === newest.n ? (
             <form
@@ -191,6 +244,15 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
                 <Button type="submit" size="sm" disabled={busy || pinning}>Post</Button>
               </div>
             </form>
+          ) : null}
+          {me ? (
+            <EmailPreference
+              key={String(me.subscribed)}
+              subscribed={me.subscribed}
+              busy={busy}
+              onSave={(email) => void send("review_addEmail", { email }, "Version emails enabled", true)}
+              onStop={() => void send("review_stopEmail", {}, "Version emails stopped", false)}
+            />
           ) : null}
           <CommentThreads
             comments={comments}

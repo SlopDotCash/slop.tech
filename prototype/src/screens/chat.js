@@ -962,6 +962,14 @@
 @media (max-width: 52rem) { .build-work { grid-template-columns: minmax(0, 1fr); } }
 `);
 
+  VC.chatDraft = (s, id = viewing(s) || "root") => {
+    const key = encodeURIComponent(JSON.stringify([s.me.email, s.org.slug, VC.project().id, id])).replaceAll(".", "%2E");
+    const draft = s.ui.chatDrafts[key] ||= { text: "", attachments: [], error: "" };
+    const path = `ui.chatDrafts.${key}`;
+    const fields = { model: path + ".text", attachments: path + ".attachments", attachmentError: path + ".error" };
+    const spot = draft.mark ? `<div class="row wrap small"><span>${esc(draft.mark.label)}</span>${ui.btn("Remove mark", "remove-mark", { kind: "plain" })}</div>` : "";
+    return { key, id, draft, fields, spot };
+  };
   const buildRun = (s) => {
     const choice = VC.route().params.run;
     const chosen = s.runs.find((r) => r.id === choice);
@@ -1016,7 +1024,11 @@
     const preview = latest && env?.state === "ok" && run.state === "ok" && VC.may("preview") && s.design.versions.length
       ? { state: "Live", displayUrl: env.url, url: view.preview(VC.mock(s, s.design.versions[0].n)) }
       : { state: run.state === "run" ? "Building" : run.state === "fail" ? "Failed" : "None" };
-    view.inspection = Studio.inspect({ ...run, stages }, preview, files);
+    const mark = t && ready(s).includes(t) && VC.may("build") && preview.state === "Live" ? (label) => {
+      VC.chatDraft(s, t.id).draft.mark = { run: run.id, label };
+      VC.go(`chat/${t.id}`);
+    } : undefined;
+    view.inspection = Studio.inspect({ ...run, stages }, preview, files, mark);
   });
 
   VC.screen("chat", {
@@ -1036,15 +1048,17 @@
       const msgs = chat(s).messages[t ? t.id : "root"] || [];
       const pinned = VC.may("build") || VC.project().capPaused ? strip(s, t, tab) : "";
       const primary = !tab && !/class="btn primary/.test(pinned) && !(!t && goalOpen(chat(s)) && ready(s).length >= 2 && !s.repo.mirror.on && !VC.project().capPaused);
-      const composer = !VC.may("build") ? `<p class="chat-read">${ui.readOnly()}</p>` : t && t.state === "done" ? `<p class="chat-read">${merged(t) ? "Merged" : "Closed"}</p>` : (!t && !mine(s).length) || (t && (VC.project().capPaused || t.left || theirs(s, t))) ? "" : ui.composer(t
-        ? { id: "chat-input", model: "ui.draft", attachments: "ui.draftAttachments", attachmentError: "ui.draftAttachmentError", placeholder: "Message this thread", verb: "Send", icon: "send", submit: "send", primary }
-        : { id: "chat-input", model: "ui.draft", attachments: "ui.draftAttachments", attachmentError: "ui.draftAttachmentError", placeholder: "Say what to build", verb: "Send", icon: "send", submit: "send", mode: "ui.buildMode", primary });
+      const { fields, spot } = VC.chatDraft(s);
+      const composer = !VC.may("build") ? `<p class="chat-read">${ui.readOnly()}</p>` : t && t.state === "done" ? `<p class="chat-read">${merged(t) ? "Merged" : "Closed"}</p>` : (!t && !mine(s).length) || (t && (VC.project().capPaused || t.left || theirs(s, t))) ? "" : ui.composer({
+        ...fields, id: "chat-input", placeholder: t ? "Message this thread" : "Say what to build",
+        verb: "Send", icon: "send", submit: "send", mode: t ? undefined : "ui.buildMode", primary,
+      });
       return `<div class="chat-grid${at ? "" : " show-list"}${tab ? " paneled" : ""}">
         <div class="chat-list">${list(s, at || "root")}</div>
         <section class="chat-main" aria-label="${t ? esc(t.title) : "Project chat"}">
           <div class="chat-head${t || chat(s).goal ? "" : " bare"}">${t ? threadHead(s, t) : goalHead(s)}</div>
           <div class="chat-msgs" data-stick-bottom="${esc(`${VC.project().id}/${at}`)}">${msgs.map((m, i) => message(s, m, t, i)).join("")}${t ? extras(s, t) : ""}</div>
-          <div class="chat-foot">${pinned}${ui.generation(s)}${composer}</div>
+          <div class="chat-foot">${pinned}${ui.generation(s)}${spot}${composer}</div>
         </section>
         ${tab ? panel(s, t, tab) : ""}
       </div>`;
@@ -1081,29 +1095,31 @@
     } else say(c, t.id, "On it.");
     return true;
   };
+  VC.on("remove-mark", () => { delete VC.chatDraft(VC.state).draft.mark; });
   VC.on("send", () => {
     const s = VC.state;
     const c = chat(s);
-    const text = s.ui.draft.trim();
-    const attachments = [...(s.ui.draftAttachments || [])];
+    const { key, id, draft } = VC.chatDraft(s);
+    const text = draft.text.trim();
+    const { mark, attachments } = draft;
     if (!text && !attachments.length) return;
     if (/^\/(goal|swarm)$/.test(text)) { VC.toast("Say what to build"); return; }
-    const id = viewing(s) || "root";
     const plan = id === "root" && s.ui.buildMode === "plan";
     if (VC.project().capPaused && !plan) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }
     if (id === "root" && !plan && !chosen(s, order(s)).length) { VC.toast("Connect your agent first"); return; }
     s.ui.dialog = null;
     if (id !== "root") {
-      if (steer(s, c, VC.project(), thread(s, id), text, attachments)) {
-        s.ui.draft = "";
-        s.ui.draftAttachments = [];
-        s.ui.draftAttachmentError = "";
+      const t = thread(s, id);
+      if (mark && (runOf(s, t)?.id !== mark.run || !ready(s).includes(t))) {
+        VC.toast("The preview changed. Remove the mark or choose a new spot.");
+        return;
+      }
+      if (steer(s, c, VC.project(), t, mark ? `${mark.label}\n${text}` : text, attachments)) {
+        delete s.ui.chatDrafts[key];
       }
       return;
     }
-    s.ui.draft = "";
-    s.ui.draftAttachments = [];
-    s.ui.draftAttachmentError = "";
+    delete s.ui.chatDrafts[key];
     say(c, id, { from: "me", text, ...(attachments.length ? { attachments } : {}) });
     const promptForWork = text || attachments.map((a) => a.name).join(", ");
     if (VC.pendingPlan(s) && c.prd.length) {

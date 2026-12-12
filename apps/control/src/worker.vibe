@@ -16,7 +16,7 @@ import { Credentials, MisnamedNeeds, ReviewLinks, StaffAudit, acting, edgeViewer
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, suspensionOf, type ListSubscription } from "./lists.vibe"
-import { reviewRequest } from "./review.web.vibe"
+import { reviewRequest, stopReviewEmail } from "./review.web.vibe"
 import { downloadArchive, projectOf, acceptGitHubMerge, sourceHistory, sourceTool } from "./source.vibe"
 import { WalletStatus, interactiveWork, wholeOrg, workspaceAccess } from "./policies.vibe"
 
@@ -609,6 +609,19 @@ effect function listTools(edge: Edge) {
   return json({ tools: try manifest(listed(edge.tools)) })
 }
 
+effect function stopReviewerNotices(edge: Edge) {
+  const origin = originOf(edge.url)
+  const headers = { "cache-control": "private, no-store" }
+  if (edge.request.headers.origin !== origin || (origin !== "https://slop.tech" && origin !== "https://staging.slop.tech")) {
+    return json({}, 403, headers)
+  }
+  const db = Option.getOrUndefined(try Effect.serviceOption(ReviewLinks))?.publications?.control
+  if (!db) return json({}, 503, headers)
+  const result = try Effect.exit(stopReviewEmail(db, try body(edge)))
+  const status = Exit.isSuccess(result) ? result.value : 503
+  return json(status === 200 ? { stopped: true } : {}, status, headers)
+}
+
 effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
   const evidence = try signedIn(edge)
   const header = edge.request.headers["idempotency-key"] ?? try sure(() => ids.make("IdemKey"))
@@ -917,6 +930,7 @@ export const routes: ReadonlyArray<Route> = [
   { method: "POST", under: "api", path: /^\/v1\/tools\/([^/]+)$/, answer: (edge, matched) => runTool(edge, matched) },
   { method: "GET", under: "api", path: /^\/v1\/lists\/([^/]+)$/, answer: (edge, matched) => listReadModel(edge, matched) },
   { method: "GET", under: "api", path: /^\/v1\/generation$/, answer: (edge) => generationAccess(edge) },
+  { method: "POST", under: "api", path: /^\/v1\/review\/stop-email$/, answer: (edge) => stopReviewerNotices(edge) },
   { method: "GET", under: "api", path: /^\/v1\/git\/archive$/, answer: (edge) => sourceRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/history$/, answer: (edge) => sourceRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/repo-token$/, answer: (edge) => gitRepoTokenRoute(edge) },

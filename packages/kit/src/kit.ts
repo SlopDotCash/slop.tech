@@ -147,6 +147,8 @@ export const cellSchema: typeof schema = schema
 
 export interface Lens<S, Proof, Detail> {
   readonly sharedKey?: InstanceKey
+  /** @throws {never} */ readonly forPerson?: (person: PersonId) => Pick<Lens<S, Proof, Detail>, "load" | "write" | "rows">
+  /** @throws {never} */ readonly receipt?: (reply: Extract<Reply, { kind: "done" }>) => Extract<Reply, { kind: "done" }>
   readonly load: (key: InstanceKey) => Effect.Effect<S, never, CellStore>
   readonly write: (key: InstanceKey, accepted: Proof, detail: Detail) => Effect.Effect<void, never, CellStore>
   readonly rows?: (key: InstanceKey) => Effect.Effect<ReadonlyArray<unknown>, never, CellStore>
@@ -315,6 +317,7 @@ export interface Job<Ev, Proof, R = never> {
   readonly name: string
   /** @throws {never} */ readonly when: (accepted: Proof, event: Ev) => boolean
   readonly prepare?: (context: JobPreparation<Ev, Proof>) => Effect.Effect<JobPlan, ToolError, CellStore>
+  readonly readForDelivery?: (key: InstanceKey) => Effect.Effect<unknown, never, CellStore>
   readonly perform: (key: InstanceKey, accepted: Proof, idem: IdemKey, context: JobContext) => Effect.Effect<JobOutcome<Ev>, { readonly retryable: boolean }, R>
   readonly complete?: (key: InstanceKey, input: unknown, result: unknown, now: Instant) => Effect.Effect<JobCompletion<Ev>, never, CellStore>
 }

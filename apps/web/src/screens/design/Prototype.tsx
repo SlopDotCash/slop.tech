@@ -2,6 +2,7 @@
 import { Badge, Button, Card, Input } from "@repo/ui"
 import { useState } from "react"
 import { PreviewFrame } from "../PreviewFrame.tsx"
+import { PreviewPicker } from "../PreviewPicker.tsx"
 import { type CommentRow, commentVariant, type VersionRow } from "./frames.ts"
 
 interface CommentSelection {
@@ -22,16 +23,7 @@ export function PrototypeViewer({ version, comments, selected, onSelect, onPin }
     <div className="relative isolate aspect-video w-full shrink-0 self-start overflow-hidden rounded-lg border border-border bg-muted">
       <PreviewFrame title={`Prototype version ${version.n}`} url={version.url} className="absolute inset-0 size-full border-0 bg-background" />
       {onPin ? (
-        <button
-          type="button"
-          className="absolute inset-0 z-30 cursor-crosshair"
-          aria-label="Place a comment pin on the preview"
-          onClick={(event) => {
-            const bounds = event.currentTarget.getBoundingClientRect()
-            const percent = (n: number, d: number) => d > 0 ? Math.max(0, Math.min(100, Math.round(n * 100 / d))) : 50
-            onPin(event.detail ? { x: percent(event.clientX - bounds.left, bounds.width), y: percent(event.clientY - bounds.top, bounds.height) } : { x: 50, y: 50 })
-          }}
-        />
+        <PreviewPicker label="Place a comment pin on the preview" onPick={({ x, y }) => onPin({ x, y })} />
       ) : null}
       {comments.map((c) => (
         <button

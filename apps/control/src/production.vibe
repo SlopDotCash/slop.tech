@@ -16,7 +16,7 @@ function staffAllowlistFrom(raw: string | undefined): ReadonlySet<string> {
 }
 
 export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
-  const reviewLinks = d1ReviewLinks(deps.db)
+  const reviewLinks = d1ReviewLinks(deps.db, deps.routes)
   const staffAudit = d1StaffAudit(deps.db)
   const passkeyStepUps = d1PasskeyStepUps(deps.db)
   const builds = deps.builds

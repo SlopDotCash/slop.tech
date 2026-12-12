@@ -258,6 +258,7 @@ async function startRealShapeServer() {
             { id: `t-ack-${prevTurns.length + 2}`, role: "assistant", kind: "ack", text: "Updating the todo app with due dates and dark mode.", createdAt: Date.now() },
           ],
         }])
+        if (input.expectedSha) return res.destroy()
         return writeJson(req, res, 200, { kind: "done", value: { ok: true }, seq: ++seq })
       }
 
@@ -585,14 +586,38 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
 
   const composer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"), { timeout: 4000 })
   setInput(composer, "add due dates and dark mode")
+  const mark = async () => {
+    await clickButton("Mark a spot")
+    const picker = document.querySelector<HTMLButtonElement>('button[aria-label="Place a mark on the preview"]') ?? assert.fail("No mark picker")
+    picker.getBoundingClientRect = () => new DOMRect(0, 0, 768, 460)
+    act(() => picker.click())
+  }
+  await clickButton("Tablet")
+  await mark()
+  assert.strictEqual(composer.value, "add due dates and dark mode")
+  assert.isFalse(srv.toolCalls.some((c) => c.tool === "chat_steer" || c.tool === "review_share" || c.tool === "review_comment"))
+  act(() => hosting("Lapsed"))
+  await page.shows("This preview has expired.")
+  act(() => composer.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })))
+  await clickButton("Remove mark")
+  assert.strictEqual(composer.value, "add due dates and dark mode")
+  assert.isFalse(srv.toolCalls.some((c) => c.tool === "chat_steer"))
+  act(() => hosting("Live"))
+  await mark()
+  const marked = "Tablet preview (768 × 460) · 50% from the left, 50% from the top\nadd due dates and dark mode"
   await clickButton("Send")
-  await vi.waitFor(() => assert.isTrue(srv.toolCalls.some((c) => c.tool === "chat_steer")))
+  await vi.waitFor(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_steer").map(({ input }) =>
+    [input.project, input.thread, input.expectedSha, input.note]), [[projectId, threadId, sha, marked]]))
   await page.shows("Updating the todo app with due dates and dark mode.")
   await vi.waitFor(() => assert.isFalse(new URLSearchParams(window.location.search).has("revision")))
+  await vi.waitFor(() => {
+    assert.strictEqual(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]')?.value, "")
+    assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Remove mark"))
+  })
   assert.isTrue(window.location.pathname.endsWith("/design"))
   noPreview()
 
-  const userBubbles = [...document.querySelectorAll("p")].filter((el) => el.textContent === "add due dates and dark mode")
+  const userBubbles = [...document.querySelectorAll("p")].filter((el) => el.textContent === marked)
   assert.strictEqual(userBubbles.length, 1)
 
   const next = "d".repeat(40)
@@ -607,7 +632,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
       title: "Simple todo app",
       turns: [
         { id: "t-user-1", role: "user", kind: "message", mode: "Build", text: "a simple todo app", createdAt: 1 },
-        { id: "t-user-2", role: "user", kind: "message", mode: "Build", text: "add due dates and dark mode", createdAt: 4 },
+        { id: "t-user-2", clientId: srv.toolCalls.find((c) => c.tool === "chat_steer")?.input.clientId, role: "user", kind: "message", mode: "Build", text: marked, createdAt: 4 },
         { id: "t-sum-2", role: "assistant", kind: "summary", text: "Added due dates and dark mode toggle.", previewUrl, createdAt: 5 },
       ],
       draftAttachments: [],
@@ -644,6 +669,19 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await page.shows("Build complete")
   await page.shows("All 10 stages passed")
   await page.shows("Mark a task complete.")
+  await clickButton("Preview")
+  await clickButton("Tablet")
+  await mark()
+  await vi.waitFor(() => {
+    assert.isTrue(window.location.pathname.endsWith("/design"))
+    assert.strictEqual(new URLSearchParams(window.location.search).get("revision"), next)
+    assert.isNotNull(document.querySelector('[aria-label="Marked spot"]'))
+    assert.strictEqual(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]')?.value, "")
+  })
+  await clickButton("Remove mark")
+  assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_steer").length, 1)
+  visit("Build")
+  await page.shows("Build complete")
   const reviewUndo = async (branch: string) => {
     await clickButton("Undo this change")
     await page.shows("Undo in a new thread")
@@ -839,6 +877,12 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await page.shows("The previous build attempt stopped and needs a retry.")
   await clickButton("Retry build")
   await vi.waitFor(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 2))
+  act(() => srv.publish(chatSub, {
+    ...waitingPlan, mode: "Build", need: "Retry", checksFailed: true,
+  }, [{ kind: "chat_meta", title: "Todo Pro", requiresFreshInstruction: true, turns: [], draftAttachments: [],
+    buildState: { phase: "failed", error: "The checked version moved in Git.", steps: [] } }]))
+  await page.shows("The checked version moved in Git.")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => /^Retry( build)?$/.test(button.textContent.trim())))
   const requirements = "## Assignments\n### Share a task\nOnly an assignee can edit a shared task."
   act(() => srv.publish(chatSub, {
     stage: "Waiting", need: "Question", mode: "Plan", agents: 0, subagents: 0, commands: 0, failures: 0, steers: 1, merged: false,
