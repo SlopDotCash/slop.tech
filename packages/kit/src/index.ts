@@ -1,4 +1,5 @@
 export * from "./kit.ts";
+export { CurrentArea } from "./services.ts";
 export { ReviewComment } from "./review.ts";
 export { fingerprint, randomKey } from "./store.ts";
 export { NativeReceiptStatus, NativeTrack } from "./native.ts";

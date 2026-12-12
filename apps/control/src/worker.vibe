@@ -5,9 +5,9 @@
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
 // spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"
 import { parseProject } from "@vc/projects"
-import { mayReviewApproval, parseAsk } from "@vc/approvals"
+import { mayReviewApproval, parseAsk, type Ask } from "@vc/approvals"
 import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer, stripePlanMode } from "@vc/billing"
-import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, parseCellName, publicGitHubRepo, suspensionActivity } from "@vc/kit"
+import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, parseCellName, publicGitHubRepo, suspensionActivity } from "@vc/kit"
 import { marginOf, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
@@ -203,6 +203,28 @@ const mayAccessApprovalKey = (key: string, viewer: Acting) =>
 function visibleApproval(viewer: Acting, raw: unknown) {
   const ask = parseAsk(raw)
   return ask && mayReviewApproval(viewer, ask) ? ask : undefined
+}
+
+// spec/approvals/index.md, "Slop withdraws a pending workspace cap increase when its builder loses access"
+effect function currentApproval(cell: CellRef, key: InstanceKey, ask: Ask) {
+  if (cell.kind !== "org" || ask.change !== "CapRaise" || ask.status !== "Pending") return ask
+  const cells = try Cells
+  if (!cells.membershipCeiling) return ask
+  const result = try cells.command(cell, {
+    kind: "tool", tool: "approvals_readPending", acting: edgeViewer, input: { org: cell.org, key }, idem: "requester" as IdemKey,
+  })
+  if (result.kind !== "done" || !isRecord(result.value)) return undefined
+  const current = parseAsk(result.value.state)
+  if (current?.status !== "Pending") return current
+  const owner = Option.getOrUndefined(Schema.decodeUnknownOption(BuildOwnerSchema)(result.value.owner))
+  if (!owner) return undefined
+  const member = try cells.membershipCeiling(cell.org, owner.person as PersonId)
+  if (member.kind === "member" && member.tenure === owner.tenure) return current
+  if (member.kind !== "member" && !(member.kind === "removed" && member.confirmed)) return undefined
+  const id = `withdrawCap/${key}`
+  const expired = try cells.command(cell, { kind: "outside", type: "approvals.withdrawCap", key, id, receipt: id, body: owner })
+  if (expired.kind !== "ack") return undefined
+  return parseAsk((try cells.read(cell, "approvals", key, edgeViewer))?.state)
 }
 
 function actorLabelOf(actingViewer: Acting): string {
@@ -458,10 +480,18 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if (name.startsWith("approvals_") && !mayAccessApprovalKey(at.key, who.value)) {
     return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Own approval preferences" }) }
   }
+  if (keyedAsk && name === "approvals_requestApproval" && isRecord(input.value) && input.value.change === "CapRaise" &&
+      !who.value.owner && (try Cells).membershipCeiling) {
+    return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Build" }) }
+  }
   if (keyedAsk && name !== "approvals_requestApproval") {
     const frame = try (try Cells).read(at.cell, "approvals", at.key, who.value)
-    const ask = visibleApproval(who.value, frame?.state)
-    if (!ask) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Approval" }) }
+    const visible = visibleApproval(who.value, frame?.state)
+    if (!visible) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Approval" }) }
+    const ask = try currentApproval(at.cell, at.key, visible)
+    if (!ask || (visible.status === "Pending" && ask.status === "Expired" && name !== "approvals_readPending")) {
+      return { status: 409, reply: refused({ kind: "Rejected", event: "approval" }) }
+    }
     if (name === "approvals_presentPasskey" && ((ask.status !== "Pending" && ask.status !== "Approved") ||
         !isRecord(input.value) || input.value.approve !== true ||
         input.value.origin !== undefined || input.value.change !== ask.change || input.value.cents !== ask.cents)) {
@@ -766,7 +796,8 @@ effect function watcher(edge: Edge, evidence: Evidence, { cell, area, key }: Cel
     if (!mayAccessApprovalKey(key, who.value)) return undefined
     if (ids.parse("AskId", key)) {
       const current = frame ?? (try (try Cells).read(cell, area, key, who.value))
-      if (!visibleApproval(who.value, current?.state)) return undefined
+      const visible = visibleApproval(who.value, current?.state)
+      if (!visible || !(try currentApproval(cell, key, visible))) return undefined
     }
   }
   const host = edge.hosts.find((h) => h.cell === cell.kind && h.module === area)

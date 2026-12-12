@@ -258,6 +258,7 @@ export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shap
 export async function membershipCeiling(db: D1DatabaseLike, org: OrgId, person: PersonId): Promise<MembershipCeiling> {
   const held = await db.prepare(`
     SELECT CASE WHEN boot.ready = 1 AND account.emailVerified = 1 THEN member.role END AS role, change.tenure,
+      (boot.ready = 1 AND member.id IS NULL) AS absent,
       (SELECT MAX(revision) FROM control_membership WHERE org_id = boot.org_id) AS revision
     FROM control_organization_bootstrap AS boot
     LEFT JOIN member ON member.organizationId = boot.org_id AND member.userId = ?
@@ -266,6 +267,7 @@ export async function membershipCeiling(db: D1DatabaseLike, org: OrgId, person: 
     WHERE boot.org_id = ?
   `).bind(person, org).first()
   if (held === null) return { kind: "unmanaged" }
+  if (held.absent === 1) return { kind: "removed", confirmed: true }
   const row = Schema.decodeUnknownOption(Schema.Struct({ role: Schema.NonEmptyString, tenure: Schema.NullOr(Schema.NonEmptyString), revision: Schema.Int }))(held)
   if (Option.isNone(row)) return { kind: "removed" }
   const role = roles.get(row.value.role)

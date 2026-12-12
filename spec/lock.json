@@ -611,9 +611,14 @@
         "ce594f856759"
       ],
       "Story: Step up for anything risky / An approval expires after 24 hours, and a question waits as long as it takes": [
-        "0870e4f9c643",
-        "54acb3fb8b28",
+        "e28afed75e96",
+        "827fd2f91a8b",
         "65423ed66c27"
+      ],
+      "Story: Step up for anything risky / Slop withdraws a pending workspace cap increase when its builder loses access": [
+        "dfbf2709dc5e",
+        "76ff44f2cd50",
+        "42b7f885abda"
       ],
       "Story: Step up for anything risky / The first answer settles a request for everyone it was sent to, and nothing settles it again": [
         "6668e708fe2c",
@@ -1306,7 +1311,7 @@
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can steer a thread that is working or ready for review, and it goes back to work": [
-        "1ff2d9f5eaea",
+        "84f54ed7de9c",
         "4c9dd7f57b76",
         "08a75e89b8d0"
       ],
@@ -1529,7 +1534,7 @@
         "581f763daf33"
       ],
       "Story: Attach files to a prompt or message / Attaching a file leaves the thread stage unchanged, and sending a turn records its draft attachments on the thread": [
-        "c6266b9e1000",
+        "7f39d71290dd",
         "9493e48502ef",
         "39d527e405bc"
       ],
@@ -3179,9 +3184,14 @@
         "f616d4a5ff37"
       ],
       "Story: Share a prototype with a client / A reviewer comments, replies or gives a verdict only after giving a name, with no account": [
-        "5c0331a9e255",
+        "ada64cb4886b",
         "b1a849f54347",
         "f616d4a5ff37"
+      ],
+      "Story: Share a prototype with a client / A reviewer can stop version emails even after the client link closes": [
+        "fec183f43d3b",
+        "78c67a560c15",
+        "4c816b2bdd81"
       ],
       "Story: Share a prototype with a client / The first version is number one, and nothing is counted below zero": [
         "e3b0c44298fc",
@@ -3237,12 +3247,12 @@
         "0cc0bc154cd0"
       ],
       "Story: Comment and approve as a client / A reviewer who gave an email is told of every new version and how many comments it resolved, and nobody else is told": [
-        "b4e51351a87f",
+        "2f242cf590f2",
         "dd41850e35ae",
         "4c816b2bdd81"
       ],
       "Story: Comment and approve as a client / Each comment, reply and verdict tells the builder once, and nothing else does": [
-        "111ddf9ebbb1",
+        "6a64b23f5d6f",
         "85654fc0923e",
         "b74a4844dd05"
       ],
@@ -3276,7 +3286,7 @@
       ],
       "Story: Wire and tool bindings for prototype and client review / Review declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "6cd2332f1ba8",
+        "a94c36464a49",
         "678a048cc563"
       ]
     },

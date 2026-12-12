@@ -1,3 +1,4 @@
+// spec/approvals/index.md, "Slop withdraws a pending workspace cap increase when its builder loses access"
 import {
   BuildOwnerSchema,
   CellStore,
@@ -199,6 +200,17 @@ export function mayReviewApproval(acting: Acting, state: Ask) {
     state.kind === "Approval" && !state.bySelf && may(roleForActing(acting), approvalPermission(state.change))
 }
 
+const CapOwner = Schema.fromJsonString(BuildOwnerSchema)
+
+effect function capOwner(key: InstanceKey) {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return undefined
+  const [row] = store.value.rows<{ readonly body: string }>(
+    "select body from row where area = 'approvals' and kind = 'capOwner' and id = ?", key,
+  )
+  return row && Option.getOrUndefined(Schema.decodeUnknownOption(CapOwner)(row.body))
+}
+
 effect function pendingApproval(acting: Acting, input: typeof ChannelDecisionInput.Type): { readonly state: Ask; readonly key: InstanceKey; readonly keyed: boolean }!ToolError {
   const key = (input.key ?? "") as InstanceKey
   const state = try readAskState(key)
@@ -323,6 +335,9 @@ const approvalTools = bindTools(
         const key = (input.key ?? "") as InstanceKey
         if (key && !ids.parse("AskId", key) && !ownPreferences(acting, key)) throw privatePreferences
         const state = try readAskState(key)
+        if (acting.principal.kind === "service" && acting.principal.service === "platform" && ids.parse("AskId", key)) {
+          return { state, owner: try capOwner(key) }
+        }
         if (ids.parse("AskId", key) && !mayReviewApproval(acting, state)) {
           throw { kind: "NotPermitted" as const, needs: approvalPermission(state.change) }
         }
@@ -421,6 +436,8 @@ const approvalTools = bindTools(
         const store = try Effect.serviceOption(CellStore)
         const key = input.key ?? ""
         if (ids.parse("AskId", key) && (input.project !== undefined || input.branch !== undefined || !Number.isSafeInteger(input.cents))) throw staleApproval
+        const owner = input.change === "CapRaise" && ids.parse("AskId", key) ? acting.owner : undefined
+        if (owner && (Option.isNone(store) || owner.person !== builderPerson(acting) || acting.org !== input.org)) throw staleApproval
         if (input.project !== undefined || input.branch !== undefined) {
           recordAskContext(
             input.org,
@@ -432,7 +449,11 @@ const approvalTools = bindTools(
             Option.isSome(store) ? store.value : undefined,
           )
         }
-        return try send(key as InstanceKey, event, actor, { project: input.project, branch: input.branch })
+        const result = try send(key as InstanceKey, event, actor, { project: input.project, branch: input.branch, owner })
+        if (owner && Option.isSome(store)) {
+          store.value.run("insert into row (area,kind,id,body) values ('approvals','capOwner',?,?)", key, JSON.stringify(owner))
+        }
+        return result
       },
     },
     presentPasskey: {
@@ -633,6 +654,17 @@ export const approvals = defineArea({
     ),
   ],
   listens: [
+    {
+      type: "approvals.withdrawCap",
+      decode: BuildOwnerSchema,
+      event: (lost, key) => effect {
+        const owner = try capOwner(key)
+        return owner && owner.person === lost.person && owner.tenure === lost.tenure
+          ? [{ event: { type: "withdrawCap" as const }, detail: undefined }]
+          : []
+      },
+      sender: () => succeed(asVibeCloud()),
+    },
     {
       type: "telegram.inbound",
       decode: InboundReplyBody,

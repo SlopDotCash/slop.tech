@@ -3,6 +3,7 @@ import { Effect, Layer } from "effect";
 import {
   CellStore,
   Clock,
+  CurrentArea,
   Courier,
   ProviderInputs,
   cellSchema,
@@ -13,6 +14,7 @@ import {
   type CellRuntime,
   type Endpoints,
   type IdemKey,
+  type InstanceKey,
   type Instant,
   type OrgId,
   type Policies,
@@ -203,11 +205,14 @@ async function dispatchEvent(run: Run, key: string, event: Event, by: unknown): 
     Effect.result(chatHost.apply(before, event, by)),
   );
   if (applied._tag === "Failure") return "refused";
-  live.db.run(
-    "insert into machine (area, key, state, seq) values (?, ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
-    "chat",
-    key,
-    JSON.stringify(applied.success),
+  const { principal } = memberOf(run.org);
+  const lens = principal.kind === "person" ? chatHost.lens.forPerson?.(principal.person) : undefined;
+  if (!lens) throw new Error("Chat conformance requires a builder lens");
+  await Effect.runPromise(
+    lens.write(key as InstanceKey, applied.success, undefined).pipe(
+      Effect.provideService(CurrentArea, chatHost.module),
+      Effect.provideService(CellStore, live.db),
+    ),
   );
   return "accepted";
 }

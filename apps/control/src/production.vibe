@@ -125,7 +125,7 @@ export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
       accepts: area.accepts.filter(({ wire }) => wire.from !== "agents" && wire.from !== "hosting"),
       emits: area.emits.filter(({ wire }) => wire.to !== "hosting"),
       hosts: area.hosts.map((host) => ({ ...host, jobs: host.jobs.filter(({ name }) => name !== "dispatchChannelNotice") })),
-      listens: [],
+      listens: area.listens.filter(({ type }) => type === "approvals.withdrawCap"),
       webhooks: [],
     }
     return area

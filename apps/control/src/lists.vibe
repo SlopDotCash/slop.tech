@@ -4,8 +4,8 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "An approval lasts one day"
 import { approvalExpiryHours, approvalPermission, parseAsk } from "@vc/approvals"
 import { hasPendingMainRequest, pendingMainRelease } from "@vc/hosting"
-import type { AreaModule, AskId, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
-import { CellStore, Clock, ids, suspensionActivity } from "@vc/kit"
+import type { AreaModule, AskId, BuildOwner, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Clock, ids, suspensionActivity } from "@vc/kit"
 import { canRestore, parseProject, retentionDays } from "@vc/projects"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -116,6 +116,7 @@ export type ListProjectionUpdate =
       readonly orgId: OrgId
       readonly askId: AskId
       readonly permission: "SetCaps" | "ApproveProduction"
+      readonly owner?: BuildOwner
       readonly title: string
       readonly pending: boolean
       readonly seq: number
@@ -228,6 +229,7 @@ interface WaitingAudience {
   readonly person: PersonId
   readonly questions: boolean
   readonly caps: boolean
+  readonly managed?: boolean
   readonly production: boolean
 }
 
@@ -394,10 +396,11 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
       const expiresAt = update.pending ? update.updatedAt + approvalExpiryHours * 3_600_000 : 0
       await db.prepare(
         `INSERT INTO lists_waiting (org_id, project_id, ask_id, ask_kind, requested_by, created_at, expires_at, seq, updated_at, data_json)
-         VALUES (?, '', ?, ?, '', ?, ?, ?, ?, ?)
+         VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (org_id, ask_id) DO UPDATE SET expires_at = excluded.expires_at, seq = excluded.seq, updated_at = excluded.updated_at
          WHERE lists_waiting.project_id = '' AND excluded.seq > lists_waiting.seq AND excluded.expires_at = 0`,
-      ).bind(update.orgId, update.askId, update.permission, update.updatedAt, expiresAt, update.seq, update.updatedAt, jsonOf({ title: update.title })).run()
+      ).bind(update.orgId, update.askId, update.permission, update.owner ? JSON.stringify(update.owner) : "",
+        update.updatedAt, expiresAt, update.seq, update.updatedAt, jsonOf({ title: update.title })).run()
       return
     }
     const { orgId, projectId, askId } = update
@@ -587,6 +590,13 @@ async function queryListRows(
   if (kind === "waiting") {
     if (!waiting?.person) return []
     const personal = waiting.questions ? waiting.person : null
+    const capOwner = waiting.managed ? `EXISTS (
+      SELECT 1 FROM control_membership h
+      JOIN member m ON m.organizationId = h.org_id AND m.userId = h.person
+      JOIN user u ON u.id = h.person AND u.emailVerified = 1
+      WHERE h.org_id = w.org_id AND h.person = json_extract(NULLIF(w.requested_by, ''), '$.person')
+        AND h.tenure = json_extract(NULLIF(w.requested_by, ''), '$.tenure') AND m.role IN ('owner','admin','developer')
+    )` : "requested_by = ''"
     const question = `project_id <> '' AND requested_by = ? AND (? IS NULL OR project_id = ?) AND ${visibleProject}`
     const stmt = orgId === undefined
       ? db.prepare(
@@ -596,7 +606,7 @@ async function queryListRows(
       : db.prepare(
         `SELECT * FROM lists_waiting w WHERE org_id = ? AND (
            (${question}) OR
-           (project_id = '' AND requested_by = '' AND expires_at > ? AND ask_kind IN (?, ?) AND (
+           (project_id = '' AND expires_at > ? AND ((ask_kind = ? AND ${capOwner}) OR (ask_kind = ? AND requested_by = '')) AND (
              (? IS NULL AND ask_id NOT GLOB 'release:*') OR EXISTS (
                SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = json_extract(w.data_json, '$.release.project')
                  AND lower(p.status) = 'active' AND (? IS NULL OR p.project_id = ?)
@@ -885,27 +895,32 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
     },
     complete,
   }
+  const hasOwner = Schema.is(Schema.Struct({ owner: BuildOwnerSchema }))
+  const isCapProjection = Schema.is(Schema.Struct({ owner: BuildOwnerSchema, now: Schema.Int }))
   const waiting: Job<unknown, unknown> = {
     name: "approval_waiting",
     when: () => true,
-    prepare: ({ key, accepted, before, now }) => effect {
+    prepare: ({ key, accepted, before, now, detail }) => effect {
       const ask = parseAsk(accepted)
       if (!ids.parse("AskId", key) || ask?.kind !== "Approval" || ask.bySelf ||
           (parseAsk(before)?.status === "Pending") === (ask.status === "Pending")) return { kind: "skip" as const }
-      return { kind: "run" as const, input: now }
+      const owner = ask.change === "CapRaise" && hasOwner(detail) ? detail.owner : undefined
+      return { kind: "run" as const, input: owner ? { owner, now } : now }
     },
     perform: (key, accepted, idem, { cell, currentState, input, lastAttempt }) => effect {
       const askId = ids.parse("AskId", key)
+      const request = isCapProjection(input) ? input : undefined
+      const updatedAt = request?.now ?? input
       const ask = parseAsk(accepted)
       const seq = Number(idem.slice(idem.lastIndexOf(":") + 1))
       if (cell.kind !== "org" || !askId || ask?.kind !== "Approval" || ask.change === "StoreSubmission" ||
-          ask.change === "DesktopRelease" || typeof input !== "number" ||
+          ask.change === "DesktopRelease" || typeof updatedAt !== "number" ||
           !Number.isSafeInteger(seq) || seq < 1) throw { retryable: false }
       const title = reviewTitles[ask.change]
       const permission = approvalPermission(ask.change)
       const pending = ask.status === "Pending" && parseAsk(try currentState)?.status === "Pending"
       return try project({
-        kind: "waiting", op: "approval", orgId: cell.org, askId, permission, title, pending, seq, updatedAt: input,
+        kind: "waiting", op: "approval", orgId: cell.org, askId, permission, title, pending, seq, updatedAt, owner: request?.owner,
       }, lastAttempt)
     },
     complete,
@@ -1120,7 +1135,7 @@ effect function listAccess(evidence: Evidence, kind: ListKind, org?: OrgId, pers
     const questions = permits(who.value, "Build", "read")
     const caps = session && permits(who.value, "SetCaps", "write")
     const production = session && permits(who.value, "ApproveProduction", "write")
-    return (questions || caps || production) && { person: current, questions, caps, production }
+    return (questions || caps || production) && { person: current, questions, caps, production, managed: !!(try Cells).membershipCeiling }
   }
   if (org === undefined) return false
   const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
