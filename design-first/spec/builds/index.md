@@ -579,7 +579,29 @@ pure val eval_witness_sometimesUpdatedOutsideTheStories = (
 
 pure def sometimesRulesProved(bs: Builds): bool = bs.current.rules.some(r => r.state == Proved)
 
+pure val eval_witness_sometimesRulesProved = (
+  ("nameApp", "tables", Names),
+  ("create", "person_1", 3, "w1", 0, bookTable, Person),
+  ("decide", 1, true, NoReason, Billing),
+  ("open", 1, "call_1", "{}", 0, Planner),
+  ("record", 1, "call_1", "Answered", "{}", 1, 1, 0, 0, 1000, Planner),
+  ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
+  ("go", 1, Planner),
+  ("check", 1, 0, Proved, Checks)
+)
+
 pure def sometimesAFixStep(bs: Builds): bool = taskOf(bs.current, bs.current.count - 1).story == 0 and bs.current.count >= 2
+
+pure val eval_witness_sometimesAFixStep = (
+  ("nameApp", "tables", Names),
+  ("create", "person_1", 3, "w1", 0, bookTable, Person),
+  ("decide", 1, true, NoReason, Billing),
+  ("open", 1, "call_1", "{}", 0, Planner),
+  ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
+  ("go", 1, Planner),
+  ("move", 1, 0, Done, Idle, true, Swarm),
+  ("move", 1, 1, Working, Writing, false, Swarm)
+)
 ```
 
 ### A build can fail, be refused or be stopped, and uses nothing
@@ -587,7 +609,23 @@ pure def sometimesAFixStep(bs: Builds): bool = taskOf(bs.current, bs.current.cou
 ```quint
 pure def sometimesFailed(bs: Builds): bool = bs.current.stage == Failed and bs.current.why == Broken
 
+pure val eval_witness_sometimesFailed = (
+  ("nameApp", "tables", Names),
+  ("create", "person_1", 3, "w1", 0, bookTable, Person),
+  ("decide", 1, true, NoReason, Billing),
+  ("open", 1, "call_1", "{}", 0, Planner),
+  ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
+  ("go", 1, Planner),
+  ("finish", 1, GoalFailed, Swarm)
+)
+
 pure def sometimesRefused(bs: Builds): bool = bs.current.stage == Refused and bs.current.why == NotOnPlan
+
+pure val eval_witness_sometimesRefused = (
+  ("nameApp", "tables", Names),
+  ("create", "person_1", 3, "w1", 0, bookTable, Person),
+  ("decide", 1, false, NotOnPlan, Billing)
+)
 
 pure def sometimesStoppedWhileBuilding(bs: Builds): bool = bs.current.stage == Stopped and bs.current.count >= 1
 
