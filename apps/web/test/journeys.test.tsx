@@ -1071,7 +1071,7 @@ async function advanced(on: boolean) {
   await vi.waitFor(() => assert.strictEqual(flip.getAttribute("aria-checked"), String(on)), wait)
 }
 
-it(`Create the app, follow its build, publish it and go back (spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so"; spec/builds/index.md, "Story: Download the app's code")`, async () => {
+it(`Create the app, follow its build, publish it and go back (spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so"; spec/builds/index.md, "Story: Download the app's code"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong")`, async () => {
   const left: Array<string> = []
   const { twin, close, at } = await startShop("ines@example.com", ({ turn, design }) => changed(turn.text, design, { screens: design.screens.map((s) => (s.name === "Home" ? { ...s, html: s.html.replace(/Fresh plants every week|Hello, plant lover/, turn.text) } : s)) }), (url) => left.push(url))
   const project = at.split("/")[2] ?? ""
@@ -1298,6 +1298,22 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
     assert.notInclude(text(), "Download app code")
   }
   await back()
+
+  assert.isTrue(twin.reinstate(project, "ThePublished"))
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  const reporting = open(twin, "/report?page=plant-shop.slop.tech")
+  await find("h1", "Report this page")
+  await shows("Made by Ines")
+  await shows("plant-shop.slop.tech")
+  assert.isNull(document.querySelector('a[href^="/signin"]'))
+  await type("#page-report-why", "It asks for card numbers")
+  await click('button[type="submit"]', "Send report")
+  await shows("Thank you. slop.tech will look at it.")
+  await reporting()
+  await enter(twin, "sam@slop.tech")
+  const reported = open(twin, "/staff/reports")
+  await vi.waitFor(() => assert.include(document.querySelector('table[aria-label="Reports"] tbody')?.textContent ?? "", "The published appIt asks for card numbers"), wait)
+  await reported()
 }, 60_000)
 
 const standing = () => vi.waitFor(() => document.querySelector('section[aria-label="Where the domain stands"]')?.textContent ?? assert.fail("no domain standing"), wait)

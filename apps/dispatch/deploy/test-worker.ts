@@ -58,6 +58,13 @@ export default {
           },
         }),
       },
+      CONTROL_ORIGIN: "https://slop.tech",
+      CONTROL: {
+        fetch: async (asked) => {
+          const host = new URL(asked.url).searchParams.get("host") ?? "";
+          return host === "recipe.slop.tech" ? json({ app: "Recipes <3", maker: "Ada", address: host, part: "published" }) : json({ error: "not_found" }, 404);
+        },
+      },
       ...(env.ROUTES === undefined ? {} : { ROUTE_STORE: kvRouteStore(env.ROUTES) }),
       METERING_SINK: telemetry,
     };

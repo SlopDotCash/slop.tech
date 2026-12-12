@@ -1783,7 +1783,7 @@
     },
     "spec/hosting/index.md": {
       "@document": [
-        "326195f1f6a7"
+        "b5326e90887f"
       ],
       "## Story: Open the preview": [
         "b91551c0ff8d"
@@ -2202,72 +2202,82 @@
     },
     "spec/review/index.md": {
       "@document": [
-        "9be6aa8b4973"
+        "626e82b02622"
       ],
       "## Story: Share the design": [
         "f440daeca70a"
       ],
       "Story: Share the design / Each part says who may open it, its link, who is invited to it as a viewer or an editor, and what staff took down": [
-        "ca39a8a4d4b6",
-        "edfff57f4e02"
+        "04482ce527ad",
+        "a3bb10c64763"
       ],
       "Story: Share the design / A project is private until it is shared: at first only its owner opens either part": [
         "e3b0c44298fc",
-        "10e0276718d8",
-        "760654e1ae4a"
+        "8f1db858cf02",
+        "83717f1f75b8"
       ],
       "Story: Share the design / A part set to Only me opens to nobody but its owner; one set to People I invite opens to the people and teams invited; one set to Anyone with the link also opens to whoever has its link": [
         "b4745b779aae",
         "a7e336e80761",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "Story: Share the design / Someone invited to edit the design edits the whole project while they have a paid plan, and otherwise views and comments": [
         "476958beb688",
         "36057bbae39f",
-        "be9aadab5ef6"
+        "78d7d187ba21"
       ],
       "Story: Share the design / The owner chooses who may open each part, and choosing for one part leaves the other as it was": [
         "4d0ff9d926da",
         "cad579ebc67d",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "Story: Share the design / A part's link is made the first time the part is chosen or someone is invited to it, and stays the same however often it is switched off and on": [
         "8f8c80bc77dc",
         "3d269feb6243",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "Story: Share the design / The owner invites a person or a team to view either part or to edit the design; someone who can edit invites only viewers": [
         "526bf1935c50",
         "c740b9d938d5",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "Story: Share the design / The owner removes anyone invited; someone who can edit removes only viewers": [
         "9d1b88d605db",
         "c70e5afe433d",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "Story: Share the design / A design can be open to anyone with its link, edited by a person and viewed by a team, while its app preview is open to people invited": [
         "e3b0c44298fc",
         "40fee67c399b",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "## Story: Take down what breaks the rules": [
-        "625915a15016"
+        "01649b23730e"
       ],
       "Story: Take down what breaks the rules / Anyone who opens a shared part may report it to staff, saying what is wrong": [
         "9520464455e1",
-        "29607831d031",
-        "760654e1ae4a"
+        "939170f3eed3",
+        "83717f1f75b8"
+      ],
+      "Story: Take down what breaks the rules / Anyone who opens the published app may report it to staff, saying what is wrong": [
+        "0f2b1b310fd0",
+        "d2d554cece0c",
+        "83717f1f75b8"
       ],
       "Story: Take down what breaks the rules / Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back": [
         "c84b889fd9a4",
         "3f86be83ff2d",
-        "2cd184572304"
+        "9de539ed714f"
+      ],
+      "Story: Take down what breaks the rules / A published app can be reported": [
+        "e3b0c44298fc",
+        "b2df2f3c7582",
+        "83717f1f75b8"
       ],
       "Story: Take down what breaks the rules / A reported design can be taken down": [
         "e3b0c44298fc",
         "12957baf5d36",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "## Story: Wire and tool bindings for sharing": [
         "2975192971f2"
@@ -2275,11 +2285,11 @@
       "Story: Wire and tool bindings for sharing / Every change to who may open the parts tells hosting whether the app preview opens to anyone": [
         "96f4222b68cf",
         "8c952efc742c",
-        "f0f05ffb8e1e"
+        "14ca1705f528"
       ],
       "Story: Wire and tool bindings for sharing / Sharing declares its tools": [
-        "3663c8257766",
-        "8625961fa427",
+        "13a555834970",
+        "fadbcbec45bc",
         "019f3def6d9c"
       ]
     },
@@ -2737,17 +2747,17 @@
       "Story: Share a project and open what is shared / The Share dialog lets the owner choose who may open each part, invite to view either part or to edit the design, and remove anyone; someone who can edit invites and removes only viewers; someone who can view shares nothing": [
         "c0f621f19008",
         "e4e6484ddbaf",
-        "cbf1abb783ac"
+        "56fe3856e95f"
       ],
       "Story: Share a project and open what is shared / A part shows its link to copy only while anyone with the link may open it, and the app preview's link is its address once the app has one": [
         "48532bfc34c3",
         "546b5c6406cc",
-        "bdd90201023e"
+        "d9dce87e274f"
       ],
       "Story: Share a project and open what is shared / Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan": [
         "f8fc2e0cfd46",
         "f2128fad1f73",
-        "8cbde9701f34"
+        "19dc1a809774"
       ],
       "Story: Share a project and open what is shared / The owner and anyone who can edit download a copy of the design and its stories; someone who can view does not": [
         "e3b0c44298fc",
@@ -2862,7 +2872,7 @@
         "a682e29003e2"
       ],
       "## Story: Look after slop.tech as staff": [
-        "1cf65dea779a"
+        "c1e4a47455d9"
       ],
       "Story: Look after slop.tech as staff / Staff open a person, a project or the records of a send or a build only once they name a reason, and each opening is recorded once": [
         "fc1d5fba1815",
@@ -2891,7 +2901,7 @@
       "Story: Look after slop.tech as staff / Staff take down a reported link, preview or published app only with the reason its owner is told, and put back only what is down": [
         "e9637ba6a91b",
         "6380c0fb7fc1",
-        "f02cda1ededa"
+        "0ef27edb9a2b"
       ],
       "Story: Look after slop.tech as staff / Staff reserve a name that could be an app's address, is not an app's and is not reserved yet, and free a reserved one": [
         "53cfedf206c4",

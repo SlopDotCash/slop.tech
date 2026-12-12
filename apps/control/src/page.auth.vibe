@@ -1,0 +1,103 @@
+// spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong"; spec/review/index.md, "Anyone who opens a shared part may report it to staff, saying what is wrong"
+import type { Acting, CellRef, Evidence, IdemKey, InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import { Reason, ids, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/kit"
+import { appOfDomain } from "@vc/hosting"
+import { parseDispatchHost } from "@vc/dispatch"
+import { Cells } from "./cells.vibe"
+import { Credentials, acting, edgeViewer, platformActing } from "./edge.auth.vibe"
+import { ListsService } from "./lists.vibe"
+import { projectNamed, servingAt } from "./preview.auth.vibe"
+
+type Request = HttpServerRequest.HttpServerRequest
+
+type ProjectCell = Extract<CellRef, { kind: "project" }>
+
+interface Page {
+  readonly cell: ProjectCell
+  readonly part: "preview" | "published"
+  readonly host: string
+  readonly anyone: boolean
+}
+
+schema NamedProject {
+  phase: string
+  name: string
+}
+
+schema AddressAt {
+  host: string
+}
+
+const ReportAsked = Schema.Struct({ ...AddressAt.fields, why: Reason })
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
+
+const notHere = () => json({ error: "not_found", detail: "No app answers at this address right now." }, 404)
+
+effect function domainApp(host: string) {
+  const platform: CellRef = { kind: "platform" }
+  const domain = try (try Cells).read(platform, "hosting__domains", host as InstanceKey, platformActing(platform, "hosting__domains", host as InstanceKey))
+  const [org = "", project = ""] = (appOfDomain(domain?.state) ?? "").split("/")
+  return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
+}
+
+effect function pageAt(raw: string) {
+  const parsed = parseDispatchHost(raw)
+  if (parsed.kind === "invalid") return undefined
+  const part = parsed.kind === "app" ? parsed.part : "published"
+  const cell = parsed.kind === "app" ? try projectNamed(parsed.name) : try domainApp(parsed.host)
+  if (cell === undefined) return undefined
+  const serving = try servingAt(cell)
+  const answers = serving !== undefined && (part === "preview" ? serving.preview : serving.published)
+  return answers ? ({ cell, part, host: parsed.host, anyone: serving?.anyone === true } satisfies Page) : undefined
+}
+
+effect function makerOf(org: OrgId) {
+  const lists = try Effect.serviceOption(ListsService)
+  if (Option.isNone(lists)) return ""
+  const [named] = Effect.tryPromise(() => lists.value.store.named([ownerOfSpace(org)])) catch () => []
+  const name = named?.kind === "Person" ? named.name : ""
+  return name.split("@")[0]?.trim() ?? ""
+}
+
+export effect function pageCard(url: URL) {
+  const page = try pageAt(url.searchParams.get("host") ?? "")
+  if (page === undefined) return notHere()
+  const frame = try (try Cells).read(page.cell, "projects", page.cell.project as unknown as InstanceKey, edgeViewer)
+  const project = Schema.decodeUnknownOption(NamedProject)(frame?.state)
+  if (Option.isNone(project) || project.value.phase !== "Active") return notHere()
+  const maker = try makerOf(page.cell.org)
+  return json({ app: project.value.name, maker, address: page.host, part: page.part }, 200, { "cache-control": "public, max-age=300" })
+}
+
+const visitorAt = (page: Page): Acting => ({
+  principal: verifiedFrom({ kind: "review", link: page.host }),
+  org: page.cell.org,
+  role: "Viewer",
+  opens: page.part === "preview" ? ["AppPreview"] : [],
+})
+
+effect function reporterOf(page: Page, evidence: Evidence | undefined) {
+  if (page.part === "published" || page.anyone) return visitorAt(page)
+  if (evidence?.kind !== "session") return undefined
+  const who = try Effect.option(acting(evidence, page.cell, "write", "review"))
+  return Option.isSome(who) && (who.value.opens ?? []).includes("AppPreview") ? who.value : undefined
+}
+
+export effect function reportPage(request: Request) {
+  const raw = request.json catch () => undefined
+  const asked = Schema.decodeUnknownOption(ReportAsked)(raw)
+  const why = Option.isSome(asked) ? asked.value.why.trim() : ""
+  if (Option.isNone(asked) || why === "") return json({ error: "say what is wrong with the page, in at most 500 characters" }, 400)
+  const page = try pageAt(asked.value.host)
+  if (page === undefined) return notHere()
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence?.kind === "session" && spaceOf(evidence.person) === page.cell.org) return json({ error: "own_page", detail: "This is your own app." }, 403)
+  const reporter = try reporterOf(page, evidence)
+  if (reporter === undefined) return json({ error: "sign_in", detail: "Sign in as someone invited to this preview to report it." }, 403)
+  const at = { org: page.cell.org, project: page.cell.project, why }
+  const [tool, input] = page.part === "published" ? ["review_reportApp", at] as const : ["review_report", { ...at, part: "AppPreview" }] as const
+  const idem = `page/${page.host}/${request.headers["idempotency-key"] ?? ids.make("IdemKey")}` as IdemKey
+  const reply = try (try Cells).command(page.cell, { kind: "tool", tool, acting: reporter, input, idem })
+  return reply.kind === "done" ? json({ reported: true }) : json({ error: "refused" }, 409)
+}

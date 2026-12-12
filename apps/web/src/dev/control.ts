@@ -119,6 +119,35 @@ function update(kept: { projects: Array<TwinProject> }, project: string, from: T
   return true
 }
 
+interface PageTwin {
+  readonly kept: Kept
+  readonly pageAt: ReturnType<typeof makeAppTwin>["pageAt"]
+  readonly now: () => number
+  readonly save: () => void
+}
+
+function answerPage({ kept, pageAt, now, save }: PageTwin, url: URL, method: string, body: unknown, who: Person | undefined): Response | undefined {
+  if (url.pathname === "/api/v1/page" && method === "GET") {
+    const host = url.searchParams.get("host") ?? ""
+    const found = pageAt(host)
+    const p = found === undefined ? undefined : kept.projects.find((each) => each.project === found.at.project && each.phase === "Active")
+    if (found === undefined || p === undefined) return json({ error: "not_found" }, 404)
+    const maker = (kept.people.find((each) => each.org === p.org)?.name ?? "").split("@")[0] ?? ""
+    return json({ app: p.name, maker, address: host, part: found.part })
+  }
+  if (url.pathname !== "/api/v1/page/report" || method !== "POST") return undefined
+  const host = text(isRecord(body) ? body.host : "")
+  const why = text(isRecord(body) ? body.why : "").trim()
+  if (why === "" || why.length > 500) return json({ error: "say what is wrong with the page, in at most 500 characters" }, 400)
+  const found = pageAt(host)
+  if (found === undefined) return json({ error: "not_found" }, 404)
+  if (who?.org === found.at.org) return json({ error: "own_page" }, 403)
+  if (found.part === "preview" && !found.anyone && who === undefined) return json({ error: "sign_in" }, 403)
+  kept.reports.push({ entry: ids.make("IdemKey"), org: found.at.org, project: found.at.project, part: found.part === "preview" ? "AppPreview" : "PublishedApp", why, who: `reviewer:${host}`, at: now() })
+  save()
+  return json({ reported: true })
+}
+
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const now = options.now ?? (() => Date.now())
   const kept = restore(options.storage)
@@ -373,7 +402,8 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://slop.localhost")
     const raw = typeof init?.body === "string" ? init.body : ""
     const body = raw ? parseJson(raw) : undefined
-    return Promise.resolve(handle(url, init?.method ?? "GET", body, new Headers(init?.headers), init?.signal ?? undefined))
+    const method = init?.method ?? "GET"
+    return Promise.resolve(answerPage({ kept, pageAt: app.pageAt, now, save }, url, method, body, person()) ?? handle(url, method, body, new Headers(init?.headers), init?.signal ?? undefined))
   }
 
   return {

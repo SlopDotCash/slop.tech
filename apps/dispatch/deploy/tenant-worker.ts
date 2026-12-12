@@ -4,6 +4,9 @@ export default {
     if (url.pathname === "/boom") {
       return new Response("tenant exploded", { status: 500 });
     }
+    if (url.pathname === "/page") {
+      return new Response("<html><body><h1>Recipes</h1></body></html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+    }
     return new Response(
       JSON.stringify({
         ok: true,

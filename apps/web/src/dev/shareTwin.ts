@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"
-import { cellName, ids } from "@vc/kit"
+import { cellName, ids, type ReportedPart } from "@vc/kit"
 import { isPaid } from "../../gen/billing__prices.ts"
 import { type Access, accessTo, admits, type Can, enabled, type Event, initial, linkAccess, type Part, type Sender, type Sharing, shareOf, step } from "../../gen/review.ts"
 import { type AccountKept, frameEvent, isRecord, json, type Person, text } from "./accountTwin.ts"
@@ -11,7 +11,7 @@ export interface ReportKept {
   readonly entry: string
   readonly org: string
   readonly project: string
-  readonly part: Part
+  readonly part: ReportedPart
   readonly why: string
   readonly who: string
   readonly at: number

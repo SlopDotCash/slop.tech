@@ -272,5 +272,17 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
 
   const firstFrame = (at: Where, sub: string) => (sub === projectSub(at, "builds", "builds") || sub === projectSub(at, "hosting", "") ? frameEvent(next()) : undefined)
 
-  return { appTool, firstFrame, controls }
+  const pageAt = (host: string) => {
+    const found = Object.entries(kept.names).flatMap(([project, name]) => {
+      const addresses = addressOf(name)
+      const part = host === addresses.preview ? "preview" as const : host === addresses.published ? "published" as const : undefined
+      const at = part === undefined ? undefined : projectAt({ project })
+      return at === undefined || part === undefined ? [] : [{ at, part }]
+    })[0]
+    if (found === undefined) return undefined
+    const app = appOf(found.at)
+    return (found.part === "preview" ? Hosting.previewAnswers(app) : Hosting.publishedAnswers(app)) ? { ...found, anyone: Hosting.mayOpenPreview(app, false) } : undefined
+  }
+
+  return { appTool, firstFrame, controls, pageAt }
 }

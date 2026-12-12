@@ -12,7 +12,10 @@ The preview answers at `<name>--preview.slop.tech` and the published app at
 `<name>.slop.tech`. Each version is served from the files its build made;
 nothing here offers a database, a long-running service or a secret to set.
 Storage and sign-in for a built app's own users, which the PRD asks for, are
-not built yet: a version is its files and nothing else.
+not built yet: a version is its files and nothing else. Every page of the
+preview and of the published app ends in slop.tech's slim bar naming the app,
+its maker and its address, with "Report this page"; what a report does is in
+[Sharing](../review/index.md#story-take-down-what-breaks-the-rules).
 
 ## Story: Open the preview
 

@@ -49,7 +49,7 @@ const put = (url: string, key: string, record: unknown) =>
 const visit = (url: string, host: string, path = "/", headers: Record<string, string> = {}) =>
   Effect.promise(() => fetch(`${url}${path}`, { headers: { "x-test-host": host, ...headers } }));
 
-test(`Publish and go back: the Dispatch Worker boots in local workerd with its routes namespace and tenant Worker, routes the published and preview addresses, refuses old thread addresses, strips platform cookies, and serves a connected domain once it is Active (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own")`, Effect.gen(function* () {
+test(`Publish and go back: the Dispatch Worker boots in local workerd with its routes namespace and tenant Worker, routes the published and preview addresses, refuses old thread addresses, strips platform cookies, serves a connected domain once it is Active, and ends each page a person opens on a published app with the bar naming the app, its maker and its address, with Report this page (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/review/index.md, "Story: Take down what breaks the rules")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
 
@@ -90,6 +90,17 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   const publishedRes = yield* visit(url, "recipe.slop.tech", "/menu");
   const publishedJson = yield* Effect.promise(() => publishedRes.json() as Promise<Record<string, unknown>>);
   expect([publishedRes.status, publishedJson.slopEnv]).toEqual([200, "production"]);
+
+  const page = yield* visit(url, "recipe.slop.tech", "/page", { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+  const pageHtml = yield* Effect.promise(() => page.text());
+  const bar = pageHtml.match(/^<html><body><h1>Recipes<\/h1><footer data-slop-bar="" [^>]*>(.*)<\/footer><\/body><\/html>$/)?.[1] ?? "";
+  expect([page.status, bar.replace(/<[^>]*>/g, "|").split("|").filter((part) => part !== ""), bar.match(/href="([^"]*)"/)?.[1]]).toEqual([
+    200,
+    ["Recipes &lt;3", "by Ada", "recipe.slop.tech", "Report this page"],
+    "https://slop.tech/report?page=recipe.slop.tech",
+  ]);
+  const fetched = yield* visit(url, "recipe.slop.tech", "/page", { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" });
+  expect(yield* Effect.promise(() => fetched.text())).toBe("<html><body><h1>Recipes</h1></body></html>");
 
   const thread = yield* visit(url, "recipe--t42.slop.tech");
   expect(thread.status).toBe(400);

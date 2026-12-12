@@ -2096,7 +2096,11 @@ revenue, model cost and margin, lowest margin first, then lists each
 person's month by name and email; what hosting costs is not recorded yet,
 and Cost says so. Failed builds lists each build that ended in "Something
 went wrong", newest first, with its trace, its project and whose build it
-was. Staff never send a message,
+was. Reports lists each report, newest first, with its project, whether it
+was about the design, the preview or the published app, and why. The report
+page at `/report?page=<address>`, which the bar at the foot of every app
+preview and published app opens, names the app, its maker and its address,
+asks what is wrong and sends it, and asks no one to sign in. Staff never send a message,
 publish or spend calls as a customer: the console offers none of that. Who reads a record is in
 [Models](../models/index.md#story-read-a-calls-record), suspending in
 [Identity](../identity/index.md#story-suspend-an-account), cost in
