@@ -36,10 +36,12 @@ const namesAsked = (asked: string) => {
   return wholeDomainOf(host) === host ? { host: `www.${host}`, bare: host } : { host, bare: "" }
 }
 
-const recordFor = (host: string) => {
+const recordFor = (host: string, token: string) => {
   const whole = wholeDomainOf(host)
-  return whole === undefined || whole === host ? undefined : { type: "CNAME" as const, name: host.slice(0, -whole.length - 1), value: domainTarget }
+  return whole === undefined || whole === host ? undefined : { type: "CNAME" as const, name: host.slice(0, -whole.length - 1), value: `${token}.${domainTarget}` }
 }
+
+const freshToken = () => ids.make("IdemKey").slice(-16).toLowerCase()
 
 const forwarding = (d: Domains.Domain) => (d.purchase !== "NotBought" || d.bare === "" ? {} : { forward: { from: d.bare, to: d.host, how: Domains.forwardTheWholeName } })
 
@@ -107,7 +109,7 @@ export function makeDomainTwin(kept: DomainKept, { now, next, save, tell }: Twin
     const app = appKey(at)
     if (tool === "hosting_readDomain") {
       const domain = shownOf(app)
-      const record = domain.purchase === "NotBought" && domain.standing !== "NoDomain" ? recordFor(domain.host) : undefined
+      const record = domain.purchase === "NotBought" && domain.token !== "" ? recordFor(domain.host, domain.token) : undefined
       const mine = Object.values(kept.domains).filter((d) => d.owner === who.id && d.standing === "NoDomain" && Domains.owned(d))
       return {
         domain,
@@ -124,13 +126,14 @@ export function makeDomainTwin(kept: DomainKept, { now, next, save, tell }: Twin
     const { host, bare } = named
     const d = domainAt(host)
     if (tool === "hosting_connectDomain") {
-      const record = recordFor(host)
+      const token = d.standing === "NoDomain" ? freshToken() : d.token
+      const record = recordFor(host, token)
       if (record === undefined) return { connected: false, whatToDo: Domains.needsADomain }
       if (d.standing === "Disconnecting") return { connected: false, whatToDo: Domains.stillDisconnecting }
       if (d.standing === "NoDomain" && Domains.owned(d) && d.owner === who.id) return { connected: false, whatToDo: Domains.useItHere }
       if (Domains.heldElsewhere(d, app) || d.purchase !== "NotBought") return { connected: false, whatToDo: Domains.inUseElsewhere }
       if (another(app, host) !== "") return { connected: false, whatToDo: another(app, host) }
-      if (d.standing === "NoDomain" && !stepped(host, { type: "connect", host, bare, app }, by)) return undefined
+      if (d.standing === "NoDomain" && !stepped(host, { type: "connect", host, bare, app, token }, by)) return undefined
       return { connected: true, whatToDo: "", host, record, ...forwarding({ ...d, host, bare }) }
     }
     if (tool === "hosting_buyDomain") {
@@ -180,7 +183,8 @@ export function makeDomainTwin(kept: DomainKept, { now, next, save, tell }: Twin
 
   const domainSeen = (project: string) => {
     const app = Object.values(kept.domains).find((d) => d.app.endsWith(`/${project}`))?.app
-    return app !== undefined && stepped(shownOf(app).host, { type: "seeRecord" }, "Platform")
+    const shown = app === undefined ? undefined : shownOf(app)
+    return shown !== undefined && stepped(shown.host, { type: "seeRecord", token: shown.token }, "Platform")
   }
 
   return { domainTool, stripe, domainSeen }

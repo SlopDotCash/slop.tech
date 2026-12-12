@@ -299,12 +299,13 @@ export interface Endpoints {
   readonly email: string; readonly llm: string; readonly turnstile: string; readonly r2: string
   readonly registrar: string
   readonly runners: string
+  readonly dns: string
 }
 export const unwiredEndpoints: Endpoints = {
   stripe: "", boat: "", artifacts: "", cloudflare: "",
   oauth: "", clock: "",
   email: "", llm: "", turnstile: "", r2: "",
-  registrar: "", runners: "",
+  registrar: "", runners: "", dns: "",
 }
 
 export interface CellDef<K extends CellKind> {

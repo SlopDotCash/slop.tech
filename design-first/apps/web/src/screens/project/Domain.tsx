@@ -105,7 +105,7 @@ function Owned({ place, dom, switchable, renewable, movable }: { readonly place:
   const id = `renews-${dom.host}`
   return (
     <div className="flex flex-col gap-3">
-      {dom.renewalFailed ? <Alert variant="warn">The last renewal did not go through. <Link to={to.place("billing")}>Update card</Link></Alert> : null}
+      {dom.renewalFailed ? <Alert variant="warn">The last renewal failed. Check your card and choose Renew again before the domain expires. <Link to={to.place("billing")}>Update card</Link></Alert> : null}
       {switchable ? (
         <span className="flex items-start gap-2">
           <Switch id={id} checked={dom.renews} onCheckedChange={(on) => void acted(place, setRenewal(place.org, place.project, dom.host, on), on ? "It renews every year" : "It will not renew")} />

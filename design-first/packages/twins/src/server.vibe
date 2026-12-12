@@ -706,7 +706,7 @@ function endpointsAt(base: string): Endpoints {
     cloudflare: at("cloudflare"),
     oauth: at("oauth"), clock: at("clock"),
     email: at("email"), llm: at("llm"), turnstile: at("turnstile"), r2: at("r2"),
-    registrar: at("registrar"), runners: at("runners"),
+    registrar: at("registrar"), runners: at("runners"), dns: at("dns"),
   }
 }
 

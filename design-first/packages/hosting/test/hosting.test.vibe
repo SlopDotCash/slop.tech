@@ -14,7 +14,7 @@ const storyPublish = `spec/hosting/index.md, "Story: Publish and go back"`
 const storyName = `spec/hosting/names.md, "Story: Name my app"`
 const storyDomain = `spec/hosting/domains.md, "Story: Use a domain I own"`
 
-const twinsLayer = startTwins(["cloudflare", "r2", "clock"])
+const twinsLayer = startTwins(["cloudflare", "r2", "clock", "dns"])
 
 type Cells = Effect.Success<ReturnType<typeof inCells>>
 
@@ -146,6 +146,11 @@ effect function route(config: CloudflareConfig, key: string) {
 effect function control(endpoints: { readonly cloudflare: string }, config: CloudflareConfig, path: string, body: Record<string, unknown>) {
   const res = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.cloudflare}/__control/${path}`, { namespace: config.namespace, body }))
   try check(res.status === 200, `cloudflare control ${path} failed (${res.status})`)
+}
+
+effect function pointName(endpoints: { readonly dns: string }, config: CloudflareConfig, name: string, target: string) {
+  const res = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.dns}/__control/point`, { namespace: config.namespace, body: { name, target } }))
+  try check(res.status === 200, `dns control point failed (${res.status})`)
 }
 
 effect function removeHostname(endpoints: { readonly cloudflare: string }, config: CloudflareConfig, host: string) {
@@ -308,7 +313,8 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       try control(endpoints, config, "script", { hostnameActivationMs: 10 * 3_600_000 })
       try value(cells, owner, "hosting_connectDomain", { ...at, host: "Shop.Example.co.uk" })
       const waiting = try value<{ readonly domain: Domain; readonly record: { readonly type: string; readonly name: string; readonly value: string } }>(cells, owner, "hosting_readDomain", at)
-      try same([waiting.domain.standing, waiting.domain.host, waiting.record], ["SettingUp", shop, { type: "CNAME", name: "shop", value: "origin.slop.tech" }])
+      try same([waiting.domain.standing, waiting.domain.host, waiting.record.type, waiting.record.name], ["SettingUp", shop, "CNAME", "shop"])
+      try check(/^[0-9a-z]{16}\.origin\.slop\.tech$/.test(waiting.record.value), `the record points at an address made for this connect: ${waiting.record.value}`)
       try same(try route(config, routeKeys.domain(shop)), { host: shop, bare: "", app, standing: "setting_up" })
 
       const heardWhileSettingUp = try heardSeq(cells, owner, org, project)
@@ -318,7 +324,13 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       const heardTheProblem = try heardSeq(cells, owner, org, project)
       try check(heardTheProblem > heardWhileSettingUp, "the app hears that its domain needs attention")
       try control(endpoints, config, "script", { activateHostname: shop })
+      try pointName(endpoints, config, shop, "origin.slop.tech")
       try cells.advance(120_000)
+      const leftBehind = try value<{ readonly domain: Domain; readonly whatToDo: string }>(cells, owner, "hosting_readDomain", at)
+      try same([leftBehind.domain.standing, leftBehind.domain.problem, leftBehind.whatToDo.includes("does not match")], ["NeedsAttention", "RecordWrong", true])
+      try same(try route(config, routeKeys.domain(shop)), { host: shop, bare: "", app, standing: "needs_attention" })
+      try pointName(endpoints, config, shop, waiting.record.value)
+      try cells.advance(24 * 3_600_000)
       const active = try value<{ readonly domain: Domain }>(cells, owner, "hosting_readDomain", at)
       try same(active.domain.standing, "Active")
       try check((try heardSeq(cells, owner, org, project)) > heardTheProblem, "the app hears that its domain is Active, so a page that has it open shows it without reloading")
@@ -365,7 +377,18 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       try same([try route(config, routeKeys.domain("www.example.co.uk")), try route(config, routeKeys.domain("example.co.uk"))], [settingUp, undefined])
       try cells.advance(60_000)
       const shopNow = try value<Connected>(cells, rivalOwner, "hosting_connectDomain", { ...rivalAt, host: shop })
-      try same([try route(config, routeKeys.domain(shop)), shopNow.connected], [{ host: shop, bare: "", app: appKey(rival, project), standing: "setting_up" }, true])
+      try same([try route(config, routeKeys.domain(shop)), shopNow.connected], [{ host: shop, bare: "", app: appKey(rival, project), standing: "needs_attention" }, true])
+      try control(endpoints, config, "script", { activateHostname: shop })
+      try cells.advance(60_000)
+      const squatted = try value<{ readonly domain: Domain }>(cells, rivalOwner, "hosting_readDomain", rivalAt)
+      try same([squatted.domain.standing, squatted.domain.problem, try route(config, routeKeys.domain(shop))], ["NeedsAttention", "RecordWrong", { host: shop, bare: "", app: appKey(rival, project), standing: "needs_attention" }])
+      for (let minute = 0; minute < 60; minute++) try cells.advance(60_000)
+      for (let hour = 0; hour < 24; hour++) try cells.advance(3_600_000)
+      for (let minute = 0; minute < 3; minute++) try cells.advance(60_000)
+      const released = try value<{ readonly domain: Domain }>(cells, rivalOwner, "hosting_readDomain", rivalAt)
+      try same([released.domain.standing, try route(config, routeKeys.domain(shop))], ["NoDomain", undefined])
+      const reclaimed = try value<Connected>(cells, owner, "hosting_connectDomain", { org, project: ids.make("ProjectId"), host: shop })
+      try same(reclaimed.connected, true)
       try cells.close()
     }
   },
