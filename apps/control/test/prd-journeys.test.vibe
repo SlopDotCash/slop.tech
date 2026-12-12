@@ -2377,7 +2377,7 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
   },
 )
 
-it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal + empty sync, export archive, 30-day delete/restore, and org close/purge (${j13Cite})`, () =>
+it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal + empty sync, export archive, 30-day delete/restore, and org close/purge (${j13Cite}; spec/identity/index.md, "Story: Answer a support question")`, () =>
   effect {
     provide fullTwinLayer() {
       const org = ids.make("OrgId")
@@ -2466,11 +2466,13 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
         const reopened = try env.apiTool("identity_restore", `session:${owner}`, { org, key: owner })
         try expectStatus(reopened, 200, "j13 identity_restore")
+        try expectStatus(try env.apiTool("identity_readOrg", `session:${owner}`, { org, key: owner }), 200, "owner reads restored organization")
 
         try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
         try env.stack.advanceClock(31 * dayMs)
-        const orgRead = try env.apiTool("identity_readOrg", `staff:${owner}`, { org, key: owner })
-        try expectStatus(orgRead, 200, "j13 identity_readOrg")
+        const staff = `staff:${ids.make("PersonId")}`
+        try expectStatus(try env.apiTool("identity_readOrg", staff, { org, key: owner }), 403, "staff cannot read organization data directly")
+        try expectStatus(try env.apiTool("identity_openSupportView", staff, { org, key: owner }), 409, "no support visit after purge")
         const orgFinal = try env.readMachineState<{ readonly phase: string }>(
           { kind: "org", org },
           "identity",
