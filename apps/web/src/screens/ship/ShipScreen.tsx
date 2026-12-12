@@ -19,10 +19,10 @@ export function ShipScreen({ where }: { readonly where: Where }) {
   const role = where.orgFrame?.role
   const canBuild = may(role, "build")
   const canApprove = may(role, "approve")
-  const live = useFrame(where.runtime, projectId ? shipOf(where.org, projectId) : undefined, "missing")
+  const target: TargetId = isTarget(where.route.params.target) ? where.route.params.target : "web"
+  const live = useFrame(where.runtime, projectId && target === "web" ? shipOf(where.org, projectId) : undefined, "missing")
   const frame = valueOf(live)
   const [busy, setBusy] = useState(false)
-  const target: TargetId = isTarget(where.route.params.target) ? where.route.params.target : "web"
 
   const act: ShipAct = {
     busy,
@@ -47,9 +47,9 @@ export function ShipScreen({ where }: { readonly where: Where }) {
       ? <WebTarget where={where} project={{ org: where.org, project: projectId }} web={frame?.web} act={act} canApprove={canApprove} canBuild={canBuild} />
       : <EmptyState title="Shipping is not set up for this project yet." />
     if (target !== "pwa") return canBuild ? null : <EmptyState title="Build access is required to manage this platform." />
-    if (live.kind === "waiting") return <EmptyState title="Loading shipping" />
-    if (!frame) return <EmptyState title="Shipping is not set up for this project yet." />
-    return <PwaTarget pwa={frame.pwa} act={act} canBuild={canBuild} />
+    return projectId
+      ? <PwaTarget key={JSON.stringify([where.viewer.id, where.org, projectId])} where={where} project={projectId} canBuild={canBuild} />
+      : <EmptyState title="Choose a project to build an installable web app." />
   }
 
   return (

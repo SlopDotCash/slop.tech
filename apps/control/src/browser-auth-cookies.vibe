@@ -43,9 +43,12 @@ function browserCookies(headers: Headers) {
     selected.set(name, value)
     if (!host.has(name)) fallback.set(name, value)
   }
-  const normalized = new WebHeaders(headers)
-  if (kept.length > 0) normalized.set("cookie", kept.join("; "))
-  else normalized.delete("cookie")
+  const fields: Array<[string, string]> = []
+  headers.forEach((value, name) => {
+    if (name !== "cookie") fields.push([name, value])
+  })
+  if (kept.length > 0) fields.push(["cookie", kept.join("; ")])
+  const normalized = new WebHeaders(fields)
   return { headers: normalized, legacy, fallback, selected }
 }
 

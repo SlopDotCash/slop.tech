@@ -1,6 +1,6 @@
 import { Context, Effect, Layer } from "effect";
 import type { Endpoints } from "@vc/kit";
-import { sha256Hex, verifyTrustedManifest, type TrustedManifestPayload } from "./crypto.ts";
+import { sha256Hex, uploadBytes, verifyTrustedManifest, type TrustedManifestPayload } from "./crypto.ts";
 
 export interface StoredCacheObject {
   readonly key: string;
@@ -94,7 +94,7 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
           const response = await globalThis.fetch(url, {
             method: "PUT",
             headers,
-            body: input.bytes,
+            body: uploadBytes(input.bytes),
           });
           if (!response.ok) {
             const retryable = response.status >= 500 || response.status === 429;

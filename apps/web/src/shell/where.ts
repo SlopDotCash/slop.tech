@@ -1,8 +1,8 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"
 import { useToast } from "@repo/ui"
-import type { OrgId, ProjectId } from "@vc/kit"
+import { ids, type OrgId, type ProjectId } from "@vc/kit"
 import { useState } from "react"
-import type { OrgFrame, ProjectRow } from "../frames.vibe"
+import type { OrgFrame, ProjectRow, WaitRow } from "../frames.vibe"
 import { useLive } from "../live.ts"
 import { navigate } from "../location.ts"
 import { href, placePattern, type Route, type spine } from "../routes.ts"
@@ -42,6 +42,11 @@ export const to = {
   org: (org: OrgId) => href("/:org", { org }),
   home: (viewer: Viewer) => (viewer.orgs[0] === undefined ? href("/start") : href("/:org", { org: viewer.orgs[0].id })),
   chat: (org: OrgId, project: string, thread?: string, query: Record<string, string | undefined> = {}) => href("/:org/:project/chat/:thread?", { org, project, thread }, query),
+  waiting: (org: OrgId, row: WaitRow): string | undefined => {
+    const ask = ids.parse("AskId", row.id)
+    if (ask && ids.parse("OrgId", org)) return href("/approve/:ask", { ask }, { org })
+    return row.project ? to.chat(org, row.project) : undefined
+  },
   settings: (org: OrgId, project: string, section?: string) => href("/:org/:project/settings/:section?", { org, project, section }),
   spine: (org: OrgId, project: string, place: (typeof spine)[number][0], thread?: string, focus: StudioFocus = {}) =>
     href(placePattern(place), { org, project, thread, section: place === "prd" ? focus.section : undefined }, {

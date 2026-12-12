@@ -442,7 +442,8 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   to register a domain on their behalf. The wallet pays for a confirmed
   registration or renewal once, separately from monthly hosting.
 - Secrets are set by name, never shown again, and reach only the environment
-  they were set for.
+  they were set for. Managed static sites currently support declaring
+  names for preview and production only. They cannot consume secret values.
 - Logs, requests, errors and cost per resource on one page are
   [Later](#later).
 
@@ -467,6 +468,10 @@ Spec: [builds](../builds/). Prototype: `#ship`.
 | Windows | Tauri | Windows runner | a signing identity, or ship unsigned | MSI, update feed or Microsoft Store |
 | Linux | Tauri | Linux runner | registered snap name and Snap Store credentials | AppImage, update feed, Snap candidate or stable |
 
+- Under Ship → PWA, a builder starts a new Build thread to add or check the
+  web app manifest, icons and offline fallback. The builder reviews the
+  changes in Chat, merges them and publishes to the existing web address.
+  Starting the thread leaves the current release and other drafts alone.
 - Adding a target shows a checklist of what only the user can do, each item
   with the one link that does it. A store build cannot start until its
   checklist is complete.
@@ -616,6 +621,12 @@ Spec: [approvals](../approvals/). Prototype: `#prefs`.
   settles it for all of them; the others see who settled it. A question from
   an agent goes to the person who started its thread. The bell and Waiting on
   you show a person only what they may answer.
+- A workspace approval link identifies one organization and request. It
+  shows the stored change, requester type and amount. The first eligible
+  member to answer settles the request. A risky approval verifies the same
+  change and amount with a passkey. A decision records consent only. Running
+  a deployment or raising a cap requires its own action and authorization.
+  Personal actions stay in their original screen for passkey confirmation.
 - An approval is for one action. It expires after 24 hours, and once given or
   declined it cannot be used again.
 - During quiet hours only what the user marked urgent is sent; the rest

@@ -302,25 +302,28 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
         <section aria-labelledby="projects-waiting-heading" className="flex flex-col gap-3">
           <h2 id="projects-waiting-heading" className="text-base font-semibold tracking-tight">Waiting on you</h2>
           <Card className="divide-y divide-border p-0">
-            {orgWaits.map((item) => (
-              <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  {item.project ? (
-                    <Link to={to.chat(where.org, item.project)} className="truncate font-medium text-foreground">
-                      {item.title}
-                    </Link>
-                  ) : (
-                    <span className="truncate font-medium text-foreground">{item.title}</span>
-                  )}
-                  <span className="text-xs text-muted-foreground">{agoText(item.minutesAgo)} ago</span>
+            {orgWaits.map((item) => {
+              const destination = to.waiting(where.org, item)
+              return (
+                <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    {destination ? (
+                      <Link to={destination} className="truncate font-medium text-foreground">
+                        {item.title}
+                      </Link>
+                    ) : (
+                      <span className="truncate font-medium text-foreground">{item.title}</span>
+                    )}
+                    <span className="text-xs text-muted-foreground">{agoText(item.minutesAgo)} ago</span>
+                  </div>
+                  {destination ? (
+                    <Button asChild size="sm" variant="outline">
+                      <Link to={destination}>Review</Link>
+                    </Button>
+                  ) : null}
                 </div>
-                {item.project ? (
-                  <Button asChild size="sm" variant="outline">
-                    <Link to={to.chat(where.org, item.project)}>Review</Link>
-                  </Button>
-                ) : null}
-              </div>
-            ))}
+              )
+            })}
           </Card>
         </section>
       ) : null}

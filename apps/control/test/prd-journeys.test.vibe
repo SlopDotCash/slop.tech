@@ -38,7 +38,7 @@ import { mirrorForChecks } from "../src/source.vibe"
 import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
 import { customerDomains, tenantPublication } from "../src/revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy } from "../src/revision.policy.vibe"
-import { sendTo, sseEvents } from "./http.ts"
+import { openEvents, sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { gitWorkspace, githubApp, localFetch, packWorkspace, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { stubCredentials } from "./stub.vibe"
@@ -427,11 +427,23 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     )
   }
 
-  effect function watchRows(ref: CellRef, area: string, asToken: string, key = "") {
+  function cellWatch(ref: CellRef, area: string, asToken: string, key: string) {
     const sub = encodeURIComponent(`${cellName(ref)}/${area}/${key}`)
-    const response = try promise(() => sendTo(handler, `https://slop.tech/api/v1/watch?sub=${sub}`, {
+    return [handler, `https://slop.tech/api/v1/watch?sub=${sub}`, {
       method: "GET", headers: { authorization: `Bearer ${asToken}` },
-    }, 1))
+    }] as const
+  }
+
+  effect function watchCell(ref: CellRef, area: string, asToken: string, key = "") {
+    return try promise(() => sendTo(...cellWatch(ref, area, asToken, key), 1))
+  }
+
+  effect function watchEvents(ref: CellRef, area: string, asToken: string, key: string) {
+    return try promise(() => openEvents(...cellWatch(ref, area, asToken, key)))
+  }
+
+  effect function watchRows(ref: CellRef, area: string, asToken: string, key = "") {
+    const response = try watchCell(ref, area, asToken, key)
     try expectStatus(response, 200, "watch cell")
     const frame = (try Effect.try(() => sseEvents(response.text)))[0]?.[1].frame
     return frame !== undefined && "rows" in frame ? frame.rows : undefined
@@ -483,7 +495,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     })
   }
 
-  return { stack, local, processMerge, merges, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, nativePackage, watchRows, mcpCall }
+  return { stack, local, processMerge, merges, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, nativePackage, watchCell, watchRows, watchEvents, mcpCall }
 }
 
 const revisionTwinLayer = startTwins(["boat"])
@@ -2064,6 +2076,9 @@ it.live(`Journey 8: Client review — versioned prototype, share link /r/:link, 
   },
 )
 
+schema SettledApproval { status: "Approved" | "Refused"; recorded: number; passkey: boolean }
+schema ApprovalReceipt { after: SettledApproval; value: { after: SettledApproval } }
+
 it.live(`Journey 9: Approvals and channels — passkey step-up, Telegram and Email pairing, quiet hours, inbound webhooks, and channel thread controls (${j9Cite})`, () =>
   effect {
     provide fullTwinLayer() {
@@ -2082,6 +2097,111 @@ it.live(`Journey 9: Approvals and channels — passkey step-up, Telegram and Ema
       try same((try env.apiTool("approvals_requestApproval", `session:${owner}`, { org, project, change: "ProductionDeploy", cents: 0 })).status, 200)
       try env.apiPasskeyTool("approvals_presentPasskey", owner, { org, origin: "Session" })
       try same((try env.apiTool("approvals_approve", `session:${owner}`, { org, project, channel: "Session" })).status, 200)
+
+      const admin = ids.make("PersonId")
+      const biller = ids.make("PersonId")
+      const developer = ids.make("PersonId")
+      try env.seatMember(org, admin, "Admin")
+      try env.seatMember(org, biller, "Billing")
+      try env.seatMember(org, developer, "Developer")
+      const ref = { kind: "org" as const, org }
+      const manager = `session:${admin}`
+      const payer = `session:${biller}`
+      const agent = `agent:claude-code:mcp:${developer}`
+      const member = `session:${developer}`
+      const preferences = { org, key: admin }
+      const policy = { ...preferences, change: "Routine", required: true }
+      try expectStatus(try env.apiTool("approvals_setSpendLimit", manager, { ...preferences, cents: 750 }), 200, "set personal spend limit")
+      try expectStatus(try env.apiTool("approvals_requireApproval", manager, policy), 200, "review routine work")
+      try expectStatus(try env.apiTool("approvals_setSpendLimit", payer, { ...preferences, cents: 0 }), 403, "protect spend limit")
+      try expectStatus(try env.apiTool("approvals_requireApproval", payer, { ...policy, required: false }), 403, "protect review rules")
+      try expectStatus(try env.apiTool("approvals_readPending", payer, preferences), 403, "private approval preferences")
+      try expectStatus(try env.watchCell(ref, "approvals", payer, admin), 403, "private approval watch")
+      try expectStatus(try env.apiTool("approvals_setSpendLimit", member, { ...preferences, cents: 1000 }), 403, "developer cannot change another limit")
+      try expectStatus(try env.apiTool("approvals_requireApproval", member, { ...policy, required: false }), 403, "developer cannot change another rule")
+      const personal = try env.watchCell(ref, "approvals", manager, admin)
+      const own = try Schema.decodeUnknownEffect(Schema.Struct({ limit: Schema.Int, needing: Schema.Array(Schema.String) }))(
+        (try Effect.try(() => sseEvents(personal.text)))[0]?.[1].frame?.state,
+      )
+      try same([own.limit, own.needing.includes("Routine")], [750, true])
+
+      const request = { org, key: ids.make("AskId"), change: "EditSecrets", cents: 0 }
+      const approve = { ...request, approve: true }
+      const present = "approvals_presentPasskey"
+      try expectStatus(try env.apiTool("approvals_requestApproval", agent, request), 200, "agent requests secret change")
+      const target = { org, key: request.key }
+      try expectStatus(try env.apiTool("approvals_actOwn", manager, request), 400, "a personal action cannot replace an agent request")
+      try expectStatus(try env.apiTool("approvals_sendPairingCode", manager, { ...target, channel: "Telegram" }), 400, "pairing cannot alter an approval")
+      for (const token of [member, payer, agent]) {
+        try expectStatus(try env.apiTool("approvals_readPending", token, target), token === agent ? 404 : 403, "secret changes need an Owner or Admin")
+        try expectStatus(try env.watchCell(ref, "approvals", token, request.key), 403, "private secret request")
+      }
+      const changeAccess = (role: "Admin" | "Developer") => env.apiTool("identity_changeRole", `session:${owner}`, { org, key: developer, role })
+      try expectStatus(try changeAccess("Admin"), 200, "appoint another Admin")
+      const observer = try env.watchEvents(ref, "approvals", member, request.key)
+      try expectStatus(observer, 200, "Admin can watch a secret change")
+      const first = try promise(observer.next)
+      try same((try Effect.try(() => sseEvents(first ?? "")))[0]?.[0], "frame")
+      try expectStatus(try changeAccess("Developer"), 200, "revoke the Admin role")
+      try expectStatus(try env.apiTool("approvals_readPending", member, target), 403, "former Admin loses access")
+      try expectStatus(try env.apiTool("approvals_refuse", member, request), 403, "former Admin cannot decline")
+      const read = try env.apiTool("approvals_readPending", manager, { org, key: request.key })
+      const pending = try Schema.decodeUnknownEffect(Schema.Struct({
+        org: Schema.String, key: Schema.String, requiresPasskey: Schema.Boolean,
+        state: Schema.Struct({ status: Schema.String, change: Schema.String, cents: Schema.Int }),
+      }))(read.json.value)
+      try same(pending, { org, key: request.key, requiresPasskey: true, state: { status: "Pending", change: request.change, cents: 0 } })
+      try expectStatus(try env.apiTool(present, payer, approve), 403, "Billing cannot approve a secret change")
+      try expectStatus(try env.apiTool("approvals_refuse", payer, request), 403, "Billing cannot decline a secret change")
+      try expectStatus(try env.apiTool(present, manager, request), 409, "passkey alone does not authorize a decision")
+      try expectStatus(try env.apiTool(present, manager, { ...approve, project, branch: 1 }), 400, "no supplied target")
+      try expectStatus(try env.apiTool("approvals_approve", manager, request), 409, "no separate approval for risky work")
+      const idem = ids.make("IdemKey")
+      const challenge = try env.apiTool(present, manager, approve, idem)
+      const step = askIdFrom(challenge.json)
+      try check(challenge.status === 403 && challenge.json.why?.kind === "NeedsBrowser" && step !== "" && step !== request.key, "separate passkey challenge")
+      const shown = try env.watchCell(ref, "~kit", manager, step)
+      const details = try Schema.decodeUnknownEffect(Schema.Struct({ input: Schema.Unknown, tool: Schema.String }))(
+        (try Effect.try(() => sseEvents(shown.text)))[0]?.[1].frame?.state,
+      )
+      try same(details, { input: approve, tool: present })
+      const verified = `passkey:${step}:${env.stack.clockNow()}:${admin}`
+      try expectStatus(try env.apiTool(present, verified, { ...approve, cents: 50 }, idem), 409, "spend changed")
+      try expectStatus(try env.apiTool(present, verified, { ...approve, change: "Deletion" }, idem), 409, "scope changed")
+      const accepted = try env.apiTool(present, verified, approve, idem)
+      try expectStatus(accepted, 200, "Admin accepts a secret change")
+      const revoked = try promise(observer.next)
+      try promise(observer.close)
+      const event = (try Effect.try(() => sseEvents(revoked ?? "")))[0]
+      try same([event?.[0], event?.[1].frame], ["forbidden", undefined])
+      const decision = Schema.decodeUnknownEffect(ApprovalReceipt)
+      const outcome = (status: SettledApproval["status"], passkey: boolean) => {
+        const after = { status, recorded: 1, passkey }
+        return { after, value: { after } }
+      }
+      try same(try decision(accepted.json), outcome("Approved", true))
+      try same((try env.apiTool(present, manager, approve, idem)).json, accepted.json)
+      try expectStatus(try env.apiTool("approvals_refuse", manager, request), 409, "first answer stands")
+
+      const cap = { org, key: ids.make("AskId"), change: "CapRaise", cents: 1500 }
+      try expectStatus(try env.apiTool("approvals_requestApproval", agent, cap), 200, "agent requests higher cap")
+      try expectStatus(try env.apiTool("approvals_readPending", manager, { org, key: cap.key }), 403, "Admin cannot read a higher cap")
+      try expectStatus(try env.watchCell(ref, "approvals", manager, cap.key), 403, "Admin cannot watch a higher cap")
+      try expectStatus(try env.apiTool("approvals_readPending", payer, { org, key: cap.key }), 200, "Billing can read a higher cap")
+      try expectStatus(try env.watchCell(ref, "approvals", payer, cap.key), 200, "Billing can watch a higher cap")
+      try expectStatus(try env.apiTool("approvals_refuse", manager, cap), 403, "Admin cannot settle a higher cap")
+      const late = ids.make("IdemKey")
+      const consent = { ...cap, approve: true }
+      const waiting = try env.apiTool(present, payer, consent, late)
+      try same(waiting.json.why?.kind, "NeedsBrowser")
+      const declined = try env.apiTool("approvals_refuse", `session:${owner}`, cap)
+      try same(try decision(declined.json), outcome("Refused", false))
+      const delayed = `passkey:${askIdFrom(waiting.json)}:${env.stack.clockNow()}:${biller}`
+      try expectStatus(try env.apiTool(present, delayed, consent, late), 409, "decline beats a late passkey")
+      const plain = { ...cap, key: ids.make("AskId"), cents: 100 }
+      try expectStatus(try env.apiTool("approvals_requestApproval", agent, plain), 200, "small cap increase")
+      const raised = try env.apiTool("approvals_approve", payer, plain)
+      try same(try decision(raised.json), outcome("Approved", false))
 
       try same((try env.apiTool("approvals_startQuietHours", `session:${owner}`, { org, origin: "Session" })).status, 200)
       try same((try env.apiTool("approvals_endQuietHours", `session:${owner}`, { org, origin: "Session" })).status, 200)

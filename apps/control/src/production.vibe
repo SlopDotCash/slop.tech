@@ -1,4 +1,5 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"
+import { leasedHosting } from "@vc/hosting"
 import type { AreaModule } from "@vc/kit"
 import { makeJsonWebResponse } from "./auth.platform.ts"
 import { AuthMisconfigured, ensureAuthSchema, makeAuth, type Auth } from "./auth.vibe"
@@ -91,12 +92,16 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
   return { auth, credentials, reviewLinks, staffAudit, ...(membershipCeiling === undefined ? {} : { membershipCeiling }) }
 }
 
-export function productionControlWorker(areas: ReadonlyArray<AreaModule<string>>) {
+export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
   const organizationTools = new Set(["readOrg", "closeOrganization", "restore", "suspend", "reinstate", "openSupportView", "exportRecord"])
-  const managed = areas.map((area) => {
+  return areas.map((area) => {
+    if (area.name === "hosting") return leasedHosting
     if (area.name === "identity") return { ...area, tools: area.tools.filter(({ instance }) => organizationTools.has(instance.name)) }
     if (area.name === "handoff") return { ...area, tools: area.tools.filter(({ instance }) => instance.name !== "runHeavyCommand") }
     return area
   })
-  return controlWorker(managed, nobody, productionAuthBundle)
+}
+
+export function productionControlWorker(areas: ReadonlyArray<AreaModule<string>>) {
+  return controlWorker(managedAreas(areas), nobody, productionAuthBundle)
 }

@@ -106,7 +106,7 @@ const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Rec
         return {
           id: str(row.id ?? row.ask_id),
           title: str(row.title ?? row.ask_kind ?? "Approval requested"),
-          ...(project !== undefined ? { project } : {}),
+          ...(project ? { project } : {}),
           minutesAgo: elapsedMinutes(row.minutesAgo, row.created_at),
         }
       }),
@@ -249,9 +249,9 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
         let sseController: AbortController | undefined
         const url = listUrl(baseUrl, list)
         const trigger = try Queue.sliding<void>(1)
-        const projectList = list.kind === "projects" || list.kind === "deleted" || list.kind === "activity"
-        const ready = () => !closed && (!projectList || pageAvailable())
-        const unsubscribePage = projectList ? try Effect.orDie(Effect.try(() => observePageResume(() => Queue.offerUnsafe(trigger, undefined)))) : undefined
+        const refreshedList = list.kind === "projects" || list.kind === "deleted" || list.kind === "activity" || list.kind === "waiting"
+        const ready = () => !closed && (!refreshedList || pageAvailable())
+        const unsubscribePage = refreshedList ? try Effect.orDie(Effect.try(() => observePageResume(() => Queue.offerUnsafe(trigger, undefined)))) : undefined
 
         const refuse = effect {
           closed = true
@@ -290,15 +290,16 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
             }
             const { payload } = response
             if (payload === undefined) break
-            if (list.kind === "deleted" || list.kind === "activity") {
+            if (list.kind === "deleted" || list.kind === "activity" || list.kind === "waiting") {
               if (!isRecord(payload) || payload.kind !== list.kind || payload.org !== list.org || !Array.isArray(payload.items)) break
+              if (list.kind === "waiting" && (payload.person !== list.person || payload.items.some((row) => !isRecord(row) || (row.org_id !== undefined && row.org_id !== list.org)))) break
               if (list.kind === "activity" && payload.items.some((row) => !isRecord(row) || row.org_id !== list.org)) break
             }
             seq += 1
             try emit(normalizeListEnvelope(list.kind, payload, seq))
             return
           }
-          if (!closed && (list.kind === "deleted" || list.kind === "activity")) {
+          if (!closed && (list.kind === "deleted" || list.kind === "activity" || list.kind === "waiting")) {
             seq += 1
             try emit({ seq, state: { unavailable: true } })
           }
@@ -337,7 +338,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 continue
               }
               if (res.status === 401 || res.status === 403) {
-                if (projectList) try refuse
+                if (refreshedList) try refuse
                 break
               }
               if (res.status === 400 || res.status === 404) break
@@ -348,8 +349,8 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 try Effect.sleep(Duration.millis(Math.min(8_000, 500 * (2 ** attempt))))
                 continue
               }
-              if (projectList && attempt === 1) Queue.offerUnsafe(trigger, undefined)
-              if (!projectList) attempt = 0
+              if (refreshedList && attempt === 1) Queue.offerUnsafe(trigger, undefined)
+              if (!refreshedList) attempt = 0
               const decoder = new TextDecoder()
               let buffer = ""
               let stopped = false
@@ -361,7 +362,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 buffer = blocks.pop() ?? ""
                 for (const block of blocks) {
                   if (block.includes("event: forbidden")) {
-                    if (projectList) try refuse
+                    if (refreshedList) try refuse
                     stopped = true
                     break
                   }
@@ -382,7 +383,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
         const fiber = try Effect.forkDetach(effect {
           try load
           while (!closed) {
-            if (projectList && ready()) try Effect.raceFirst(Queue.take(trigger), Effect.sleep("1 minute"))
+            if (refreshedList && ready()) try Effect.raceFirst(Queue.take(trigger), Effect.sleep("1 minute"))
             else try Queue.take(trigger)
             if (closed) break
             try Effect.sleep(Duration.millis(120))

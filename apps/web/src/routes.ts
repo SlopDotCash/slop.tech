@@ -258,6 +258,13 @@ export function canonical(url: Address, facts: AliasFacts = {}): string | undefi
   return settled === `${url.pathname}${url.search}${url.hash}` ? undefined : settled
 }
 
+export function approvalTarget(route: Route) {
+  if (route.place !== "approve" || route.query.size !== 1) return undefined
+  const key = ids.parse("AskId", route.params.ask)
+  const org = ids.parse("OrgId", route.query.get("org"))
+  return key && org ? { org, key } : undefined
+}
+
 export function shipWeb(route: Route) {
   const { org, project, target } = route.params
   if (route.place !== "ship" || (target && target !== "web") || !org) return undefined

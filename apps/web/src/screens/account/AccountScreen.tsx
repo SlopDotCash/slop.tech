@@ -29,42 +29,32 @@ import { useReducer, useState, useSyncExternalStore } from "react"
 import type { Watch } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { dollars } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { accountAccess, changeAccess, leaveOrganization, type OrgLink, registerPasskey, signOut } from "../../session.vibe"
 import type { Self } from "../../shell/Account.tsx"
-import { useFrame, valueOf } from "../../shell/watches.ts"
+import { useFrame } from "../../shell/watches.ts"
 import { deviceTheme, observeTheme, setDeviceTheme } from "../../shell/browser.ts"
 import { to, useSignOut } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import type { AccessChange, AccountAccess } from "./access.vibe"
 
-const PrefsFrameSchema = Schema.Struct({
-  push: Schema.Boolean,
-  telegram: Schema.Struct({ paired: Schema.Boolean, code: Schema.String }),
-  emailReplies: Schema.Boolean,
-  quiet: Schema.Struct({ on: Schema.Boolean, from: Schema.String, to: Schema.String }),
-  approvals: Schema.Struct({ passkeyFor: Schema.Array(Schema.String), spendThresholdCents: Schema.Number, everythingElse: Schema.Literals(["any", "web"]) }),
+const Cents = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const Policy = Schema.Struct({
+  limit: Cents,
+  needing: Schema.Array(Schema.Literals(["ProductionDeploy", "StoreSubmission", "DesktopRelease", "Deletion", "DatabaseRestore", "EditSecrets", "CapRaise", "Routine"])),
+  paired: Schema.Array(Schema.Literals(["Push", "Telegram", "Email"])),
+  quiet: Schema.Boolean,
 })
-
-type PrefsFrame = Schema.Schema.Type<typeof PrefsFrameSchema>
+const savedPolicy = Schema.is(Schema.Struct({ kind: Schema.Literal("done"), seq: Schema.Int.check(Schema.isGreaterThan(0)), after: Policy }))
+type PrefsFrame = typeof Policy.Type
 
 const prefsOf = (org: OrgId, person: PersonId): Watch<PrefsFrame> => ({
-  schema: PrefsFrameSchema,
+  schema: Policy,
   cell: { kind: "org", org },
   area: "approvals",
   key: person as unknown as InstanceKey,
 })
 
-const fallback: PrefsFrame = {
-  push: false,
-  telegram: { paired: false, code: "" },
-  emailReplies: true,
-  quiet: { on: false, from: "22:00", to: "07:00" },
-  approvals: { passkeyFor: ["Production deploys", "Desktop releases", "Deletions", "Secret changes"], spendThresholdCents: 500, everythingElse: "any" },
-}
-
-const hours = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, "0")}:00`)
 const sections = [["sign-in", "Sign-in"], ["notifications", "Notifications"], ["approvals", "Approvals"], ["appearance", "Appearance"]] as const
 
 type Key = AccountAccess["passkeys"][number]
@@ -163,81 +153,74 @@ function SignInSection({ self }: { readonly self: Self }) {
   )
 }
 
-type Run = (tool: string, input: Record<string, unknown>, message: string, after?: () => void) => Promise<void>
-
-function NotificationsSection({ prefs, run, busy }: { readonly prefs: PrefsFrame; readonly run: Run; readonly busy: boolean }) {
-  const [push, setPush] = useState(prefs.push)
-  const [email, setEmail] = useState(prefs.emailReplies)
-  const [quiet, setQuiet] = useState(prefs.quiet)
-  const saveQuiet = (next: PrefsFrame["quiet"]) => void run(next.on ? "approvals_startQuietHours" : "approvals_endQuietHours", next, next.on ? `Quiet from ${next.from} to ${next.to}` : "Quiet hours off", () => setQuiet(next))
+function NotificationsSection({ prefs }: { readonly prefs: PrefsFrame }) {
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-3">
-        <Label htmlFor="prefs-push">Web Push on this device</Label>
-        <Switch id="prefs-push" checked={push} disabled={busy} onCheckedChange={(on) => void run(on ? "approvals_pairChannel" : "approvals_unpairChannel", { channel: "push" }, on ? "Push notifications on" : "Push notifications off", () => setPush(on))} />
-      </div>
-      <Card className="gap-2 p-4">
-        <span className="text-sm font-medium">Telegram</span>
-        {prefs.telegram.paired ? <Badge variant="success" dot className="w-fit">Paired</Badge> : (
-          <>
-            <span className="text-xs text-muted-foreground">Send this code to the slop.tech bot to pair.</span>
-            <code className="font-mono text-2xl tracking-widest">{prefs.telegram.code}</code>
-          </>
-        )}
-      </Card>
-      <div className="flex items-center justify-between gap-3">
-        <Label htmlFor="prefs-email">Answer by replying to email</Label>
-        <Switch id="prefs-email" checked={email} disabled={busy} onCheckedChange={(on) => void run(on ? "approvals_pairChannel" : "approvals_unpairChannel", { channel: "email", on }, on ? "Email replies on" : "Email replies off", () => setEmail(on))} />
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Label htmlFor="prefs-quiet">Quiet hours</Label>
-        <div className="flex items-center gap-2">
-          <Select aria-label="Quiet from" value={quiet.from} disabled={!quiet.on || busy} onValueChange={(from) => saveQuiet({ ...quiet, from })} className="w-24">
-            {hours.map((h) => <SelectOption key={h} value={h}>{h}</SelectOption>)}
-          </Select>
-          <Select aria-label="Quiet until" value={quiet.to} disabled={!quiet.on || busy} onValueChange={(until) => saveQuiet({ ...quiet, to: until })} className="w-24">
-            {hours.map((h) => <SelectOption key={h} value={h}>{h}</SelectOption>)}
-          </Select>
-          <Switch id="prefs-quiet" checked={quiet.on} disabled={busy} onCheckedChange={(on) => saveQuiet({ ...quiet, on })} />
-        </div>
-      </div>
-    </div>
+    <Card className="gap-2 p-4">
+      <CardTitle>Paired channels</CardTitle>
+      <span className="text-sm">{prefs.paired.join(", ") || "No channels paired."}</span>
+      <span className="text-sm text-muted-foreground">Quiet hours are {prefs.quiet ? "on" : "off"}.</span>
+    </Card>
   )
 }
 
-function ApprovalsSection({ prefs, run, busy }: { readonly prefs: PrefsFrame; readonly run: Run; readonly busy: boolean }) {
-  const [threshold, setThreshold] = useState(String(prefs.approvals.spendThresholdCents / 100))
-  const [rest, setRest] = useState(prefs.approvals.everythingElse)
+const parseCents = (amount: string) => {
+  const parts = /^(\d*)(?:[.,](\d{1,2}))?$/.exec(amount.trim())
+  if (!parts?.[0]) return undefined
+  const cents = Number(parts[1] + (parts[2] ?? "").padEnd(2, "0"))
+  return Number.isSafeInteger(cents) ? cents : undefined
+}
+
+type PolicyChange = { readonly cents: number } | { readonly change: "Routine"; readonly required: boolean }
+
+function ApprovalsSection({ self, org, prefs }: { readonly self: Self; readonly org: OrgId; readonly prefs: PrefsFrame }) {
+  const [draft, setDraft] = useState<string>()
+  const [status, setStatus] = useState<"saving" | "saved" | "failed">()
+  const busy = status === "saving"
+  const digits = String(prefs.limit).padStart(3, "0")
+  const threshold = draft ?? `${digits.slice(0, -2)}.${digits.slice(-2)}`
+  const cents = parseCents(threshold)
+  const save = async (change: PolicyChange) => {
+    if (busy) return
+    setStatus("saving")
+    const tool = "cents" in change ? "approvals_setSpendLimit" : "approvals_requireApproval"
+    const outcome = await attempt(self.runtime, callTool(tool, { org, key: self.viewer.id, ...change }))
+    if (outcome.kind === "failed" || !savedPolicy(outcome.value)) return setStatus("failed")
+    const { after } = outcome.value
+    if ("cents" in change ? after.limit !== change.cents : after.needing.includes("Routine") !== change.required) return setStatus("failed")
+    if ("cents" in change) setDraft(undefined)
+    setStatus("saved")
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <section aria-label="Always needs a passkey" className="flex flex-col gap-2">
-        <CardTitle>Always needs a passkey</CardTitle>
-        <ul className="flex flex-wrap gap-2">{prefs.approvals.passkeyFor.map((p) => <li key={p}><Badge variant="warning">{p}</Badge></li>)}</ul>
+      <section className="flex flex-col gap-2">
+        <CardTitle>Always needs approval</CardTitle>
+        <ul className="flex flex-wrap gap-2">{["Production deploys", "Database restores", "Store submissions"].map((item) => <li key={item}><Badge variant="warning">{item}</Badge></li>)}</ul>
+        <p className="text-sm text-muted-foreground">These settings leave passkey requirements unchanged.</p>
       </section>
       <form
         className="flex flex-wrap items-end gap-2"
         onSubmit={(e) => {
           e.preventDefault()
-          const cents = Math.round(Number(threshold) * 100)
-          if (Number.isFinite(cents) && cents >= 0) void run("approvals_setSpendLimit", { spendThresholdCents: cents }, `Spending over ${dollars(cents)} needs a passkey`)
+          if (cents !== undefined) void save({ cents })
         }}
       >
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="prefs-spend">Spending over (USD) needs a passkey</Label>
-          <Input id="prefs-spend" type="number" min="0" className="w-28" value={threshold} onChange={(e) => setThreshold(e.target.value)} />
+          <Label htmlFor="prefs-spend">Require approval above (USD)</Label>
+          <Input id="prefs-spend" inputMode="decimal" className="w-28" disabled={busy} aria-invalid={cents === undefined} value={threshold} onChange={(e) => {
+            setStatus(undefined)
+            setDraft(e.target.value)
+          }} />
         </div>
-        <Button type="submit" variant="outline" disabled={busy}>Save</Button>
+        <Button type="submit" variant="outline" disabled={busy || cents === undefined}>Save</Button>
+        <p className="w-full text-sm text-muted-foreground">{cents === undefined ? "Enter a nonnegative dollar amount with up to two decimal places." : "Applies to quoted prices. Spending caps govern metered usage."}</p>
       </form>
       <div className="flex items-center justify-between gap-3">
-        <Label htmlFor="prefs-rest">Everything else</Label>
-        <Select id="prefs-rest" className="w-64" value={rest} onValueChange={(v) => {
-          const next = v === "web" ? "web" : "any"
-          void run("approvals_requireApproval", { everythingElse: next }, "Approval policy saved", () => setRest(next))
-        }}>
-          <SelectOption value="any">Any channel: push, Telegram, email</SelectOption>
-          <SelectOption value="web">Only in the browser</SelectOption>
-        </Select>
+        <Label htmlFor="prefs-rest">Require approval for routine work</Label>
+        <Switch id="prefs-rest" checked={prefs.needing.includes("Routine")} disabled={busy} onCheckedChange={(required) => void save({ change: "Routine", required })} />
       </div>
+      {status === "failed" ? <Alert variant="destructive">Couldn’t confirm the approval settings. Check your settings and try again.</Alert> : null}
+      {status === "saved" ? <span role="status" className="text-sm">Approval policy saved.</span> : null}
     </div>
   )
 }
@@ -291,26 +274,13 @@ function Organizations({ self }: { readonly self: Self }) {
 
 export function AccountScreen({ self }: { readonly self: Self }) {
   const { toast } = useToast()
-  const accountOrg = self.viewer.orgs[0]?.id
-  const live = useFrame(self.runtime, accountOrg ? prefsOf(accountOrg, self.viewer.id) : undefined, "missing")
-  const prefs = valueOf(live) ?? fallback
-  const loaded = live.kind === "value" ? "loaded" : "fallback"
   const theme = useSyncExternalStore(observeTheme, deviceTheme)
-  const [busy, setBusy] = useState(false)
+  const [selection, setSelection] = useState<string>()
   const raw = self.route.params.section
   const section = sections.some(([id]) => id === raw) ? raw ?? "sign-in" : "sign-in"
-
-  const run: Run = async (tool, input, message, after) => {
-    setBusy(true)
-    const outcome = await attempt(self.runtime, callTool(tool, { person: self.viewer.id, ...input }))
-    setBusy(false)
-    if (outcome.kind === "failed" || outcome.value.kind === "refused") {
-      toast({ title: "That did not go through", variant: "danger" })
-      return
-    }
-    after?.()
-    toast({ title: message, variant: "success" })
-  }
+  const org = self.viewer.orgs.find((o) => o.id === selection) ?? self.viewer.orgs[0]
+  const preferences = section === "notifications" || section === "approvals"
+  const live = useFrame(self.runtime, org && preferences ? prefsOf(org.id, self.viewer.id) : undefined, "missing")
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
@@ -322,8 +292,23 @@ export function AccountScreen({ self }: { readonly self: Self }) {
           <SignInSection key={`sign-in/${self.viewer.id}`} self={self} />
           <Organizations key={self.viewer.id} self={self} />
         </TabsContent>
-        <TabsContent value="notifications" className="pt-4"><NotificationsSection key={loaded} prefs={prefs} run={run} busy={busy} /></TabsContent>
-        <TabsContent value="approvals" className="pt-4"><ApprovalsSection key={loaded} prefs={prefs} run={run} busy={busy} /></TabsContent>
+        {preferences ? (
+          <TabsContent value={section} className="flex flex-col gap-4 pt-4">
+            {self.viewer.orgs.length > 1 ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <Label htmlFor="prefs-org">Organization</Label>
+                <Select id="prefs-org" value={org?.id} onValueChange={setSelection}>
+                  {self.viewer.orgs.map((o) => <SelectOption key={o.id} value={o.id}>{o.name}</SelectOption>)}
+                </Select>
+              </div>
+            ) : org ? <CardTitle>{org.name}</CardTitle> : null}
+            {!org ? <Alert variant="info">Join an organization to view these settings.</Alert>
+              : live.kind === "waiting" ? <Spinner aria-label="Loading settings" />
+              : live.kind === "failed" ? <Alert variant="destructive">Couldn’t load these settings.</Alert>
+              : section === "notifications" ? <NotificationsSection prefs={live.value} />
+              : <ApprovalsSection key={`${org.id}/${self.viewer.id}`} self={self} org={org.id} prefs={live.value} />}
+          </TabsContent>
+        ) : null}
         <TabsContent value="appearance" className="pt-4">
           <div className="flex items-center justify-between gap-3">
             <Label htmlFor="prefs-theme">Theme</Label>

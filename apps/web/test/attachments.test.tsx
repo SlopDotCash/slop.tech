@@ -1,6 +1,7 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
+import { ids } from "@vc/kit"
 import { Layer, ManagedRuntime } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
@@ -28,6 +29,7 @@ declare global {
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
+const orgId = ids.make("OrgId")
 const mounted: Array<() => Promise<void>> = []
 
 afterEach(async () => {
@@ -50,6 +52,8 @@ const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = false) =>
     }),
     { status: 200, headers: { "content-type": "text/event-stream" } },
   )
+
+const contracts = globalThis.process?.versions?.node ? await import("./web-contract.ts") : undefined
 
 const TINY_PNG_BYTES = new Uint8Array([
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
@@ -92,9 +96,9 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   ]
 
   const scenes: Record<string, unknown> = {
-    [`org:tidewater/identity/${options.person ?? "mara"}`]: { name: "Tidewater Studio", role: "Owner", phase: "Active", suspended: false, daysDeleted: 0 },
-    "org:tidewater/billing/": { spentCents: 4200, capCents: 20000, month: "December" },
-    "thread:tidewater/harbor/t1/chat/": {
+    [`org:${orgId}/identity/${options.person ?? "mara"}`]: { name: "Tidewater Studio", role: "Owner", phase: "Active", suspended: false, daysDeleted: 0 },
+    [`org:${orgId}/billing/`]: { spentCents: 4200, capCents: 20000, month: "December" },
+    [`thread:${orgId}/harbor/t1/chat/`]: {
       autoMerge: false,
       ...(goalRunning ? { goal: { id: "g1", title: "Ship class passes", done: 1, total: 3, running: true } } : {}),
       threads: [
@@ -135,13 +139,13 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         { id: "root", title: "Coordinator", state: "working", messages: [] },
       ],
     },
-    "thread:tidewater/harbor/t4/chat/": {
+    [`thread:${orgId}/harbor/t4/chat/`]: {
       autoMerge: false,
       threads: [
         { id: "t4", title: "Approve refund window", state: "waiting", messages: [], draftAttachments: options.stagedFiles ?? [] },
       ],
     },
-    "thread:tidewater/harbor/root/chat/": {
+    [`thread:${orgId}/harbor/root/chat/`]: {
       autoMerge: false,
       ...(goalRunning ? { goal: { id: "g1", title: "Ship class passes", done: 1, total: 3, running: true } } : {}),
       threads: [
@@ -161,7 +165,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     }
     if (path === "/auth/organization/list") {
       if (!isSignedIn) return jsonResponse([], 401)
-      return jsonResponse([{ slug: "tidewater", name: "Tidewater Studio" }])
+      return jsonResponse([{ id: orgId, slug: "tidewater", name: "Tidewater Studio" }])
     }
     if (path.startsWith("/api/v1/tools/")) {
       const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
@@ -169,6 +173,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       const parsed: unknown = JSON.parse(bodyText)
       const record = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {}
       const idem = new Headers(init?.headers).get("idempotency-key")
+      if (init?.method !== "POST" || !ids.parse("IdemKey", idem) || contracts?.webRequest(init.method, tool, parsed) === false) return jsonResponse({}, 400)
       toolCalls.push({ tool, input: record, idem })
       if (refuse.delete(tool)) return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: tool } })
       const key = `${tool}/${idem}`
@@ -181,7 +186,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         const projectId = record.project
         const threadId = projectId.startsWith("prj_") ? `thr_${projectId.slice(4)}` : "main"
         projects = [{ id: projectId, name: record.name, running: 1, waiting: 0 }, ...projects]
-        scenes[`thread:tidewater/${projectId}/${threadId}/chat/${projectId.startsWith("prj_") ? threadId : ""}`] = {
+        scenes[`thread:${orgId}/${projectId}/${threadId}/chat/${projectId.startsWith("prj_") ? threadId : ""}`] = {
           autoMerge: false,
           threads: [{ id: threadId, title: record.name, state: "working", messages: [] }],
         }
@@ -194,7 +199,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       return isSignedIn ? jsonResponse({ seq: 1, state: { projects } }) : jsonResponse({ error: "forbidden" }, 403)
     }
     if (path === "/api/v1/lists/waiting") {
-      return isSignedIn ? jsonResponse({ seq: 1, state: { waiting: [] } }) : jsonResponse({ error: "forbidden" }, 403)
+      return isSignedIn ? jsonResponse({ kind: "waiting", org: url.searchParams.get("org"), person: url.searchParams.get("person"), items: [] }) : jsonResponse({ error: "forbidden" }, 403)
     }
     if (path === "/api/v1/lists/running") {
       return jsonResponse({ seq: 1, state: { running: [] } })
@@ -205,6 +210,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     if (path === "/api/v1/watch") {
       const sub = url.searchParams.get("sub") ?? ""
       if (!isSignedIn) return jsonResponse({ error: "unauthorized" }, 401)
+      if (sub.startsWith(`list:${orgId}:`)) return sseResponse([], true)
       if (Object.hasOwn(scenes, sub)) {
         const frame = { seq: 1, state: scenes[sub] }
         return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true)
@@ -483,7 +489,7 @@ it(`Recover one project and one initial build after both responses are lost (spe
   clickButton("Start in browser")
   await recovered.shows("Could not confirm your first message")
   clickButton("Start in browser")
-  await recovered.lands(`/tidewater/${project}/chat`)
+  await recovered.lands(`/${orgId}/${project}/chat`)
   await recovered.shows("spec.md")
   const accepted = [...server.accepted.keys()].map((key) => key.split("/")[0])
   assert.deepStrictEqual(accepted, ["projects_create", "chat_startThread"])
@@ -527,7 +533,7 @@ it(`Resuming a server draft sends retained digests and removes only the selected
   const drop = document.querySelector<HTMLButtonElement>('button[aria-label="Remove remove.txt"]') ?? assert.fail("No remove action")
   act(() => drop.click())
   await vi.waitFor(() => assert.notInclude(page.text(), "remove.txt"))
-  assert.deepStrictEqual(page.server.toolCalls[0]?.input, { org: "tidewater", project: "harbor", thread: "t4", expectedIds: ["a", "b"], keepIds: ["a"] })
+  assert.deepStrictEqual(page.server.toolCalls[0]?.input, { org: orgId, project: "harbor", thread: "t4", expectedIds: ["a", "b"], keepIds: ["a"] })
   clickButton("Send answer")
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some(({ tool }) => tool === "chat_answer")))
   const answer = page.server.toolCalls.find(({ tool }) => tool === "chat_answer")
@@ -571,7 +577,7 @@ it(`Signed-in Home prompt creates project, sends attachments on chat_startThread
   assert.strictEqual(sentAttachments[1]?.encoding, "base64")
   assert.strictEqual(sentAttachments[2]?.encoding, "utf8")
 
-  await page.lands(`/tidewater/${createdId}/chat`)
+  await page.lands(`/${orgId}/${createdId}/chat`)
   await page.shows("Yoga studio passes")
   await page.shows("hero.png")
   await page.shows("waiver.pdf")
@@ -700,7 +706,7 @@ it(`Drag-and-drop on Home and Start-in-browser flow carry prompt and attachments
   const startCall = startPage.server.toolCalls.find((c) => c.tool === "chat_startThread")
   assert.isDefined(startCall)
   assert.deepStrictEqual((startCall.input.attachments as ReadonlyArray<Record<string, unknown>>).map((a) => a.name), ["spec.md"])
-  await startPage.lands(`/tidewater/${createdId}/chat`)
+  await startPage.lands(`/${orgId}/${createdId}/chat`)
   await startPage.shows("spec.md")
   await startPage.close()
 }, timeout)

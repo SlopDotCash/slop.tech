@@ -58,7 +58,8 @@ export {
 } from "./credentials.auth.vibe";
 export { d1FromBridge, isD1Like, type D1DatabaseLike, type D1Meta, type D1Result, type D1StatementLike, type SqlBridge, type SqlOp } from "./db.vibe";
 export { CacheCell, ContainerCell, OrgCell, PersonCell, PlatformCell, ProjectCell, ThreadCell, controlWorker, type AuthWorkerBundle, type AuthWorkerDeps, type AuthWorkerFactory, type CellShape, type PlatformCellShape } from "./durable.vibe";
-export { productionAuthBundle, productionControlWorker } from "./production.vibe";
+export { managedAreas, productionAuthBundle, productionControlWorker } from "./production.vibe";
+export { reviewWebInput } from "./review.web.vibe";
 export {
   Credentials,
   OutsideTenant,

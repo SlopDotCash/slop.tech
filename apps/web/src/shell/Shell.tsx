@@ -68,7 +68,8 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
   const projects = canBuild ? mergeSeededProjects(org, valueOf(projectsLive)?.projects) : undefined
   const wallet = valueOf(useFrame(runtime, !inactive && may(orgFrame?.role, "billing") ? meterOf(org) : undefined, "missing"))
   const meter = wallet?.made === false ? undefined : wallet
-  const waitingLive = useFrame(runtime, canBuild ? waitingOf(org, viewer.id) : undefined)
+  const canReview = canBuild || (!inactive && may(orgFrame?.role, "caps"))
+  const waitingLive = useFrame(runtime, canReview ? waitingOf(org, viewer.id) : undefined)
   const where: Where = {
     runtime, viewer, route, org,
     orgFrame,
@@ -123,7 +124,7 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
           <Rail where={where} meter={meter} sheet />
         </div>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <TopBar where={where} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={() => toggle("bell")(true)} />
+          <TopBar where={where} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={canReview ? () => toggle("bell")(true) : undefined} />
           <Banner meter={meter} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
           <main key={studio ? route.place + (route.params.section ?? "") : undefined} id="view" className="min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-12 md:pt-8 md:pb-16">
             {!broken && missing ? (
@@ -141,10 +142,8 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
           </main>
           <TabBar where={where} />
         </div>
-        {canBuild ? <>
-          <RunningDrawer where={where} open={showing === "running"} onOpenChange={toggle("running")} />
-          <BellDrawer where={where} waiting={waitingLive} open={showing === "bell"} onOpenChange={toggle("bell")} />
-        </> : null}
+        {canBuild ? <RunningDrawer where={where} open={showing === "running"} onOpenChange={toggle("running")} /> : null}
+        {canReview ? <BellDrawer where={where} waiting={waitingLive} open={showing === "bell"} onOpenChange={toggle("bell")} /> : null}
         <Toaster position="bottom-center" />
       </div>
     </ToastProvider>

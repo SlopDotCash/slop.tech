@@ -6,6 +6,7 @@ import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
+import { approvalServer, expired, mismatched, pending, policy, webRequest } from "./web-contract.ts"
 import { nativeTarget } from "./native-target.ts"
 import { App } from "../src/App.tsx"
 import { makeHttpLists } from "../src/lists.vibe"
@@ -46,7 +47,15 @@ const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = true) =>
 
 type Role = "Owner" | "Admin" | "Developer" | "Billing"
 
+const sharedLink = "a".repeat(64)
+const endedLink = "b".repeat(64)
+const invalidPreviewLink = "d".repeat(64)
+const designOrg = ids.make("OrgId")
+const designProject = ids.make("ProjectId")
+
 interface ServerOptions {
+  readonly refuseBuild?: boolean
+  readonly approval?: boolean
   readonly unsharedRevision?: boolean
   readonly role?: Role
   readonly staff?: boolean
@@ -72,6 +81,9 @@ function makeServer(options: ServerOptions = {}) {
     visits: new Set<string>(),
   }
   let signedIn = options.signedIn ?? true
+  const org = options.unsharedRevision || options.approval ? designOrg : "tidewater"
+  const approvals = approvalServer(org, "ProductionDeploy", 1500)
+  const project = options.unsharedRevision ? designProject : "harbor"
   const userId = "mara"
   const createdAt = new Date().toISOString()
   const passkeys = [{ id: "pk1", name: "MacBook Touch ID", userId, createdAt }]
@@ -82,8 +94,8 @@ function makeServer(options: ServerOptions = {}) {
   const toolCalls: Array<{ readonly tool: string; readonly input: unknown }> = []
 
   const scenes: Record<string, unknown> = {
-    "org:tidewater/identity/mara": { name: "Tidewater Studio", role, phase: "Active", suspended: false, daysDeleted: 0 },
-    "org:tidewater/billing/": { spentCents: 4200, capCents: 20000, month: "December" },
+    [`org:${org}/identity/mara`]: { name: "Tidewater Studio", role, phase: "Active", suspended: false, daysDeleted: 0 },
+    [`org:${org}/billing/`]: { spentCents: 4200, capCents: 20000, month: "December" },
     "project:tidewater/harbor/prd/": {
       sections: [
         {
@@ -115,10 +127,10 @@ function makeServer(options: ServerOptions = {}) {
         },
       ],
     },
-    "project:tidewater/harbor/hosting/": { pushed: 1, production: 0, paused: false, stopped: false },
-    "project:tidewater/harbor/review/review": {
+    [`project:${org}/${project}/hosting/`]: { pushed: 1, production: 0, paused: false, stopped: false },
+    [`project:${org}/${project}/review/review`]: {
       version: 2, approvals: 0, changes: 0,
-      share: { on: !options.unsharedRevision, link: options.unsharedRevision ? "" : "harbor-abc", threadId: "t1",
+      share: { on: !options.unsharedRevision, link: options.unsharedRevision ? "" : sharedLink, threadId: "t1",
         sha: (options.unsharedRevision ? "a" : "b").repeat(40), version: 2, opens: 3 },
       comments: [
         { n: 1, v: 2, x: 40, y: 30, by: "Nadia (Client)", text: "Make the deposit total bolder", state: "open", replies: [] },
@@ -145,7 +157,6 @@ function makeServer(options: ServerOptions = {}) {
           logs: [{ at: "09:40", verb: "GET", path: "/api/berths", status: 200, ms: 18 }],
         },
       },
-      pwa: { installable: false, manifestUrl: "https://harbor.slop.example/manifest.webmanifest" },
       targets: [
         {
           id: "ios",
@@ -190,16 +201,9 @@ function makeServer(options: ServerOptions = {}) {
       ],
       askBeforeSameVendor: true,
       computers: [{ id: "c1", name: "MacBook Air", online: true, lastSeenMin: 0 }],
-      projects: [{ id: "harbor", name: "Harbor Booking", account: "a1" }],
+      projects: [{ id: project, name: "Harbor Booking", account: "a1" }],
     },
-    "org:tidewater/approvals/mara": {
-      push: false,
-      telegram: { paired: false, code: "K7M-4QD" },
-      emailReplies: true,
-      quiet: { on: false, from: "22:00", to: "07:00" },
-      approvals: { passkeyFor: ["Production deploys", "Desktop releases", "Deletions", "Secret changes"], spendThresholdCents: 500, everythingElse: "any" },
-      theme: "system",
-    },
+    [`org:${org}/approvals/mara`]: policy,
   }
 
   const handleFetch = (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]): Response => {
@@ -213,7 +217,7 @@ function makeServer(options: ServerOptions = {}) {
     }
     if (path === "/auth/organization/list") {
       if (!signedIn) return jsonResponse([], 401)
-      return jsonResponse(options.staff === true ? [] : [{ slug: "tidewater", name: "Tidewater Studio" }])
+      return jsonResponse(options.staff === true ? [] : [{ id: org, slug: "tidewater", name: "Tidewater Studio" }])
     }
     if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs") {
       if (!signedIn || init?.credentials !== "include" || new Headers(init.headers).get("x-slop-person") !== userId) return jsonResponse({}, 403)
@@ -231,6 +235,8 @@ function makeServer(options: ServerOptions = {}) {
       if (path === "/auth/list-sessions") return jsonResponse(sessions)
       if (path === "/auth/passkey/generate-authenticate-options") return jsonResponse({ challenge: "Y2hhbGxlbmdl", allowCredentials: [{ id: "cGsx" }] })
       if (path === "/auth/passkey/verify-authentication" && body.response) {
+        const ask = new Headers(init?.headers).get("x-vibecloud-ask")
+        if (ask && !approvals.verify(ask)) return jsonResponse({}, 403)
         passkeyAt = Date.now()
         return jsonResponse({ user: { id: userId } })
       }
@@ -270,6 +276,7 @@ function makeServer(options: ServerOptions = {}) {
     if (path.startsWith("/api/v1/tools/")) {
       const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
       const body: Record<string, unknown> = typeof init?.body === "string" ? decodeRequestBody(init.body) : {}
+      if (!webRequest(init?.method, tool, body)) return jsonResponse({}, 400)
       toolCalls.push({ tool, input: body })
 
       if (tool === "identity_openSupportView") {
@@ -311,60 +318,42 @@ function makeServer(options: ServerOptions = {}) {
       if (tool === "review_joinReview" && typeof body.name === "string") reviewer = { name: body.name }
       if (tool === "review_approve" && reviewer) reviewer.verdict = "approved"
       if (tool === "review_openLink" || tool === "review_joinReview" || tool === "review_approve") {
-        if (body.link === "ended") return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: tool } }, 409)
+        if (body.link === endedLink) return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: tool } }, 409)
         return jsonResponse({
           kind: "done",
           seq: 1,
           value: {
             project: "Harbor Booking",
             me: reviewer,
-            versions: [{ n: 2, minutesAgo: 5, url: body.link === "invalid-preview" ? "https://tidewater--harbor--t2.preview.slop.tech" : `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"b".repeat(40)}/` }],
+            versions: [{ n: 2, minutesAgo: 5, url: body.link === invalidPreviewLink ? "https://tidewater--harbor--t2.preview.slop.tech" : `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"b".repeat(40)}/` }],
             comments: [{ n: 1, v: 2, x: 40, y: 30, by: "Mara", text: "Check mobile spacing", state: "open", replies: [] }],
             since: { versions: [2], fixed: [1] },
           },
         })
       }
-      if (tool === "approvals_readPending") {
-        if (body.ask === "expired-ask") {
-          return jsonResponse({
-            kind: "done",
-            seq: 1,
-            value: { title: "Deploy v12", shown: [{ label: "Version", value: "v12" }], risk: "high", state: "expired", challenge: "Y2hhbA" },
-          })
-        }
-        return jsonResponse({
-          kind: "done",
-          seq: 1,
-          value: {
-            title: "Deploy v13 to production",
-            shown: [
-              { label: "Project", value: "Harbor Booking" },
-              { label: "Version", value: "v13" },
-            ],
-            costCents: 1500,
-            risk: "high",
-            state: "pending",
-            challenge: "Y2hhbGxlbmdl",
-            rpId: "slop.example",
-          },
-        })
+      if (tool.startsWith("approvals_")) {
+        const headers = new Headers(init?.headers)
+        const result = approvals.handle(tool, body, headers.get("x-vibecloud-ask"), headers.get("idempotency-key"))
+        return jsonResponse(result.reply, result.status)
       }
+      if (tool === "chat_startThread" && options.refuseBuild) return jsonResponse({ kind: "refused", why: { kind: "NoLease" } }, 409)
       if (tool === "prd_sendToAgent") return jsonResponse({ kind: "done", seq: 1, value: { thread: "t-prd" } })
       if (tool === "review_sendToAgent") return jsonResponse({ kind: "done", seq: 1, value: { thread: "t-rev" } })
       return jsonResponse({ kind: "done", seq: toolCalls.length, value: { ok: true } })
     }
 
     if (path === "/api/v1/lists/projects") {
-      return jsonResponse({ seq: 1, state: { projects: [{ id: "harbor", name: "Harbor Booking", running: 1, waiting: 0 }] } })
+      return jsonResponse({ seq: 1, state: { projects: [{ id: project, name: "Harbor Booking", running: 1, waiting: 0 }] } })
     }
-    if (path === "/api/v1/lists/waiting") return jsonResponse({ seq: 1, state: { waiting: [] } })
+    if (path === "/api/v1/lists/waiting") return jsonResponse({ kind: "waiting", org: url.searchParams.get("org"), person: url.searchParams.get("person"), items: [] })
     if (path === "/api/v1/lists/running") return jsonResponse({ seq: 1, state: { running: [] } })
     if (path === "/api/v1/lists/sections") return jsonResponse({ seq: 1, state: { sections: [] } })
 
     if (path === "/api/v1/watch") {
       const sub = url.searchParams.get("sub") ?? ""
+      if (sub === `list:${org}:waiting` || (sub === `list:${org}:projects` && role !== "Billing")) return sseResponse([])
       if (Object.hasOwn(scenes, sub)) {
-        const rows = sub === "project:tidewater/harbor/hosting/" ? [{
+        const rows = sub === `project:${org}/${project}/hosting/` ? [{
           kind: "hosting_detail", previews: [{ thread: 1, threadId: "t1", sha: "b".repeat(40), state: "Live",
             previewUrl: `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"b".repeat(40)}/` }],
         }] : undefined
@@ -465,7 +454,7 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
 
 it(`Design screen and bare Client Review surface handle versions, share links, comments, verdicts, and ended links (spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client")`, async () => {
   const design = mountApp("/tidewater/harbor/design")
-  await design.shows(`${globalThis.location.origin}/r/harbor-abc`)
+  await design.shows(`${globalThis.location.origin}/r/${sharedLink}`)
   await design.shows("opened 3 times")
   await design.shows("Make the deposit total bolder")
   const frame = document.querySelector<HTMLIFrameElement>('iframe[title="Prototype version 2"]') ?? assert.fail("no prototype frame")
@@ -480,15 +469,15 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await vi.waitFor(() => assert.isTrue(design.server.toolCalls.some((c) => c.tool === "review_markNoChangeNeeded")))
   await design.close()
 
-  const changed = mountApp("/tidewater/harbor/design", { unsharedRevision: true })
+  const changed = mountApp(`/tidewater/${designProject}/design`, { unsharedRevision: true })
   const enable = await vi.waitFor(() => document.querySelector<HTMLButtonElement>("#design-share") ?? assert.fail("no share switch"))
   act(() => enable.click())
   await vi.waitFor(() => assert.deepEqual(changed.server.toolCalls.find((c) => c.tool === "review_share")?.input, {
-    org: "tidewater", project: "harbor", threadId: "t1", sha: "b".repeat(40),
+    org: designOrg, project: designProject, threadId: "t1", sha: "b".repeat(40),
   }))
   await changed.close()
 
-  const review = mountApp("/r/harbor-abc", { signedIn: false })
+  const review = mountApp(`/r/${sharedLink}`, { signedIn: false })
   await review.shows("What changed since your last visit: v2 · fixed comment 1")
   assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"b".repeat(40)}/`)
   const nameField = document.querySelector<HTMLInputElement>("#review-name") ?? assert.fail("no review name")
@@ -502,20 +491,20 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await review.shows("You approved v2")
   await review.close()
 
-  const invalid = mountApp("/r/invalid-preview", { signedIn: false })
+  const invalid = mountApp(`/r/${invalidPreviewLink}`, { signedIn: false })
   await invalid.shows("This preview is unavailable.")
   assert.isNull(document.querySelector("iframe"))
   assert.isNull(document.querySelector("#review-name"))
   assert.notInclude(invalid.text(), "Looks good")
   await invalid.close()
 
-  const ended = mountApp("/r/ended", { signedIn: false })
+  const ended = mountApp(`/r/${endedLink}`, { signedIn: false })
   await ended.shows("This link has ended")
   await ended.close()
 })
 
 it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Linux), domains, Railway quote, keys upload, and device sessions (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
-  const web = mountApp("/tidewater/harbor/ship/web")
+  const web = mountApp("/tidewater/harbor/ship/web", { refuseBuild: true })
   await web.shows("tenant.slop.tech")
   assert.strictEqual(document.querySelector<HTMLAnchorElement>('a[href*="/_slop/preview/"]')?.href, `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"b".repeat(40)}/`)
   assert.notInclude(document.body.textContent ?? "", "a".repeat(64))
@@ -535,10 +524,14 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
   await web.shows("Requested v11. Customer data stays unchanged.")
 
   clickByText("PWA")
-  await web.shows("Not installable yet")
-  clickByText("Make it installable")
-  await vi.waitFor(() => assert.isTrue(web.server.toolCalls.some((c) => c.tool === "builds_addTarget")))
-  await web.shows("Adding a manifest")
+  await web.shows("Start PWA build")
+  const builds = () => web.server.toolCalls.filter((c) => c.tool === "chat_startThread")
+  assert.isEmpty(builds())
+  clickByText("Start PWA build")
+  await web.shows("Check your trial or subscription")
+  assert.lengthOf(builds(), 1)
+  assert.strictEqual(window.location.pathname, "/tidewater/harbor/ship/pwa")
+  assert.isFalse(web.server.toolCalls.some((c) => c.tool === "builds_addTarget"))
 
   clickByText("iOS")
   await web.shows("Demo account missing (Guideline 2.1)")
@@ -642,8 +635,9 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await vi.waitFor(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0"]))
 
     clickByText("Notifications")
-    await account.shows("Send this code to the slop.tech bot to pair.")
-    await account.shows("K7M-4QD")
+    await account.shows("Paired channels")
+    await account.shows("Email")
+    await account.shows("Quiet hours are off.")
 
     clickByText("Approvals")
     await account.shows("Production deploys")
@@ -657,19 +651,38 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await vi.waitFor(() => assert.isEmpty(account.server.sessions))
     await account.close()
 
-    const approve = mountApp("/approve/ask-123")
-    await approve.shows("Deploy v13 to production")
-    await approve.shows("Harbor Booking")
+    const approval = (key: string) => mountApp(`/approve/${key}?org=${designOrg}`, { approval: true })
+    const approve = approval(pending)
+    await approve.shows("Production deployment")
+    await approve.shows("Tidewater Studio")
     await approve.shows("$15.00")
     await approve.shows("Hard to undo")
+    clickByText("Continue to approval")
+    await approve.shows("Approve with passkey")
     clickByText("Approve with passkey")
-    await vi.waitFor(() => assert.isTrue(approve.server.toolCalls.some((c) => c.tool === "approvals_approve")))
     await approve.shows("Approved. You can close this page.")
+    const request = { org: designOrg, key: pending, change: "ProductionDeploy", cents: 1500, approve: true }
+    assert.deepStrictEqual(approve.server.toolCalls.filter((c) => c.tool === "approvals_presentPasskey").map((c) => c.input), [request, request])
     await approve.close()
 
-    const expired = mountApp("/approve/expired-ask")
-    await expired.shows("This ask has expired")
-    await expired.close()
+    const decline = approval(pending)
+    await decline.shows("Decline")
+    clickByText("Decline")
+    await decline.shows("Already declined")
+    assert.isFalse(decline.server.toolCalls.some((c) => c.tool === "approvals_presentPasskey"))
+    await decline.close()
+
+    for (const [page, message] of [
+      [() => approval(expired), "This ask has expired"],
+      [() => approval(mismatched), "Nothing to approve"],
+      [() => mountApp(`/approve/${pending}?org=${designOrg}&org=${designOrg}`, { approval: true }), "Nothing to approve"],
+    ] as const) {
+      const unavailable = page()
+      await unavailable.shows(message)
+      assert.notInclude(unavailable.text(), "Continue to approval")
+      assert.notInclude(unavailable.text(), "Decline")
+      await unavailable.close()
+    }
   } finally {
     Object.defineProperty(navigator, "credentials", { configurable: true, value: originalCreds })
   }

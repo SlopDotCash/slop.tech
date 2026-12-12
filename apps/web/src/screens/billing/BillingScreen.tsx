@@ -309,7 +309,7 @@ function usePaymentApproval<Action extends PaymentAction>(where: Where, action: 
     if (reply?.kind === "refused" && reply.why.kind === "NeedsBrowser") {
       const approval = approvalAsk(reply.why.url)
       if (approval !== undefined) {
-        const held = await attempt(where.runtime, hasPasskey())
+        const held = await attempt(where.runtime, hasPasskey(where.viewer.id))
         if (held.kind === "failed") {
           setPayment({ kind: "retry", request })
           toast({ title: held.error?.reason ?? "Could not check your passkeys.", variant: "danger" })
@@ -336,7 +336,7 @@ function usePaymentApproval<Action extends PaymentAction>(where: Where, action: 
     setBusy(true)
     try {
       if (payment.kind === "enroll") {
-        const outcome = await attempt(where.runtime, registerPasskey())
+        const outcome = await attempt(where.runtime, registerPasskey(where.viewer.id))
         if (outcome.kind === "ok") setPayment({ ...payment, kind: "passkey" })
         else toast({ title: outcome.error?.reason ?? "Could not add the passkey.", variant: "danger" })
         return
