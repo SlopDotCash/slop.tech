@@ -4,7 +4,7 @@ import { billing } from "@vc/billing"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
 import { cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
-import { inCells, scratchDir } from "@vc/harness"
+import { inCells, openDatabase, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { Authenticator } from "../deploy/spikes/webauthn.ts"
 import {
@@ -38,9 +38,9 @@ import {
 } from "../src/index.ts"
 import { Cells } from "../src/cells.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
-import { ListsService } from "../src/lists.vibe"
+import { ListsService, projectAfterPump, projectListHosts } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
-import { projectAfterPump } from "../src/lists.vibe"
+import { releaseOwner } from "./revision.auth.vibe"
 import {
   capped,
   container,
@@ -643,15 +643,27 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
   provide startTwins(["clock", "artifacts", "r2", "github", "cloudflare"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
-    const mem = memoryD1()
+    let listsOffline = false
+    const mem = memoryD1(({ sql }) => listsOffline && sql.includes("INSERT INTO lists_projects"))
     const accountId = "00000000000000000000000000000001"
     const namespace = "vibecloud"
     const artifactsToken = "cf_twin_token"
-    const projectAreas = [...stubAreas, projects]
+    const dir = scratchDir()
+    const projectRef = { kind: "project" as const, org, project }
+    const database = openDatabase(`${dir}/${cellName(projectRef).replace(/[^A-Za-z0-9]/g, "_")}.db`)
+    const lists = d1ListsStore(mem.db)
+    const projectAreas = [identity, { ...projects, hosts: projectListHosts(projects.hosts, lists, database) }]
     const cells = try inCells(projectAreas, {
-      policy: policiesFor("20"), dir: scratchDir(), webhooks: false,
+      policy: policiesFor("20"), dir, webhooks: false,
       secrets: { CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: artifactsToken, ARTIFACTS_NAMESPACE: namespace },
     })
+    const admin = ids.make("PersonId")
+    const team = cells.transport(releaseOwner(org, owner))
+    for (const [key, role] of [[owner, "Owner"], [admin, "Admin"], [payer, "Billing"], [developer, "Developer"]] as const) {
+      try team.tool("identity_signIn", { org, key, door: "GitHub" }, ids.make("IdemKey"))
+      try team.tool("identity_invite", { org, key, role }, ids.make("IdemKey"))
+      try team.tool("identity_acceptInvite", { org, key }, ids.make("IdemKey"))
+    }
     try promise(() => twinJson(
       `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`,
       { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ namespace }) },
@@ -669,7 +681,6 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       }
     }
 
-    const lists = d1ListsStore(mem.db)
     const handler = try serveLocal(projectAreas, {
       at: wrappedAt,
       lists,
@@ -687,16 +698,16 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       },
     })
 
-    const editProject = (action: string, payload = {}, token = `session:${owner}`) => promise(() => httpCall(handler, `${base}/api/v1/tools/projects_${action}`, {
+    const editProject = (action: string, payload = {}, token = `session:${owner}`, idem = `native-${action}`) => promise(() => httpCall(handler, `${base}/api/v1/tools/projects_${action}`, {
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": `native-${action}` },
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": idem },
       body: JSON.stringify({ org, project, ...payload }),
     }))
     const original = { origin: "Named", name: "Native repository" }
     const created = try editProject("create", original)
     try Effect.try(() => assert.strictEqual(created.status, 200, JSON.stringify(created.body)))
-    const readList = (kind = "projects") => promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}?org=${org}`, {
-      headers: { authorization: `Bearer session:${owner}` },
+    const readList = (kind = "projects", token = `session:${owner}`) => promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}?org=${org}`, {
+      headers: { authorization: `Bearer ${token}` },
     }))
     const projectList = try readList()
     const unauth = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-upload-pack`))
@@ -772,18 +783,49 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       body: JSON.stringify({ org, project: freshProject }),
     }))
 
+    const watchDeleted = (who: PersonId) => promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:deleted`)}`, { authorization: `Bearer session:${who}` }))
+    effect function trash(daysLeft: number, who = owner) {
+      const response = try readList("deleted", `session:${who}`)
+      try Effect.try(() => {
+        assert.strictEqual(response.status, 200, JSON.stringify(response.body))
+        assert.deepStrictEqual((response.body as { items: unknown[] }).items, daysLeft ? [{ id: project, name: "Renamed repository", daysLeft }] : [])
+      })
+    }
+    effect function removeProject(who: PersonId, idem: string) {
+      const approval = try editProject("remove", {}, `session:${who}`, idem)
+      const url = (approval.body as { readonly why?: { readonly url?: string } }).why?.url ?? ""
+      const ask = /\/approve\/(ask_[0-9A-Z]{26})\?/.exec(url)?.[1]
+      const at = try clock.now
+      const removed = try editProject("remove", {}, `passkey:${ask}:${at}:${who}`, idem)
+      try Effect.try(() => {
+        assert.strictEqual(approval.status, 403)
+        assert.strictEqual(removed.status, 200, JSON.stringify(removed.body))
+      })
+    }
     const rename = { newName: "Renamed repository" }
     const renamed = try editProject("rename", rename)
-    const approval = try editProject("remove")
-    const url = (approval.body as { readonly why?: { readonly url?: string } }).why?.url ?? ""
-    const ask = /\/approve\/(ask_[0-9A-Z]{26})\?/.exec(url)?.[1]
+    try Effect.try(() => assert.strictEqual(renamed.status, 200, JSON.stringify(renamed.body)))
+    try trash(0)
+    const personal = try watchDeleted(owner)
+    try removeProject(owner, "native-remove")
     const now = try clock.now
-    const removed = try editProject("remove", {}, `passkey:${ask}:${now}:${owner}`)
+    const invalidation = try promise(() => personal.next())
+    try promise(() => personal.close())
     try Effect.try(() => {
-      assert.strictEqual(renamed.status, 200, JSON.stringify(renamed.body))
-      assert.strictEqual(approval.status, 403)
-      assert.strictEqual(removed.status, 200, JSON.stringify(removed.body))
+      assert.strictEqual(invalidation?.[0], "list_invalidated")
+      assert.include(invalidation?.[1], { kind: "deleted", scope: org })
     })
+    try trash(30)
+    try trash(30, admin)
+    for (const who of [developer, payer, outsider]) {
+      const hidden = try readList("deleted", `session:${who}`)
+      const refused = try watchDeleted(who)
+      try promise(() => refused.close())
+      const denied = try editProject("restore", {}, `session:${who}`)
+      try Effect.try(() => assert.deepStrictEqual([hidden.status, refused.status, denied.status], [403, 403, 403]))
+    }
+    const support = try readList("deleted", `staff:${owner}`)
+    try Effect.try(() => assert.strictEqual(support.status, 403))
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: original.name, slug: "native", status: "Active", seq: 1, updatedAt: now }))
     try promise(() => lists.syncProjectCounts(org, project, now))
     const afterLateUpdate = try readList()
@@ -791,7 +833,16 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const retriedRename = try editProject("rename", rename)
     const retriedCreate = try editProject("create", original)
     const afterRetry = try readList()
+    try trash(30)
+    const revoked = try watchDeleted(admin)
+    try Effect.try(() => assert.strictEqual(revoked.status, 200))
+    try team.tool("identity_changeRole", { org, key: admin, role: "Developer" }, ids.make("IdemKey"))
     const restored = try editProject("restore")
+    const refused = try promise(() => revoked.next())
+    try promise(() => revoked.close())
+    try Effect.try(() => assert.strictEqual(refused?.[0], "forbidden"))
+    try team.tool("identity_changeRole", { org, key: admin, role: "Admin" }, ids.make("IdemKey"))
+    try trash(0)
     const retriedRemoval = try editProject("remove")
     const afterRestore = try readList()
     try promise(() => mem.db.prepare("UPDATE lists_activity SET event_id = event_id || ':' || occurred_at WHERE org_id = ? AND project_id = ? AND event_kind = 'projects_create'").bind(org, project).run())
@@ -808,6 +859,59 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       assert.deepStrictEqual(afterCreationRetry.body, afterRestore.body)
       assert.lengthOf((activity.body as { items: { event_kind: string }[] }).items.filter((item) => item.event_kind === "projects_create"), 1)
     })
+    const adminRename = try editProject("rename", rename, `session:${admin}`, "admin-rename")
+    try Effect.try(() => assert.strictEqual(adminRename.status, 200))
+    try removeProject(admin, "admin-remove")
+    try trash(30)
+    const adminRestore = try editProject("restore", {}, `session:${admin}`, "admin-restore")
+    try Effect.try(() => assert.strictEqual(adminRestore.status, 200))
+    try trash(0)
+    const closeId = ids.make("IdemKey")
+    const closeInput = { org, key: owner }
+    const closing = try Effect.result(team.tool("identity_closeOrganization", closeInput, closeId))
+    if (closing._tag !== "Failure" || closing.failure.kind !== "NeedsBrowser") return try Effect.die("Expected an organization closure challenge")
+    const ask = ids.parse("AskId", new URL(closing.failure.url, base).pathname.split("/").at(-1))
+    if (!ask) return try Effect.die("Expected a passkey challenge")
+    const closer = cells.transport(releaseOwner(org, owner, { ask, at: try cells.clock.now }))
+    try closer.tool("identity_closeOrganization", closeInput, closeId)
+    const closedProjects = try readList()
+    try Effect.try(() => assert.deepStrictEqual((closedProjects.body as { items: unknown[] }).items, []))
+    try trash(0)
+    const cannotRestoreSeparately = try editProject("restore", {}, `session:${admin}`, "organization-closed")
+    try Effect.try(() => assert.strictEqual(cannotRestoreSeparately.status, 409))
+    listsOffline = true
+    try team.tool("identity_restore", closeInput, ids.make("IdemKey"))
+    for (let minute = 0; minute < 10; minute++) try cells.advance(60_000)
+    const recovering = try readList()
+    try Effect.try(() => assert.deepStrictEqual((recovering.body as { items: unknown[] }).items, []))
+    try cells.crash(projectRef)
+    listsOffline = false
+    try cells.advance(60_000)
+    const reopened = try readList()
+    try Effect.try(() => assert.include((reopened.body as { items: Record<string, unknown>[] }).items[0], { project_id: project, status: "Active" }))
+    listsOffline = true
+    try removeProject(owner, "last-remove")
+    listsOffline = false
+    try cells.advance(60_000)
+    try trash(30)
+    const day = 86_400_000
+    try cells.advance(7 * day + day / 2 - 60_000)
+    try trash(23)
+    const cached = try editProject("remove", {}, `session:${owner}`, "last-remove")
+    try Effect.try(() => assert.strictEqual(cached.status, 200))
+    const beforeExpiry = 60_000
+    try cells.advance(22 * day + day / 2 - beforeExpiry)
+    try trash(1)
+    const atPurge = try watchDeleted(owner)
+    try cells.advance(beforeExpiry)
+    try trash(0)
+    const purged = try promise(() => atPurge.next())
+    try promise(() => atPurge.close())
+    try Effect.try(() => assert.strictEqual(purged?.[0], "list_invalidated"))
+    try trash(0)
+    const lateRestore = try editProject("restore", {}, `session:${owner}`, "past-retention")
+    try Effect.try(() => assert.strictEqual(lateRestore.status, 409))
+    try Effect.try(() => database.close())
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.strictEqual(projectList.status, 200)

@@ -23,7 +23,13 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
   const paths = files.map((name) => `/assets/${name}`);
   const linked = paths.filter((file) => entry.includes(file));
   if (!linked.some((file) => file.endsWith(".js"))) throw new Error("The web build has no application entry.");
-  const resources = new Set(paths);
+  const assetsToCheck = [
+    ...paths.map((file) => ({ path: file, mime: file.endsWith(".js") ? /javascript/ : /text\/css/ })),
+    { path: "/manifest.webmanifest", mime: /application\/(?:manifest\+)?json/ },
+    { path: "/icon.svg", mime: /image\/svg\+xml/ },
+    { path: "/sw.js", mime: /javascript/ },
+  ];
+  const resources = new Set(assetsToCheck.map((file) => file.path));
   const shell = entry.slice(0, entry.lastIndexOf("</body>"));
   if (!shell || !entry.includes("</body>")) throw new Error("The web build has no complete application shell.");
   return verifyDeploymentEndpoints(url, [
@@ -32,7 +38,7 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
     { path: "/signin", expectedHeaders: { "content-type": "text/html" }, bodyIncludes: linked },
     { path: "/signin", headers: { accept: "text/html" }, expectedHeaders: { "content-type": "text/html" }, bodyIncludes: [shell, "</body>"] },
     { path: "/auth/get-session", expectJson: (session) => session === null },
-    ...paths.map((file) => ({ path: file, expectedHeaders: { "content-type": file.endsWith(".js") ? /javascript/ : /text\/css/ } })),
+    ...assetsToCheck.map(({ path, mime }) => ({ path, expectedHeaders: { "content-type": mime } })),
   ], {
     assetHash: assets.hash,
     maxAttempts: 9,

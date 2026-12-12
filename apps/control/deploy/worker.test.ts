@@ -12,7 +12,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import { expect } from "vitest";
 import { hashAssetDirectory, resolveStage, workerOnlyProviders } from "vibestack/alchemy";
 import { pollDeviceToken, requestDeviceCode } from "vibecloud";
@@ -115,7 +115,53 @@ const openWatch = <State = { readonly notes: ReadonlyArray<string> }>(watched: U
 
 const authCookies = (response: Response) => response.headers.getSetCookie().map((cookie) => cookie.split(";", 1)[0]).join("; ");
 
-test("Work as a team and fund the wallet: a founder signs in, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\")", Effect.gen(function* () {
+async function verifyInstalledApp(page: Page, origin: string) {
+  const session = await page.context().newCDPSession(page);
+  const manifest = await session.send("Page.getAppManifest");
+  expect(manifest.url).toBe(`${origin}/manifest.webmanifest`);
+  expect(manifest.errors).toEqual([]);
+  const install = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+    scope: Schema.Literal("/"),
+    start_url: Schema.Literal("/"),
+    icons: Schema.NonEmptyArray(Schema.Struct({ src: Schema.Literal("/icon.svg") })),
+  })))(manifest.data);
+  const active = await page.evaluate(async (src) => {
+    const icon = new Image();
+    icon.src = src;
+    await icon.decode();
+    const registration = await navigator.serviceWorker.ready;
+    return [icon.naturalWidth, icon.naturalHeight, registration.scope, registration.active?.scriptURL];
+  }, install.icons[0].src);
+  expect(active).toEqual([512, 512, `${origin}/`, `${origin}/sw.js`]);
+  expect((await session.send("Page.getInstallabilityErrors")).installabilityErrors).toEqual([]);
+  await session.detach();
+  const worker = page.context().serviceWorkers().find((candidate) => candidate.url() === active[3]);
+  if (!worker) throw new Error("The installed service worker is missing");
+  const approval = `/approve/${ids.make("AskId")}?cell=${encodeURIComponent(cellName({ kind: "org", org: ids.make("OrgId") }))}`;
+  const notifications = await worker.evaluate(async (destinations) => {
+    const { registration, PushEvent } = globalThis as typeof globalThis & {
+      registration: ServiceWorkerRegistration;
+      PushEvent: new (type: "push", init: { data: string }) => globalThis.Event;
+    };
+    const output: unknown[] = [];
+    const pending: Promise<unknown>[] = [];
+    registration.showNotification = async (_title, options) => { output.push(options?.data); };
+    try {
+      for (const url of destinations) {
+        const push = new PushEvent("push", { data: JSON.stringify({ title: "Approval needed", url }) });
+        Object.defineProperty(push, "waitUntil", { value: (task: Promise<unknown>) => pending.push(task) });
+        globalThis.dispatchEvent(push);
+      }
+      await Promise.all(pending);
+      return output;
+    } finally {
+      Reflect.deleteProperty(registration, "showNotification");
+    }
+  }, [approval, "//example.invalid/approve", "https://example.invalid/"]);
+  expect(notifications).toEqual([{ url: approval }, { url: "/" }, { url: "/" }]);
+}
+
+test("Work as a team and fund the wallet: a founder signs in, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Keep my work mine\")", Effect.gen(function* () {
   const { control: url } = yield* urls;
   const origin = new URL(url).origin;
   const email = "checkout-owner@slop.test";
@@ -147,14 +193,51 @@ test("Work as a team and fund the wallet: a founder signs in, keeps one credit a
     const record = (request: { url(): string }) => anonymous.add(new URL(request.url()).pathname);
     page.on("request", record);
     await page.goto(`${origin}/signin`);
+    expect((await page.pageErrors()).map(String)).toEqual([]);
     await page.getByRole("button", { name: /github/i }).waitFor({ timeout: 10000 });
     page.off("request", record);
     expect(anonymous.has("/auth/get-session")).toBe(true);
     expect(anonymous.has("/auth/organization/list")).toBe(false);
+    const workspace = /^\/assets\/Workspace-[^/]+\.js$/;
+    expect([...anonymous].some((pathname) => workspace.test(pathname))).toBe(false);
+    const scripts = await page.evaluate(() => performance.getEntriesByType("resource")
+      .map((resource) => new URL(resource.name).pathname).filter((pathname) => pathname.endsWith(".js")));
+    expect(scripts.some((path) => path.startsWith("/assets/"))).toBe(true);
+    expect(scripts.filter((path) => workspace.test(path))).toEqual([]);
+    await verifyInstalledApp(page, origin);
     await page.context().addCookies(cookie.split("; ").map((pair) => {
       const separator = pair.indexOf("=");
       return { name: pair.slice(0, separator), value: pair.slice(separator + 1), url: origin };
     }));
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.route(`${origin}/assets/Workspace-*.js`, (route) => route.abort(), { times: 1 });
+    const appearance = `${origin}/account/appearance`;
+    const [missing] = await Promise.all([
+      page.waitForEvent("requestfailed", { predicate: (request) => workspace.test(new URL(request.url()).pathname), timeout: 10000 }),
+      page.goto(appearance),
+    ]);
+    const [recovered] = await Promise.all([
+      page.waitForResponse(missing.url(), { timeout: 10000 }),
+      page.getByRole("button", { name: "Reload workspace" }).click({ timeout: 10000 }),
+    ]);
+    expect(recovered.ok()).toBe(true);
+    const theme = page.getByRole("combobox", { name: "Theme" });
+    const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(await theme.inputValue({ timeout: 10000 })).toBe("system");
+    expect(page.url()).toBe(appearance);
+    const light = await background();
+    await theme.selectOption("dark");
+    const dark = await background();
+    expect(dark).not.toBe(light);
+    await page.reload();
+    expect(await theme.inputValue({ timeout: 10000 })).toBe("dark");
+    expect(await background()).toBe(dark);
+    await theme.selectOption("system");
+    expect(await background()).toBe(light);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect.poll(background).toBe(dark);
+    await page.emulateMedia({ colorScheme: "light" });
+    await expect.poll(background).toBe(light);
     for (const [decision, scope] of [["deny", "openid mcp"], ["approve", "openid profile email offline_access mcp"], ["approve", "openid"]] as const) {
       const code = await requestDeviceCode(origin, { computerName: "Founder laptop", scope });
       expect(code.expiresIn).toBe(900);
