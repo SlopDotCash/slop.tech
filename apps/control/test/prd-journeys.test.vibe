@@ -2433,8 +2433,18 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
 
       const issued = try env.apiTool("keys_issuePercent", `staff:${staff}`, { org, percent: 50, uses: 1, days: 30, word: "HARBOR", suffix: "4471" })
       try expectStatus(issued, 200, "j11 keys_issuePercent")
-      const redeemed = try env.apiTool("keys_redeem", `session:${biller}`, { org, code: "VC-HARBOR-4471", issuedCode: "VC-HARBOR-4471" })
+      const { code } = try Schema.decodeUnknownEffect(Schema.Struct({ code: Schema.String }))(issued.json.value)
+      try same(code, "VC-HARBOR-4471")
+      try env.stack.cells.crash(orgRef)
+      const redeem = (input: object) => env.apiTool("keys_redeem", `session:${biller}`, { org, ...input })
+      const wrong = "VC-HARBOR-4472"
+      try expectStatus(try redeem({ code: wrong }), 409, "j11 unrelated deal")
+      try expectStatus(try redeem({ code: wrong, issuedCode: wrong }), 400, "j11 cannot assert issuance")
+      try expectStatus(try redeem({ code, typed: "AsIssued" }), 400, "j11 cannot classify the code")
+      const redeemed = try redeem({ code: `  ${code.toLowerCase()}  ` })
       try expectStatus(redeemed, 200, "j11 keys_redeem")
+      const receipt = try Schema.decodeUnknownEffect(Schema.Struct({ held: Schema.Boolean, usesLeft: Schema.Int, recorded: Schema.Int }))(redeemed.json.value)
+      try same(receipt, { held: true, usesLeft: 0, recorded: 1 })
 
       const projRef: CellRef = { kind: "project", org, project }
       const hKey = "data-app" as InstanceKey
@@ -2734,8 +2744,22 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
       try expectStatus(support, 200, "j12 identity_openSupportView")
       try check(env.staffLog.length >= 1, "staff support view must record audit entry")
 
+      const catalog = try env.stack.fetchControl("/api/v1/tools")
+      try expectStatus(catalog, 200, "j12 staff tool catalog")
+      const { tools } = try Schema.decodeUnknownEffect(Schema.Struct({ tools: Schema.Array(Schema.Struct({
+        name: Schema.String, inputSchema: Schema.Struct({ properties: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)) }),
+      })) }))(catalog.json)
+      for (const name of ["keys_issuePercent", "keys_issueUnlimited", "keys_revoke"]) {
+        try check(tools.some((tool) => tool.name === name), `j12 missing local tool ${name}`)
+      }
+      const codeField = try Schema.decodeUnknownEffect(Schema.Struct({
+        type: Schema.optional(Schema.String), anyOf: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.String }))),
+      }))(tools.find(({ name }) => name === "keys_revoke")?.inputSchema.properties?.code)
+      try check(codeField.type === "string" || codeField.anyOf?.some(({ type }) => type === "string") === true, "j12 revoke accepts a deal code")
       try expectStatus(try env.apiTool("keys_issueUnlimited", `staff:${staff}`, { org, allowance: 5000, uses: 1, days: 30, word: "STAFF", suffix: "9001" }), 200, "j12 keys_issueUnlimited")
-      try expectStatus(try env.apiTool("keys_revoke", `staff:${staff}`, { org }), 200, "j12 keys_revoke")
+      const revoke = (code: string) => env.apiTool("keys_revoke", `staff:${staff}`, { org, code })
+      try expectStatus(try revoke("VC-STAFF-9002"), 409, "j12 cannot revoke another code")
+      try expectStatus(try revoke("VC-STAFF-9001"), 200, "j12 keys_revoke")
 
       try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { org, key: owner }), 200, "j12 identity_suspend")
       env.flags.suspended = true

@@ -1,3 +1,4 @@
+import { sha256 } from "@noble/hashes/sha2.js"
 import { Effect, Exit, Schema } from "effect"
 import type { AskId, CellRef, SqlDriver } from "./kit.ts"
 import { cellName, ids } from "./ids.ts"
@@ -74,6 +75,11 @@ export function askIn(url: string): AskId | undefined {
 }
 
 const hex = (bytes: ArrayBuffer | Uint8Array): string => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("")
+
+/** @throws {never} */
+export function fingerprint(parts: readonly string[]): string {
+  return hex(sha256(new TextEncoder().encode(JSON.stringify(parts))))
+}
 
 /** @throws {never} */
 export function randomKey(): string {

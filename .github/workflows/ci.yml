@@ -26,8 +26,19 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-          cache: pnpm
-      - uses: actions/cache@v6
+          package-manager-cache: false
+      - name: Locate pnpm store
+        id: store
+        run: |
+          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        id: packages
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - uses: actions/cache/restore@v6
+        id: tools
         with:
           path: |
             ~/.cache/vibestack
@@ -71,6 +82,19 @@ jobs:
         with:
           path: .spec-cache/action-*.json.zst
           key: ${{ steps.verification.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true'
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tools.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/vibestack
+            ~/.cache/ms-playwright
+            ~/.quint
+          key: ${{ steps.tools.outputs.cache-primary-key }}
 
   design-first:
     defaults:
@@ -88,9 +112,19 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: design-first/.nvmrc
-          cache-dependency-path: design-first/pnpm-lock.yaml
-          cache: pnpm
-      - uses: actions/cache@v6
+          package-manager-cache: false
+      - name: Locate pnpm store
+        id: store
+        run: |
+          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        id: packages
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.store.outputs.arch }}-pnpm-${{ hashFiles('design-first/pnpm-lock.yaml') }}
+      - uses: actions/cache/restore@v6
+        id: tools
         with:
           path: |
             ~/.cache/vibestack
@@ -100,12 +134,14 @@ jobs:
           restore-keys: vibestack-tools-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec vibestack doctor --install
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: verification
         with:
           path: design-first/.spec-cache/action-*.json.zst
           key: design-first-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/pnpm-lock.yaml', 'design-first/spec/**', 'design-first/vibestack.json') }}
           restore-keys: design-first-${{ runner.os }}-${{ runner.arch }}-
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: workspace
         with:
           path: design-first/${{ env.TURBO_CACHE_DIR }}
           key: draft-tasks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/turbo.json', 'design-first/vibestack.json') }}-${{ github.sha }}
@@ -114,3 +150,26 @@ jobs:
       - run: pnpm lint
       - run: pnpm all build
       - run: pnpm test:deploy
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.workspace.outputs.cache-hit != 'true'
+        with:
+          path: design-first/${{ env.TURBO_CACHE_DIR }}
+          key: ${{ steps.workspace.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verification.outputs.cache-hit != 'true'
+        with:
+          path: design-first/.spec-cache/action-*.json.zst
+          key: ${{ steps.verification.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true'
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tools.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/vibestack
+            ~/.cache/ms-playwright
+            ~/.quint
+          key: ${{ steps.tools.outputs.cache-primary-key }}

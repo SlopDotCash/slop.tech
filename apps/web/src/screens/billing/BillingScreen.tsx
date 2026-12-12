@@ -144,13 +144,7 @@ function ChangeCap({ where, capCents }: { readonly where: Where; readonly capCen
   )
 }
 
-const Deal = Schema.Struct({
-  held: Schema.Boolean,
-  label: Schema.String,
-  kind: Schema.Literals(["Percent", "Unlimited"]),
-  percent: Schema.Int,
-  allowance: Schema.Int,
-})
+const Deal = Schema.Struct({ held: Schema.Boolean })
 const dealOf = (org: OrgId): Watch<Schema.Schema.Type<typeof Deal>> => ({
   schema: Deal,
   cell: { kind: "org", org },
@@ -158,47 +152,13 @@ const dealOf = (org: OrgId): Watch<Schema.Schema.Type<typeof Deal>> => ({
   key: "" as InstanceKey,
 })
 
-function DealKey({ where }: { readonly where: Where }) {
-  const { toast } = useToast()
-  const [keyCode, setKeyCode] = useState("")
-  const [busy, setBusy] = useState(false)
+function DealKeyNotice({ where }: { readonly where: Where }) {
   const deal = valueOf(useFrame(where.runtime, dealOf(where.org), "missing"))
-  if (deal === undefined) return null
-
-  const submit = async () => {
-    const code = keyCode.trim()
-    if (busy || (!deal.held && !code)) return
-    setBusy(true)
-    const outcome = await attempt(where.runtime, deal.held
-      ? callTool("keys_giveUp", { org: where.org })
-      : callTool("keys_redeem", { org: where.org, code }))
-    setBusy(false)
-    const saved = outcome.kind === "ok" && outcome.value.kind === "done" ? Schema.decodeUnknownOption(Deal)(outcome.value.value) : undefined
-    if (saved?._tag !== "Some" || saved.value.held === deal.held) {
-      const fallback = deal.held ? "Could not remove the key." : "Could not redeem the key."
-      toast({ title: replyFailureMessage(outcome, fallback) ?? fallback, variant: "danger" })
-      return
-    }
-    setKeyCode("")
-  }
-
-  return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void submit() }}>
-      {deal.held ? (
-        <>
-          <Badge variant="success" dot>{deal.label}</Badge>
-          <span className="text-xs text-muted-foreground">
-            {deal.kind === "Percent" ? `${deal.percent}% off plan and markup` : `${usd(deal.allowance)} usage allowance`}
-          </span>
-        </>
-      ) : (
-        <Input aria-label="Deal key" placeholder="Enter a deal key" value={keyCode} disabled={busy} onChange={(event) => setKeyCode(event.target.value)} className="max-w-xs font-mono" />
-      )}
-      <Button type="submit" size="sm" variant="outline" disabled={busy || (!deal.held && !keyCode.trim())}>
-        {deal.held ? "Remove key" : "Redeem key"}
-      </Button>
-    </form>
-  )
+  return deal?.held ? (
+    <Alert variant="warn">
+      This workspace has a deal key on record. No discount has been verified. Check the list price and contact support before paying.
+    </Alert>
+  ) : null
 }
 
 function UsageCard({ meter }: { readonly meter: MeterFrame }) {
@@ -655,6 +615,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
 
   return (
     <div key={where.org} className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+      {canCaps ? <DealKeyNotice where={where} /> : null}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -695,7 +656,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
         <Card className="gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">{meter.trialDaysLeft !== undefined ? `Trial · ${meter.trialDaysLeft}d left` : "Prepaid wallet"}</span>
+              <span className="text-xs text-muted-foreground">Prepaid wallet</span>
               <strong className="text-3xl font-semibold tracking-tight tabular-nums" aria-label="Wallet balance">{walletCents === undefined ? "—" : usd(walletCents)}</strong>
             </div>
             {canTopUp ? (
@@ -727,12 +688,14 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             </p>
           )}
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
-            {meter.trialCreditCents === undefined ? null : <><dt>Trial credit remaining</dt><dd className="text-right">{usd(meter.trialCreditCents)}</dd></>}
+            {meter.trialCreditCents === undefined ? null : <>
+              <dt>Trial credit remaining{meter.trialDaysLeft === undefined ? "" : ` · ${meter.trialDaysLeft}d left`}</dt>
+              <dd className="text-right">{usd(meter.trialCreditCents)}</dd>
+            </>}
             {meter.includedCents === undefined ? null : <><dt>Included usage remaining</dt><dd className="text-right">{usd(meter.includedCents)}</dd></>}
             {meter.planChargedCents === undefined ? null : <><dt>Plan charged{meter.paidFor === undefined ? "" : ` · ${meter.paidFor} ${meter.paidFor === 1 ? "builder" : "builders"}`}</dt><dd className="text-right">{usd(meter.planChargedCents)}</dd></>}
           </dl>
           {!active ? <p role="status">This wallet is inactive.</p> : meter.planDeclined ? <p role="status">Plan payment declined. Builds are paused.</p> : null}
-          {canCaps ? <DealKey where={where} /> : null}
         </Card>
       </div>
       {active && meter.builderPlan ? (

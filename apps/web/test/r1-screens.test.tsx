@@ -81,7 +81,6 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     { id: "fieldnotes", name: "Fieldnotes", running: 0, waiting: 0 },
   ]
   const watchCounts = new Map<string, number>()
-  let sendDeal: ((text: string) => void) | undefined
   const secretsSub = "project:tidewater/harbor/hosting/"
   let sendSecrets: ((text: string) => void) | undefined
   const names = { productionSecrets: ["STRIPE_SECRET_KEY"], previewSecrets: [] as string[] }
@@ -102,7 +101,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   const status = { phase: options.closed ? "Deleted" : "Active", suspended: false, daysDeleted: 0 }
   const scenes: Record<string, unknown> = {
     "org:tidewater/identity/mara": { ...(options.membership ?? { name: "Tidewater Studio", role }), ...status },
-    "org:tidewater/keys/": { held: false, kind: "Percent", percent: 50, allowance: 0, label: "Launch promo" },
+    "org:tidewater/keys/": { held: true, kind: "Unlimited", percent: 0, allowance: 9000, label: "Free hosting" },
     "org:tidewater/billing/": {
       spentCents: 16500,
       capCents: 20000,
@@ -291,12 +290,6 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         const value = { sha, digest: "b".repeat(64), size: 2048, expires: Date.now() + 600_000, filename: "harbor-export.tar.gz", href: "/api/v1/git/archive?grant=one" }
         return jsonResponse({ kind: "done", seq: toolCalls.length, value })
       }
-      if (tool === "keys_redeem") {
-        const sub = "org:tidewater/keys/"
-        const state = { kind: "Percent", held: true, label: "Launch promo", percent: 50, allowance: 0 }
-        sendDeal?.(`event: frame\ndata: ${JSON.stringify({ sub, frame: { seq: 2, state } })}\n\n`)
-        return jsonResponse({ kind: "done", value: state, seq: 2 })
-      }
       if (tool === "projects_create" && typeof parsed === "object" && parsed !== null && "project" in parsed && "name" in parsed && "origin" in parsed) {
         const record = parsed as Record<string, unknown>
         const created = { id: String(record.project), name: String(record.name), running: 1, waiting: 0 }
@@ -354,7 +347,6 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         }] : undefined
         const frame = { seq: count, state: scenes[sub], rows }
         return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true, (send) => {
-          if (sub === "org:tidewater/keys/") sendDeal = send
           if (sub === secretsSub) sendSecrets = send
         })
       }
@@ -907,7 +899,7 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   await devPage.close()
 })
 
-it(`Billing screen renders caps, wallet, itemized usage, deal keys, and blocks Developer role (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/keys/index.md, "Story: Redeem a key")`, async () => {
+it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice, and blocks Developer role (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/keys/index.md, "Story: Redeem a key")`, async () => {
   const page = mountApp("/tidewater/billing")
   await page.shows("$165.00")
   await page.shows("80% alert")
@@ -918,12 +910,13 @@ it(`Billing screen renders caps, wallet, itemized usage, deal keys, and blocks D
   assert.isFalse(page.server.watchCounts.has("org:tidewater/billing/detail"))
   assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Edit", "Email"].includes(button.textContent?.trim() ?? "")))
 
-  await page.shows("Redeem key")
-  const keyInput = document.querySelector<HTMLInputElement>('input[aria-label="Deal key"]') ?? assert.fail("no deal key input")
-  setInputValue(keyInput, "VC-LAUNCH-0050")
-  clickByText("Redeem key")
-  await page.shows("Launch promo")
-  assert.deepStrictEqual(page.server.toolCalls.find((c) => c.tool === "keys_redeem")?.input, { org: "tidewater", code: "VC-LAUNCH-0050" })
+  await page.shows("No discount has been verified")
+  assert.include(page.text(), "Check the list price and contact support before paying")
+  assert.notInclude(page.text(), "Free hosting")
+  assert.notInclude(page.text(), "$90.00")
+  assert.notInclude(page.text(), "Remove key")
+  assert.include(page.text(), "Included usage remaining$10.00")
+  assert.isFalse(page.server.toolCalls.some(({ tool }) => tool.startsWith("keys_")))
 
   clickByText("Cap $200.00")
   const cap = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no cap input"))
@@ -944,6 +937,8 @@ it(`Billing screen renders caps, wallet, itemized usage, deal keys, and blocks D
   assert.notInclude(admin.text(), "Cap $200.00")
   assert.notInclude(admin.text(), "Top up")
   assert.notInclude(admin.text(), "Redeem key")
+  assert.notInclude(admin.text(), "deal key on record")
+  assert.isFalse(admin.server.watchCounts.has("org:tidewater/keys/"))
   await admin.close()
 
   const devPage = mountApp("/tidewater/billing", {

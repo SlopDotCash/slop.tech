@@ -264,7 +264,7 @@
   VC.keyTerms = (s, k) => (k.kind === "unlimited" ? `free usage up to ${ui.dollars(k.capCents)} a month` : keyTerms(s, k));
   const dealRow = (s) => {
     const k = s.billing.key;
-    if (k) return `<div class="row wrap small"><span class="grow">${esc(k.label)} · ${VC.keyTerms(s, k)}</span>${ui.btn("Remove", "remove-key", { kind: "ghost", size: "sm" })}</div>`;
+    if (k) return `<div class="row wrap small"><span class="grow">Example · ${esc(k.label)} · ${VC.keyTerms(s, k)}</span>${ui.btn("Remove", "remove-key", { kind: "ghost", size: "sm" })}</div>`;
     return `<div class="stack tight">${ui.dealKey({ id: "usage-key", model: "ui.keyDraft", act: "redeem-key" })}${s.ui.keyNote && s.ui.dealOpen === "usage-key" ? `<span class="small tone-fail" role="alert">${esc(s.ui.keyNote)}</span>` : ""}</div>`;
   };
 
@@ -796,23 +796,29 @@
     },
   });
 
+  VC.dealOffer = (s, code, { redeem }) => {
+    const key = s.keys.find((k) => k.code === code);
+    const today = new Date(Date.UTC(2026, 11, s.billing.day)).toISOString().slice(0, 10);
+    if (!key) return { reason: `No deal key ${code}` };
+    if (key.state === "revoked") return { reason: `${code} was revoked` };
+    if (key.expires < today) return { reason: `${code} ended on ${key.expires}` };
+    if (key.uses >= key.limit) return { reason: `${code} has no uses left` };
+    if (redeem) key.uses += 1;
+    return { terms: { code, kind: key.kind, percent: key.percent || 0, capCents: key.capCents, label: key.label } };
+  };
   VC.on("redeem-key", () => {
     const s = VC.state;
     const code = s.ui.keyDraft.trim().toUpperCase();
-    if (!code) return;
-    const key = s.keys.find((k) => k.code === code);
-    const first = !s.billing.redeemed.includes(code);
-    s.ui.keyNote = !key ? `No deal key ${code}` : key.state === "revoked" ? `${code} was revoked` : key.expires < new Date().toISOString().slice(0, 10) ? `${code} ended on ${key.expires}` : first && key.uses >= key.limit ? `${code} has no uses left` : null;
-    if (s.ui.keyNote) return;
-    const held = { code: key.code, kind: key.kind, percent: key.percent || 0, capCents: key.capCents, label: key.label };
+    if (!code || (s.me.signedIn && (!VC.may("caps") || s.billing.key))) return;
+    const { terms, reason } = VC.dealOffer(s, code, { redeem: s.me.signedIn });
+    s.ui.keyNote = reason;
+    if (reason) return;
     s.ui.keyDraft = "";
     s.ui.dealOpen = null;
-    if (!s.me.signedIn) { s.ui.joinKey = held; VC.toast(`${code} applies when you start`); return; }
-    if (!VC.may("topUp")) return;
-    if (first) { key.uses += 1; s.billing.redeemed.push(code); }
-    s.billing.key = { ...held, day: s.billing.day };
-    record(s, `Applied the deal key ${key.code} in Billing: ${VC.keyTerms(s, key)}`);
-    VC.toast(key.kind === "unlimited" ? `${code}: no plan fee, no markup, ${ui.dollars(key.capCents)} a month` : `${code}: ${keyTerms(s, key)}`);
+    if (!s.me.signedIn) { s.ui.joinKey = terms; VC.toast(`Example · ${code} applies when you start`); return; }
+    s.billing.key = { ...terms, day: s.billing.day };
+    record(s, `Applied the deal key ${code} in Billing: ${VC.keyTerms(s, terms)}`);
+    VC.toast(`Example · ${code}: ${VC.keyTerms(s, terms)}`);
   });
   VC.on("remove-key", () => {
     const s = VC.state;

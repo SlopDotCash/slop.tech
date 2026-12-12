@@ -35,27 +35,64 @@ it.live(`Redeem a key & Issue and revoke keys: staff issues VC-<WORD>-<4> percen
     const staffPerson = ids.make("PersonId")
     const ownerPerson = ids.make("PersonId")
     const orgCell: CellRef = { kind: "org", org }
-    const rt = try env.at(orgCell)
+    const initial = try env.at(orgCell)
     const staff = actingAs("Staff", org, staffPerson)
     const owner = actingAs("Owner", org, ownerPerson)
 
-    const issued = try rt.command({
-      kind: "tool",
+    const issue = {
+      kind: "tool" as const,
       tool: "keys_issuePercent",
       acting: staff,
       input: { org, percent: 50, uses: 2, days: 30, label: "Launch 50", word: "LAUNCH", suffix: "2026" },
       idem: "idem-issue-1" as IdemKey,
-    })
+    }
+    const issued = try initial.command(issue)
     const issuedVal = issued.kind === "done" ? (issued.value as { readonly code: string; readonly deal: Deal }) : undefined
     const issuedCode = issuedVal?.code ?? ""
 
+    try env.crash(orgCell)
+    const rt = try env.at(orgCell)
+    const replay = try rt.command(issue)
+    try Effect.try(() => assert.deepStrictEqual(replay, issued))
+    const offer = { org, key: "limited" }
+    const duplicate = try rt.command({
+      ...issue, input: { ...issue.input, ...offer, word: " launch " }, idem: ids.make("IdemKey"),
+    })
+    try Effect.try(() => assert.strictEqual(duplicate.kind, "refused"))
+    const wrong = "VC-OTHER-2026"
+    const reissue = try rt.command({ ...issue, input: { ...issue.input, word: "OTHER" }, idem: ids.make("IdemKey") })
+    try Effect.try(() => assert.strictEqual(reissue.kind, "refused"))
+    for (const input of [
+      { org, code: wrong },
+      { org, code: "bad", typed: "AsIssued" },
+      { org, code: issuedCode, typed: "AsIssued" },
+      { org, code: wrong, issuedCode: wrong },
+      { org, key: "unissued", code: issuedCode },
+    ]) {
+      const refused = try rt.command({ kind: "tool", tool: "keys_redeem", acting: owner, input, idem: ids.make("IdemKey") })
+      try Effect.try(() => assert.strictEqual(refused.kind, "refused"))
+    }
     const redeemed = try rt.command({
       kind: "tool",
       tool: "keys_redeem",
       acting: owner,
-      input: { org, code: `  ${issuedCode.toLowerCase()}  `, issuedCode },
+      input: { org, code: `  ${issuedCode.toLowerCase()}  ` },
       idem: "idem-redeem-1" as IdemKey,
     })
+
+    const limited = try env.transport(staff).tool("keys_issueUnlimited", { ...offer, uses: 1, allowance: 5000, days: 14 }, ids.make("IdemKey"))
+    const code = limited.kind === "done" ? (limited.value as { readonly code: string }).code : ""
+    const otherOffer = try rt.command({
+      kind: "tool", tool: "keys_redeem", acting: owner, input: { ...offer, code: issuedCode }, idem: ids.make("IdemKey"),
+    })
+    try Effect.try(() => assert.strictEqual(otherOffer.kind, "refused"))
+    const day = 24 * 3_600_000
+    const issuedAt = env.clockNow()
+    try env.advance(day / 2)
+    const overlapping = try rt.command({
+      kind: "tool", tool: "keys_redeem", acting: owner, input: { ...offer, code }, idem: ids.make("IdemKey"),
+    })
+    try Effect.try(() => assert.strictEqual(overlapping.kind, "refused"))
 
     const charged = try rt.command({
       kind: "signal",
@@ -105,12 +142,6 @@ it.live(`Redeem a key & Issue and revoke keys: staff issues VC-<WORD>-<4> percen
       idem: "idem-revoke-1" as IdemKey,
     })
 
-    const offer = { org, key: "limited" }
-    const limited = try env.transport(staff).tool("keys_issueUnlimited", { ...offer, uses: 1, allowance: 5000, days: 14 }, ids.make("IdemKey"))
-    const code = limited.kind === "done" ? (limited.value as { readonly code: string }).code : ""
-    const day = 24 * 3_600_000
-    const issuedAt = env.clockNow()
-    try env.advance(day / 2)
     const lastUse = try env.transport(owner).tool("keys_redeem", { ...offer, code }, ids.make("IdemKey"))
     try env.setClock(issuedAt + 14 * day + 1000)
     const ended = try (rt.watch("keys", offer.key as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
@@ -134,6 +165,7 @@ it.live(`Redeem a key & Issue and revoke keys: staff issues VC-<WORD>-<4> percen
       assert.strictEqual(issued.kind, "done")
       assert.strictEqual(redeemed.kind, "done")
       assert.strictEqual((redeemed.kind === "done" ? (redeemed.value as Deal).held : false), true)
+      assert.strictEqual(redeemed.kind === "done" && (redeemed.value as Deal).usesLeft, 1)
       assert.strictEqual(charged.kind, "ack")
       assert.strictEqual(suspended.kind, "ack")
       assert.strictEqual(giveUpWhileSuspended.kind, "refused")

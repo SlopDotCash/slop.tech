@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { Option, Schema } from "effect";
 import { defineCommand, type CommandResult } from "../runner.ts";
 
 interface HttpResponse {
@@ -52,7 +53,7 @@ function resolveToken(flagToken: string | undefined): string | undefined {
 function parsePositiveInt(raw: string | undefined, fallback: number, flagName: string): { readonly ok: true; readonly value: number } | { readonly ok: false; readonly message: string } {
   if (raw === undefined) return { ok: true, value: fallback };
   const n = Number(raw);
-  if (!Number.isInteger(n) || n <= 0) {
+  if (!Number.isSafeInteger(n) || n <= 0) {
     return { ok: false, message: `Flag ${flagName} must be a positive integer, got "${raw}".` };
   }
   return { ok: true, value: n };
@@ -94,7 +95,8 @@ async function requestControl(
   }
   const url = `${baseUrl}${pathname}`;
   try {
-    const response = await fetch(url, { method, headers, body });
+    const keyTool = pathname === "/api/v1/tools" || pathname.startsWith("/api/v1/tools/keys_");
+    const response = await fetch(url, { method, headers, body, ...(keyTool ? { cache: "no-store", redirect: "error" } : {}) });
     const text = await response.text();
     return {
       ok: true,
@@ -150,35 +152,83 @@ async function toggleOrg(baseUrl: string, token: string | undefined, action: "su
   };
 }
 
-async function listKeys(baseUrl: string, token: string | undefined, org: string | undefined): Promise<CommandResult> {
-  const query = org !== undefined && org.trim() !== "" ? `?org=${encodeURIComponent(org.trim())}` : "";
-  let response = await requestControl(baseUrl, token, `/api/v1/lists/keys${query}`);
-  if (response.ok && response.res.status === 404 && org !== undefined && org.trim() !== "") {
-    response = await requestControl(baseUrl, token, "/api/v1/tools/keys_readKey", {
-      method: "POST",
-      idempotencyKey: `cli-staff-keys-list-${randomUUID()}`,
-      body: { org: org.trim() },
-    });
+const dealFields = {
+  kind: Schema.Literals(["Percent", "Unlimited"]), percent: Schema.Int, allowance: Schema.Int,
+  label: Schema.String, usesLeft: Schema.Int, daysLeft: Schema.Int,
+};
+const dealCode = Schema.String.check(Schema.isPattern(/^VC-[A-Z0-9]+-[A-Z0-9]{4}$/));
+const issued = Schema.decodeUnknownOption(Schema.Struct({
+  kind: Schema.Literal("done"),
+  value: Schema.Struct({ code: dealCode, deal: Schema.Struct({ ...dealFields, status: Schema.Literal("Active"), held: Schema.Literal(false) }) }),
+}));
+const revoked = Schema.decodeUnknownOption(Schema.Struct({
+  kind: Schema.Literal("done"),
+  value: Schema.Struct({ ...dealFields, status: Schema.Literal("Revoked"), held: Schema.Literal(false) }),
+}));
+const listed = Schema.decodeUnknownOption(Schema.Struct({
+  kind: Schema.Literal("keys"),
+  items: Schema.Array(Schema.Struct({ ...dealFields, code: Schema.NonEmptyString, status: Schema.NonEmptyString })),
+}));
+const manifest = Schema.decodeUnknownOption(Schema.Struct({
+  tools: Schema.Array(Schema.Struct({
+    name: Schema.String,
+    inputSchema: Schema.Struct({ properties: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)) }),
+  })),
+}));
+
+export async function checkKeyTool(baseUrl: string, token: string | undefined, name: "keys_issuePercent" | "keys_issueUnlimited" | "keys_revoke") {
+  const response = await requestControl(baseUrl, token, "/api/v1/tools");
+  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 } as const;
+  const tools = response.res.ok ? Option.getOrUndefined(manifest(response.res.json))?.tools : undefined;
+  const revoke = tools?.find((tool) => tool.name === "keys_revoke");
+  const code = asRecord(revoke?.inputSchema.properties?.code);
+  const verifiesCode = code?.type === "string" || asArray(code?.anyOf).some((entry) => asRecord(entry)?.type === "string");
+  if (!verifiesCode || !tools?.some((tool) => tool.name === name)) {
+    return { ok: false, message: "Code-verified deal keys are unavailable on this Control server.", exitCode: 1 } as const;
   }
+  return { ok: true } as const;
+}
+
+type Offer = { readonly uses: number; readonly days: number; readonly label?: string }
+  & ({ readonly percent: number } | { readonly allowance: number });
+
+export function issuedKey(body: unknown, offer: Offer) {
+  const receipt = issued(body);
+  if (Option.isNone(receipt)) return undefined;
+  const { deal } = receipt.value.value;
+  const matches = "percent" in offer
+    ? deal.kind === "Percent" && deal.percent === offer.percent && deal.allowance === 0
+    : deal.kind === "Unlimited" && deal.allowance === offer.allowance && deal.percent === 0;
+  if (!matches || deal.usesLeft !== offer.uses || deal.daysLeft !== offer.days ||
+    (offer.label !== undefined && offer.label !== deal.label)) return undefined;
+  return receipt.value.value;
+}
+
+function dealFailure(response: HttpResponse, action: string): CommandResult {
+  const message = response.status === 404
+    ? "Deal keys are unavailable on this Control server."
+    : formatHttpFailure(response.status, response.json, action);
+  return { ok: false, message, exitCode: 1 };
+}
+
+async function listKeys(baseUrl: string, token: string | undefined, org: string | undefined): Promise<CommandResult> {
+  const query = org?.trim() ? `?org=${encodeURIComponent(org.trim())}` : "";
+  const response = await requestControl(baseUrl, token, `/api/v1/lists/keys${query}`);
   if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, "List deal keys"), exitCode: 1, data: response.res.json };
-  const body = asRecord(response.res.json);
-  const keys = Array.isArray(body?.keys) ? asArray(body.keys) : Array.isArray(body?.items) ? asArray(body.items) : asArray(response.res.json);
-  const lines = [
-    `deal keys (${String(keys.length)})`,
-    ...keys.map((entry) => {
-      const k = asRecord(entry);
-      const code = textOf(k?.code ?? k?.id, "?");
-      const kind = textOf(k?.kind, "Percent");
-      const size = kind.toLowerCase() === "unlimited" ? `${formatCents(k?.allowance)}/mo` : `${textOf(k?.percent, "0")}% off`;
-      const status = textOf(k?.status, "Active");
-      const uses = k?.usesLeft !== undefined ? `  uses:${textOf(k.usesLeft)}` : "";
-      const days = k?.daysLeft !== undefined ? `  days:${textOf(k.daysLeft)}` : "";
-      const label = typeof k?.label === "string" && k.label !== "" ? `  "${k.label}"` : "";
-      return `  ${code}  ${size}  [${status}]${uses}${days}${label}`;
-    }),
-  ];
-  return { ok: true, data: { keys }, lines };
+  if (!response.res.ok) return dealFailure(response.res, "List deal keys");
+  const result = listed(response.res.json);
+  if (Option.isNone(result) || !result.value.items.length) {
+    return { ok: false, message: "No published deal records. Key history could not be verified.", exitCode: 1 };
+  }
+  const keys = result.value.items;
+  return {
+    ok: true,
+    data: { keys },
+    lines: [
+      `local deal records (${String(keys.length)})`,
+      ...keys.map((key) => `  ${key.code}  ${key.kind}  [${key.status}]  uses:${String(key.usesLeft)}  days:${String(key.daysLeft)}  ${key.label}`),
+    ],
+  };
 }
 
 async function issueKey(
@@ -219,31 +269,31 @@ async function issueKey(
       return { ok: false, message: "Issuing a free-usage key requires --allowance <cents>.", exitCode: 2 };
     }
     const parsed = Number(opts.allowance);
-    if (!Number.isInteger(parsed) || parsed <= 0) {
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
       return { ok: false, message: `--allowance must be a positive integer (cents), got "${opts.allowance}".`, exitCode: 2 };
     }
     allowance = parsed;
   }
 
-  const org = opts.org?.trim() || "platform";
+  const org = opts.org?.trim();
+  if (!org) return { ok: false, message: "Issuing a local deal key requires --org <org>.", exitCode: 2 };
   const tool = kindRaw === "percent" ? "keys_issuePercent" : "keys_issueUnlimited";
-  const payload = kindRaw === "percent"
-    ? { org, percent, uses: uses.value, days: days.value, label: opts.label ?? "" }
-    : { org, allowance, uses: uses.value, days: days.value, label: opts.label ?? "" };
+  const supported = await checkKeyTool(baseUrl, token, tool);
+  if (!supported.ok) return supported;
+  const payload = { org, uses: uses.value, days: days.value, label: opts.label, ...(kindRaw === "percent" ? { percent } : { allowance }) };
   const response = await requestControl(baseUrl, token, `/api/v1/tools/${tool}`, {
     method: "POST",
     idempotencyKey: `cli-staff-issue-key-${randomUUID()}`,
     body: payload,
   });
   if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, "Issue deal key"), exitCode: 1, data: response.res.json };
-  const body = asRecord(response.res.json);
-  const code = typeof body?.code === "string" ? body.code : "issued";
-  const terms = kindRaw === "percent" ? `${String(percent)}% off` : `${formatCents(allowance)}/mo free usage`;
+  if (!response.res.ok) return dealFailure(response.res, "Issue deal key");
+  const key = issuedKey(response.res.json, payload);
+  if (!key) return { ok: false, message: "Control did not confirm the requested deal key.", exitCode: 1 };
   return {
     ok: true,
-    data: { request: payload, key: response.res.json },
-    lines: [`issued ${code}  ${terms}  uses:${String(uses.value)}  days:${String(days.value)}`],
+    data: { request: payload, key },
+    lines: [`issued local key ${key.code} for ${org}  uses:${String(key.deal.usesLeft)}  days:${String(key.deal.daysLeft)}`],
   };
 }
 
@@ -252,27 +302,26 @@ async function revokeKey(
   token: string | undefined,
   code: string | undefined,
   org: string | undefined,
-  reason: string | undefined,
 ): Promise<CommandResult> {
-  if (code === undefined || code.trim() === "") {
-    return { ok: false, message: "Usage: pnpm cli staff keys revoke <code> [--org <org>] [--reason <text>]", exitCode: 2 };
+  const normalized = code?.trim().toUpperCase();
+  if (!org?.trim() || !Schema.is(dealCode)(normalized)) {
+    return { ok: false, message: "Usage: pnpm cli staff keys revoke <code> --org <org>", exitCode: 2 };
   }
+  const supported = await checkKeyTool(baseUrl, token, "keys_revoke");
+  if (!supported.ok) return supported;
   const response = await requestControl(baseUrl, token, "/api/v1/tools/keys_revoke", {
     method: "POST",
     idempotencyKey: `cli-staff-revoke-key-${randomUUID()}`,
-    body: {
-      org: org?.trim() || "platform",
-      key: code.trim(),
-      code: code.trim(),
-      ...(reason !== undefined ? { reason } : {}),
-    },
+    body: { org: org.trim(), code: normalized },
   });
   if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, `Revoke key ${code}`), exitCode: 1, data: response.res.json };
+  if (!response.res.ok) return dealFailure(response.res, "Revoke deal key");
+  const result = revoked(response.res.json);
+  if (Option.isNone(result)) return { ok: false, message: "Control did not confirm revocation.", exitCode: 1 };
   return {
     ok: true,
-    data: { code: code.trim(), result: response.res.json },
-    lines: [`revoked ${code.trim()}`],
+    data: { code: normalized, result: result.value.value },
+    lines: [`revoked local key for ${org.trim()}`],
   };
 }
 
@@ -361,17 +410,17 @@ async function cleanupOrphans(
 
 export const staffCommand = defineCommand({
   name: "staff",
-  summary: "Staff operator console: orgs, suspend/reinstate, deal keys, margins, and orphan cleanup",
-  usage: "pnpm cli staff <orgs|suspend <org>|reinstate <org>|keys list|keys issue|keys revoke <code>|margins [--org <org>]|cleanup orphans> [--url <url>] [--token <token>] [--org <org>] [--project <project>] [--json]",
+  summary: "Staff operator console for orgs, suspend/reinstate, local deal records, margins, and orphan cleanup",
+  usage: "pnpm cli staff <orgs|suspend <org>|reinstate <org>|keys list|keys issue --org <org>|keys revoke <code> --org <org>|margins [--org <org>]|cleanup orphans> [--url <url>] [--token <token>] [--org <org>] [--project <project>] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
     token: { kind: "string", short: "t", description: "Staff Bearer token (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
     org: { kind: "string", short: "o", description: "Target organization ID for margins, deal keys, or orphan cleanup" },
     project: { kind: "string", short: "p", description: "Target project ID for orphan container cleanup" },
-    reason: { kind: "string", short: "r", description: "Optional audit reason for suspend, reinstate, revoke, or cleanup" },
-    kind: { kind: "string", short: "k", description: "Deal key kind for `keys issue`: percent or unlimited" },
-    percent: { kind: "string", description: "Percent discount (1..100) for `keys issue --kind percent`" },
-    allowance: { kind: "string", description: "Monthly free-usage allowance in cents for `keys issue --kind unlimited`" },
+    reason: { kind: "string", short: "r", description: "Optional audit reason for suspend, reinstate, or cleanup" },
+    kind: { kind: "string", short: "k", description: "Local record type for `keys issue` (percent or unlimited). Has no effect on billing." },
+    percent: { kind: "string", description: "Percentage (1..100) for `keys issue --kind percent`" },
+    allowance: { kind: "string", description: "Allowance in cents for `keys issue --kind unlimited`" },
     uses: { kind: "string", description: "Number of allowed redemptions for `keys issue` (default: 1)" },
     days: { kind: "string", description: "Days until expiry for `keys issue` (default: 30)" },
     label: { kind: "string", short: "l", description: "Optional display label for `keys issue`" },
@@ -402,7 +451,7 @@ export const staffCommand = defineCommand({
           label: flags.label,
         });
       }
-      if (sub === "revoke") return revokeKey(baseUrl, token, third, flags.org, flags.reason);
+      if (sub === "revoke") return revokeKey(baseUrl, token, third, flags.org);
       return { ok: false, message: `Unknown keys subcommand "${sub}". Use list, issue, or revoke.`, exitCode: 2 };
     }
     if (action === "cleanup") {
@@ -414,7 +463,7 @@ export const staffCommand = defineCommand({
 
     return {
       ok: false,
-      message: "Usage: pnpm cli staff <orgs|suspend <org>|reinstate <org>|keys list|keys issue|keys revoke <code>|margins|cleanup orphans>",
+      message: "Usage: pnpm cli staff <orgs|suspend <org>|reinstate <org>|keys list|keys issue --org <org>|keys revoke <code> --org <org>|margins|cleanup orphans>",
       exitCode: 2,
     };
   },

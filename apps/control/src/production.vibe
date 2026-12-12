@@ -107,6 +107,7 @@ export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
   const computerTools = new Set(["readHandoff", "requestCode", "confirmCode", "forgetComputer", "releaseComputer", "handOff"])
   return areas.filter((area) => area.name !== "agents").map((area) => {
     if (area.name === "hosting") return leasedHosting
+    if (area.name === "keys") return { ...area, tools: [] }
     if (area.name === "identity" || area.name === "handoff") {
       const allowed = area.name === "identity" ? organizationTools : computerTools
       return {

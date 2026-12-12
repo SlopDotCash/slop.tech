@@ -145,11 +145,11 @@ prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 | 6 | **Ship to the stores** | Add iOS → do Your part → build, try it on a simulator from Ship, upload to TestFlight → approve the submission | [App builds](#app-builds-and-stores) |
 | 7 | **Out and about** | A push arrives: "Priya Raman asked to raise the Fieldnotes cap" → open, Face ID, raise the cap → reply to a question in Telegram | [Messaging](#messaging-and-approvals) |
 | 8 | **The bill** | Open Billing → see each line's provider price, markup and hourly rounding → set a cap → builds pause at the cap, production stays up | [Billing](#billing) |
-| 9 | **A deal key** | Apply a deal key at sign-up or in Billing → the markup changes on the next line, and the plan fee from next month | [Deal keys](#deal-keys) |
+| 9 | **A deal key** | In the walkthrough, apply a deal key at sign-up or in Billing → the markup changes on the next line, and the plan fee from next month | [Deal keys](#deal-keys) |
 | 10 | **Leaving** | In Project settings: sync to GitHub, or export → deploy to my own Cloudflare account → delete the project | [Projects](#projects-and-repositories) |
 | 11 | **Change the requirements** | Edit a PRD section → it shows its story out of date → send it to an agent → the story and rule are updated under that section → the rule is proved | [PRD and specs](#prd-and-specs), [Checks](#checks) |
 | 12 | **Ship and take it back** | From a thread, deploy its checked change to production → approve → something is wrong → roll back in one step | [Hosting](#hosting) |
-| 13 | **Staff** | Issue a deal key → see an organization whose cost outruns its revenue → suspend it | [Deal keys](#deal-keys), [Staff console](#staff-console) |
+| 13 | **Staff** | Preview a deal key → see an organization whose cost outruns its revenue → suspend it | [Deal keys](#deal-keys), [Staff console](#staff-console) |
 
 ## Requirements
 
@@ -718,7 +718,7 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
 | Owner | Everything, including closing the organization | Projects, Agents, Billing, Team |
 | Admin | Everything a Developer may, plus members, secrets, domains, production approvals, deleting a project; sees usage and invoices | Projects, Agents, Billing, Team |
 | Developer | Build, preview, ask for production | Projects, Agents, Team |
-| Billing | Billing: usage, invoices, top-ups, cards, caps, deal keys; clone the repository | Projects, Billing |
+| Billing | Billing: usage, invoices, top-ups, cards, caps, recorded deal keys; clone the repository | Projects, Billing |
 | Reviewer | Comment on a shared prototype; no account | The client link only |
 
 - A place a role may not open is hidden, not shown disabled. Team opens for a
@@ -833,7 +833,7 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   the plan fee is charged to the card, which an Owner or a Billing member
   changes on Billing. Only an Owner or a Billing member moves money: tops
   up, turns on automatic top-up, replaces the card, asks for a refund, sets
-  caps and applies a deal key. The top-up amount stays fixed from the
+  caps and reviews any recorded deal key. The top-up amount stays fixed from the
   first request through passkey confirmation. If approval expires, the
   payer can edit the amount and start a fresh approval. A top-up starts
   at $10. Automatic top-up adds $25
@@ -891,6 +891,13 @@ Stories: [Know what everything costs](../billing/index.md#story-know-what-everyt
 ### Deal keys
 
 Spec: [keys](../keys/). Prototype: `#usage`, `#signin`, `#pricing`, `#admin`.
+
+The walkthrough demonstrates the terms below with sample data. Hosted
+Slop charges the list price. Until Stripe quotes, invoices and the wallet
+agree on the savings, managed tools cannot issue, redeem, surrender or
+revoke keys. Billing keeps existing records visible to Owners and Billing
+members with a warning to confirm the price before payment. It never
+advertises an unverified discount.
 
 - A **percent key** takes a percentage off the plan fee and off the markup.
   It leaves the provider charge and hourly rounding unchanged.

@@ -110,7 +110,7 @@
 
   const applied = (s) => {
     const key = keyOf(s);
-    return `<div class="row small">${ui.dot("ok", "deal key applied")}<span class="grow"><strong class="mono">${esc(key.code || key.label)}</strong> <span class="quiet">${key.kind === "unlimited" ? `no plan fee, no markup, ${ui.dollars(key.capCents)} of usage a month` : `${key.percent}% off the plan and the markup`}</span></span>${ui.btn("", "remove-key", { kind: "ghost icon sm", icon: "x", label: "Remove the deal key" })}</div>`;
+    return `<div class="row small">${ui.dot("ok", "example deal key applied")}<span class="grow">Example · <strong class="mono">${esc(key.code || key.label)}</strong> <span class="quiet">${key.kind === "unlimited" ? `no plan fee, no markup, ${ui.dollars(key.capCents)} of usage a month` : `${key.percent}% off the plan and the markup`}</span></span>${ui.btn("", "remove-key", { kind: "ghost icon sm", icon: "x", label: "Remove the deal key" })}</div>`;
   };
 
   ui.deal = {
@@ -176,7 +176,7 @@
       <div class="card stack pricing-receipt" aria-label="Receipt">
         <div class="stack" data-tick="pricing-headline">${headline(s)}</div>
         ${ui.disclosure("pricing-lines", "Every line", `<div class="stack tight" data-tick="pricing-lines">${lines(s)}</div>`)}
-        ${ui.deal.field(s, "pricing-key")}
+        ${!s.me.signedIn || VC.may("caps") ? ui.deal.field(s, "pricing-key") : ""}
       </div>
     </section>`;
 

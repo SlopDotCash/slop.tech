@@ -2711,10 +2711,10 @@
     },
     "spec/keys/index.md": {
       "@document": [
-        "cb49a27e6501"
+        "f09183091a50"
       ],
       "## Story: Redeem a key": [
-        "890c7fc17f6b"
+        "e3b312a7eecd"
       ],
       "Story: Redeem a key / A key is a percent key or a free-usage key, with a state, uses left and days left to its end date": [
         "d1fa11319cf0",

@@ -425,9 +425,14 @@ const JOURNEYS = [
     await press("Open billing");
     await see("Get Builder quote");
   }],
-  ["A deal key", "usage", async ({ at, press, toast, see, fill, tap, visible }) => {
-    at("open the deal key field"); await press("Have a deal key?"); await fill("#usage-key", "VC-LAUNCH-50"); await press("Apply"); await toast("50%");
-    at("the markup changes now, the plan fee from January"); await see("from January");
+  ["A deal key", "usage", async ({ at, press, toast, see, fill, tap }) => {
+    at("open the deal key field"); await press("Have a deal key?"); await fill("#usage-key", "VC-LAUNCH-0051"); await press("Apply");
+    await see("No deal key VC-LAUNCH-0051");
+    at("apply the issued sample only"); await fill("#usage-key", " vc-launch-0050 "); await press("Apply"); await toast("50%");
+    at("the markup changes now, the plan fee from January"); await see("Example · Launch week", "from January");
+    at("removing it does not restore the last use"); await tap('[data-act="remove-key"]'); await toast("Removed VC-LAUNCH-0050");
+    await press("Have a deal key?"); await fill("#usage-key", "VC-LAUNCH-0050"); await press("Apply");
+    await see("VC-LAUNCH-0050 has no uses left");
   }],
   ["Leaving", "chat", async ({ at, press, toast, see, route, wait, tap, nav, passkey, reach, avatar, has, dialog, demo }) => {
     at("open Project settings"); if (await has(".project-switch")) { await tap(".project-switch"); await tap('.menu-pop [role="menuitem"]:has-text("Project settings")'); } else await nav("settings"); await route("settings"); await see("Project settings", "General", "Code");
