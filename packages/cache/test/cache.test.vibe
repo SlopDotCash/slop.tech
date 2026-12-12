@@ -1,9 +1,10 @@
 // spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses"; spec/cache/index.md, "Story: Wire and tool bindings for cache"
 import { assert, it } from "@effect/vitest"
+import { generateKeyPairSync, sign } from "node:crypto"
 import { ids } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp } from "@vc/harness"
-import { box, cache, CacheR2, createBoxCache, hourlyCacheMillicents, makeCacheR2Layer } from "../src/index.ts"
+import { box, cache, CacheR2, canonicalManifestPayload, createBoxCache, hourlyCacheMillicents, makeCacheR2Layer } from "../src/index.ts"
 import type { Entry } from "../gen/cache.effect.vibe"
 import { driver as cacheDriver } from "./drivers/cache.ts"
 import { memberActing, platformActing, runActing, staffActing } from "./helpers.auth.ts"
@@ -79,11 +80,14 @@ it.live(`Never install twice & Keep my cache mine: stores org-private and public
         |> Effect.map(%, () => "ok") catch (err) => err.kind
       try Effect.try(() => assert.strictEqual(outsiderRead, "Rejected"))
 
-      try cells.transport(run).tool(
-        "cache_store",
-        { scope: org, key: "proof-untrusted", kind: "ProofResults", recorded: 1, digest: 1, gb: 1 },
-        ids.make("IdemKey"),
-      )
+      const proof = { scope: org, key: "proof-untrusted", kind: "ProofResults", recorded: 1, digest: 1, gb: 1 }
+      const claimed = cells.transport(memberActing(org, "Owner")).tool("cache_store", { ...proof, trusted: true }, ids.make("IdemKey"))
+        |> Effect.map(%, () => "ok") catch (err) => err.kind
+      const misplaced = cells.transport(runActing(otherOrg, project, container, true)).tool("cache_store", proof, ids.make("IdemKey"))
+        |> Effect.map(%, () => "ok") catch (err) => err.kind
+      try Effect.try(() => assert.deepStrictEqual([claimed, misplaced], ["NotPermitted", "NotPermitted"]))
+
+      try cells.transport(run).tool("cache_store", proof, ids.make("IdemKey"))
       const untrustedProofHit = cells.transport(trustedRun).tool(
         "cache_hitTrusted",
         { scope: org, key: "proof-untrusted" },
@@ -139,23 +143,48 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, emits hourly G
       )
       try Effect.try(() => assert.strictEqual(createBucketRes.status, 200))
 
-      const r2Layer = try Effect.try(() => makeCacheR2Layer({ CACHE_BUCKET: "vc-cache" }, cells.endpoints))
+      const keys = try Effect.try(() => generateKeyPairSync("ed25519"))
+      const unpinned = try Effect.try(() => makeCacheR2Layer({ CACHE_BUCKET: "vc-cache" }, cells.endpoints))
+      const r2Layer = try Effect.try(() => makeCacheR2Layer({
+        CACHE_BUCKET: "vc-cache", CACHE_TRUSTED_PUBLIC_KEY: keys.publicKey.export({ format: "jwk" }).x ?? "",
+      }, cells.endpoints))
       const payload = try Effect.try(() => new TextEncoder().encode("compiled-artifact-bytes"))
-      const uploaded = try (CacheR2.use((r2) => r2.put({
-        namespace: org,
-        kind: "BuildOutput",
-        hash: "build-ttl",
-        bytes: payload,
-        writer: "TrustedRun",
-      })) |> Effect.provide(%, r2Layer))
+      const entry = { namespace: org, kind: "BuildOutput", hash: "build-ttl" }
+      const uploaded = try (CacheR2.use((r2) => r2.put({ ...entry, bytes: payload })) |> Effect.provide(%, r2Layer))
       try Effect.try(() => assert.strictEqual(uploaded.sizeBytes, payload.byteLength))
 
-      const fetched = try (CacheR2.use((r2) => r2.get(org, "BuildOutput", "build-ttl", uploaded.sha256)) |> Effect.provide(%, r2Layer))
+      const read = CacheR2.use((r2) => r2.get(org, entry.kind, entry.hash, uploaded.sha256))
+      const unsigned = try Effect.provide(read, r2Layer)
+      const signedAt = try cells.clock.now
+      const manifest = { ...entry, writer: "TrustedRun" as const, signedAt, sha256: uploaded.sha256, sizeBytes: payload.byteLength }
+      const manifestSignature = try Effect.try(() => sign(null, Buffer.from(canonicalManifestPayload(manifest)), keys.privateKey).toString("base64url"))
+      const signed = { ...entry, writer: manifest.writer, bytes: payload, signedAt, manifestSignature } as const
+      const upload = CacheR2.use((r2) => r2.put(signed))
+      const noKeyWrite = try Effect.result(Effect.provide(upload, unpinned))
+      try Effect.provide(upload, r2Layer)
+      const labeled = { ...entry, bytes: payload, trusted: true }
+      const unverified = try Effect.result(Effect.provide(CacheR2.use((r2) => r2.put(labeled)), r2Layer))
+      const forged = try Effect.result(Effect.provide(CacheR2.use((r2) => r2.put({ ...signed, signedAt: signedAt + 1 })), r2Layer))
+      const fetched = try Effect.provide(read, r2Layer)
+      const noKeyRead = try Effect.provide(read, unpinned)
       try Effect.try(() => {
+        assert.deepStrictEqual([unsigned?.trusted, noKeyRead?.trusted], [false, false])
+        assert.deepStrictEqual([noKeyWrite._tag, unverified._tag, forged._tag], ["Failure", "Failure", "Failure"])
         assert.isDefined(fetched)
         assert.strictEqual(fetched!.sha256, uploaded.sha256)
         assert.strictEqual(fetched!.trusted, true)
       })
+      for (const metadata of [
+        { "x-amz-meta-signed-at": String(signedAt) },
+        { "x-amz-meta-signed-at": String(signedAt + 1), "x-amz-meta-manifest-sig": manifestSignature },
+      ] as const) {
+        const replaced = try Effect.tryPromise(() => sendHttp("PUT", `${cells.endpoints.r2}/vc-cache/${uploaded.key}`, {
+          headers: { "x-amz-meta-writer": manifest.writer, "x-amz-meta-sha256": uploaded.sha256, ...metadata },
+          raw: payload,
+        }))
+        const tampered = try Effect.provide(read, r2Layer)
+        try Effect.try(() => assert.deepStrictEqual([replaced.status, tampered?.trusted], [200, false]))
+      }
 
       try cells.transport(run).tool(
         "cache_store",
