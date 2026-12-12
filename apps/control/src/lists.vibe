@@ -609,7 +609,7 @@ export interface ThreadListProjection {
   readonly data?: Record<string, unknown>
 }
 
-schema ProjectMeta { name: string; prompt?: string }
+export schema ProjectMeta { name: string; prompt?: string }
 schema ProjectTimer { deleted: number }
 
 export function withProjectTimer(store: SqlDriver, key: string, frame: Frame): Frame {

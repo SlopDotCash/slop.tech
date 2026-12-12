@@ -1,12 +1,14 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import { lookupReviewPublication, storeReviewPublication, type PreviewHost } from "@vc/dispatch"
-import { ids, randomKey, verifiedFrom, type CellRef, type Evidence, type IdemKey, type InstanceKey } from "@vc/kit"
+import { ids, type CellRef, type Evidence, type IdemKey, type InstanceKey } from "@vc/kit"
 import { parseProject } from "@vc/projects"
 import { cookieValue } from "./auth.platform.ts"
 import { Cells } from "./cells.vibe"
+import { reviewVisitor } from "./credentials.auth.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { acting, edgeViewer, membership, organizationState, permits } from "./edge.auth.vibe"
 import { digest } from "./edge.web.ts"
+import { ProjectMeta } from "./lists.vibe"
 
 const visitorCookie = "__Host-slop-review"
 const token = /^[a-f0-9]{64}$/
@@ -57,7 +59,9 @@ effect function currentProject(cells: Cells.Shape, cell: Project) {
   if (!org || org.phase !== "Active" || org.suspended) return undefined
   const frame = try cells.read(cell, "projects", cell.project as unknown as InstanceKey, edgeViewer)
   const project = parseProject(frame?.state)
-  return project?.phase === "Active" ? project : undefined
+  if (project?.phase !== "Active") return undefined
+  const meta = Option.getOrUndefined(Schema.decodeUnknownOption(ProjectMeta)(frame?.rows?.[0]))
+  return { name: project.name.trim() || meta?.name.trim() || "Untitled project" }
 }
 
 effect function forBuilder(
@@ -128,23 +132,16 @@ effect function forVisitor(
   const held = cookieValue(cookies, visitorCookie)
   const browser = held && token.test(held) ? held : undefined
   if (!browser && tool !== "review_openLink") return respond(403)
-  const linkHash = try promise(() => digest("review", link))
   const now = Date.now()
-  const found = try Effect.result(Effect.tryPromise(() => lookupReviewPublication(db, host, { linkHash }, now)))
+  const found = try Effect.result(Effect.tryPromise(() => reviewVisitor(db, host, link, browser, now)))
   if (Result.isFailure(found)) return respond(503)
-  const publication = found.success
-  const org = ids.parse("OrgId", publication?.route.orgId)
-  const project = ids.parse("ProjectId", publication?.route.projectId)
-  if (!publication || !org || !project) return respond(404)
+  if (!found.success) return respond(404)
+  const { org, project, publication, viewer, identity, who, cookie } = found.success
   const cell = { kind: "project" as const, org, project }
   const cells = try Cells
   const current = try currentProject(cells, cell)
   if (!current) return respond(404)
   const member = tool === "review_openLink" && evidence?.kind === "session" && !!(try membership(cells, org, evidence.person))
-  const secret = browser ?? randomKey()
-  const identity = try promise(() => digest("visitor", `${org}/${project}/${secret}`))
-  const who = Number.parseInt(identity.slice(-13), 16)
-  const viewer = { principal: verifiedFrom({ kind: "review", link: identity }), role: "Reviewer" as const, org }
   if (!permits(viewer, "Comment")) return respond(403)
   const builders = tool === "review_openLink" || tool === "review_joinReview" || tool === "review_addEmail" ? undefined
     : (Effect.tryPromise(async () => {
@@ -166,7 +163,7 @@ effect function forVisitor(
   return respond(200, {
     project: current.name, versions: [{ n: feedback.version, minutesAgo, url }],
     comments: feedback.comments, me: feedback.me, since: feedback.since,
-  }, browser ? undefined : secret)
+  }, cookie)
 }
 
 export effect function reviewRequest(
