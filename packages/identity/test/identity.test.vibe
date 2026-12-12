@@ -54,6 +54,17 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
     const repeated = try rt.command({ ...founding, id: "org-created-retry" })
     const founderFrame = Option.getOrUndefined(try Stream.runHead(rt.watch("identity", founding.key, owner)))
     const founder = try identityMachine.decodeState(founderFrame?.state)
+    const colleague = ids.make("PersonId") as unknown as InstanceKey
+    const confirm = (revision: number, role: "Developer" | "Removed") => rt.command({
+      kind: "outside", type: "identity.membershipConfirmed", key: colleague,
+      id: `member/${revision}`, receipt: `member/${revision}`,
+      body: { revision, role, owners: 1, admins: 0, developers: role === "Developer" ? 1 : 0, billers: 0 },
+    })
+    const joined = try confirm(1, "Developer")
+    const left = try confirm(3, "Removed")
+    const delayed = try confirm(2, "Developer")
+    const removedFrame = Option.getOrUndefined(try Stream.runHead(rt.watch("identity", colleague, owner)))
+    const removed = try identityMachine.decodeState(removedFrame?.state)
 
     const signedIn = try rt.command({
       kind: "tool",
@@ -196,6 +207,8 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
         ["ack", "ack", 1, "Owner", 1, true, 1],
       )
       assert.strictEqual(signedIn.kind, "done")
+      assert.deepStrictEqual([joined.kind, left.kind, delayed.kind, removedFrame?.seq, removed.watched, removed.developers],
+        ["ack", "ack", "ack", 2, "Removed", 0])
       assert.strictEqual(sentLink.kind, "done")
       assert.strictEqual(linkSignIn.kind, "done")
       assert.strictEqual(passkeyAdded.kind, "done")

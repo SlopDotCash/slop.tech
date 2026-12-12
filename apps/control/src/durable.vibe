@@ -22,6 +22,7 @@ import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, d1ListsStore, projectAfterPump, projectListHosts, withProjectTimer, type ListsStore } from "./lists.vibe"
 import { boatPlans, generationAdmission, policiesFor, projectAdmission } from "./policies.vibe"
+import { membershipCeiling } from "./organization.auth.vibe"
 import { serverRegistrar } from "./registration.vibe"
 import { SmokeTarget, customerDomains, tenantPublication } from "./revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy } from "./revision.policy.vibe"
@@ -49,7 +50,7 @@ export class PlatformCell extends Cloudflare.DurableObject<PlatformCell, Platfor
 
 export interface AuthWorkerDeps {
   readonly db: D1DatabaseLike
-  readonly cells?: Pick<Cells.Shape, "command">
+  readonly cells?: Pick<Cells.Shape, "command" | "read">
   readonly clock: ClockShape
   readonly endpoints: Endpoints
   readonly secrets: Readonly<Record<string, string>>
@@ -327,9 +328,17 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       const { name, stub } = try stubOf(reach.namespaces, ref)
       return try stub.read(name, area, key, viewer)
     }
+    const workCells: Pick<Cells.Shape, "read" | "membershipCeiling"> = {
+      read: readCell,
+      membershipCeiling: (org, person) => effect {
+        if (!reach.namespaces) return { kind: "removed" as const }
+        const db = resolveDatabase(env, reach.namespaces)
+        return try Effect.promise(() => membershipCeiling(db, org, person))
+      },
+    }
     const coordinator = chatWithAdmission(enabled && publicationTarget && endpoints.llm && secrets.LLM_API_KEY?.trim()
-      ? projectAdmission(readCell) : () => Effect.succeed("unavailable" as const), attachmentReader(env?.STORAGE))
-    const admitGeneration = generationAdmission(readCell)
+      ? projectAdmission(workCells) : () => Effect.succeed("unavailable" as const), attachmentReader(env?.STORAGE))
+    const admitGeneration = generationAdmission(workCells)
     let active = areas.map((area) => {
       if (area.name === "prd") return prdWithAdmission(admitGeneration)
       if (area.name === "swarm") return swarmWithAdmission(admitGeneration)

@@ -954,7 +954,8 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
     const { endpoints } = try Twins
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
-    const acting = releaseOwner(org, ids.make("PersonId"))
+    const person = ids.make("PersonId")
+    const acting = releaseOwner(org, person)
     const secrets = {
       CF_ACCOUNT_ID: "00000000000000000000000000000001", ARTIFACTS_TOKEN: "cf_twin_token",
       ARTIFACTS_NAMESPACE: "vibecloud", CACHE_BUCKET: "vc-cache", LLM_API_KEY: "sk-ant-twin",
@@ -962,8 +963,9 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
     try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: secrets.CF_ACCOUNT_ID, name: secrets.CACHE_BUCKET } }))
     let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
     const bucket = attachmentBucket(`${endpoints.r2}/${secrets.CACHE_BUCKET}`)
-    const chat = chatWithAdmission(projectAdmission((...args) => read(...args)), attachmentReader(bucket))
-    const admit = generationAdmission((...args) => read(...args))
+    const workCells: Pick<Cells.Shape, "read"> = { read: (...args) => read(...args) }
+    const chat = chatWithAdmission(projectAdmission(workCells), attachmentReader(bucket))
+    const admit = generationAdmission(workCells)
     const cells = try inCells([projects, billing, identity, chat, prdWithAdmission(admit), swarmWithAdmission(admit)], { policy: policiesFor("20"), webhooks: false, secrets })
     read = (ref, area, key, viewer) => effect {
       const target = try cells.at(ref)
@@ -1043,6 +1045,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same((try status(unfunded)).phase, "failed")
       try same(try calls(), [])
       const wallet = try cells.at({ kind: "org", org })
+      try wallet.command({ kind: "outside", type: "identity.organizationFounded", key: person as unknown as InstanceKey, id: "founder", body: {} })
       try wallet.command({ kind: "outside", type: "billing.makeOrganization", id: "create-wallet", body: { hadTrial: false } })
       try wallet.command({
         kind: "outside", type: "stripe.checkout.session.completed", id: "generation", receipt: "generation",
@@ -1080,14 +1083,36 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try draft("weekdays")
       try projectCell.pump
       try same((try calls()).length, 2)
-      const planned = try projectCell.command({ kind: "outside", type: "swarm.plan", body: { tasks: 2, startable: 1, limit: 1 }, id: "plan" })
+      const planned = try projectCell.command({ kind: "outside", type: "swarm.plan", body: { person, tasks: 2, startable: 1, limit: 1 }, id: "plan" })
       try same(planned.kind, "ack")
       try projectCell.pump
       const included = try calls()
       try same(included.length, 3)
       try same(try statement(), before)
+      const colleague = ids.make("PersonId")
+      const confirm = (role: "Developer" | "Billing" | "Removed", revision: number) => wallet.command({
+        kind: "outside", type: "identity.membershipConfirmed", id: `team/${revision}`, receipt: `team/${revision}`,
+        key: colleague as unknown as InstanceKey,
+        body: { revision, role, owners: 1, admins: 0, developers: role === "Developer" ? 1 : 0, billers: role === "Billing" ? 1 : 0 },
+      })
+      try same((try confirm("Developer", 1)).kind, "ack")
+      const revoked = address()
+      const pending = try cells.at(revoked)
+      const submitted = try pending.command({
+        kind: "tool", tool: "chat_startThread", acting: { ...releaseOwner(org, colleague), role: "Developer" }, idem: ids.make("IdemKey"),
+        input: { org, project, thread: revoked.thread, prompt: "Generate after removal", mode: "Plan", person },
+      })
+      try same(submitted.kind, "done")
+      try same((try confirm("Removed", 2)).kind, "ack")
+      try cells.crash(revoked)
+      try (try cells.at(revoked)).pump
+      try same((try status(revoked)).phase, "failed")
+      try same(try calls(), included)
+      try same((try confirm("Billing", 3)).kind, "ack")
+      try same(try projectAdmission(workCells)(revoked, "generation", colleague), "membership")
+      try same(try projectAdmission(workCells)(revoked, "generation", person), "ready")
       try draft("weekends")
-      const dispatched = try projectCell.command({ kind: "outside", type: "swarm.dispatch", body: {}, id: "dispatch" })
+      const dispatched = try projectCell.command({ kind: "outside", type: "swarm.dispatch", body: { person }, id: "dispatch" })
       try same(dispatched.kind, "ack")
       try Effect.promise(() => sendHttp("POST", endpoints.clock.replace(/\/clock$/, "/__control/clock"), { body: { advance: trialLength * dayMs } }))
       try projectCell.pump
@@ -1096,7 +1121,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       const expired = address()
       try send(expired, "chat_startThread", { prompt: "Design the next month", mode: "Plan" })
       try same((try status(expired)).phase, "failed")
-      try same(try projectAdmission(read)(expired, "infrastructure"), "ready")
+      try same(try projectAdmission(workCells)(expired, "infrastructure"), "ready")
       try Schema.decodeUnknownEffect(Schema.Struct({ balance: Schema.Literal(1000), trialDays: Schema.Literal(0), trialCredit: Schema.Literal(0), paidFor: Schema.Literal(0) }))((try statement())?.state)
       try same(try calls(), included)
     }, cells.close())

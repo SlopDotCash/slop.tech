@@ -1,10 +1,10 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/prd/index.md, "Story: Wire and tool bindings for PRD and specs"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { builderPerson, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, Reply, Signal } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { PrdProviders, makePrdProviders, prd, sectionSnapshotOf } from "../src/index.ts"
+import { PrdProviders, makePrdProviders, prdWithAdmission, sectionSnapshotOf } from "../src/index.ts"
 import type { SectionSnapshot } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
 
@@ -43,12 +43,15 @@ function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, 
 it.live(`Edit the PRD and keep the specs in step: drift badges, sendToAgent LLM job, catchUpStory wire, catchUpPrd, and rule verification aggregation (${storyEdit}; ${storyLinks}; ${storyRules}; ${storyWires})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([prd], { secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token" } })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const section = "checkout"
     const key = section as InstanceKey
     const acting = memberOf(org)
+    const person = builderPerson(acting)
+    const prd = prdWithAdmission((_cell, requester) => requester && requester === person
+      ? Effect.succeed(undefined) : Effect.fail({ retryable: false }))
+    const cells = try inCells([prd], { schedule: "manual", secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token" } })
     const transport = cells.transport(acting)
     const base = { org, project, section }
     const projectCell: CellRef = { kind: "project", org, project }
@@ -56,16 +59,22 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, sendToAgent LLM 
 
     const written = try done<SectionSnapshot>(try transport.tool("prd_writeStory", { ...base, id: 1 }, ids.make("IdemKey")), "writeStory")
     try same(written.standings[0]?.standing, "InStep")
+    try done<SectionSnapshot>(try transport.tool("prd_writeStory", { ...base, id: 2 }, ids.make("IdemKey")), "write second story")
 
     const editedPrd = try done<SectionSnapshot>(try transport.tool("prd_editPrd", base, ids.make("IdemKey")), "editPrd")
     try same(editedPrd.standings[0]?.standing, "PrdAhead")
 
     try done<SectionSnapshot>(try transport.tool("prd_sendToAgent", { ...base, id: 1 }, ids.make("IdemKey")), "sendToAgent")
     try cells.deliverAll()
+    const thread = ids.make("ThreadId")
+    try done<SectionSnapshot>(try transport.tool("prd_sendToAgent", { ...base, id: 2, thread, person: ids.make("PersonId") }, ids.make("IdemKey")), "send second story")
+    const messages = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "prdSendChat" ? [body.msg] : [])
+    try same(messages, [{ thread, section, storyId: 2, person }])
+    try cells.deliverAll()
 
     const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
-    const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
-    try check(recorded.length >= 1, "draftStory job called real endpoints.llm")
+    const recorded = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(llmLog.json)
+    try same(recorded.messages.map((message) => message.prompt), [1, 2].map((id) => `Reconcile PRD section ${section} with story ${id}`))
 
     provide makePrdProviders(cells.secrets, endpoints) {
       const providers = try PrdProviders

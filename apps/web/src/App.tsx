@@ -51,10 +51,11 @@ function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRun
       <div className="mx-auto flex max-w-sm flex-col gap-6 pt-2 sm:pt-12">
         <h1 className="text-2xl font-semibold tracking-tight">Accept invitation</h1>
         <InviteBanner
+          key={`${viewer.id}/${invite}`}
           runtime={runtime}
           inviteId={invite}
           viewer={viewer}
-          onAccepted={(orgId) => navigate(to.org(orgId as OrgId), { replace: true })}
+          onAccepted={(orgId) => navigate(to.org(orgId), { replace: true })}
         />
       </div>
     )
@@ -69,7 +70,9 @@ function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRun
     )
   }
   const mode = modeOf(route)
-  const entered = (who: Viewer) => navigate(mode === "join" && !invite ? "/start" : to.home(who), { replace: true, kept })
+  const entered = (who: Viewer) => {
+    if (!invite) navigate(mode === "join" ? "/start" : to.home(who), { replace: true, kept })
+  }
   return <SignIn runtime={runtime} mode={mode} kept={kept} invite={invite} onEntered={entered} />
 }
 
@@ -127,7 +130,7 @@ function BarePage({ runtime, viewer, route, signIn }: { readonly runtime: AppRun
 function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly here: Here }) {
   const route = here.route
   if (route === undefined) return <PublicLayout place="home" signinMode={null} viewer={viewer}><NotFound viewer={viewer} /></PublicLayout>
-  const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} invite={route.query.get("invite")} returnTo={shipWeb(route)} onEntered={() => undefined} />
+  const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} returnTo={shipWeb(route)} onEntered={() => undefined} />
   if (route.shell === "bare") return <BarePage runtime={runtime} viewer={viewer} route={route} signIn={signIn} />
   const inOnboarding = viewer !== undefined && (
     route.place === "start" ||

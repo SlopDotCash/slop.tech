@@ -37,7 +37,8 @@ import {
   type DispatchedSweep,
   type QueueMessageLike,
 } from "../src/index.ts"
-import { Cells } from "../src/cells.vibe"
+import { Cells, firstFrame } from "../src/cells.vibe"
+import { builderRoster } from "../src/organization.auth.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
 import { ListsService, projectAfterPump, projectListHosts } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
@@ -220,7 +221,13 @@ function hostCookie(setCookies: ReadonlyArray<string>, name: string): string | u
 
 schema SessionIdentity { user: { id: string }; session: { id: string; expiresAt: string } }
 
-it.live(`Work as a team: resume an organization's interrupted setup and give the verified founder one trial (spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying")`, () => effect {
+function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Shape["read"] {
+  return (ref, area, key, viewer) => effect {
+    return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
+  }
+}
+
+it.live(`Work as a team: resume interrupted setup, give the verified founder one trial and recover the accepted roster after a restart (spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit")`, () => effect {
   provide startTwins(["clock", "email"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -233,6 +240,7 @@ it.live(`Work as a team: resume an organization's interrupted setup and give the
     const modules = [identity, billing]
     const cells = try inCells(modules, { policy: policiesFor("20"), dir: scratchDir() })
     let unavailable = true
+    let membershipInterrupted = false
     const control = () => effect {
       const bundle = productionAuthBundle({
         db: mem.db,
@@ -240,7 +248,12 @@ it.live(`Work as a team: resume an organization's interrupted setup and give the
         endpoints,
         secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
         cells: {
+          read: readCells(cells),
           command: (ref, command) => effect {
+            if (membershipInterrupted && command.kind === "outside" && command.type === "billing.rosterConfirmed") {
+              membershipInterrupted = false
+              return { kind: "refused", why: { kind: "Rejected", event: command.type } } as const
+            }
             if (unavailable && command.kind === "outside" && command.type === "billing.makeOrganization") {
               unavailable = false
               return { kind: "refused", why: { kind: "Rejected", event: command.type } } as const
@@ -249,7 +262,9 @@ it.live(`Work as a team: resume an organization's interrupted setup and give the
           },
         },
       })
-      return try serveLocal(modules, { at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth })
+      return try serveLocal(modules, {
+        at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth, membershipCeiling: bundle.membershipCeiling,
+      })
     }
     const firstWorker = try control()
     const email = "founder@vibecloud.test"
@@ -293,6 +308,121 @@ it.live(`Work as a team: resume an organization's interrupted setup and give the
     const firstWallet = try wallet(firstOrg)
     const secondWallet = try wallet(secondOrg)
     const recoveredFounder = try promise(() => mem.db.prepare("SELECT role FROM member WHERE organizationId = ?").bind(firstOrg).all<{ readonly role: string }>())
+    const recovered = try control()
+    try tryPromise(async () => {
+      const organizationId = ids.parse("OrgId", firstOrg)
+      if (!organizationId) throw new Error("Organization ID is missing")
+      const recipient = "teammate@vibecloud.test"
+      const messagesForRecipient = async () => {
+        const mailbox = await twinJson(`${endpoints.email}/__twin/messages?to=${encodeURIComponent(recipient)}`)
+        const parsed = Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({ links: Schema.Array(Schema.String) })) }))(mailbox)
+        return parsed.messages.flatMap((message) => message.links)
+      }
+      const post = (path: string, body: unknown, auth = cookie, handler = recovered) =>
+        httpCall(handler, `${base}/auth/organization/${path}`, {
+          method: "POST", headers: { cookie: auth, "content-type": "application/json", origin: base }, body: JSON.stringify(body),
+        })
+      const invite = async () => {
+        const reply = await post("invite-member", { organizationId, email: recipient, role: "developer" })
+        assert.strictEqual(reply.status, 200)
+        const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.NonEmptyString }))(reply.body)
+        assert.include(await messagesForRecipient(), `${base}/signin?invite=${id}`)
+        return { invitationId: id }
+      }
+      const bounce = () => post("invite-member", { organizationId, email: "suppressed@vibecloud.test", role: "billing" })
+      assert.strictEqual((await bounce()).status, 502)
+      assert.strictEqual((await bounce()).status, 502)
+      const canceled = await invite()
+      assert.strictEqual((await post("cancel-invitation", canceled)).status, 200)
+      const invitation = await invite()
+      const before = await builderRoster(mem.db, organizationId)
+      assert.deepStrictEqual(before.members.map((entry) => entry.role), ["Owner"])
+      assert.strictEqual((await post("accept-invitation", invitation)).status, 403)
+      const verifyMail = await httpCall(recovered, `${base}/auth/sign-in/magic-link`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: recipient }),
+      })
+      assert.strictEqual(verifyMail.status, 200)
+      const url = (await messagesForRecipient()).find((item) => item.includes("/auth/magic-link/verify"))
+      if (!url) throw new Error("Email verification link is missing")
+      const joinedCookie = cookiePair((await httpCall(recovered, url)).setCookies)
+      const getTeam = (endpoint: string) => httpCall(recovered, `${base}/auth/organization/${endpoint}`, { headers: { cookie: joinedCookie } })
+      assert.notStrictEqual((await post("accept-invitation", canceled, joinedCookie)).status, 200)
+      const review = await getTeam(`get-invitation?id=${invitation.invitationId}`)
+      assert.strictEqual(review.status, 200)
+      assert.deepStrictEqual(Schema.decodeUnknownSync(Schema.Struct({
+        organizationId: Schema.String, email: Schema.String, inviterEmail: Schema.String, role: Schema.String,
+      }))(review.body), { organizationId, email: recipient, inviterEmail: email, role: "developer" })
+      membershipInterrupted = true
+      assert.strictEqual((await post("accept-invitation", invitation, joinedCookie, restarted)).status, 500)
+      const recover = () => httpCall(recovered, `${base}/auth/organization/list`, { headers: { cookie: joinedCookie } })
+      assert.strictEqual((await recover()).status, 200)
+      const list = await getTeam(`list-members?organizationId=${organizationId}`)
+      const { members } = Schema.decodeUnknownSync(Schema.Struct({
+        members: Schema.Array(Schema.Struct({ id: Schema.String, userId: Schema.String, role: Schema.String })),
+      }))(list.body)
+      const joined = members.find((entry) => entry.role === "developer")
+      const founder = members.find((entry) => entry.role === "owner")
+      if (!joined || !founder) throw new Error("A member is missing from the team")
+      const member = async () => (await builderRoster(mem.db, organizationId)).members.find((entry) => entry.person === joined.userId)
+      const firstTenure = (await member())?.tenure
+      assert.isString(firstTenure)
+      const frame = async (path: string, auth: string) => {
+        const sub = encodeURIComponent(`org:${organizationId}/${path}`)
+        const stream = await openSse(recovered, `${base}/api/v1/watch?sub=${sub}`, { cookie: auth })
+        if (stream.status !== 200) {
+          await stream.close()
+          return undefined
+        }
+        const message = await stream.next()
+        await stream.close()
+        return message?.[1].frame
+      }
+      const seats = async () => Schema.decodeUnknownSync(Schema.Struct({ state: Schema.Struct({
+        builders: Schema.Int, billers: Schema.Int, paidFor: Schema.Int, included: Schema.Int,
+      }) }))(await frame("billing/", cookie)).state
+      const identityFrame = () => frame(`identity/${joined.userId}`, joinedCookie)
+      const role = (role: string) => post("update-member-role", { organizationId, memberId: joined.id, role })
+      const paid = { paidFor: 0, included: 0 }
+      const twoBuilders = { builders: 2, billers: 0, ...paid }
+      assert.deepStrictEqual(await seats(), twoBuilders)
+      const actual = await identityFrame()
+      assert.deepInclude(Schema.decodeUnknownSync(Schema.Struct({ state: Schema.Struct({ watched: Schema.String }) }))(actual).state, { watched: "Developer" })
+      assert.strictEqual((await recover()).status, 200)
+      assert.deepStrictEqual(await identityFrame(), actual)
+      assert.strictEqual((await role("admin")).status, 200)
+      assert.strictEqual((await member())?.tenure, firstTenure)
+      assert.strictEqual((await post("update-member-role", { organizationId, memberId: joined.id, role: "owner" }, joinedCookie)).status, 403)
+      assert.strictEqual((await post("update-member-role", { organizationId, memberId: founder.id, role: "developer" }, joinedCookie)).status, 403)
+      assert.notStrictEqual((await post("remove-member", { organizationId, memberIdOrEmail: founder.id }, joinedCookie)).status, 200)
+      assert.strictEqual((await post("update", { organizationId, data: { name: "Forbidden rename" } }, joinedCookie)).status, 403)
+      assert.strictEqual((await post("invite-member", { organizationId, email: "owner@vibecloud.test", role: "owner" }, joinedCookie)).status, 403)
+      assert.notStrictEqual((await post("leave", { organizationId })).status, 200)
+      assert.strictEqual((await role("billing")).status, 200)
+      assert.isNull((await member())?.tenure)
+      assert.strictEqual((await getTeam(`list-members?organizationId=${organizationId}`)).status, 403)
+      assert.strictEqual((await getTeam("get-full-organization?organizationSlug=first-studio")).status, 403)
+      assert.strictEqual((await getTeam(`get-active-member-role?organizationId=${organizationId}`)).status, 200)
+      assert.strictEqual((await getTeam(`get-active-member-role?organizationId=${organizationId}&userId=${founder.userId}`)).status, 403)
+      assert.strictEqual((await getTeam(`list-invitations?organizationId=${organizationId}`)).status, 403)
+      assert.deepStrictEqual(await seats(), { builders: 1, billers: 1, ...paid })
+      assert.strictEqual((await role("developer")).status, 200)
+      const renewedTenure = (await member())?.tenure
+      assert.isString(renewedTenure)
+      assert.notStrictEqual(renewedTenure, firstTenure)
+      assert.deepStrictEqual(await seats(), twoBuilders)
+      assert.strictEqual((await post("remove-member", { organizationId, memberIdOrEmail: joined.id })).status, 200)
+      assert.strictEqual((await recover()).status, 200)
+      assert.isUndefined(await member())
+      assert.isUndefined(await identityFrame())
+      const oneBuilder = { builders: 1, billers: 0, ...paid }
+      assert.deepStrictEqual(await seats(), oneBuilder)
+      assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie)).status, 200)
+      assert.notStrictEqual((await member())?.tenure, renewedTenure)
+      assert.deepStrictEqual(await seats(), twoBuilders)
+      assert.strictEqual((await post("leave", { organizationId }, joinedCookie)).status, 200)
+      assert.deepStrictEqual(await seats(), oneBuilder)
+      assert.isUndefined(await identityFrame())
+    })
     try cells.close()
     try Effect.try(() => mem.close())
     try Effect.try(() => {
@@ -1372,6 +1502,7 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
       endpoints,
       secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
       cells: {
+        read: readCells(cells),
         command: (ref, command) => effect {
           const reply = try (try cells.at(ref)).command(command)
           try cells.settle()
@@ -1529,6 +1660,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       endpoints,
       secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
       cells: {
+        read: readCells(cells),
         command: (ref, command) => effect {
           return try (try cells.at(ref)).command(command)
         },

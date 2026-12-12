@@ -33,7 +33,7 @@ export type CellRef =
   | { readonly kind: "cache"; readonly scope: OrgId | "public" }
   | { readonly kind: "platform" }
 export type CellKind = CellRef["kind"]
-export type GenerationAdmission = (cell: CellRef) => Effect.Effect<void, { readonly retryable: boolean }>
+export type GenerationAdmission = (cell: CellRef, person: string | undefined) => Effect.Effect<void, { readonly retryable: boolean }>
 
 /** @throws {never} */
 export const cellName: (ref: CellRef) => string = naming
@@ -77,6 +77,11 @@ export interface Acting {
   readonly principal: Verified
   readonly org?: OrgId
   readonly role?: "Owner" | "Admin" | "Developer" | "Billing" | "Reviewer" | "Staff"
+}
+
+/** @throws {never} */
+export function builderPerson({ principal }: Acting): PersonId | undefined {
+  return principal.kind === "person" || principal.kind === "agent" ? principal.person : undefined
 }
 
 export interface LogPosition { readonly cell: CellRef; readonly area: string; readonly key: InstanceKey; readonly seq: number }
@@ -154,6 +159,7 @@ type ListenerEvents<Ev, Detail> = ReadonlyArray<{ readonly key?: InstanceKey; re
 export interface Listener<Ev, By, Detail, Outside> {
   readonly type: string
   readonly decode: Schema.Schema<Outside>
+  readonly snapshotRevision?: (o: Outside) => number
   /** @throws {never} */ readonly event: (o: Outside, key: InstanceKey) => ListenerEvents<Ev, Detail> | Effect.Effect<ListenerEvents<Ev, Detail>, never, CellStore>
   /** @throws {never} */ readonly onRejected?: (o: Outside) => { readonly event: Ev; readonly detail: Detail }
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>

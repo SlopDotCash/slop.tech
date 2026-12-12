@@ -23,7 +23,7 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { minimumTopUp } from "@vc/billing"
+import { includedPerBuilder, minimumTopUp, planFee } from "@vc/billing"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
@@ -492,6 +492,21 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           {canCaps ? <DealKey where={where} /> : null}
         </Card>
       </div>
+      {meter.builders !== undefined && meter.builders > 0 && active ? (
+        <Card className="gap-3">
+          <CardTitle>Builder plan</CardTitle>
+          <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
+            <dt>Builders on the team</dt><dd className="text-right">{meter.builders}</dd>
+            {meter.billers ? <><dt>Free Billing members</dt><dd className="text-right">{meter.billers}</dd></> : null}
+            <dt>Monthly price for this team</dt><dd className="text-right">{usd(planFee(meter.builders))}</dd>
+            <dt>Monthly infrastructure credit</dt><dd className="text-right">{usd(includedPerBuilder * meter.builders)}</dd>
+          </dl>
+          <p className="text-sm text-muted-foreground">
+            {meter.paidFor ? "An Owner or Billing member must approve the prorated price before an additional builder can generate." :
+              "This is an estimate. Paid enrollment is not open yet. Adding members or topping up the wallet won’t start a subscription."}
+          </p>
+        </Card>
+      ) : null}
       <UsageCard meter={meter} />
       <ProjectCapsAndInvoices projectCaps={meter.projectCaps} invoices={meter.invoices} />
     </div>

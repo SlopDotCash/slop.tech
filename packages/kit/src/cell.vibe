@@ -576,10 +576,19 @@ effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
       if (c.receipt !== undefined) return try fail({ kind: "NotAnInput", issues: "Invalid receipted event" })
       try note("refused", c.id, { type: c.type, why: "not this outside event" })
     } else {
+      const key = c.key ?? ("" as InstanceKey)
+      const snapshotRevision = listener.snapshotRevision
+      const revision = snapshotRevision === undefined ? undefined : try Effect.orDie(Effect.try(() => snapshotRevision(decoded.value)))
+      const snapshotKey = `${c.type}/${key}`
+      if (revision !== undefined) {
+        if (c.receipt === undefined || !Number.isSafeInteger(revision) || revision <= 0) {
+          return try fail({ kind: "NotAnInput", issues: "A snapshot requires a positive revision and a receipt" })
+        }
+        if (revision <= ((try kept<number>("snapshotRevision", snapshotKey)) ?? 0)) return ack
+      }
       const by = try listener.sender(delivered(c.type.startsWith("repo.") ? "repo" : "platform", cause))
       const area = listenerArea(listener)
       const hosts = area === undefined ? r.cell.def.hosts : hostsOfArea(r.cell, area)
-      const key = c.key ?? ("" as InstanceKey)
       const plan = listener.event(decoded.value, key)
       const events = Effect.isEffect(plan) ? try inArea(area ?? kitArea, plan) : plan
       if (c.receipt !== undefined && events.length !== 1) return try fail({ kind: "NotAnInput", issues: "A receipt must identify one transition" })
@@ -599,6 +608,7 @@ effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
           try note("refused", `${c.id}:${i}`, { type: c.type, event: typeOf(each.event), why })
         }
       }
+      if (revision !== undefined) try note("snapshotRevision", snapshotKey, revision)
     }
   }
   if (c.receipt !== undefined) try note("outsideReceipt", c.receipt, { at: r.now })

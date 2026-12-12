@@ -86,5 +86,11 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
 }
 
 export function productionControlWorker(areas: ReadonlyArray<AreaModule<string>>) {
-  return controlWorker(areas, nobody, productionAuthBundle)
+  const managed = areas.map((area) => area.name !== "identity" ? area : {
+    ...area,
+    tools: area.tools.filter(({ instance }) =>
+      instance.needs !== "ManageMembers" && instance.needs !== "RenameOrganization" &&
+      instance.name !== "acceptInvite" && instance.name !== "leave"),
+  })
+  return controlWorker(managed, nobody, productionAuthBundle)
 }

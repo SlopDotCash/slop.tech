@@ -260,7 +260,10 @@ are builders. Billing members, reviewers and pending invitations are free.
 Each paid builder includes Surplus generation and adds $5 to the workspace's
 shared infrastructure credit. The workspace pays for the builders covered
 by its invoice. A membership change alone leaves the paid seats and
-remaining credit unchanged. Before an additional builder can generate,
+remaining credit unchanged. Current builder and Billing counts come from
+the latest verified organization roster. Its revision can advance even if
+the counts stay the same. A delayed older roster cannot replace it.
+Before an additional builder can generate,
 an Owner or Billing member must approve the prorated price and Stripe
 must confirm payment. Existing builders keep access while approval is
 pending. Removing a builder stops renewal for that seat. A workspace
@@ -278,7 +281,7 @@ pure val billersValues = Set(0, 2)
 
 pure def planFee(builders: int): int = planPrice * planUnits(builders)
 pure def canChangeSeats(w: Wallet, builders: int, billers: int): bool =
-  w.made and builders >= 0 and billers >= 0 and (builders != w.builders or billers != w.billers)
+  w.made and builders >= 0 and billers >= 0
 pure def changeSeats(w: Wallet, builders: int, billers: int): Wallet =
   { ...w, builders: builders, billers: billers }
 pure def canPayPlan(w: Wallet): bool = w.planDue and w.builders > 0 and w.paidFor == 0 and w.card > 0
@@ -865,8 +868,11 @@ Visitors can draft a prompt locally. Sign-in is required before project
 creation or generation, including trial generation. A draft survives sign-in.
 The trial includes Surplus generation. Only separately priced infrastructure
 uses trial credit. Chat, product briefs and parallel agents check for a
-current trial or paid plan before generating, including on retries. Adding
-money to the wallet does not extend a trial or activate a plan.
+current trial or paid plan before generating, including on retries. Queued
+work carries the builder who requested it through each handoff. At execution
+the builder must still be an Owner, Admin or Developer in that organization.
+A missing requester, a removed member or a Billing member cannot generate.
+Adding money to the wallet does not extend a trial or activate a plan.
 
 No card is asked for: none is on file, the balance is zero and automatic
 top-up is off. It has one builder, the person who made it, and no plan paid
@@ -1145,11 +1151,6 @@ pure val acceptIdentityPurgeRefundsBilling: W::Wire = {
   name: "identityPurgeRefundsBilling", side: W::Accept, from: "identity",
   after: Set("purge"), to: "billing",
   does: "refundAtPurge", as: "Staff", onRefused: W::Drop, machine: reflected
-}
-pure val acceptIdentitySeatsToBilling: W::Wire = {
-  name: "identitySeatsToBilling", side: W::Accept, from: "identity",
-  after: Set("admit", "adminAdmit", "acceptInvite", "changeRole", "adminChangeRole", "remove", "adminRemove", "leave", "dismiss", "adminDismiss", "deleteAccount"),
-  to: "billing", does: "changeSeats", as: "Staff", onRefused: W::Drop, machine: reflected
 }
 pure val acceptIdentityDormancyNoticeBilling: W::Wire = {
   name: "identityDormancyNoticeBilling", side: W::Accept, from: "identity",

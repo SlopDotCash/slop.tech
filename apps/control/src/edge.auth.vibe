@@ -111,8 +111,7 @@ function permittedRole(role: MemberRole, ceiling: MemberRole): MemberRole | unde
   return undefined
 }
 
-effect function roleOf(org: OrgId, person: PersonId) {
-  const cells = try Cells
+export effect function roleOf(cells: Pick<Cells.Shape, "read" | "membershipCeiling">, org: OrgId, person: PersonId) {
   const frame = try cells.read({ kind: "org", org }, identityArea, person as unknown as InstanceKey, edgeViewer)
   const role = parseState(frame?.state)?.watched
   if (role === undefined || !seated(role)) return undefined
@@ -130,7 +129,7 @@ effect function member(principal: Verified, cell: CellRef, person: PersonId): Ac
   if (cell.kind === "cache" && cell.scope === "public") return { principal }
   const org = orgOf(cell)
   if (org === undefined) throw new OutsideTenant({ cell: cellName(cell) })
-  const role = try roleOf(org, person)
+  const role = try roleOf(try Cells, org, person)
   if (role === undefined) throw new OutsideTenant({ cell: cellName(cell) })
   return { principal, org, role }
 }

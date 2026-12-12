@@ -5,7 +5,9 @@ import { href } from "./routes.ts"
 import { browserOrigin, type DeviceReturn } from "./screens/public/code.ts"
 import { type ConsentRequest, type ConsentReturn, type ConsentReview, consentRedirect, readConsent } from "./screens/public/consentReturn.ts"
 import { type CodeAsk, type DeviceDecision, type DeviceRequest, reviewDevice } from "./screens/public/device.vibe"
+import { decodeAcceptance, decodeInvitations, decodeMembers, decodeReview, type InviteReview, roleOf, type TeamChange, type TeamMember, teamRequest, type TeamRow } from "./screens/team/team.vibe"
 import { browserRedirect, defaultFetch, fromBase64Url, requestPasskeyAssertion, requestPasskeyRegistration, toBase64Url } from "./shell/browser.ts"
+import type { Role } from "./shell/may.ts"
 
 export interface OrgLink {
   readonly id: OrgId
@@ -47,7 +49,7 @@ interface OrganizationDraft {
   readonly slug: string
 }
 
-export type SignInReturn = DeviceReturn | ConsentReturn | { readonly org: string; readonly project: ProjectId }
+export type SignInReturn = DeviceReturn | ConsentReturn | `/signin?invite=${string}` | { readonly org: string; readonly project: ProjectId }
 
 export service Session {
   readonly viewer: Stream.Stream<Viewer | undefined, SignInRefused>
@@ -61,7 +63,11 @@ export service Session {
   respondToDevice(request: DeviceRequest, decision: DeviceDecision): void!SignInRefused
   readonly reviewConsent?: (query: URLSearchParams) => ConsentReview!SignInRefused
   readonly decideConsent?: (request: ConsentRequest, accept: boolean) => void!SignInRefused
-  readonly acceptInvite?: (inviteId: string) => InviteAccepted!SignInRefused
+  readonly roster?: (org: OrgId, role: Role, includeInvites: boolean) => ReadonlyArray<TeamRow>!SignInRefused
+  readonly changeTeam?: (org: OrgId, change: TeamChange) => void!SignInRefused
+  readonly leaveOrganization?: (org: OrgId) => Viewer!SignInRefused
+  readonly reviewInvite?: (inviteId: string) => InviteReview!SignInRefused
+  readonly acceptInvite?: (review: InviteReview) => InviteAccepted!SignInRefused
 }
 
 export effect function signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {
@@ -121,12 +127,39 @@ export effect function respondToDevice(request: DeviceRequest, decision: DeviceD
   try session.respondToDevice(request, decision)
 }
 
-export effect function acceptInvite(inviteId: string) {
+export effect function roster(org: OrgId, role: Role, includeInvites: boolean) {
+  const session = try Session
+  if (!session.roster) throw new SignInRefused({ reason: "Could not load this team." })
+  return try session.roster(org, role, includeInvites)
+}
+
+export effect function changeTeam(org: OrgId, change: TeamChange) {
+  const session = try Session
+  if (!session.changeTeam) throw new SignInRefused({ reason: "Team changes are unavailable." })
+  try session.changeTeam(org, change)
+}
+
+export effect function leaveOrganization(org: OrgId) {
+  const session = try Session
+  if (!session.leaveOrganization) throw new SignInRefused({ reason: "Leaving an organization is unavailable." })
+  const viewer = try session.leaveOrganization(org)
+  const next = viewer.orgs[0]
+  if (!next) try signOut()
+  return next
+}
+
+export effect function reviewInvite(inviteId: string) {
+  const session = try Session
+  if (!session.reviewInvite) throw new SignInRefused({ reason: "Sign in to review this invitation." })
+  return try session.reviewInvite(inviteId)
+}
+
+export effect function acceptInvite(review: InviteReview) {
   const session = try Session
   if (session.acceptInvite === undefined) {
     throw new SignInRefused({ reason: "Invite acceptance requires an active session." })
   }
-  return try session.acceptInvite(inviteId)
+  return try session.acceptInvite(review)
 }
 
 export const viewer = Stream.unwrap(Session.use((session) => succeed(session.viewer)))
@@ -318,6 +351,26 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
   return Layer.effect(Session, effect {
     const ref = try SubscriptionRef.make<Viewer | undefined | null>(null)
 
+    const teamWrite = (path: string, body: object) => effect {
+      const current = try SubscriptionRef.get(ref)
+      const user = try fetchUser
+      const changed = new SignInRefused({ reason: "Your account changed. Reload and try again." })
+      if (!current || user?.id !== current.id) throw changed
+      const result = try Effect.result(jsonReq(`/auth/organization/${path}`, {
+        method: "POST", body: JSON.stringify(body), redirect: "error",
+      }))
+      const who = try fetchViewer
+      try SubscriptionRef.set(ref, who)
+      if (who?.id !== current.id) throw changed
+      if (Result.isFailure(result)) throw result.failure
+      const response = result.success
+      if (path === "leave" && !response.ok && isRecord(response.body) && response.body.code === "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER") {
+        throw new SignInRefused({ reason: "Make another member an Owner before you leave." })
+      }
+      if (!response.ok) throw new SignInRefused({ reason: errorReason(response.body, "Could not confirm this team change.") })
+      return { who, response: response.body }
+    }
+
     const viewerStream = Stream.unwrap(effect {
       try SubscriptionRef.updateSomeEffect(ref, (current) => current === null ? Effect.map(fetchViewer, Option.some) : succeed(Option.none()))
       return Stream.tap(Stream.filter(SubscriptionRef.changes(ref), (current) => current !== null),
@@ -478,21 +531,86 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
           throw new SignInRefused({ reason: "Could not confirm your decision. Check the code and try again." })
         }
       },
-      effect acceptInvite(inviteId: string) {
-        const res = try jsonReq("/auth/organization/accept-invitation", {
-          method: "POST",
-          body: JSON.stringify({ invitationId: inviteId }),
-        })
-        if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "This invite is invalid or has expired.") })
-        const who = try fetchViewer
-        if (who !== undefined) {
-          try SubscriptionRef.set(ref, who)
+      effect roster(org: OrgId, role: Role, includeInvites: boolean) {
+        const current = try SubscriptionRef.get(ref)
+        const unavailable = new SignInRefused({ reason: "Could not verify the full team. Reload to try again." })
+        if (!current?.orgs.some((item) => item.id === org)) throw unavailable
+        const query = `organizationId=${encodeURIComponent(org)}`
+        const members: Array<TeamMember> = []
+        const ids = new Set<string>()
+        const people = new Set<string>()
+        let total: number | undefined
+        while (total === undefined || members.length < total) {
+          const result = try jsonReq(`/auth/organization/list-members?${query}&limit=100&offset=${members.length}&sortBy=id`, { cache: "no-store" })
+          const page = decodeMembers(result.body)
+          if (!result.ok || Option.isNone(page) || !page.value.members.length) throw unavailable
+          if (total !== undefined && total !== page.value.total) throw unavailable
+          total = page.value.total
+          for (const member of page.value.members) {
+            if (member.organizationId !== org || member.userId !== member.user.id || ids.has(member.id) || people.has(member.userId)) throw unavailable
+            ids.add(member.id)
+            people.add(member.userId)
+            members.push(member)
+          }
         }
-        const body = isRecord(res.body) ? res.body : {}
-        const org = isRecord(body.organization) ? body.organization : {}
-        const orgId = (ids.parse("OrgId", org.id) ?? (typeof org.slug === "string" ? org.slug : typeof org.id === "string" ? org.id : who?.orgs[0]?.id ?? "")) as OrgId
-        const orgName = typeof org.name === "string" ? org.name : who?.orgs.find((o) => o.id === orgId)?.name ?? "Organization"
-        return { orgId, orgName }
+        const me = members.find((member) => member.userId === current.id)
+        if (members.length !== total || !me || roleOf[me.role] !== role) throw unavailable
+        if (!includeInvites) return members
+        const result = try jsonReq(`/auth/organization/list-invitations?${query}`, { cache: "no-store" })
+        const invites = decodeInvitations(result.body)
+        if (!result.ok || Option.isNone(invites)) throw unavailable
+        const now = try Clock.currentTimeMillis
+        const rows: Array<TeamRow> = [...members]
+        for (const invite of invites.value) {
+          if (invite.organizationId !== org || ids.has(invite.id)) throw unavailable
+          ids.add(invite.id)
+          const remaining = Date.parse(invite.expiresAt) - now
+          if (invite.status === "pending" && remaining > 0 && (invite.role !== "owner" || role === "Owner")) {
+            rows.push({ ...invite, expiresDays: Math.ceil(remaining / 86_400_000) })
+          }
+        }
+        return rows
+      },
+      effect changeTeam(org: OrgId, change: TeamChange) {
+        const request = teamRequest(org, change)
+        const { response } = try teamWrite(request.path, request.body)
+        if (!request.confirms(response)) throw new SignInRefused({ reason: "Could not confirm the change. Check the refreshed team before retrying." })
+      },
+      effect leaveOrganization(org: OrgId) {
+        const before = try SubscriptionRef.get(ref)
+        const unavailable = new SignInRefused({ reason: "Could not confirm you left. Reload your account to check your organizations." })
+        if (!before?.orgs.some((item) => item.id === org)) throw unavailable
+        const result = try Effect.result(teamWrite("leave", { organizationId: org }))
+        const after = try SubscriptionRef.get(ref)
+        if (!after || after.id !== before.id || after.orgs.some((item) => item.id === org)) {
+          if (Result.isFailure(result)) throw result.failure
+          throw unavailable
+        }
+        return after
+      },
+      effect reviewInvite(inviteId: string) {
+        const current = try SubscriptionRef.get(ref)
+        const result = try jsonReq(`/auth/organization/get-invitation?id=${encodeURIComponent(inviteId)}`, { cache: "no-store" })
+        const review = decodeReview(result.body)
+        if (result.status === 403 || (Option.isSome(review) && review.value.email.toLowerCase() !== current?.email.toLowerCase())) {
+          throw new SignInRefused({ reason: "Use the account with the verified email address that received this invitation." })
+        }
+        const now = try Clock.currentTimeMillis
+        if (!result.ok || Option.isNone(review) || review.value.id !== inviteId || review.value.status !== "pending" || Date.parse(review.value.expiresAt) <= now) {
+          throw new SignInRefused({ reason: errorReason(result.body, "This invitation has ended. Ask the inviter for a new one.") })
+        }
+        return review.value
+      },
+      effect acceptInvite(review: InviteReview) {
+        const { who, response } = try teamWrite("accept-invitation", { invitationId: review.id })
+        const accepted = decodeAcceptance(response)
+        const org = who.orgs.find((item) => item.id === review.organizationId)
+        if (!org || Option.isNone(accepted) || accepted.value.invitation.id !== review.id || accepted.value.invitation.organizationId !== org.id ||
+          accepted.value.invitation.status !== "accepted" || accepted.value.invitation.email.toLowerCase() !== who.email.toLowerCase() ||
+          accepted.value.member.organizationId !== org.id || accepted.value.member.userId !== who.id || accepted.value.member.role !== review.role) {
+          throw new SignInRefused({ reason: "Could not confirm your membership. Check your organizations before retrying." })
+        }
+        return { orgId: org.id, orgName: org.name }
       },
     }
   })

@@ -1,4 +1,5 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"
+// spec/identity/index.md, "Only an Owner or an Admin removes a member, only an Owner removes an Owner, and anyone but the last owner may leave"
 import {
   Alert,
   Badge,
@@ -28,6 +29,7 @@ import type { Watch } from "../../frames.vibe"
 import { navigate } from "../../location.ts"
 import { agoText, dollars } from "../../money.ts"
 import { attempt } from "../../run.ts"
+import { leaveOrganization, type OrgLink, signOut } from "../../session.vibe"
 import type { Self } from "../../shell/Account.tsx"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { deviceTheme, observeTheme, setDeviceTheme } from "../../shell/browser.ts"
@@ -190,6 +192,53 @@ function ApprovalsSection({ prefs, run, busy }: { readonly prefs: PrefsFrame; re
   )
 }
 
+function Organizations({ self }: { readonly self: Self }) {
+  const [target, setTarget] = useState<OrgLink>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const left = self.viewer.orgs.length === 0
+  if (left && !target) return null
+
+  const leave = async () => {
+    if (!target || busy) return
+    const address = window.location.href
+    setBusy(true)
+    setError(undefined)
+    const result = left ? await attempt(self.runtime, signOut()) : await attempt(self.runtime, leaveOrganization(target.id))
+    setBusy(false)
+    if (result.kind === "failed") {
+      setError(result.error?.reason ?? "Could not confirm you left the organization.")
+      return
+    }
+    if (window.location.href === address) navigate(result.value ? to.org(result.value.id) : "/signin?mode=in", { replace: true })
+  }
+
+  return (
+    <section aria-label="Organizations" className="flex flex-col gap-2">
+      <CardTitle>Organizations</CardTitle>
+      <Card className="gap-0 p-0">
+        {self.viewer.orgs.map((org) => (
+          <div key={org.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
+            <span className="break-words">{org.name}</span>
+            <Button size="sm" variant="outline" disabled={busy} aria-label={`Leave ${org.name}`} onClick={() => { setError(undefined); setTarget(org) }}>Leave</Button>
+          </div>
+        ))}
+      </Card>
+      <Dialog open={target !== undefined} onOpenChange={(open) => { if (!open && !busy) setTarget(undefined) }}>
+        <DialogContent>
+          <DialogTitle>{left ? `You left ${target?.name}` : `Leave ${target?.name}?`}</DialogTitle>
+          {left ? null : <p className="text-sm text-muted-foreground">You’ll lose access to its projects and need a new invitation to rejoin. {self.viewer.orgs.length === 1 ? "Leaving your last organization will sign you out." : ""}</p>}
+          {error ? <Alert variant="destructive">{error}</Alert> : null}
+          <CardFooter>
+            <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
+            <Button variant="destructive" disabled={busy} loading={busy} onClick={() => void leave()}>{left ? "Sign out" : "Leave organization"}</Button>
+          </CardFooter>
+        </DialogContent>
+      </Dialog>
+    </section>
+  )
+}
+
 export function AccountScreen({ self }: { readonly self: Self }) {
   const { toast } = useToast()
   const accountOrg = self.viewer.orgs[0]?.id
@@ -221,7 +270,10 @@ export function AccountScreen({ self }: { readonly self: Self }) {
         <TabsList aria-label="Account sections">
           {sections.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
         </TabsList>
-        <TabsContent value="sign-in" className="pt-4"><SignInSection key={loaded} prefs={prefs} run={run} busy={busy} /></TabsContent>
+        <TabsContent value="sign-in" className="flex flex-col gap-6 pt-4">
+          <SignInSection key={loaded} prefs={prefs} run={run} busy={busy} />
+          <Organizations key={self.viewer.id} self={self} />
+        </TabsContent>
         <TabsContent value="notifications" className="pt-4"><NotificationsSection key={loaded} prefs={prefs} run={run} busy={busy} /></TabsContent>
         <TabsContent value="approvals" className="pt-4"><ApprovalsSection key={loaded} prefs={prefs} run={run} busy={busy} /></TabsContent>
         <TabsContent value="appearance" className="pt-4">

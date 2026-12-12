@@ -18,6 +18,13 @@ replay that result. A different input with the same key is refused before
 any list or wallet update. Another caller has a separate key space.
 Read requests always see current state.
 
+For a complete membership or billing roster snapshot from the sign-in
+service, the cell remembers the latest committed revision for that listener
+and key. An older or repeated snapshot is acknowledged without overwriting
+the current one. The revision advances only when the cell commits the
+corresponding transition. This ordering applies only to complete snapshots.
+Payments and other individual events each still require their own receipt.
+
 ## Story: A message between cells is applied once
 
 > As an area that sends another area a message, I want it applied exactly

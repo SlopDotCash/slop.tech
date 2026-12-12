@@ -10,6 +10,7 @@ import { oauthDeviceAuthorization, verifyOAuthQueryParams } from "@better-auth/o
 import { passkey } from "@better-auth/passkey"
 import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, ids, isReservedSlug } from "@vc/kit"
 import type { AskId, ClockShape, Endpoints, PersonId } from "@vc/kit"
+import { builds, inviteLifeDays } from "../gen/identity.effect.vibe"
 import type { OrganizationBootstrap } from "./organization.auth.vibe"
 
 export interface EmailDeliveryConfig {
@@ -108,6 +109,11 @@ export const authPaths = {
 export const memberRoles = { owner: "Owner", admin: "Admin", developer: "Developer", billing: "Billing" } as const
 
 const orgRoles = { owner: ownerAc, admin: adminAc, developer: memberAc, billing: memberAc }
+
+schema OrganizationTarget { readonly organizationId?: string; readonly organizationSlug?: string; readonly userId?: string }
+schema ActiveOrganization { readonly activeOrganizationId: string }
+schema OrganizationReference { readonly organizationId: string }
+const rosterPaths = new Set(["/organization/list-members", "/organization/get-full-organization", "/organization/get-active-member-role"])
 
 export const agentScope = "mcp"
 
@@ -573,6 +579,12 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
   if (turnstileCfg !== undefined) extraPlugins.push(turnstileGuard(turnstileCfg))
   extraPlugins.push(magicLinkEmailRateLimit(setup.clock, setup.emailRateLimit ?? defaultEmailRateLimit))
   const bootstrap = setup.organizationBootstrap
+  const invitationMail = emailConfigFrom(setup.endpoints, setup.secrets)
+  const requireOpen = async (organizationId: string, leaving = false) => {
+    if (bootstrap && !await bootstrap.active(organizationId, leaving)) {
+      throw new APIError("FORBIDDEN", { message: "This organization cannot change members right now" })
+    }
+  }
   if (bootstrap !== undefined) extraPlugins.push({
     id: "control-organization-bootstrap",
     hooks: {
@@ -581,6 +593,76 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
         handler: createAuthMiddleware(async (context) => {
           const session = await getSessionFromCtx(context)
           if (session?.user.emailVerified === true) await bootstrap.reconcile({ founder: session.user.id })
+        }),
+      }, {
+        matcher: (context) => rosterPaths.has(context.path ?? ""),
+        handler: createAuthMiddleware(async (context) => {
+          const session = await getSessionFromCtx(context)
+          if (!session) return
+          const target = Option.getOrUndefined(Schema.decodeUnknownOption(OrganizationTarget)(context.query ?? {}))
+          if (!target) throw new APIError("BAD_REQUEST", { message: "Invalid organization query" })
+          if (context.path === "/organization/get-active-member-role" && (!target.userId || target.userId === session.user.id)) return
+          const current = Option.getOrUndefined(Schema.decodeUnknownOption(ActiveOrganization)(session.session))
+          const id = target.organizationSlug
+            ? (await context.context.adapter.findOne<{ readonly id: string }>({
+                model: "organization", where: [{ field: "slug", value: target.organizationSlug }],
+              }))?.id
+            : target.organizationId || current?.activeOrganizationId
+          const org = ids.parse("OrgId", id)
+          const member = org === undefined ? undefined : await bootstrap.membershipCeiling({ org, person: session.user.id as PersonId })
+          if (member?.kind !== "member" || !builds(member.role)) throw new APIError("FORBIDDEN", { message: "You cannot view this team" })
+        }),
+      }, {
+        matcher: (context) => context.path === "/organization/leave" || context.path === "/organization/invite-member",
+        handler: createAuthMiddleware(async (context) => {
+          const session = await getSessionFromCtx(context)
+          if (!session?.user.emailVerified) throw new APIError("FORBIDDEN", { message: "Verify your email first" })
+          if (context.path === "/organization/invite-member" && !invitationMail) {
+            throw new APIError("SERVICE_UNAVAILABLE", { message: "Invitation email is not configured" })
+          }
+          const body = Schema.decodeUnknownOption(OrganizationTarget)(context.body)
+          const current = Schema.decodeUnknownOption(ActiveOrganization)(session.session)
+          const id = Option.getOrUndefined(body)?.organizationId ?? Option.getOrUndefined(current)?.activeOrganizationId
+          if (!id) throw new APIError("BAD_REQUEST", { message: "Organization is required" })
+          await requireOpen(id, context.path === "/organization/leave")
+        }),
+      }],
+      after: [{
+        matcher: (context) => context.path === "/organization/leave",
+        handler: createAuthMiddleware(async (context) => {
+          const member = Schema.decodeUnknownOption(OrganizationReference)(context.context.returned)
+          if (Option.isSome(member)) await bootstrap.project(member.value.organizationId)
+        }),
+      }, {
+        matcher: (context) => context.path === "/organization/get-invitation",
+        handler: createAuthMiddleware(async (context) => {
+          const invite = Schema.decodeUnknownOption(OrganizationReference)(context.context.returned)
+          if (Option.isSome(invite) && !await bootstrap.active(invite.value.organizationId)) {
+            throw new APIError("CONFLICT", { code: "ORGANIZATION_NOT_OPEN", message: "This organization cannot accept new members right now" })
+          }
+        }),
+      }, {
+        matcher: (context) => context.path === "/organization/invite-member",
+        handler: createAuthMiddleware(async (context) => {
+          const reply = Schema.decodeUnknownOption(Schema.Struct({
+            id: Schema.NonEmptyString, email: Schema.NonEmptyString, status: Schema.Literal("pending"),
+          }))(context.context.returned)
+          if (Option.isNone(reply) || !invitationMail) return
+          const { id, email } = reply.value
+          const url = new URL(authPaths.signIn, setup.origin)
+          url.searchParams.set("invite", id)
+          try {
+            await sendTransactionalEmail(invitationMail, {
+              to: email,
+              subject: "Join a workspace on slop.tech",
+              text: `You were invited to join a workspace on slop.tech. Sign in with this email address to accept within ${inviteLifeDays} days.\n\n${url.href}\n`,
+            })
+          } catch {
+            await context.context.adapter.update({
+              model: "invitation", where: [{ field: "id", value: id }, { field: "status", value: "pending" }], update: { status: "canceled" },
+            })
+            throw new APIError("BAD_GATEWAY", { message: "Could not deliver the invitation. Check the email address and try again." })
+          }
         }),
       }],
     },
@@ -606,6 +688,8 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
       organization({
         roles: orgRoles,
         disableOrganizationDeletion: true,
+        invitationExpiresIn: inviteLifeDays * 86_400,
+        requireEmailVerificationOnInvitation: true,
         organizationHooks: {
           beforeCreateOrganization: async ({ organization, user }) => {
             await slugAllowed(organization.slug, tombstones)
@@ -623,10 +707,29 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
             }
             await bootstrap.reconcile({ founder: user.id, org })
           },
-          beforeUpdateOrganization: ({ organization, member }) => slugNeverFreed(organization.slug, member.organizationId, storedSlug),
+          beforeUpdateOrganization: async ({ organization, member }) => {
+            if (member.role !== "owner") throw new APIError("FORBIDDEN", { message: "Only an Owner may rename the organization" })
+            await requireOpen(member.organizationId)
+            await slugNeverFreed(organization.slug, member.organizationId, storedSlug)
+          },
           beforeAddMember: ({ member }) => oneRole(member.role),
-          beforeUpdateMemberRole: ({ newRole }) => oneRole(newRole),
+          beforeUpdateMemberRole: async ({ newRole, member }) => {
+            await oneRole(newRole)
+            await requireOpen(member.organizationId)
+          },
+          afterUpdateMemberRole: async ({ member }) => { await bootstrap?.project(member.organizationId) },
+          beforeRemoveMember: ({ member }) => requireOpen(member.organizationId),
+          afterRemoveMember: async ({ member }) => { await bootstrap?.project(member.organizationId) },
           beforeCreateInvitation: ({ invitation }) => oneRole(invitation.role),
+          beforeCancelInvitation: async ({ invitation }) => {
+            if (invitation.status !== "pending") throw new APIError("BAD_REQUEST", { message: "This invitation is no longer pending" })
+            await requireOpen(invitation.organizationId)
+          },
+          beforeAcceptInvitation: async ({ invitation }) => {
+            await oneRole(invitation.role)
+            await requireOpen(invitation.organizationId)
+          },
+          afterAcceptInvitation: async ({ member }) => { await bootstrap?.project(member.organizationId) },
         },
       }),
       jwt({ disableSettingJwtHeader: true }),

@@ -312,6 +312,22 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try restarted.command({ kind: "alarm", now: boundary })
     const replayed = try wallet(orgCell, owner)
     try Effect.try(() => assert.deepStrictEqual([replayed.spent, replayed.balance], [1, 1898]))
+    const roster = (revision: number, builders: number, billers: number) => effect {
+      const live = try env.at(orgCell)
+      return try live.command({
+        kind: "outside", type: "billing.rosterConfirmed", body: { revision, builders, billers },
+        id: `roster/${revision}`, receipt: `roster/${revision}`,
+      })
+    }
+    const firstRoster = try roster(1, 2, 1)
+    const newMembership = try roster(3, 2, 1)
+    try env.crash(orgCell)
+    const delayedRoster = try roster(2, 3, 0)
+    const updated = try wallet(orgCell, owner)
+    try Effect.try(() => {
+      assert.deepStrictEqual([firstRoster.kind, newMembership.kind, delayedRoster.kind], ["ack", "ack", "ack"])
+      assert.deepStrictEqual(updated, { ...replayed, builders: 2, billers: 1 })
+    })
     try env.advance(12 * hour)
     try env.transport(trialOwner).tool("billing_changeCap", { org: trialOrg, cap: 9000 }, ids.make("IdemKey"))
     const firstDay = try walletAt(day + 1000)

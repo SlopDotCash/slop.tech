@@ -24,7 +24,7 @@ function ProjectDot({ project }: { readonly project: ProjectRow }) {
 }
 
 function OrgSwitcher({ where }: { readonly where: Where }) {
-  const name = where.orgFrame?.name || where.viewer.orgs.find((o) => o.id === where.org)?.name || ""
+  const name = where.viewer.orgs.find((o) => o.id === where.org)?.name || where.orgFrame?.name || ""
   return (
     <Menu label={`${name}, switch organization`} side="left" buttonClassName="w-full px-2 py-1.5 font-semibold tracking-tight" button={<><span className="min-w-0 flex-1 truncate text-left">{name}</span><Icon name="down" className="size-3.5" /></>}>
       {where.viewer.orgs.map((o) => (
