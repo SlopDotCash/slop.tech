@@ -66,6 +66,8 @@ import {
   remainingWork,
   type ResolvedChecks,
   type ResolvedPreview,
+  type PreviewPoint,
+  previewLocation,
   resolveChecks,
   resolveDiffFiles,
   resolvePreview,
@@ -73,7 +75,7 @@ import {
   type ChatMessage,
   type Thread,
 } from "./chatFrames.ts"
-import { InspectionPanel, type InspectionTab, type PreviewPoint } from "./InspectionPanel.tsx"
+import { InspectionPanel, type InspectionTab } from "./InspectionPanel.tsx"
 import { ThreadComputer } from "./ThreadComputer.tsx"
 
 const threadBadgeVariant = (state: Thread["state"]) => {
@@ -836,9 +838,6 @@ function WaitingBanner({
     </Alert>
   )
 }
-
-const previewLocation = ({ x, y, width, height, viewport }: PreviewPoint) =>
-  `${viewport} preview (${width} × ${height}) · ${x}% from the left, ${y}% from the top`
 
 interface ChatDraft {
   readonly mark?: { readonly point: PreviewPoint; readonly sha: string; readonly url: string }

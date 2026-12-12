@@ -271,7 +271,10 @@ const JOURNEYS = [
   }],
   ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect, page, open, route, has, wait }) => {
     at("pair a computer for one thread"); await thread("t1"); await tap('[data-act="menu"][data-id="thread-t1"]'); await tap('[data-act="thread-computer"]');
-    await press("Refresh", dialog()); await fill("#thread-pair-code", "ae721-db894"); await press("Approve pairing", dialog());
+    await press("Refresh", dialog()); await fill("#thread-pair-code", "ae721-db894");
+    at("keep the pairing code during a background update"); await page.evaluate(() => VC.render());
+    if (await page.locator("#thread-pair-code").inputValue() !== "ae721-db894") throw new Error("update cleared the pending code");
+    await press("Approve pairing", dialog());
     at("forget the paired computer"); await press("Disconnect computer", dialog()); await press("Confirm disconnect", dialog()); await press("Close", dialog());
     at("close the laptop mid-task"); await demo("sleep"); await thread("t1"); await see("Claude Code · MacBook Pro", "asleep");
     at("the thread offers the cloud"); await expect('.chat-foot .strip [data-act="handoff-ask"]', "the strip does not offer Continue in the cloud"); await see("MacBook Pro asleep");

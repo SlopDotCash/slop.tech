@@ -1372,7 +1372,7 @@
 
   const pairable = (t) => open(t) || t.state === "review";
   VC.on("thread-computer", (el) => {
-    Object.assign(VC.state.ui, { dialog: "thread-computer", dialogArg: el.dataset.id, removePair: null });
+    Object.assign(VC.state.ui, { dialog: "thread-computer", dialogArg: el.dataset.id, removePair: null, pairingCode: "" });
   });
   VC.dialog("thread-computer", {
     title: "Connect computer",
@@ -1387,7 +1387,7 @@
       return `<div class="stack loose">
         <div class="stack tight"><strong>${esc(p.name)} / ${esc(t.title)}</strong><span class="small quiet">${esc(s.org.name)} · ${esc(s.me.email)}</span></div>
         ${paired ? `<div class="row">${ui.icon("check")}<strong>Studio laptop</strong><span>Paired</span></div>`
-          : pending ? `<p>Studio laptop</p><span class="small quiet">Requested by Slop CLI (example)</span><span class="small quiet">Example terminal code <code>AE721-DB894</code></span><label class="field"><span>Pairing code</span><input class="input mono" id="thread-pair-code" placeholder="XXXXX-XXXXX" autocomplete="off"></label>`
+          : pending ? `<p>Studio laptop</p><span class="small quiet">Requested by Slop CLI (example)</span><span class="small quiet">Example terminal code <code>AE721-DB894</code></span><label class="field"><span>Pairing code</span><input class="input mono" id="thread-pair-code" data-model="ui.pairingCode" value="${esc(s.ui.pairingCode)}" placeholder="XXXXX-XXXXX" autocomplete="off"></label>`
           : !pairable(t) ? "<p>Pair a computer on an open thread in an active project.</p>"
           : t.pairedBy || t.pendingPair ? "<p>Another computer is paired or awaiting approval on this thread.</p>"
           : `<p>Example Slop CLI command. Pairing shares no files.</p>${ui.cmd(target)}<span class="small quiet">In this prototype, Refresh opens a sample request.</span>`}
@@ -1406,7 +1406,8 @@
     const s = VC.state;
     const t = thread(s, s.ui.dialogArg);
     if (!t || !VC.may("build") || !pairable(t) || t.pendingPair !== s.me.email) return;
-    if (!/^AE721-?DB894$/i.test(document.getElementById("thread-pair-code").value.trim())) return VC.toast("Check the code in your terminal");
+    if (!/^AE721-?DB894$/i.test(s.ui.pairingCode.trim())) return VC.toast("Check the code in your terminal");
+    s.ui.pairingCode = "";
     t.pairedBy = s.me.email;
     delete t.pendingPair;
   });

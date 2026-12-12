@@ -19,8 +19,8 @@ import {
 } from "@repo/ui"
 import { useRef, useState } from "react"
 import { PreviewFrame } from "../PreviewFrame.tsx"
-import { PreviewPicker, type PreviewPosition } from "../PreviewPicker.tsx"
-import type { DiffFile, ResolvedChecks, ResolvedPreview } from "./chatFrames.ts"
+import { PreviewPicker } from "../PreviewPicker.tsx"
+import { type DiffFile, type PreviewPoint, type ResolvedChecks, type ResolvedPreview, viewports } from "./chatFrames.ts"
 
 export type InspectionTab = "changes" | "checks" | "preview"
 
@@ -54,14 +54,6 @@ interface InspectionPanelProps {
   readonly point?: PreviewPoint
   readonly onPoint?: (point: PreviewPoint) => void
 }
-
-const viewports = [
-  { label: "Desktop", width: "w-full" },
-  { label: "Tablet", width: "w-3xl max-w-none" },
-  { label: "Mobile", width: "w-[375px] max-w-full" },
-] as const
-
-export type PreviewPoint = PreviewPosition & { readonly viewport: (typeof viewports)[number]["label"] }
 
 function ChangedFiles({ files }: { readonly files: ReadonlyArray<DiffFile> }) {
   const [search, setSearch] = useState("")
