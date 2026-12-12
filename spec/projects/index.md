@@ -81,8 +81,10 @@ the source URL, the default branch and the commit read back from that copy.
 Until the copy has a verified commit, show the import problem and next
 attempt instead of opening an empty workspace. A local Git import without
 a URL supplies its own first push. Once active, check an imported commit
-as any push is checked. The project remembers whether it was made from a
-prompt, and its PRD holds nothing yet.
+as any push is checked. Retries and restarts keep the importing builder's
+original membership. If that membership ended, rejoining cannot authorize
+the old check. Keep the membership reference private. The project remembers
+whether it was made from a prompt, and its PRD holds nothing yet.
 
 ```quint
 pure def canCreate(p: Project, origin: Origin, by: Actor): bool = builds(by) and p.phase == Absent

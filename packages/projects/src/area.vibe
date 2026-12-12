@@ -1,4 +1,5 @@
-import { CellStore, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, publicGitHubRepo, shown, wholeState } from "@vc/kit"
+// spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"
+import { BuildOwnerSchema, CellStore, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, publicGitHubRepo, shown, wholeState } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, SourceRevision, ThreadId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
@@ -119,6 +120,7 @@ const StoredProjectMeta = Schema.Struct({
   createdAt: Schema.Number,
   retryAt: Schema.optional(Schema.Number),
   importRepo: Schema.optional(Schema.NonEmptyString),
+  importOwner: Schema.optional(BuildOwnerSchema),
   githubRepo: Schema.optional(Schema.NonEmptyString),
   importRevision: Schema.optional(SourceRevisionSchema),
   importError: Schema.optional(Schema.String),
@@ -151,6 +153,7 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
       ...detail,
       name: accepted.name !== "" ? accepted.name : (detail?.name ?? existing?.name ?? ""),
       createdAt: existing?.createdAt ?? detail?.createdAt ?? Date.now(),
+      importOwner: accepted.phase === "Provisioning" ? detail?.importOwner ?? existing?.importOwner : undefined,
       githubRepo: accepted.mirrored ? detail?.githubRepo ?? existing?.githubRepo : undefined,
     }
     store.run(
@@ -163,9 +166,10 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
     const meta = try projectMeta(key)
     const state = try baseProjectsLens.load(key)
     if (meta === undefined && state.name === "" && state.phase === "Absent") return []
+    const { importOwner: _importOwner, ...visible } = meta ?? { importOwner: undefined }
     return [{
       kind: "project_meta" as const,
-      ...meta,
+      ...visible,
       name: state.name !== "" ? state.name : (meta?.name ?? ""),
       createdAt: meta?.createdAt ?? 0,
     }]
@@ -215,10 +219,11 @@ function provision(
       if (current.phase !== "Provisioning" || current.provisioned !== part) return { kind: "stale" as const }
       const source = Schema.is(ImportAttempt)(input) ? input : undefined
       if (source ? Schema.is(SourceRevisionSchema)(result) : result === true) {
-        const importRevision = Schema.is(SourceRevisionSchema)(result) ? result : (try projectMeta(key))?.importRevision
+        const meta = try projectMeta(key)
+        const importRevision = Schema.is(SourceRevisionSchema)(result) ? result : meta?.importRevision
         return {
           kind: "accepted" as const,
-          detail: { importRevision, retryAt: undefined, importError: undefined },
+          detail: { importRevision, importOwner: meta?.importOwner, retryAt: undefined, importError: undefined },
           events: [{ type: "provision" as const }],
         }
       }
@@ -301,7 +306,7 @@ const projectTools = bindTools(
           throw { kind: "NotAnInput", issues: "Enter a public GitHub repository URL or owner/repository." } satisfies ToolError
         }
         const detail: ProjectDetail = {
-          ...(importRepo ? { importRepo } : {}),
+          ...(importRepo ? { importRepo, importOwner: acting.owner } : {}),
           name: input.name?.trim() ?? "",
           ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
           createdAt: Date.now(),
@@ -439,7 +444,8 @@ export const projects = defineArea({
     ),
     emit(
       gen.emitProjectsImportChecks.instance,
-      (accepted: Project, _before: unknown, detail: ProjectDetail) => accepted.phase === "Active" ? detail?.importRevision : undefined,
+      (accepted: Project, _before: unknown, detail: ProjectDetail) => accepted.phase === "Active" && detail?.importRevision
+        ? { ...detail.importRevision, owner: detail.importOwner } : undefined,
       (source: SourceRevision, from) => sameProjectTarget(from, checksRunKey(source.ref, source.sha)),
     ),
     emit(

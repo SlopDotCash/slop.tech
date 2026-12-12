@@ -11,7 +11,7 @@ import { identity } from "@vc/identity"
 import { hmacSha256Hex, projects } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
-import { ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
+import { BuildOwnerSchema, ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
 import type { CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
@@ -2509,8 +2509,9 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
       try ensuring(effect {
         const org = ids.make("OrgId")
         const project = ids.make("ProjectId")
-        const owner = releaseOwner(org, ids.make("PersonId"))
-        const session = cells.transport(owner)
+        const importer = { person: ids.make("PersonId"), tenure: ids.make("IdemKey") }
+        const owner = releaseOwner(org, importer.person)
+        const session = cells.transport({ ...owner, owner: importer })
         const cell = { kind: "project" as const, org, project }
         const create = { org, project, origin: "Imported", name: "Harbor" }
         const source = "https://github.com/tidewater/harbor"
@@ -2550,7 +2551,8 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
         try check(Boolean(before.importError) && (before.retryAt ?? 0) > cells.clockNow(), "verification failure must keep the copy pending")
         try same(cells.inFlight(), [])
         try cells.crash(cell)
-        try session.tool("projects_create", input, idem)
+        const rejoined = cells.transport({ ...owner, owner: { ...importer, tenure: ids.make("IdemKey") } })
+        try rejoined.tool("projects_create", input, idem)
         try cells.advance(6000)
         for (let part = 0; part < 4; part += 1) try cells.settle()
         const active = try read()
@@ -2560,7 +2562,9 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
         const checked = try firstFrame(session.watch(cell, "checks", checksRunKey(ref, sha)))
         try same(try Schema.decodeUnknownEffect(Schema.Struct({ trigger: Schema.String }))(checked?.state), { trigger: "Push" })
         const requests = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "checksBuildRevision" ? [body.msg] : [])
-        try same(try Schema.decodeUnknownEffect(Schema.Array(SourceRevisionSchema))(requests), [revision])
+        const requested = Schema.Struct({ ...SourceRevisionSchema.fields, owner: BuildOwnerSchema })
+        try same(try Schema.decodeUnknownEffect(Schema.Array(requested))(requests), [{ ...revision, owner: importer }])
+        try check(!JSON.stringify([pending, active, checked]).includes(importer.tenure), "import membership stays out of public project and check frames")
         const file = try Effect.promise(() => sendHttp("GET", `${destination}/file?ref=${sha}&path=README.md`, { headers }))
         try same([file.status, file.text], [200, "# harbor\n"])
         const thread = ids.make("ThreadId")
