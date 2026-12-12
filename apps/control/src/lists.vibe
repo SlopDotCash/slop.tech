@@ -88,7 +88,7 @@ export type ListProjectionUpdate =
       readonly projectId: ProjectId
       readonly askId: string
       readonly askKind: string
-      readonly requestedBy: string
+      readonly requestedBy?: string
       readonly createdAt: number
       readonly expiresAt: number
       readonly seq: number
@@ -231,7 +231,7 @@ export interface ListsStore {
     readonly offset: number
     readonly now?: number
   }) => Promise<ReadonlyArray<Record<string, unknown>>>
-  readonly subscribe: (scope: string, kind: ListKind) => Stream.Stream<ListInvalidation>
+  readonly subscribe?: (scope: string, kind: ListKind) => Stream.Stream<ListInvalidation>
 }
 
 export service ListsService {
@@ -243,6 +243,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_threads (org_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL, stage TEXT NOT NULL, need TEXT NOT NULL, mode TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, thread_id))",
   "CREATE TABLE IF NOT EXISTS lists_running (org_id TEXT NOT NULL, project_id TEXT NOT NULL, container_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, container_id))",
   "CREATE TABLE IF NOT EXISTS lists_waiting (org_id TEXT NOT NULL, project_id TEXT NOT NULL, ask_id TEXT NOT NULL, ask_kind TEXT NOT NULL, requested_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, ask_id))",
+  "CREATE INDEX IF NOT EXISTS lists_personal_questions ON lists_waiting (requested_by, updated_at DESC, org_id, ask_id) WHERE project_id <> ''",
   "CREATE TABLE IF NOT EXISTS lists_sections (org_id TEXT NOT NULL, project_id TEXT NOT NULL, section_id TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, section_id))",
   "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
   "CREATE TABLE IF NOT EXISTS lists_margins (org_id TEXT NOT NULL, period TEXT NOT NULL, revenue_cents INTEGER NOT NULL, cost_cents INTEGER NOT NULL, margin_cents INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, period))",
@@ -350,10 +351,21 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
       ).bind(update.orgId, update.askId, update.permission, update.updatedAt, expiresAt, update.seq, update.updatedAt, jsonOf({ title: update.title })).run()
       return
     }
-    await db.prepare(
-      "INSERT INTO lists_waiting (org_id, project_id, ask_id, ask_kind, requested_by, created_at, expires_at, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, ask_id) DO UPDATE SET ask_kind = excluded.ask_kind, requested_by = excluded.requested_by, expires_at = excluded.expires_at, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE lists_waiting.project_id <> '' AND excluded.seq >= lists_waiting.seq",
-    ).bind(update.orgId, update.projectId, update.askId, update.askKind, update.requestedBy, update.createdAt, update.expiresAt, update.seq, update.updatedAt, jsonOf(update.data)).run()
-    return
+    const { orgId, projectId, askId } = update
+    const row = await db.prepare(
+      `INSERT INTO lists_waiting (org_id, project_id, ask_id, ask_kind, requested_by, created_at, expires_at, seq, updated_at, data_json)
+       VALUES (?, ?, ?, ?, COALESCE(?,
+         (SELECT requested_by FROM lists_waiting WHERE org_id = ? AND project_id = ? AND ask_id = ? AND requested_by NOT IN ('', 'member')),
+         (SELECT actor FROM lists_activity WHERE org_id = ? AND project_id = ?
+           AND event_kind = 'chat_startThread' AND json_extract(data_json, '$.thread') = ? ORDER BY occurred_at LIMIT 1),
+         ''), ?, ?, ?, ?, ?)
+       ON CONFLICT (org_id, ask_id) DO UPDATE SET ask_kind = excluded.ask_kind, requested_by = excluded.requested_by,
+         expires_at = excluded.expires_at, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
+       WHERE lists_waiting.project_id = excluded.project_id AND excluded.seq >= lists_waiting.seq
+       RETURNING requested_by`,
+    ).bind(orgId, projectId, askId, update.askKind, update.requestedBy ?? null, orgId, projectId, askId, orgId, projectId, askId,
+      update.createdAt, update.expiresAt, update.seq, update.updatedAt, jsonOf(update.data)).first()
+    return typeof row?.requested_by === "string" ? row.requested_by : undefined
   }
   if (update.kind === "sections") {
     if (update.op === "delete") {
@@ -559,31 +571,23 @@ async function queryListRows(
   return (await stmt.all()).results.map(decodeRow)
 }
 
-export function d1ListsStore(db: D1DatabaseLike): ListsStore {
+export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListInvalidation) => void): ListsStore {
   let schemaReady: Promise<void> | undefined = undefined
-  const listeners = new Map<string, Set<(event: ListInvalidation) => void>>()
 
   const ensureSchema = () => (schemaReady ??= ensureListsSchema(db).catch((error: unknown) => {
     schemaReady = undefined
     return Promise.reject(error)
   }))
 
-  const notify = (event: ListInvalidation) => {
-    const key = `${event.scope}:${event.kind}`
-    for (const listener of listeners.get(key) ?? []) listener(event)
-  }
-
   return {
     ensureSchema,
     project: async (update) => {
       await ensureSchema()
-      await applyProjection(db, update)
+      const recipient = await applyProjection(db, update)
       const updatedAt = update.kind === "activity" ? update.occurredAt : update.updatedAt
-      notify({ kind: update.kind, scope: scopeOfUpdate(update), updatedAt })
-      if (update.kind === "projects") notify({ kind: "deleted", scope: update.orgId, updatedAt })
-      if (update.kind === "waiting" && update.op === "upsert") {
-        notify({ kind: "waiting", scope: update.requestedBy, updatedAt })
-      }
+      notify?.({ kind: update.kind, scope: scopeOfUpdate(update), updatedAt })
+      if (update.kind === "projects") notify?.({ kind: "deleted", scope: update.orgId, updatedAt })
+      if (recipient) notify?.({ kind: "waiting", scope: recipient, updatedAt })
     },
     syncProjectCounts: async (orgId, projectId, updatedAt) => {
       await ensureSchema()
@@ -593,12 +597,23 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
            '$.waiting', (SELECT COUNT(*) FROM lists_waiting WHERE org_id = lists_projects.org_id AND project_id = lists_projects.project_id))
          WHERE org_id = ? AND project_id = ? AND lower(status) NOT IN ('deleted','purged','absent')`,
       ).bind(updatedAt, orgId, projectId).run()
-      notify({ kind: "projects", scope: orgId, updatedAt })
+      notify?.({ kind: "projects", scope: orgId, updatedAt })
     },
     query: async ({ kind, orgId, projectId, waiting, cell, limit, offset, now = Date.now() }) => {
       await ensureSchema()
       return queryListRows(db, kind, orgId, projectId, waiting, cell, limit, offset, now)
     },
+  }
+}
+
+export function d1ListsStore(db: D1DatabaseLike): ListsStore {
+  const listeners = new Map<string, Set<(event: ListInvalidation) => void>>()
+  const store = persistentListsStore(db, (event) => {
+    const key = `${event.scope}:${event.kind}`
+    for (const listener of listeners.get(key) ?? []) listener(event)
+  })
+  return {
+    ...store,
     subscribe: (scope, kind) => {
       const key = `${scope}:${kind}`
       const set = listeners.get(key) ?? new Set<(event: ListInvalidation) => void>()
@@ -885,7 +900,7 @@ export async function projectThreadState(store: ListsStore, input: ThreadListPro
       projectId: input.projectId,
       askId: input.threadId,
       askKind: input.need || "Question",
-      requestedBy: input.requestedBy ?? input.actor ?? "member",
+      requestedBy: input.requestedBy ?? input.actor,
       createdAt: input.updatedAt,
       expiresAt: input.updatedAt + 24 * 60 * 60 * 1000,
       seq: input.seq,
@@ -987,6 +1002,32 @@ export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org
   return (try listAccess(evidence, kind, org, person)) !== false
 }
 
+effect function personalQuestions(store: ListsStore, evidence: Evidence, waiting: WaitingAudience, projectId: ProjectId | undefined, limit: number, offset: number) {
+  const access = new Map<OrgId, boolean>()
+  const items: Array<Record<string, unknown>> = []
+  const batch = Math.max(50, limit)
+  let skipped = 0
+  for (let start = 0; ; start += batch) {
+    const rows = try promise(() => store.query({ kind: "waiting", waiting, projectId, limit: batch, offset: start }))
+    for (const row of rows) {
+      const org = ids.parse("OrgId", row.org_id)
+      if (!org) continue
+      if (!access.has(org)) {
+        const audience = try listAccess(evidence, "waiting", org, waiting.person)
+        access.set(org, typeof audience === "object" && audience.questions)
+      }
+      if (!access.get(org)) continue
+      if (skipped < offset) {
+        skipped += 1
+        continue
+      }
+      items.push(row)
+      if (items.length >= limit) return items
+    }
+    if (rows.length < batch) return items
+  }
+}
+
 export effect function handleGetList(
   url: URL,
   evidence: Evidence,
@@ -1023,11 +1064,13 @@ export effect function handleGetList(
   if (!allowed) return HttpServerResponse.jsonUnsafe({ error: "forbidden" }, { status: 403 })
   const rawLimit = Number(url.searchParams.get("limit") ?? "50")
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
-  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50
+  const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(200, Math.floor(rawLimit)) : 50
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
   const now = rawKind === "deleted" || rawKind === "orgs" || rawKind === "waiting" ? try (try Clock).now : undefined
   const waiting = allowed === true ? undefined : allowed
-  const items = try promise(() => svc.value.store.query({ kind: rawKind, orgId: org, projectId: project, waiting, cell: rawCell, limit, offset, now }))
+  const items = waiting && org === undefined
+    ? try personalQuestions(svc.value.store, evidence, waiting, project, limit, offset)
+    : try promise(() => svc.value.store.query({ kind: rawKind, orgId: org, projectId: project, waiting, cell: rawCell, limit, offset, now }))
   return HttpServerResponse.jsonUnsafe({
     kind: rawKind,
     ...(org !== undefined ? { org } : {}),

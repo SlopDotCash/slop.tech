@@ -174,7 +174,7 @@ type PolicyChange = { readonly cents: number } | { readonly change: "Routine"; r
 
 function ApprovalsSection({ self, org, prefs }: { readonly self: Self; readonly org: OrgId; readonly prefs: PrefsFrame }) {
   const [draft, setDraft] = useState<string>()
-  const [status, setStatus] = useState<"saving" | "saved" | "failed">()
+  const [status, setStatus] = useState<"saving" | "limit" | "routine" | "failed">()
   const busy = status === "saving"
   const digits = String(prefs.limit).padStart(3, "0")
   const threshold = draft ?? `${digits.slice(0, -2)}.${digits.slice(-2)}`
@@ -188,7 +188,7 @@ function ApprovalsSection({ self, org, prefs }: { readonly self: Self; readonly 
     const { after } = outcome.value
     if ("cents" in change ? after.limit !== change.cents : after.needing.includes("Routine") !== change.required) return setStatus("failed")
     if ("cents" in change) setDraft(undefined)
-    setStatus("saved")
+    setStatus("cents" in change ? "limit" : "routine")
   }
 
   return (
@@ -196,7 +196,7 @@ function ApprovalsSection({ self, org, prefs }: { readonly self: Self; readonly 
       <section className="flex flex-col gap-2">
         <CardTitle>Always needs approval</CardTitle>
         <ul className="flex flex-wrap gap-2">{["Production deploys", "Database restores", "Store submissions"].map((item) => <li key={item}><Badge variant="warning">{item}</Badge></li>)}</ul>
-        <p className="text-sm text-muted-foreground">These settings leave passkey requirements unchanged.</p>
+        <p className="text-sm text-muted-foreground">Slop saves these preferences for your workspace. They don’t yet pause agent work or block spending. Use Billing to set spending caps.</p>
       </section>
       <form
         className="flex flex-wrap items-end gap-2"
@@ -206,21 +206,21 @@ function ApprovalsSection({ self, org, prefs }: { readonly self: Self; readonly 
         }}
       >
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="prefs-spend">Require approval above (USD)</Label>
+          <Label htmlFor="prefs-spend">Preferred approval threshold (USD)</Label>
           <Input id="prefs-spend" inputMode="decimal" className="w-28" disabled={busy} aria-invalid={cents === undefined} value={threshold} onChange={(e) => {
             setStatus(undefined)
             setDraft(e.target.value)
           }} />
         </div>
         <Button type="submit" variant="outline" disabled={busy || cents === undefined}>Save</Button>
-        <p className="w-full text-sm text-muted-foreground">{cents === undefined ? "Enter a nonnegative dollar amount with up to two decimal places." : "Applies to quoted prices. Spending caps govern metered usage."}</p>
+        <p className="w-full text-sm text-muted-foreground">{cents === undefined ? "Enter a nonnegative dollar amount with up to two decimal places." : "Passkey requirements stay the same."}</p>
       </form>
       <div className="flex items-center justify-between gap-3">
-        <Label htmlFor="prefs-rest">Require approval for routine work</Label>
+        <Label htmlFor="prefs-rest">Prefer approval for routine work</Label>
         <Switch id="prefs-rest" checked={prefs.needing.includes("Routine")} disabled={busy} onCheckedChange={(required) => void save({ change: "Routine", required })} />
       </div>
       {status === "failed" ? <Alert variant="destructive">Couldn’t confirm the approval settings. Check your settings and try again.</Alert> : null}
-      {status === "saved" ? <span role="status" className="text-sm">Approval policy saved.</span> : null}
+      {status === "limit" || status === "routine" ? <span role="status" className="text-sm">{status === "limit" ? "Threshold saved." : "Routine work preference saved."}</span> : null}
     </div>
   )
 }

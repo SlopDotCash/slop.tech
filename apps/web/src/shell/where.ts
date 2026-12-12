@@ -45,7 +45,7 @@ export const to = {
   waiting: (org: OrgId, row: WaitRow): string | undefined => {
     const ask = ids.parse("AskId", row.id)
     if (ask && ids.parse("OrgId", org)) return href("/approve/:ask", { ask }, { org })
-    return row.project ? to.chat(org, row.project) : undefined
+    return row.project ? to.chat(org, row.project, ids.parse("ThreadId", row.id)) : undefined
   },
   settings: (org: OrgId, project: string, section?: string) => href("/:org/:project/settings/:section?", { org, project, section }),
   spine: (org: OrgId, project: string, place: (typeof spine)[number][0], thread?: string, focus: StudioFocus = {}) =>

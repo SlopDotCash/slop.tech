@@ -616,11 +616,15 @@ Spec: [approvals](../approvals/). Prototype: `#prefs`.
   The user may also add "Everything else an agent does" (running a command,
   starting a sub-agent, handing a thread in for review): each such step then
   waits for an approval sent to the Owners and Admins, which a reply can give
-  unless it spends more than the limit.
+  unless it spends more than the limit. The current hosted service stores
+  these preferences per member. Automatic enforcement for agent work and
+  quoted spending remains incomplete. Billing caps apply independently.
 - A request goes to every person who may settle it, and the first answer
   settles it for all of them; the others see who settled it. A question from
   an agent goes to the person who started its thread. The bell and Waiting on
-  you show a person only what they may answer.
+  you show a person only what they may answer. In a deployed workspace,
+  visible lists refresh after local changes, when the page resumes and once
+  a minute while active. Open conversations and approvals stream updates.
 - A workspace approval link identifies one organization and request. It
   shows the stored change, requester type and amount. The first eligible
   member to answer settles the request. A risky approval verifies the same

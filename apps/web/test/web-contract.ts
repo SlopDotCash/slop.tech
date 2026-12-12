@@ -40,6 +40,11 @@ export function approvalServer(org: string, change: "ProductionDeploy" | "CapRai
   const refused = { status: 403, reply: { kind: "refused", why: { kind: "NoLease" } } }
   let request: { idem: string; verified: boolean } | undefined
   return {
+    frames: {
+      [`org:${org}/approvals/${pending}`]: state,
+      [`org:${org}/approvals/${expired}`]: { ...state, status: "Expired" },
+      [`org:${org}/approvals/${mismatched}`]: state,
+    },
     verify(ask: unknown) {
       if (!request || ask !== challenge) return false
       request.verified = true

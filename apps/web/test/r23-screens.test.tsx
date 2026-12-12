@@ -203,6 +203,7 @@ function makeServer(options: ServerOptions = {}) {
       computers: [{ id: "c1", name: "MacBook Air", online: true, lastSeenMin: 0 }],
       projects: [{ id: project, name: "Harbor Booking", account: "a1" }],
     },
+    ...approvals.frames,
     [`org:${org}/approvals/mara`]: policy,
   }
 

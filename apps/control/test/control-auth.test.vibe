@@ -46,7 +46,7 @@ import { activeBuilds } from "../src/active-builds.vibe"
 import { builderRoster, membershipCeiling } from "../src/organization.auth.vibe"
 import { projectAdmission } from "../src/policies.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
-import { ListsService, organizationListHosts, projectAfterPump, projectListHosts } from "../src/lists.vibe"
+import { ListsService, organizationListHosts, projectAfterPump, projectListHosts, projectThreadState } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import {
@@ -1775,6 +1775,31 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       })
       assert.deepStrictEqual(await waiting(payer), [])
       assert.deepStrictEqual(await waiting(owner), [personal])
+    })
+
+    const first = ids.make("ThreadId")
+    const second = ids.make("ThreadId")
+    const question = {
+      orgId: org, projectId: project, threadId: first, title: "Deploy target", stage: "Waiting",
+      need: "Question", mode: "Build", agents: 0, seq: 2, updatedAt: now,
+    }
+    const page = `person=${admin}&limit=1`
+    try promise(async () => {
+      await projectThreadState(lists, {
+        ...question, stage: "Working", seq: 1, actor: admin, eventKind: "chat_startThread", summary: "Started a thread",
+      })
+      await projectThreadState(lists, question)
+      await projectThreadState(lists, { ...question, threadId: second, actor: admin, updatedAt: now + 1 })
+      await projectThreadState(lists, { ...question, threadId: second, updatedAt: now + 2 })
+      await projectThreadState(lists, { ...question, orgId: otherOrg, actor: admin, updatedAt: now + 3 })
+      assert.deepStrictEqual(await waiting(admin), [second, first])
+      assert.deepStrictEqual(await waiting(admin, page), [second])
+      assert.deepStrictEqual(await waiting(admin, `${page}&offset=1`), [first])
+    })
+    try team.tool("identity_changeRole", { org, key: admin, role: "Billing" }, ids.make("IdemKey"))
+    try promise(async () => {
+      assert.deepStrictEqual(await waiting(admin), [])
+      assert.deepStrictEqual(await waiting(admin, `person=${admin}`), [])
     })
 
     const sse = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:projects`)}`, { authorization: `Bearer session:${owner}` }))

@@ -21,7 +21,7 @@ import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
 import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
-import { ListsService, d1ListsStore, organizationListHosts, projectAfterPump, projectListHosts, withProjectTimer, type ListsStore } from "./lists.vibe"
+import { ListsService, persistentListsStore, organizationListHosts, projectAfterPump, projectListHosts, withProjectTimer, type ListsStore } from "./lists.vibe"
 import { boatPlans, generationAdmission, policiesFor, projectAdmission } from "./policies.vibe"
 import { membershipCeiling } from "./organization.auth.vibe"
 import { serverRegistrar } from "./registration.vibe"
@@ -322,7 +322,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       boatKey: Schema.NonEmptyString,
     })))(secrets.VC_STAGING_TENANT_SMOKE)
     const env = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
-    const lists = isD1Like(env?.DB) ? d1ListsStore(env.DB) : undefined
+    const lists = isD1Like(env?.DB) ? persistentListsStore(env.DB) : undefined
     const git = isD1Like(env?.DB) ? buildGitConfig(wired, env.DB) : undefined
     const routes = env?.DISPATCH_ROUTES_DB
     const boatKey = secrets.BOAT_API_KEY?.trim() || (Option.isSome(smoke) ? smoke.value.boatKey : "")
@@ -461,7 +461,7 @@ export function controlWorker(
     const wired = try wiring(areas)
     const workerEnv = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
     const db = resolveDatabase(workerEnv, namespaces)
-    const listsStore = d1ListsStore(db)
+    const listsStore = persistentListsStore(db)
     const gitConfig = buildGitConfig(wired, db)
     const runtimeCells: Cells.Shape = {
       command: (ref: CellRef, command: Command) => effect {

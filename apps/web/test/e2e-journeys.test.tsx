@@ -191,7 +191,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let deletionApproved = false
   let rejectNextRestore = false
   let denyDeletedList = false
-  const waitingRows = [
+  let waitingWatches = 0
+  let waitingRows = [
     ...(options.workspaceApproval ? [{ ask_id: pendingApproval, org_id: organizationId, data: { title: "Review spending cap increase" }, created_at: Date.now() - 120_000 }] : []),
     { id: "w1", title: "Approve deposit refund grace period", project: "harbor", minutesAgo: 10 },
   ]
@@ -380,6 +381,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       computers: [{ id: "c1", name: "MacBook Air", online: true, lastSeenMin: 0 }],
       projects: [{ id: "harbor", name: "Harbor Booking", account: "a1" }],
     },
+    ...approval.frames,
     [`org:${organizationId}/approvals/mara`]: preferences,
   }
 
@@ -673,6 +675,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       if (path === "/api/v1/watch") {
         const sub = url.searchParams.get("sub") ?? ""
         if (!signedIn) return writeJson(req, res, 401, { error: "unauthorized" })
+        if (options.workspaceApproval && sub === `list:${organizationId}:waiting`) {
+          waitingWatches += 1
+          res.writeHead(204, { ...corsHeaders(req), "cache-control": "no-store" })
+          res.end()
+          return
+        }
         res.writeHead(200, {
           ...corsHeaders(req),
           "content-type": "text/event-stream",
@@ -1059,6 +1067,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     domainOrder: () => domainOrder,
     domainProject,
     deletionAsk,
+    waitingWatches: () => waitingWatches,
+    answerQuestion: () => { waitingRows = waitingRows.filter((row) => "ask_id" in row) },
     interruptRestore: () => { rejectNextRestore = true },
     removeMembership: (id: string) => {
       if (id === organizationId) organization = undefined
@@ -1972,6 +1982,15 @@ it(`Journey 7 — Out and about: notification channels, approval policy, workspa
     await guest.shows("Spending cap increase")
     assert.deepStrictEqual(guest.srv.signInReturns, [link, link])
     assert.strictEqual(guest.here(), link)
+    await clickButton("Continue to approval")
+    await guest.shows("Approve with passkey")
+    act(() => guest.srv.publish(`org:${org}/approvals/${pendingApproval}`, {
+      kind: "Approval", raisedBy: "Person", bySelf: false, change: "CapRaise", cents: 2000, status: "Refused",
+    }))
+    await guest.shows("Already declined")
+    assert.notInclude(guest.text(), "Approve with passkey")
+    assert.notInclude(guest.text(), "Decline")
+    assert.lengthOf(guest.srv.toolCalls.filter(({ tool }) => tool === "approvals_presentPasskey"), 1)
     await guest.close()
 
     const page = await mountLoopback("/account/notifications", { checkoutOrg: org, workspaceApproval: true })
@@ -1985,10 +2004,14 @@ it(`Journey 7 — Out and about: notification channels, approval policy, workspa
     assert.isFalse(page.srv.toolCalls.some(({ tool }) => tool === "approvals_setSpendLimit"))
     setInput(threshold(), "3.75")
     await clickButton("Save")
-    await page.shows("Approval policy saved.")
+    await page.shows("Threshold saved.")
+    setInput(threshold(), "17.50")
     const routine = () => document.querySelector<HTMLButtonElement>("#prefs-rest") ?? assert.fail("missing routine work switch")
     act(() => routine().click())
     await vi.waitFor(() => assert.strictEqual(routine().getAttribute("aria-checked"), "true"))
+    await page.shows("Routine work preference saved.")
+    assert.strictEqual(threshold().value, "17.50")
+    assert.notInclude(page.text(), "Threshold saved.")
     await clickButton("Notifications")
     await clickButton("Approvals")
     await vi.waitFor(() => assert.strictEqual(threshold().value, "3.75"))
@@ -1998,6 +2021,12 @@ it(`Journey 7 — Out and about: notification channels, approval policy, workspa
     ])
     act(() => navigate("/tidewater"))
     await page.shows("Review spending cap increase")
+    await page.shows("Approve deposit refund grace period")
+    await vi.waitFor(() => assert.strictEqual(page.srv.waitingWatches(), 1))
+    page.srv.answerQuestion()
+    act(() => { window.dispatchEvent(new Event("pageshow")) })
+    await vi.waitFor(() => assert.notInclude(page.text(), "Approve deposit refund grace period"))
+    assert.strictEqual(page.srv.waitingWatches(), 1)
     clickLink("Review spending cap increase")
     await page.lands(`/approve/${pendingApproval}?org=${org}`)
     await page.shows("Spending cap increase")

@@ -249,9 +249,8 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
         let sseController: AbortController | undefined
         const url = listUrl(baseUrl, list)
         const trigger = try Queue.sliding<void>(1)
-        const refreshedList = list.kind === "projects" || list.kind === "deleted" || list.kind === "activity" || list.kind === "waiting"
-        const ready = () => !closed && (!refreshedList || pageAvailable())
-        const unsubscribePage = refreshedList ? try Effect.orDie(Effect.try(() => observePageResume(() => Queue.offerUnsafe(trigger, undefined)))) : undefined
+        const ready = () => !closed && pageAvailable()
+        const unsubscribePage = try Effect.orDie(Effect.try(() => observePageResume(() => Queue.offerUnsafe(trigger, undefined))))
 
         const refuse = effect {
           closed = true
@@ -338,10 +337,10 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 continue
               }
               if (res.status === 401 || res.status === 403) {
-                if (refreshedList) try refuse
+                try refuse
                 break
               }
-              if (res.status === 400 || res.status === 404) break
+              if (res.status === 204 || res.status === 400 || res.status === 404) break
               const reader = Effect.try(() => openBodyReader(res)) catch () => undefined
               if (!res.ok || reader === undefined) {
                 attempt += 1
@@ -349,8 +348,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 try Effect.sleep(Duration.millis(Math.min(8_000, 500 * (2 ** attempt))))
                 continue
               }
-              if (refreshedList && attempt === 1) Queue.offerUnsafe(trigger, undefined)
-              if (!refreshedList) attempt = 0
+              if (attempt === 1) Queue.offerUnsafe(trigger, undefined)
               const decoder = new TextDecoder()
               let buffer = ""
               let stopped = false
@@ -362,7 +360,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 buffer = blocks.pop() ?? ""
                 for (const block of blocks) {
                   if (block.includes("event: forbidden")) {
-                    if (refreshedList) try refuse
+                    try refuse
                     stopped = true
                     break
                   }
@@ -383,7 +381,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
         const fiber = try Effect.forkDetach(effect {
           try load
           while (!closed) {
-            if (refreshedList && ready()) try Effect.raceFirst(Queue.take(trigger), Effect.sleep("1 minute"))
+            if (ready()) try Effect.raceFirst(Queue.take(trigger), Effect.sleep("1 minute"))
             else try Queue.take(trigger)
             if (closed) break
             try Effect.sleep(Duration.millis(120))

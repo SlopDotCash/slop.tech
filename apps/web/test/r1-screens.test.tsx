@@ -301,9 +301,10 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     }
     if (path === "/api/v1/lists/waiting") {
       if (!isSignedIn) return jsonResponse({ error: "forbidden" }, 403)
+      const project = projects.find((item) => item.waiting > 0)
       return jsonResponse({
         kind: "waiting", org: url.searchParams.get("org"), person: url.searchParams.get("person"),
-        items: role === "Billing" ? [] : [{ id: "w1", title: "Approve deposit policy", project: "harbor", minutesAgo: 12 }],
+        items: role === "Billing" || !project ? [] : [{ id: chatThread, title: "Approve deposit policy", project: project.id, minutesAgo: 12 }],
       })
     }
     if (path === "/api/v1/lists/running") {
@@ -617,6 +618,11 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   setInputValue(composer, "Draft the refund state machine")
   clickByText("Send plan")
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_steer")))
+  act(() => navigate(`/${chatOrg}`))
+  await page.shows("Approve deposit policy")
+  clickByText("Approve deposit policy", "a")
+  await vi.waitFor(() => assert.strictEqual(window.location.pathname, route))
+  await page.shows("Deposit refund flow")
   await page.close()
 
   const billing = mountApp(route + "?panel=preview", { ...options, role: "Billing" })

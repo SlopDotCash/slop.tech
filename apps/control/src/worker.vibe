@@ -681,8 +681,14 @@ effect function watch(edge: Edge) {
         continue
       }
       allowed += 1
+      const subscribe = listsSvc.value.store.subscribe
+      if (!subscribe) {
+        if (subscriptions.length === 1) return HttpServerResponse.empty({ status: 204, headers: { "cache-control": "no-store" } })
+        streams.push(Stream.fromEffect(sse("list_poll", { sub: subscription.sub })))
+        continue
+      }
       streams.push(
-        listsSvc.value.store.subscribe(subscription.scope, subscription.kind).pipe(
+        subscribe(subscription.scope, subscription.kind).pipe(
           Stream.mapEffect((event) => effect {
             if (subscription.kind === "deleted" || subscription.kind === "waiting") {
               const current = try Effect.provideContext(signedIn(edge), context)

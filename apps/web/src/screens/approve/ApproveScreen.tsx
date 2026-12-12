@@ -1,6 +1,6 @@
 // spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"
 import { Alert, Badge, Button, Card, CardTitle, EmptyState } from "@repo/ui"
-import { type AskId, cellName, ids, type IdemKey, type OrgId } from "@vc/kit"
+import { type AskId, cellName, ids, type IdemKey, type InstanceKey, type OrgId } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useState } from "react"
 import { Link } from "../../Link.tsx"
@@ -8,7 +8,7 @@ import { useLive } from "../../live.ts"
 import { usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp, type Viewer } from "../../session.vibe"
-import type { AppRuntime } from "../../shell/watches.ts"
+import { type AppRuntime, useFrame } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { releaseAsk } from "../ship/release.vibe"
@@ -128,11 +128,17 @@ function Unavailable() {
 
 function RequestPage({ target, name, ...scope }: Scope & { readonly target: Target; readonly name: string }) {
   const loaded = useLive(scope.runtime, `approve/${scope.viewer.id}/${target.org}/${target.key}`, () => Stream.fromEffect(callTool("approvals_readPending", target)))
-  if (loaded.kind === "waiting") return <EmptyState title="Opening the approval" />
-  if (loaded.kind === "failed" || loaded.value.kind !== "done") return <Unavailable />
-  const view = loaded.value.value
-  if (!isRequest(view) || view.org !== target.org || view.key !== target.key) return <Unavailable />
-  return <AskBody {...scope} target={target} view={view} name={name} />
+  const live = useFrame(scope.runtime, {
+    schema: Decision, cell: { kind: "org", org: target.org }, area: "approvals", key: target.key as unknown as InstanceKey,
+  }, "missing")
+  if (loaded.kind === "failed" || live.kind === "failed") return <Unavailable />
+  if (loaded.kind === "waiting" || live.kind === "waiting") return <EmptyState title="Opening the approval" />
+  const view = loaded.value.kind === "done" ? loaded.value.value : undefined
+  const current = live.value
+  if (!isRequest(view) || view.org !== target.org || view.key !== target.key || view.state.change !== current.change ||
+      view.state.cents !== current.cents || view.state.raisedBy !== current.raisedBy) return <Unavailable />
+  const state = current.status === "Pending" ? view.state : current
+  return <AskBody key={state.status} {...scope} target={target} view={{ ...view, state }} name={name} />
 }
 
 export function ApproveScreen({ runtime, viewer, target }: Scope & { readonly target: Target | undefined }) {
