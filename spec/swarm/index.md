@@ -153,12 +153,16 @@ pure def merge(g: Goal, task: int, by: Actor): Goal =
 
 A task fails when its checks fail or are cut off before they finish, when
 its merge conflicts with main or still cannot be made once its retries run
-out, or when its container is lost before the task is merged. A failed check
+out, or when its container is lost before its checks pass. A failed check
 or a merge that failed
 puts the helper back to work on the task in its container; a lost container
 leaves the task waiting to start again in a new one, and a check run of the
 work it handed in is discarded, so a task never goes back to work in a
-container that is gone. Repair needs no
+container that is gone. A container lost while its task is being merged
+fails nothing: the work passed its checks and the merge needs no container,
+so the task only forgets the container and is merged as it would have been;
+should that merge then fail, the task waits to start again in a new
+container. Repair needs no
 person and spends nothing the person sees. A task that has been repaired
 twice and fails again fails the goal, and the task ends there.
 
@@ -178,11 +182,15 @@ pure def failChecks(g: Goal, task: int, attempt: int, by: Actor): Goal = repaire
 
 pure def canConflict(g: Goal, task: int, by: Actor): bool =
   by == Platform and g.phase == Running and holdsTask(g, task) and taskAt(g, task).stage == Merging
-pure def conflict(g: Goal, task: int, by: Actor): Goal = repaired(task, g, Working)
+pure def conflict(g: Goal, task: int, by: Actor): Goal =
+  repaired(task, g, if (taskAt(g, task).container == "") Waiting else Working)
 
 pure def canLoseTask(g: Goal, task: int, by: Actor): bool =
-  by == Platform and g.phase == Running and holdsTask(g, task) and isActive(taskAt(g, task).stage)
-pure def loseTask(g: Goal, task: int, by: Actor): Goal = repaired(task, g, Waiting)
+  by == Platform and g.phase == Running and holdsTask(g, task) and isActive(taskAt(g, task).stage) and
+    taskAt(g, task).container != ""
+pure def loseTask(g: Goal, task: int, by: Actor): Goal =
+  if (taskAt(g, task).stage == Merging) { ...g, tasks: g.tasks.put(task, { ...taskAt(g, task), container: "" }) }
+  else repaired(task, g, Waiting)
 
 pure def alwaysRepairsAreLimited(g: Goal): bool =
   0 <= g.fixes and g.fixes <= repairLimit and
@@ -260,7 +268,9 @@ checked or being merged is ended, its container let go and its check run
 discarded; tasks already merged stay merged and the others keep waiting. A
 merged task's container is let go as soon as it is merged. When every task
 was merged, the checks on the result are discarded too, so a stopped goal
-never makes a preview.
+never makes a preview. A merge that was already being made when the goal
+stopped may still reach main, as that work passed its checks; the task stays
+ended and the stopped goal makes nothing of it.
 
 ```quint
 pure def canStopGoal(g: Goal, by: Actor): bool = by == Builds and g.phase == Running
@@ -347,6 +357,17 @@ pure val eval_witness_sometimesFailed =
    ("failChecks", 0, 2, Checks))
 ```
 
+### A task whose container was lost while it was merged is merged without a repair
+
+```quint
+pure def sometimesMergedAfterItsContainerWasLost(g: Goal): bool =
+  g.numbers.exists(k => taskAt(g, k).stage == Merged and taskAt(g, k).repairs == 0 and taskAt(g, k).container == "")
+
+pure val eval_witness_sometimesMergedAfterItsContainerWasLost =
+  (("planTask", Set(), Builds), ("planGoal", Builds), ("start", 0, "ctr_a", Platform), ("handIn", 0, Run),
+   ("passChecks", 0, 0, Checks), ("loseTask", 0, Platform), ("merge", 0, Platform))
+```
+
 ### A task whose container was lost can start again in a new one
 
 ```quint
@@ -403,7 +424,7 @@ pure val eval_witness_sometimesSuspendedWhileWorking =
 
 Each task that starts is given a container of its own from the project's
 [pool](../containers/pool.md), and each hand-in of it is checked in a check
-run of its own.
+run of its own. A task at work or being checked always has its container.
 
 ```quint
 pure def startable(g: Goal, task: int): bool =
@@ -417,7 +438,7 @@ pure def start(g: Goal, task: int, container: str, by: Actor): Goal =
   { ...g, tasks: g.tasks.put(task, { ...taskAt(g, task), stage: Working, activity: Starting, container: container }) }
 
 pure def alwaysAStartedTaskHasItsContainer(g: Goal): bool =
-  g.numbers.forall(k => taskAt(g, k).stage != Waiting implies taskAt(g, k).container != "")
+  g.numbers.forall(k => (taskAt(g, k).stage == Working or taskAt(g, k).stage == Checking) implies taskAt(g, k).container != "")
 ```
 
 ### A task that can start does not wait for another to finish

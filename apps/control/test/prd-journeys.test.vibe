@@ -1598,7 +1598,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
   },
 )
 
-it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version naming the screen and story it added, and another person's project made from a prompt gets its own answer; a send with two element comments shows the helper each step's elements as it must name them, gives it an output budget, makes one call record, which staff can read, lands as one version touching the screen and the story, marks both comments done and no other, even when the answer names another open comment and not its own, and uses one call, while a send carrying a comment that is not open is refused; a failed call lands nothing and uses nothing, and a question back uses nothing (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit whose answer saves another title than the person wrote is asked again once, for free, and lands with its design change as one version, and a new story saved as a send lands with its design change as one version naming the id the design gave it; a change the design refuses fails as overtaken and uses nothing, and so does a change whose design someone edited by hand while the helper wrote, which keeps the hand edit; a send stopped while its calls are held and a waiting send cancelled use nothing (spec/chat/index.md, "Story: Stop or cancel a send"); a story saved by hand is behind the design until "Update design" sends it, whose answer that still marks the story behind is asked again once, for free, and which lands as one version with the story caught up and uses one call; a send stopped while the helper writes lands nothing and uses nothing, and its call is recorded as stopped with what the helper had written and the tokens it used; a visitor on a review link cannot read the conversation; a send whose answer keeps every screen by its id alone lands with those screens as they were; the eleventh send on Free is refused before any call is made; and a send made as the account closes is refused because the account is closed`, () =>
+it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version naming the screen and story it added, and another person's project made from a prompt gets its own answer; a send with two element comments shows the helper each step's elements as it must name them, gives it an output budget, makes one call record, which staff can read, lands as one version touching the screen and the story, marks both comments done and no other, even when the answer names another open comment and not its own, and uses one call, while a send carrying a comment that is not open is refused; a failed call lands nothing and uses nothing, a question back uses nothing, and so does an answer that leaves the design as it was (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit whose answer saves another title than the person wrote is asked again once, for free, and lands with its design change as one version, and a new story saved as a send lands with its design change as one version naming the id the design gave it; a change the design refuses fails as overtaken and uses nothing, and so does a change whose design someone edited by hand while the helper wrote, which keeps the hand edit; a send stopped while its calls are held and a waiting send cancelled use nothing (spec/chat/index.md, "Story: Stop or cancel a send"); a story saved by hand is behind the design until "Update design" sends it, whose answer that still marks the story behind is asked again once, for free, and which lands as one version with the story caught up and uses one call; a send stopped while the helper writes lands nothing and uses nothing, and its call is recorded as stopped with what the helper had written and the tokens it used; a visitor on a review link cannot read the conversation; a send of a comment on a part that was since removed tells the helper the part is gone, and an answer that changes nothing makes no version, uses nothing and leaves the comment waiting; a reader that holds the earlier turns reads only the later ones; a send whose answer keeps every screen by its id alone lands with those screens as they were; the eleventh send on Free is refused before any call is made; and a send made as the account closes is refused because the account is closed`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -1664,6 +1664,7 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
 
         const failed = try chatted(env, as, at, { text: "Add a schedule screen" }, [{ kind: "error", status: 500, message: "upstream down" }])
         const asked = try chatted(env, as, at, { text: "Add a schedule" }, [{ kind: "text", text: "Which days should the schedule show?" }])
+        const unchanged = try chatted(env, as, at, { text: "Keep it as it is" }, [changeReply("Kept the design as it is.", keptChange(try read<Download>("design_download", at), (html) => html))])
         const afterNothing = [(try read<DocumentView>("design_readDocument", at)).versions, try calls, try recordsOf(failed)]
 
         const edited = try read<Download>("design_download", at)
@@ -1752,6 +1753,16 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         const sharing = (try env.apiTool("review_readSharing", as, at)).json.value as { readonly design: { readonly link: string } }
         const visitorReads = try env.apiTool("chat_readConversation", `review:${sharing.design.link}`, at)
 
+        const withNote = try read<Download>("design_download", at)
+        const noteId = Number(/data-el="(\d+)"[^>]*>Class cancelled/.exec(withNote.screens[0]?.html ?? "")?.[1] ?? 0)
+        const onGone = (try read<DocumentView>("design_comment", { ...at, element: noteId, text: "Make it red" })).comments.find((c) => c.element === noteId)?.id ?? 0
+        try read<DocumentView>("design_deleteElement", { ...at, element: noteId })
+        const beforeGone = [(try read<DocumentView>("design_readDocument", at)).versions, try calls]
+        const gone = try chatted(env, as, at, { comments: [onGone] }, [changeReply("Made the note red.", keptChange(try read<Download>("design_download", at), (html) => html))])
+        const goneBody = try Effect.try(() => JSON.parse(beforeAsk.asked?.at(-1) ?? "{}") as { readonly messages?: ReadonlyArray<{ readonly content?: string }> })
+        const afterGone = [(try read<DocumentView>("design_readDocument", at)).versions, try calls, (try read<DocumentView>("design_readDocument", at)).comments.find((c) => c.id === onGone)?.state]
+        const sinceLast = try read<Conversation>("chat_readConversation", { ...at, since: gone.id - 1 })
+
         const polished: Array<string> = []
         for (let n = 1; n <= 4; n++) {
           const now = try read<Download>("design_download", at)
@@ -1789,10 +1800,12 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         try same(keptByName, [beforeRename.screens.map((screen) => screen.html), "Book a yoga class now"])
         try same([afterComments.versions, afterComments.comments.map((c) => [c.state, c.turn]), commentCalls, afterCommentSend], [3, [["Done", 2], ["Done", 2], ["Open", 0]], ["Answered"], 8])
         try same([staffRead.status, staffRead.json.call, staffRead.json.state?.phase, staffRead.json.state?.origin], [200, byComments.calls[0], "Answered", "Turn"])
-        try same([shownTurn(failed), shownTurn(asked), asked.reply], [
+        try same([shownTurn(failed), shownTurn(asked), asked.reply, shownTurn(unchanged), unchanged.reply], [
           { phase: "Failed", why: "Busy", revision: -1, screens: [], stories: [] },
           { phase: "AskedBack", why: "NoReason", revision: -1, screens: [], stories: [] },
           "Which days should the schedule show?",
+          { phase: "AskedBack", why: "NoReason", revision: -1, screens: [], stories: [] },
+          "That leaves the design as it is, so nothing changed and no call was used.",
         ])
         try same(afterNothing, [3, 8, ["Failed"]])
         try same([shownTurn(storyEdit), storyEdit.repairs, editCalls, afterEdit.doc.stories[0]?.title, editedVersions, afterEditCalls], [{ phase: "Applied", why: "NoReason", revision: 3, screens: [home], stories: [story?.id ?? 0] }, 1, ["Answered", "Answered"], "Book a yoga class", 4, 7])
@@ -1811,8 +1824,10 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         try same(updated.repairs, 1)
         try same([shownTurn(stoppedWriting).phase, stoppedWriting.calls.length, stoppedCall?.phase, stoppedCall?.response.includes("Rounded the buttons."), (stoppedCall?.output ?? 0) > 0, afterStoppedWriting], ["Stopped", 1, "Stopped", true, true, [8, 5]])
         try same(visitorReads.status, 403)
-        try same([polished, spentVersions], [Array.from({ length: 5 }, () => "Applied"), 13])
-        try same([eleventh.id, eleventh.phase, eleventh.why, eleventh.calls, lastCalls, last.busy, last.queue.length], [18, "Failed", "OutOfCalls", [], 0, false, 0])
+        try same([noteId > 0, shownTurn(gone), goneBody.messages?.at(-1)?.content?.includes("a part that was removed from the design: Make it red"), afterGone], [true, { phase: "AskedBack", why: "NoReason", revision: -1, screens: [], stories: [] }, true, [...beforeGone, "Open"]])
+        try same(sinceLast.done.map((t) => t.id), [gone.id])
+        try same([polished, spentVersions], [Array.from({ length: 5 }, () => "Applied"), 14])
+        try same([eleventh.id, eleventh.phase, eleventh.why, eleventh.calls, lastCalls, last.busy, last.queue.length], [20, "Failed", "OutOfCalls", [], 0, false, 0])
         try same([closed?.text, closed?.phase, closed?.why, closed?.calls, closing?.busy], ["One last change", "Failed", "Closed", [], false])
         try env.stack.close()
       }

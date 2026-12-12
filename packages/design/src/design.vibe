@@ -369,9 +369,11 @@ function quoted(text: string): string {
 
 const longestComment = 2000
 
-export function restoredNote(version: number, note: string): string {
-  const back = `went back to version ${version + 1}`
-  return note === "" ? back : `${back} (${note})`
+const restoring = "went back to the version that "
+
+export function restoredNote(note: string): string {
+  if (note === "") return "went back to the design as it started"
+  return note.startsWith(restoring) ? note : `${restoring}${note}`
 }
 
 schema ProjectAt {
@@ -725,7 +727,7 @@ const designTools = bindTools(
       run: (acting, input, send) => effect {
         const { store, state } = try now()
         const from = try versionOf(store, state, input.version)
-        return try bringBack(send, acting, store, input.version, (doc) => ({ type: "restore", revision: input.version, doc }), { who: whoOf(acting), note: restoredNote(input.version, from?.note ?? "") })
+        return try bringBack(send, acting, store, input.version, (doc) => ({ type: "restore", revision: input.version, doc }), { who: whoOf(acting), note: restoredNote(from?.note ?? "") })
       },
     },
   },

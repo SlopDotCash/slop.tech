@@ -156,7 +156,7 @@ const swarmJobs: ReadonlyArray<Job<Event, Goal, Merger | CellStore | Progress>> 
     name: "swarm_start_ready",
     when: (accepted, event) =>
       Swarm.anyStartable(accepted) &&
-      (event.type === "planGoal" || event.type === "merge" || event.type === "loseTask" || event.type === "recordChecks"),
+      (event.type === "planGoal" || event.type === "merge" || event.type === "conflict" || event.type === "loseTask" || event.type === "recordChecks"),
     perform: (_key, accepted) =>
       Effect.succeed(tasksWhere(accepted, (task) => Swarm.startable(accepted, task))
         .map((task) => ({ type: "start" as const, task, container: ids.make("ContainerId") as string }))),
@@ -323,7 +323,8 @@ const swarmEmits = [
     (after, before) => {
       const task = changedTask(after, before as Goal, ["Working", "Checking", "Merging"], "Merged") ??
         changedTask(after, before as Goal, ["Working", "Checking", "Merging"], "Ended")
-      return task === undefined ? undefined : { container: Swarm.taskAt(after, task).container }
+      const container = task === undefined ? "" : Swarm.taskAt(after, task).container
+      return container === "" ? undefined : { container }
     },
     (_msg, from) => ({ cell: from, key: projectKey(from) }),
   ),

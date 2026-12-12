@@ -55,8 +55,15 @@ effect function answers(project: ProjectId) {
 const frames = (org: OrgId, project: ProjectId) =>
   Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "project", org, project }, "chat", chatKey))))
 
+effect function readSince(org: OrgId, project: ProjectId) {
+  const had = (try ChatViews).latest.get(project)
+  const since = had?.done.length ?? 0
+  const talk = try read(toolReadConversation.instance.fullName, { org, project, since }, ChatSchemas.Conversation)
+  return had === undefined ? talk : { ...talk, done: [...had.done, ...talk.done] }
+}
+
 export function chatOf(org: OrgId, project: ProjectId): Stream.Stream<Conversation, NotLoaded, Transport | Machine | ChatViews> {
-  const loaded = frames(org, project) |> Stream.mapEffect(%, () => read(toolReadConversation.instance.fullName, { org, project }, ChatSchemas.Conversation))
+  const loaded = frames(org, project) |> Stream.mapEffect(%, () => readSince(org, project))
   return Stream.merge(loaded, Stream.unwrap(answers(project)))
     |> Stream.mapEffect(%, (talk) => heard(project, talk))
     |> Stream.flatMap(%, (each) => Stream.fromIterable(each))

@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/billing/index.md, "Story: Use calls"
-import { type Conversation, enabled, type Event, initial, type Sender, step, type Turn, type Why } from "../../gen/chat.ts"
+import { changesSomething, type Conversation, enabled, type Event, initial, type Sender, step, type Turn, type Why } from "../../gen/chat.ts"
 import type { Comment, Doc } from "../../gen/design.ts"
 import { sendTrace } from "@vc/kit"
 import { isRecord, type Person, text, type TwinClock } from "./accountTwin.ts"
@@ -129,6 +129,10 @@ export function makeChatTwin(kept: ChatKept, { now, next, save, tell }: TwinCloc
     }
     const { change } = script
     const { screens, stories } = touchedBy(designs.shown(at).design, change)
+    if (!changesSomething(screens, stories)) {
+      apply(at, { type: "askBack", turn: t.id, reply: "That leaves the design as it is, so nothing changed and no call was used." }, "Helper")
+      return settled(at, t, false)
+    }
     const reply = change.summary.trim() === "" ? "Changed the design." : change.summary.trim()
     const answer: Event = { type: "answer", turn: t.id, change: JSON.stringify(change), base: 0, reply, screens, stories, comments: t.comments }
     if (apply(at, answer, "Helper") === undefined) {
@@ -196,7 +200,10 @@ export function makeChatTwin(kept: ChatKept, { now, next, save, tell }: TwinCloc
   }
 
   const chatTool = (tool: string, input: Record<string, unknown>, who: Person, at: Where): Conversation | undefined => {
-    if (tool === "chat_readConversation") return talkOf(at)
+    if (tool === "chat_readConversation") {
+      const talk = talkOf(at)
+      return { ...talk, done: talk.done.slice(typeof input.since === "number" ? input.since : 0) }
+    }
     if (tool === "chat_send") return sent(at, input, who)
     if (tool === "chat_stop") return ended(at, typeof input.turn === "number" ? input.turn : 0, "stop")
     if (tool === "chat_cancel") return ended(at, typeof input.turn === "number" ? input.turn : 0, "cancel")

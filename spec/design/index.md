@@ -30,7 +30,9 @@ every element with the screen it is on and the elements it is inside, and
 the stories in order, each step with the elements it is linked to. Each
 version's document is kept beside it, as it was when the version was made,
 with who made it, when, and the line of plain words Version history shows
-for it, all written in the same transaction; the design never holds the
+for it, all written in the same transaction; a send's line is the first
+sentence of its summary, with "and N more changes" when the summary says
+more; the design never holds the
 documents of the other versions, so a step reads one document however many
 versions there are. Undo, Redo and Restore are given the
 kept document of the version they bring back. A screen's page is the address
@@ -594,7 +596,9 @@ pure def lawUndoThenRedoGivesBackTheSameDesign(d: Design, doc: Doc): bool =
 ### A restore is a new version holding an earlier version's document, so it loses nothing and Undo takes it back
 
 A restore of a version whose document is the one shown changes nothing and
-makes no version.
+makes no version. Its line names the version it brought back by that
+version's own line ("went back to the version that made the shop"), never
+by a number Version history does not show.
 
 ```quint
 pure def canRestore(d: Design, revision: int, doc: Doc, by: Sender): bool =

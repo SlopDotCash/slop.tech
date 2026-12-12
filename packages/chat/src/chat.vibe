@@ -52,10 +52,10 @@ function liveAt(store: SqlDriver, key: InstanceKey): Conversation | undefined {
   return row === undefined ? undefined : Option.getOrElse(decodeConversation(row.state), () => Chat.initial)
 }
 
-function conversationAt(store: SqlDriver, key: InstanceKey): Conversation {
+function conversationAt(store: SqlDriver, key: InstanceKey, since = 0): Conversation {
   const live = liveAt(store, key)
   if (live === undefined) return Chat.initial
-  const finished = store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'turn' order by cast(id as integer)", area)
+  const finished = store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'turn' and cast(id as integer) >= ? order by cast(id as integer)", area, since)
   return { ...live, done: finished.flatMap((each) => Option.toArray(decodeTurn(each.body))) }
 }
 
@@ -86,8 +86,8 @@ function draftOf(store: SqlDriver, turn: number): StoryDraft | undefined {
   return row === undefined ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(StoryDraft))(row.body))
 }
 
-function conversationIn(store: SqlDriver): Conversation {
-  return conversationAt(store, chatKey)
+function conversationIn(store: SqlDriver, since = 0): Conversation {
+  return conversationAt(store, chatKey, since)
 }
 
 function liveIn(store: SqlDriver): Conversation {
@@ -125,6 +125,7 @@ const instructions = [
   "Name in removed every id you drop on purpose; an id you neither keep nor remove makes the design refuse the change.",
   "Every element a step or comment can point at has data-el: its id if it is kept, or a new name of your choosing.",
   "When the request only comments on elements, change only those elements and what their steps need.",
+  "A comment on a part that was removed from the design cannot be carried out: leave that part out of the change, and when nothing else is asked, say so in one short reply without calling change_design.",
   "Earlier messages in this conversation were carried out already; do only what the last message asks.",
   "When you need to know more before changing anything, ask one short question in plain words and do not call change_design.",
   "Write the summary in plain words for the person: what changed, by screen and story. Never show code, HTML or your reasoning.",
@@ -138,9 +139,10 @@ function documentOf(shown: Shown): string {
 }
 
 function askedFor(turn: Turn, shown: Shown, draft: StoryDraft | undefined): string {
+  const present = new Set(shown.doc.elements.map((e) => e.id))
   const comments = shown.comments
     .filter((c) => turn.comments.includes(c.id))
-    .map((c) => `- on element ${c.element}: ${c.text}`)
+    .map((c) => (present.has(c.element) ? `- on element ${c.element}: ${c.text}` : `- on element ${c.element}, a part that was removed from the design: ${c.text}`))
   const story = shown.doc.stories.find((s) => s.id === turn.story)
   const lines = [
     turn.text,
@@ -225,6 +227,8 @@ function sameStory(was: Shown["doc"]["stories"][number], story: ChangeStory): bo
 
 const unnamed = -1
 
+const unchangedReply = "That leaves the design as it is, so nothing changed and no call was used."
+
 function touchedBy(shown: Shown, change: WholeChange): { readonly screens: Array<number>; readonly stories: Array<number> } {
   const screens = change.screens.flatMap((screen) => {
     const was = shown.screens.find((s) => s.id === screen.id)
@@ -299,6 +303,7 @@ function judged(asked: Asked, turn: Turn, shown: Shown, draft: StoryDraft | unde
   if (!Chat.within(turn, [...touched.screens], [...touched.stories])) return { kind: "refused", why: "OutOfScope", told: "The change goes past what was asked: change only the commented elements, and save the story being edited with it." }
   if (!keepsDraft(whole, turn, draft)) return { kind: "refused", why: "NotAsWritten", told: `Save the story exactly as the person wrote it, with this title, purpose and steps in this order, each step linked as its links say: ${JSON.stringify(draft)}` }
   if (!caughtUp(whole, turn)) return { kind: "refused", why: "NotAsWritten", told: "The change brings the design up to date with the story, so give that story behind: false." }
+  if (!Chat.changesSomething([...touched.screens], [...touched.stories])) return { kind: "askBack", reply: said !== "" ? said : unchangedReply }
   const reply = whole.summary.trim() !== "" ? whole.summary.trim() : said !== "" ? said : "Changed the design."
   return { kind: "answer", change: whole, base: shown.version, reply, screens: touched.screens, stories: touched.stories }
 }
@@ -551,10 +556,11 @@ schema TurnAt {
   readonly turn: number
 }
 
-schema ConversationAt {
-  readonly org: string
-  readonly project: string
-}
+const ConversationSince = Schema.Struct({
+  org: Schema.String,
+  project: Schema.String,
+  since: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+})
 
 const onProject = (input: { readonly org: string; readonly project: string }) => ({
   cell: { kind: "project" as const, org: input.org as OrgId, project: input.project as ProjectId },
@@ -597,7 +603,7 @@ const chatTools = bindTools(
     cancel: Chat.toolCancel.instance,
     readConversation: Chat.toolReadConversation.instance,
   },
-  { send: SendInput, stop: TurnAt, cancel: TurnAt, readConversation: ConversationAt },
+  { send: SendInput, stop: TurnAt, cancel: TurnAt, readConversation: ConversationSince },
   {
     send: {
       at: onProject,
@@ -640,9 +646,9 @@ const chatTools = bindTools(
     },
     readConversation: {
       at: onProject,
-      run: () => effect {
+      run: (_acting, input) => effect {
         const store = try Effect.serviceOption(CellStore)
-        return Option.isSome(store) ? conversationIn(store.value) : Chat.initial
+        return Option.isSome(store) ? conversationIn(store.value, input.since ?? 0) : Chat.initial
       },
     },
   },

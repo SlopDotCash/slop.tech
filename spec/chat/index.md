@@ -283,13 +283,15 @@ pure def alwaysALandingTurnStaysInItsScope(c: Conversation): bool =
 
 ### The helper's change goes to the design as the turn's one change, carrying exactly the turn's comments
 
-The change names the version of the design the helper was shown, and the
-comments it carries are the ones the send took from the composer, whatever
-the helper named, so landing marks those done and no other.
+The change names the version of the design the helper was shown and
+touches at least one screen or story, and the comments it carries are the
+ones the send took from the composer, whatever the helper named, so landing
+marks those done and no other.
 
 ```quint
 pure def canAnswer(c: Conversation, turn: int, change: str, base: int, reply: str, screens: List[int], stories: List[int], comments: List[int], by: Sender): bool =
-  by == Helper and runs(c, turn, Asked) and base >= 0 and reply != "" and within(c.current, screens, stories) and comments == c.current.comments
+  by == Helper and runs(c, turn, Asked) and base >= 0 and reply != "" and within(c.current, screens, stories) and
+  changesSomething(screens, stories) and comments == c.current.comments
 pure def answer(c: Conversation, turn: int, change: str, base: int, reply: str, screens: List[int], stories: List[int], comments: List[int], by: Sender): Conversation =
   { ...c, current: { ...c.current, phase: Applying, reply: reply, screens: screens, stories: stories } }
 
@@ -460,9 +462,9 @@ pure val eval_witness_sometimesStoppedWhileWriting = (
 
 ## Story: A send that changes nothing uses nothing
 
-> As a person designing an app, I want a send that fails, or whose reply only
-> asks me a question, to change nothing and use no call, so that I only pay
-> for changes that landed.
+> As a person designing an app, I want a send that fails, whose reply only
+> asks me a question, or whose change would leave the design as it was, to
+> change nothing and use no call, so that I only pay for changes that landed.
 
 A failure says why in plain words, and the message and its chips stay in
 the composer; the composer's own Send tries again.
@@ -474,6 +476,22 @@ pure def canAskBack(c: Conversation, turn: int, reply: str, by: Sender): bool = 
 pure def askBack(c: Conversation, turn: int, reply: str, by: Sender): Conversation = movedOn({ ...c.current, phase: AskedBack, reply: reply }, c)
 
 pure def sometimesAskedBack(c: Conversation): bool = c.done.some(t => t.phase == AskedBack)
+```
+
+### A change that leaves the design as it was goes back as a reply, so it makes no version and uses no call
+
+The helper may answer with a change that touches no screen and no story:
+it repeats the design as it was, or the send asked about parts that are
+gone. Such a change never goes to the design: the turn ends as a reply,
+like a question back, so it makes no version, gives its calls back and
+leaves its comments waiting. A comment on a part that was removed is shown
+to the helper as one, which it cannot carry out.
+
+```quint
+pure def changesSomething(screens: List[int], stories: List[int]): bool = screens.length() > 0 or stories.length() > 0
+
+pure def alwaysALandingTurnChangesSomething(c: Conversation): bool =
+  c.current.phase == Applying implies changesSomething(c.current.screens, c.current.stories)
 ```
 
 ### A send fails when the helper cannot be reached or is busy, or its repaired answer is refused again, and then it gives its calls back
@@ -524,7 +542,9 @@ change landed; the design answers with the version either way. Sending,
 stopping and cancelling need the right to build in the project, and so does
 reading the conversation: it is shared by everyone who can edit, and a
 person who can only view the project, or a visitor on a review link, sees
-none of it.
+none of it. A reader that already holds the first finished turns says how
+many, and gets only the turns finished after them beside the turns running
+and waiting, so following a long conversation costs what changed in it.
 
 ```quint
 import tool as T from "../kinds/tool"

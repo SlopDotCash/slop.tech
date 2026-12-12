@@ -660,9 +660,9 @@
         "084cae7e25b5"
       ],
       "Story: Design by chatting / The helper's change goes to the design as the turn's one change, carrying exactly the turn's comments": [
-        "29bc15bf9896",
-        "2cee4a41a243",
-        "b18010179878"
+        "3c3df991665b",
+        "b9f2cd79cd80",
+        "53165300e8eb"
       ],
       "Story: Design by chatting / An applied turn uses its calls and names exactly one version": [
         "d785f21f22b7",
@@ -683,11 +683,16 @@
         "084cae7e25b5"
       ],
       "## Story: A send that changes nothing uses nothing": [
-        "da4ff7885053"
+        "5e52678ae22e"
       ],
       "Story: A send that changes nothing uses nothing / A reply that only asks a question changes nothing and gives its calls back": [
         "e3b0c44298fc",
         "c2d0a9b39c41",
+        "084cae7e25b5"
+      ],
+      "Story: A send that changes nothing uses nothing / A change that leaves the design as it was goes back as a reply, so it makes no version and uses no call": [
+        "3a1686e5647a",
+        "c2b523f80fb4",
         "084cae7e25b5"
       ],
       "Story: A send that changes nothing uses nothing / A send fails when the helper cannot be reached or is busy, or its repaired answer is refused again, and then it gives its calls back": [
@@ -699,7 +704,7 @@
         "6de7739d5060"
       ],
       "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and tools": [
-        "322af61819b1",
+        "6af6ac9fb744",
         "0dd84978b428",
         "e42744123992"
       ]
@@ -1265,7 +1270,7 @@
         "def9ec52e938"
       ],
       "Story: Change the design and its stories together / The design is its versions, the version it shows, what Redo would bring back, its comments and an id counter": [
-        "23715e5d1af3",
+        "47e2b964b39d",
         "a78a5302e833",
         "bbeff52a5c05"
       ],
@@ -1380,7 +1385,7 @@
         "b91182abf932"
       ],
       "Story: Undo, redo and restore / A restore is a new version holding an earlier version's document, so it loses nothing and Undo takes it back": [
-        "bc02755a2469",
+        "d5d67ebdd83a",
         "f561ae2a1898",
         "b91182abf932"
       ],
@@ -2307,8 +2312,8 @@
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A task that fails is repaired at most twice, and a third failure fails the goal": [
-        "276d7eead780",
-        "a906be7c3d91",
+        "33e3c6b5ecc3",
+        "09b03b5fd2d6",
         "d44766a194f0"
       ],
       "Story: Give a goal and let it run / A helper that cannot work at all gives its task up, and the goal fails at once": [
@@ -2319,7 +2324,7 @@
       "Story: Give a goal and let it run / A goal is done only when every task is merged and the checks on the result pass": [
         "9aaf2e89a2f6",
         "d794853bac08",
-        "f376035b1ab6"
+        "ea61ca0a9148"
       ],
       "Story: Give a goal and let it run / A task starts only after every task it needs is merged": [
         "e3b0c44298fc",
@@ -2332,7 +2337,7 @@
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / The build stops a goal, and slop.tech ends each task that was still at work": [
-        "816ad9922834",
+        "b2bcd2b904cb",
         "8d078639e19c",
         "037f8543ba0d"
       ],
@@ -2366,6 +2371,11 @@
         "42124252f239",
         "037f8543ba0d"
       ],
+      "Story: Give a goal and let it run / A task whose container was lost while it was merged is merged without a repair": [
+        "e3b0c44298fc",
+        "081760aea735",
+        "037f8543ba0d"
+      ],
       "Story: Give a goal and let it run / A task whose container was lost can start again in a new one": [
         "e3b0c44298fc",
         "7e29ef5ae30b",
@@ -2390,14 +2400,14 @@
         "cb8ebc97eb6c"
       ],
       "Story: Work in parallel, always / slop.tech starts a task once every task it needs is merged, in a container of its own": [
-        "514f53aa324f",
-        "d566bc28cd6e",
+        "f2185186961d",
+        "35fb31ef6a5f",
         "5af4915a60b7"
       ],
       "Story: Work in parallel, always / A task that can start does not wait for another to finish": [
         "e3b0c44298fc",
         "6ca70993d440",
-        "846d0d48cd13"
+        "86a8409146fe"
       ],
       "Story: Work in parallel, always / Tasks that need nothing work at the same time": [
         "e3b0c44298fc",
