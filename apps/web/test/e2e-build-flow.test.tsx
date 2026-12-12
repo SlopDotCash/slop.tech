@@ -788,6 +788,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
 
   const switchEl = await vi.waitFor(() => document.querySelector<HTMLButtonElement>("#chat-auto-merge") ?? assert.fail("no auto-merge switch"), { timeout: 4000 })
   act(() => switchEl.click())
+  const modes = document.querySelectorAll<HTMLButtonElement>('[aria-label="Composer mode"] [role="tab"]')
+  assert.deepStrictEqual([...modes].map((tab) => tab.disabled), [true, true])
   await vi.waitFor(() => {
     const call = srv.toolCalls.find((c) => c.tool === "chat_setAutoMerge")
     assert.isDefined(call)

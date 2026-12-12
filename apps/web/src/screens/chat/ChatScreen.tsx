@@ -503,8 +503,8 @@ function ChatComposer({
       ) : !isWaiting ? (
         <Tabs value={mode} variant="segmented" onValueChange={(v) => onModeChange(v as "plan" | "build")}>
           <TabsList aria-label="Composer mode">
-            <TabsTrigger value="plan">Plan</TabsTrigger>
-            <TabsTrigger value="build">Build</TabsTrigger>
+            <TabsTrigger value="plan" disabled={busy}>Plan</TabsTrigger>
+            <TabsTrigger value="build" disabled={busy}>Build</TabsTrigger>
           </TabsList>
         </Tabs>
       ) : null}
