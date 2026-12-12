@@ -191,3 +191,69 @@ lemma InitialAlerts(w: Wallet, hadTrial: bool)
   ensures stepDormantCloseRefundsOnlyAfterNotice(w, "makeOrganization", makeOrganization(w, hadTrial))
 {
 }
+
+lemma charge_ensures(w: Wallet, cost: int, meter: billing__prices_Meter, inProject: bool)
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysMachineUsageIsAccountedFor(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysNothingIsNegative(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysMarkupColumnWithinTwentyPercent(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysAFeeKeepsItsQuotedPrice(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysIncludedUsageWithinWhatWasPaidFor(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysACardIsOnFileForWhatUsesIt(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysDeclinesAreCounted(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysADeclinedPlanIsUnpaid(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysDomainHoldIsPaid(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysPausedAtTheCap(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysProjectPausedAtItsCap(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysProductionUpThroughGrace(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysDeletedProductionStaysDown(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysWarnedEachDayOfGrace(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysUnmadeWalletIsAsItStarts(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysTrialRunsWhileCreditAndDaysLast(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysTrialWithinItsGrant(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysCashSpentWithinSpent(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysDormantCloseNeedsNotice(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepSpendIsWhatChargesTook(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepFeesAreAcceptedFirst(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepThePlanIsPricedPerBuilder(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepThePlanIsChargedOnlyAtThreeMoments(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepTheNextChargeUsesTheCardOnFile(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepADeclinedCardAddsNothing(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepADeclinedPlanPausesUntilPaid(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepRefundKeepsCredit(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepDomainCashIsConserved(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepBalanceMovesOnlyByChargeOrTopUp(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepMoneyChangesAreRecorded(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepDeletedStaysDeletedUntilRestored(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepWarningsAddUpWhileEmpty(w, charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepOnlyThesePaymentsAndANewMonthResumeBuilds(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepAProjectResumesAsEveryoneDoesOrByItsOwnCap(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepOnlyPayingRestartsProduction(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepAlertsNeverGoQuietWithinAMonth(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepTrialOnlyRunsDown(w, "charge", charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepDormantCloseRefundsOnlyAfterNotice(w, "charge", charge(w, cost, meter, inProject)))
+{
+  if inv(w) && canCharge(w, cost, meter, inProject) {
+    ChargeNeverAddsTrial(w, cost, meter, inProject);
+  }
+}
+
+lemma ChargeNeverAddsTrial(w: Wallet, cost: int, meter: billing__prices_Meter, inProject: bool)
+  requires w.trialCredit >= 0 && w.trialDays >= 0
+  ensures stepTrialOnlyRunsDown(w, "charge", charge(w, cost, meter, inProject))
+{
+  if billing__prices_modelCall(meter) {
+    assert charge(w, cost, meter, inProject) == w;
+  } else {
+    var held := heldFor(w, meter, inProject);
+    billing__prices_lawALineIsTheProvidersPriceThenTheMarkup_ensures(cost, meter, held);
+    var line := billing__prices_billLine(cost, meter, held);
+    var taken := line.provider + line.markup;
+    assert taken >= 0;
+    var used := billing__prices_atMost(taken, w.trialCredit);
+    assert 0 <= used <= w.trialCredit;
+    var after := charge(w, cost, meter, inProject);
+    assert after == takeUsage(taken, line.markup, inProject, w);
+    assert after.trialCredit == w.trialCredit - used;
+    assert after.trialDays == (if w.trialCredit == used then 0 else w.trialDays);
+  }
+}
