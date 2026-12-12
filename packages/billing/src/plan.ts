@@ -57,12 +57,6 @@ export const UnpaidRenewal = Schema.Struct({
   orgId: Schema.NonEmptyString, invoice: Schema.NonEmptyString, builders: positive, amount: positive,
   periodStart: positive, periodEnd: positive, paymentUrl: Schema.optional(Schema.NonEmptyString),
 })
-export const PaidInvoice = Schema.Struct({
-  ...Subscription, orgId: Schema.NonEmptyString, invoice: Schema.NonEmptyString, paymentIntent: Schema.NonEmptyString,
-  paid: Schema.Literal(true), reason: Schema.Literals(["subscription_create", "subscription_cycle", "subscription_update"]),
-  elapsed: Schema.optional(Schema.Literal(true)),
-  builders: positive, previousBuilders: nonnegative, amount: positive, periodStart: positive, periodEnd: positive,
-})
 const AdjustedInvoice = {
   orgId: Schema.NonEmptyString, attempt: identifier, subscription: Schema.NonEmptyString, invoice: Schema.NonEmptyString,
   paymentIntent: Schema.NonEmptyString, reference: Schema.NonEmptyString, amount: positive, affectedAmount: positive,
@@ -71,6 +65,12 @@ export const PlanAdjustment = Schema.Union([
   Schema.Struct({ ...AdjustedInvoice, kind: Schema.Literal("refund"), status: Schema.Literals(["partial", "refunded"]) }),
   Schema.Struct({ ...AdjustedInvoice, kind: Schema.Literal("dispute"), status: Schema.Literals(["paused", "won", "lost"]) }),
 ])
+export const PaidInvoice = Schema.Struct({
+  ...Subscription, orgId: Schema.NonEmptyString, invoice: Schema.NonEmptyString, paymentIntent: Schema.NonEmptyString,
+  paid: Schema.Literal(true), reason: Schema.Literals(["subscription_create", "subscription_cycle", "subscription_update"]),
+  elapsed: Schema.optional(Schema.Literal(true)), adjustments: Schema.optional(Schema.Array(PlanAdjustment)),
+  builders: positive, previousBuilders: nonnegative, amount: positive, periodStart: positive, periodEnd: positive,
+})
 export const CreditGrant = Schema.Struct({
   invoice: Schema.NonEmptyString,
   seats: Schema.Array(Seat), remaining: nonnegative, adjustments: Schema.Array(PlanAdjustment),

@@ -1,4 +1,5 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Comment and approve as a client"
+import type { D1DatabaseLike } from "./db.vibe"
 import type { Acting, BoundTool, BuildOwner, CellRef, Evidence, InstanceKey, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
 import { Clock, cellName, verifiedFrom } from "@vc/kit"
 import type { Permission } from "../gen/identity.effect.vibe"
@@ -19,6 +20,7 @@ export interface ReviewLinkBinding {
 }
 
 export service ReviewLinks {
+  readonly publications?: D1DatabaseLike
   readonly resolve: (link: string) => (ReviewLinkBinding | undefined)!!
 }
 

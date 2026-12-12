@@ -38,6 +38,7 @@ export interface BoxDaemonConfig {
   readonly controlHeartbeatPath?: string;
   readonly cacheUrl?: string;
   readonly cacheToken?: string;
+  readonly cacheTrustedPublicKey?: string;
   readonly boatUrl?: string;
   readonly sandboxId?: string;
   readonly boatApiKey?: string;
@@ -186,7 +187,7 @@ async function handleCacheEndpoint(
   const kind = strField(body, "kind", "BuildOutput");
   const hash = strField(body, "hash");
   if (baseUrl === "" || hash === "") {
-    await Effect.runPromise(mode === "restore" ? programs.cache.restore : programs.cache.save);
+    await Effect.runPromise(programs.cache.forRun(mode, claims));
     writeJson(res, 200, { ok: true, mode, delegated: "programs.cache", hit: false });
     return;
   }
@@ -196,6 +197,9 @@ async function handleCacheEndpoint(
   const client = createBoxCache({
     baseUrl,
     token: rt.config.cacheToken || undefined,
+    trustedPublicKey: rt.config.cacheTrustedPublicKey,
+    projectId: claims.project,
+    trustedRun: claims.trusted,
     namespace,
     kind,
     hash,
@@ -395,6 +399,7 @@ async function handleDaemonRequest(rt: DaemonRuntime, req: IncomingMessage, res:
 }
 
 export async function startBoxDaemon(config: BoxDaemonConfig): Promise<BoxDaemonHandle> {
+  if (!config.runTokenSecret.trim()) throw new Error("Set VC_BOX_SIGNING_MATERIAL or VC_RUN_SIGNING_MATERIAL before starting Box");
   const now = config.clock ?? (() => Date.now());
   const startedAt = now();
   mkdirSync(config.workspaceDir, { recursive: true });

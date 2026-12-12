@@ -10,12 +10,14 @@ import { checkCustomHostname, ensureDispatchNamespace, hostingWithPublication, p
 import { identity } from "@vc/identity"
 import { hmacSha256Hex, projects } from "@vc/projects"
 import { prd } from "@vc/prd"
+import { review } from "@vc/review"
 import { swarmWithAdmission } from "@vc/swarm"
 import { BuildOwnerSchema, ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
 import type { CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
 import { areas as defaultAreas } from "../src/areas.vibe"
+import { d1ReviewLinks } from "../src/credentials.auth.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
 import { ensureAuthSchema, makeAuth } from "../src/auth.vibe"
 import { membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
@@ -782,7 +784,123 @@ effect function deliverCheckedWindows(cells: Effect.Success<ReturnType<typeof in
   try same((try download(released.metadata.publishedDownloadUrl)).status, 200)
 }
 
-for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Close the organization"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
+effect function shareCheckedPreview(
+  cells: Effect.Success<ReturnType<typeof inCells>>, areas: ReturnType<typeof productionAreas>, routes: ReturnType<typeof d1FromBridge>,
+  cell: Extract<CellRef, { kind: "project" }>, person: PersonId, threadId: string, sha: string,
+  request: ReturnType<typeof publishedRoute>,
+) {
+  const { org, project } = cell
+  const wallet = try cells.at({ kind: "org", org })
+  const founder = try wallet.command({
+    kind: "outside", type: "identity.organizationFounded", key: person as unknown as InstanceKey, body: {}, id: "review-founder",
+  })
+  try same(founder.kind, "ack")
+  try cells.settle()
+  const handler = try serveLocal(areas, {
+    at: cells.at, settle: cells.settle(), clock: cells.clock, credentials: stubCredentials, reviewLinks: d1ReviewLinks(routes),
+  })
+  const site = "https://staging.slop.tech"
+  const builder = { authorization: `Bearer session:${person}` }
+  const submit = (tool: string, input: unknown, headers: Record<string, string> = {}) => effect {
+    const body = JSON.stringify(input)
+    return try promise(() => sendTo(handler, `${site}/api/v1/tools/review_${tool}`, {
+      method: "POST", headers: { origin: site, "content-type": "application/json", ...headers }, body,
+    }))
+  }
+  const target = { org, project, threadId, sha }
+  try same((try submit("share", target, { authorization: `Bearer session:${ids.make("PersonId")}` })).status, 403)
+  try same((try submit("share", { ...target, sha: "d".repeat(40) }, builder)).status, 409)
+  const share = (revision: string = sha) => effect {
+    const response = try submit("share", { ...target, sha: revision }, builder)
+    try expectStatus(response, 200, "share checked preview")
+    const parsed = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ value: Schema.Struct({ link: Schema.NonEmptyString }) })))(response.text)
+    return parsed.value.link
+  }
+  const link = try share()
+  try same((try submit("setExpiry", { org, project, link }, builder)).status, 200)
+  try same((try submit("clearExpiry", { org, project, link }, builder)).status, 200)
+  const opened = try submit("openLink", { link })
+  try expectStatus(opened, 200, "open as a client")
+  const receipt = opened.headers["set-cookie"] ?? ""
+  try check(["__Host-slop-review=", "Secure", "HttpOnly", "SameSite=Strict", "Path=/"].every((part) => receipt.includes(part)), "Isolate reviewer credentials")
+  const cookie = receipt.split(";")[0] ?? ""
+  const feedback = Schema.fromJsonString(Schema.Struct({ value: Schema.Struct({
+    project: Schema.String, versions: Schema.Array(Schema.Struct({ n: Schema.Int, url: Schema.String })),
+    comments: Schema.Array(Schema.Struct({ by: Schema.String, text: Schema.String, x: Schema.Number, y: Schema.Number, replies: Schema.Array(Schema.Unknown) })),
+    me: Schema.optional(Schema.Struct({ name: Schema.String, verdict: Schema.optional(Schema.String) })),
+  }) }))
+  const { value } = try Schema.decodeUnknownEffect(feedback)(opened.text)
+  const current = value.versions[0]
+  if (!current) return try Effect.die("Client should see the checked build")
+  const serve = (address: string) => Effect.tryPromise(() => request(address))
+  const preview = try serve(current.url)
+  try same([value.project, value.me, preview.status, preview.headers.get("x-slop-revision")], ["Release", undefined, 200, sha])
+  try check(current.url.startsWith("https://tenant-stage.slop.tech/_slop/review/") && !current.url.includes(link), "Separate review file access from client credentials")
+  try same((try serve(current.url.replace("/review/", "/preview/"))).status, 404)
+  try same((try serve(current.url.replace(sha, "a".repeat(40)))).status, 404)
+  const post = { link, version: current.n, text: "Show the next tide", x: 23, y: 65 }
+  try same((try submit("comment", post, { cookie })).status, 503)
+  const directory = try makeAuth({
+    database: routes as never, origin: site, secret: "client-preview-directory-0123456789abcdef", clock: cells.clock,
+  })
+  try Effect.tryPromise(() => ensureAuthSchema(directory, routes))
+  try same((try submit("comment", post, { cookie })).status, 409)
+  try same((try submit("joinReview", { link, name: "Ines", who: 1 }, { cookie })).status, 400)
+  try same((try submit("joinReview", { link, name: "Ines" }, { cookie, origin: "https://other.slop.tech" })).status, 403)
+  try same((try submit("joinReview", { link, name: "Ines", email: "ines@client.example" }, { cookie })).status, 200)
+  const retry = { cookie, "idempotency-key": ids.make("IdemKey") }
+  try same((try submit("comment", post, retry)).status, 200)
+  try same((try submit("comment", post, retry)).status, 200)
+  try same((try submit("reply", { link, comment: 1, text: "On the right" }, { cookie })).status, 200)
+  const replayed = try submit("comment", post, retry)
+  try same((try Schema.decodeUnknownEffect(feedback)(replayed.text)).value.comments[0]?.replies, [{ n: 1, by: "Ines", text: "On the right" }])
+  const unrelated: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
+  try (try cells.at(cell)).command({
+    kind: "signal", signal: wireSignal(unrelated, cell, "review" as InstanceKey, "chatMergeReview", { merged: 0 }, 1),
+  })
+  const approve = { link, version: current.n, verdict: "approved" }
+  try same((try submit("approve", { ...approve, version: current.n + 1 }, { cookie })).status, 409)
+  try same((try submit("approve", approve, { cookie })).status, 200)
+  const other = try submit("openLink", { link })
+  const second = other.headers["set-cookie"]?.split(";")[0] ?? ""
+  try check(!!second && second !== cookie && !other.text.includes("ines@client.example") && !other.text.includes(org) && !other.text.includes("approvedBy"),
+    "Public review excludes contact details, private state and the first browser's credentials")
+  try same((try Schema.decodeUnknownEffect(feedback)(other.text)).value.me, undefined)
+  try same((try submit("joinReview", { link, name: "Ines" }, { cookie: second })).status, 200)
+  try same((try submit("changeVerdict", { ...approve, verdict: "changes" }, { cookie: second })).status, 409)
+  const revisit = try submit("openLink", { link }, { cookie })
+  const again = (try Schema.decodeUnknownEffect(feedback)(revisit.text)).value
+  try same(again.me, { name: "Ines", verdict: "approved" })
+  try same(again.comments, [{ by: "Ines", text: post.text, x: 23, y: 65, replies: [{ n: 1, by: "Ines", text: "On the right" }] }])
+  try same((try submit("openLink", { link }, builder)).status, 200)
+  const watched = try firstFrame((try cells.at(cell)).watch("review", "review" as InstanceKey, releaseOwner(org, person)))
+  const board = try Schema.decodeUnknownEffect(Schema.Struct({
+    share: Schema.Struct({ opens: Schema.Int, link: Schema.String }), approvals: Schema.Int, comments: Schema.Array(Schema.Unknown),
+  }))(watched?.rows?.[0])
+  try same([board.share.opens, board.share.link, board.approvals, board.comments.length], [3, link, 1, 1])
+  try same((try submit("stopSharing", { org, project, link }, builder)).status, 200)
+  try same([(try submit("openLink", { link }, { cookie })).status, (try submit("comment", post, retry)).status, (try serve(current.url)).status], [404, 404, 404])
+  const renewed = try share()
+  try check(renewed !== link, "A new publication never reactivates the revoked link")
+  try same([(try submit("openLink", { link })).status, (try submit("openLink", { link: renewed })).status, (try serve(current.url)).status], [404, 200, 404])
+  try same((try submit("stopSharing", { org, project, link }, builder)).status, 409)
+  try same((try submit("stopSharing", { org, project, link: renewed }, builder)).status, 200)
+  return (replacement: string) => effect {
+    const updated = try share(replacement)
+    const response = try submit("openLink", { link: updated }, { cookie })
+    const latest = (try Schema.decodeUnknownEffect(feedback)(response.text)).value
+    const build = latest.versions[0]
+    if (!build) return try Effect.die("The builder can share a new checked revision before merging")
+    try same([build.n, latest.me?.name, latest.me?.verdict, latest.comments.length], [current.n + 1, "Ines", undefined, 1])
+    try same((try serve(build.url)).headers.get("x-slop-revision"), replacement)
+    try same((try submit("approve", { ...approve, link: updated }, { cookie })).status, 409)
+    try same((try submit("approve", { ...approve, link: updated, version: build.n }, { cookie })).status, 200)
+    try same((try submit("stopSharing", { org, project, link: updated }, builder)).status, 200)
+    try same((try serve(build.url)).status, 404)
+  }
+}
+
+for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/index.md, "Story: Share a prototype with a client"; ${j8Cite}; spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Close the organization"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
   effect {
     provide leasedRevisionTwins {
       const { endpoints } = try Twins
@@ -829,7 +947,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
         const hosting = hostingWithPublication(tenantPublication(routes, target), stage === "production" ? domains : undefined)
         let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
         const builds = nativeBuilds(bucket, { endpoints, secrets: { ...secrets, VC_ORIGIN: "https://slop.tech" } }, { read: (...args) => read(...args) })
-        const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects]
+        const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects, review]
         let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
         const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) })
         try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: accountId, name: secrets.CACHE_BUCKET } }))
@@ -1080,6 +1198,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
           const response = try serve(preview.previewUrl)
           try same([response.status, response.headers.get("x-slop-revision"), try Effect.promise(() => response.text())], [200, nextSha, served.text])
           try same((try serve(preview.previewUrl.replace(nextSha, sha))).status, 404)
+          const reshare = stage === "staging" ? try shareCheckedPreview(cells, active, routes, projectRef, person, thread, nextSha, request) : undefined
           if (stage === "staging") {
             const broken = ids.make("ThreadId")
             const ref = `refs/heads/thread/${broken}`
@@ -1190,6 +1309,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/builds/ind
             const live = try serve(fixed.previewUrl)
             try same([fixed.state, fixed.sha, fixed.lastGood, live.status, live.headers.get("x-slop-revision"), (try serve(preview.previewUrl)).status],
               ["Live", replacement, undefined, 200, replacement, 404])
+            if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
             for (const fault of ["network", "invalidReport", "transport", "timeout", "source"] as const) {
               observations.failure = fault
@@ -1913,6 +2033,7 @@ it.live(`Journey 8: Client review — versioned prototype, share link /r/:link, 
       const projRef: CellRef = { kind: "project", org, project }
       const threadRef: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
       const reviewKey = "proto-1" as InstanceKey
+      try env.stepMachine({ kind: "org", org }, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
 
       try expectStatus(try env.apiTool("review_share", `session:${owner}`, { org, project, review: reviewKey }), 200, "j8 share")
 

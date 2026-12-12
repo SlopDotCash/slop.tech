@@ -392,6 +392,7 @@ interface ThreadLink {
 
 interface ThreadDetail extends ThreadLink {
   readonly prdPrompt?: string
+  readonly reviewPrompt?: string
   readonly org?: string
   readonly project?: string
   readonly thread?: string
@@ -399,6 +400,7 @@ interface ThreadDetail extends ThreadLink {
   readonly owner?: BuildOwner
   readonly ask?: string
   readonly source?: SourceRevision
+  readonly reviewedSha?: string
   readonly recovery?: SourceRecovery
 }
 
@@ -743,6 +745,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           if (origin.prdPrompt) try recordUserAndAck(key, "startThread", accepted.mode, origin.prdPrompt, [], undefined)
         } else if (origin?.reviewKey !== undefined) {
           try writeRowJson("link", key, { reviewKey: origin.reviewKey } satisfies ThreadLink)
+          if (origin.reviewPrompt) try recordUserAndAck(key, "startThread", accepted.mode, origin.reviewPrompt, [], undefined)
         }
       }
       const turns = try readTurns(key)
@@ -999,7 +1002,7 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
         ? { org: job.org, project: job.project, ref, sha: outcome.sha, id: pushId(job, ref, outcome.sha) }
         : undefined
       try recordMerge(key, current, outcome)
-      const detail: ThreadDetail = { source, person: job.person, owner: job.owner, ...job.link }
+      const detail: ThreadDetail = { source, reviewedSha: job.sha, person: job.person, owner: job.owner, ...job.link }
       return { kind: "accepted" as const, detail, applyAs: "Person" as const }
     },
   })
@@ -1431,7 +1434,7 @@ const PrdSendMsg = Schema.Struct({
   ...TurnMsg.fields, section: Schema.optional(Schema.String), storyId: Schema.optional(Schema.Number),
   version: Schema.optional(Schema.Number), prompt: Schema.optional(Schema.String),
 })
-const ReviewSendMsg = Schema.Struct({ ...TurnMsg.fields, reviewKey: Schema.optional(Schema.String) })
+const ReviewSendMsg = Schema.Struct({ ...TurnMsg.fields, reviewKey: Schema.optional(Schema.String), prompt: Schema.optional(Schema.String) })
 
 const chatEmits = [
   emit<Thread, ThreadDetail | undefined, { readonly thread: string }>(
@@ -1462,9 +1465,12 @@ const chatEmits = [
     (_after, _before, _detail, key) => ({ thread: key as string }),
     (_msg, from) => ({ cell: projectOf(from), key: "review" as InstanceKey }),
   ),
-  emit<Thread, ThreadDetail | undefined, { readonly merged: number; readonly reviewKey: string }>(
+  emit<Thread, ThreadDetail | undefined, { readonly merged: number; readonly reviewKey: string; readonly reviewedSha?: string }>(
     Chat.emitChatMergeReview.instance,
-    (_after, _before, detail) => ({ merged: detail?.reviewKey === undefined ? 0 : 1, reviewKey: detail?.reviewKey ?? "review" }),
+    (_after, _before, detail) => ({
+      merged: detail?.reviewKey === undefined ? 0 : 1, reviewKey: detail?.reviewKey ?? "review",
+      ...(detail?.reviewKey && detail.reviewedSha ? { reviewedSha: detail.reviewedSha } : {}),
+    }),
     (msg, from) => ({ cell: projectOf(from), key: msg.reviewKey as InstanceKey }),
   ),
   emit<Thread, ThreadDetail | undefined, { readonly thread: number; readonly on: boolean }>(
@@ -1596,7 +1602,7 @@ const chatAccepts = [
   accept(
     Chat.acceptReviewSendChat.instance,
     ReviewSendMsg,
-    (msg) => ({ event: { type: "startThread" as const }, detail: { reviewKey: msg.reviewKey, person: msg.person, owner: msg.owner } satisfies ThreadDetail }),
+    (msg) => ({ event: { type: "startThread" as const }, detail: { reviewKey: msg.reviewKey, reviewPrompt: msg.prompt, person: msg.person, owner: msg.owner } satisfies ThreadDetail }),
     () => Effect.succeed("Person" as Actor),
   ),
   accept(
@@ -1637,7 +1643,7 @@ export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: Attachmen
       if (current.sha !== expected || !Chat.canMergeThread(try readThreadState(key), "Person")) return []
       try recordMerge(key, current, { merged: true, sha: source.sha })
       const link = try readRowJson<ThreadLink>("link", key)
-      return [{ event: { type: "mergeThread" as const }, detail: { source, ...link } }]
+      return [{ event: { type: "mergeThread" as const }, detail: { source, reviewedSha: expected, ...link } }]
     },
     sender: () => Effect.succeed("Person" as Actor),
   }],

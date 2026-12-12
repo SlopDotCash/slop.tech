@@ -1,9 +1,11 @@
+import { Option, Schema } from "effect";
+
 const encoder = new TextEncoder();
 
 interface SubtleLike {
   digest(algorithm: string, data: Uint8Array): Promise<ArrayBuffer>;
   importKey(
-    format: "raw",
+    format: "raw" | "spki",
     keyData: Uint8Array,
     algorithm: { readonly name: "Ed25519" } | { readonly name: "HMAC"; readonly hash: "SHA-256" },
     extractable: boolean,
@@ -97,15 +99,33 @@ export function canonicalManifestPayload(manifest: TrustedManifestPayload): stri
 
 export async function verifyTrustedManifest(
   manifest: TrustedManifestPayload,
-  signatureBase64Url: string,
-  publicKeyBase64Url: string,
+  signatureBase64Url: string | null,
+  publicKeyBase64Url: string | undefined,
 ): Promise<boolean> {
+  if (manifest.writer !== "TrustedRun") return false;
+  return verifyManifestSignature(encoder.encode(canonicalManifestPayload(manifest)), signatureBase64Url, publicKeyBase64Url);
+}
+
+const publicJwk = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+  kty: Schema.Literal("OKP"),
+  crv: Schema.Literal("Ed25519"),
+  x: Schema.NonEmptyString,
+})));
+
+export async function verifyManifestSignature(
+  payload: Uint8Array,
+  signatureBase64Url: string | null,
+  publicKey: string | undefined,
+): Promise<boolean> {
+  if (!signatureBase64Url || !publicKey) return false;
   const sig = base64UrlDecode(signatureBase64Url);
-  const pub = base64UrlDecode(publicKeyBase64Url);
-  if (sig === undefined || pub === undefined) return false;
+  const material = publicKey.trim();
+  const pem = /^-----BEGIN PUBLIC KEY-----([A-Za-z0-9+/=\s]+)-----END PUBLIC KEY-----$/.exec(material);
+  const encoded = material.startsWith("{") ? Option.getOrUndefined(publicJwk(material))?.x : pem?.[1].replace(/\s/g, "") ?? material;
+  const pub = encoded ? base64UrlDecode(encoded) : undefined;
+  if (sig?.length !== 64 || pub === undefined) return false;
   try {
-    const key = await getSubtle().importKey("raw", pub, { name: "Ed25519" }, false, ["verify"]);
-    const payload = encoder.encode(canonicalManifestPayload(manifest));
+    const key = await getSubtle().importKey(pem ? "spki" : "raw", pub, { name: "Ed25519" }, false, ["verify"]);
     return await getSubtle().verify({ name: "Ed25519" }, key, sig, payload);
   } catch {
     return false;
