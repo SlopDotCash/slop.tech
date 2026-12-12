@@ -139,12 +139,14 @@
       return `<div class="page narrow">
         <section class="stack" aria-label="Slop generation">
           <strong>Slop generation</strong>
-          <p class="quiet">Your plan includes generation through Surplus. There’s no charge per model call.</p>
+          ${ui.generation(s)}
+          <p class="quiet small">There’s no charge per model call.</p>
           <strong>Authorized agents</strong>
           ${s.ui.disconnectedAgent ? '<p class="quiet">No authorized agents</p>' : `<div class="card stack"><span>Slop CLI on MacBook</span><span class="quiet small">Example client slop-cli-demo · Approved Dec 8, 2026 · openid, profile, email, mcp</span><div>${ui.btn("Disconnect", "disconnect-agent")}</div></div>`}
           <p class="quiet small">Access applies across your workspaces. Disconnecting leaves your local files and vendor login in place.</p>
         </section>
         <h2>Vendor accounts preview</h2>
+        <p class="quiet small">These controls illustrate vendor connections and account switching. They don’t change how Slop generates apps.</p>
         <div class="agents-head">${lastSwitch(s)}${s.org.suspended ? ui.readOnly() : ui.btn("Add an account", "agents-add", { kind: "primary", icon: "plus" })}</div>
         ${!list.length ? `<p class="card quiet">No accounts yet</p>` : ""}
         ${list.length ? `<ol class="card agents-list" aria-label="Order when a limit hits">${list.map((a, i) => `${i ? hop(s, a) : ""}${row(s, a, i, i === list.length - 1)}`).join("")}

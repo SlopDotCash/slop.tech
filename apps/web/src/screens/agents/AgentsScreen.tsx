@@ -14,6 +14,7 @@ import {
   Spinner,
 } from "@repo/ui"
 import { useReducer, useState } from "react"
+import { GenerationStatus } from "./GenerationStatus.tsx"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { attempt } from "../../run.ts"
@@ -128,7 +129,7 @@ export function AgentsScreen({ where }: { readonly where: Where }) {
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
       <section className="flex flex-col gap-2">
         <CardTitle>Slop generation</CardTitle>
-        <p className="text-sm text-muted-foreground">Your plan includes generation through Surplus. There’s no charge per model call.</p>
+        <GenerationStatus where={where} />
       </section>
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">

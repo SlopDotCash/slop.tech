@@ -238,7 +238,7 @@
         "e181abc517e8"
       ],
       "Story: Wire and tool bindings for agents and subscriptions / Agents declares its cross-area wires and external tools": [
-        "e3b0c44298fc",
+        "b6b60ed5f4f4",
         "342420c25926",
         "678a048cc563"
       ]
@@ -848,7 +848,7 @@
         "568f9ada408c"
       ],
       "Story: Try before paying / A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made": [
-        "ddee56e2318c",
+        "75322c463fbe",
         "040af632357c",
         "e11b56bcf4aa"
       ],

@@ -121,6 +121,7 @@ slop-studio[view="showcase"] { position: relative; }
     const atts = s.ui.promptAttachments || [];
     if (!s.ui.prompt.trim() && !atts.length) { VC.state.ui.focus = "home-prompt"; return; }
     if (!s.me.signedIn) { VC.go("signin?mode=join"); return; }
+    if (!VC.canGenerate(s)) return VC.toast(VC.generationMessage(s));
     Object.assign(s.ui, { newProject: { name: "", prompt: s.ui.prompt, attachments: [...atts], attachmentError: "", start: "browser", from: "prompt", repo: null }, prompt: "", promptAttachments: [], promptAttachmentError: "", buildMode: "build" });
     VC.act("create-project");
   });

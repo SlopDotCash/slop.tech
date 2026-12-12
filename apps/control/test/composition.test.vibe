@@ -7,8 +7,9 @@ import { areas } from "../src/areas.vibe"
 import { twinClock } from "../src/clock.vibe"
 import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
+import { managedAreas } from "../src/production.vibe"
 import { edge } from "../src/worker.vibe"
-import { sendTo } from "./http.ts"
+import { sendTo, sseEvents } from "./http.ts"
 import { outsider, owner, stubCredentials } from "./stub.vibe"
 
 const expectedAreas = [
@@ -35,6 +36,13 @@ const allCellKinds: ReadonlyArray<CellKind> = [...domainCellKinds, "platform"]
 
 type Handler = (request: Request) => Promise<Response>
 
+effect function watchOwnAgents(handler: Handler, sub: string) {
+  const received = try promise(() => sendTo(handler, `http://control.test/api/v1/watch?sub=${encodeURIComponent(sub)}`, {
+    method: "GET", headers: { authorization: `Bearer session:${owner}` },
+  }, 1))
+  return try Effect.try(() => sseEvents(received.text))
+}
+
 effect function ask(handler: Handler, path: string, init: { readonly method?: string; readonly as?: string; readonly body?: unknown; readonly headers?: Record<string, string> } = {}) {
   const headers: Record<string, string> = { "content-type": "application/json", ...init.headers }
   if (init.as !== undefined) headers.authorization = `Bearer ${init.as}`
@@ -47,7 +55,7 @@ effect function ask(handler: Handler, path: string, init: { readonly method?: st
   return { status: received.status, body, headers: received.headers }
 }
 
-it.live(`Work runs only while the organization may pay for it: all 16 real domain areas compose cleanly with zero duplicate tools, zero duplicate webhook vendors, zero duplicate outside listeners, matched emit/accept wire pairs, valid provider layers, and all 7 cell kinds live in Control API and MCP (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use")`, () => effect {
+it.live(`Work runs only while the organization may pay for it: all 16 real domain areas compose cleanly with zero duplicate tools, zero duplicate webhook vendors, zero duplicate outside listeners, matched emit/accept wire pairs, valid provider layers, and all 7 cell kinds live in Control API and MCP (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/handoff/index.md, "Story: Connect the agent I already use")`, () => effect {
   provide startTwins(["clock", "stripe", "email", "turnstile", "oauth"]) {
     const { endpoints } = try Twins
     const defs = try Effect.try(() => cellsOf(areas))
@@ -193,6 +201,12 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       as: `session:${outsider}`,
       body: { person: owner },
     })
+    const managed = managedAreas(areas)
+    const managedCells = try inCells(managed, { policy: policiesFor("20"), dir: scratchDir() })
+    const managedHandler = try serveLocal(managed, { at: managedCells.at, settle: managedCells.settle(), clock, credentials: stubCredentials })
+    const personAgents = `person:${owner}/agents/`
+    const localWatch = try watchOwnAgents(handler, personAgents)
+    const managedWatch = try watchOwnAgents(managedHandler, personAgents)
 
     try Effect.try(() => {
       assert.ok(edgeApp !== undefined)
@@ -240,6 +254,8 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       assert.strictEqual(staffNonStaffWriteHttp.status, 403)
       assert.strictEqual(personOwnAgentReadHttp.status, 200)
       assert.strictEqual(personOtherAgentReadHttp.status, 403)
+      assert.strictEqual(localWatch[0]?.[0], "frame")
+      assert.deepStrictEqual(managedWatch, [["forbidden", { sub: personAgents }]])
     })
   }
 })

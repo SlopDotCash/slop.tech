@@ -1,5 +1,6 @@
 // spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"
 // spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
+// spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
 // spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"
@@ -17,7 +18,7 @@ import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from ".
 import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, suspensionOf, type ListSubscription } from "./lists.vibe"
 import { reviewRequest } from "./review.web.vibe"
 import { downloadArchive, mirroredProject, acceptGitHubMerge, sourceHistory, sourceTool } from "./source.vibe"
-import { WalletStatus, interactiveWork, wholeOrg } from "./policies.vibe"
+import { WalletStatus, interactiveWork, wholeOrg, workspaceAccess } from "./policies.vibe"
 
 export service AuthService {
   readonly computerAgent?: (binding: { readonly person: string; readonly grant: string; readonly org: string; readonly tenure: string }) =>
@@ -563,6 +564,26 @@ effect function staffAccess(edge: Edge) {
   return json({ staff: evidence.kind === "access" }, 200, { "cache-control": "private, no-store" })
 }
 
+effect function generationAccess(edge: Edge) {
+  const headers = { "cache-control": "private, no-store" }
+  const unavailable = json({ error: "generation access unavailable" }, 503, headers)
+  const forbidden = json({ error: "forbidden" }, 403, headers)
+  const read = try Effect.exit(effect {
+    const evidence = try signedIn(edge)
+    if (!evidence) return json({ error: "unauthorized" }, 401, headers)
+    if (evidence.kind !== "session" || edge.request.headers["x-slop-person"] !== evidence.person) return forbidden
+    const { person } = evidence
+    const query = edge.url.searchParams
+    const org = ids.parse("OrgId", query.get("org"))
+    if (!org || query.size !== 1) return json({ error: "expected one organization" }, 400, headers)
+    const viewer = try Effect.option(acting(evidence, { kind: "org", org }, "read", "generation"))
+    if (Option.isNone(viewer) || !permits(viewer.value, "Build")) return forbidden
+    const access = try workspaceAccess(try Cells, org, "generation", person)
+    return access ? json({ person, org, ...access }, 200, headers) : unavailable
+  })
+  return Exit.isSuccess(read) ? read.value : unavailable
+}
+
 effect function body(edge: Edge) {
   return edge.request.json catch () => undefined
 }
@@ -886,6 +907,7 @@ export const routes: ReadonlyArray<Route> = [
   { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
   { method: "POST", under: "api", path: /^\/v1\/tools\/([^/]+)$/, answer: (edge, matched) => runTool(edge, matched) },
   { method: "GET", under: "api", path: /^\/v1\/lists\/([^/]+)$/, answer: (edge, matched) => listReadModel(edge, matched) },
+  { method: "GET", under: "api", path: /^\/v1\/generation$/, answer: (edge) => generationAccess(edge) },
   { method: "GET", under: "api", path: /^\/v1\/git\/archive$/, answer: (edge) => sourceRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/history$/, answer: (edge) => sourceRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/repo-token$/, answer: (edge) => gitRepoTokenRoute(edge) },

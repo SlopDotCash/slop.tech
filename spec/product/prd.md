@@ -517,8 +517,13 @@ Stories: [Build for every screen](../builds/index.md#story-build-for-every-scree
 
 Spec: [agents](../agents/). Prototype: `#agents`, `#start`, `#settings`.
 
-Studio shows Slop generation through Surplus as included in the plan, with
-no charge per model call. Its Agents page lists the signed-in person's
+Studio checks generation access for the signed-in builder in this workspace.
+Agents and Chat distinguish an active trial, a covered seat, a seat awaiting
+approval and a workspace that needs a subscription. A pause or an unavailable
+check cannot promise access. Refresh coverage on return to the page and
+once a minute while visible. There is no charge per Surplus model call.
+Drafts, history and personal connections stay available independently.
+The Agents page lists the signed-in person's
 approved OAuth clients across workspaces. A client name comes from its
 registration. Show the client ID, approval date and scopes so the person
 can distinguish installations. An authorization says nothing about a

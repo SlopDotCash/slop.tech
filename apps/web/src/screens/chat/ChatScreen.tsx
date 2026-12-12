@@ -34,6 +34,7 @@ import {
 import { resolveFiles } from "../../drafts.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
+import { GenerationStatus } from "../agents/GenerationStatus.tsx"
 import { type Kept, navigate, useHere } from "../../location.ts"
 import { approvePlan, confirmedRefusal, replyFailureMessage, rootThreadId } from "../../projects.ts"
 import { href } from "../../routes.ts"
@@ -1352,23 +1353,26 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         />
 
         {canBuild ? (
-          <ChatComposer
-            mode={mode}
-            threadState={active.state}
-            draft={draftFiles.text}
-            attachments={draftFiles.attachments}
-            attachError={draftFiles.attachError}
-            busy={busy}
-            disabledAttach={active.state === "done"}
-            sendLabel={sendAction.label}
-            onModeChange={(next) => void handleModeChange(next)}
-            onDraftChange={draftFiles.setDraft}
-            onAddFiles={(files) => void draftFiles.addFiles(files)}
-            onRemoveAttachment={(id) => void draftFiles.remove(id)}
-            onClearAttachments={() => void draftFiles.remove()}
-            onSend={() => void sendMessage()}
-            onStartNewThread={startNewThread}
-          />
+          <>
+            <GenerationStatus where={where} compact key={draftFiles.attachError ?? active.id} />
+            <ChatComposer
+              mode={mode}
+              threadState={active.state}
+              draft={draftFiles.text}
+              attachments={draftFiles.attachments}
+              attachError={draftFiles.attachError}
+              busy={busy}
+              disabledAttach={active.state === "done"}
+              sendLabel={sendAction.label}
+              onModeChange={(next) => void handleModeChange(next)}
+              onDraftChange={draftFiles.setDraft}
+              onAddFiles={(files) => void draftFiles.addFiles(files)}
+              onRemoveAttachment={(id) => void draftFiles.remove(id)}
+              onClearAttachments={() => void draftFiles.remove()}
+              onSend={() => void sendMessage()}
+              onStartNewThread={startNewThread}
+            />
+          </>
         ) : null}
       </section>
 

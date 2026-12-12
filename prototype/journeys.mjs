@@ -223,6 +223,7 @@ const JOURNEYS = [
       return names.includes("pricing.txt") && names.includes("flow.svg") && !document.querySelector(".composer-attachments");
     });
     if (!chatSentOk) throw new Error("chat attachments did not render on sent turn or clear from composer");
+    await see("Surplus generation is included in your trial.");
     at("the trial is on the meter"); await nav("usage"); await see("Trial credit", "Add a card");
     if (await visible('[data-go="admin"]').count()) throw new Error("a new person sees the Staff console");
     at("signed-in home carries dropped attachment directly into chat");
@@ -335,7 +336,7 @@ const JOURNEYS = [
     at("answer in Telegram"); await demo("phone"); await see("Telegram"); await press("Full refund up to 48 hours", dialog()); await toast("Sent to Deposit and refund rules");
     if (await dialog().getByText("Prorate by days of notice").count()) throw new Error("the question still waits");
   }],
-  ["The bill", "projects", async ({ at, press, toast, see, tap, fill, route, dialog, demo, passkey, project, thread, expect, nav, has, page }) => {
+  ["The bill", "projects", async ({ at, press, toast, see, tap, fill, route, dialog, demo, passkey, project, thread, expect, nav, has, page, reach }) => {
     at("the meter opens Billing"); await tap('.rail-meter, .topbar-meter'); await route("usage"); await see("Billing", "Provider", "Markup", "You pay", "Machines");
     at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("$10");
     at("a thread pauses at the cap"); await project("harbor"); await thread("t1"); await see("Paused at the cap");
@@ -363,6 +364,33 @@ const JOURNEYS = [
     await ana("Billing", "Developer");
     const before = await seat();
     if (before.ana || !before.owner || before.included !== 1500 || before.amount !== 7500) throw new Error("the roster changed paid access");
+    const asAna = async (paid) => {
+      at(paid ? "the paid builder has generation access" : "the new builder waits for payment");
+      await nav("team");
+      await demo("view-as");
+      await demo("view-as");
+      await toast("Viewing as Ana Souza, Developer");
+      const message = paid ? "Your paid seat includes Surplus generation." : "Ask an Owner or Billing member to approve your builder seat.";
+      await see(message);
+      await nav("agents");
+      await see(message);
+      await project("harbor");
+      await thread("root");
+      await see(message);
+      if (await has('[data-go="usage"]')) throw new Error("developer sees billing controls");
+      if (!paid) {
+        await demo("phone");
+        await fill("#phone-input", "Add a calendar");
+        await press("Send", dialog());
+        await toast(message);
+        if (await page.locator("#phone-input").inputValue() !== "Add a calendar") throw new Error("blocked request lost its draft");
+        await fill("#phone-input", "");
+        await page.keyboard.press("Escape");
+      }
+      await demo("view-as");
+      await nav("usage");
+    };
+    await asAna(false);
     await press("Review prorated price");
     await press("Approve $12.50 with passkey");
     await page.keyboard.press("Escape");
@@ -381,11 +409,21 @@ const JOURNEYS = [
     const after = await seat();
     if (JSON.stringify(after) !== JSON.stringify({ ...before, ana: true, amount: 8750, included: 1750 })) throw new Error("the prorated payment changed the wallet, term or wrong seats");
     await see("Currently renewing · 4", "$100.00/mo");
+    await asAna(true);
     await ana("Developer", "Billing");
     await see("Currently renewing · 3", "$75.00/mo");
     await ana("Billing", "Developer");
     if ((await seat()).ana) throw new Error("a returning builder inherited a previous grant");
     await see("Review prorated price");
+    at("generation follows the signed-in workspace and stops when its trial expires");
+    await reach('[data-act="open-dialog"][data-name="orgs"]');
+    await press("Mara Okafor", dialog());
+    await nav("agents");
+    await see("Surplus generation is included in your trial.");
+    await demo("end-trial");
+    await see("A Builder subscription is required to generate apps.");
+    await press("Open billing");
+    await see("Get Builder quote");
   }],
   ["A deal key", "usage", async ({ at, press, toast, see, fill, tap, visible }) => {
     at("open the deal key field"); await press("Have a deal key?"); await fill("#usage-key", "VC-LAUNCH-50"); await press("Apply"); await toast("50%");

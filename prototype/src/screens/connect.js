@@ -81,7 +81,7 @@
       s.ui.newProject = { name: named(s), prompt: said(s), start: "agent", from: "prompt", repo: null, stay: true, device: COMPUTER };
       VC.act("create-project");
       s.ui.connectMade = (s.projects.find((p) => !before.has(p.id)) || {}).id || null;
-      s.ui.connectRefused = !VC.may("build") ? `Your role (${VC.role()}) cannot create projects` : VC.unfunded(s) ? VC.unfundedLine() : VC.stalled(s) ? `${VC.pauseWord(s, { spentCents: 0 })}. Nothing new starts` : "Nothing was made";
+      s.ui.connectRefused = !VC.may("build") ? `Your role (${VC.role()}) cannot create projects` : !VC.canGenerate(s) ? VC.generationMessage(s) : "Nothing was made";
       s.ui.connectStage = s.ui.connectMade ? 3 : 4;
     }
   });

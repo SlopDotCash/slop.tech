@@ -1009,6 +1009,13 @@ Once the first paid term begins, unused trial credit can still fund
 infrastructure until it expires. Trial generation never resumes. Each
 generation must match an active grant for this person's current membership.
 
+Access checks show only the signed-in builder's own coverage for this
+workspace. They reveal no other seats or wallet details. Leaving and
+rejoining requires a new grant. A builder cannot rely on a result from a
+previous membership, another workspace or an expired term. An unavailable
+check can be retried. Sending work still checks eligibility and project
+limits at the time it runs.
+
 No card is asked for: none is on file, the balance is zero and automatic
 top-up is off. It has one builder, the person who made it, and no plan paid
 yet. Its maker always has a verified email, from the door that made their

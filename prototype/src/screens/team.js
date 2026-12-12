@@ -99,6 +99,7 @@
     const people = s.team.filter((m) => !m.pending).length;
     return `<div class="row"><h2 class="grow clip">${esc(s.org.name)}</h2>${owns(s) ? ui.btn("Rename", "open-rename-org", { kind: "ghost", size: "sm", icon: "pencil" }) : ""}</div>
       <div class="row between"><span>${ui.plural(people, "member")}</span>${manages(s) ? ui.btn("Invite", "open-invite", { kind: "primary", icon: "plus" }) : s.org.suspended ? ui.readOnly() : ""}</div>
+      ${ui.generation(s)}
       <section class="card team-members" aria-label="Members">${sorted(s).map((m) => memberRow(s, m)).join("")}</section>
       ${owns(s) ? `<div style="margin-top:1.5rem">${ui.btn("Close organization", "open-delete-org", { kind: "ghost danger", icon: "trash" })}</div>` : ""}`;
   };
@@ -218,7 +219,7 @@
     render: (s) => `<form class="stack loose" data-submit="invite" novalidate>
         <label class="field"><span>Email</span><input class="input" id="team-invite-email" type="email" data-model="ui.invite.email" value="${esc(s.ui.invite.email)}" autocomplete="off"></label>
         <div class="ways team-roles" role="radiogroup" aria-label="Role">${memberRoles(s).map(([r, what]) => `<button type="button" role="radio" class="way" aria-checked="${s.ui.invite.role === r}" data-act="set" data-path="ui.invite.role" data-value="${r}"><span class="way-radio" aria-hidden="true"></span><span class="stack tight"><strong>${r}</strong><span class="small quiet">${esc(what)}</span></span></button>`).join("")}</div>
-        <div class="row end"><span class="num small quiet grow">${!BUILDERS.includes(s.ui.invite.role) ? "Free" : s.billing.trial ? `Free during the trial, then ${seatPrice(s)} a month.` : `${seatPrice(s)} a month after joining. Generation starts after an Owner or Billing member approves the price and Stripe confirms payment.`}</span>${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">${ui.icon("send")}<span>Send invite</span></button></div>
+        <div class="row end"><span class="num small quiet grow">${!BUILDERS.includes(s.ui.invite.role) ? "Free" : VC.generation(s) === "trial" ? `Free during the trial, then ${seatPrice(s)} a month.` : `${seatPrice(s)} a month after joining. Generation starts after an Owner or Billing member approves the price and Stripe confirms payment.`}</span>${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">${ui.icon("send")}<span>Send invite</span></button></div>
       </form>`,
   });
   VC.on("invite", () => {
