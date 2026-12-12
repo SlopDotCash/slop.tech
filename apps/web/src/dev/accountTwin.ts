@@ -322,6 +322,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
       return json({ id: text(response.id) })
     }
     if (path === "/auth/passkey/delete-passkey") {
+      if ((kept.passkeys[who.id] ?? []).length <= 1) return json({ message: "your last passkey stays: only deleting the account removes it" }, 403)
       if (needsAFreshPasskey(who)) return refusedWithoutAPasskey()
       kept.passkeys[who.id] = (kept.passkeys[who.id] ?? []).filter((key) => key.id !== text(isRecord(body) ? body.id : ""))
       save()

@@ -1,5 +1,5 @@
 // spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/builds/index.md, "Story: Wire and tool bindings for builds"
-import { CellStore, Clock, Peers, Progress, Projector, accept, ask, attemptOf, bindTools, defineArea, emit, functionTool, gatewayBase, host, ids, replyOf, s3KeySecrets, s3KeysOf, shownBy } from "@vc/kit"
+import { CellStore, Clock, Peers, Progress, Projector, accept, ask, attemptOf, bindTools, defineArea, emit, endedLog, functionTool, gatewayBase, host, ids, replyOf, s3KeySecrets, s3KeysOf, shownBy } from "@vc/kit"
 import type { Acting, BuildRow, CellRef, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Builds from "../gen/builds.effect.vibe"
@@ -286,7 +286,7 @@ const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Cl
       const build = proof.state.current
       if (at === undefined) return []
       const trace = goalOf(build.number)
-      const row: BuildRow = { kind: "builds", op: "add", entry: `${at.org}/${at.project}/${trace}`, orgId: at.org, projectId: at.project, trace, outcome: build.stage, why: build.why, who: build.who, at: try (try Clock).now }
+      const row: BuildRow = { kind: "builds", op: "add", entry: `${at.org}/${at.project}/${trace}`, orgId: at.org, projectId: at.project, trace, outcome: build.stage, why: build.why, who: build.who, at: try (try Clock).now, ...endedLog(build) }
       try (try Projector).project(row)
       return []
     },

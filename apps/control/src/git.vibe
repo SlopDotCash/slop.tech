@@ -3,7 +3,7 @@ import type { Evidence } from "@vc/kit"
 import { ids, taskBranch } from "@vc/kit"
 import type { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
-import { acting, permits, runTask, teamWorks } from "./edge.auth.vibe"
+import { acting, runTask, teamWorks } from "./edge.auth.vibe"
 import { webHeaders } from "./edge.web.ts"
 import {
   PushTooLarge,
@@ -17,7 +17,6 @@ import {
   executeReadProxy,
   gitRouteOf,
   isPushRoute,
-  mintDirectRepoToken,
   repoName,
   type Allowance,
   type Deferral,
@@ -38,7 +37,6 @@ export {
   defaultShareWindows,
   gitRouteOf,
   isPushRoute,
-  mintDirectRepoToken,
   repoName,
   type Allowance,
   type Deferral,
@@ -214,16 +212,13 @@ export effect function handleGitSmartHttp(
   if (route === undefined) return HttpServerResponse.jsonUnsafe({ error: "unsupported git route" }, { status: 404 })
 
   const pushing = isPushRoute(route)
-  const needed = "Build"
   const mode = pushing ? "write" : "read"
   const who = try Effect.option(acting(evidence, { kind: "project", org, project }, mode, "git"))
   const run = Option.isSome(who) && who.value.principal.kind === "run" ? who.value.principal : undefined
-  if (Option.isNone(who) || !(run !== undefined || permits(who.value, needed, mode))) {
-    return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: needed }, { status: 403 })
-  }
-  if (run !== undefined && !(try teamWorks(org))) return HttpServerResponse.jsonUnsafe({ error: "team_may_not_work" }, { status: 403 })
-  const held = run === undefined || !pushing ? undefined : try runTask(run)
-  if (run !== undefined && pushing && held === undefined) return HttpServerResponse.jsonUnsafe({ error: "this helper's container holds no task" }, { status: 403 })
+  if (run === undefined) return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: "a helper's run token" }, { status: 403 })
+  if (!(try teamWorks(org))) return HttpServerResponse.jsonUnsafe({ error: "team_may_not_work" }, { status: 403 })
+  const held = pushing ? try runTask(run) : undefined
+  if (pushing && held === undefined) return HttpServerResponse.jsonUnsafe({ error: "this helper's container holds no task" }, { status: 403 })
   const ownBranch = held === undefined ? undefined : `refs/heads/${taskBranch(held.goal, held.task)}`
 
   const config = gitSvc.value.config
@@ -251,9 +246,7 @@ export effect function handleGitSmartHttp(
   const outcome = try Effect.result(
     Effect.tryPromise({
       try: () => pushing && !route.advertise
-        ? ownBranch !== undefined
-          ? executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), (ref) => ref === ownBranch)
-          : executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0))
+        ? executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), (ref) => ref === ownBranch)
         : executeReadProxy(config, repo, subject, route, request.method, headers, bytes),
       catch: (cause) => new GitUpstreamError({ cause }),
     }),
@@ -261,29 +254,3 @@ export effect function handleGitSmartHttp(
   if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "git upstream error")
   return HttpServerResponse.fromWeb(cloneWebResponse(outcome.success))
 }
-
-export effect function handleGitRepoToken(
-  request: HttpServerRequest.HttpServerRequest,
-  evidence: Evidence,
-  subject: string,
-): HttpServerResponse.HttpServerResponse!!(Cells) {
-  const gitSvc = try Effect.serviceOption(GitEdge)
-  if (Option.isNone(gitSvc)) return HttpServerResponse.jsonUnsafe({ error: "git edge is not configured" }, { status: 503 })
-  const raw = (request.json catch () => undefined) as Record<string, unknown> | undefined
-  const org = ids.parse("OrgId", raw?.org)
-  const project = ids.parse("ProjectId", raw?.project)
-  if (org === undefined || project === undefined) return HttpServerResponse.jsonUnsafe({ error: "org and project are required" }, { status: 400 })
-  const who = try Effect.option(acting(evidence, { kind: "project", org, project }, "write", "git"))
-  if (Option.isNone(who) || !permits(who.value, "Build", "write")) {
-    return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: "Build" }, { status: 403 })
-  }
-  const outcome = try Effect.result(
-    Effect.tryPromise({
-      try: () => mintDirectRepoToken(gitSvc.value.config, { org, project }, subject),
-      catch: (cause) => new GitUpstreamError({ cause }),
-    }),
-  )
-  if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "failed to mint repo token")
-  return HttpServerResponse.jsonUnsafe(outcome.success, { status: 200 })
-}
-

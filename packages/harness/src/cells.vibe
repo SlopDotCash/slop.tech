@@ -87,7 +87,6 @@ function headersRecord(headers: Headers): Record<string, string> {
 const twinDefaultSecrets: Readonly<Record<string, string>> = {
   STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
   BOAT_WEBHOOK_SECRET: "whsec_boat_twin",
-  ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_twin",
   EMAIL_WEBHOOK_SECRET: "whsec_email_twin",
 }
 

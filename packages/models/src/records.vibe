@@ -44,17 +44,17 @@ export interface ProjectPlace {
   readonly project: string
 }
 
-export interface HelperTask extends ProjectPlace {
+export interface HelperTrace extends ProjectPlace {
   readonly trace: string
-  readonly task: number
 }
 
 export interface HelperRun {
+  readonly task: number
   readonly attempt: number
   readonly run: string
 }
 
-export interface HelperPlace extends HelperTask, HelperRun {}
+export interface HelperPlace extends HelperTrace, HelperRun {}
 
 export type HelperPart = "exec" | "egress"
 
@@ -70,7 +70,7 @@ export service CallRecords {
   removeTraces(place: ProjectPlace): void!Failure
   putHelper(place: HelperPlace, part: HelperPart, text: string): void!Failure
   getHelper(place: HelperPlace, part: HelperPart): (string | undefined)!Failure
-  helperRuns(place: HelperTask): ReadonlyArray<HelperRun>!Failure
+  helperRuns(place: HelperTrace): ReadonlyArray<HelperRun>!Failure
 }
 
 export const callsBucket = "vc-calls"
@@ -140,9 +140,9 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
   const at = (place: AttemptPlace) => objectAt(`${folder(place)}${place.attempt}/record.json`)
   const wholeAt = (place: AttemptPlace, part: Part) => objectAt(`${folder(place)}${place.attempt}/${part}.json`)
   const tracesFolder = (place: ProjectPlace) => `calls/${[place.org, place.project, "traces"].map(encodeURIComponent).join("/")}/`
-  const helperFolder = (place: HelperTask) => `${tracesFolder(place)}${[place.trace, `task-${place.task}`].map(encodeURIComponent).join("/")}/`
+  const traceFolder = (place: HelperTrace) => `${tracesFolder(place)}${encodeURIComponent(place.trace)}/`
   const helperAt = (place: HelperPlace, part: HelperPart) =>
-    objectAt(`${helperFolder(place)}${place.attempt}/${place.run}/${part}.json`)
+    objectAt(`${traceFolder(place)}task-${place.task}/${place.attempt}/${place.run}/${part}.json`)
   effect function erased(key: string) {
     const response = try sent("DELETE", objectAt(key))
     if (response.status >= 300 && response.status !== 404) throw failed(response.status)
@@ -202,13 +202,13 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
       return response.text catch effect () => { throw { retryable: true } }
     },
     helperRuns: (place) => effect {
-      const prefix = helperFolder(place)
+      const prefix = traceFolder(place)
       const objects = new Set((try listed(prefix)).keys.map((key) => key.slice(prefix.length)))
       const runs = [...objects].flatMap((name) => {
-        const found = /^(\d+)\/([^/]+)\/exec\.json$/.exec(name)
-        return found === null || !objects.has(`${found[1]}/${found[2]}/egress.json`) ? [] : [{ attempt: Number(found[1]), run: found[2] ?? "" }]
+        const found = /^task-(\d+)\/(\d+)\/([^/]+)\/exec\.json$/.exec(name)
+        return found === null || !objects.has(`task-${found[1]}/${found[2]}/${found[3]}/egress.json`) ? [] : [{ task: Number(found[1]), attempt: Number(found[2]), run: found[3] ?? "" }]
       })
-      return runs.sort((a, b) => a.attempt - b.attempt)
+      return runs.sort((a, b) => a.task - b.task || a.attempt - b.attempt)
     },
     remove: (place) => erasedUnder(folder(place)),
     removeTraces: (place) => erasedUnder(tracesFolder(place)),

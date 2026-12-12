@@ -687,6 +687,8 @@ pure val eval_witness_sometimesAPaidOrder = (
 > their recorded calls cost, lowest margin first, so that I see a plan that
 > loses money before it grows.
 
+Why: [PRD, Staff](../product/prd.md#staff).
+
 ### Staff see each person's plan revenue against their calls' cost, lowest margin first
 
 Revenue is the price of the plan the person paid for that month. Cost is

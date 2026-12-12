@@ -39,7 +39,11 @@ const wait = { timeout: 4000 }
 
 const bytes = () => new Uint8Array([1, 2, 3]).buffer
 
-const makePasskey = () => Promise.resolve({ id: "pk_1", rawId: bytes(), type: "public-key", response: { clientDataJSON: bytes(), attestationObject: bytes(), getTransports: () => ["internal"] } } as unknown as Credential)
+let made = 0
+const makePasskey = () => {
+  made += 1
+  return Promise.resolve({ id: `pk_${made}`, rawId: bytes(), type: "public-key", response: { clientDataJSON: bytes(), attestationObject: bytes(), getTransports: () => ["internal"] } } as unknown as Credential)
+}
 
 let presented = "pk_1"
 
@@ -384,18 +388,22 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   assert.deepStrictEqual([copy.person, copy.projects.map((p) => p.design.doc.stories.map((story) => story.title))], ["mara@example.com", [["Join"]]])
   await click("button", "Add a passkey")
   await shows("Passkey added. You can sign in with it on this device")
+  assert.isNull(document.querySelector('button[aria-label^="Remove the passkey"]'))
   twin.passkey("ada@example.com", "pk_ada")
   presented = "pk_ada"
-  await click("button", "Remove the passkey")
+  await click("button", "Add a passkey")
   await shows("That passkey belongs to another account, so nothing changed and this device is signed out.")
   await find("button", "Email me a link")
   presented = "pk_1"
   await settings()
   await enter(twin, "mara@example.com")
   const mine = open(twin, "/settings")
-  await click("button", "Remove the passkey")
-  await shows("Passkey removed")
+  await click("button", "Add a passkey")
+  await shows("Passkey added. You can sign in with it on this device")
+  await click("button", "Remove")
+  await shows("Passkey removed. It can no longer sign in")
   await find("button", "Add a passkey")
+  assert.isNull(document.querySelector('button[aria-label^="Remove the passkey"]'))
   twin.staffRead("mara@example.com", "openedRecord", "To answer your question about a build", 205)
   await shows("To answer your question about a build")
   await vi.waitFor(() => assert.lengthOf([...document.querySelectorAll('ul[aria-label="Who has opened your records"] li')].filter((li) => li.textContent?.startsWith("slop.tech support opened a record of yours,")), 205), wait)
@@ -1287,6 +1295,9 @@ it(`Answer a support question as staff (spec/web/index.md, "Story: Look after sl
   await shows("The app did not build")
   await vi.waitFor(() => assert.include(document.querySelector('table[aria-label="Failed builds"]')?.textContent ?? "", "A small shop that sells house"), wait)
   assert.notInclude(document.querySelector('table[aria-label="Failed builds"]')?.textContent ?? "", "prj_")
+  assert.include(document.querySelector('table[aria-label="Failed builds"] thead')?.textContent ?? "", "Stopped at")
+  const stoppedAt = document.querySelector('table[aria-label="Failed builds"] tbody tr td:last-child')?.textContent ?? ""
+  assert.notStrictEqual(stoppedAt, "")
   await click("a", "build-1")
   await lands("/staff/record")
   await shows("Why are you opening this?")
@@ -1297,6 +1308,9 @@ it(`Answer a support question as staff (spec/web/index.md, "Story: Look after sl
   assert.isTrue((await find<HTMLButtonElement>("button", "Open the records")).disabled)
   await type("#staff-reason", "Dana asked why her build failed")
   await click("button", "Open the records")
+  await vi.waitFor(() => assert.include(document.querySelector('section[aria-label="Log"]')?.textContent ?? "", `1. ${stoppedAt}`), wait)
+  await click("button", "Open the helpers' logs")
+  await shows("No helper kept a log for this build.")
   await click("button", "Open call-1")
   await shows("Plan the build")
   await click("a", "The project")

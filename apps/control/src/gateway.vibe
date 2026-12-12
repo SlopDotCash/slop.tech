@@ -50,14 +50,11 @@ function proxiedFor(evidence: RunEvidence, call: string, trace: string, whose: s
   }
 }
 
-effect function whoseFor(evidence: RunEvidence) {
-  const helper = `run:${evidence.org}/${evidence.project}/${evidence.container}`
-  const held = try runTask(evidence)
-  if (held === undefined) return helper
+effect function whoseFor(evidence: RunEvidence, goal: string) {
   const cell: CellRef = { kind: "project", org: evidence.org, project: evidence.project }
   const frame = try (try Cells).read(cell, "builds", buildsKey, platformActing(cell, "builds", buildsKey, evidence.org))
   const state = buildsMachine.decodeState(frame?.state) catch () => buildsMachine.initial
-  return goalOf(state.current.number) === held.goal && state.current.who !== "" ? state.current.who : helper
+  return goalOf(state.current.number) === goal && state.current.who !== "" ? state.current.who : `run:${evidence.org}/${evidence.project}/${evidence.container}`
 }
 
 effect function command(proxied: Proxied, tool: string, input: Record<string, unknown>, at: number) {
@@ -117,15 +114,17 @@ export effect function proxyCompletion(request: Request) {
   if (body === undefined) return gatewayError(400, "invalid_request", "The body is a chat completion request.")
   const size = sizeNamed(body.model)
   if (size === undefined) return gatewayError(400, "size_required", "Name a size as the model: Tiny, Small, Medium or Large.")
-  const asked = request.headers["x-slop-call"]
-  const named = request.headers["x-slop-trace"] ?? evidence.lease
-  const call = asked === undefined ? ids.make("Call") : ids.parse("Call", asked)
-  const trace = tracePattern.test(named) ? named : undefined
-  if (call === undefined || trace === undefined) return gatewayError(400, "invalid_request", "x-slop-call is a call id and x-slop-trace a trace id.")
   const inputs = try Effect.serviceOption(ProviderInputs)
   const key = Option.isNone(inputs) ? "" : inputs.value.secrets.GATEWAY_BUILD_KEY ?? ""
   if (Option.isNone(inputs) || key === "" || callsStoreOf(inputs.value.secrets, inputs.value.endpoints) === undefined) return gatewayError(503, "gateway_unconfigured", "The gateway is not configured.")
-  const proxied = proxiedFor(evidence, call, trace, try whoseFor(evidence))
+  const held = try runTask(evidence)
+  if (held === undefined) return gatewayError(403, "no_task", "This helper's container holds no task.")
+  const asked = request.headers["x-slop-call"]
+  const named = request.headers["x-slop-trace"] ?? held.goal
+  const call = asked === undefined ? ids.make("Call") : ids.parse("Call", asked)
+  const trace = tracePattern.test(named) ? named : undefined
+  if (call === undefined || trace === undefined) return gatewayError(400, "invalid_request", "x-slop-call is a call id and x-slop-trace a trace id.")
+  const proxied = proxiedFor(evidence, call, trace, try whoseFor(evidence, held.goal))
   const sent = gatewayBody(modelOf(size), body)
   const opened = try command(proxied, "models_open", { size, whose: proxied.whose, trace, request: sent }, try (try Clock).now)
   if (opened === undefined) return try refusal(proxied, size)
@@ -199,6 +198,35 @@ export effect function readCall(request: Request, raw: string) {
   const state = modelsMachine.decodeState(frame?.state) catch () => modelsMachine.initial
   const stored = try storedCall(inputs.value.secrets, inputs.value.endpoints, { org, project, call })
   return json({ call, org, project, state: frame?.state, attempts: state.attempts, attempt: stored.attempt, record: stored.record, whole: stored.whole })
+}
+
+export effect function readTrace(request: Request, trace: string) {
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence === undefined || evidence.kind !== "access") return json({ error: "only staff read a build's logs" }, 403)
+  const url = new URL(request.url, "http://control")
+  const org = ids.parse("OrgId", url.searchParams.get("org") ?? "")
+  const project = ids.parse("ProjectId", url.searchParams.get("project") ?? "")
+  if (org === undefined || project === undefined || trace === "") return json({ error: "name the trace's org and project" }, 400)
+  const reason = evidence.opening === undefined ? (url.searchParams.get("reason") ?? "").trim() : undefined
+  if (reason !== undefined && (!mayReadRecord("Staff", reason) || reason.length > 500)) return json({ error: "name the reason for reading this record (reason, up to 500 characters)" }, 400)
+  const cell: CellRef = { kind: "project", org, project }
+  const who = try Effect.option(acting(evidence, cell, "read", "models", false, reason))
+  if (Option.isNone(who)) return json({ error: "only staff read a build's logs" }, 403)
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  if (Option.isNone(inputs) || callsStoreOf(inputs.value.secrets, inputs.value.endpoints) === undefined) return json({ error: "records are not configured" }, 503)
+  provide makeCallRecords(inputs.value.secrets, inputs.value.endpoints) {
+    const records = try CallRecords
+    const place = { org, project, trace }
+    const read = effect {
+      const runs = try records.helperRuns(place)
+      return try Effect.forEach(runs, (run) => effect {
+        const exec = (try records.getHelper({ ...place, ...run }, "exec")) ?? "[]"
+        const egress = (try records.getHelper({ ...place, ...run }, "egress")) ?? "[]"
+        return { ...run, exec: Effect.try(() => JSON.parse(exec) as unknown) catch () => [], egress: Effect.try(() => JSON.parse(egress) as unknown) catch () => [] }
+      })
+    } catch () => undefined
+    return read === undefined ? json({ error: "the logs could not be read; try again" }, 503) : json({ trace, org, project, runs: read })
+  }
 }
 
 const HelperLog = Schema.Struct({

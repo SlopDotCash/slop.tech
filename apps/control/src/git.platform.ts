@@ -63,8 +63,6 @@ const commandLine = /^([0-9a-f]{40}) ([0-9a-f]{40}) (\S+)$/;
 const reportCapabilities: ReadonlySet<string> = new Set(["report-status", "report-status-v2"]);
 const edgeTokenTtl = 300;
 const edgeTokenMarginMs = 60_000;
-const directTokenTtl = 600;
-const directTokenLeftMs = 300_000;
 const gitServices: ReadonlyArray<GitService> = ["git-upload-pack", "git-receive-pack"];
 
 const spentText: Readonly<Record<Allowance, string>> = {
@@ -115,7 +113,6 @@ interface RepoToken {
 
 const remotesCache = new Map<string, string>();
 const edgeTokensCache = new Map<string, RepoToken>();
-const directTokensCache = new Map<string, Map<string, RepoToken>>();
 
 /** @throws {never} */
 export function gitRouteOf(method: string, url: URL, rest: string): GitRoute | undefined {
@@ -186,7 +183,6 @@ function repoEndpoint(config: GitEdgeConfig, repo: RepoRef): string {
 function forgetRepo(config: GitEdgeConfig, repo: RepoRef) {
   const url = repoEndpoint(config, repo);
   remotesCache.delete(url);
-  directTokensCache.delete(url);
   edgeTokensCache.delete(`${url} read`);
   edgeTokensCache.delete(`${url} write`);
 }
@@ -256,21 +252,6 @@ async function edgeUpstreamOf(config: GitEdgeConfig, repo: RepoRef, subject: str
 }
 
 /** @throws {Error} */
-export async function mintDirectRepoToken(config: GitEdgeConfig, repo: RepoRef, holder: string) {
-  const now = await Effect.runPromise(config.clock.now);
-  const remote = await remoteOf(config, repo, holder);
-  const endpoint = repoEndpoint(config, repo);
-  const holders = directTokensCache.get(endpoint) ?? new Map<string, RepoToken>();
-  const held = holders.get(holder);
-  const token = held !== undefined && Date.parse(held.expiresAt) - now > directTokenLeftMs
-    ? held
-    : await mintUpstreamToken(config, repo, holder, "write", directTokenTtl);
-  holders.set(holder, token);
-  directTokensCache.set(endpoint, holders);
-  return { remote, token: token.plaintext, expiresAt: token.expiresAt };
-}
-
-/** @throws {Error} */
 export async function executePushProxy(
   config: GitEdgeConfig,
   repo: RepoRef,
@@ -278,7 +259,7 @@ export async function executePushProxy(
   route: GitRoute,
   headers: Headers,
   bodyBytes: Uint8Array,
-  mayUpdate: (ref: string) => boolean = () => true,
+  mayUpdate: (ref: string) => boolean,
 ): Promise<Response> {
   const limit = config.pushBodyLimit ?? defaultPushBodyLimit;
   if (bodyBytes.byteLength > limit) {

@@ -321,100 +321,42 @@ async function runHealth(baseUrl: string, token: string | undefined): Promise<Co
   };
 }
 
-async function runList(baseUrl: string, token: string | undefined, sqlitePath: string | undefined, cellFilter: string | undefined): Promise<CommandResult> {
-  if (sqlitePath !== undefined) {
-    const files = discoverSqliteFiles(sqlitePath);
-    if (files.length === 0) {
-      return { ok: false, message: `No SQLite cell files found at "${sqlitePath}".`, exitCode: 1 };
-    }
-    const summaries = files
-      .map(readSqliteSummary)
-      .filter((item) => cellFilter === undefined || item.cell === cellFilter || item.cell.includes(cellFilter));
-    const lines = [
-      `sqlite cells (${String(summaries.length)})`,
-      ...summaries.map(
-        (s) => `  ${s.cell}  machines:${String(s.machines)}  log:${String(s.logCount)}  outbox:${String(s.outboxPending)}  leases:${String(s.activeLeases)}`,
-      ),
-    ];
-    return { ok: true, data: { mode: "sqlite", path: sqlitePath, cells: summaries }, lines };
+function runList(sqlitePath: string | undefined, cellFilter: string | undefined): CommandResult {
+  if (sqlitePath === undefined) return { ok: false, message: "List reads cells' own SQLite files: pass --sqlite <path>.", exitCode: 2 };
+  const files = discoverSqliteFiles(sqlitePath);
+  if (files.length === 0) {
+    return { ok: false, message: `No SQLite cell files found at "${sqlitePath}".`, exitCode: 1 };
   }
-
-  const query = cellFilter !== undefined ? `?cell=${encodeURIComponent(cellFilter)}` : "";
-  const response = await requestJson(`${baseUrl}/api/v1/lists/cells${query}`, { token });
-  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) {
-    return { ok: false, message: formatErrorMessage(response.res.status, response.res.json, "Failed to list cells"), exitCode: 1, data: response.res.json };
-  }
-  const body = asRecord(response.res.json);
-  const rawCells = Array.isArray(body?.cells)
-    ? body.cells
-    : Array.isArray(body?.items)
-      ? body.items
-      : Array.isArray(response.res.json)
-        ? response.res.json
-        : [];
+  const summaries = files
+    .map(readSqliteSummary)
+    .filter((item) => cellFilter === undefined || item.cell === cellFilter || item.cell.includes(cellFilter));
   const lines = [
-    `cells (${String(rawCells.length)}) at ${baseUrl}`,
-    ...rawCells.map((entry) => {
-      const item = asRecord(entry);
-      const name = textOf(item?.cell ?? item?.name ?? item?.id, "unknown");
-      const machines = item?.machines !== undefined ? `  machines:${textOf(item.machines)}` : "";
-      const outbox = item?.outboxPending !== undefined ? `  outbox:${textOf(item.outboxPending)}` : "";
-      const status = typeof item?.status === "string" ? `  ${item.status}` : "";
-      return `  ${name}${status}${machines}${outbox}`;
-    }),
+    `sqlite cells (${String(summaries.length)})`,
+    ...summaries.map(
+      (s) => `  ${s.cell}  machines:${String(s.machines)}  log:${String(s.logCount)}  outbox:${String(s.outboxPending)}  leases:${String(s.activeLeases)}`,
+    ),
   ];
-  return { ok: true, data: { mode: "http", url: baseUrl, cells: rawCells }, lines };
+  return { ok: true, data: { mode: "sqlite", path: sqlitePath, cells: summaries }, lines };
 }
 
-async function runInspect(
-  baseUrl: string,
-  token: string | undefined,
-  sqlitePath: string | undefined,
-  cell: string | undefined,
-  area: string | undefined,
-): Promise<CommandResult> {
-  if (sqlitePath !== undefined) {
-    const files = discoverSqliteFiles(sqlitePath);
-    const firstFile = files[0];
-    if (firstFile === undefined) return { ok: false, message: `No SQLite cell file found at "${sqlitePath}".`, exitCode: 1 };
-    const matched = cell === undefined
-      ? firstFile
-      : (files.find((file) => readSqliteSummary(file).cell === cell) ?? firstFile);
-    const inspected = inspectSqliteCell(matched, area);
-    const machines = (inspected.machines as readonly Record<string, unknown>[]) ?? [];
-    const outbox = (inspected.outbox as readonly unknown[]) ?? [];
-    const leases = (inspected.leases as readonly unknown[]) ?? [];
-    const lines = [
-      `cell ${textOf(inspected.cell)} (sqlite: ${matched})`,
-      `  machines:${String(machines.length)}  outbox:${String(outbox.length)}  inbox:${textOf(inspected.inboxCount, "0")}  leases:${String(leases.length)}`,
-      ...machines.map((m) => `  - ${textOf(m.area, "?")}/${textOf(m.key, "?")}  seq:${textOf(m.seq, "0")}`),
-    ];
-    return { ok: true, data: inspected, lines };
-  }
-
-  if (cell === undefined || cell.trim() === "") {
-    return { ok: false, message: "Inspect requires a cell name via positional argument or --cell <name>.", exitCode: 2 };
-  }
-  const params = new URLSearchParams({ cell });
-  if (area !== undefined) params.set("area", area);
-  const response = await requestJson(`${baseUrl}/api/v1/lists/cells?${params.toString()}`, { token });
-  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) {
-    return { ok: false, message: formatErrorMessage(response.res.status, response.res.json, `Failed to inspect cell ${cell}`), exitCode: 1, data: response.res.json };
-  }
-  const body = asRecord(response.res.json);
-  const machines = Array.isArray(body?.machines) ? body.machines : [];
-  const outbox = Array.isArray(body?.outbox) ? body.outbox : [];
+function runInspect(sqlitePath: string | undefined, cell: string | undefined, area: string | undefined): CommandResult {
+  if (sqlitePath === undefined) return { ok: false, message: "Inspect reads a cell's own SQLite file: pass --sqlite <path>.", exitCode: 2 };
+  const files = discoverSqliteFiles(sqlitePath);
+  const firstFile = files[0];
+  if (firstFile === undefined) return { ok: false, message: `No SQLite cell file found at "${sqlitePath}".`, exitCode: 1 };
+  const matched = cell === undefined
+    ? firstFile
+    : (files.find((file) => readSqliteSummary(file).cell === cell) ?? firstFile);
+  const inspected = inspectSqliteCell(matched, area);
+  const machines = (inspected.machines as readonly Record<string, unknown>[]) ?? [];
+  const outbox = (inspected.outbox as readonly unknown[]) ?? [];
+  const leases = (inspected.leases as readonly unknown[]) ?? [];
   const lines = [
-    `cell ${cell} at ${baseUrl}`,
-    `  machines:${String(machines.length)}  outbox:${String(outbox.length)}`,
-    ...machines.map((entry) => {
-      const m = asRecord(entry);
-      return `  - ${textOf(m?.area, "?")}/${textOf(m?.key, "?")}  seq:${textOf(m?.seq, "0")}`;
-    }),
+    `cell ${textOf(inspected.cell)} (sqlite: ${matched})`,
+    `  machines:${String(machines.length)}  outbox:${String(outbox.length)}  inbox:${textOf(inspected.inboxCount, "0")}  leases:${String(leases.length)}`,
+    ...machines.map((m) => `  - ${textOf(m.area, "?")}/${textOf(m.key, "?")}  seq:${textOf(m.seq, "0")}`),
   ];
-  return { ok: true, data: { mode: "http", url: baseUrl, cell, ...(body ?? { result: response.res.json }) }, lines };
+  return { ok: true, data: inspected, lines };
 }
 
 function runReplay(
@@ -451,12 +393,12 @@ function runReplay(
 export const cellsCommand = defineCommand({
   name: "cells",
   summary: "Inspect, list, replay, and health-check Durable Object cells",
-  usage: "pnpm cli cells [health|list|inspect|replay] [cell] [--url <url>] [--token <token>] [--cell <name>] [--sqlite <path>] [--area <name>] [--from-seq <n>] [--json]",
+  usage: "pnpm cli cells [health [--url <url>] [--token <token>]|list --sqlite <path>|inspect [cell] --sqlite <path>|replay [cell] --sqlite <path>] [--cell <name>] [--area <name>] [--from-seq <n>] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
     token: { kind: "string", short: "t", description: "Bearer token for Control API (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
     cell: { kind: "string", short: "c", description: "Target cell name (e.g. org:org_..., project:org_.../prj_..., platform)" },
-    sqlite: { kind: "string", short: "s", description: "Local SQLite cell database file or directory for offline inspect/replay" },
+    sqlite: { kind: "string", short: "s", description: "Local SQLite cell database file or directory to list, inspect or replay" },
     area: { kind: "string", short: "a", description: "Optional area filter for inspect or replay" },
     "from-seq": { kind: "string", description: "Starting log sequence number for replay" },
   },
@@ -471,8 +413,8 @@ export const cellsCommand = defineCommand({
     const targetCell = flags.cell ?? second;
 
     if (action === "health") return runHealth(baseUrl, token);
-    if (action === "list") return runList(baseUrl, token, flags.sqlite, flags.cell);
-    if (action === "inspect") return runInspect(baseUrl, token, flags.sqlite, targetCell, flags.area);
+    if (action === "list") return runList(flags.sqlite, flags.cell);
+    if (action === "inspect") return runInspect(flags.sqlite, targetCell, flags.area);
     if (action === "replay") return runReplay(flags.sqlite, targetCell, flags.area, flags["from-seq"]);
 
     return {

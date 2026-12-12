@@ -4,7 +4,7 @@ import { ids, isAppName, type OrgId, ownerOfSpace, type PersonId, type ProjectId
 import type { Effect } from "effect"
 import { type FormEvent, type ReactNode, useState } from "react"
 import { type Plan, weightOf } from "../../../gen/billing__prices.ts"
-import type { Stage, Why } from "../../../gen/builds.ts"
+import type { Stage, StepState, Why } from "../../../gen/builds.ts"
 import type { Phase } from "../../../gen/chat.ts"
 import { type AccountAct, accountAct, domainSaid, hostedAct, linkAct, type MarginTone, type PartAct, recordOpens, type ReserveSaid, reserveSaid, sendsOf, toneOf } from "../../../gen/web.effect.vibe"
 import { type Audience, shareOf } from "../../../gen/review.ts"
@@ -17,7 +17,7 @@ import { attempt } from "../../run.ts"
 import type { AppRuntime, AppServices } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
-import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, reportsOf, reserveName, sendOf, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
+import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HelperLog, helperLogsOf, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, reportsOf, reserveName, sendOf, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
 import { Refused } from "../../transport.vibe"
 import { priceText } from "../account/words.ts"
 import { domainWords, usesSaid } from "../project/words.ts"
@@ -53,6 +53,17 @@ const stageSaid: Readonly<Record<Stage, readonly [string, "neutral" | "info" | "
   Stopped: ["Stopped", "neutral"],
   Refused: ["Did not start", "neutral"],
 }
+
+const stepSaid: Readonly<Record<StepState, readonly [string, "neutral" | "info" | "success" | "danger"]>> = {
+  Waiting: ["Not started", "neutral"],
+  Working: ["Working", "info"],
+  Repairing: ["Being tidied up", "info"],
+  Done: ["Done", "success"],
+}
+
+const stoppedAt = (row: BuildRow) => (row.outcome === "Failed" ? (row.log.find((step) => step.state !== "Done")?.title ?? "") : "")
+
+const lineOf = (frame: HelperLog["exec"][number]) => (frame.type === "start" ? `$ ${(frame.cmd ?? []).join(" ")}` : frame.type === "exit" ? `exited with ${frame.exitCode ?? "no code"}` : (frame.data ?? ""))
 
 const whySaid: Readonly<Record<Why, string>> = {
   NoReason: "",
@@ -145,10 +156,11 @@ const usedSaid = (turn: { readonly phase: Phase; readonly modelSize: Parameters<
 
 function Builds({ rows, opening, label, empty, inProject = false }: { readonly rows: ReadonlyArray<BuildRow>; readonly opening: string; readonly label: string; readonly empty: string; readonly inProject?: boolean }) {
   if (rows.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>
+  const stops = rows.some((row) => stoppedAt(row) !== "")
   return (
     <>
       <Table aria-label={label}>
-        <TableHeader><TableRow><TableHead>When</TableHead>{inProject ? null : <TableHead>Project</TableHead>}<TableHead>Build</TableHead><TableHead>Whose</TableHead><TableHead>Outcome</TableHead><TableHead>Why</TableHead></TableRow></TableHeader>
+        <TableHeader><TableRow><TableHead>When</TableHead>{inProject ? null : <TableHead>Project</TableHead>}<TableHead>Build</TableHead><TableHead>Whose</TableHead><TableHead>Outcome</TableHead><TableHead>Why</TableHead>{stops ? <TableHead>Stopped at</TableHead> : null}</TableRow></TableHeader>
         <TableBody>
           {rows.map((row) => {
             const [word, tone] = stageSaid[row.outcome]
@@ -160,6 +172,7 @@ function Builds({ rows, opening, label, empty, inProject = false }: { readonly r
                 <TableCell>{row.whoName || "Someone"}</TableCell>
                 <TableCell><Badge variant={tone}>{word}</Badge></TableCell>
                 <TableCell>{whyOf(row.why)}</TableCell>
+                {stops ? <TableCell>{stoppedAt(row)}</TableCell> : null}
               </TableRow>
             )
           })}
@@ -612,6 +625,43 @@ function CallRecordOf({ runtime, row }: { readonly runtime: AppRuntime; readonly
   )
 }
 
+function BuildLog({ runtime, row }: { readonly runtime: AppRuntime; readonly row: BuildRow }) {
+  const { toast } = useToast()
+  const [runs, setRuns] = useState<ReadonlyArray<HelperLog> | undefined>(undefined)
+  const open = async () => {
+    const outcome = await attempt(runtime, helperLogsOf(row.trace, row.org, row.project))
+    if (outcome.kind === "failed") return toast({ id: "staff", title: outcome.error?.reason ?? "Those logs did not load. Try again.", variant: "danger" })
+    setRuns(outcome.value)
+  }
+  return (
+    <section aria-label="Log" className="flex flex-col gap-2">
+      <h3 className="text-sm font-medium">Log</h3>
+      {row.log.length === 0 ? <p className="text-sm text-muted-foreground">No steps were planned.</p> : (
+        <ol className="flex flex-col gap-1 text-sm">
+          {row.log.map((step) => (
+            <li key={step.task} className="flex flex-wrap items-center gap-2">
+              <span>{`${step.task + 1}. ${step.title}`}</span>
+              <Badge variant={stepSaid[step.state][1]}>{stepSaid[step.state][0]}</Badge>
+            </li>
+          ))}
+        </ol>
+      )}
+      {row.failing === "" ? null : <p className="text-sm">{`Last failing check: ${row.failing}`}</p>}
+      {runs === undefined ? <Button size="sm" variant="outline" className="self-start" onClick={() => void open()}>Open the helpers' logs</Button> : runs.length === 0 ? <p className="text-sm text-muted-foreground">No helper kept a log for this build.</p> : runs.map((run) => {
+        const said = `Step ${run.task + 1}, try ${run.attempt + 1}`
+        const refused = run.egress.filter((reached) => !reached.allowed).map((reached) => reached.host)
+        return (
+          <div key={`${run.task}/${run.attempt}/${run.run}`} className="flex flex-col gap-1">
+            <p className="text-sm font-medium">{said}</p>
+            <CodeBlock code={run.exec.map(lineOf).join("\n") || "Nothing was run."} wrap aria-label={`What the helper ran in ${said.toLowerCase()}`} />
+            <p className="text-xs text-muted-foreground">{refused.length === 0 ? `Reached ${run.egress.length} addresses, none refused.` : `Refused: ${refused.join(", ")}.`}</p>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
 function Records({ runtime, trace, org, project, opening }: { readonly runtime: AppRuntime; readonly trace: string; readonly org: string; readonly project: string; readonly opening: string }) {
   const o = ids.parse("OrgId", org)
   const p = ids.parse("ProjectId", project)
@@ -662,6 +712,7 @@ function RecordsOf({ runtime, trace, org, project, opening }: { readonly runtime
           <span>{`${when(ended.at)}${ended.whoName === "" ? "" : `, by ${ended.whoName}`}${whyOf(ended.why) === "" ? "" : `: ${whyOf(ended.why)}`}`}</span>
         </p>
       )}
+      {ended === undefined ? null : <BuildLog runtime={runtime} row={ended} />}
       {calls.kind === "failed" ? <Unloaded why={calls.error} retry={calls.retry} subject="The records" /> : calls.kind === "waiting" ? <Waiting /> : calls.value.length === 0 ? <p className="text-muted-foreground">No calls for that trace.</p> : (
         <ul aria-label="Calls" className="flex flex-col divide-y divide-border">
           {calls.value.map((row) => <CallRecordOf key={`${row.org}/${row.project}/${row.call}`} runtime={runtime} row={row} />)}

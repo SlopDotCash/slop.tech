@@ -32,10 +32,12 @@ entry in the record. A deleted account is never signed in to again: a
 sign-in by Google, Apple or an emailed link whose identity belonged to a
 deleted account makes a new, empty account, which the model counts as
 another person. Only a person whose account is made is in a space, holds a
-passkey, a signed-in device or the Advanced switch.
+passkey, a signed-in device or the Advanced switch. A person acts only from
+a device they are signed in on, so what they may do turns on their account
+being made and not deleted, never on how many devices hold a sign-in.
 
 ```quint
-pure def signedIn(o: Org): bool = o.hasAccount and not(o.accountDeleted) and o.devices > 0
+pure def holdsAccount(o: Org): bool = o.hasAccount and not(o.accountDeleted)
 
 pure def canSignIn(o: Org, door: Door): bool = not(o.accountDeleted) and (door == Passkey implies o.passkeys > 0)
 pure def signIn(o: Org, door: Door): Org = { ...o, hasAccount: true, devices: o.devices + 1 }
@@ -128,7 +130,7 @@ account. Adding a passkey changes nothing else and adds no entry to the
 record. A deleted account adds none.
 
 ```quint
-pure def canAddPasskey(o: Org): bool = signedIn(o)
+pure def canAddPasskey(o: Org): bool = holdsAccount(o)
 pure def addPasskey(o: Org): Org = { ...o, passkeys: o.passkeys + 1 }
 
 pure def stepAddingAPasskeyChangesNothingElse(before: Org, via: str, after: Org): bool =
@@ -147,7 +149,7 @@ nothing else and adds no entry to the record, and the passkeys that remain
 still sign in. Only deleting the account takes away the last passkey.
 
 ```quint
-pure def canRemovePasskey(o: Org): bool = signedIn(o) and o.passkeys > 1
+pure def canRemovePasskey(o: Org): bool = holdsAccount(o) and o.passkeys > 1
 pure def removePasskey(o: Org): Org = { ...o, passkeys: o.passkeys - 1 }
 
 pure def stepRemovingAPasskeyChangesNothingElse(before: Org, via: str, after: Org): bool =
@@ -169,7 +171,7 @@ Switching it changes nothing else and adds no entry to the record.
 ```quint
 pure val onValues = Set(true, false)
 
-pure def canSetAdvanced(o: Org, on: bool): bool = signedIn(o)
+pure def canSetAdvanced(o: Org, on: bool): bool = holdsAccount(o)
 pure def setAdvanced(o: Org, on: bool): Org = { ...o, advanced: on }
 
 pure def stepTheAdvancedSwitchChangesNothingElse(before: Org, via: str, after: Org): bool =
@@ -370,9 +372,9 @@ pure def invite(o: Org, forMe: bool, by: Role): Org =
 
 pure def canAcceptInvite(o: Org, by: Role): bool =
   by == Invited and o.watched == Invited and o.inviteForMe and o.space == Team and o.owners > 0 and
-  o.phase == Active and o.inviteDays < inviteLifeDays and signedIn(o)
+  o.phase == Active and o.inviteDays < inviteLifeDays and not(o.accountDeleted)
 pure def acceptInvite(o: Org, by: Role): Org =
-  { ...o, watched: Member, members: o.members + 1, inviteDays: 0, inviteForMe: false, recorded: o.recorded + 1 }
+  { ...o, watched: Member, members: o.members + 1, inviteDays: 0, inviteForMe: false, recorded: o.recorded + 1, hasAccount: true }
 
 pure def stepOnlyTheInvitedAddressJoins(before: Org, via: str, after: Org): bool =
   via == "acceptInvite" implies before.inviteForMe
@@ -781,7 +783,8 @@ where I am neither there is nothing to leave. My own space closes, so its
 projects are deleted with their versions, conversations and records
 ([Projects](../projects/)) and their published apps stop; my plan is
 cancelled ([Billing](../billing/)); a domain I bought stays mine to
-transfer. Every device I am signed in on is signed out, my passkeys and my
+transfer: it stops renewing and its transfer code is emailed to me
+([Domains](../hosting/domains.md#when-its-buyer-deletes-their-account-a-bought-domain-stops-renewing-and-its-transfer-code-is-emailed-to-them)). Every device I am signed in on is signed out, my passkeys and my
 Advanced switch go, and an emailed link I asked for stops working. A deleted
 account stays deleted: it is in no space and holds no invite, passkey or
 signed-in device again, and a later sign-in by the same Google, Apple or
@@ -823,7 +826,7 @@ owner is named or nobody else is left in the team.
 
 ```quint
 pure def canDeleteAccount(o: Org): bool =
-  not(o.accountDeleted) and (signedIn(o) or o.space == Team) and not(lastOwnerOfOthers(o))
+  not(o.accountDeleted) and (holdsAccount(o) or o.space == Team) and not(lastOwnerOfOthers(o))
 
 pure def stepTheLastOwnerKeepsTheirAccount(before: Org, via: str, after: Org): bool =
   via == "deleteAccount" implies not(lastOwnerOfOthers(before))
@@ -945,6 +948,8 @@ pure val eval_witness_sometimesSuspended = (("makeSpace", Own, "", Outsider), ("
 > question, so that I can help without changing anything, and the person
 > sees that I looked.
 
+Why: [PRD, Staff](../product/prd.md#staff).
+
 ### Staff open a space only in a read-only support view, and every opening is recorded
 
 The view is a person, with their plan, calls used, projects, builds and
@@ -1025,6 +1030,11 @@ pure val emitIdentityClosedBilling: W::Wire = {
   name: "identityClosedBilling", side: W::Emit, from: "identity",
   after: Set("deleteAccount"), to: "billing",
   does: "closeAccount", as: "Platform", onRefused: W::Drop, machine: reflected
+}
+pure val emitIdentityLeftDomains: W::Wire = {
+  name: "identityLeftDomains", side: W::Emit, from: "identity",
+  after: Set("deleteAccount"), to: "hosting__domains",
+  does: "buyerLeave", as: "Platform", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolReadOrg: T::Tool = {

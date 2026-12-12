@@ -103,12 +103,19 @@ pure def provision(p: Project): Project =
 No provisioning step has a sender or takes an answer: once created, a
 project becomes active on its own, and nothing else can become of it on the
 way. Provisioning, the end of a piece of work and the passing of days are
-the platform's own and have no sender.
+the platform's own and have no sender. A part that could not be set up is
+tried again after a quarter of an hour without news, and again until it is
+there, so an outage of whatever sets it up only delays the project.
 
 ```quint
 pure def leadsToActive(p: Project, later: Project): bool = p.phase == Provisioning implies later.phase == Active
 
 pure val fair_provision = "weak"
+
+pure val provisionRetryMinutes = 15
+
+pure def canRetryProvision(p: Project): bool = canProvision(p)
+pure def retryProvision(p: Project): Project = p
 
 pure def stepProvisioningEndsActive(before: Project, after: Project): bool =
   before.phase == Provisioning implies (after.phase == Provisioning or after.phase == Active)

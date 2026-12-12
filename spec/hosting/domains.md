@@ -413,6 +413,23 @@ pure def stepABoughtDomainStaysItsBuyers(before: Domain, via: str, after: Domain
   (owned(before) and via != "expire" and via != "movedOut") implies (owned(after) and after.owner == before.owner)
 ```
 
+### When its buyer deletes their account, a bought domain stops renewing and its transfer code is emailed to them
+
+It stays theirs until it ends, and nothing is charged for it again. The
+Platform unlocks it at the registrar and emails the transfer code to the
+address it is registered to, so they can move it to another company; one
+the registrar will not let move yet is emailed the day it can move and an
+address to write to for its code then.
+
+```quint
+pure def canBuyerLeave(d: Domain, person: str, by: Sender): bool =
+  by == Platform and owned(d) and person != "" and d.owner == person
+pure def buyerLeave(d: Domain, person: str, by: Sender): Domain = { ...d, renews: false }
+
+pure def stepABuyerWhoLeftIsNotChargedAgain(before: Domain, via: str, after: Domain): bool =
+  via == "buyerLeave" implies (not(after.renews) and after.owner == before.owner and after.purchase == before.purchase)
+```
+
 ### A bought domain renews five days before it ends, and tries again three days and one day before when a try does not go through, at the registrar's renewal price then, unless its buyer switched renewal off; a reminder with that price goes 30 days and 7 days before
 
 Before each reminder and each renewal the Platform asks the registrar about
@@ -607,6 +624,11 @@ pure val acceptProjectsReleaseDomains: W::Wire = {
   name: "projectsReleaseDomains", side: W::Accept, from: "projects",
   after: Set("purge"), to: "hosting__domains",
   does: "disconnect", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val acceptIdentityLeftDomains: W::Wire = {
+  name: "identityLeftDomains", side: W::Accept, from: "identity",
+  after: Set("deleteAccount"), to: "hosting__domains",
+  does: "buyerLeave", as: "Platform", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolReadDomain: T::Tool = {

@@ -41,7 +41,7 @@ interface Twins {
   readonly reinstate: (project: string, part: "ThePreview" | "ThePublished") => boolean
 }
 
-const staffLists = /^\/api\/v1\/(lists\/(orphans|margins|cells|orgs|calls|reports|failures|builds|find|plans)$|calls\/|support\/)/
+const staffLists = /^\/api\/v1\/(lists\/(margins|calls|reports|failures|builds|find|plans)$|calls\/|support\/)/
 
 const centsPerCall: Readonly<Record<Size, number>> = { Tiny: 1, Small: 4, Medium: 15, Large: 60 }
 
@@ -146,6 +146,10 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
       const trace = url.searchParams.get("trace") ?? ""
       const rows = inPlace(kept.calls).filter((c) => (trace === "" || c.trace === trace) && opened(who, headers, c.org, true)).toSorted((a, b) => b.openedAt - a.openedAt)
       return page("calls", rows.map(({ asked: _asked, answered: _answered, ...row }) => row))
+    }
+    if (path.startsWith("/api/v1/calls/traces/")) {
+      if (org === "" || project === "") return json({ error: "name the trace's org and project" }, 400)
+      return opened(who, headers, org, true) ? json({ trace: decodeURIComponent(path.slice("/api/v1/calls/traces/".length)), org, project, runs: [] }) : json({ error: "only staff read a build's logs" }, 403)
     }
     const call = decodeURIComponent(path.slice("/api/v1/calls/".length))
     const found = inPlace(kept.calls).find((c) => c.call === call)

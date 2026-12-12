@@ -86,15 +86,14 @@ function Passkeys({ runtime, viewer }: { readonly runtime: AppRuntime; readonly 
   if (live.kind === "waiting") return <Skeleton className="h-16 rounded-xl" />
   return (
     <ul aria-label="Passkey" className={list}>
-      {live.value.length === 0 ? (
-        <Row label="Passkey" note="Sign in with your fingerprint or face instead of a link.">
-          <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void change(attempt(runtime, addPasskey()), "Passkey added. You can sign in with it on this device")}><Icon name="key" />Add a passkey</Button>
-        </Row>
-      ) : live.value.map((key) => (
+      {live.value.map((key) => (
         <Row key={key.id} label="Passkey" note={key.added > 0 ? `Added ${dayText(key.added)}` : "Added"}>
-          <Button size="sm" variant="outline" aria-label={live.value.length === 1 ? "Remove the passkey" : `Remove the passkey added ${dayText(key.added)}`} loading={busy} disabled={busy} onClick={() => void change(attempt(runtime, removePasskey(key.id)), "Passkey removed")}>Remove</Button>
+          {live.value.length > 1 ? <Button size="sm" variant="outline" aria-label={`Remove the passkey added ${dayText(key.added)}`} loading={busy} disabled={busy} onClick={() => void change(attempt(runtime, removePasskey(key.id)), "Passkey removed. It can no longer sign in")}>Remove</Button> : null}
         </Row>
       ))}
+      <Row label={live.value.length === 0 ? "Passkey" : "Another passkey"} note={live.value.length === 0 ? "Sign in with your fingerprint or face instead of a link." : "Add one on each device you sign in on."}>
+        <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void change(attempt(runtime, addPasskey()), "Passkey added. You can sign in with it on this device")}><Icon name="key" />Add a passkey</Button>
+      </Row>
     </ul>
   )
 }

@@ -1,7 +1,8 @@
 // spec/identity/index.md, "Story: Suspend an account"; spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/billing/index.md, "A Stripe event is taken once"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids, sendS3 } from "@vc/kit"
-import type { CellRef, InstanceKey } from "@vc/kit"
+import type { CellRef, CellRuntime, InstanceKey } from "@vc/kit"
+import { poolMachine } from "@vc/containers"
 import { commands, runCli } from "@repo/cli"
 import { inCells, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { CallRecords, makeCallRecords, models } from "@vc/models"
@@ -131,7 +132,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
         ["identity_suspend", "notes_add", "notes_jot", "notes_remark", "containers_start"],
       )
       assert.strictEqual(anonymous.status, 401)
-      assert.deepStrictEqual([added.status, added.body], [200, { kind: "done", value: { notes: ["hello"] }, before: { notes: [] }, after: { notes: ["hello"] }, seq: 1 }])
+      assert.deepStrictEqual([added.status, added.body], [200, { kind: "done", value: { notes: ["hello"] }, seq: 1 }])
       assert.deepStrictEqual(repeated, added)
       assert.deepStrictEqual([stranger.status, stranger.body], [403, { kind: "refused", why: { kind: "NotPermitted", needs: "Build" } }])
       assert.deepStrictEqual([malformed.status, kindOf(malformed)], [400, "NotAnInput"])
@@ -273,7 +274,7 @@ effect function cli(argv: ReadonlyArray<string>) {
   return { code, json: Effect.try(() => JSON.parse(text) as { readonly data?: Record<string, any> }) catch () => ({ data: undefined }) }
 }
 
-it.live(`Record every model call: a build helper's call goes through the proxy by size, streams back its tool call, and leaves one masked record with its usage, trace and size and its whole masked bodies beside it, a call that names no trace carries its box's lease, a reply never waits on a store that is down and the record with its whole bodies is stored once it is back, an error inside a 200 stream and a failure and its retry are one Failed then Answered record whose attempts are stored apart, the failed attempt read until the retry is stored, and erased together by the store, a box that hangs up before reading its streamed reply leaves a Stopped call, the cell's log and held rows keep no bodies once stored, and only staff read a record or the list of calls, each reading audited with its reason, while a watch of a record, which names no reason, is refused and audits nothing (spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A record that could not be stored is tried again until it is"; spec/models/sizes.md, "Story: Ask for a size, not a model")`, () => effect {
+it.live(`Record every model call: a build helper's call goes through the proxy by size, streams back its tool call, and leaves one masked record with its usage, trace and size and its whole masked bodies beside it, a call that names no trace carries its build's goal, a container that holds no task is refused, a reply never waits on a store that is down and the record with its whole bodies is stored once it is back, an error inside a 200 stream and a failure and its retry are one Failed then Answered record whose attempts are stored apart, the failed attempt read until the retry is stored, and erased together by the store, a box that hangs up before reading its streamed reply leaves a Stopped call, the cell's log and held rows keep no bodies once stored, and only staff read a record or the list of calls, each reading audited with its reason, while a watch of a record, which names no reason, is refused and audits nothing (spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A record that could not be stored is tried again until it is"; spec/models/sizes.md, "Story: Ask for a size, not a model")`, () => effect {
   provide startTwins(["clock", "llm", "r2"]) {
     const { endpoints } = try Twins
     const secrets = { GATEWAY_BUILD_KEY: "inf_twin_build", GATEWAY_CHAT_KEY: "inf_twin_chat", CALLS_BUCKET: "vc-calls", ...r2TwinSecrets }
@@ -285,8 +286,13 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const dir = scratchDir()
     const areas = [...stubAreas, models]
     const cells = try inCells(areas, { policy: policiesFor("20"), secrets, projector: projectedNow(lists), dir })
+    const goal = "build-7"
+    const holding = { ...poolMachine().initial, held: [{ container, goal, task: 0, spare: "" }] }
     const handler = try serveLocal(areas, {
-      at: cells.at,
+      at: (ref) => cells.at(ref) |> Effect.map(%, (runtime): CellRuntime => ref.kind !== "project" ? runtime : {
+        ...runtime,
+        watch: (area, key, viewer) => area === "containers__pool" ? Stream.make({ seq: 1, state: holding }) : runtime.watch(area, key, viewer),
+      }),
       settle: cells.settle(),
       clock: twinClock(endpoints.clock),
       credentials: stubCredentials,
@@ -319,10 +325,11 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     try script({ kind: "tool_use", name: "lookup", input: { order: 7 }, usage: { input_tokens: 120, output_tokens: 40, cached_tokens: 100 } })
     const streamed = try ask(handler, gateway, completion(toolCall, "Small", cards))
     const repeated = try ask(handler, gateway, completion(toolCall, "Small", "again"))
-    try script({ kind: "text", text: "traced by the lease" })
+    try script({ kind: "text", text: "traced by the goal" })
     const untraced = try ask(handler, gateway, { ...completion(leased, "Small", "hi"), headers: { "x-slop-call": leased } })
     const named = try ask(handler, gateway, completion(ids.make("Call"), "claude-haiku-5.5", "hi"))
     const unsigned = try ask(handler, gateway, { ...completion(ids.make("Call"), "Small", "hi"), as: `session:${owner}` })
+    const taskless = try ask(handler, gateway, { ...completion(ids.make("Call"), "Small", "hi"), as: `run:${org}:${project}:${ids.make("ContainerId")}` })
     const shown = try show(toolCall)
     const boxReads = try ask(handler, `/api/v1/calls/${toolCall}?reason=curious`, { as: box })
     const unreasoned = try ask(handler, `/api/v1/calls/${toolCall}`, { as: staff })
@@ -393,8 +400,8 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     try Effect.try(() => {
       assert.deepStrictEqual([streamed.status, String(streamed.body).includes("\"tool_calls\""), String(streamed.body).includes("\"lookup\"")], [200, true, true])
       assert.deepStrictEqual(
-        [repeated.status, kindOfError(repeated), mismatched.status, kindOfError(mismatched), untraced.status, named.status, unsigned.status, boxReads.status, unreasoned.status, staffWatch.status],
-        [409, "call_answered", 409, "call_mismatch", 200, 400, 401, 403, 400, 403],
+        [repeated.status, kindOfError(repeated), mismatched.status, kindOfError(mismatched), untraced.status, named.status, unsigned.status, taskless.status, kindOfError(taskless), boxReads.status, unreasoned.status, staffWatch.status],
+        [409, "call_answered", 409, "call_mismatch", 200, 400, 401, 403, "no_task", 403, 400, 403],
       )
       assert.deepStrictEqual(
         [shown.code, record?.size, record?.model, record?.phase, record?.trace, record?.usage, record?.attempts, shown.json.data?.state?.kept],
@@ -450,7 +457,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
       assert.deepStrictEqual([answered.json.data?.state?.kept, answered.json.data?.attempt, answered.json.data?.record?.phase, answered.json.data?.record?.attempts, answered.json.data?.record?.model], [true, 2, "Answered", 2, "claude-opus-5.5"])
       assert.deepStrictEqual([unread.status, hungShown.json.data?.state?.phase], [200, "Stopped"])
       assert.deepStrictEqual((listed.json.data?.calls ?? []).map((row: { readonly call: string }) => row.call).sort(), [toolCall, leased, failing, split, whole, long, refused, late].sort())
-      assert.match(String((listed.json.data?.calls ?? []).find((row: { readonly call: string }) => row.call === leased)?.trace), /^lse_/)
+      assert.strictEqual((listed.json.data?.calls ?? []).find((row: { readonly call: string }) => row.call === leased)?.trace, goal)
       assert.deepStrictEqual((traced.json.data?.calls ?? []).map((row: { readonly call: string; readonly phase: string }) => [row.call, row.phase]).sort(), [[split, "Answered"], [whole, "Answered"]].sort())
       assert.deepStrictEqual([probed.code, probed.json.data?.missing, probed.json.data?.streamed, probed.json.data?.toolUse], [0, [], true, true])
     })

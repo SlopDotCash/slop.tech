@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/names.md, "Story: Name my app"
-import { isAppName } from "@vc/kit"
+import { type BuildRow, endedLog, isAppName } from "@vc/kit"
 import * as Builds from "../../gen/builds.ts"
 import * as Hosting from "../../gen/hosting.ts"
 import type { Doc } from "../../gen/design.ts"
@@ -33,6 +33,8 @@ export interface EndingKept {
   readonly why: string
   readonly who: string
   readonly at: number
+  readonly log: BuildRow["log"]
+  readonly failing: string
 }
 
 export interface AppKept {
@@ -112,7 +114,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     const after = Builds.step(before, event, by)
     kept.builds[at.project] = after
     if (after.current.number > 0 && endedStages.includes(after.current.stage) && (before.current.stage !== after.current.stage || before.current.number !== after.current.number)) {
-      kept.endings.push({ entry: `${at.org}/${at.project}/build-${after.current.number}`, org: at.org, project: at.project, trace: `build-${after.current.number}`, outcome: after.current.stage, why: after.current.why, who: after.current.who, at: now() })
+      kept.endings.push({ entry: `${at.org}/${at.project}/build-${after.current.number}`, org: at.org, project: at.project, trace: `build-${after.current.number}`, outcome: after.current.stage, why: after.current.why, who: after.current.who, at: now(), ...endedLog(after.current) })
     }
     if (Builds.uses(before, after)) billing.settle(after.current.who, holdOf(at, after.current.number), true, "Builds")
     if (Builds.givesBack(before, after)) billing.settle(after.current.who, holdOf(at, after.current.number), false, "Builds")

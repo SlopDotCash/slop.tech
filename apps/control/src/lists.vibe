@@ -9,12 +9,7 @@ import type { D1DatabaseLike } from "./db.vibe"
 import { acting, edgeViewer, grantsOf, paysToEdit, permits } from "./edge.auth.vibe"
 
 export const listKinds = [
-  "projects",
-  "activity",
   "margins",
-  "orphans",
-  "cells",
-  "orgs",
   "mine",
   "calls",
   "spaces",
@@ -30,7 +25,7 @@ export const listKinds = [
 ] as const
 export type ListKind = (typeof listKinds)[number]
 
-const staffOnlyKinds: ReadonlySet<ListKind> = new Set(["orphans", "margins", "cells", "orgs", "calls", "reports", "failures", "builds", "find", "plans"])
+const staffOnlyKinds: ReadonlySet<ListKind> = new Set(["margins", "calls", "reports", "failures", "builds", "find", "plans"])
 
 export function isListKind(value: string): value is ListKind {
   return (listKinds as ReadonlyArray<string>).includes(value)
@@ -45,31 +40,6 @@ export type ListProjectionUpdate =
   | BuildRow
   | RecordRow
   | {
-      readonly kind: "projects"
-      readonly op: "upsert"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly name: string
-      readonly slug: string
-      readonly status: string
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "projects"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly updatedAt: number }
-  | {
-      readonly kind: "activity"
-      readonly op: "upsert"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly eventId: string
-      readonly actor: string
-      readonly eventKind: string
-      readonly summary: string
-      readonly occurredAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | {
       readonly kind: "margins"
       readonly op: "upsert"
       readonly personId: string
@@ -79,47 +49,6 @@ export type ListProjectionUpdate =
       readonly startsAt: number
       readonly endsAt: number
     }
-  | {
-      readonly kind: "orphans"
-      readonly op: "upsert"
-      readonly orphanId: string
-      readonly resourceKind: string
-      readonly resourceRef: string
-      readonly orgId?: OrgId
-      readonly status: string
-      readonly detectedAt: number
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "orphans"; readonly op: "delete"; readonly orphanId: string; readonly updatedAt: number }
-  | {
-      readonly kind: "cells"
-      readonly op: "upsert"
-      readonly cellName: string
-      readonly cellKind: string
-      readonly orgId?: OrgId
-      readonly status: string
-      readonly machines: number
-      readonly outboxPending: number
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "cells"; readonly op: "delete"; readonly cellName: string; readonly updatedAt: number }
-  | {
-      readonly kind: "orgs"
-      readonly op: "upsert"
-      readonly orgId: OrgId
-      readonly name: string
-      readonly slug: string
-      readonly status: string
-      readonly suspended: boolean
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "orgs"; readonly op: "delete"; readonly orgId: OrgId; readonly updatedAt: number }
   | MineRow
   | {
       readonly kind: "calls"
@@ -208,12 +137,12 @@ export service ListsService {
 }
 
 const schemaStatements: ReadonlyArray<string> = [
-  "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
-  "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
+  "DROP TABLE IF EXISTS lists_projects",
+  "DROP TABLE IF EXISTS lists_activity",
   "CREATE TABLE IF NOT EXISTS lists_plans (person_id TEXT NOT NULL, period INTEGER NOT NULL, plan TEXT NOT NULL, revenue_cents INTEGER NOT NULL, starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, PRIMARY KEY (person_id, period))",
-  "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
-  "CREATE TABLE IF NOT EXISTS lists_cells (cell_name TEXT PRIMARY KEY, cell_kind TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, machines INTEGER NOT NULL DEFAULT 0, outbox_pending INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
-  "CREATE TABLE IF NOT EXISTS lists_orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
+  "DROP TABLE IF EXISTS lists_orphans",
+  "DROP TABLE IF EXISTS lists_cells",
+  "DROP TABLE IF EXISTS lists_orgs",
   "DROP TABLE IF EXISTS lists_running",
   "DROP TABLE IF EXISTS lists_mine",
   "DROP TABLE IF EXISTS lists_waiting",
@@ -221,7 +150,9 @@ const schemaStatements: ReadonlyArray<string> = [
   "DROP TABLE IF EXISTS lists_keys",
   "DROP TABLE IF EXISTS lists_mine_access",
   "CREATE TABLE IF NOT EXISTS lists_mine_projects (project_id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, changed_at INTEGER NOT NULL, seq INTEGER NOT NULL)",
-  "CREATE INDEX IF NOT EXISTS lists_mine_projects_org ON lists_mine_projects (org_id)",
+  "CREATE TABLE IF NOT EXISTS lists_mine_cards (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, changed_at INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (org_id, project_id))",
+  "INSERT OR IGNORE INTO lists_mine_cards (org_id, project_id, name, state, changed_at, seq) SELECT org_id, project_id, name, state, changed_at, seq FROM lists_mine_projects",
+  "DROP TABLE lists_mine_projects",
   "CREATE TABLE IF NOT EXISTS lists_calls (org_id TEXT NOT NULL, project_id TEXT NOT NULL, call_id TEXT NOT NULL, trace TEXT NOT NULL, phase TEXT NOT NULL, size TEXT NOT NULL, whose TEXT NOT NULL, opened_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, call_id))",
   "CREATE INDEX IF NOT EXISTS lists_calls_call ON lists_calls (call_id)",
   "CREATE INDEX IF NOT EXISTS lists_calls_trace ON lists_calls (trace)",
@@ -242,6 +173,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE INDEX IF NOT EXISTS lists_builds_at ON lists_builds (at)",
   "CREATE INDEX IF NOT EXISTS lists_builds_place ON lists_builds (org_id, project_id, at)",
   "CREATE INDEX IF NOT EXISTS lists_builds_trace ON lists_builds (trace)",
+  "CREATE TABLE IF NOT EXISTS lists_build_logs (entry TEXT PRIMARY KEY, log_json TEXT NOT NULL, failing TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_failures (entry TEXT PRIMARY KEY, org_id TEXT NOT NULL, project_id TEXT NOT NULL, trace TEXT NOT NULL, why TEXT NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL)",
   "INSERT OR IGNORE INTO lists_builds (entry, org_id, project_id, trace, outcome, why, who, at) SELECT entry, org_id, project_id, trace, 'Failed', why, who, at FROM lists_failures",
   "DROP TABLE lists_failures",
@@ -259,10 +191,7 @@ export async function ensureListsSchema(db: D1DatabaseLike) {
 
 async function scopesOfUpdate(db: D1DatabaseLike, update: ListProjectionUpdate): Promise<ReadonlyArray<string>> {
   if (
-    update.kind === "orphans"
-    || update.kind === "margins"
-    || update.kind === "cells"
-    || update.kind === "orgs"
+    update.kind === "margins"
     || update.kind === "calls"
     || update.kind === "reports"
     || update.kind === "builds"
@@ -314,7 +243,7 @@ const sharedSql = `SELECT g.org_id AS org, g.project_id AS project, p.name, p.ch
   CASE WHEN MAX(g.part = 'Design' AND g.can = 'CanEdit') = 1 THEN 'CanEdit' ELSE 'CanView' END AS access
 FROM lists_share_grants g
 JOIN lists_shares sh ON sh.org_id = g.org_id AND sh.project_id = g.project_id AND sh.part = g.part AND sh.audience != 'OnlyMe' AND sh.taken_down = ''
-JOIN lists_mine_projects p ON p.org_id = g.org_id AND p.project_id = g.project_id AND p.state = 'Active'
+JOIN lists_mine_cards p ON p.org_id = g.org_id AND p.project_id = g.project_id AND p.state = 'Active'
 LEFT JOIN "user" u ON u.id = 'per_' || substr(g.org_id, 5)
 WHERE g.org_id != ? AND (g.grantee = ? OR g.grantee IN (SELECT org_id FROM lists_spaces WHERE person_id = ? AND space = 'Team' AND phase = 'Active' AND account_deleted = 0 AND watched IN ('Owner', 'Member')))
 GROUP BY g.org_id, g.project_id
@@ -332,50 +261,17 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     return
   }
   if (update.kind === "builds") {
-    await db.prepare("INSERT OR IGNORE INTO lists_builds (entry, org_id, project_id, trace, outcome, why, who, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .bind(update.entry, update.orgId, update.projectId, update.trace, update.outcome, update.why, update.who, update.at).run()
-    return
-  }
-  if (update.kind === "projects") {
-    if (update.op === "delete") {
-      await db.prepare("DELETE FROM lists_projects WHERE org_id = ? AND project_id = ?").bind(update.orgId, update.projectId).run()
-      return
-    }
-    await db.prepare(
-      "INSERT INTO lists_projects (org_id, project_id, name, slug, status, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, status = excluded.status, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_projects.seq",
-    ).bind(update.orgId, update.projectId, update.name, update.slug, update.status, update.seq, update.updatedAt, jsonOf(update.data)).run()
-    return
-  }
-  if (update.kind === "activity") {
-    await db.prepare(
-      "INSERT INTO lists_activity (org_id, project_id, event_id, actor, event_kind, summary, occurred_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, event_id) DO NOTHING",
-    ).bind(update.orgId, update.projectId, update.eventId, update.actor, update.eventKind, update.summary, update.occurredAt, jsonOf(update.data)).run()
+    await db.batch([
+      db.prepare("INSERT OR IGNORE INTO lists_builds (entry, org_id, project_id, trace, outcome, why, who, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(update.entry, update.orgId, update.projectId, update.trace, update.outcome, update.why, update.who, update.at),
+      db.prepare("INSERT OR IGNORE INTO lists_build_logs (entry, log_json, failing) VALUES (?, ?, ?)").bind(update.entry, JSON.stringify(update.log), update.failing),
+    ])
     return
   }
   if (update.kind === "margins") {
     await db.prepare(
       "INSERT INTO lists_plans (person_id, period, plan, revenue_cents, starts_at, ends_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (person_id, period) DO UPDATE SET plan = excluded.plan, revenue_cents = max(lists_plans.revenue_cents, excluded.revenue_cents), starts_at = excluded.starts_at, ends_at = excluded.ends_at",
     ).bind(update.personId, update.period, update.plan, update.revenueCents, update.startsAt, update.endsAt).run()
-    return
-  }
-  if (update.kind === "cells") {
-    if (update.op === "delete") {
-      await db.prepare("DELETE FROM lists_cells WHERE cell_name = ?").bind(update.cellName).run()
-      return
-    }
-    await db.prepare(
-      "INSERT INTO lists_cells (cell_name, cell_kind, org_id, status, machines, outbox_pending, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (cell_name) DO UPDATE SET cell_kind = excluded.cell_kind, org_id = excluded.org_id, status = excluded.status, machines = excluded.machines, outbox_pending = excluded.outbox_pending, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_cells.seq",
-    ).bind(update.cellName, update.cellKind, update.orgId ?? null, update.status, update.machines, update.outboxPending, update.seq, update.updatedAt, jsonOf(update.data)).run()
-    return
-  }
-  if (update.kind === "orgs") {
-    if (update.op === "delete") {
-      await db.prepare("DELETE FROM lists_orgs WHERE org_id = ?").bind(update.orgId).run()
-      return
-    }
-    await db.prepare(
-      "INSERT INTO lists_orgs (org_id, name, slug, status, suspended, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, status = excluded.status, suspended = excluded.suspended, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_orgs.seq",
-    ).bind(update.orgId, update.name, update.slug, update.status, update.suspended ? 1 : 0, update.seq, update.updatedAt, jsonOf(update.data)).run()
     return
   }
   if (update.kind === "calls") {
@@ -403,19 +299,13 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     ).bind(update.orgId, update.entry, update.area, update.who, update.what, update.about, update.at).run()
     return
   }
-  if (update.kind === "mine") {
-    await db.prepare(
-      "INSERT INTO lists_mine_projects (project_id, org_id, name, state, changed_at, seq) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id) DO UPDATE SET org_id = excluded.org_id, name = excluded.name, state = excluded.state, changed_at = CASE WHEN lists_mine_projects.name = excluded.name AND lists_mine_projects.state = excluded.state THEN lists_mine_projects.changed_at ELSE excluded.changed_at END, seq = excluded.seq WHERE excluded.seq > lists_mine_projects.seq",
-    ).bind(update.projectId, update.orgId, update.name, update.state, update.changedAt, update.seq).run()
-    return
-  }
-  if (update.op === "delete") {
-    await db.prepare("DELETE FROM lists_orphans WHERE orphan_id = ?").bind(update.orphanId).run()
+  if (update.op === "changed") {
+    await db.prepare("UPDATE lists_mine_cards SET changed_at = MAX(changed_at, ?) WHERE org_id = ? AND project_id = ?").bind(update.changedAt, update.orgId, update.projectId).run()
     return
   }
   await db.prepare(
-    "INSERT INTO lists_orphans (orphan_id, resource_kind, resource_ref, org_id, status, detected_at, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (orphan_id) DO UPDATE SET status = excluded.status, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_orphans.seq",
-  ).bind(update.orphanId, update.resourceKind, update.resourceRef, update.orgId ?? null, update.status, update.detectedAt, update.seq, update.updatedAt, jsonOf(update.data)).run()
+    "INSERT INTO lists_mine_cards (org_id, project_id, name, state, changed_at, seq) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, state = excluded.state, changed_at = CASE WHEN lists_mine_cards.name = excluded.name AND lists_mine_cards.state = excluded.state THEN lists_mine_cards.changed_at ELSE excluded.changed_at END, seq = excluded.seq WHERE excluded.seq > lists_mine_cards.seq",
+  ).bind(update.orgId, update.projectId, update.name, update.state, update.changedAt, update.seq).run()
 }
 
 const usageOf = (part: string) => `COALESCE(json_extract(c.data_json, '$.usage.${part}'), 0)`
@@ -441,7 +331,7 @@ const findPeopleSql = `SELECT 'Person' AS kind, u.id AS person, COALESCE(u.name,
   FROM "user" u WHERE u.id = ? OR lower(u.email) LIKE ? ESCAPE '\\' OR lower(u.name) LIKE ? ESCAPE '\\' ORDER BY u.email LIMIT 200`
 
 const findProjectsSql = `SELECT 'Project' AS kind, '' AS person, p.name AS name, '' AS email, p.org_id AS org, p.project_id AS project
-  FROM lists_mine_projects p WHERE p.state != 'Purged' AND (p.project_id = ? OR lower(p.name) LIKE ? ESCAPE '\\') ORDER BY p.name LIMIT 200`
+  FROM lists_mine_cards p WHERE p.state != 'Purged' AND (p.project_id = ? OR lower(p.name) LIKE ? ESCAPE '\\') ORDER BY p.name LIMIT 200`
 
 async function hasPeople(db: D1DatabaseLike): Promise<boolean> {
   return (await db.prepare("SELECT 1 AS held FROM sqlite_master WHERE type = 'table' AND name = 'user'").first()) !== null
@@ -473,7 +363,7 @@ async function queryListRows(
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
   if (kind === "mine") {
     if (personId === undefined) return []
-    const mine = "SELECT p.org_id AS org, p.project_id AS project, p.name, p.changed_at AS changedAt, p.state, 'Owner' AS access FROM lists_mine_projects p WHERE p.org_id = ? AND p.state != 'Purged'"
+    const mine = "SELECT p.org_id AS org, p.project_id AS project, p.name, p.changed_at AS changedAt, p.state, 'Owner' AS access FROM lists_mine_cards p WHERE p.org_id = ? AND p.state != 'Purged'"
     const stmt = projectId !== undefined
       ? db.prepare(`${mine} AND p.project_id = ? LIMIT 1`).bind(spaceOf(personId), projectId)
       : db.prepare(`${mine} ORDER BY p.changed_at DESC LIMIT ? OFFSET ?`).bind(spaceOf(personId), limit, offset)
@@ -492,13 +382,13 @@ async function queryListRows(
   }
   if (kind === "reports") {
     const [where, binds] = placeFilter(orgId, projectId)
-    return (await db.prepare(`SELECT r.entry, r.org_id AS org, r.project_id AS project, COALESCE(p.name, '') AS name, r.part, r.why, r.who, r.at FROM (SELECT * FROM lists_reports ${where}) r LEFT JOIN lists_mine_projects p ON p.project_id = r.project_id ORDER BY r.at DESC, r.entry LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all()).results
+    return (await db.prepare(`SELECT r.entry, r.org_id AS org, r.project_id AS project, COALESCE(p.name, '') AS name, r.part, r.why, r.who, r.at FROM (SELECT * FROM lists_reports ${where}) r LEFT JOIN lists_mine_cards p ON p.org_id = r.org_id AND p.project_id = r.project_id ORDER BY r.at DESC, r.entry LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all()).results
   }
   if (kind === "failures" || kind === "builds") {
     const [where, binds] = placeFilter(orgId, projectId, kind === "failures" ? ["outcome = 'Failed'"] : trace === undefined || trace === "" ? [] : ["trace = ?"], kind === "builds" && trace !== undefined && trace !== "" ? [trace] : [])
-    const rows = (await db.prepare(`SELECT b.entry, b.org_id AS org, b.project_id AS project, COALESCE(p.name, '') AS name, b.trace, b.outcome, b.why, b.who, b.at FROM (SELECT * FROM lists_builds ${where}) b LEFT JOIN lists_mine_projects p ON p.project_id = b.project_id ORDER BY b.at DESC, b.entry LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all()).results
+    const rows = (await db.prepare(`SELECT b.entry, b.org_id AS org, b.project_id AS project, COALESCE(p.name, '') AS name, b.trace, b.outcome, b.why, b.who, b.at, COALESCE(l.log_json, '[]') AS log_json, COALESCE(l.failing, '') AS failing FROM (SELECT * FROM lists_builds ${where}) b LEFT JOIN lists_mine_cards p ON p.org_id = b.org_id AND p.project_id = b.project_id LEFT JOIN lists_build_logs l ON l.entry = b.entry ORDER BY b.at DESC, b.entry LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all()).results
     const named = await peopleNamed(db, rows.map((row) => String(row.who)))
-    return rows.map((row) => ({ ...row, whoName: named.get(String(row.who))?.name || named.get(String(row.who))?.email || "" }))
+    return rows.map(({ log_json, ...row }) => ({ ...row, log: JSON.parse(String(log_json)) as unknown, whoName: named.get(String(row.who))?.name || named.get(String(row.who))?.email || "" }))
   }
   if (kind === "find") {
     const asked = personId ?? projectId ?? q ?? ""
@@ -538,12 +428,6 @@ async function queryListRows(
       return { ...decoded, call: decoded.call_id, org: decoded.org_id, project: decoded.project_id, openedAt: decoded.opened_at }
     })
   }
-  if (kind === "orphans") {
-    const stmt = orgId !== undefined
-      ? db.prepare("SELECT * FROM lists_orphans WHERE org_id = ? ORDER BY detected_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
-      : db.prepare("SELECT * FROM lists_orphans ORDER BY detected_at DESC LIMIT ? OFFSET ?").bind(limit, offset)
-    return (await stmt.all()).results.map(decodeRow)
-  }
   if (kind === "margins") {
     const months = personId === undefined ? "" : "WHERE p.person_id = ?"
     const rows = await db.prepare(`${marginsSql(months)} LIMIT ? OFFSET ?`).bind(...(personId === undefined ? [] : [personId]), limit, offset).all()
@@ -554,42 +438,7 @@ async function queryListRows(
       return { person, name: named.get(person)?.name ?? "", email: named.get(person)?.email ?? "", period: Number(row.period), plan: String(row.plan), startsAt: Number(row.starts_at), endsAt: Number(row.ends_at), revenueCents: margin.revenue, costCents: margin.cost, marginCents: marginOf(margin) }
     })
   }
-  if (kind === "cells") {
-    const stmt = cell !== undefined && cell !== ""
-      ? db.prepare("SELECT * FROM lists_cells WHERE cell_name = ? OR cell_name LIKE ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(cell, `%${cell}%`, limit, offset)
-      : orgId !== undefined
-        ? db.prepare("SELECT * FROM lists_cells WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
-        : db.prepare("SELECT * FROM lists_cells ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(limit, offset)
-    return (await stmt.all()).results.map((raw) => {
-      const decoded = decodeRow(raw)
-      return { ...decoded, cell: decoded.cell_name, outboxPending: decoded.outbox_pending }
-    })
-  }
-  if (kind === "orgs") {
-    const stmt = orgId !== undefined
-      ? db.prepare("SELECT * FROM lists_orgs WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
-      : db.prepare("SELECT * FROM lists_orgs ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(limit, offset)
-    return (await stmt.all()).results.map((raw) => {
-      const decoded = decodeRow(raw)
-      return {
-        ...decoded,
-        id: decoded.org_id,
-        orgId: decoded.org_id,
-        suspended: decoded.suspended === 1 || decoded.suspended === true,
-      }
-    })
-  }
-  if (orgId === undefined) return []
-  if (kind === "projects") {
-    const res = await db.prepare("SELECT * FROM lists_projects WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()
-    return res.results.map(decodeRow)
-  }
-  const table = `lists_${kind}`
-  const orderCol = kind === "activity" ? "occurred_at" : "updated_at"
-  const stmt = projectId !== undefined
-    ? db.prepare(`SELECT * FROM ${table} WHERE org_id = ? AND project_id = ? ORDER BY ${orderCol} DESC LIMIT ? OFFSET ?`).bind(orgId, projectId, limit, offset)
-    : db.prepare(`SELECT * FROM ${table} WHERE org_id = ? ORDER BY ${orderCol} DESC LIMIT ? OFFSET ?`).bind(orgId, limit, offset)
-  return (await stmt.all()).results.map(decodeRow)
+  return []
 }
 
 export function d1ListsStore(db: D1DatabaseLike): ListsStore {
@@ -609,7 +458,7 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       await ensureSchema()
       const before = update.kind === "shares" ? await sharedWith(db, update) : []
       await applyProjection(db, update)
-      const updatedAt = update.kind === "activity" ? update.occurredAt : update.kind === "mine" ? update.changedAt : update.kind === "calls" ? Math.max(update.openedAt, update.ended) : update.kind === "margins" ? update.endsAt : update.kind === "record" || update.kind === "reports" || update.kind === "builds" ? update.at : update.kind === "spaces" || update.kind === "shares" ? Date.now() : update.updatedAt
+      const updatedAt = update.kind === "mine" ? update.changedAt : update.kind === "calls" ? Math.max(update.openedAt, update.ended) : update.kind === "margins" ? update.endsAt : update.kind === "record" || update.kind === "reports" || update.kind === "builds" ? update.at : Date.now()
       const kind = update.kind === "shares" ? "shared" : update.kind
       for (const scope of new Set([...before, ...await scopesOfUpdate(db, update)])) notify({ kind, scope, updatedAt })
       if (update.kind === "builds" && update.outcome === "Failed") notify({ kind: "failures", scope: "platform", updatedAt })
@@ -638,13 +487,14 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
     forgetExpired: async (now) => {
       await ensureSchema()
       await db.batch([
-        db.prepare("DELETE FROM lists_reports WHERE project_id IN (SELECT project_id FROM lists_mine_projects WHERE state = 'Purged')"),
-        db.prepare("DELETE FROM lists_builds WHERE project_id IN (SELECT project_id FROM lists_mine_projects WHERE state = 'Purged')"),
-        db.prepare("DELETE FROM lists_shares WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_projects WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')"),
-        db.prepare("DELETE FROM lists_share_grants WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_projects WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') OR grantee IN (SELECT org_id FROM lists_spaces WHERE space = 'Team' AND phase = 'Purged') OR grantee IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
+        db.prepare("DELETE FROM lists_reports WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged')"),
+        db.prepare("DELETE FROM lists_build_logs WHERE entry IN (SELECT entry FROM lists_builds WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged'))"),
+        db.prepare("DELETE FROM lists_builds WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged')"),
+        db.prepare("DELETE FROM lists_shares WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')"),
+        db.prepare("DELETE FROM lists_share_grants WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') OR grantee IN (SELECT org_id FROM lists_spaces WHERE space = 'Team' AND phase = 'Purged') OR grantee IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
         db.prepare("DELETE FROM lists_record WHERE at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
         db.prepare("DELETE FROM staff_openings WHERE opened_at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
-        db.prepare("DELETE FROM lists_mine_projects WHERE org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') AND project_id NOT IN (SELECT project_id FROM lists_helper_logs)"),
+        db.prepare("DELETE FROM lists_mine_cards WHERE org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') AND (org_id, project_id) NOT IN (SELECT org_id, project_id FROM lists_helper_logs)"),
         db.prepare("DELETE FROM lists_spaces WHERE person_id IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
         db.prepare("DELETE FROM lists_spaces WHERE phase = 'Purged'"),
       ])
@@ -672,7 +522,7 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
     },
     purgedWithLogs: async () => {
       await ensureSchema()
-      const rows = await db.prepare("SELECT h.org_id, h.project_id FROM lists_helper_logs h JOIN lists_mine_projects p ON p.project_id = h.project_id AND p.org_id = h.org_id WHERE p.state = 'Purged' ORDER BY h.org_id, h.project_id").all()
+      const rows = await db.prepare("SELECT h.org_id, h.project_id FROM lists_helper_logs h JOIN lists_mine_cards p ON p.project_id = h.project_id AND p.org_id = h.org_id WHERE p.state = 'Purged' ORDER BY h.org_id, h.project_id").all()
       return rows.results.map((row) => ({ org: String(row.org_id), project: String(row.project_id) }))
     },
     logsErased: async ({ org, project }) => {
@@ -987,7 +837,7 @@ export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org
   const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
   if (Option.isNone(who)) return false
   if (kind === "members") return who.value.role !== undefined && belongs(who.value.role)
-  const needed = kind === "activity" || kind === "record" ? "ReadRecord" : "Build"
+  const needed = kind === "record" ? "ReadRecord" : "Build"
   return permits(who.value, needed, "read")
 }
 

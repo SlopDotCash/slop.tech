@@ -102,34 +102,16 @@ export async function requestControl(
   }
 }
 
-async function listOrgs(baseUrl: string, token: string | undefined): Promise<CommandResult> {
-  const response = await requestControl(baseUrl, token, "/api/v1/lists/orgs");
-  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, "List orgs"), exitCode: 1, data: response.res.json };
-  const body = asRecord(response.res.json);
-  const orgs = Array.isArray(body?.orgs) ? asArray(body.orgs) : Array.isArray(body?.items) ? asArray(body.items) : asArray(response.res.json);
-  const lines = [
-    `orgs (${String(orgs.length)})`,
-    ...orgs.map((entry) => {
-      const org = asRecord(entry);
-      const id = textOf(org?.id ?? org?.orgId, "?");
-      const name = textOf(org?.name ?? org?.slug, id);
-      const status = org?.suspended === true ? "suspended" : textOf(org?.status, "active");
-      return `  ${id}  ${name}  [${status}]`;
-    }),
-  ];
-  return { ok: true, data: { orgs }, lines };
-}
-
 async function toggleAccount(baseUrl: string, token: string | undefined, action: "suspend" | "reinstate", person: string | undefined, reason: string | undefined): Promise<CommandResult> {
-  if (person === undefined || person.trim() === "") {
-    return { ok: false, message: `Usage: pnpm cli staff ${action} <person> [--reason <text>]`, exitCode: 2 };
+  const why = reason?.trim() ?? "";
+  if (person === undefined || person.trim() === "" || (action === "suspend" && why === "") || why.length > 500) {
+    return { ok: false, message: `Usage: pnpm cli staff ${action} <person> ${action === "suspend" ? "--reason <text>" : "[--reason <text>]"} (a reason is at most 500 characters)`, exitCode: 2 };
   }
   const tool = action === "suspend" ? "identity_suspend" : "identity_reinstate";
   const response = await requestControl(baseUrl, token, `/api/v1/tools/${tool}`, {
     method: "POST",
     idempotencyKey: `cli-staff-${action}-${randomUUID()}`,
-    body: { person, ...(reason !== undefined ? { reason } : {}) },
+    body: { person, ...(why === "" ? {} : { reason: why }) },
   });
   if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
   if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, `${action} ${person}`), exitCode: 1, data: response.res.json };
@@ -159,35 +141,15 @@ async function showMargins(baseUrl: string, token: string | undefined, person: s
   return { ok: true, data: { margins }, lines };
 }
 
-async function listOrphans(baseUrl: string, token: string | undefined): Promise<CommandResult> {
-  const response = await requestControl(baseUrl, token, "/api/v1/lists/orphans");
-  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, "List orphans"), exitCode: 1, data: response.res.json };
-  const body = asRecord(response.res.json);
-  const orphans = Array.isArray(body?.orphans) ? asArray(body.orphans) : Array.isArray(body?.items) ? asArray(body.items) : asArray(response.res.json);
-  const lines = [
-    `orphans (${String(orphans.length)})`,
-    ...orphans.map((entry) => {
-      const o = asRecord(entry);
-      const id = textOf(o?.id, "?");
-      const provider = textOf(o?.provider, "unknown");
-      const kind = textOf(o?.kind, "resource");
-      const cost = formatCents(o?.costCents ?? 0);
-      return `  ${id}  ${provider}/${kind}  cost:${cost}`;
-    }),
-  ];
-  return { ok: true, data: { orphans }, lines };
-}
-
 export const staffCommand = defineCommand({
   name: "staff",
-  summary: "Staff operator console: orgs, suspend/reinstate an account, margins, and orphan listing",
-  usage: "pnpm cli staff <orgs|suspend <person>|reinstate <person>|margins [--person <person>]|cleanup orphans> [--url <url>] [--token <token>] [--person <person>] [--json]",
+  summary: "Staff operator console: suspend or reinstate an account, and margins",
+  usage: "pnpm cli staff <suspend <person> --reason <text>|reinstate <person>|margins [--person <person>]> [--url <url>] [--token <token>] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
     token: { kind: "string", short: "t", description: "Staff Bearer token (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
     person: { kind: "string", short: "p", description: "Person whose margins to show" },
-    reason: { kind: "string", short: "r", description: "Optional audit reason for suspend or reinstate" },
+    reason: { kind: "string", short: "r", description: "Why: required to suspend, optional to reinstate, at most 500 characters" },
   },
   run: async ({ flags, positionals }) => {
     const baseUrl = resolveUrl(flags.url);
@@ -197,20 +159,13 @@ export const staffCommand = defineCommand({
     const token = resolveToken(flags.token);
     const [action, sub] = positionals;
 
-    if (action === "orgs") return listOrgs(baseUrl, token);
     if (action === "suspend") return toggleAccount(baseUrl, token, "suspend", sub, flags.reason);
     if (action === "reinstate") return toggleAccount(baseUrl, token, "reinstate", sub, flags.reason);
     if (action === "margins") return showMargins(baseUrl, token, flags.person ?? sub);
-    if (action === "cleanup") {
-      if (sub === "orphans" || sub === undefined) {
-        return listOrphans(baseUrl, token);
-      }
-      return { ok: false, message: `Unknown cleanup target "${sub}". Use "cleanup orphans".`, exitCode: 2 };
-    }
 
     return {
       ok: false,
-      message: "Usage: pnpm cli staff <orgs|suspend <person>|reinstate <person>|margins|cleanup orphans>",
+      message: "Usage: pnpm cli staff <suspend <person> --reason <text>|reinstate <person>|margins>",
       exitCode: 2,
     };
   },

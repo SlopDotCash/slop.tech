@@ -1,6 +1,6 @@
 // spec/design/index.md, "Story: Change the design and its stories together"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Comment on an element"; spec/design/index.md, "Story: Undo, redo and restore"; spec/design/index.md, "Story: Reach the design from the web"
-import { CellStore, TurnMessage, accept, bindTools, defineArea, describe, emit, host, stamp, withWords, without, wordsOf } from "@vc/kit"
-import type { AcceptRule, Acting, GenMachine, InstanceKey, Lens, OrgId, ProjectId, SendIn, SqlDriver, ToolError, WireInstance } from "@vc/kit"
+import { CellStore, Clock, Projector, TurnMessage, accept, bindTools, defineArea, describe, emit, host, stamp, withWords, without, wordsOf } from "@vc/kit"
+import type { AcceptRule, Acting, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, SqlDriver, ToolError, WireInstance } from "@vc/kit"
 import * as Design from "../gen/design.effect.vibe"
 import type { Comment, Design as DesignState, Doc, Event, Screen, Sender, Why } from "../gen/design.effect.vibe"
 import { Id, RejectionMessage, SeedMessage, pageOf, rejectionEvent, seedEvent, turnEvent } from "./change.vibe"
@@ -237,7 +237,19 @@ function redacted(event: Event): Event {
   }
 }
 
-const designHost = host<DesignState, Event, Sender, DesignState, DesignDetail | undefined>(designMachine, {
+const showsAnotherVersion: ReadonlySet<string> = new Set([...Design.changes, "undo", "redo"])
+
+const cardJob: Job<Event, DesignState, Clock | Projector> = {
+  name: "design_card_changed",
+  when: (_after, event) => showsAnotherVersion.has(event.type),
+  perform: (_key, _after, _idem, cell) => effect {
+    if (cell.kind !== "project") return []
+    try (try Projector).project({ kind: "mine", op: "changed", orgId: cell.org, projectId: cell.project, changedAt: try (try Clock).now })
+    return []
+  },
+}
+
+const designHost = host<DesignState, Event, Sender, DesignState, DesignDetail | undefined, Clock | Projector>(designMachine, {
   cell: "project",
   lens: designLens,
   redact: redacted,
@@ -245,6 +257,7 @@ const designHost = host<DesignState, Event, Sender, DesignState, DesignDetail | 
   reads: (_key, viewer) => (visiting(viewer) ? "Build" : "Nothing"),
   copy: carried,
   view: shownToPeers,
+  jobs: [cardJob],
 })
 
 effect function carried(key: InstanceKey) {

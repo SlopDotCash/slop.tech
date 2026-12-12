@@ -5,12 +5,7 @@ import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/codec.ts"
 import { fetchTwinAppleS2sJwt } from "./helpers.ts"
-import {
-  IdentityProviders,
-  identity,
-  identityProvidersLayer,
-  type Org,
-} from "../src/index.ts"
+import { identity, type Org } from "../src/index.ts"
 import { driver } from "./drivers/identity.ts"
 
 function personActing(role: Acting["role"], org: OrgId, person: PersonId): Acting {
@@ -24,17 +19,11 @@ function personActing(role: Acting["role"], org: OrgId, person: PersonId): Actin
   return { principal, org, role }
 }
 
-it.live(`Sign in, work as a team, delete a team, suspend and support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/export/suspend/reinstate work end-to-end, the owner deletes the team, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
-  provide startTwins(["clock", "email", "turnstile", "oauth"]) {
+it.live(`Sign in, work as a team, delete a team, suspend and support: invite/accept/role/export/suspend/reinstate work end-to-end, the owner deletes the team, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+  provide startTwins(["clock", "oauth"]) {
     const twins = try Twins
     const env = try inCells([identity], {
       dir: scratchDir(),
-      secrets: {
-        CF_ACCOUNT_ID: "acct-twin",
-        CF_EMAIL_TOKEN: "tok-email",
-        EMAIL_FROM: "noreply@slop.tech",
-        TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
-      },
     })
     const org = ids.make("OrgId")
     const ownerPerson = ids.make("PersonId")
@@ -153,18 +142,6 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: magic link
       idem: "id-close-1" as IdemKey,
     })
 
-    const providerOut = try (effect {
-      const p = try IdentityProviders
-      const tsPass = try p.verifyTurnstile("XXXX.DUMMY.TOKEN.XXXX")
-      const authUrl = try p.oauthAuthorizeUrl("google", "cid-1", "https://app.vibecloud.test/cb", "s1")
-      return { tsPass, authUrl }
-    } |> Effect.provide(%, identityProvidersLayer({
-      CF_ACCOUNT_ID: "acct-twin",
-      CF_EMAIL_TOKEN: "tok-email",
-      EMAIL_FROM: "noreply@slop.tech",
-      TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
-    }, twins.endpoints)))
-
     const signedJwt = try promise(() => fetchTwinAppleS2sJwt(twins.endpoints.oauth, "consent-revoked"))
     const signatureAt = signedJwt.lastIndexOf(".") + 1
     const tamperedJwt = `${signedJwt.slice(0, signatureAt)}${signedJwt[signatureAt] === "A" ? "B" : "A"}${signedJwt.slice(signatureAt + 1)}`
@@ -216,8 +193,6 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: magic link
       assert.strictEqual(reinstated.kind, "done")
       assert.strictEqual((reinstated.kind === "done" ? (reinstated.value as Org).suspended : true), false)
       assert.strictEqual(closed.kind, "done")
-      assert.strictEqual(providerOut.tsPass.success, true)
-      assert.ok(providerOut.authUrl.includes("/google/o/oauth2/v2/auth"))
       assert.strictEqual(s2sOk.status, 200)
       assert.strictEqual(s2sFakeHeader.status, 401)
       assert.strictEqual(s2sTampered.status, 401)

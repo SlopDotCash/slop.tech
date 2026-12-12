@@ -302,7 +302,7 @@
         "1574b8095997"
       ],
       "## Story: Watch each person's margin": [
-        "05b3c831e9ff"
+        "d30390a8d0cf"
       ],
       "Story: Watch each person's margin / Staff see each person's plan revenue against their calls' cost, lowest margin first": [
         "ecffa066d1d3",
@@ -1409,8 +1409,8 @@
         "d7ab2e69de4a"
       ],
       "Story: Sign in and stay signed in / The first sign-in by Google, Apple or an emailed link makes the account, and every later one signs in to it": [
-        "6f4d1af8ab08",
-        "2484e334bd3c",
+        "b1b061fba288",
+        "c28c346e42d9",
         "9e82b9a080ad"
       ],
       "Story: Sign in and stay signed in / An emailed link signs in once, and only within 15 minutes of being sent": [
@@ -1430,18 +1430,18 @@
       ],
       "Story: Sign in and stay signed in / A signed-in person adds a passkey, and nothing else changes": [
         "572aecb75402",
-        "20d95f728cbf",
-        "9510c46296f7"
+        "253181da1093",
+        "54e00595a102"
       ],
       "Story: Sign in and stay signed in / A signed-in person removes one of their passkeys, never the last": [
         "0aba262d466b",
-        "a2b3c7847f30",
-        "9510c46296f7"
+        "5b36fd0cef1c",
+        "54e00595a102"
       ],
       "Story: Sign in and stay signed in / Advanced mode is a switch on the person's account, off until they turn it on": [
         "0cff710d0ed6",
-        "08c83a4e33f9",
-        "9510c46296f7"
+        "7a5125d603da",
+        "54e00595a102"
       ],
       "## Story: Work as a team": [
         "aa9b735058a0"
@@ -1467,8 +1467,8 @@
       ],
       "Story: Work as a team / An owner adds a person to a team by email, and they join when they accept": [
         "ba9db7b60dad",
-        "92d8c263134c",
-        "0277d5823776"
+        "c5de8bbe3b49",
+        "87aba259cf20"
       ],
       "Story: Work as a team / An invited person is not in the team until they accept": [
         "dca39a26fe3b",
@@ -1488,12 +1488,12 @@
       "Story: Work as a team / An owner names another owner, or makes an owner a member": [
         "2b41042e5adf",
         "ca5d871347cc",
-        "ed6030ab800a"
+        "2cd48d5fbbf8"
       ],
       "Story: Work as a team / A team that still has other members always has an owner: its last owner cannot leave, step down or delete their account": [
         "433a77bf3d6f",
         "37abf2e035ee",
-        "a2fff74296e8"
+        "e4e654d4b4f5"
       ],
       "Story: Work as a team / A team is named by its maker, and only an owner renames it": [
         "5797a3dbfee8",
@@ -1521,7 +1521,7 @@
       "Story: Leave or remove someone from a team / An owner removes someone from a team, and anyone but its last owner may leave": [
         "80de511863d1",
         "1661d66facb4",
-        "a2fff74296e8"
+        "e4e654d4b4f5"
       ],
       "Story: Leave or remove someone from a team / Removing someone from a team, or deleting the team, ends the access that came through it and nothing else": [
         "b876f1cd7cf1",
@@ -1565,14 +1565,14 @@
         "de59d5aa9263"
       ],
       "Story: Delete my account / Deleting my account leaves every team, closes my own space with its projects, cancels my plan and signs me out everywhere": [
-        "edee32bc4675",
+        "41dcfa6892cf",
         "627f45890b50",
-        "5783022d4c39"
+        "5bbecc4c8d53"
       ],
       "Story: Delete my account / Deleting my account is refused while I am the last owner of a team that has other members": [
         "fef1672fa2ad",
-        "054d6d4c641a",
-        "a2fff74296e8"
+        "d22c8d9ec332",
+        "ae283ca103c3"
       ],
       "Story: Delete my account / Deleting an account is recorded in each team it left": [
         "e3b0c44298fc",
@@ -1613,7 +1613,7 @@
         "9e82b9a080ad"
       ],
       "## Story: Answer a support question": [
-        "82cbcbc9d62a"
+        "237646d91544"
       ],
       "Story: Answer a support question / Staff open a space only in a read-only support view, and every opening is recorded": [
         "37c77d944bca",
@@ -1630,7 +1630,7 @@
       ],
       "Story: Wire and tool bindings for identity / Identity declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "0c4159d3f26d",
+        "9bf852da9083",
         "e42744123992"
       ]
     },
@@ -1724,6 +1724,11 @@
         "b2b15f42fef1",
         "a7eb66827750"
       ],
+      "Story: Buy a domain / When its buyer deletes their account, a bought domain stops renewing and its transfer code is emailed to them": [
+        "73bdad2725ac",
+        "a5e9e0ed30c1",
+        "a7eb66827750"
+      ],
       "Story: Buy a domain / A bought domain renews five days before it ends, and tries again three days and one day before when a try does not go through, at the registrar's renewal price then, unless its buyer switched renewal off; a reminder with that price goes 30 days and 7 days before": [
         "22e9f8ad0111",
         "9f2c9d4882cc",
@@ -1744,7 +1749,7 @@
       ],
       "Story: Wire and tool bindings for domains / Domains declares its tools": [
         "ef87f96b3673",
-        "397817cc5c53",
+        "f68cfec116a9",
         "e42744123992"
       ],
       "Story: Wire and tool bindings for domains / Domains asks Billing for each payment and refund, for each reminder and to tell the buyer when a renewal fails, and hears back when a payment clears or does not": [
@@ -1942,7 +1947,7 @@
     },
     "spec/index.md": {
       "@document": [
-        "adb4a767f1d1"
+        "aa03e7aa3f5c"
       ]
     },
     "spec/models/index.md": {
@@ -2048,7 +2053,7 @@
         "94d7aa518433"
       ],
       "## Story: Read a call's record": [
-        "9af469fbb3a4"
+        "a9bcca77f936"
       ],
       "Story: Read a call's record / Only staff read a record, and each opening of one is recorded once": [
         "8951a924142d",
@@ -2091,9 +2096,9 @@
         "67cfd60c28f1"
       ],
       "Story: Start a project from a prompt / Provisioning never waits on the member": [
-        "49e8894697ed",
-        "4d16e84abdd2",
-        "67cfd60c28f1"
+        "eb31b0af25c4",
+        "0d861a8090b1",
+        "d21187164f30"
       ],
       "Story: Start a project from a prompt / A project still provisioning has a part yet to set up, an active or deleted one has had all four set up, and an absent one has none": [
         "6133704e23dd",
@@ -2676,7 +2681,7 @@
       "Story: Work with my teams / A team offers its owner Rename, Add and Delete, offers Leave to anyone in it but the last owner of others, and offers Join to someone invited": [
         "e3b0c44298fc",
         "55039042971e",
-        "5783022d4c39"
+        "5bbecc4c8d53"
       ],
       "Story: Work with my teams / An owner removes a member or makes them an owner, removes another owner while one stays, and cancels an invite": [
         "e3b0c44298fc",

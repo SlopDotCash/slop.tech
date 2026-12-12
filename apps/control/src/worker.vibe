@@ -1,13 +1,13 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
-import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, OrgId, Reply, ReservedSlug, ToolError } from "@vc/kit"
+import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, OrgId, Reply, ToolError } from "@vc/kit"
 import { ProviderInputs, Reason, answeredOutside, cellName, ids, parseCellName, spaceOf, unwiredEndpoints } from "@vc/kit"
 import { mayReadRecord } from "@vc/models"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
 import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSupport, supportOpens, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, paysToEdit, permits, readByReasonOnly } from "./edge.auth.vibe"
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
-import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
-import { handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
+import { keepHelperLog, proxyCompletion, readCall, readTrace } from "./gateway.vibe"
+import { handleGitSmartHttp } from "./git.vibe"
 import { previewTicket } from "./preview.auth.vibe"
 import { ListsService, authorizeListRead, handleGetList, holdDeletion, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
 
@@ -28,9 +28,11 @@ interface Edge {
   readonly url: URL
 }
 
+type Under = "api" | "auth" | "git" | "hooks"
+
 interface Route {
   readonly method: string
-  readonly under: ReservedSlug
+  readonly under: Under
   readonly path: RegExp
   readonly answer: (edge: Edge, matched: ReadonlyArray<string>) => Answer
 }
@@ -57,6 +59,8 @@ const statusOf = (why: ToolError): number => match (why) {
 }
 
 const refused = (why: ToolError): Reply => ({ kind: "refused", why })
+
+const answerOnly = (reply: Reply): Reply => reply.kind === "done" ? { kind: "done", value: reply.value, seq: reply.seq } : reply
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
 
@@ -180,7 +184,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, asked: unkno
   const reply = try (answeredOutside(tool, raw, try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })) |> Effect.provideService(%, ProviderInputs, inputs))
   if (reply.kind === "done" && asking.email !== undefined) try invited(raw, asking.email, origin, idem)
   if (reply.kind === "done" && takedownTools.has(name)) try toldWhy(raw, origin, idem)
-  return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
+  return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply: answerOnly(reply) }
 }
 
 effect function signedIn(edge: Edge) {
@@ -365,12 +369,6 @@ effect function gitSmartRoute(edge: Edge, matched: ReadonlyArray<string>) {
   return try handleGitSmartHttp(edge.request, edge.url, evidence, subjectOf(evidence), rawOrg, rawProject, rest)
 }
 
-effect function gitRepoTokenRoute(edge: Edge) {
-  const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized()
-  return try handleGitRepoToken(edge.request, evidence, subjectOf(evidence))
-}
-
 export const routes: ReadonlyArray<Route> = [
   { method: "GET", under: "api", path: /^\/v1\/health$/, answer: () => health() },
   { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
@@ -378,9 +376,9 @@ export const routes: ReadonlyArray<Route> = [
   { method: "GET", under: "api", path: /^\/v1\/lists\/([^/]+)$/, answer: (edge, matched) => listReadModel(edge, matched) },
   { method: "POST", under: "api", path: /^\/v1\/gateway\/chat\/completions$/, answer: (edge) => proxyCompletion(edge.request) },
   { method: "POST", under: "api", path: /^\/v1\/gateway\/helper-log$/, answer: (edge) => keepHelperLog(edge.request) },
+  { method: "GET", under: "api", path: /^\/v1\/calls\/traces\/([^/]+)$/, answer: (edge, matched) => readTrace(edge.request, matched[1] ?? "") },
   { method: "GET", under: "api", path: /^\/v1\/calls\/([^/]+)$/, answer: (edge, matched) => readCall(edge.request, matched[1] ?? "") },
   { method: "POST", under: "api", path: /^\/v1\/support\/openings$/, answer: (edge) => openSupportRoute(edge) },
-  { method: "POST", under: "api", path: /^\/v1\/git\/repo-token$/, answer: (edge) => gitRepoTokenRoute(edge) },
   { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },
   { method: "GET", under: "api", path: /^\/v1\/preview-ticket$/, answer: (edge) => previewTicket(edge.request, edge.url) },
   { method: "*", under: "auth", path: /^(?:\/.*)?$/, answer: (edge) => forwardAuth(edge) },

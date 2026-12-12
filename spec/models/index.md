@@ -330,6 +330,13 @@ pure def sometimesForgotten(c: Call): bool = c.phase == Forgotten
 > so that I can explain a result; and as its owner, I want every such
 > reading recorded.
 
+Why: [PRD, Staff](../product/prd.md#staff) and
+[Privacy and records](../product/prd.md#privacy-and-records).
+
+The records of a build are its calls and its log: each step with how far
+it got, the last check that failed, and what each helper ran and which
+addresses it reached, kept beside the calls under the build's trace.
+
 ### Only staff read a record, and each opening of one is recorded once
 
 A record is read by staff alone, and only for a reason they name; a reason

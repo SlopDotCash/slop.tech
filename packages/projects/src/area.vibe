@@ -2,13 +2,10 @@ import { CellStore, Clock, Projector, accept, bindTools, defineArea, emit, every
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, MineRow, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
-import {
-  ProjectsProvider,
-  makeProjectsProviderLayer,
-  verifyArtifactsWebhook,
-} from "./providers.ts"
+import { ProjectsProvider, makeProjectsProviderLayer } from "./providers.ts"
 
 const DAY_MS = 24 * 60 * 60 * 1000
+const provisionRetryMs = gen.provisionRetryMinutes * 60 * 1000
 
 export function projectsMachine(): GenMachine<Project, Event, Actor, Project> {
   return {
@@ -83,21 +80,15 @@ schema CopyDetail {
   who: string
 }
 
-schema RepoPushedPayload {
-  repo: string
-  ref: string
-  after: string
+
+function provisionClock(last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next: Instant; readonly upTo: Instant } {
+  const quiet = now - last >= provisionRetryMs
+  const since = quiet ? now : last
+  return { events: quiet ? [{ type: "retryProvision" }] : [], next: (since + provisionRetryMs) as Instant, upTo: since }
 }
 
-schema PurgeCronPayload {
-  sweep: string
-  now: number
-  bucket: number
-  target: string
-  days?: number
-}
-
-function projectClock(state: Project, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
+function projectClock(state: Project, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant; readonly upTo?: Instant } {
+  if (state.phase === "Provisioning") return provisionClock(last, now)
   if (state.phase !== "Deleted") return { events: [] }
   const elapsedDays = Math.floor(Math.max(0, now - last) / DAY_MS)
   const events: Array<Event> = []
@@ -140,42 +131,16 @@ const mineJob: Job<Event, Project, CellStore | Projector> = {
   },
 }
 
+const provisionedAfter: ReadonlySet<Event["type"]> = new Set(["create", "provision", "retryProvision"])
+
 const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider | CellStore | Projector>> = [
   mineJob,
   {
-    name: "provision_step_1_repo",
-    when: (accepted, event) => event.type === "create" && accepted.phase === "Provisioning" && accepted.provisioned === 0,
-    perform: (_key, _accepted, _idem, cell) => effect {
+    name: "provision_next_part",
+    when: (accepted, event) => provisionedAfter.has(event.type) && accepted.phase === "Provisioning",
+    perform: (_key, accepted, _idem, cell) => effect {
       if (cell.kind !== "project") return []
-      const provider = try ProjectsProvider
-      try provider.createArtifactsRepo(cell)
-      return [{ type: "provision" as const }]
-    },
-  },
-  {
-    name: "provision_step_2_cache",
-    when: (accepted, event) => event.type === "provision" && accepted.phase === "Provisioning" && accepted.provisioned === 1,
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.ensureCacheNamespace(key as string)
-      return [{ type: "provision" as const }]
-    },
-  },
-  {
-    name: "provision_step_3_preview",
-    when: (accepted, event) => event.type === "provision" && accepted.phase === "Provisioning" && accepted.provisioned === 2,
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.preparePreviewEnvironment(key as string)
-      return [{ type: "provision" as const }]
-    },
-  },
-  {
-    name: "provision_step_4_container",
-    when: (accepted, event) => event.type === "provision" && accepted.phase === "Provisioning" && accepted.provisioned === 3,
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.prepareFirstContainer(key as string)
+      if (accepted.provisioned === 0) try (try ProjectsProvider).createArtifactsRepo(cell)
       return [{ type: "provision" as const }]
     },
   },
@@ -388,32 +353,8 @@ export const projects = defineArea({
       event: (closed) => [{ event: { type: "removeWithOrganization" } satisfies Event, detail: undefined, key: closed.project as InstanceKey }],
       sender: () => succeed("Owner" as Actor),
     },
-    {
-      type: "projects.repo.pushed",
-      decode: RepoPushedPayload,
-      event: () => [],
-      sender: () => succeed("Sweeper" as Actor),
-    },
-    {
-      type: "cron.projects_purge_30d",
-      decode: PurgeCronPayload,
-      event: (outside) => {
-        const events: Array<{ readonly event: Event; readonly detail: undefined }> = []
-        if (outside.days !== undefined && outside.days > 0) {
-          events.push({ event: { type: "elapse", days: outside.days }, detail: undefined })
-        }
-        events.push({ event: { type: "purge" }, detail: undefined })
-        return events
-      },
-      sender: () => succeed("Sweeper" as Actor),
-    },
   ],
-  webhooks: [
-    {
-      vendor: "artifacts",
-      verify: verifyArtifactsWebhook,
-    },
-  ],
-  secrets: [...repoStoreSecrets, "ARTIFACTS_WEBHOOK_SECRET", "CACHE_BUCKET"],
+  webhooks: [],
+  secrets: repoStoreSecrets,
   providers: (secrets, endpoints) => makeProjectsProviderLayer(secrets, endpoints),
 })

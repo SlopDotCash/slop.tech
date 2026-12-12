@@ -3,7 +3,7 @@ export type { Held } from "./models.vibe";
 export { kept, keptLimit, listed, missingModels, probe, sizeNamed, whole } from "./gateway.vibe";
 export type { Probe } from "./gateway.vibe";
 export { CallRecords, callsBucket, callsStoreOf, makeCallRecords, parts } from "./records.vibe";
-export type { AttemptPlace, CallPlace, Failure, HelperPart, HelperPlace, HelperRun, HelperTask, Part, StoredCall } from "./records.vibe";
+export type { AttemptPlace, CallPlace, Failure, HelperPart, HelperPlace, HelperRun, HelperTrace, Part, StoredCall } from "./records.vibe";
 export { mayReadRecord } from "../gen/models.ts";
 export type { Call, Event, Origin, Party, Phase } from "../gen/models.ts";
 export { modelOf } from "../gen/models__sizes.ts";

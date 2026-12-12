@@ -4,29 +4,9 @@ import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/a
 import { getMigrations } from "better-auth/db/migration"
 import { genericOAuth, magicLink, type GenericOAuthConfig } from "better-auth/plugins"
 import { passkey } from "@better-auth/passkey"
-import { ids } from "@vc/kit"
+import { linkLifeMinutes } from "@vc/identity"
+import { emailConfigFrom, ids, sendTransactionalEmail } from "@vc/kit"
 import type { ClockShape, Endpoints, PersonId } from "@vc/kit"
-
-export interface EmailDeliveryConfig {
-  readonly endpoint: string
-  readonly accountId: string
-  readonly token: string
-  readonly from: string
-}
-
-export interface TransactionalMail {
-  readonly to: string | ReadonlyArray<string>
-  readonly subject: string
-  readonly text: string
-  readonly html?: string
-  readonly idempotencyKey?: string
-}
-
-export interface EmailSendOutcome {
-  readonly id: string
-  readonly status: string
-  readonly delivered: ReadonlyArray<string>
-}
 
 export interface TurnstileConfig {
   readonly endpoint: string
@@ -160,31 +140,6 @@ effect function postJson(url: string, body: unknown, headers: Record<string, str
   return { status: response.status, body: parsed }
 }
 
-export async function sendTransactionalEmail(config: EmailDeliveryConfig, mail: TransactionalMail): Promise<EmailSendOutcome> {
-  const base = config.endpoint.replace(/\/+$/, "")
-  const url = `${base}/client/v4/accounts/${encodeURIComponent(config.accountId)}/email/send`
-  const headers: Record<string, string> = { authorization: `Bearer ${config.token}` }
-  if (mail.idempotencyKey !== undefined) headers["idempotency-key"] = mail.idempotencyKey
-  const payload = {
-    from: config.from,
-    to: Array.isArray(mail.to) ? mail.to : [mail.to],
-    subject: mail.subject,
-    text: mail.text,
-    ...(mail.html !== undefined ? { html: mail.html } : {}),
-  }
-  const reply = await Effect.runPromise(Effect.provide(postJson(url, payload, headers), FetchHttpClient.layer))
-  const parsed = reply.body as {
-    readonly success?: boolean
-    readonly result?: EmailSendOutcome
-    readonly errors?: ReadonlyArray<{ readonly message?: string }>
-  } | undefined
-  if (reply.status < 200 || reply.status >= 300 || parsed?.success !== true || parsed.result === undefined) {
-    const reason = parsed?.errors?.[0]?.message ?? `HTTP ${reply.status}`
-    throw new Error(`transactional email delivery failed: ${reason}`)
-  }
-  return parsed.result
-}
-
 export async function verifyTurnstile(config: TurnstileConfig, token: string, remoteip?: string): Promise<TurnstileOutcome> {
   const base = config.endpoint.replace(/\/+$/, "")
   const payload = { secret: config.secret, response: token, ...(remoteip !== undefined ? { remoteip } : {}) }
@@ -206,16 +161,6 @@ export async function verifyTurnstile(config: TurnstileConfig, token: string, re
     errorCodes: parsed["error-codes"] ?? [],
     hostname: parsed.hostname,
   }
-}
-
-export function emailConfigFrom(endpoints?: Partial<Endpoints>, secrets?: Readonly<Record<string, string>>): EmailDeliveryConfig | undefined {
-  const endpoint = endpoints?.email ?? ""
-  if (endpoint === "") return undefined
-  const token = secrets?.CF_EMAIL_TOKEN ?? secrets?.CF_API_TOKEN ?? secrets?.EMAIL_API_TOKEN ?? ""
-  const accountId = secrets?.CF_ACCOUNT_ID ?? "00000000000000000000000000000001"
-  const from = secrets?.EMAIL_FROM ?? "slop.tech <auth@slop.tech>"
-  if (token === "") return undefined
-  return { endpoint, accountId, token, from }
 }
 
 export function turnstileConfigFrom(endpoints?: Partial<Endpoints>, secrets?: Readonly<Record<string, string>>): TurnstileConfig | undefined {
@@ -252,7 +197,8 @@ function magicLinkSenderOf(setup: AuthSetup): (mail: { readonly email: string; r
 
 const passkeyFreshMs = 5 * 60 * 1000
 const passkeySignIn = "/passkey/verify-authentication"
-const passkeyChanges: ReadonlySet<string> = new Set(["/passkey/generate-register-options", "/passkey/verify-registration", "/passkey/delete-passkey"])
+const passkeyRemoval = "/passkey/delete-passkey"
+const passkeyChanges: ReadonlySet<string> = new Set(["/passkey/generate-register-options", "/passkey/verify-registration", passkeyRemoval])
 
 function presentedAt(session: object) {
   return "passkeyAt" in session && typeof session.passkeyAt === "number" ? session.passkeyAt : undefined
@@ -277,6 +223,7 @@ function passkeysNeedAPasskey(clock: ClockShape) {
           const signedIn = await getSessionFromCtx(context)
           if (signedIn === null) return
           const held = await context.context.adapter.count({ model: "passkey", where: [{ field: "userId", value: signedIn.user.id }] })
+          if (context.path === passkeyRemoval && held <= 1) throw new APIError("FORBIDDEN", { message: "your last passkey stays: only deleting the account removes it" })
           const at = presentedAt(signedIn.session)
           if (held === 0 || (at !== undefined && (await now()) - at <= passkeyFreshMs)) return
           throw new APIError("FORBIDDEN", { message: "adding or removing a passkey needs a passkey you already have, presented in the last five minutes" })
@@ -286,7 +233,32 @@ function passkeysNeedAPasskey(clock: ClockShape) {
   } satisfies BetterAuthPlugin
 }
 
-const turnstileProtected: ReadonlySet<string> = new Set(["/sign-in/magic-link", "/sign-up/email"])
+const linkRequest = "/sign-in/magic-link"
+
+const oneLinkAtATime = {
+  id: "one-link-at-a-time",
+  hooks: {
+    after: [{
+      matcher: (context) => context.path === linkRequest,
+      handler: createAuthMiddleware(async (context) => {
+        const email = typeof context.body === "object" && context.body !== null && "email" in context.body ? context.body.email : undefined
+        if (typeof email !== "string" || email === "") return
+        const links = await context.context.adapter.findMany<{ readonly id: string }>({
+          model: "verification",
+          where: [
+            { field: "identifier", operator: "starts_with", value: "magic-link:" },
+            { field: "value", operator: "contains", value: `"email":${JSON.stringify(email)}` },
+          ],
+          sortBy: { field: "createdAt", direction: "desc" },
+        })
+        const earlier = links.slice(1).map((link) => link.id)
+        if (earlier.length > 0) await context.context.adapter.deleteMany({ model: "verification", where: [{ field: "id", operator: "in", value: earlier }] })
+      }),
+    }],
+  },
+} satisfies BetterAuthPlugin
+
+const turnstileProtected: ReadonlySet<string> = new Set([linkRequest, "/sign-up/email"])
 
 function turnstileGuard(config: TurnstileConfig) {
   return {
@@ -428,7 +400,8 @@ function options(setup: AuthSetup, invitees: Invitees | undefined) {
     plugins: [
       passkey({ rpID: new URL(setup.origin).hostname, rpName: "slop.tech", origin: setup.origin }),
       passkeysNeedAPasskey(setup.clock),
-      magicLink({ storeToken: "hashed", sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
+      oneLinkAtATime,
+      magicLink({ storeToken: "hashed", expiresIn: linkLifeMinutes * 60, sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
       ...extraPlugins,
     ],
   } satisfies BetterAuthOptions

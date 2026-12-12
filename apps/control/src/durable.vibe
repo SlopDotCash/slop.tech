@@ -60,9 +60,9 @@ const refusedWatch = 4403
 const unwritten: SqlDriver = { rows: () => [], run: () => undefined, transaction: (body) => body(), setAlarm: () => undefined }
 
 schema Wired {
-  readonly stripe: string; readonly boat: string; readonly artifacts: string
-  readonly cloudflare: string
-  readonly oauth: string; readonly clock: string
+  readonly stripe?: string; readonly boat?: string; readonly artifacts?: string
+  readonly cloudflare?: string
+  readonly oauth?: string; readonly clock?: string
   readonly email?: string; readonly llm?: string; readonly turnstile?: string; readonly r2?: string
   readonly registrar?: string; readonly dns?: string
 }

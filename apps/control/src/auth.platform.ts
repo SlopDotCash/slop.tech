@@ -1,24 +1,3 @@
-export interface EmailDeliveryConfig {
-  readonly endpoint: string;
-  readonly accountId: string;
-  readonly token: string;
-  readonly from: string;
-}
-
-export interface TransactionalMail {
-  readonly to: string | ReadonlyArray<string>;
-  readonly subject: string;
-  readonly text: string;
-  readonly html?: string;
-  readonly idempotencyKey?: string;
-}
-
-export interface EmailSendOutcome {
-  readonly id: string;
-  readonly status: string;
-  readonly delivered: ReadonlyArray<string>;
-}
-
 export interface TurnstileConfig {
   readonly endpoint: string;
   readonly secret: string;
@@ -32,38 +11,6 @@ export interface TurnstileOutcome {
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-/** @throws {Error} */
-export async function sendTransactionalEmail(config: EmailDeliveryConfig, mail: TransactionalMail): Promise<EmailSendOutcome> {
-  const base = config.endpoint.replace(/\/+$/, "");
-  const url = `${base}/client/v4/accounts/${encodeURIComponent(config.accountId)}/email/send`;
-  const headers: Record<string, string> = {
-    authorization: `Bearer ${config.token}`,
-    "content-type": "application/json",
-  };
-  if (mail.idempotencyKey !== undefined) headers["idempotency-key"] = mail.idempotencyKey;
-  const response = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      from: config.from,
-      to: Array.isArray(mail.to) ? mail.to : [mail.to],
-      subject: mail.subject,
-      text: mail.text,
-      ...(mail.html !== undefined ? { html: mail.html } : {}),
-    }),
-  });
-  const parsed = (await response.json().catch(() => undefined)) as {
-    readonly success?: boolean;
-    readonly result?: EmailSendOutcome;
-    readonly errors?: ReadonlyArray<{ readonly message?: string }>;
-  } | undefined;
-  if (!response.ok || parsed?.success !== true || parsed.result === undefined) {
-    const reason = parsed?.errors?.[0]?.message ?? `HTTP ${response.status}`;
-    throw new Error(`transactional email delivery failed: ${reason}`);
-  }
-  return parsed.result;
-}
 
 /** @throws {never} */
 export async function verifyTurnstile(config: TurnstileConfig, token: string, remoteip?: string): Promise<TurnstileOutcome> {
@@ -153,22 +100,6 @@ export function bearerOrBasicToken(authorization: string | undefined): string | 
       return pass || undefined;
     } catch {
       return undefined;
-    }
-  }
-  return undefined;
-}
-
-/** @throws {never} */
-export function cookieValue(cookieHeader: string | undefined, name: string): string | undefined {
-  if (cookieHeader === undefined || cookieHeader === "") return undefined;
-  for (const part of cookieHeader.split(";")) {
-    const [k = "", ...rest] = part.trim().split("=");
-    if (k === name) {
-      try {
-        return decodeURIComponent(rest.join("="));
-      } catch {
-        return rest.join("=");
-      }
     }
   }
   return undefined;

@@ -1,5 +1,5 @@
 // spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Story: Wire and tool bindings for sharing"
-import { CellStore, Clock, Projector, Reason, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
+import { CellStore, Clock, Projector, Reason, bindTools, defineArea, emit, host, ids, recordRow, wholeState } from "@vc/kit"
 import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ReportRow, SharesRow, ToolError } from "@vc/kit"
 import * as Review from "../gen/review.effect.vibe"
 import type { Event, Part, Sender, Share, Sharing } from "../gen/review.effect.vibe"
@@ -81,6 +81,29 @@ const reportsJob: Job<Event, Accepted, Clock | Projector> = {
   },
 }
 
+function sharingChange(event: Event): { readonly what: string; readonly about: string } | undefined {
+  switch (event.type) {
+    case "choose": return { what: `${event.part} open to ${event.audience}`, about: "" }
+    case "invite": return { what: `${event.part} ${event.can === "CanEdit" ? "editor" : "viewer"} invited`, about: event.grantee }
+    case "inviteViewer": return { what: `${event.part} viewer invited`, about: event.grantee }
+    case "uninvite": return { what: `${event.part} editor removed`, about: event.grantee }
+    case "uninviteViewer": return { what: `${event.part} viewer removed`, about: event.grantee }
+    default: return undefined
+  }
+}
+
+const recordJob: Job<Event, Accepted, Clock | Projector> = {
+  name: "review_record",
+  when: (accepted) => sharingChange(accepted.event) !== undefined,
+  perform: (_key, accepted, idem, cell, who) => effect {
+    const change = sharingChange(accepted.event)
+    if (cell.kind !== "project" || change === undefined) return []
+    const at = try (try Clock).now
+    try (try Projector).project(recordRow({ orgId: cell.org, entry: idem, area: "Sharing", who, what: change.what, about: change.about === "" ? cell.project : `${cell.project} ${change.about}`, at }))
+    return []
+  },
+}
+
 const keptWhole = wholeState<Sharing, Sharing>(Review.decodeState, Review.initial)
 
 const sharingLens: Lens<Sharing, Accepted, void> = {
@@ -93,7 +116,7 @@ const reviewHost = host<Sharing, Event, Sender, Accepted, void, CellStore | Cloc
   lens: sharingLens,
   self: Effect.succeed("Staff" as Sender),
   reads: () => "Build",
-  jobs: [sharesJob, reportsJob],
+  jobs: [sharesJob, reportsJob, recordJob],
 })
 
 function senderOf(acting: Acting): Sender | undefined {
