@@ -1,5 +1,5 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"
-import type { CellRef, Evidence, OrgId, PersonId, ProjectId, SqlDriver } from "@vc/kit"
+import type { CellRef, Evidence, Frame, OrgId, PersonId, ProjectId, SqlDriver } from "@vc/kit"
 import { ids } from "@vc/kit"
 import type { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -39,7 +39,7 @@ export type ListProjectionUpdate =
       readonly updatedAt: number
       readonly data?: Record<string, unknown>
     }
-  | { readonly kind: "projects"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly updatedAt: number }
+  | { readonly kind: "projects"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly seq: number; readonly updatedAt: number }
   | {
       readonly kind: "threads"
       readonly op: "upsert"
@@ -189,7 +189,7 @@ export interface ListInvalidation {
 export interface ListsStore {
   readonly ensureSchema: () => Promise<void>
   readonly project: (update: ListProjectionUpdate) => Promise<void>
-  readonly syncProjectCounts: (orgId: OrgId, projectId: ProjectId, updatedAt: number, status?: string) => Promise<void>
+  readonly syncProjectCounts: (orgId: OrgId, projectId: ProjectId, updatedAt: number) => Promise<void>
   readonly query: (params: {
     readonly kind: ListKind
     readonly orgId?: OrgId
@@ -253,13 +253,28 @@ function decodeRow(row: Record<string, unknown>): Record<string, unknown> {
 async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate) {
   const jsonOf = (data?: Record<string, unknown>) => JSON.stringify(data ?? {})
   if (update.kind === "projects") {
-    if (update.op === "delete") {
-      await db.prepare("DELETE FROM lists_projects WHERE org_id = ? AND project_id = ?").bind(update.orgId, update.projectId).run()
+    if (!Number.isSafeInteger(update.seq) || update.seq < 0) return
+    if (update.op === "delete" || /^(deleted|purged|absent)$/i.test(update.status)) {
+      await db.prepare(
+        `INSERT INTO lists_projects (org_id, project_id, name, slug, status, seq, updated_at, data_json)
+         VALUES (?, ?, '', '', 'Deleted', ?, ?, '{}')
+         ON CONFLICT (org_id, project_id) DO UPDATE SET name = '', slug = '', status = 'Deleted',
+           seq = excluded.seq, updated_at = excluded.updated_at, data_json = '{}'
+         WHERE excluded.seq > lists_projects.seq`,
+      ).bind(update.orgId, update.projectId, update.seq, update.updatedAt).run()
       return
     }
     await db.prepare(
-      "INSERT INTO lists_projects (org_id, project_id, name, slug, status, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, status = excluded.status, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_projects.seq",
-    ).bind(update.orgId, update.projectId, update.name, update.slug, update.status, update.seq, update.updatedAt, jsonOf(update.data)).run()
+      `INSERT INTO lists_projects (org_id, project_id, name, slug, status, seq, updated_at, data_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, json_set(?,
+         '$.running', (SELECT COUNT(*) FROM lists_running WHERE org_id = ? AND project_id = ?),
+         '$.waiting', (SELECT COUNT(*) FROM lists_waiting WHERE org_id = ? AND project_id = ?)))
+       ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, slug = excluded.slug,
+         status = excluded.status, seq = excluded.seq, updated_at = MAX(lists_projects.updated_at, excluded.updated_at),
+         data_json = json_patch(lists_projects.data_json, excluded.data_json)
+       WHERE excluded.seq > lists_projects.seq`,
+    ).bind(update.orgId, update.projectId, update.name, update.slug, update.status, update.seq, update.updatedAt, jsonOf(update.data),
+      update.orgId, update.projectId, update.orgId, update.projectId).run()
     return
   }
   if (update.kind === "threads") {
@@ -304,8 +319,13 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
   }
   if (update.kind === "activity") {
     await db.prepare(
-      "INSERT INTO lists_activity (org_id, project_id, event_id, actor, event_kind, summary, occurred_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, event_id) DO NOTHING",
-    ).bind(update.orgId, update.projectId, update.eventId, update.actor, update.eventKind, update.summary, update.occurredAt, jsonOf(update.data)).run()
+      `INSERT INTO lists_activity (org_id, project_id, event_id, actor, event_kind, summary, occurred_at, data_json)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE ? <> 'projects_create' OR NOT EXISTS (
+         SELECT 1 FROM lists_activity WHERE org_id = ? AND event_id GLOB ? AND event_kind = 'projects_create'
+       ) ON CONFLICT (org_id, event_id) DO NOTHING`,
+    ).bind(update.orgId, update.projectId, update.eventId, update.actor, update.eventKind, update.summary, update.occurredAt,
+      jsonOf(update.data), update.eventKind, update.orgId, `${update.eventId}:*`).run()
     return
   }
   if (update.kind === "margins") {
@@ -423,7 +443,7 @@ async function queryListRows(
   }
   if (orgId === undefined) return []
   if (kind === "projects") {
-    const res = await db.prepare("SELECT * FROM lists_projects WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()
+    const res = await db.prepare("SELECT * FROM lists_projects WHERE org_id = ? AND lower(status) NOT IN ('deleted','purged','absent') ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()
     return res.results.map(decodeRow)
   }
   if (kind === "waiting" && personId !== undefined) {
@@ -462,25 +482,14 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
         notify({ kind: "waiting", scope: update.requestedBy, updatedAt })
       }
     },
-    syncProjectCounts: async (orgId, projectId, updatedAt, status) => {
+    syncProjectCounts: async (orgId, projectId, updatedAt) => {
       await ensureSchema()
-      const existing = await db.prepare("SELECT status, data_json FROM lists_projects WHERE org_id = ? AND project_id = ?").bind(orgId, projectId).first<{ readonly status?: string; readonly data_json?: string }>()
-      if (existing === null) return
-      const runRow = await db.prepare("SELECT COUNT(*) as n FROM lists_running WHERE org_id = ? AND project_id = ?").bind(orgId, projectId).first<{ readonly n?: number }>()
-      const waitRow = await db.prepare("SELECT COUNT(*) as n FROM lists_waiting WHERE org_id = ? AND project_id = ?").bind(orgId, projectId).first<{ readonly n?: number }>()
-      let data: Record<string, unknown> = {}
-      if (typeof existing.data_json === "string" && existing.data_json !== "") {
-        try {
-          const parsed: unknown = JSON.parse(existing.data_json)
-          if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) data = parsed as Record<string, unknown>
-        } catch {
-          data = {}
-        }
-      }
-      const nextStatus = status ?? (typeof existing.status === "string" ? existing.status : "Active")
-      const nextData = { ...data, running: Number(runRow?.n ?? 0), waiting: Number(waitRow?.n ?? 0) }
-      await db.prepare("UPDATE lists_projects SET status = ?, updated_at = ?, data_json = ? WHERE org_id = ? AND project_id = ?")
-        .bind(nextStatus, updatedAt, JSON.stringify(nextData), orgId, projectId).run()
+      await db.prepare(
+        `UPDATE lists_projects SET updated_at = MAX(updated_at, ?), data_json = json_set(data_json,
+           '$.running', (SELECT COUNT(*) FROM lists_running WHERE org_id = lists_projects.org_id AND project_id = lists_projects.project_id),
+           '$.waiting', (SELECT COUNT(*) FROM lists_waiting WHERE org_id = lists_projects.org_id AND project_id = lists_projects.project_id))
+         WHERE org_id = ? AND project_id = ? AND lower(status) NOT IN ('deleted','purged','absent')`,
+      ).bind(updatedAt, orgId, projectId).run()
       notify({ kind: "projects", scope: orgId, updatedAt })
     },
     query: async ({ kind, orgId, projectId, personId, cell, limit, offset }) => {
@@ -534,14 +543,42 @@ export interface ThreadListProjection {
   readonly data?: Record<string, unknown>
 }
 
+schema ProjectState { phase: "Active" | "Provisioning" | "Deleted" | "Purged"; name: string }
+schema ProjectMeta { name: string; prompt?: string }
+
+export function projectSnapshot(
+  ref: Extract<CellRef, { kind: "project" }>,
+  frame: Frame,
+  updatedAt: number,
+  origin?: string,
+): Extract<ListProjectionUpdate, { kind: "projects" }> | undefined {
+  const state = Option.getOrUndefined(Schema.decodeUnknownOption(ProjectState)(frame.state))
+  if (!state || frame.seq <= 0) return undefined
+  const id = { kind: "projects" as const, orgId: ref.org, projectId: ref.project, seq: frame.seq, updatedAt }
+  if (state.phase === "Deleted" || state.phase === "Purged") return { ...id, op: "delete" }
+  const meta = Option.getOrUndefined(Schema.decodeUnknownOption(ProjectMeta)(frame.rows?.[0]))
+  const prompt = meta?.prompt?.trim()
+  const name = state.name.trim() || meta?.name.trim() || prompt?.split(/\s+/).slice(0, 4).join(" ") || ref.project
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "project"
+  return {
+    ...id, op: "upsert", name, slug, status: state.phase,
+    data: { id: ref.project, name, ...(prompt ? { prompt } : {}), ...(origin ? { origin } : {}) },
+  }
+}
+
 export effect function projectAfterPump(lists: ListsStore, store: SqlDriver, ref: CellRef, now: number) {
   if (ref.kind === "project") {
-    const [row] = store.rows<{ readonly state: string }>("select state from machine where area = 'projects' and key = ?", ref.project)
+    const [row] = store.rows<{ readonly state: string; readonly seq: number; readonly body: string | null }>(
+      `SELECT m.state, m.seq, r.body FROM machine m
+       LEFT JOIN row r ON r.area = m.area AND r.kind = 'meta' AND r.id = m.key
+       WHERE m.area = 'projects' AND m.key = ?`, ref.project,
+    )
     if (row === undefined) return
-    const parsed = Effect.try(() => JSON.parse(row.state) as { readonly phase?: string }) catch () => undefined
-    if (typeof parsed?.phase === "string") {
-      Effect.tryPromise(() => lists.syncProjectCounts(ref.org, ref.project, now, parsed.phase)) catch () => undefined
-    }
+    const state = Effect.try((): unknown => JSON.parse(row.state)) catch () => undefined
+    const body = row.body
+    const meta = body === null ? undefined : (Effect.try((): unknown => JSON.parse(body)) catch () => undefined)
+    const update = projectSnapshot(ref, { seq: row.seq, state, rows: [meta] }, now)
+    if (update) Effect.tryPromise(() => lists.project(update)) catch () => undefined
     return
   }
   if (ref.kind === "thread") {

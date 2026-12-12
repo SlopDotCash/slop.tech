@@ -669,9 +669,10 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       }
     }
 
+    const lists = d1ListsStore(mem.db)
     const handler = try serveLocal(projectAreas, {
       at: wrappedAt,
-      lists: d1ListsStore(mem.db),
+      lists,
       settle: cells.settle(),
       clock,
       credentials: stubCredentials,
@@ -686,15 +687,18 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       },
     })
 
-    const created = try promise(() => httpCall(handler, `${base}/api/v1/tools/projects_create`, {
+    const editProject = (action: string, payload = {}, token = `session:${owner}`) => promise(() => httpCall(handler, `${base}/api/v1/tools/projects_${action}`, {
       method: "POST",
-      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
-      body: JSON.stringify({ org, project, origin: "Named", name: "Native repository" }),
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": `native-${action}` },
+      body: JSON.stringify({ org, project, ...payload }),
     }))
+    const original = { origin: "Named", name: "Native repository" }
+    const created = try editProject("create", original)
     try Effect.try(() => assert.strictEqual(created.status, 200, JSON.stringify(created.body)))
-    const projectList = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, {
+    const readList = (kind = "projects") => promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}?org=${org}`, {
       headers: { authorization: `Bearer session:${owner}` },
     }))
+    const projectList = try readList()
     const unauth = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-upload-pack`))
     const billingPush = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-receive-pack`, {
       headers: { authorization: `Bearer session:${payer}` },
@@ -768,6 +772,42 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       body: JSON.stringify({ org, project: freshProject }),
     }))
 
+    const rename = { newName: "Renamed repository" }
+    const renamed = try editProject("rename", rename)
+    const approval = try editProject("remove")
+    const url = (approval.body as { readonly why?: { readonly url?: string } }).why?.url ?? ""
+    const ask = /\/approve\/(ask_[0-9A-Z]{26})\?/.exec(url)?.[1]
+    const now = try clock.now
+    const removed = try editProject("remove", {}, `passkey:${ask}:${now}:${owner}`)
+    try Effect.try(() => {
+      assert.strictEqual(renamed.status, 200, JSON.stringify(renamed.body))
+      assert.strictEqual(approval.status, 403)
+      assert.strictEqual(removed.status, 200, JSON.stringify(removed.body))
+    })
+    try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: original.name, slug: "native", status: "Active", seq: 1, updatedAt: now }))
+    try promise(() => lists.syncProjectCounts(org, project, now))
+    const afterLateUpdate = try readList()
+    try promise(() => mem.db.prepare("DELETE FROM lists_projects WHERE org_id = ? AND project_id = ?").bind(org, project).run())
+    const retriedRename = try editProject("rename", rename)
+    const retriedCreate = try editProject("create", original)
+    const afterRetry = try readList()
+    const restored = try editProject("restore")
+    const retriedRemoval = try editProject("remove")
+    const afterRestore = try readList()
+    try promise(() => mem.db.prepare("UPDATE lists_activity SET event_id = event_id || ':' || occurred_at WHERE org_id = ? AND project_id = ? AND event_kind = 'projects_create'").bind(org, project).run())
+    const replayedCreation = try editProject("create", original)
+    const afterCreationRetry = try readList()
+    const activity = try readList("activity")
+    try Effect.try(() => {
+      assert.deepStrictEqual([retriedRename.status, retriedCreate.status, restored.status, retriedRemoval.status, replayedCreation.status], [200, 200, 200, 200, 200])
+      for (const result of [afterLateUpdate, afterRetry]) {
+        assert.strictEqual(result.status, 200)
+        assert.deepStrictEqual((result.body as { items: unknown[] }).items, [])
+      }
+      assert.include((afterRestore.body as { items: Record<string, unknown>[] }).items[0], { project_id: project, name: rename.newName, status: "Active" })
+      assert.deepStrictEqual(afterCreationRetry.body, afterRestore.body)
+      assert.lengthOf((activity.body as { items: { event_kind: string }[] }).items.filter((item) => item.event_kind === "projects_create"), 1)
+    })
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.strictEqual(projectList.status, 200)
@@ -808,6 +848,7 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
 
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v2", slug: "alpha", status: "active", seq: 2, updatedAt: now }))
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Stale v1", slug: "alpha", status: "draft", seq: 1, updatedAt: now - 1000 }))
+    try promise(() => lists.project({ kind: "projects", op: "delete", orgId: org, projectId: ids.make("ProjectId"), seq: 2, updatedAt: now + 100 }))
     try promise(() => lists.project({ kind: "running", op: "upsert", orgId: org, projectId: project, containerId: container, status: "running", startedAt: now, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "waiting", op: "upsert", orgId: org, projectId: project, askId: ids.make("AskId"), askKind: "Passkey", requestedBy: owner, createdAt: now, expiresAt: now + 60_000, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "sections", op: "upsert", orgId: org, projectId: project, sectionId: "sec_1", title: "Auth", status: "done", seq: 1, updatedAt: now }))
@@ -824,7 +865,7 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       staffAudit,
     })
 
-    const ownerProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const ownerProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}&limit=1`, { headers: { authorization: `Bearer session:${owner}` } }))
     const devMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${developer}` } }))
     const billingMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${payer}` } }))
     const ownerMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))

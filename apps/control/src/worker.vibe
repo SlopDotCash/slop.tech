@@ -7,7 +7,7 @@ import { Cells, sure } from "./cells.vibe"
 import { Credentials, MisnamedNeeds, acting, mayStepUp, misnamedNeeds, needsNothing, offers, permits, scoped } from "./edge.auth.vibe"
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
-import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectThreadState, type ListSubscription } from "./lists.vibe"
+import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, type ListSubscription } from "./lists.vibe"
 import { mayStartWork, wholeOrg } from "./policies.vibe"
 
 export service AuthService {
@@ -181,9 +181,6 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
 
-const projectSlugOf = (text: string) =>
-  text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "project"
-
 const chatProjectedTools: ReadonlySet<string> = new Set([
   "chat_startThread",
   "chat_steer",
@@ -280,88 +277,25 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
   const orgId = ids.parse("OrgId", validated.org)
   const projectId = ids.parse("ProjectId", validated.project)
   if (orgId === undefined || projectId === undefined) return
-  const value = isRecord(reply.value) ? reply.value : undefined
-  const phase = typeof value?.phase === "string" ? value.phase : "Provisioning"
-  if (name === "projects_remove") {
-    try promise(() => lists.value.store.project({ kind: "projects", op: "delete", orgId, projectId, updatedAt: now }))
-    return
-  }
-  if (name === "projects_create") {
-    const rawName = typeof validated.name === "string" ? validated.name.trim() : ""
-    const rawPrompt = typeof validated.prompt === "string" ? validated.prompt.trim() : ""
-    const displayName = rawName || (rawPrompt ? rawPrompt.split(/\s+/).slice(0, 4).join(" ") : projectId)
-    try promise(() => lists.value.store.project({
-      kind: "projects",
-      op: "upsert",
-      orgId,
-      projectId,
-      name: displayName,
-      slug: projectSlugOf(displayName),
-      status: phase,
-      seq: reply.seq,
-      updatedAt: now,
-      data: {
-        id: projectId,
-        name: displayName,
-        running: 0,
-        waiting: 0,
-        ...(typeof validated.origin === "string" ? { origin: validated.origin } : {}),
-        ...(rawPrompt !== "" ? { prompt: rawPrompt } : {}),
-      },
-    }))
+  const ref = { kind: "project" as const, org: orgId, project: projectId }
+  const frame = try (try Cells).read(ref, "projects", validated.project as InstanceKey, actingViewer)
+  if (!frame) return
+  const update = projectSnapshot(ref, frame, now, typeof validated.origin === "string" ? validated.origin : undefined)
+  if (!update) return
+  try promise(() => lists.value.store.project(update))
+  if (name === "projects_create" && update.op === "upsert") {
     try promise(() => lists.value.store.project({
       kind: "activity",
       op: "upsert",
       orgId,
       projectId,
-      eventId: `projects_create:${projectId}:${reply.seq}:${now}`,
+      eventId: `projects_create:${projectId}:${reply.seq}`,
       actor,
       eventKind: "projects_create",
-      summary: `Created project ${displayName}`,
+      summary: `Created project ${update.name}`,
       occurredAt: now,
     }))
-    return
   }
-  if (name === "projects_rename") {
-    const newName = typeof validated.newName === "string" ? validated.newName.trim() : ""
-    if (newName === "") return
-    try promise(() => lists.value.store.project({
-      kind: "projects",
-      op: "upsert",
-      orgId,
-      projectId,
-      name: newName,
-      slug: projectSlugOf(newName),
-      status: phase,
-      seq: reply.seq,
-      updatedAt: now,
-      data: {
-        id: projectId,
-        name: newName,
-        running: typeof value?.running === "number" ? value.running : 0,
-        waiting: typeof value?.waiting === "number" ? value.waiting : 0,
-      },
-    }))
-    return
-  }
-  const restoredName = typeof value?.name === "string" && value.name.trim() !== "" ? value.name.trim() : projectId
-  try promise(() => lists.value.store.project({
-    kind: "projects",
-    op: "upsert",
-    orgId,
-    projectId,
-    name: restoredName,
-    slug: projectSlugOf(restoredName),
-    status: phase,
-    seq: reply.seq,
-    updatedAt: now,
-    data: {
-      id: projectId,
-      name: restoredName,
-      running: typeof value?.running === "number" ? value.running : 0,
-      waiting: typeof value?.waiting === "number" ? value.waiting : 0,
-    },
-  }))
 }
 
 const FeeReceipt = Schema.Struct({ fee: Schema.Literals(["Quoted", "Accepted"]), feeCost: Schema.Int })
