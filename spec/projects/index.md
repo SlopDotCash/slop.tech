@@ -463,6 +463,15 @@ Gate it again on the same person's current access, the active
 project, the signed artifact identifier, its expiration and the verified
 size and SHA-256 digest. Expire the link after ten minutes.
 
+Reserve each export before starting a sandbox. The request belongs to one
+project and browser account or CLI grant, and fixes the selected revision
+and source or complete scope. Remember that choice for 24 hours. A retry
+after a lost response uses the same request key. While preparation is
+running, a duplicate waits or reports that work is in progress. Replay the
+same verified receipt without another sandbox or a later expiration.
+Reject a changed selection under the same key. After expiration or an
+interrupted preparation with an unknown outcome, ask for a new export.
+
 ```quint
 pure def canExportProject(p: Project, by: Actor): bool = by == Owner and p.phase == Active
 pure def exportProject(p: Project, by: Actor): Project =

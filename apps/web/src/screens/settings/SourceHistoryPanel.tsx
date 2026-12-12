@@ -24,26 +24,45 @@ interface Comparison {
   readonly thread: string
 }
 
+type ExportScope = "source" | "complete"
+interface ExportRequest {
+  readonly scope: ExportScope
+  readonly revision: string | undefined
+  readonly idem: IdemKey
+}
+
+type ExportState =
+  | { readonly kind: "preparing"; readonly request: ExportRequest }
+  | { readonly kind: "retry"; readonly request: ExportRequest; readonly error: string }
+  | { readonly kind: "failed"; readonly error: string }
+  | { readonly kind: "ready"; readonly receipt: typeof ExportReceipt.Type }
+
 function ExportPanel({ where, project, selected }: Pick<SourceProps, "where" | "project"> & { readonly selected?: string }) {
   const { org } = where
   const live = useLive(where.runtime, `hosting/${org}/${project}`, () => watchHosting({ org, project }))
   const production = live.kind === "value" ? live.value?.release?.production : undefined
-  const revision = selected ?? production?.sha
-  const [receipt, setReceipt] = useState<typeof ExportReceipt.Type>()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string>()
-  const prepare = async (scope: "source" | "complete") => {
-    setBusy(true)
-    setError(undefined)
-    setReceipt(undefined)
-    const response = await attempt(where.runtime, callTool("projects_exportProject", { org, project, selected: revision, scope }))
-    setBusy(false)
+  const current = selected ?? production?.sha
+  const [state, setState] = useState<ExportState>()
+  const busy = state?.kind === "preparing"
+  const receipt = state?.kind === "ready" ? state.receipt : undefined
+  const revision = state && "request" in state ? state.request.revision : receipt?.sha ?? current
+  const expired = "The download expired. Prepare a new copy."
+  const prepare = async (scope: ExportScope) => {
+    const request = state?.kind === "retry" && state.request.scope === scope
+      ? state.request
+      : { scope, revision: current, idem: ids.make("IdemKey") }
+    setState({ kind: "preparing", request })
+    const response = await attempt(where.runtime, callTool("projects_exportProject", { org, project, selected: request.revision, scope }, request.idem))
     const reply = response.kind === "ok" ? response.value : undefined
-    if (reply?.kind === "done" && Schema.is(ExportReceipt)(reply.value) && (!revision || revision === reply.value.sha)) {
-      setReceipt(reply.value)
-    } else {
-      setError(reply?.kind === "refused" && reply.why.kind === "NotAnInput" ? reply.why.issues : "Could not verify the export. Retry when Git is available.")
+    if (reply?.kind === "done" && Schema.is(ExportReceipt)(reply.value) && (!request.revision || request.revision === reply.value.sha)) {
+      setState(Date.now() >= reply.value.expires ? { kind: "failed", error: expired } : { kind: "ready", receipt: reply.value })
+      return
     }
+    const issue = reply?.kind === "refused" && reply.why.kind === "NotAnInput" ? reply.why : undefined
+    const error = issue?.issues ?? "Could not verify the export. Retry when Git is available."
+    setState(reply?.kind !== "refused" || issue?.retryable === true
+      ? { kind: "retry", request, error }
+      : { kind: "failed", error })
   }
   return (
     <Card className="gap-3">
@@ -66,15 +85,14 @@ function ExportPanel({ where, project, selected }: Pick<SourceProps, "where" | "
         Missing snapshots block the complete export. Managed secrets appear by name only.
       </p>
       {busy ? <span role="status">Preparing archive…</span> : null}
-      {error ? <Alert variant="warn">{error}</Alert> : null}
+      {state && "error" in state ? <Alert variant="warn">{state.error}</Alert> : null}
       {receipt ? (
         <div className="flex min-w-0 flex-col gap-2 text-sm">
           <Button variant="outline" className="max-w-full self-start" asChild>
             <a download={receipt.filename} href={receipt.href} onClick={(event) => {
               if (Date.now() >= receipt.expires) {
                 event.preventDefault()
-                setReceipt(undefined)
-                setError("The download expired. Prepare a new copy.")
+                setState({ kind: "failed", error: expired })
               }
             }}>
               <span className="truncate">Download {receipt.filename}</span>
@@ -189,7 +207,8 @@ export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceP
           </>
         ) : null}
       </Card>
-      {canBuild && (!thread || selected) ? <ExportPanel key={selected ?? "default"} where={where} project={project} selected={selected} /> : null}
+      {canBuild && (!thread || selected) ? <ExportPanel key={`${where.viewer.id}/${where.org}/${project}/${selected ?? "default"}/${where.orgFrame?.role}`}
+        where={where} project={project} selected={selected} /> : null}
     </>
   )
 }

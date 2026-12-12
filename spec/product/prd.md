@@ -163,6 +163,9 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   Push failures show how to retry with that project ID. Keep unrelated
   remotes and existing branch tracking. A shared project link opens its
   chat or linked thread, including when the member must sign in first.
+- Retrying a lost export response reuses its original request and verified
+  download for up to ten minutes. Changing the revision or scope starts
+  a different export. A download always requires current project access.
 - Creating a project needs a name or a prompt and nothing else. The
   repository, cache namespace, preview environment and first container are
   provisioned without a question. A project can also start from an existing

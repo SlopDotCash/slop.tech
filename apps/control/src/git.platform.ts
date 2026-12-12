@@ -3,6 +3,7 @@ import type { ClockShape, OrgId, ProjectId } from "@vc/kit";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { fetchWithoutRedirect } from "./fetch.platform.ts";
+import type { D1DatabaseLike } from "./db.vibe";
 
 export interface PermitWindow {
   readonly limit: number;
@@ -52,6 +53,7 @@ export interface GitEdgeConfig {
   readonly accountWindows?: ReadonlyArray<PermitWindow>;
   readonly shareWindows?: ReadonlyArray<PermitWindow>;
   readonly permits: PermitBucketStore;
+  readonly exportDb?: D1DatabaseLike;
   readonly clock: ClockShape;
   readonly waitUntil?: (work: Promise<unknown>) => void;
 }
