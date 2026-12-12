@@ -476,11 +476,13 @@ const JOURNEYS = [
   }],
   ["Explore projects without signing in", "home", async ({ page, at }) => {
     const mime = { jpg: "image/jpeg", svg: "image/svg+xml", webp: "image/webp", woff2: "font/woff2", mp4: "video/mp4", pack: "application/octet-stream", html: "text/html" };
+    const allowed = (path) => path === "/prototype/index.html" || path === "/favicon.ico" ||
+      /^\/apps\/web\/public\/(?:icon\.svg|(?:showcase|fonts|guest\/(?:cash|feed|operator))\/[a-zA-Z]+\.(?:jpg|webp|mp4|woff2|pack))$/.test(path);
     const server = createServer(async (req, res) => {
       const path = new URL(req.url, "http://localhost").pathname;
+      if (req.method !== "GET" || !allowed(path)) return res.writeHead(404).end();
       if (path === "/favicon.ico") return res.writeHead(204).end();
-      const allowed = path === "/prototype/index.html" || /^\/apps\/web\/public\/(?:icon\.svg|(?:showcase|fonts|guest\/(?:cash|feed|operator))\/[a-zA-Z]+\.(?:jpg|webp|mp4|woff2|pack))$/.test(path);
-      const asset = allowed && await readFile(join(import.meta.dirname, "..", path)).catch(() => undefined);
+      const asset = await readFile(join(import.meta.dirname, "..", path)).catch(() => undefined);
       if (!asset) return res.writeHead(404).end();
       res.writeHead(200, { "content-type": mime[path.split(".").at(-1)] }).end(asset);
     });
@@ -489,7 +491,9 @@ const JOURNEYS = [
       const origin = "http://127.0.0.1:" + server.address().port;
       const leaks = [];
       page.context().on("request", (request) => {
-        if (/^https?:/.test(request.url()) && (new URL(request.url()).origin !== origin || request.method() !== "GET")) leaks.push(request.url());
+        if (!/^https?:/.test(request.url())) return;
+        const url = new URL(request.url());
+        if (url.origin !== origin || request.method() !== "GET" || !allowed(url.pathname)) leaks.push(request.url());
       });
       await page.goto(origin + "/prototype/index.html#home");
       at("select the Build scene");
@@ -557,6 +561,11 @@ const JOURNEYS = [
         } else {
           at(name + " · navigate between screens in a standalone preview");
           await picker.selectOption({ label: id === "feed" ? "Social feed" : "Browser demo" });
+          const popupErrors = [];
+          page.once("popup", (preview) => {
+            preview.on("pageerror", (e) => popupErrors.push(String(e)));
+            preview.on("console", (m) => { if (m.type() === "error") popupErrors.push(m.text()); });
+          });
           const [popup] = await Promise.all([
             page.waitForEvent("popup"),
             link("Open preview in a new tab").click(),
@@ -571,6 +580,7 @@ const JOURNEYS = [
           } finally {
             await popup.close();
           }
+          if (popupErrors.length) throw new Error(popupErrors[0]);
         }
         await picker.selectOption({ label: screen });
         const action = app.contentFrame().getByRole(role, { name: control }).first();

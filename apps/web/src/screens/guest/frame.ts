@@ -31,9 +31,7 @@ function install({
       const oldURL = this.href
       super.hash = value
       const newURL = this.href
-      if (newURL !== oldURL) {
-        queueMicrotask(() => window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL, newURL })))
-      }
+      if (newURL !== oldURL) window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL, newURL }))
     }
   }
   const here = new GuestURL(route, site)
