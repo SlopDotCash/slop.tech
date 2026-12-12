@@ -47,6 +47,7 @@ export interface DispatchEnv {
   readonly METERING_SINK?: MeteringSink
   readonly DOMAIN?: string
   readonly CONTROL_ORIGIN?: string
+  readonly CONTROL?: DispatchWorkerFetcher
   readonly PREVIEW_PASS_SECRET?: string
   readonly CLOCK_NOW?: () => number
 }
@@ -64,6 +65,11 @@ export function domainFromEnv(env: DispatchEnv): string {
 /** @throws {never} */
 export function controlFromEnv(env: DispatchEnv): string {
   return env.CONTROL_ORIGIN !== undefined && env.CONTROL_ORIGIN !== "" ? env.CONTROL_ORIGIN : `https://${domainFromEnv(env)}`
+}
+
+/** @throws {never} */
+export function controlFetcherFromEnv(env: DispatchEnv): DispatchWorkerFetcher {
+  return env.CONTROL ?? { fetch: (request) => fetch(request) }
 }
 
 /** @throws {never} */

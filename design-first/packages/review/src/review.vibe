@@ -1,6 +1,6 @@
 // spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Story: Wire and tool bindings for sharing"
 import { CellStore, Clock, Projector, Reason, bindTools, defineArea, emit, host, ids, recordRow, wholeState } from "@vc/kit"
-import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ReportRow, SharesRow, ToolError } from "@vc/kit"
+import type { Acting, CellRef, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, ReportedPart, ReportRow, SharesRow, ToolError } from "@vc/kit"
 import * as Review from "../gen/review.effect.vibe"
 import type { Event, Part, Sender, Share, Sharing } from "../gen/review.effect.vibe"
 
@@ -35,6 +35,11 @@ interface Accepted {
   readonly before: Sharing
 }
 
+export function decodeSharing(raw: unknown) {
+  const legacy = typeof raw === "object" && raw !== null && Object.hasOwn(raw, "design") && Object.hasOwn(raw, "preview") && !Object.hasOwn(raw, "appReports")
+  return Review.decodeState(legacy ? { ...raw, appReports: Review.initial.appReports } : raw)
+}
+
 const reviewMachine: GenMachine<Sharing, Event, Sender, Accepted> = {
   module: "review",
   initial: Review.initial,
@@ -43,7 +48,7 @@ const reviewMachine: GenMachine<Sharing, Event, Sender, Accepted> = {
       |> Effect.map(%, (state) => ({ state, event, before: current }))
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent: Review.decodeEvent,
-  decodeState: Review.decodeState,
+  decodeState: decodeSharing,
 }
 
 export function sharingKey(project: string): InstanceKey {
@@ -55,7 +60,7 @@ effect function kept(key: InstanceKey) {
   const [row] = store.rows<{ readonly state: string; readonly seq: number }>("select state, seq from machine where area = 'review' and key = ?", key)
   if (row === undefined) return undefined
   const raw = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
-  const state = Review.decodeState(raw) catch () => undefined
+  const state = decodeSharing(raw) catch () => undefined
   return state === undefined ? undefined : { state, seq: row.seq }
 }
 
@@ -70,14 +75,19 @@ const sharesJob: Job<Event, Accepted, CellStore | Projector> = {
   },
 }
 
+function reported(event: Event): { readonly part: ReportedPart; readonly why: string } | undefined {
+  if (event.type === "report") return { part: event.part, why: event.why }
+  return event.type === "reportApp" ? { part: "PublishedApp", why: event.why } : undefined
+}
+
 const reportsJob: Job<Event, Accepted, Clock | Projector> = {
   name: "review_reports",
-  when: (_accepted, event) => event.type === "report",
+  when: (_accepted, event) => reported(event) !== undefined,
   perform: (_key, accepted, idem, cell, who) => effect {
-    const event = accepted.event
-    if (cell.kind !== "project" || event.type !== "report") return []
+    const report = reported(accepted.event)
+    if (cell.kind !== "project" || report === undefined) return []
     const at = try (try Clock).now
-    try (try Projector).project({ kind: "reports", op: "add", entry: idem, orgId: cell.org, projectId: cell.project, part: event.part, why: event.why, who, at } satisfies ReportRow)
+    try (try Projector).project({ kind: "reports", op: "add", entry: idem, orgId: cell.org, projectId: cell.project, ...report, who, at } satisfies ReportRow)
     return []
   },
 }
@@ -107,7 +117,7 @@ const recordJob: Job<Event, Accepted, Clock | Projector> = {
   },
 }
 
-const keptWhole = wholeState<Sharing, Sharing>(Review.decodeState, Review.initial)
+const keptWhole = wholeState<Sharing, Sharing>(decodeSharing, Review.initial)
 
 const sharingLens: Lens<Sharing, Accepted, void> = {
   load: keptWhole.load,
@@ -150,6 +160,8 @@ const InviteInput = Schema.Struct({ ...GranteeAt.fields, can: Review.Schemas.Can
 
 const WhyInput = Schema.Struct({ ...PartAt.fields, why: Reason })
 
+const AppWhyInput = Schema.Struct({ ...ProjectAt.fields, why: Reason })
+
 function sharingAt(input: { readonly org: string; readonly project: string }) {
   const cell: CellRef = { kind: "project", org: input.org as OrgId, project: input.project as ProjectId }
   return { cell, key: sharingKey(input.project) }
@@ -182,6 +194,7 @@ const reviewTools = bindTools(
     uninvite: Review.toolUninvite.instance,
     uninviteViewer: Review.toolUninviteViewer.instance,
     report: Review.toolReport.instance,
+    reportApp: Review.toolReportApp.instance,
     takeDown: Review.toolTakeDown.instance,
     putBack: Review.toolPutBack.instance,
   },
@@ -193,6 +206,7 @@ const reviewTools = bindTools(
     uninvite: GranteeAt,
     uninviteViewer: GranteeAt,
     report: WhyInput,
+    reportApp: AppWhyInput,
     takeDown: WhyInput,
     putBack: PartAt,
   },
@@ -226,6 +240,13 @@ const reviewTools = bindTools(
       run: (acting, input, send) => effect {
         if (!(acting.opens ?? []).includes(input.part)) throw notPermitted("Comment")
         try step(send, acting, input, { type: "report", part: input.part, why: input.why.trim() }, "Comment")
+        return { reported: true }
+      },
+    },
+    reportApp: {
+      at: sharingAt,
+      run: (acting, input, send) => effect {
+        try step(send, acting, input, { type: "reportApp", why: input.why.trim() }, "Comment")
         return { reported: true }
       },
     },

@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Look after slop.tech as staff"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Suspend an account"; spec/models/index.md, "Story: Read a call's record"; spec/billing/index.md, "Story: Watch each person's margin"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/hosting/names.md, "Story: Name my app"
-import { ids, type InstanceKey, type OrgId, type PersonId, type ProjectId, spaceOf, Transport } from "@vc/kit"
+import { ids, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReportedPart, spaceOf, Transport } from "@vc/kit"
 import { Schemas as BillingSchemas, toolReadAccount } from "../gen/billing.effect.vibe"
 import { Schemas as BuildSchemas, toolReadBuild } from "../gen/builds.effect.vibe"
 import { Schemas as ChatSchemas, toolReadConversation } from "../gen/chat.effect.vibe"
@@ -28,7 +28,7 @@ schema OpenedShape {
   readonly opening: string
 }
 
-const ReportRowShape = Schema.Struct({ entry: Schema.String, org: Schema.String, project: Schema.String, name: Schema.String, part: ReviewSchemas.Part, why: Schema.String, who: Schema.String, at: Schema.Number })
+const ReportRowShape = Schema.Struct({ entry: Schema.String, org: Schema.String, project: Schema.String, name: Schema.String, part: ReportedPart, why: Schema.String, who: Schema.String, at: Schema.Number })
 
 schema Usage {
   readonly input: number

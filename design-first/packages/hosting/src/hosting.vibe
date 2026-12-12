@@ -260,9 +260,29 @@ function withReleases(raw: unknown): unknown {
 
 const decodeApp = (raw: unknown) => Hosting.decodeState(withReleases(raw))
 
-export function previewOf(raw: unknown): { readonly answers: boolean; readonly anyone: boolean; readonly epoch: number } | undefined {
+export interface Serving {
+  readonly preview: boolean
+  readonly previewVersion: number
+  readonly publishedVersion: number
+  readonly anyone: boolean
+  readonly epoch: number
+  readonly published: boolean
+}
+
+export function servingOf(raw: unknown): Serving | undefined {
   const app = Schema.decodeUnknownOption(Hosting.Schemas.App)(withReleases(raw))
-  return Option.isSome(app) ? { answers: Hosting.previewAnswers(app.value), anyone: Hosting.mayOpenPreview(app.value, false), epoch: app.value.epoch } : undefined
+  return Option.isSome(app)
+    ? {
+        preview: Hosting.previewAnswers(app.value), previewVersion: app.value.live,
+        published: Hosting.publishedAnswers(app.value), publishedVersion: app.value.published,
+        anyone: Hosting.mayOpenPreview(app.value, false), epoch: app.value.epoch,
+      }
+    : undefined
+}
+
+export function appOfDomain(raw: unknown): string | undefined {
+  const domain = Schema.decodeUnknownOption(Domains.Schemas.Domain)(raw)
+  return Option.isSome(domain) && domain.value.standing === "Active" && domain.value.app !== "" ? domain.value.app : undefined
 }
 
 export function appRoute(org: string, project: string, app: App, scripts: AppScripts): AppRoute {

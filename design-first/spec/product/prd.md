@@ -145,6 +145,7 @@ flowchart LR
 | Sign in | The sign-in doors; with an invitation, who invited the person and to what | `#signin`, `#signin?invite=<id>`; the provider's account page `#signin?with=google` or `apple`; "Check your email" `#signin?step=sent`; the emailed link `#signin?link=<id>` |
 | Privacy | What is recorded, who can read it and how to delete it | `#privacy` |
 | Shared view | A shared design, to click through and comment on; or the way in to a shared app preview | `#shared/design`, `#shared/app` |
+| Report a page | Reached from "Report this page" in the bar at the foot of every app preview and published app: its address and what is wrong with it. Public pages need no sign-in. Private previews require access before showing the app and maker | `/report?page=<address>`; in the prototype, the Report this page dialog of `#shared/app?live=1` |
 | Projects | A grid of live thumbnails; New project; tabs "My projects" and "Shared with me"; Deleted | `#projects`, `#projects/shared`, `#projects/deleted` |
 | Project: Design | The chat beside the live clickable design | `#project/design` |
 | Project: Stories | The chat beside the stories and their steps | `#project/stories` |
@@ -876,7 +877,7 @@ money. The table says what each need runs on and where it stands today.
 | A build | A build record in `builds`, over the existing `swarm` and `checks` machines | Built: one planner call per build, then helpers in sandboxes, then the checks |
 | Build machines | Sandboxes from Boat, each running the helper `vc-box task` from `apps/box`; warm spares from `containers`; one machine per check run | Exists; egress narrows to the gateway proxy and package sources, a check machine's to package sources and the repository |
 | Build cache | Stage results in R2 under the hash of their inputs, recorded by `cache`; the cache-gateway Worker is deployed and nothing calls it yet | Exists, unseen |
-| The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Built: hosting writes each app's routes, and dispatch lets an invite-only preview open only with a pass from slop.tech |
+| The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Built: hosting writes each app's routes, dispatch lets an invite-only preview open only with a pass from slop.tech, and it ends every page of a preview or published app with its address and "Report this page". Public pages can also name the app and maker |
 | An app's storage and its users' sign-in | SQLite Durable Objects belonging to the app | Not built: a version is uploaded as its static files only; Postgres and long-running services on Railway are removed |
 | Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Built |
 | Bought domains | A registrar reseller's API, behind one interface | Built: search, buy, renew and move out, paid through Stripe |

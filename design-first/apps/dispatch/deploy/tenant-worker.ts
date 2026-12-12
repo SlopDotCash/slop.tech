@@ -4,6 +4,19 @@ export default {
     if (url.pathname === "/boom") {
       return new Response("tenant exploded", { status: 500 });
     }
+    if (url.pathname === "/page" || url.pathname === "/download") {
+      return new Response("<html><body><h1>Recipes</h1></body></html>", { headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "public, max-age=3600",
+        "cdn-cache-control": "max-age=7200",
+        etag: '"original"',
+        "last-modified": "Tue, 01 Dec 2026 00:00:00 GMT",
+        digest: "sha-256=original",
+        "content-digest": "sha-256=:original:",
+        "repr-digest": "sha-256=:original:",
+        ...(url.pathname === "/download" ? { "content-disposition": "attachment" } : {}),
+      } });
+    }
     return new Response(
       JSON.stringify({
         ok: true,

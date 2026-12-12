@@ -1,0 +1,56 @@
+// spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"
+import { assert, it } from "@effect/vitest"
+import { inCells, openDatabase, scratchDir } from "@vc/harness"
+import { ReportRow, cellName, ids } from "@vc/kit"
+import { startTwins } from "@vc/twins"
+import { decodeSharing, review, sharingKey } from "../src/index.ts"
+import { personAs, visitorOf } from "./session.auth.vibe"
+
+it.live('Reopen a shared project, report the app and revoke an earlier invitation (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules")', () => effect {
+  provide startTwins(["clock"]) {
+    const dir = scratchDir()
+    const reports: ReportRow[] = []
+    const cells = try inCells([review], { dir, projector: { project: (row) => sync(() => {
+      if (Schema.is(ReportRow)(row)) reports.push(row)
+    }) } })
+    try ensuring(effect {
+      const at = { org: ids.make("OrgId"), project: ids.make("ProjectId") }
+      const ref = { kind: "project" as const, ...at }
+      const grantee = ids.make("PersonId")
+      const legacy = {
+        design: { audience: "Invited", link: "design", viewers: [grantee], editors: [], takenDown: "", reports: 2 },
+        preview: { audience: "Anyone", link: "preview", viewers: [], editors: [], takenDown: "", reports: 1 },
+      }
+      try cells.at(ref)
+      const saved = try Effect.try(() => JSON.stringify(legacy))
+      const db = openDatabase(`${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`)
+      db.run("INSERT INTO machine (area, key, state, seq) VALUES ('review', ?, ?, 5)", at.project, saved)
+      db.close()
+      try cells.crash(ref)
+
+      const owner = cells.transport(personAs(at.org, "Owner"))
+      const opened = try owner.tool("review_readSharing", at, ids.make("IdemKey"))
+      const [frame] = try (owner.watch(ref, "review", sharingKey(at.project)) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      const expected = { ...legacy, appReports: 0 }
+      try Effect.try(() => assert.deepStrictEqual([opened.kind === "done" && opened.value, frame?.state], [expected, expected]))
+
+      const visitor = cells.transport(visitorOf(at.org))
+      const receipt = ids.make("IdemKey")
+      const report = () => visitor.tool("review_reportApp", { ...at, why: "It copies a shop" }, receipt)
+      try report()
+      try cells.crash(ref)
+      try report()
+      try owner.tool("review_uninvite", { ...at, part: "Design", grantee }, ids.make("IdemKey"))
+      try cells.crash(ref)
+      const after = try owner.tool("review_readSharing", at, ids.make("IdemKey"))
+      try Effect.try(() => {
+        assert.deepStrictEqual(after.kind === "done" && after.value, { ...legacy, design: { ...legacy.design, viewers: [] }, appReports: 1 })
+        assert.deepStrictEqual(reports.map(({ part, why }) => [part, why]), [["PublishedApp", "It copies a shop"]])
+      })
+      for (const bad of [null, "1", 0.5]) {
+        const restored = try Effect.result(decodeSharing({ ...legacy, appReports: bad }))
+        try Effect.try(() => assert.strictEqual(restored._tag, "Failure"))
+      }
+    }, cells.close())
+  }
+})

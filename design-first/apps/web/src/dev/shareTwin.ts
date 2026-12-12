@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"
-import { cellName, ids } from "@vc/kit"
+import { cellName, ids, type ReportedPart } from "@vc/kit"
 import { isPaid } from "../../gen/billing__prices.ts"
 import { type Access, accessTo, admits, type Can, enabled, type Event, initial, linkAccess, type Part, type Sender, type Sharing, shareOf, step } from "../../gen/review.ts"
 import { type AccountKept, frameEvent, isRecord, json, type Person, text } from "./accountTwin.ts"
@@ -11,7 +11,7 @@ export interface ReportKept {
   readonly entry: string
   readonly org: string
   readonly project: string
-  readonly part: Part
+  readonly part: ReportedPart
   readonly why: string
   readonly who: string
   readonly at: number
@@ -77,7 +77,7 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
   const teamsOf = (who: Person) => kept.teams.filter((t) => t.phase === "Active" && (t.owners.includes(who.id) || t.members.includes(who.id))).map((t) => t.org)
   const planOf = (who: Person) => kept.accounts[who.id]?.plan ?? "Free"
 
-  const granted = (who: Person, p: Shared): Access => accessTo(sharingOf(p.project), "Design", [who.id, ...teamsOf(who)], planOf(who))
+  const granted = (who: Person, p: Shared, part: Part = "Design"): Access => accessTo(sharingOf(p.project), part, [who.id, ...teamsOf(who)], planOf(who))
 
   const roleOf = (who: Person, p: Shared): Role | undefined => {
     if (p.org === who.org) return "Owner"
@@ -209,5 +209,5 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
     return json({ kind: "done", ...done })
   }
 
-  return { roleOf, visitorOf, visitorReply, reviewTool, lists, arrive, hereOf, tellShared }
+  return { granted, roleOf, visitorOf, visitorReply, reviewTool, lists, arrive, hereOf, tellShared }
 }

@@ -10,6 +10,7 @@ import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall, readTrace } from "./gateway.vibe"
 import { handleGitSmartHttp } from "./git.vibe"
 import { nativeDelivery } from "./native.vibe"
+import { pageCard, reportPage } from "./page.auth.vibe"
 import { previewTicket } from "./preview.auth.vibe"
 import { ListsService, authorizeListRead, handleGetList, holdDeletion, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
 
@@ -411,6 +412,8 @@ export const routes: ReadonlyArray<Route> = [
   { method: "POST", under: "api", path: /^\/v1\/support\/openings$/, answer: (edge) => openSupportRoute(edge) },
   { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },
   { method: "GET", under: "api", path: /^\/v1\/preview-ticket$/, answer: (edge) => previewTicket(edge.request, edge.url) },
+  { method: "GET", under: "api", path: /^\/v1\/page$/, answer: (edge) => pageCard(edge.request, edge.url) },
+  { method: "POST", under: "api", path: /^\/v1\/page\/report$/, answer: (edge) => reportPage(edge.request) },
   { method: "*", under: "auth", path: /^(?:\/.*)?$/, answer: (edge) => forwardAuth(edge) },
   { method: "GET", under: "git", path: /^\/([^/]+)\/([^/]+)\.git(\/.*)$/, answer: (edge, matched) => gitSmartRoute(edge, matched) },
   { method: "POST", under: "git", path: /^\/([^/]+)\/([^/]+)\.git(\/.*)$/, answer: (edge, matched) => gitSmartRoute(edge, matched) },

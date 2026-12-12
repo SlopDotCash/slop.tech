@@ -18,7 +18,7 @@ import type { AppRuntime, AppServices } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { Paused } from "../../shell/Shell.tsx"
 import { LoadFailed } from "../../shell/Notices.tsx"
-import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HelperLog, helperLogsOf, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, reportsOf, reserveName, sendOf, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
+import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HelperLog, helperLogsOf, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, type ReportRow, reportsOf, reserveName, sendOf, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
 import { Refused } from "../../transport.vibe"
 import { priceText } from "../account/words.ts"
 import { domainWords, usesSaid } from "../project/words.ts"
@@ -97,6 +97,8 @@ const audienceSaid: Readonly<Record<Audience, string>> = { OnlyMe: "Only its peo
 const hostedParts: ReadonlyArray<readonly [HostedPart, string]> = [["ThePreview", "Preview"], ["ThePublished", "Published app"]]
 
 const linkParts: ReadonlyArray<readonly [LinkPart, string]> = [["Design", "Shared design link"], ["AppPreview", "Shared preview link"]]
+
+const reportedSaid: Readonly<Record<ReportRow["part"], string>> = { Design: "The design", AppPreview: "The preview", PublishedApp: "The published app" }
 
 const isPlan = (plan: string): plan is Plan => plan === "Free" || plan === "P20" || plan === "P100" || plan === "P200"
 
@@ -593,7 +595,7 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
         {reports.kind === "value" ? (
           reports.value.length === 0 ? <p className="text-sm text-muted-foreground">No reports.</p> : (
             <ul className="flex flex-col gap-1 text-sm">
-              {reports.value.map((row) => <li key={row.entry}>{`${when(row.at)}, ${row.part === "Design" ? "the design" : "the preview"}: ${row.why}`}</li>)}
+              {reports.value.map((row) => <li key={row.entry}>{`${when(row.at)}, ${reportedSaid[row.part].toLowerCase()}: ${row.why}`}</li>)}
             </ul>
           )
         ) : reports.kind === "waiting" ? <Waiting /> : <Unloaded why={reports.error} retry={reports.retry} subject="Reports" />}
@@ -799,7 +801,7 @@ function Reports({ runtime }: { readonly runtime: AppRuntime }) {
               <TableRow key={row.entry}>
                 <TableCell className="whitespace-nowrap">{when(row.at)}</TableCell>
                 <TableCell><Link to={to.staffProject(row.org, row.project)}>{row.name || "A project"}</Link></TableCell>
-                <TableCell>{row.part === "Design" ? "The design" : "The preview"}</TableCell>
+                <TableCell>{reportedSaid[row.part]}</TableCell>
                 <TableCell>{row.why}</TableCell>
               </TableRow>
             ))}

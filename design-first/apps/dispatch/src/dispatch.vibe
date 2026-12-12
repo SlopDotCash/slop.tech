@@ -1,9 +1,12 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"
-import { parseDispatchHost } from "./hostname.ts"
+// spec/review/index.md, "Story: Take down what breaks the rules"
+import { barred, cardOf, withBar } from "./bar.ts"
+import { parseDispatchHost, type Part } from "./hostname.ts"
 import { prepareEgressMeasure } from "./metering.ts"
 import {
   classifyDispatchFailure,
   clockNow,
+  controlFetcherFromEnv,
   controlFromEnv,
   domainFromEnv,
   flushTelemetry,
@@ -36,6 +39,13 @@ effect function redeem(db: DispatchEnv["ROUTES_DB"], pass: PreviewPass, now: num
   }) catch () => undefined
 }
 
+effect function pageResponse(response: WebResponse, env: DispatchEnv, host: string, part: Part | undefined) {
+  const origin = controlFromEnv(env)
+  const lookup = Effect.tryPromise((signal) => cardOf(controlFetcherFromEnv(env), origin, host, part, signal))
+  const card = Effect.timeout(lookup, "1 second") catch () => undefined
+  return try tryPromise(() => withBar(response, origin, host, card))
+}
+
 export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx?: ExecutionContextLike) {
   const startedAt = clockNow(env)
   const parsed = parseDispatchHost(requestHost(request), domainFromEnv(env))
@@ -63,7 +73,9 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   const websocket = isWebSocketUpgrade(request)
   const forwarded = sanitizeForwardRequest(request, parsed.host, resolved.env)
   const result = (effect {
-    const response = hostOnlyCookies(try tryPromise(() => invokeUserWorker(env, resolved, forwarded)))
+    const served = hostOnlyCookies(try tryPromise(() => invokeUserWorker(env, resolved, forwarded)))
+    const part = resolved.kind === "serve" ? "published" : resolved.audience === "Anyone" ? "preview" : undefined
+    const response = barred(request, served) ? try pageResponse(served, env, parsed.host, part) : served
     return { response, failed: false as const, logMessage: undefined as string | undefined }
   }) catch (error) => {
     const failure = classifyDispatchFailure(error)

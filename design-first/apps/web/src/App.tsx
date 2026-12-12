@@ -19,6 +19,7 @@ import { Pricing } from "./screens/public/Pricing.tsx"
 import { Privacy } from "./screens/public/Privacy.tsx"
 import { PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { SignIn } from "./screens/public/SignIn.tsx"
+import { ReportPage } from "./screens/shared/ReportPage.tsx"
 import { SharedView } from "./screens/shared/SharedView.tsx"
 import { Staff } from "./screens/staff/Staff.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
@@ -93,6 +94,8 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
       return viewer ? <ProjectFrame key={route.project} runtime={runtime} viewer={viewer} project={route.project} pane={route.pane} sharing={route.sharing} /> : signIn
     case "shared":
       return <SharedView key={route.link} runtime={runtime} viewer={viewer} org={route.org} project={route.project} link={route.link} />
+    case "report":
+      return <ReportPage runtime={runtime} page={route.page} person={viewer?.id} />
     case "place":
       if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} from={route.from} /></Shell> : <PublicLayout runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} from={undefined} /></PublicLayout>
       if (route.place === "privacy") return <PublicLayout runtime={runtime} viewer={viewer}><Privacy viewer={viewer} /></PublicLayout>

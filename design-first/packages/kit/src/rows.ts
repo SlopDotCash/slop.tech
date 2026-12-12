@@ -71,6 +71,9 @@ export function cardMoved(orgId: string, projectId: string, at: number): MineRow
 export const SharedPart = Schema.Literals(["Design", "AppPreview"])
 export type SharedPart = typeof SharedPart.Type
 
+export const ReportedPart = Schema.Literals(["Design", "AppPreview", "PublishedApp"])
+export type ReportedPart = typeof ReportedPart.Type
+
 export const ShareAudience = Schema.Literals(["OnlyMe", "Invited", "Anyone"])
 export const ShareCan = Schema.Literals(["CanView", "CanEdit"])
 export type ShareCan = typeof ShareCan.Type
@@ -99,7 +102,7 @@ export const ReportRow = Schema.Struct({
   entry: Schema.String,
   orgId: Schema.String,
   projectId: Schema.String,
-  part: SharedPart,
+  part: ReportedPart,
   why: Schema.String,
   who: Schema.String,
   at: Schema.Number,
