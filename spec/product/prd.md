@@ -1190,6 +1190,12 @@ available. Static sites report unprovisioned storage. Each expiring link
 requires the original member's authorized session.
 Secrets already committed by a project author remain part of Git history.
 
+For hosted Studio, the deployment workflow reads `SLOP_CONTROL_CONFIG`
+from the selected environment. It is a JSON object whose values are strings.
+Encode each map (`GITHUB_INSTALLATIONS`, `SNAPSHOT_BINDINGS` and multi-host
+`RUNNERS_URL`) as JSON text inside the matching string. Keep the existing
+authentication and service entries when adding these settings.
+
 For private GitHub mirrors, configure Control with `GITHUB_APP_ID`, a PKCS#8
 `GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET`. Set
 `GITHUB_INSTALLATIONS` to a JSON map from

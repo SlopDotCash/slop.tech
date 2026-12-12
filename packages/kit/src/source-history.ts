@@ -3,7 +3,8 @@ import { Schema } from "effect"
 import { SourceRevisionSchema } from "./source-revision.ts"
 
 const sha = SourceRevisionSchema.fields.sha
-const branch = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$/))
+const isSourceRef = Schema.is(SourceRevisionSchema.fields.ref)
+const branch = Schema.String.check(Schema.makeFilter((name) => isSourceRef(`refs/heads/${name}`)))
 const offset = Schema.Int.check(Schema.isGreaterThan(0))
 const selection = { branch, head: sha, selected: sha, action: Schema.Literals(["undo", "restore"]) }
 export const SourceSelection = Schema.Struct(selection)
@@ -23,8 +24,8 @@ export type SourceRequest = typeof SourceRequest.Type
 
 export const SourceHistory = Schema.Struct({
   kind: Schema.Literal("history"),
-  branch: Schema.String,
-  branches: Schema.Array(Schema.String),
+  branch,
+  branches: Schema.Array(branch),
   head: sha,
   next: Schema.optional(offset),
   commits: Schema.Array(Schema.Struct({

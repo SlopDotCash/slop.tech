@@ -131,6 +131,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
     currentMain: () => git("rev-parse", "main"),
     mirrorMain: () => git("-C", mirror, "rev-parse", "refs/heads/main"),
     mirrorExists: () => !!git("-C", mirror, "branch", "--list", "main"),
+    renameDefault: (branch: string) => git("branch", "-m", branch),
     advanceDraft: () => git("branch", "-f", "draft", head),
     changeMirror: () => git("-C", mirror, "tag", "unrelated", head),
     repairMirror: () => git("-C", mirror, "tag", "-d", "unrelated"),

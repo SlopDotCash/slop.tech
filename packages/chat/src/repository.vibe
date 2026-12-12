@@ -29,7 +29,19 @@ git("config", "user.email", "coordinator@slop.tech")
 git("symbolic-ref", "HEAD", "refs/unborn/base")
 upstream("fetch", "-q", "--no-recurse-submodules", url, "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*")
 const branches = lines(git("for-each-ref", "--format=%(refname:strip=2)", "refs/heads"))
-const branch = q.branch ?? (branches.includes("main") ? "main" : branches[0])
+const defaultBranch = () => {
+  if (branches.includes("main")) return "main"
+  const heads = lines(upstream("ls-remote", "--symref", url, "HEAD")).filter(row => row.endsWith("\\tHEAD"))
+  if (!heads.length) return branches[0]
+  const sha = heads.find(row => !row.startsWith("ref: "))?.split("\\t")[0]
+  if (!sha || !/^[0-9a-f]{40}$/.test(sha)) fail("Could not verify the default branch.")
+  const prefix = "ref: refs/heads/"
+  const symbolic = heads.find(row => row.startsWith(prefix))?.split("\\t")[0].slice(prefix.length)
+  const matches = lines(git("for-each-ref", "--points-at=" + sha, "--format=%(refname:strip=2)", "refs/heads"))
+  if (!matches.length || (symbolic && !matches.includes(symbolic))) fail("The default branch changed. Reload history.")
+  return symbolic ?? matches[0]
+}
+const branch = q.branch ?? defaultBranch()
 if (!branch) fail("This repository has no pushed commits yet.")
 if (!branches.includes(branch)) fail("This branch moved or was deleted. Reload history.")
 const source = ref(branch)

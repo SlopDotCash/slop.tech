@@ -2166,6 +2166,20 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
 
         try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Exit App", prompt: "Portable app" }), 200, "j13 projects_create")
 
+        const headers = { authorization: "Bearer session:" + owner }
+        const history = (input: object) => env.stack.fetchControl("/api/v1/git/history", { method: "POST", headers, body: { org, project, ...input } })
+        const release = "release/東京+v2"
+        try Effect.try(() => workspace.renameDefault(release))
+        const imported = try Schema.decodeUnknownEffect(SourceHistory)((try history({ kind: "history" })).json)
+        try same([imported.branch, imported.head], [release, workspace.head])
+        const restoreImport = try Schema.decodeUnknownEffect(SourceComparison)((try history({
+          kind: "compare", branch: release, selected: workspace.base, head: imported.head, action: "restore",
+        })).json)
+        const initial = try env.apiTool("projects_exportProject", "session:" + owner, { org, project, scope: "source" })
+        try expectStatus(initial, 200, "export imported default branch")
+        try same((try Schema.decodeUnknownEffect(ExportReceipt)(initial.json.value)).sha, imported.head)
+        try Effect.try(() => workspace.renameDefault("main"))
+
         const refusedMirror = try env.apiTool("projects_startMirror", `session:${owner}`, { org, project, target: "EmptyRepository", repo: "tidewater/busy" })
         try expectStatus(refusedMirror, 409, "j13 refusedMirror")
 
@@ -2173,14 +2187,13 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try expectStatus(okMirror, 200, "j13 okMirror")
         try expectStatus(try env.apiTool("chat_setAutoMerge", "session:" + owner, { org, project, thread: ids.make("ThreadId"), allowed: true }), 409, "mirrored projects are reviewed on GitHub")
 
-        const headers = { authorization: "Bearer session:" + owner }
-        const history = (input: object) => env.stack.fetchControl("/api/v1/git/history", { method: "POST", headers, body: { org, project, ...input } })
         const page = try Schema.decodeUnknownEffect(SourceHistory)((try history({ kind: "history" })).json)
         try same([page.head, page.commits.map((commit) => commit.sha)], [workspace.head, [workspace.head, workspace.changed, workspace.base]])
         const undo = { branch: "main", selected: workspace.changed, head: workspace.head, action: "undo" }
         const revert = { ...undo, selected: workspace.base, action: "restore" }
         const compared = try Schema.decodeUnknownEffect(SourceComparison)((try history({ ...undo, kind: "compare" })).json)
         const previous = try Schema.decodeUnknownEffect(SourceComparison)((try history({ ...revert, kind: "compare" })).json)
+        try same(restoreImport.tree, previous.tree)
         try check(compared.diff.includes("+first") && !compared.diff.includes("timezone.txt"), "undo preserves unrelated later edits")
         const reviewed = { ...undo, tree: compared.tree }
         try Effect.tryPromise(() => workspace.verifyRecovery(reviewed, { ...revert, tree: previous.tree }))
