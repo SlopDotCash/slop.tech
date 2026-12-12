@@ -339,8 +339,8 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
         `INSERT INTO lists_projects (org_id, project_id, name, slug, status, seq, updated_at, data_json)
          VALUES (?, ?, ?, '', ?, ?, ?, ?)
          ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, slug = '', status = excluded.status,
-           seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
-         WHERE lists_projects.status <> 'Purged' AND (excluded.status = 'Purged' OR excluded.seq > lists_projects.seq OR
+           seq = MAX(lists_projects.seq, excluded.seq), updated_at = excluded.updated_at, data_json = excluded.data_json
+         WHERE excluded.status = 'Purged' OR lists_projects.status <> 'Purged' AND (excluded.seq > lists_projects.seq OR
            (excluded.seq = lists_projects.seq AND lists_projects.status = 'Deleted' AND lists_projects.name = '' AND excluded.name <> ''))`,
       ).bind(update.orgId, update.projectId, restorable?.name ?? "", removal?.phase ?? "Deleted", update.seq, update.updatedAt,
         jsonOf(restorable ? { daysLeft: restorable.daysLeft } : undefined)).run()

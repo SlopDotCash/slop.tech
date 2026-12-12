@@ -1326,7 +1326,7 @@
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / Suspending the organization or deleting the project closes its working and waiting threads, and reinstating or restoring it starts nothing": [
-        "890edb270c00",
+        "cc9f9b09728a",
         "628e0d199b62",
         "39d527e405bc"
       ],
@@ -1548,7 +1548,7 @@
       ],
       "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "0123441281c1",
+        "cb65e46a11f5",
         "678a048cc563"
       ]
     },
@@ -2080,7 +2080,7 @@
     },
     "spec/delivery/index.md": {
       "@document": [
-        "07d3aef47d6c"
+        "a3660b312f32"
       ],
       "## Story: A message between cells is applied once": [
         "dedf8612e056"
@@ -2095,7 +2095,7 @@
         "7a01f4f18f86"
       ],
       "Story: A message between cells is applied once / An outbox row is sent again until it is acknowledged": [
-        "ba71c827141e",
+        "77233ebbd670",
         "9ee0960de72d",
         "7a01f4f18f86"
       ],
@@ -3036,8 +3036,8 @@
         "9baa2856be02"
       ],
       "Story: Start a project from a prompt / A builder renames an active project, and its addresses, repository and history stay as they were": [
-        "86eb1c8d4451",
-        "8b46cb4ad300",
+        "77ba5bb8aba5",
+        "54e6eccd1333",
         "9baa2856be02"
       ],
       "Story: Start a project from a prompt / Only an active project that a builder has deployed serves its site": [
@@ -3124,14 +3124,14 @@
         "fba356a73093"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, and a purged project is gone for ever": [
-        "e3b0c44298fc",
-        "84b9c388b15b",
+        "6914a8d02d7e",
+        "e062c61c4255",
         "4d6cab22b298"
       ],
       "Story: Keep my work mine / A deleted project can come back with its mirror, and one left alone after an export is purged": [
         "e3b0c44298fc",
-        "005652519580",
-        "771b7b969399"
+        "2c25b833696a",
+        "528b773f8dd8"
       ],
       "Story: Keep my work mine / A project VibeCloud deleted for an empty wallet can be restored, and waits for a top-up to serve again": [
         "e3b0c44298fc",
@@ -3143,7 +3143,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "79ceb7b404d1",
+        "1b042f323112",
         "678a048cc563"
       ]
     },

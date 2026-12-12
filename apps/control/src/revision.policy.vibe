@@ -178,8 +178,6 @@ function publishPolicy(db: D1DatabaseLike, courier: CourierShape, area: string):
   }
 }
 
-schema ProjectPhase { phase: string }
-
 function validSource(cause: LogPosition, target: CellRef, area = "billing") {
   return cause.area === area && cause.cell.kind === "org" && target.kind === "project" &&
     cause.cell.org === target.org && cause.key === "" && Number.isSafeInteger(cause.seq) && cause.seq > 0
@@ -208,10 +206,11 @@ function publishProjectPolicy(db: D1DatabaseLike): Job<unknown, unknown> {
     prepare: ({ cell, key, accepted }) => effect {
       if (cell.kind !== "project" || String(key) !== cell.project) return { kind: "skip" as const }
       const store = try CellStore
-      const active = Option.getOrUndefined(Schema.decodeUnknownOption(ProjectPhase)(accepted))?.phase === "Active"
+      const phase = parseProject(accepted)?.phase
+      const active = phase === "Active"
       const [changed] = store.rows(`INSERT INTO row(area, kind, id, body) VALUES ('dispatch', 'projectPolicy', '', ?)
         ON CONFLICT(area, kind, id) DO UPDATE SET body = excluded.body WHERE row.body <> excluded.body RETURNING id`, JSON.stringify(active))
-      return changed ? { kind: "run" as const, input: active } : { kind: "skip" as const }
+      return changed || phase === "Purged" ? { kind: "run" as const, input: active } : { kind: "skip" as const }
     },
     perform: (_key, _accepted, idem, { cell, input, lastAttempt }) => effect {
       if (cell.kind !== "project" || typeof input !== "boolean") throw { retryable: false }
@@ -265,12 +264,12 @@ type ThreadCell = Extract<CellRef, { kind: "thread" }>
 effect function deliverThread(courier: CourierShape, to: ThreadCell, seq: number, decision: typeof ThreadDecision.Type) {
   const from = { kind: "project" as const, org: to.org, project: to.project }
   const turn = decision.wire === haltChat && decision.activitySeq !== undefined ? `:${decision.activitySeq}` : ""
-  const reply = courier.deliver({
+  const reply = Effect.timeout(courier.deliver({
     id: `${cellName(from)}:${decision.wire}:${seq}:${to.thread}${turn}`,
     from, to, key: to.thread as unknown as InstanceKey,
     cause: { cell: from, area: "projects", key: from.project as unknown as InstanceKey, seq },
     body: { kind: "wire", wire: decision.wire, msg: decision },
-  }) catch () => undefined
+  }), "5 seconds") catch () => undefined
   return reply !== undefined && reply.kind !== "refused"
 }
 

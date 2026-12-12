@@ -672,6 +672,10 @@ Erase every registered thread of this project, including one reported late.
 Deliver the purge again to unavailable threads, even after a restart. Keep
 trying to delete the repository and stored files until they are gone.
 Neither cleanup nor a duplicate delivery may affect another project.
+A project purged by an earlier release without completing this cleanup
+finishes erasure when it next opens, before any stored reply is served.
+An export already saved by the owner stays with the owner. The project
+clears its own export record.
 
 ```quint
 pure def canPurge(p: Project, by: Actor): bool =
@@ -697,7 +701,8 @@ pure val fair_purge = "weak"
 ```quint
 pure def sometimesRestored(p: Project): bool = p.phase == Active and p.daysDeleted > 0 and p.mirrored
 
-pure def sometimesPurged(p: Project): bool = p.phase == Purged and p.exported.made
+pure def sometimesPurged(p: Project): bool =
+  p.phase == Purged and p.daysDeleted == retentionDays and p.exported == initial.exported
 
 pure val eval_witness_sometimesRestored =
   (("create", Prompted, Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),

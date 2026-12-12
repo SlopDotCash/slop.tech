@@ -27,12 +27,13 @@ export function listenerArea(listener: AnyListener): string | undefined {
 /** @throws {never} */
 export function host<S, Ev extends { readonly type: string }, By, Proof, Detail = void, R = never>(
   gen: GenMachine<S, Ev, By, Proof>,
-  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact">>,
+  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact" | "recoverPurge">>,
 ): Host<S, Ev, By, Proof, Detail, R> {
   return {
     module: gen.module,
     cell: options.cell,
     lens: options.lens ?? (wholeState<S, Proof>(gen.decodeState, gen.initial) as unknown as Host<S, Ev, By, Proof, Detail, R>["lens"]),
+    ...(options.recoverPurge === undefined ? {} : { recoverPurge: options.recoverPurge }),
     apply: gen.apply,
     decodeEvent: gen.decodeEvent,
     self: options.self,

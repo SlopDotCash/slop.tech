@@ -1684,6 +1684,18 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             for (const signal of delayed) try forward({ ...signal, id: `late:${signal.id}` })
             try same([try stateOf(projectRef), try stateOf(draftRef)], [{ funded: true, serving: true }, { funded: true, serving: false }])
             try same(try draftCheck(resumed), { result: "Running", pausedGrace: false, billed: 0, cutOff: false })
+            if (stage === "production") {
+              unavailable = true
+              try confirmRemoval("projects_remove", repo)
+              try cells.advance(30 * dayMs)
+              try cells.crash(projectRef)
+              unavailable = false
+              try cells.advance(minuteMs)
+              try same((try serve(url)).status, 404)
+              try same(routesDb.rows("SELECT active FROM dispatch_project_policy WHERE org_id = ? AND project_id = ?", org, project), [{ active: 0 }])
+              try same(routesDb.rows("SELECT status, name FROM lists_projects WHERE org_id = ? AND project_id = ?", org, project),
+                [{ status: "Purged", name: "" }])
+            }
           }
         }, effect {
           routesDb.close()

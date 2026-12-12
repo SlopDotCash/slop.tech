@@ -144,6 +144,8 @@ effect function projectMeta(key: InstanceKey) {
   return row === undefined ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(StoredProjectMetaJson)(row.body))
 }
 
+schema PreviousPurge { phase: "Purged"; daysDeleted: number; provisioned: number }
+
 const baseProjectsLens = wholeState<Project, Project>(gen.decodeState, gen.initial)
 
 export effect function projectHistory(key: InstanceKey) {
@@ -477,6 +479,12 @@ export const projects = defineArea({
     host(projectsMachine(), {
       cell: "project",
       lens: projectsLens,
+      recoverPurge: (stored) => {
+        const previous = Option.getOrUndefined(Schema.decodeUnknownOption(PreviousPurge)(stored))
+        return previous && previous.daysDeleted >= gen.retentionDays && previous.provisioned === 0
+          ? { event: { type: "purge" as const }, accepted: gen.purge(gen.initial, "Sweeper") }
+          : undefined
+      },
       self: succeed("Sweeper" as Actor),
       reads: () => "Nothing",
       clock: projectClock,

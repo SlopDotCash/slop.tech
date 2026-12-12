@@ -243,6 +243,12 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
     try fail({ kind: "NoLease" })
   }
   const after = host.apply(before, event, by) catch effect () => { try fail({ kind: "Rejected", event: event.type }) }
+  return try recordStep(r, host, key, event, by, cause, detail, before, after, person)
+}
+
+effect function recordStep(r: Run, host: AnyHost, key: InstanceKey, event: { readonly type: string }, by: unknown, cause: LogPosition, detail: unknown, before: unknown, after: unknown, person?: PersonId) {
+  const area = host.module
+  const lens = lensFor(host, person)
   const jobs = host.jobs.filter((job) => job.when(after, event))
   const planned: Array<{ readonly name: string; readonly input?: unknown }> = []
   for (const job of jobs) {
@@ -955,15 +961,7 @@ effect function errorOf<E>(cause: Cause.Cause<E>) {
   return try orDie(Effect.failCause(cause))
 }
 
-export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extract<CellRef, { kind: K }>, policy: Policies) {
-  const store = try CellStore
-  const clock = try Clock
-  const courier = try Courier
-  const inputs = try ProviderInputs
-  const cell: Cell = { def, ref, name: cellName(ref), policy, wakes: new Map(), erased: false }
-  const lock = try Semaphore.make(1)
-  const frames = try PubSub.unbounded<Published | "erased">()
-  const sending = new Set<string>()
+function subscriptions(cell: Cell) {
   type Viewers = Map<PersonId | undefined, number>
   const watchers = new Map<string, Map<InstanceKey, Viewers>>()
 
@@ -995,6 +993,24 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     return all.values()
   }
 
+  function people(area: string, key: InstanceKey) {
+    return watchers.get(area)?.get(key)?.keys() ?? []
+  }
+
+  return { follow, changed, people }
+}
+
+export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extract<CellRef, { kind: K }>, policy: Policies) {
+  const store = try CellStore
+  const clock = try Clock
+  const courier = try Courier
+  const inputs = try ProviderInputs
+  const cell: Cell = { def, ref, name: cellName(ref), policy, wakes: new Map(), erased: false }
+  const lock = try Semaphore.make(1)
+  const frames = try PubSub.unbounded<Published | "erased">()
+  const sending = new Set<string>()
+  const { follow, changed, people } = subscriptions(cell)
+
   function inStore<A, E>(program: A!E!Store) {
     return Effect.provideService(program, CellStore, store)
   }
@@ -1019,7 +1035,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
       } else if (!cell.erased) commit(r)
       for (const { area, key } of changed(r.touched)) {
         if (!visible(cell, area)) continue
-        for (const person of watchers.get(area)?.get(key)?.keys() ?? []) {
+        for (const person of people(area, key)) {
           const frame = try inStore(frameOf(cell, area, key, person))
           try PubSub.publish(frames, { area, key, person, frame })
         }
@@ -1168,14 +1184,27 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     const now = try clock.now
     const due = (try inStore(rows<OutboxRow>(`select id, kind, target, body, due, attempts from outbox where due <= ? and ${sendable} order by due`, now, ...orgQueue(ref))))
       .filter((row) => !sending.has(row.id))
-    for (const row of due) sending.add(row.id)
-    if (sending.size > 0) try rearm
-    for concurrent (const row of due) {
-      try ensuring(deliverRow(row), effect {
-        sending.delete(row.id)
-        try rearm
-      })
-    }
+    const claimed = new Set<string>()
+    try ensuring(effect {
+      for (const row of due) {
+        if (sending.has(row.id)) continue
+        sending.add(row.id)
+        claimed.add(row.id)
+      }
+      if (sending.size > 0) try rearm
+      for concurrent (const row of due) {
+        if (!claimed.has(row.id)) continue
+        try ensuring(deliverRow(row), effect {
+          claimed.delete(row.id)
+          sending.delete(row.id)
+          try rearm
+        })
+      }
+    }, effect {
+      if (claimed.size === 0) return
+      for (const id of claimed) sending.delete(id)
+      try rearm
+    })
   }
 
   effect function mayRead(area: string, key: InstanceKey, viewer: Acting) {
@@ -1208,9 +1237,26 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     })
   }
 
+  const recovering = ref.kind === "project" ? def.hosts.find((host) => host.recoverPurge !== undefined) : undefined
+  const openedAt = recovering ? try clock.now : 0
   const opened = atomically(store, inStore(effect {
     try migrate()
     cell.erased = (ref.kind === "thread" || ref.kind === "project") && (try kept<boolean>("erased", ref.kind)) === true
+    if (!cell.erased && cell.ref.kind === "project" && recovering?.recoverPurge) {
+      const key = cell.ref.project as unknown as InstanceKey
+      const [legacy] = try rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", recovering.module, key)
+      const purge = legacy && recovering.recoverPurge(fromJson(legacy.state))
+      if (purge) {
+        const r = runAt(cell, openedAt)
+        const cause = position(cell, "~recovery", key, openedAt)
+        const by = try recovering.self
+        try (recordStep(r, recovering, key, purge.event, by, cause, undefined, purge.accepted, purge.accepted)
+          |> Effect.provideService(%, currentRun, r))
+        if (!r.pending.erase) return try die(new Error("Purge recovery left its cell unsealed"))
+        try finishPurge(r)
+        cell.erased = true
+      }
+    }
     if (!cell.erased) try wakesOf(cell)
     store.setAlarm((try wakeAt(runAt(cell, 0), sending)) as Instant | undefined)
     return cell.erased ? "" : try askKey()

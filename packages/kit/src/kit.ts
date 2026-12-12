@@ -268,6 +268,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
   readonly module: string
   readonly cell: CellKind
   readonly lens: Lens<S, Proof, Detail>
+  /** @throws {never} */ readonly recoverPurge?: (stored: unknown) => { readonly event: Ev; readonly accepted: Proof } | undefined
   readonly apply: (current: S, event: Ev, by: By) => Effect.Effect<Proof, { readonly kind: "Rejected" }>
   readonly decodeEvent: (raw: unknown) => Effect.Effect<Ev, unknown>
   readonly self: Effect.Effect<By>
@@ -332,10 +333,7 @@ export interface GenMachine<S, Ev, By, Proof> {
 }
 
 /** @throws {never} */
-export const host: <S, Ev extends { readonly type: string }, By, Proof, Detail = void, R = never>(
-  gen: GenMachine<S, Ev, By, Proof>,
-  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact">>,
-) => Host<S, Ev, By, Proof, Detail, R> = hosting
+export const host: typeof hosting = hosting
 
 export interface AreaModule<Name extends string> {
   readonly name: Name

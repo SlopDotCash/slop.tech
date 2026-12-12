@@ -70,7 +70,10 @@ it.live(`Deleting then purging a project reaches late and draft-only threads whi
       return try firstFrame((try cells.at(cell)).watch(area, key, viewer))
     }
     deliver = (signal) => effect {
-      if (offline && signal.to.kind === "thread" && unreachable.has(signal.to.thread)) throw { kind: "Unreachable" as const }
+      if (offline && signal.to.kind === "thread" && unreachable.has(signal.to.thread)) {
+        if (signal.to.thread === threads[0] && signal.body.kind === "wire" && signal.body.wire === "projectsPurgeChat") return try Effect.never
+        throw { kind: "Unreachable" as const }
+      }
       return try (try cells.at(signal.to)).command({ kind: "signal", signal })
     }
     const stage = (thread: typeof threads[number]) => effect {
@@ -126,6 +129,8 @@ it.live(`Deleting then purging a project reaches late and draft-only threads whi
         assert.strictEqual(stored.kind, "done")
         assert.sameMembers([...registered], [...threads, unsent])
       })
+      try promise(() => db.prepare("UPDATE lists_projects SET status = 'Purged' WHERE org_id = ? AND project_id = ?").bind(org, project).run())
+      try promise(() => db.prepare("UPDATE lists_threads SET title = 'Legacy draft' WHERE org_id = ? AND project_id = ?").bind(org, project).run())
       offline = true
       try cells.crash(ref)
       try cells.advance(30 * 86_400_000)
@@ -134,6 +139,8 @@ it.live(`Deleting then purging a project reaches late and draft-only threads whi
       const erased = try stage(threads[33])
       const replay = try draft(unsent, idem)
       try Effect.try(() => assert.deepStrictEqual([pending, erased, replay.kind], ["Done", undefined, "refused"]))
+      const legacy = try promise(() => db.prepare("SELECT title FROM lists_threads WHERE org_id = ? AND project_id = ? AND title <> ''").bind(org, project).first())
+      try Effect.try(() => assert.isNull(legacy))
       const late = ids.make("ThreadId")
       const incoming = try draft(late, ids.make("IdemKey"))
       try cells.settle()
