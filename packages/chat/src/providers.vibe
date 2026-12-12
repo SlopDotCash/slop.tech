@@ -177,6 +177,16 @@ effect function getJson(url: string, headers: Readonly<Record<string, string>>, 
   return response.json catch effect () => { throw retryable }
 }
 
+effect function verifiedRepository(raw: unknown, expected: { readonly name: string; readonly endpoint: string; readonly accountId: string }) {
+  const parsed = Schema.decodeUnknownOption(ArtifactsRepoReply)(raw)
+  if (Option.isNone(parsed) || parsed.value.result.name !== expected.name) return undefined
+  const remote = Effect.try(() => new URL(parsed.value.result.remote)) catch () => undefined
+  const api = Effect.try(() => new URL(expected.endpoint)) catch () => undefined
+  if (!remote || !api || remote.username || remote.password || remote.search || remote.hash) return undefined
+  const origin = api.hostname === "api.cloudflare.com" ? `https://${expected.accountId.toLowerCase()}.artifacts.cloudflare.net` : api.origin
+  return remote.origin === origin ? { name: expected.name, remote: remote.href } : undefined
+}
+
 effect function workspaceHead(remote: string, token: string, candidates: ReadonlyArray<string>) {
   const request = HttpClientRequest.setHeader(HttpClientRequest.get(`${remote}/info/refs?service=git-upload-pack`), "authorization", `Bearer ${token}`)
   const response = HttpClient.execute(request) catch effect () => { throw retryable }
@@ -535,14 +545,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (artifactsBase === "" || cfAccountId === "" || artifactsToken === "") return undefined
     const repo = artifactsRepoName({ org: org as OrgId, project: project as ProjectId })
     const repoRaw = editorRequest(getJson(`${nsUrl}/repos/${encodeURIComponent(repo)}`, repoAuth)) catch () => undefined
-    if (repoRaw === undefined) return undefined
-    const repoParsed = Schema.decodeUnknownOption(ArtifactsRepoReply)(repoRaw)
-    if (Option.isNone(repoParsed) || repoParsed.value.result.name !== repo) return undefined
-    const remote = Effect.try(() => new URL(repoParsed.value.result.remote)) catch () => undefined
-    const api = Effect.try(() => new URL(artifactsBase)) catch () => undefined
-    if (remote === undefined || api === undefined || remote.username || remote.password || remote.search || remote.hash) return undefined
-    const origin = api.hostname === "api.cloudflare.com" ? `https://${cfAccountId.toLowerCase()}.artifacts.cloudflare.net` : api.origin
-    return remote.origin === origin ? { name: repo, remote: remote.href } : undefined
+    return try verifiedRepository(repoRaw, { name: repo, endpoint: artifactsBase, accountId: cfAccountId })
   }
 
   const missingRepo = { pushed: false as const, message: "Could not access the project repository. Check repository permissions and retry." }
