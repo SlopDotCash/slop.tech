@@ -130,7 +130,6 @@ if (import.meta.main) {
   const cacheDir = path.join(root, ".cache", "eslint");
   if (existsSync(cacheDir) && !statSync(cacheDir).isDirectory()) rmSync(cacheDir, { force: true });
   mkdirSync(cacheDir, { recursive: true });
-  const cacheFlags = (name) => ["--cache", "--cache-strategy", "content", "--cache-location", path.join(cacheDir, `${name}.json`)];
   const extraArgs = process.argv.slice(2);
   let passes;
   if (extraArgs.length > 0) {
@@ -146,9 +145,9 @@ if (import.meta.main) {
     const groups = [];
     for (let i = 0; i < workspaces.length; i += 6) groups.push(workspaces.slice(i, i + 6));
     passes = [
-      [vibeGlob, "--no-error-on-unmatched-pattern", "--max-warnings", "0", ...cacheFlags("vibe")],
-      ...groups.map((group, index) => [...group, "--ignore-pattern", vibeGlob, "--no-error-on-unmatched-pattern", "--max-warnings", "0", ...cacheFlags(`group-${index}`)]),
-      [".", "--ignore-pattern", vibeGlob, "--ignore-pattern", "apps/**", "--ignore-pattern", "packages/**", "--max-warnings", "0", ...cacheFlags("root")],
+      [vibeGlob, "--no-error-on-unmatched-pattern", "--max-warnings", "0", "--cache", "--cache-strategy", "content", "--cache-location", path.join(cacheDir, "vibe.json")],
+      ...groups.map((group) => [...group, "--ignore-pattern", vibeGlob, "--no-error-on-unmatched-pattern", "--max-warnings", "0"]),
+      [".", "--ignore-pattern", vibeGlob, "--ignore-pattern", "apps/**", "--ignore-pattern", "packages/**", "--max-warnings", "0"],
     ];
   }
   let status = 0;
