@@ -35,6 +35,7 @@ import prices.* from "./prices"
 import identity as I from "../identity"
 type Role = Owner | Admin | Developer | Billing | Reviewer | Outsider | Staff
 type Fee = Unquoted | Quoted | Accepted | Paid
+type CreditState = Spendable | Held | Forfeited
 type OrgMargin = { revenue: int, providerCost: int }
 pure def roleOf(by: Role): I::Role =
   if (by == Owner) I::Owner else if (by == Admin) I::Admin else if (by == Developer) I::Developer
@@ -294,6 +295,14 @@ full subscription refund removes those seats' access and the remaining
 credit for this term. A partial refund needs review. It does not identify
 a seat to remove. A reversal cannot debit wallet deposits or trial funds,
 return spent credit, extend a term or reinstate a removed member.
+Stripe can report a reversal before it reports the original payment. Slop
+keeps verified reversals by invoice and payment, and checks the captured
+charge again when it receives payment. The first receipt records the gross
+charge and its credit disposition together. A disputed invoice puts its
+entire unused credit on hold. A lost dispute or full refund forfeits that
+credit. Neither makes its seats or credit available, even briefly. A partial
+refund leaves the allocation intact for review. Later notices for the same
+invoice do not post another payment.
 Slop requests removal from renewal for the seats on a disputed, lost
 or fully refunded invoice, without changing the price of other seats.
 A dispute win restores only the rest of the paid term. It never restarts
@@ -343,13 +352,29 @@ pure def canReleasePlanAttempt(w: Wallet, by: Role): bool = by == Staff and w.ma
 pure def releasePlanAttempt(w: Wallet, by: Role): Wallet = w
 pure def stepPlanApprovalAloneNeverGrantsAccess(before: Wallet, via: str, after: Wallet): bool =
   (via == "quotePlan" or via == "approvePlan" or via == "releasePlanAttempt" or via == "stopRenewal") implies after == before
-pure def canPayPlan(w: Wallet, paidSeats: int, amount: int, termEnd: int, by: Role): bool =
+pure def canPayPlan(w: Wallet, paidSeats: int, amount: int, termEnd: int, creditState: CreditState, by: Role): bool =
   by == Staff and w.made and not(w.dormantClosed) and paidSeats > 0 and amount > 0 and
     (if (w.paidFor == 0) termEnd > w.paidThroughMs and amount == planFee(paidSeats)
      else termEnd == w.paidThroughMs and amount <= planFee(paidSeats))
-pure def payPlan(w: Wallet, paidSeats: int, amount: int, termEnd: int, by: Role): Wallet =
-  reckoned(w.emptyHours, { ...w, included: w.included + planCredit(amount), paidFor: w.paidFor + paidSeats,
-    paidThroughMs: termEnd, planCharged: w.planCharged + amount, planDue: false, planDeclined: false })
+pure def payPlan(w: Wallet, paidSeats: int, amount: int, termEnd: int, creditState: CreditState, by: Role): Wallet =
+  reckoned(w.emptyHours, { ...w,
+    included: w.included + (if (creditState == Spendable) planCredit(amount) else 0),
+    heldIncluded: w.heldIncluded + (if (creditState == Held) planCredit(amount) else 0),
+    paidFor: w.paidFor + paidSeats, paidThroughMs: termEnd, planCharged: w.planCharged + amount,
+    planDue: false, planDeclined: false })
+pure def lawTheFirstReceiptPostsItsCreditExactlyOnce(w: Wallet, paidSeats: int, amount: int, termEnd: int, creditState: CreditState, by: Role): bool = {
+  val paid = payPlan(w, paidSeats, amount, termEnd, creditState, by)
+  val available = paid.included - w.included
+  val held = paid.heldIncluded - w.heldIncluded
+  canPayPlan(w, paidSeats, amount, termEnd, creditState, by) implies
+    paid.balance == w.balance and paid.trialCredit == w.trialCredit and paid.spent == w.spent and
+    paid.planCharged == w.planCharged + amount and paid.paidFor == w.paidFor + paidSeats and
+    (w.paidFor == 0 and creditState == Spendable implies
+      amount == planPrice * paidSeats and available == includedPerBuilder * paidSeats) and
+    (if (creditState == Spendable) available == planCredit(amount) and held == 0
+     else if (creditState == Held) available == 0 and held == planCredit(amount)
+     else available == 0 and held == 0)
+}
 pure def canExpirePlan(w: Wallet, termEnd: int, by: Role): bool =
   by == Staff and w.paidFor > 0 and termEnd == w.paidThroughMs
 pure def expirePlan(w: Wallet, termEnd: int, by: Role): Wallet =
@@ -373,7 +398,9 @@ pure def stepOnlyUnspentInvoiceCreditCanReturn(before: Wallet, via: str, after: 
      after.paidThroughMs == before.paidThroughMs and after.paidFor == before.paidFor and
      after.balance == before.balance and after.trialCredit == before.trialCredit and
      after.spent == before.spent and after.planCharged == before.planCharged)) and
-  (after.heldIncluded > before.heldIncluded implies via == "adjustPlan")
+  (after.heldIncluded > before.heldIncluded implies (via == "adjustPlan" or
+    (via == "payPlan" and after.included == before.included and
+      after.heldIncluded - before.heldIncluded == planCredit(after.planCharged - before.planCharged))))
 
 pure def alwaysIncludedUsageWithinWhatWasPaidFor(w: Wallet): bool =
   w.builders >= 0 and w.billers >= 0 and w.paidFor >= 0 and w.paidThroughMs >= 0 and
@@ -381,9 +408,14 @@ pure def alwaysIncludedUsageWithinWhatWasPaidFor(w: Wallet): bool =
   0 <= w.included and 0 <= w.heldIncluded and w.included + w.heldIncluded <= includedPerBuilder * w.paidFor
 pure def stepThePlanIsPricedPerBuilder(before: Wallet, via: str, after: Wallet): bool =
   (via == "payPlan" implies (after.balance == before.balance and after.paidFor > before.paidFor and
-    after.included == before.included + planCredit(after.planCharged - before.planCharged) and
+    ((after.included == before.included + planCredit(after.planCharged - before.planCharged) and
+      after.heldIncluded == before.heldIncluded) or
+     (after.included == before.included and (after.heldIncluded == before.heldIncluded or
+      after.heldIncluded == before.heldIncluded + planCredit(after.planCharged - before.planCharged)))) and
     (if (before.paidFor == 0) after.planCharged - before.planCharged == planPrice * after.paidFor and
-       after.included == includedPerBuilder * after.paidFor and after.paidThroughMs > before.paidThroughMs
+       (after.included == 0 or after.included == includedPerBuilder * after.paidFor) and
+       (after.heldIncluded == 0 or after.heldIncluded == includedPerBuilder * after.paidFor) and
+       after.paidThroughMs > before.paidThroughMs
      else after.paidThroughMs == before.paidThroughMs and after.planCharged > before.planCharged and
        after.planCharged - before.planCharged <= planPrice * (after.paidFor - before.paidFor)))) and
   (via == "archivePlan" implies (after.paidThroughMs >= before.paidThroughMs and after.paidFor == 0 and
@@ -1113,7 +1145,7 @@ pure val eval_witness_sometimesNegativeMarginOnTrial = (
   ("makeOrganization", false, Owner), ("charge", 100, Building, true, Owner)
 )
 pure val eval_witness_sometimesPositiveMarginOnPaidPlan = (
-  ("makeOrganization", true, Owner), ("payPlan", 1, 2500, 1, Staff)
+  ("makeOrganization", true, Owner), ("payPlan", 1, 2500, 1, Spendable, Staff)
 )
 ```
 
