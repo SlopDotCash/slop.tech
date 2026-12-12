@@ -32,10 +32,12 @@ export function makeLeasedRevisionWork(
   mirror?: ReturnType<typeof mirrorForChecks>,
 ): LeasedRevisionWork {
   const provider = makeBoatProviderLayer({ BOAT_API_KEY: config.apiKey }, config.endpoints)
-  const syncMirror = (revision: SourceRevision, update: MirrorUpdate) => effect {
-    if (!mirror) return
-    const outcome = try Effect.result(mirror(revision, update))
-    if (Result.isFailure(outcome)) try Effect.logWarning("GitHub synchronization failed for " + revision.ref + " at " + revision.sha)
+  const syncMirror = (revision: SourceRevision, update: MirrorUpdate, requester: ReturnType<typeof authorize>) => effect {
+    if (mirror) {
+      const outcome = try Effect.result(mirror(revision, update, Effect.isSuccess(requester)))
+      if (Result.isFailure(outcome)) try Effect.logWarning("GitHub synchronization failed for " + revision.ref + " at " + revision.sha)
+    }
+    if (update.state !== "pending") try requester
   }
   const ttlSeconds = revisionLifetime + revisionSeconds.restore + revisionSeconds.generate + revisionSeconds.verify + revisionSeconds.conformance
     + (mirror ? revisionSeconds.checkout : 0)
@@ -91,12 +93,13 @@ export function makeLeasedRevisionWork(
           }
           if (!ready) throw { retryable: true }
           try bootstrapRevisionSandbox(sandbox.id)
-          try authorize(revision, owner, sandbox.id)
+          const requester = authorize(revision, owner, sandbox.id)
+          try requester
           const repo = Effect.tryPromise({
             try: () => mintBuildRepoRead(git, { org, project }, `build:${project}`),
             catch: () => ({ retryable: true }),
           })
-          try syncMirror(revision, { state: "pending", sandboxId: sandbox.id, source: repo })
+          try syncMirror(revision, { state: "pending", sandboxId: sandbox.id, source: repo }, requester)
           try checkoutRevisionInSandbox(sandbox.id, revision, try repo)
           return { sandboxId: sandbox.id }
         }
@@ -112,12 +115,13 @@ export function makeLeasedRevisionWork(
       }
     },
     build: (revision, sandboxId, owner) => effect {
-      try authorize(revision, owner, sandboxId)
+      const requester = authorize(revision, owner, sandboxId)
+      try requester
       provide provider {
         const boat = guarded(try BoatProvider, revision, sandboxId, owner)
         const checks = try Effect.provideService(checkRevisionInSandbox(sandboxId), BoatProvider, boat)
         if (checks.kind === "failed") {
-          try syncMirror(revision, { state: "failure" })
+          try syncMirror(revision, { state: "failure" }, requester)
           return { source: revision, outcome: checks }
         }
         const started = try Clock.monotonicTimeNanos
@@ -125,7 +129,7 @@ export function makeLeasedRevisionWork(
         if (Result.isFailure(bundle)) {
           if (bundle.failure.retryable || bundle.failure.stage === "sandbox") throw bundle.failure
           const issue = bundle.failure.stage === "artifact" ? "invalidArtifact" as const : bundle.failure.issue
-          try syncMirror(revision, { state: "failure" })
+          try syncMirror(revision, { state: "failure" }, requester)
           return {
             source: revision,
             outcome: {
@@ -134,7 +138,7 @@ export function makeLeasedRevisionWork(
             },
           }
         }
-        try authorize(revision, owner, sandboxId)
+        try requester
         const artifact = try uploadRevision(dispatch, bundle.success)
         if (managed && owner) try managed.builds.guard({ org: revision.org, owner }, sandboxId)
         if (revision.ref === "refs/heads/main" && isBucket(storage)) {
@@ -144,8 +148,7 @@ export function makeLeasedRevisionWork(
           })
           if (!saved) throw { retryable: true }
         }
-        try syncMirror(revision, { state: "success" })
-        try authorize(revision, owner, sandboxId)
+        try syncMirror(revision, { state: "success" }, requester)
         return {
           source: revision,
           outcome: { kind: "passed" as const, seconds: [...checks.seconds, try elapsedSeconds(started)], artifact },

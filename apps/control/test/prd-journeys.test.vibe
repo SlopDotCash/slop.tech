@@ -32,6 +32,7 @@ import { dispatchLocalQueue, serveLocal, type Local } from "../src/local.vibe"
 import { firstFrame, type Cells } from "../src/cells.vibe"
 import { generationAdmission, policiesFor, projectAdmission } from "../src/policies.vibe"
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
+import { mirrorForChecks } from "../src/source.vibe"
 import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
 import { customerDomains, tenantPublication } from "../src/revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy } from "../src/revision.policy.vibe"
@@ -479,7 +480,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     })
   }
 
-  return { stack, processMerge, merges, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, nativePackage, watchRows, mcpCall }
+  return { stack, local, processMerge, merges, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, nativePackage, watchRows, mcpCall }
 }
 
 const revisionTwinLayer = startTwins(["boat"])
@@ -2482,7 +2483,7 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
   },
 )
 
-it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j13Cite})`, () =>
+it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j13Cite}; spec/checks/index.md, "Story: Check every change")`, () =>
   effect {
     provide fullTwinLayer() {
       const org = ids.make("OrgId")
@@ -2548,6 +2549,38 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         const admit = projectAdmission({ read, membershipCeiling: ceiling })
         try same(try admit({ org, project }, "infrastructure", owner, undefined, "merge"), "mirrored")
         try expectStatus(try env.apiTool("chat_mergeThread", session, { org, project, thread }), 409, "merge on GitHub")
+        const { git, providerInputs } = env.local
+        const seat = try ceiling(org, founder)
+        if (!git || !providerInputs || seat.kind !== "member" || !seat.tenure) return try Effect.die("Missing managed build setup")
+        const requester = { person: founder, tenure: seat.tenure }
+        const { secrets, endpoints } = providerInputs
+        const provider = try Effect.try(() => makeBoatProviderLayer(secrets, endpoints))
+        const dispatch = {
+          apiUrl: endpoints.cloudflare, accountId: git.accountId, namespace: env.namespace,
+          token: secrets.CLOUDFLARE_API_TOKEN, dispatchNamespace: secrets.CLOUDFLARE_DISPATCH_NAMESPACE,
+        }
+        try Effect.tryPromise(() => ensureDispatchNamespace(dispatch))
+        const work = makeLeasedRevisionWork(
+          { apiKey: secrets.BOAT_API_KEY, endpoints }, git, dispatch, { builds: activeBuilds(db, provider), admit },
+          undefined, mirrorForChecks(providerInputs, { read, membershipCeiling: ceiling }),
+        )
+        const main = "refs/heads/main"
+        const revision = { org, project, ref: main, sha: workspace.head, id: pushId({ org, project }, main, workspace.head) }
+        const renewSeat = async (person: PersonId) => {
+          await db.batch(["billing", "owner"].map((role) =>
+            db.prepare("UPDATE member SET role = ? WHERE organizationId = ? AND userId = ?").bind(role, org, person)))
+        }
+        provide FetchHttpClient.Fetch = localFetch {
+          const firstBuild = try work.provision(revision, ids.make("IdemKey"), true, requester)
+          try same((try work.build(revision, firstBuild.sandboxId, requester)).outcome.kind, "passed")
+          try work.remove(firstBuild.sandboxId)
+          const retry = try work.provision(revision, ids.make("IdemKey"), true, requester)
+          observations.duringMirrorLookup = () => renewSeat(founder)
+          const refused = try Effect.result(work.build(revision, retry.sandboxId, requester))
+          try check(Result.isFailure(refused) && !refused.failure.retryable, "The original build membership expired during GitHub lookup")
+          try same(observations.statuses, ["pending", "success", "pending"].map((state) => ({ sha: workspace.head, state })))
+          try work.remove(retry.sandboxId)
+        }
         const merge = (ref: string) => effect {
           const { change, merged } = try Effect.try(() => workspace.mergeThread(ref))
           const deliver = (installation = 1, secret = "whsec_github_e2e") => effect {
@@ -2590,8 +2623,7 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try same((try second.deliver()).json, { accepted: 1 })
         try same(try env.processMerge(2), { acked: 0, retried: 1 })
         try same(try Effect.try(workspace.currentMain), local)
-        try Effect.tryPromise(() => db.batch(["billing", "owner"].map((role) =>
-          db.prepare("UPDATE member SET role = ? WHERE organizationId = ? AND userId = ?").bind(role, org, owner))))
+        try Effect.tryPromise(() => renewSeat(owner))
         const after = try ceiling(org, owner)
         try check(before.kind === "member" && after.kind === "member" && after.role === "Owner" && before.tenure !== after.tenure,
           "Demotion and promotion restore the same role under a fresh membership")

@@ -239,7 +239,9 @@ export function stubBoatRevision(
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
-  } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0 };
+    duringMirrorLookup?: () => Promise<void>;
+    statuses: Array<{ sha: string; state: string }>;
+  } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, statuses: [] };
   const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
   let onCheck = duringFirstCheck;
   const upstreamFetch = globalThis.fetch;
@@ -282,7 +284,20 @@ export function stubBoatRevision(
         const scope = Schema.decodeUnknownSync(Schema.Struct({ repositories: Schema.optional(Schema.Array(Schema.String)) }))(await request.json());
         return Response.json({ token: scope.repositories ? "github_repo" : "github_project" });
       }
-      if (path === "/repos/tidewater/exit-app" && request.headers.get("authorization") === "Bearer github_repo") {
+      if (request.headers.get("authorization") === "Bearer github_repo") {
+        if (path === "/repos/tidewater/exit-app/branches") {
+          const during = observations.duringMirrorLookup;
+          observations.duringMirrorLookup = undefined;
+          await during?.();
+          return Response.json(repository.workspace.mirrorExists() ? [{ name: "main" }] : []);
+        }
+        const status = /^\/repos\/tidewater\/exit-app\/statuses\/([a-f0-9]{40})$/.exec(path);
+        if (status && request.method === "POST") {
+          const body = Schema.decodeUnknownSync(Schema.Struct({ context: Schema.Literal("VibeCloud"), state: Schema.String }))(await request.json());
+          observations.statuses.push({ sha: status[1], state: body.state });
+          return Response.json(body, { status: 201 });
+        }
+        assert.equal(path, "/repos/tidewater/exit-app");
         return Response.json({ full_name: "tidewater/exit-app", private: true });
       }
       assert.equal(request.headers.get("authorization"), "Bearer github_project");
@@ -297,10 +312,13 @@ export function stubBoatRevision(
     const box = id && sandboxes.get(id);
     if (id && !box) return Response.json({ error: "not_found" }, { status: 404 });
     if (path.endsWith("/files/download-url")) {
-      return Response.json({ url: "https://boat.example/download", method: "GET", path: repository?.workspace?.archivePath ?? "/tmp/slop-dist.bin" });
+      const file = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(await request.json());
+      const archive = file.path === repository?.workspace?.archivePath;
+      if (!archive) assert.equal(file.path, "/tmp/slop-dist.bin");
+      return Response.json({ url: archive ? "https://boat.example/archive" : "https://boat.example/download", method: "GET", path: file.path });
     }
+    if (path === "/archive" && repository?.workspace) return new Response(readFileSync(repository.workspace.archive));
     if (path === "/download") {
-      if (repository?.workspace) return new Response(readFileSync(repository.workspace.archive));
       if (observations.artifact) return new Response(observations.artifact);
       const html = Buffer.from("<h1>Built source</h1>");
       const index = Buffer.from(JSON.stringify({ sha: observations.sha, files: [{ path: "/index.html", size: html.length }] }));

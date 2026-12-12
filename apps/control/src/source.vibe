@@ -219,37 +219,40 @@ effect function command(sandboxId: string, source: BuildRepository, operation: u
 
 export type MirrorUpdate = { readonly state: "pending"; readonly sandboxId: string; readonly source: BuildRepository!{ readonly retryable: boolean } } | { readonly state: "success" | "failure" }
 
-effect function openReviews(cells: WorkCells, cell: Project, epoch: string, token: string, repo: string, branches: ReadonlyArray<string>) {
+effect function openReviews(token: string, repo: string, branches: ReadonlyArray<string>, mayWrite: boolean!string) {
   for (const branch of branches) {
     const query = new URLSearchParams({ state: "open", base: "main", head: repo.split("/")[0] + ":" + branch })
     const path = "/repos/" + repo + "/pulls"
     const pulls = Schema.decodeUnknownOption(Schema.Array(Pull))(try githubRequest(token, path + "?" + query.toString()))
     if (Option.isNone(pulls)) throw mirrorAccess
     if (pulls.value.length) continue
-    if (!(try activeMirror(cells, cell, epoch))) return
+    if (!(try mayWrite)) return
     if (!Schema.is(Pull)(try githubRequest(token, path, { title: "Review " + branch, head: branch, base: "main" }))) throw mirrorAccess
   }
 }
 
 export function mirrorForChecks(config: ProviderInputsShape, cells: WorkCells) {
-  return (revision: SourceRevision, update: MirrorUpdate) => effect {
+  return (revision: SourceRevision, update: MirrorUpdate, requesterActive: boolean!!) => effect {
     const project = projectOf(revision)
     if (!project) throw { retryable: false }
     const current = try activeMirror(cells, project)
     if (!current) return
     const { repo, epoch } = current
+    const mayWrite = effect {
+      return !!(try activeMirror(cells, project, epoch)) && (try requesterActive)
+    }
     const token = mirrorToken(config, project, repo) catch effect () => { throw { retryable: true } }
     const github = projectOperations({ GITHUB_INSTALLATION_TOKEN: token }, { ...config.endpoints, github: githubBase })
     const target = try Effect.timeout(github.checkGitHubMirrorTarget(repo), "20 seconds")
     if (target.target !== "HasHistory") throw { retryable: false }
     if (update.state === "pending") {
       const source = try update.source
-      if (!(try activeMirror(cells, project, epoch))) return
+      if (!(try mayWrite)) return
       const result = try command(update.sandboxId, source, { kind: "sync", repo, empty: false, only: revision.ref, expected: revision.sha }, token)
       if (result.kind !== "sync") throw mirrorAccess
-      try openReviews(cells, project, epoch, token, repo, result.reviews)
+      try openReviews(token, repo, result.reviews, mayWrite)
     }
-    if (!(try activeMirror(cells, project, epoch))) return
+    if (!(try mayWrite)) return
     const response = try githubRequest(token, "/repos/" + repo + "/statuses/" + revision.sha, { context: "VibeCloud", state: update.state })
     const status = Schema.decodeUnknownOption(Status)(response)
     if (Option.isNone(status) || status.value.state !== update.state || status.value.context !== "VibeCloud") throw { retryable: true }
@@ -509,7 +512,8 @@ effect function enableMirror(
     input: { ...cell, repo, target: "EmptyRepository", ticket, mirrorAuthority: authority },
   })
   if (reply.kind === "done") {
-    openReviews(cells, cell, authority.epoch, token, repo, synced.reviews) catch effect () => { try Effect.logWarning("Open the outstanding reviews on GitHub for " + repo) }
+    const mayWrite = Effect.map(activeMirror(cells, cell, authority.epoch), (active) => !!active)
+    openReviews(token, repo, synced.reviews, mayWrite) catch effect () => { try Effect.logWarning("Open the outstanding reviews on GitHub for " + repo) }
   }
   return reply
 }
