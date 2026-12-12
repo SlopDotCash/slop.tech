@@ -147,9 +147,11 @@ pure def canPassChecks(g: Goal, task: int, attempt: int, by: Actor): bool = by =
 pure def passChecks(g: Goal, task: int, attempt: int, by: Actor): Goal =
   { ...g, tasks: g.tasks.put(task, { ...taskAt(g, task), stage: Merging }) }
 
-pure def canMerge(g: Goal, task: int, attempt: int, by: Actor): bool =
-  by == Platform and g.phase == Running and holdsTask(g, task) and
+pure def merging(g: Goal, task: int, attempt: int): bool =
+  g.phase == Running and holdsTask(g, task) and
   taskAt(g, task).stage == Merging and taskAt(g, task).repairs == attempt
+pure def canMerge(g: Goal, task: int, attempt: int, by: Actor): bool =
+  by == Platform and merging(g, task, attempt)
 pure def merge(g: Goal, task: int, attempt: int, by: Actor): Goal =
   { ...g, tasks: g.tasks.put(task, { ...taskAt(g, task), stage: Merged }) }
 ```
@@ -182,7 +184,7 @@ pure def canFailChecks(g: Goal, task: int, attempt: int, by: Actor): bool = by =
 pure def failChecks(g: Goal, task: int, attempt: int, by: Actor): Goal = repaired(task, g, Working)
 
 pure def canConflict(g: Goal, task: int, attempt: int, by: Actor): bool =
-  canMerge(g, task, attempt, by)
+  by == Platform and merging(g, task, attempt)
 pure def conflict(g: Goal, task: int, attempt: int, by: Actor): Goal = repaired(task, g, Working)
 
 pure def canLoseTask(g: Goal, task: int, by: Actor): bool =
