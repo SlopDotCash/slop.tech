@@ -77,7 +77,6 @@ function makeFakeServer(options: FakeServerOptions = {}) {
 
   const scenes: Record<string, unknown> = {
     "org:tidewater/identity/mara": options.membership ?? { name: "Tidewater Studio", role },
-    "project:tidewater/deleted/projects/deleted": { deleted: [{ id: "old-site", name: "Old Landing", daysLeft: 18 }] },
     "org:tidewater/keys/": { held: false, kind: "Percent", percent: 50, allowance: 0, label: "Launch promo" },
     "org:tidewater/billing/": {
       spentCents: 16500,
@@ -139,11 +138,11 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         { id: "t5", title: "Initial scaffold", state: "done", messages: [] },
       ],
     },
-    "project:tidewater/harbor/projects/settings": {
+    "project:tidewater/harbor/projects/harbor": {
+      phase: "Active", name: "Harbor Booking", provisioned: 4, mirrored: false,
       autoMerge: false,
       maxParallel: 8,
       cloneUrl: "https://slop.example/tidewater/harbor.git",
-      githubSync: false,
       githubRepo: "tidewater/harbor",
       cacheHitPercent: 94,
       secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMinutesAgo: 30 }],
@@ -228,6 +227,10 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       if (!isSignedIn) return jsonResponse({ error: "forbidden" }, 403)
       return jsonResponse({ seq: 1, state: { projects } })
     }
+    if (path === "/api/v1/lists/deleted") {
+      if (!isSignedIn || (role !== "Owner" && role !== "Admin")) return jsonResponse({ error: "forbidden" }, 403)
+      return jsonResponse({ kind: "deleted", org: url.searchParams.get("org"), items: [{ id: ids.make("ProjectId"), name: "Old Landing", daysLeft: 18 }], limit: 50, offset: 0 })
+    }
     if (path === "/api/v1/lists/waiting") {
       if (!isSignedIn) return jsonResponse({ error: "forbidden" }, 403)
       return jsonResponse({
@@ -250,6 +253,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       if (options.dropFirstWatch && count === 1) {
         return sseResponse([], false)
       }
+      if (sub === `list:${chatOrg}:projects` && role !== "Billing") return sseResponse([], true)
       if (Object.hasOwn(scenes, sub)) {
         const rows = sub === chatHosting ? [{
           kind: "hosting_detail",
@@ -478,7 +482,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   assert.notInclude(header.textContent ?? "", "Open app")
   assert.deepStrictEqual(
     [...header.querySelectorAll<HTMLAnchorElement>("nav a")].map((a) => [a.textContent?.trim(), a.getAttribute("href")]),
-    [["Sign in", "/tidewater"]],
+    [["Open workspace", "/tidewater"]],
   )
   const promptForm = document.querySelector("main form") ?? assert.fail("no prompt form")
   const agentSection = document.querySelector('section[aria-labelledby="open-in-agent-heading"]') ?? assert.fail("no agent section")

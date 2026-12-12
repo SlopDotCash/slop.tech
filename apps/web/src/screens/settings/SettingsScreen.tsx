@@ -30,17 +30,20 @@ import {
   TabsTrigger,
   useToast,
 } from "@repo/ui"
-import type { InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import { type AskId, cellName, ids, type IdemKey, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
-import type { Watch } from "../../frames.vibe"
+import { type Watch, watched } from "../../frames.vibe"
+import { forgetSeededProject } from "../../lists.vibe"
+import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { agoText, usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
+import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { may } from "../../shell/may.ts"
-import { useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
+import { releaseAsk } from "../ship/release.vibe"
 
 const EnvName = Schema.Literals(["Production", "Previews", "Both"])
 type EnvScope = Schema.Schema.Type<typeof EnvName>
@@ -68,13 +71,15 @@ const SweepSchema = Schema.Struct({
 })
 
 const SettingsFrameSchema = Schema.Struct({
+  phase: Schema.Literals(["Absent", "Provisioning", "Active", "Deleted", "Purged"]),
+  name: Schema.String,
+  provisioned: Schema.Int,
+  mirrored: Schema.Boolean,
   autoMerge: Schema.optional(Schema.Boolean),
   maxParallel: Schema.optional(Schema.Number),
   cloneUrl: Schema.optional(Schema.String),
-  githubSync: Schema.optional(Schema.Boolean),
   githubRepo: Schema.optional(Schema.String),
-  deletedDaysLeft: Schema.optional(Schema.Number),
-  cacheHitPercent: Schema.optional(Schema.Number),
+  cacheHitPercent: Schema.optional(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }))),
   secrets: Schema.optional(Schema.Array(SecretEntrySchema)),
   containers: Schema.optional(Schema.Array(ContainerSchema)),
   sweeps: Schema.optional(Schema.Array(SweepSchema)),
@@ -87,13 +92,6 @@ type SettingsFrame = Schema.Schema.Type<typeof SettingsFrameSchema>
 
 const settingsOf = (org: OrgId, project: ProjectId): Watch<SettingsFrame> => ({
   schema: SettingsFrameSchema,
-  cell: { kind: "project", org, project },
-  area: "projects",
-  key: "settings" as InstanceKey,
-})
-
-const repositoryOf = (org: OrgId, project: ProjectId): Watch<{ readonly provisioned: number }> => ({
-  schema: Schema.Struct({ provisioned: Schema.Number }),
   cell: { kind: "project", org, project },
   area: "projects",
   key: project as unknown as InstanceKey,
@@ -205,39 +203,39 @@ function MachinesSection({
   onDelete,
   onWake,
 }: {
-  readonly containers: ReadonlyArray<ContainerRow>
-  readonly sweeps: ReadonlyArray<SweepRow>
-  readonly cacheHitPercent: number
+  readonly containers: ReadonlyArray<ContainerRow> | undefined
+  readonly sweeps: ReadonlyArray<SweepRow> | undefined
+  readonly cacheHitPercent: number | undefined
   readonly canBuild: boolean
   readonly onSleep: (id: string) => void
   readonly onDelete: (id: string) => void
   readonly onWake: (id: string) => void
 }) {
-  const awake = containers.filter((c) => c.state !== "hibernated")
-  const asleep = containers.filter((c) => c.state === "hibernated")
+  const awake = containers?.filter((c) => c.state !== "hibernated") ?? []
+  const asleep = containers?.filter((c) => c.state === "hibernated") ?? []
   const warmSpares = awake.filter((c) => c.role === "Warm spare").length
-  const totalSaved = sweeps.reduce((sum, entry) => sum + entry.savedCents, 0)
+  const totalSaved = sweeps?.reduce((sum, entry) => sum + entry.savedCents, 0)
 
   return (
     <div className="flex flex-col gap-4 pt-2">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <Card className="gap-1 p-4">
           <span className="text-xs text-muted-foreground">Awake machines</span>
-          <strong className="text-2xl tabular-nums">{awake.length}</strong>
-          <span className="text-xs text-muted-foreground">{warmSpares} warm spare ready</span>
+          <strong className="text-2xl tabular-nums">{containers ? awake.length : "—"}</strong>
+          {warmSpares > 0 ? <span className="text-xs text-muted-foreground">{warmSpares} warm {warmSpares === 1 ? "spare" : "spares"} ready</span> : null}
         </Card>
         <Card className="gap-1 p-4">
           <span className="text-xs text-muted-foreground">Cache hit rate</span>
-          <strong className="text-2xl tabular-nums">{cacheHitPercent}%</strong>
+          <strong className="text-2xl tabular-nums">{cacheHitPercent === undefined ? "—" : `${cacheHitPercent}%`}</strong>
         </Card>
         <Card className="gap-1 p-4">
           <span className="text-xs text-muted-foreground">Cleaned-up savings</span>
-          <strong className="text-2xl text-ok tabular-nums">{usd(totalSaved)}</strong>
+          <strong className="text-2xl tabular-nums">{totalSaved === undefined ? "—" : usd(totalSaved)}</strong>
         </Card>
       </div>
       <Card className="p-0">
         {awake.length === 0 ? (
-          <EmptyState title="No awake machines" />
+          <EmptyState title={containers ? "No awake machines" : "Machine activity unavailable"} />
         ) : (
           <Table aria-label="Awake machines">
             <TableHeader>
@@ -288,7 +286,7 @@ function MachinesSection({
           </Card>
         </Disclosure>
       ) : null}
-      {sweeps.length > 0 ? (
+      {sweeps && sweeps.length > 0 ? (
         <Disclosure summary={`Cleaned up (${sweeps.length})`}>
           <Card className="divide-y divide-border p-0">
             {sweeps.map((entry) => (
@@ -304,6 +302,100 @@ function MachinesSection({
   )
 }
 
+const renamed = Schema.is(Schema.Struct({ phase: Schema.Literal("Active"), name: Schema.String }))
+const deleted = Schema.is(Schema.Struct({ phase: Schema.Literal("Deleted") }))
+
+type Removal =
+  | { readonly kind: "confirm"; readonly idem: IdemKey }
+  | { readonly kind: "enroll" | "assert"; readonly idem: IdemKey; readonly ask: AskId }
+
+function DeleteProject({ where, project, name, active }: {
+  readonly where: Where
+  readonly project: ProjectId
+  readonly name: string
+  readonly active: boolean
+}) {
+  const { toast } = useToast()
+  const [step, setStep] = useState<Removal>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const target = { org: where.org, project }
+
+  const submit = async (action: Removal) => {
+    if (action.kind === "enroll") {
+      const result = await attempt(where.runtime, registerPasskey())
+      if (result.kind === "ok") setStep({ ...action, kind: "assert" })
+      else setError(result.error?.reason ?? "Could not add the passkey.")
+      return
+    }
+    if (action.kind === "assert") {
+      const verified = await attempt(where.runtime, verifyStepUp({ ask: action.ask, person: where.viewer.id }))
+      if (verified.kind === "failed") {
+        setError(verified.error?.reason ?? "Passkey verification failed.")
+        return
+      }
+    }
+    const result = await attempt(where.runtime, callTool("projects_remove", target, action.idem,
+      action.kind === "assert" ? { kind: "approved", ask: action.ask } : { kind: "inline" }))
+    if (result.kind === "ok") {
+      const reply = result.value
+      if (action.kind === "assert" && reply.kind === "done" && deleted(reply.value)) {
+        forgetSeededProject(where.org, project)
+        navigate(to.org(where.org), { replace: true })
+        toast({ title: `Moved ${name} to Deleted`, variant: "success" })
+        return
+      }
+      if (reply.kind === "refused" && reply.why.kind === "NeedsBrowser" && typeof reply.why.url === "string") {
+        const ask = releaseAsk(reply.why.url)
+        const cell = cellName({ kind: "project", ...target })
+        if (ask && reply.why.url === `/approve/${ask}?${new URLSearchParams({ cell }).toString()}`) {
+          const held = await attempt(where.runtime, hasPasskey())
+          if (held.kind === "ok") {
+            setStep({ kind: held.value ? "assert" : "enroll", idem: action.idem, ask })
+            return
+          }
+        }
+      }
+    }
+    setError("Could not confirm deletion. Check Projects before trying again.")
+  }
+
+  const confirm = async () => {
+    if (!step || !active || busy) return
+    setError(undefined)
+    setBusy(true)
+    await submit(step)
+    setBusy(false)
+  }
+
+  return (
+    <Card className="gap-3">
+      <CardTitle>Delete {name}</CardTitle>
+      <p className="text-sm text-muted-foreground">Production stops and the project moves to Deleted. You can restore it for 30 days.</p>
+      <div>
+        <Button variant="destructive" disabled={!active || busy} onClick={() => {
+          setError(undefined)
+          setStep({ kind: "confirm", idem: ids.make("IdemKey") })
+        }}>Delete project</Button>
+      </div>
+      <Dialog open={step !== undefined} onOpenChange={(open) => { if (!open && !busy) setStep(undefined) }}>
+        <DialogContent>
+          <DialogTitle>Delete {name}?</DialogTitle>
+          <p className="text-sm text-muted-foreground">Production stops and open threads close without merging. Monthly fees stop. An Owner or Admin can restore the project within 30 days.</p>
+          {step?.kind === "enroll" ? <p>Add a passkey first. You’ll use it in the next step to confirm deletion.</p> : null}
+          {error ? <Alert variant="warn">{error}</Alert> : null}
+          <CardFooter>
+            <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
+            <Button variant="destructive" disabled={!active || busy} onClick={() => void confirm()}>
+              {step?.kind === "enroll" ? "Add a passkey" : step?.kind === "assert" ? "Delete with passkey" : "Continue to passkey"}
+            </Button>
+          </CardFooter>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  )
+}
+
 export function SettingsScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
   const role = where.orgFrame?.role
@@ -311,14 +403,14 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   const canManage = may(role, "manage")
   const project = where.project
   const projectId = (project?.id ?? where.route.params.project ?? "") as ProjectId
-  const live = valueOf(useFrame(where.runtime, projectId ? settingsOf(where.org, projectId) : undefined, "missing"))
+  const frame = useLive(where.runtime, `settings/${where.org}/${projectId}`, () => watched(settingsOf(where.org, projectId)))
+  const live = frame.kind === "value" ? frame.value : undefined
+  const active = live?.phase === "Active"
+  const projectName = live?.name || project?.name || projectId
   const rawSection = where.route.params.section ?? "general"
-  const repo = valueOf(useFrame(where.runtime, projectId && rawSection === "code" ? repositoryOf(where.org, projectId) : undefined))
+  const activeSection = validSections.has(rawSection) && (rawSection !== "delete" || canManage) ? rawSection : "general"
 
-
-  const activeSection = validSections.has(rawSection) ? rawSection : "general"
-
-  const [nameDraft, setNameDraft] = useState(project?.name ?? projectId)
+  const [nameDraft, setNameDraft] = useState<string>()
   const [autoMergeOverride, setAutoMergeOverride] = useState<boolean | undefined>(undefined)
   const [maxParallelOverride, setMaxParallelOverride] = useState<number | undefined>(undefined)
   const [localSecrets, setLocalSecrets] = useState<ReadonlyArray<SecretRow> | undefined>(undefined)
@@ -327,20 +419,31 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   const [githubSyncOverride, setGithubSyncOverride] = useState<boolean | undefined>(undefined)
   const [githubRepo, setGithubRepo] = useState(live?.githubRepo ?? "")
   const [exportArchive, setExportArchive] = useState<string | undefined>(undefined)
-  const [deleteOpen, setDeleteOpen] = useState(false)
-  const [deletedOverride, setDeletedOverride] = useState<boolean | undefined>(undefined)
   const [busy, setBusy] = useState(false)
 
   const autoMerge = autoMergeOverride ?? live?.autoMerge ?? false
   const maxParallel = maxParallelOverride ?? live?.maxParallel ?? 8
   const secrets = localSecrets ?? live?.secrets ?? []
-  const containers = localContainers ?? live?.containers ?? []
-  const sweeps = live?.sweeps ?? []
-  const cloneUrl = live?.cloneUrl ?? (repo !== undefined && repo.provisioned > 0
+  const containers = localContainers ?? live?.containers
+  const cloneUrl = live?.cloneUrl ?? (live !== undefined && live.provisioned > 0
     ? `${window.location.origin}/git/${encodeURIComponent(where.org)}/${encodeURIComponent(projectId)}.git`
     : undefined)
-  const githubSync = githubSyncOverride ?? live?.githubSync ?? false
-  const isDeleted = deletedOverride ?? (live?.deletedDaysLeft !== undefined)
+  const githubSync = githubSyncOverride ?? live?.mirrored ?? false
+  const newName = nameDraft?.trim()
+  const canRename = active && canBuild && !busy && !!newName && newName !== projectName
+
+  const rename = async () => {
+    if (!canRename) return
+    setBusy(true)
+    const result = await attempt(where.runtime, callTool("projects_rename", { org: where.org, project: projectId, newName }, ids.make("IdemKey")))
+    setBusy(false)
+    if (result.kind !== "ok" || result.value.kind !== "done" || !renamed(result.value.value) || result.value.value.name !== newName) {
+      toast({ title: "Could not confirm the new project name", variant: "danger" })
+      return
+    }
+    setNameDraft(undefined)
+    toast({ title: `Renamed project to ${newName}`, variant: "success" })
+  }
 
   const runTool = async (tool: string, input: Record<string, unknown>, message: string, after?: () => void): Promise<boolean> => {
     setBusy(true)
@@ -369,18 +472,8 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
-      {isDeleted ? (
-        <Alert variant="warn">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>This project is scheduled for deletion in {live?.deletedDaysLeft ?? 30} days.</span>
-            {canManage ? (
-              <Button size="sm" disabled={busy} onClick={() => void runTool("projects_restore", {}, "Project restored", () => setDeletedOverride(false))}>
-                Restore project
-              </Button>
-            ) : null}
-          </div>
-        </Alert>
-      ) : null}
+      {frame.kind === "failed" ? <Alert variant="warn">Could not load this project. Reload to try again.</Alert> : null}
+      {live?.phase === "Deleted" ? <Alert variant="warn">This project is in Deleted. Open Projects to restore it.</Alert> : null}
 
       <Tabs value={activeSection} onValueChange={(next) => navigate(to.settings(where.org, projectId, next))}>
         <TabsList aria-label="Project settings sections">
@@ -397,15 +490,14 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
               className="flex flex-wrap items-end gap-3"
               onSubmit={(e) => {
                 e.preventDefault()
-                const trimmed = nameDraft.trim()
-                if (trimmed) void runTool("projects_rename", { name: trimmed }, `Renamed project to ${trimmed}`)
+                void rename()
               }}
             >
               <div className="flex min-w-48 flex-1 flex-col gap-1.5">
                 <Label htmlFor="settings-project-name">Project name</Label>
-                <Input id="settings-project-name" value={nameDraft} disabled={!canBuild} onChange={(e) => setNameDraft(e.target.value)} />
+                <Input id="settings-project-name" value={nameDraft ?? projectName} disabled={!canBuild || busy || !active} onChange={(e) => setNameDraft(e.target.value)} />
               </div>
-              {canBuild ? <Button type="submit" disabled={busy}>Save name</Button> : null}
+              {canBuild ? <Button type="submit" disabled={!canRename}>Rename</Button> : null}
             </form>
             <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
               <div className="flex flex-col gap-0.5">
@@ -444,12 +536,12 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
         <TabsContent value="machines">
           <MachinesSection
             containers={containers}
-            sweeps={sweeps}
-            cacheHitPercent={live?.cacheHitPercent ?? 92}
-            canBuild={canBuild}
-            onSleep={(id) => void runTool("containers_hibernate", { container: id }, `${id} put to sleep`, () => setLocalContainers(containers.map((c) => (c.id === id ? { ...c, state: "hibernated" } : c))))}
-            onDelete={(id) => void runTool("containers_destroy", { container: id }, `Deleted ${id}`, () => setLocalContainers(containers.filter((c) => c.id !== id)))}
-            onWake={(id) => void runTool("containers_wake", { container: id }, `Woke ${id}`, () => setLocalContainers(containers.map((c) => (c.id === id ? { ...c, state: "ready" } : c))))}
+            sweeps={live?.sweeps}
+            cacheHitPercent={live?.cacheHitPercent}
+            canBuild={canBuild && active && !busy}
+            onSleep={(id) => void runTool("containers_hibernate", { container: id }, `${id} put to sleep`, () => setLocalContainers(containers?.map((c) => (c.id === id ? { ...c, state: "hibernated" } : c))))}
+            onDelete={(id) => void runTool("containers_destroy", { container: id }, `Deleted ${id}`, () => setLocalContainers(containers?.filter((c) => c.id !== id)))}
+            onWake={(id) => void runTool("containers_wake", { container: id }, `Woke ${id}`, () => setLocalContainers(containers?.map((c) => (c.id === id ? { ...c, state: "ready" } : c))))}
           />
         </TabsContent>
 
@@ -498,13 +590,7 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
 
         {canManage ? (
           <TabsContent value="delete" className="pt-2">
-            <Card className="gap-3">
-              <CardTitle>Delete {project?.name ?? projectId}</CardTitle>
-              <p className="text-sm text-muted-foreground">Production stops and the project moves to deleted. You can restore it for 30 days.</p>
-              <div>
-                <Button variant="destructive" disabled={busy || isDeleted} onClick={() => setDeleteOpen(true)}>Delete project</Button>
-              </div>
-            </Card>
+            <DeleteProject where={where} project={projectId} name={projectName} active={active && !busy} />
           </TabsContent>
         ) : null}
       </Tabs>
@@ -528,26 +614,6 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
               }}
             >
               Remove
-            </Button>
-          </CardFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <DialogContent>
-          <DialogTitle>Delete {project?.name ?? projectId}?</DialogTitle>
-          <p className="text-sm text-muted-foreground">Data, domains, and secrets are kept for 30 days so an Owner or Admin can restore it.</p>
-          <CardFooter>
-            <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
-            <Button
-              variant="destructive"
-              disabled={busy}
-              onClick={() => void runTool("projects_remove", {}, "Project deleted. Restore within 30 days.", () => {
-                setDeletedOverride(true)
-                setDeleteOpen(false)
-              })}
-            >
-              Delete project
             </Button>
           </CardFooter>
         </DialogContent>

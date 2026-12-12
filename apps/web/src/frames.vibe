@@ -203,6 +203,7 @@ const forbidden = (error: unknown) => typeof error === "object" && error !== nul
 
 export type ListRef =
   | { readonly kind: "projects"; readonly org: OrgId }
+  | { readonly kind: "deleted"; readonly org: OrgId }
   | { readonly kind: "running"; readonly org: OrgId; readonly project: ProjectId }
   | { readonly kind: "waiting"; readonly org: OrgId; readonly person: PersonId }
   | { readonly kind: "sections"; readonly org: OrgId; readonly project: ProjectId }

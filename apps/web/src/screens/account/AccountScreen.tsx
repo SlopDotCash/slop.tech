@@ -23,18 +23,16 @@ import {
 } from "@repo/ui"
 import type { InstanceKey, OrgId, PersonId } from "@vc/kit"
 import { Schema } from "effect"
-import { useState } from "react"
+import { useState, useSyncExternalStore } from "react"
 import type { Watch } from "../../frames.vibe"
 import { navigate } from "../../location.ts"
 import { agoText, dollars } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import type { Self } from "../../shell/Account.tsx"
 import { useFrame, valueOf } from "../../shell/watches.ts"
+import { deviceTheme, observeTheme, setDeviceTheme } from "../../shell/browser.ts"
 import { to } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
-
-const Theme = Schema.Literals(["system", "light", "dark"])
-type ThemeKind = Schema.Schema.Type<typeof Theme>
 
 const PrefsFrameSchema = Schema.Struct({
   passkeys: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, addedMinutesAgo: Schema.Number })),
@@ -45,7 +43,6 @@ const PrefsFrameSchema = Schema.Struct({
   emailReplies: Schema.Boolean,
   quiet: Schema.Struct({ on: Schema.Boolean, from: Schema.String, to: Schema.String }),
   approvals: Schema.Struct({ passkeyFor: Schema.Array(Schema.String), spendThresholdCents: Schema.Number, everythingElse: Schema.Literals(["any", "web"]) }),
-  theme: Theme,
 })
 
 type PrefsFrame = Schema.Schema.Type<typeof PrefsFrameSchema>
@@ -65,19 +62,11 @@ const fallback: PrefsFrame = {
   emailReplies: true,
   quiet: { on: false, from: "22:00", to: "07:00" },
   approvals: { passkeyFor: ["Production deploys", "Desktop releases", "Deletions", "Secret changes"], spendThresholdCents: 500, everythingElse: "any" },
-  theme: "system",
 }
 
 const PASSKEY_FRESH_MINUTES = 5
 const hours = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, "0")}:00`)
 const sections = [["sign-in", "Sign-in"], ["notifications", "Notifications"], ["approvals", "Approvals"], ["appearance", "Appearance"]] as const
-const parseTheme = (value: string): ThemeKind => (value === "light" || value === "dark" ? value : "system")
-
-const applyTheme = (theme: ThemeKind) => {
-  const root = document.documentElement
-  root.classList.toggle("dark", theme === "dark")
-  root.classList.toggle("light", theme === "light")
-}
 
 function SignInSection({ prefs, run, busy }: { readonly prefs: PrefsFrame; readonly run: Run; readonly busy: boolean }) {
   const [gone, setGone] = useState<ReadonlyArray<string>>([])
@@ -207,7 +196,7 @@ export function AccountScreen({ self }: { readonly self: Self }) {
   const live = useFrame(self.runtime, accountOrg ? prefsOf(accountOrg, self.viewer.id) : undefined, "missing")
   const prefs = valueOf(live) ?? fallback
   const loaded = live.kind === "value" ? "loaded" : "fallback"
-  const [theme, setTheme] = useState<ThemeKind | undefined>(undefined)
+  const theme = useSyncExternalStore(observeTheme, deviceTheme)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [confirm, setConfirm] = useState("")
   const [busy, setBusy] = useState(false)
@@ -238,11 +227,8 @@ export function AccountScreen({ self }: { readonly self: Self }) {
         <TabsContent value="appearance" className="pt-4">
           <div className="flex items-center justify-between gap-3">
             <Label htmlFor="prefs-theme">Theme</Label>
-            <Select id="prefs-theme" className="w-40" value={theme ?? prefs.theme} onValueChange={(v) => {
-              const next = parseTheme(v)
-              applyTheme(next)
-              setTheme(next)
-              toast({ title: `Theme set to ${next}`, variant: "success" })
+            <Select id="prefs-theme" className="w-40" value={theme} onValueChange={(value) => {
+              if (!setDeviceTheme(value)) toast({ title: "Theme changed for this tab. Browser storage is unavailable.", variant: "warning" })
             }}>
               <SelectOption value="system">System</SelectOption>
               <SelectOption value="light">Light</SelectOption>

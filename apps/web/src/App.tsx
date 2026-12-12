@@ -1,54 +1,30 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/review/index.md, "Story: Share a prototype with a client"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { Button, EmptyState, Spinner } from "@repo/ui"
-import { ids, type OrgId, type ProjectId } from "@vc/kit"
+import { Button, Spinner } from "@repo/ui"
+import type { OrgId } from "@vc/kit"
 import { Stream } from "effect"
-import { type ReactNode, useReducer } from "react"
+import { lazy, type ReactNode, Suspense, useReducer } from "react"
 import { Icon } from "./Icon.tsx"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
 import { type Here, type Kept, navigate, useHere } from "./location.ts"
-import { awaited, type Route } from "./routes.ts"
-import { AccountScreen } from "./screens/account/AccountScreen.tsx"
-import { AgentsScreen } from "./screens/agents/AgentsScreen.tsx"
+import { type Route, shipWeb } from "./routes.ts"
 import { ApproveScreen } from "./screens/approve/ApproveScreen.tsx"
-import { BillingScreen } from "./screens/billing/BillingScreen.tsx"
-import { ChatScreen } from "./screens/chat/ChatScreen.tsx"
-import { DesignScreen } from "./screens/design/DesignScreen.tsx"
-import { PrdScreen } from "./screens/prd/PrdScreen.tsx"
-import { ProjectsScreen } from "./screens/projects/ProjectsScreen.tsx"
-import { DomainRegistration } from "./screens/ship/DomainRegistration.tsx"
 import { Closed } from "./screens/public/Closed.tsx"
 import { deviceCode } from "./screens/public/code.ts"
 import { Connect } from "./screens/public/Connect.tsx"
 import { BadCode, Device, EnterCode } from "./screens/public/Device.tsx"
 import { Home } from "./screens/public/Home.tsx"
 import { Pricing } from "./screens/public/Pricing.tsx"
-import { PublicLayout } from "./screens/public/PublicLayout.tsx"
+import { NotFound, PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { InviteBanner, type Mode, SignIn } from "./screens/public/SignIn.tsx"
 import { Start } from "./screens/public/Start.tsx"
 import { ReviewScreen } from "./screens/review/ReviewScreen.tsx"
-import { SettingsScreen } from "./screens/settings/SettingsScreen.tsx"
-import { ShipScreen } from "./screens/ship/ShipScreen.tsx"
-import { StaffScreen } from "./screens/staff/StaffScreen.tsx"
-import { TeamScreen } from "./screens/team/TeamScreen.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
 import { Settle } from "./Settle.tsx"
-import { PersonShell, Shell } from "./shell/Shell.tsx"
-import { type AppRuntime, runningFacts, sectionFacts } from "./shell/watches.ts"
-import { to, type Where } from "./shell/where.ts"
+import type { AppRuntime } from "./shell/watches.ts"
+import { to } from "./shell/where.ts"
 
 const modeOf = (route: Route): Mode => (route.query.get("mode") === "join" ? "join" : "in")
-
-function NotFound({ viewer }: { readonly viewer: Viewer | undefined }) {
-  return (
-    <>
-      <h1 className="sr-only">Not found</h1>
-      <EmptyState title="Not found">
-        <Link to={viewer ? to.home(viewer) : "/"}>{viewer ? "Your projects" : "Home"}</Link>
-      </EmptyState>
-    </>
-  )
-}
 
 function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly kept: Kept }) {
   const codes = [...route.query.getAll("user_code"), ...route.query.getAll("code")]
@@ -105,78 +81,19 @@ function Bare({ children }: { readonly children: ReactNode }) {
   )
 }
 
-const orgFor = (route: Route, viewer: Viewer): OrgId | undefined =>
-  route.params.org === undefined
-    ? viewer.orgs[0]?.id
-    : viewer.orgs.find((org) => org.id === route.params.org || org.slug === route.params.org)?.id ?? (route.params.org as OrgId)
-
-function shipWeb(route: Route) {
-  const { org, project, target } = route.params
-  if (route.place !== "ship" || (target && target !== "web") || !org) return undefined
-  if (!ids.parse("OrgId", org) && !(org.length <= 40 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(org))) return undefined
-  const id = ids.parse("ProjectId", project)
-  return id ? { org, project: id } : undefined
-}
-
-function ScreenOf({ where }: { readonly where: Where }) {
-  const place = where.route.place
-  if (where.orgFrame?.role === "Billing" && (place === "projects" || where.route.shell === "project")) {
-    const id = shipWeb(where.route)?.project
-    return <>
-      <div className="mx-auto mb-4 w-full max-w-6xl">
-        {id ? <DomainRegistration key={`registrar/${where.org}/${id}/${where.viewer.id}`} where={where} project={{ org: where.org, project: id }} />
-          : <p className="text-sm text-muted-foreground">Billing members manage payments for projects. Owners, Admins and Developers start them. To register a domain, ask a builder for the project’s Ship → Web link.</p>}
-      </div>
-      <BillingScreen where={where} />
-    </>
-  }
-  if (place === "projects") return <ProjectsScreen where={where} />
-  if (place === "chat") return <ChatScreen where={where} />
-  if (place === "prd") return <PrdScreen where={where} />
-  if (place === "design") return <DesignScreen where={where} />
-  if (place === "ship") return <ShipScreen where={where} />
-  if (place === "settings") return <SettingsScreen where={where} />
-  if (place === "agents") return <AgentsScreen where={where} />
-  if (place === "billing") return <BillingScreen where={where} />
-  if (place === "team") return <TeamScreen where={where} />
-  if (place === "account") return <AccountScreen self={where} />
-  if (place === "staff") return <StaffScreen self={where} />
-  return <NotFound viewer={where.viewer} />
-}
-
-function PersonScreen({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly route: Route }) {
-  const self = { runtime, viewer, route }
-  if (route.place === "account") return <AccountScreen self={self} />
-  if (route.place === "staff") return <StaffScreen self={self} />
-  return <NotFound viewer={viewer} />
-}
-
-function AppPage({ runtime, viewer, route, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly route: Route; readonly here: Here }) {
-  if (route.place === "staff" && !viewer.staff) {
-    return <PublicLayout place={route.place} signinMode={null} viewer={viewer}><NotFound viewer={viewer} /></PublicLayout>
-  }
-  const org = orgFor(route, viewer)
-  if (org === undefined || route.shell === "person") {
-    return <PersonShell runtime={runtime} viewer={viewer} route={route}><PersonScreen runtime={runtime} viewer={viewer} route={route} /></PersonShell>
-  }
-  const waits = awaited(route, here.hash)
+function WorkspaceUnavailable() {
   return (
-    <Shell key={org} runtime={runtime} viewer={viewer} route={route} org={org} href={here.href}>
-      {(where) => (
-        <>
-          {where.orgFrame?.role !== "Billing" && waits !== undefined && waits.fact !== "home" ? (
-            <Settle
-              runtime={runtime}
-              id={`${waits.fact}/${waits.org}/${waits.project}`}
-              facts={() => (waits.fact === "running" ? runningFacts : sectionFacts)(waits.org as OrgId, waits.project as ProjectId)}
-            />
-          ) : null}
-          <ScreenOf where={where} />
-        </>
-      )}
-    </Shell>
+    <Bare>
+      <div className="flex flex-col items-center gap-4 p-8 text-center" role="alert">
+        <h1 className="text-lg font-semibold">Could not load the workspace</h1>
+        <p className="text-sm text-muted-foreground">Check your connection and reload this page to get the latest version.</p>
+        <Button onClick={() => window.location.reload()}>Reload workspace</Button>
+      </div>
+    </Bare>
   )
 }
+
+const Workspace = lazy(() => import("./Workspace.tsx").catch(() => ({ default: WorkspaceUnavailable })))
 
 function BarePage({ runtime, viewer, route, signIn }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly signIn: ReactNode }) {
   if (route.place === "closed") {
@@ -207,7 +124,11 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
       </PublicLayout>
     )
   }
-  if (route.shell !== "public" && viewer) return <AppPage runtime={runtime} viewer={viewer} route={route} here={here} />
+  if (route.shell !== "public" && viewer) return (
+    <Suspense fallback={<Bare><div role="status" className="flex items-center justify-center gap-2 p-8"><Spinner aria-hidden />Loading workspace…</div></Bare>}>
+      <Workspace runtime={runtime} viewer={viewer} route={route} here={here} />
+    </Suspense>
+  )
   const layout = (page: ReactNode) => <PublicLayout place={route.place} signinMode={route.query.get("mode")} viewer={viewer}>{page}</PublicLayout>
   return layout(route.who === "person" ? signIn : <PublicPage runtime={runtime} viewer={viewer} route={route} here={here} />)
 }
