@@ -3147,7 +3147,7 @@
         "1a22d087d767"
       ],
       "## Story: Share a prototype with a client": [
-        "6bd3745db309"
+        "3da74fc0af3a"
       ],
       "Story: Share a prototype with a client / A prototype has a newest version, a share link, named reviewers, comments and verdicts": [
         "7d8b9c91a500",
@@ -3179,7 +3179,7 @@
         "f616d4a5ff37"
       ],
       "Story: Share a prototype with a client / A reviewer comments, replies or gives a verdict only after giving a name, with no account": [
-        "8096be2461aa",
+        "5c0331a9e255",
         "b1a849f54347",
         "f616d4a5ff37"
       ],
@@ -3247,8 +3247,8 @@
         "b74a4844dd05"
       ],
       "Story: Comment and approve as a client / The link shows each reviewer the versions published since they last opened it": [
-        "2911c5985da1",
-        "135f0d835d02",
+        "606c1f6f6eb4",
+        "861a1925cff7",
         "f616d4a5ff37"
       ],
       "Story: Comment and approve as a client / A version is approved when a verdict was given, none wants changes and no comment is unresolved": [
@@ -3269,7 +3269,7 @@
       "Story: Comment and approve as a client / A client who gave an email can come back to versions they have not seen": [
         "e3b0c44298fc",
         "678e2ebef222",
-        "20820e6ccd3f"
+        "f60b882bc34f"
       ],
       "## Story: Wire and tool bindings for prototype and client review": [
         "9aefae950063"
