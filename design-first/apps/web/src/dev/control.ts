@@ -35,6 +35,7 @@ export interface ControlTwin {
   readonly failNextList: (status: number) => void
   readonly failNextRead: () => void
   readonly stripe: (url: string) => string
+  readonly endSubscription: (email: string) => boolean
   readonly signInElsewhere: (email: string, userAgent: string) => void
   readonly staffRead: (email: string, what: string, about: string, times?: number) => void
   readonly passkey: (email: string, id: string) => void
@@ -123,7 +124,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const { tell, watch } = makeWatchers()
 
   const clock = { now, next, save, tell }
-  const { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf } = makeBillingTwin(kept, clock)
+  const { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf, endSubscription } = makeBillingTwin(kept, clock)
   const { someone, addDevice, teamTool, lists, revoke, identityFrame, identitySub, orgFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn, controls: peopleControls } = makePeopleTwin(kept, clock)
 
   const share = makeShareTwin(kept, clock, someone)
@@ -382,6 +383,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     failNextList: (status) => void failing.push(status),
     failNextRead: () => void (refusedReads += 1),
     stripe: (url) => domains.stripe(url) ?? stripe(url),
+    endSubscription: (email) => endSubscription(someone(email).id),
     teams: () => kept.teams,
     ...peopleControls,
     ...app.controls,

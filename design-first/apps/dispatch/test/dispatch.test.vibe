@@ -16,6 +16,7 @@ import dispatchWorker, {
 } from "../src/index.ts"
 
 module node {
+  import { DatabaseSync } from "node:sqlite"
   import {
     analyticsEngineSink,
     httpMeteringSink,
@@ -26,6 +27,20 @@ module node {
     type MeteringSink,
     type RouteStore,
   } from "../src/index.ts"
+
+  export function ticketDatabase() {
+    const db = new DatabaseSync(":memory:")
+    return {
+      exec: async (sql: string) => db.exec(sql),
+      prepare: (sql: string) => ({
+        bind: (...values: (string | number)[]) => ({
+          run: async () => db.prepare(sql).run(...values),
+          first: async (column: string) => db.prepare(sql).get(...values)?.[column] ?? null,
+        }),
+      }),
+      close: () => db.close(),
+    }
+  }
 
   export interface WaitCollector {
     readonly ctx: ExecutionContextLike
@@ -238,6 +253,7 @@ import {
   makeWaitCollector,
   readHeader,
   readWsId,
+  ticketDatabase,
 } from node
 
 effect function same(actual: unknown, expected: unknown) {
@@ -547,7 +563,8 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
   const dispatcher = makeCookieDispatcher()
   const now = Date.UTC(2026, 11, 7)
   const secret = "test-preview-pass-secret"
-  const env: DispatchEnv = { ...envOf(store, dispatcher), CONTROL_ORIGIN: "https://slop.tech", PREVIEW_PASS_SECRET: secret }
+  const db = try Effect.acquireRelease(Effect.try(ticketDatabase), (db) => Effect.orDie(Effect.try(db.close)))
+  const env: DispatchEnv = { ...envOf(store, dispatcher), ROUTES_DB: db, CONTROL_ORIGIN: "https://slop.tech", PREVIEW_PASS_SECRET: secret }
   const waits = makeWaitCollector()
   const host = "shop--preview.slop.tech"
   const visit = (path: string, cookie = "", method = "GET", inEnv = env, fetched: Readonly<Record<string, string>> = {}) =>
@@ -567,7 +584,10 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
 
   const first = try sentForPass("/menu?day=1")
   const pass = try passFor(first.digest)
+  const unavailable = try visit(ticket(pass), first.nonce, "GET", { ...env, ROUTES_DB: undefined })
   const exchanged = try visit(ticket(pass), first.nonce)
+  const duplicate = try visit(ticket(pass), first.nonce)
+  try same([unavailable.status, duplicate.status, setCookies(duplicate)], [503, 403, []])
   const kept = jar(exchanged)
   const served = try visit("/menu?day=1", `${kept}; theme=light`)
   const seenByApp = dispatcher.calls[0]?.request.headers.get("cookie")

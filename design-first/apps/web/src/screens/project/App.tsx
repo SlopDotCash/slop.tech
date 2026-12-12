@@ -52,6 +52,10 @@ function Dot({ label }: { readonly label: string }) {
   return <span role="img" aria-label={label} className="size-2 shrink-0 rounded-full bg-primary" />
 }
 
+function SeePlans({ size }: { readonly size: "sm" | "lg" }) {
+  return <Button asChild size={size}><Link to={to.place("pricing")}>See plans</Link></Button>
+}
+
 function Short({ work, account }: { readonly work: Work; readonly account: Account }) {
   return (
     <p className="text-sm text-muted-foreground">
@@ -77,7 +81,7 @@ export function PrimaryAction({ place, view, account, shown, onOpen }: { readonl
   const primary = primaryNow(view)
   if (primary === "NoAction" || (primary === "CreateTheApp" && (shown?.view.doc.screens.length ?? 0) === 0)) return null
   const dot = dotOn(primary) ? <Dot label="Something new to do" /> : null
-  if (account !== undefined && seePlansFor(account, primary)) return <Button asChild size="sm"><Link to={to.place("pricing")}>See plans</Link></Button>
+  if (account !== undefined && seePlansFor(account, primary)) return <SeePlans size="sm" />
   if (primary === "OpenTheApp") return <Button asChild size="sm" variant="outline"><a href={`https://${addressesOf(view).answers}`} target="_blank" rel="noreferrer"><Icon name="arrow" />Open app</a></Button>
   if (primary === "BuildingIt") return <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "app")}>{primarySaid.BuildingIt}</Link></Button>
   const filled = primary === "PublishIt" || (account !== undefined && heldFor(account, primary))
@@ -419,7 +423,9 @@ export function AppPane({ place, view, failed, shown, account, canEdit, gate, on
             {canEdit && primary === "UpdateTheApp" ? (
               <div className="flex flex-wrap items-center gap-2">
                 <p className="grow text-sm">The design has changed since the app was built.</p>
-                <Button size="sm" variant={account !== undefined && heldFor(account, primary) ? "primary" : "outline"} onClick={() => onOpen("update")}>{costSaid("UpdateApp")}<Dot label="The design is newer" /></Button>
+                {account !== undefined && seePlansFor(account, primary) ? <SeePlans size="sm" /> : (
+                  <Button size="sm" variant={account !== undefined && heldFor(account, primary) ? "primary" : "outline"} disabled={account === undefined} onClick={() => onOpen("update")}>{costSaid("UpdateApp")}<Dot label="The design is newer" /></Button>
+                )}
               </div>
             ) : null}
             <Track place={place} view={view} canEdit={canEdit} />
@@ -441,7 +447,7 @@ export function AppPane({ place, view, failed, shown, account, canEdit, gate, on
             {!canEdit ? null : account !== undefined && seePlansFor(account, "CreateTheApp") ? (
               <div className="flex flex-col gap-2">
                 <p>App builds come with the paid plans. Your design and stories stay yours to keep working on.</p>
-                <div><Button asChild size="lg"><Link to={to.place("pricing")}>See plans</Link></Button></div>
+                <div><SeePlans size="lg" /></div>
               </div>
             ) : (
               <div className="flex flex-col gap-2">

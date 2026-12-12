@@ -29,7 +29,18 @@ export interface Served {
   readonly env: RouteEnv
 }
 
+interface PreviewDatabase {
+  readonly exec: (sql: string) => Promise<unknown>
+  readonly prepare: (sql: string) => {
+    readonly bind: (...values: (string | number)[]) => {
+      readonly run: () => Promise<unknown>
+      readonly first: (column: string) => Promise<unknown>
+    }
+  }
+}
+
 export interface DispatchEnv {
+  readonly ROUTES_DB?: PreviewDatabase
   readonly DISPATCHER: DispatchNamespaceBinding
   readonly ROUTES?: KvNamespaceLike
   readonly ROUTE_STORE?: RouteStore

@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids, type RecordRow, spaceOf } from "@vc/kit"
-import { type Account, type Party, canCancelPlan, canChanged, canCommit, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, left, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
+import { type Account, type Party, canCancelPlan, canChanged, canCommit, canLapsed, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, lapsed, left, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
 import { allowanceOf, allowed, type PaidPlan, shownCalls, type Work } from "../../gen/billing__prices.ts"
 import type { Why } from "../../gen/chat.ts"
 import type { Size } from "../../gen/models__sizes.ts"
@@ -154,7 +154,15 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     else if (!used && canRelease(a, held, party)) setAccount(id, release(a, held, party))
   }
 
-  return { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf }
+  const endSubscription = (id: string) => {
+    const a = accountOf(id)
+    const event = [a, `evt_${ids.make("IdemKey").slice(-12)}`, a.subscription, a.periodEnds, a.periodEnds + month, "Stripe"] as const
+    if (!canLapsed(...event)) return false
+    setAccount(id, lapsed(...event))
+    return true
+  }
+
+  return { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf, endSubscription }
 }
 
 export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: TwinClock) {

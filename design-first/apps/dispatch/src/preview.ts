@@ -14,10 +14,14 @@ import {
   pathBack,
   ticketPath,
   ticketRoute,
+  type PreviewPass,
 } from "./pass.ts"
 import { refusalResponse, type RefusalSpec } from "./security.ts"
 
-export type Admission = { readonly kind: "serve" } | { readonly kind: "answer"; readonly response: Response }
+export type Admission =
+  | { readonly kind: "serve" }
+  | { readonly kind: "answer"; readonly response: Response }
+  | { readonly kind: "ticket"; readonly pass: PreviewPass; readonly response: Response }
 
 export interface Admitting {
   readonly host: string
@@ -28,7 +32,7 @@ export interface Admitting {
   readonly now: number
 }
 
-const privatePreview: RefusalSpec = {
+export const privatePreview: RefusalSpec = {
   status: 403,
   code: "preview_private",
   title: "This Preview Is Private",
@@ -85,7 +89,7 @@ async function exchange(request: Request, url: URL, admitting: Admitting): Promi
   const bound = pass.host === admitting.host && passGoodAt(admitting.epoch, pass.epoch) && pass.nonce === (await nonceDigest(nonce))
   if (!bound) return answer(refused(request, [cleared]))
   const kept = await keepPass(admitting.secret, { host: pass.host, person: pass.person, epoch: pass.epoch, checked: admitting.now })
-  return answer(redirect(back, [cleared, hostCookie(passCookie, kept, keptLifeMs / 1000)]))
+  return { kind: "ticket", pass, response: redirect(back, [cleared, hostCookie(passCookie, kept, keptLifeMs / 1000)]) }
 }
 
 async function sendForPass(url: URL, admitting: Admitting): Promise<Admission> {

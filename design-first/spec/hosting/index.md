@@ -9,9 +9,10 @@ the person's own in [Domains](./domains.md).
 Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-domains).
 
 The preview answers at `<name>--preview.slop.tech` and the published app at
-`<name>.slop.tech`. A built app keeps its storage and its users' sign-in in
-its own SQLite Durable Objects; nothing here offers a database, a
-long-running service or a secret to set.
+`<name>.slop.tech`. Hosting serves the files from a checked build. The
+static host provisions no customer database or sign-in service. Data
+saved in a browser or an external service stays there when someone
+downloads a project or restores a release.
 
 ## Story: Open the preview
 
