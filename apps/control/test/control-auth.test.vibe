@@ -1098,8 +1098,9 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       client_name: "vibecloud", redirect_uris: ["http://127.0.0.1:33418/callback"], token_endpoint_auth_method: "none",
       grant_types: [grant_type], response_types: [],
     } }))
-    const grant = (scope: string) => promise(async () => {
-      const code = await auth.api.deviceCode({ body: { client_id, scope, resource } })
+    const grant = (scope: string, client: { readonly client_id: string; readonly client_secret?: string } = { client_id }) => promise(async () => {
+      const { client_id, client_secret } = client
+      const code = await auth.api.deviceCode({ body: { client_id, client_secret, scope, resource } })
       const prompted = await httpCall(handler, `${base}/auth/device?user_code=${code.user_code}`, { headers: { cookie } })
       assert.strictEqual(prompted.status, 200)
       const approved = await httpCall(handler, `${base}/auth/device/approve`, {
@@ -1107,7 +1108,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
         body: JSON.stringify({ userCode: code.user_code }),
       })
       assert.strictEqual(approved.status, 200)
-      const token = await auth.api.oauth2Token({ body: { grant_type, device_code: code.device_code, client_id, resource } })
+      const token = await auth.api.oauth2Token({ body: { grant_type, device_code: code.device_code, client_id, client_secret, resource } })
       return token.access_token
     })
     const identityOnly = try grant("openid")
@@ -1162,9 +1163,76 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
         grant_type: "authorization_code", code: callback.searchParams.get("code") ?? "", redirect_uri,
         client_id: client.client_id, code_verifier: verifier, resource,
       } })
-      return token.access_token
+      return token
     })
-    assert.strictEqual((try addNote(webToken)).status, 200)
+    assert.strictEqual((try addNote(webToken.access_token)).status, 200)
+    const directory = `${base}/auth/agent-connections`
+    const browser = { cookie, "x-slop-person": userId }
+    const listConnections = () => promise(async () => {
+      const listed = await httpCall(handler, directory, { headers: browser })
+      assert.strictEqual(listed.status, 200)
+      return Schema.decodeUnknownSync(Schema.Struct({
+        connections: Schema.Array(Schema.Struct({
+          id: Schema.NonEmptyString, clientId: Schema.NonEmptyString, name: Schema.NonEmptyString,
+          scopes: Schema.Array(Schema.String), createdAt: Schema.DateFromString,
+        })),
+      }))(listed.body, { onExcessProperty: "error" }).connections
+    })
+    const disconnect = (id: string, person = userId) => promise(() => httpCall(handler, `${directory}/disconnect`, {
+      method: "POST", headers: { cookie, origin: base, "content-type": "application/json", "x-slop-person": person },
+      body: JSON.stringify({ id }),
+    }))
+    const refresh = (refreshToken: string) => promise(() => httpCall(handler, `${base}/auth/oauth2/token`, {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "refresh_token", client_id: pendingGrant.client.client_id, refresh_token: refreshToken, resource }).toString(),
+    }))
+    const grants = try listConnections()
+    assert.strictEqual(grants.length, 2)
+    const terminal = grants.find((grant) => grant.clientId === client_id) ?? assert.fail("Missing device grant")
+    const hosted = grants.find((grant) => grant.clientId === pendingGrant.client.client_id) ?? assert.fail("Missing web grant")
+    assert.sameMembers([...terminal.scopes], ["openid", "mcp"])
+    assert.strictEqual((try disconnect(terminal.id, "someone-else" as PersonId)).status, 403)
+    assert.strictEqual((try addNote(authorized)).status, 200)
+    const results = try Effect.all([disconnect(terminal.id), disconnect(terminal.id)], { concurrency: 2 })
+    assert.deepStrictEqual(results.map((reply) => reply.status).sort(), [200, 404])
+    assert.strictEqual((try addNote(authorized)).status, 401)
+    assert.deepStrictEqual(try listConnections(), [hosted])
+    const reconnected = try grant("openid mcp")
+    assert.strictEqual((try addNote(reconnected)).status, 200)
+    assert.strictEqual((try addNote(authorized)).status, 401)
+    assert.strictEqual((try disconnect(terminal.id)).status, 404)
+    const rotated = try refresh(webToken.refresh_token ?? assert.fail("Missing refresh token"))
+    assert.strictEqual(rotated.status, 200)
+    const renewed = Schema.decodeUnknownSync(Schema.Struct({
+      access_token: Schema.NonEmptyString, refresh_token: Schema.NonEmptyString,
+    }))(rotated.body)
+    assert.strictEqual((try addNote(renewed.access_token)).status, 200)
+    assert.strictEqual((try disconnect(hosted.id)).status, 200)
+    assert.strictEqual((try addNote(webToken.access_token)).status, 401)
+    assert.strictEqual((try addNote(renewed.access_token)).status, 401)
+    assert.strictEqual((try refresh(renewed.refresh_token)).status, 400)
+    assert.strictEqual((try addNote(reconnected)).status, 200)
+    const promptAgain = try promise(() => pendingGrant.authorize({ cookie }))
+    assert.strictEqual(promptAgain.pathname, "/signin/consent")
+    const confidential = try promise(() => auth.api.registerOAuthClient({ body: {
+      client_name: "Hosted workspace", redirect_uris: ["https://agent.example/callback"], token_endpoint_auth_method: "client_secret_post",
+      grant_types: [grant_type], response_types: [],
+    } }))
+    const token = try grant("openid mcp", confidential)
+    const introspect = () => promise(async () => {
+      const result = await httpCall(handler, `${base}/auth/oauth2/introspect`, {
+        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          token, client_id: confidential.client_id, client_secret: confidential.client_secret ?? assert.fail("Expected a confidential client"),
+        }).toString(),
+      })
+      assert.strictEqual(result.status, 200)
+      return result.body
+    })
+    assert.isTrue(Schema.is(Schema.Struct({ active: Schema.Literal(true), sub: Schema.Literal(userId) }))(try introspect()))
+    const connection = (try listConnections()).find((row) => row.clientId === confidential.client_id)
+    assert.strictEqual((try disconnect(connection?.id ?? assert.fail("Missing confidential client"))).status, 200)
+    assert.deepStrictEqual(try introspect(), { active: false })
 
     const mintTs = () => promise(async () => {
       const res = await twinJson(`${endpoints.turnstile}/__twin/tokens`, {

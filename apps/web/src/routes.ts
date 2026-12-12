@@ -38,7 +38,7 @@ export const routes = {
   "/:org/:project/build/:thread?": { place: "build", shell: "project", who: "person", title: "Build", watches: ["thread › chat, checks"] },
   "/:org/:project/ship/:target?": { place: "ship", shell: "project", who: "person", title: "Publish", watches: ["project › hosting, builds"] },
   "/:org/:project/settings/:section?": { place: "settings", shell: "org", who: "person", title: "Project settings", watches: ["project › projects, hosting, pool", "container › containers"] },
-  "/:org/agents": { place: "agents", shell: "org", who: "person", title: "Agents", watches: ["person › agents"] },
+  "/:org/agents": { place: "agents", shell: "org", who: "person", title: "Agents", watches: [] },
   "/:org/billing": { place: "billing", shell: "org", who: "person", title: "Billing", watches: ["org › billing, keys"] },
   "/:org/team/:section?": { place: "team", shell: "org", who: "person", title: "Team", watches: ["org › identity"] },
   "/account/closed": { place: "closed", shell: "bare", who: "person", title: "Your organizations", watches: [] },

@@ -1,5 +1,5 @@
 import os from "node:os";
-import { callControlTool, pollDeviceToken, requestDeviceCode, type DeviceCodeResponse, type FetchLike } from "./client.ts";
+import { asRecord, asString, callControlTool, pollDeviceToken, requestDeviceCode, type DeviceCodeResponse, type FetchLike } from "./client.ts";
 import { clearSession, loadSession, resolveControlUrl, saveSession, type PairedComputer, type SessionData, type SessionUser } from "./config.ts";
 
 export interface AuthDeps {
@@ -12,29 +12,19 @@ export interface AuthDeps {
 }
 
 export interface LoginResult {
-  readonly session: SessionData;
+  readonly session: SessionData & { readonly user: SessionUser; readonly clientId: string };
   readonly sessionPath: string;
   readonly deviceCode: DeviceCodeResponse;
 }
 
-export interface WhoamiResult {
-  readonly controlUrl: string;
+export interface WhoamiResult extends Pick<SessionData, "controlUrl" | "clientId" | "defaultOrg"> {
   readonly user: SessionUser;
-  readonly computer?: PairedComputer;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
+  readonly savedComputer?: PairedComputer;
 }
 
 async function resolveUserInfo(
   controlUrl: string,
   accessToken: string,
-  orgHint?: string,
   fetchImpl?: FetchLike,
 ): Promise<SessionUser> {
   const response = await (fetchImpl ?? fetch)(`${controlUrl}/auth/oauth2/userinfo`, {
@@ -46,7 +36,7 @@ async function resolveUserInfo(
   const user = asRecord(await response.json());
   const id = asString(user?.sub);
   if (!id) throw new Error("Control did not confirm your identity.");
-  return { id, email: asString(user?.email), name: asString(user?.name), org: orgHint?.trim() || undefined };
+  return { id, email: asString(user?.email), name: asString(user?.name) };
 }
 
 export async function loginWithDeviceCode(
@@ -80,10 +70,11 @@ export async function loginWithDeviceCode(
   });
 
   const now = (options.nowImpl ?? Date.now)();
-  const user = await resolveUserInfo(controlUrl, token.accessToken, options.org, options.fetchImpl);
-  const session: SessionData = {
+  const user = await resolveUserInfo(controlUrl, token.accessToken, options.fetchImpl);
+  const session: LoginResult["session"] = {
     controlUrl,
     clientId: deviceCode.clientId,
+    defaultOrg: options.org?.trim() || undefined,
     accessToken: token.accessToken,
     refreshToken: token.refreshToken,
     tokenType: token.tokenType,
@@ -100,13 +91,14 @@ export function logoutSession(deps: Pick<AuthDeps, "configDir" | "env"> = {}): {
 }
 
 export async function whoamiSession(
-  deps: Pick<AuthDeps, "configDir" | "env" | "fetchImpl"> & { readonly org?: string } = {},
+  deps: Pick<AuthDeps, "configDir" | "env" | "fetchImpl"> = {},
 ): Promise<WhoamiResult> {
   const session = loadSession(deps.configDir, deps.env);
   if (session === undefined) throw new Error("Not signed in. Run `slop login` first.");
-  const live = await resolveUserInfo(session.controlUrl, session.accessToken, deps.org ?? session.user?.org, deps.fetchImpl);
+  const live = await resolveUserInfo(session.controlUrl, session.accessToken, deps.fetchImpl);
   if (session.user?.id && session.user.id !== live.id) throw new Error("Session identity changed. Run `slop login` again.");
-  return { controlUrl: session.controlUrl, user: live, computer: session.computer };
+  const { controlUrl, clientId, defaultOrg, computer } = session;
+  return { controlUrl, clientId, defaultOrg, user: live, savedComputer: computer };
 }
 
 export async function pairComputer(
@@ -128,7 +120,7 @@ export async function pairComputer(
   const computerName = options.computerName?.trim() || os.hostname();
   const key = existing.computer?.id ?? existing.clientId;
   if (!key) throw new Error("Missing registered OAuth client.");
-  const targetOrg = options.org?.trim() || existing.user?.org;
+  const targetOrg = options.org?.trim() || existing.defaultOrg;
   if (!targetOrg) throw new Error("Choose the organization to pair with using --org.");
   const hasThreadTarget = options.project !== undefined && options.project !== "" && options.thread !== undefined && options.thread !== "";
   const outcome = hasThreadTarget
@@ -160,7 +152,7 @@ export async function pairComputer(
     name: computerName,
     pairedAt: new Date(now).toISOString(),
   };
-  const sessionPath = saveSession({ ...existing, user: { ...existing.user, org: targetOrg }, computer }, options.configDir, env);
+  const sessionPath = saveSession({ ...existing, defaultOrg: targetOrg, computer }, options.configDir, env);
   return { computer, sessionPath };
 }
 
@@ -175,7 +167,7 @@ export async function unpairComputer(
   const existing = loadSession(deps.configDir, env);
   if (!existing?.computer) return { unpaired: false };
   const computerId = existing.computer.id;
-  const targetOrg = deps.org?.trim() || existing.user?.org;
+  const targetOrg = deps.org?.trim() || existing.defaultOrg;
   if (!targetOrg) throw new Error("Choose the organization to unpair from using --org.");
   const hasThreadTarget = deps.project !== undefined && deps.project !== "" && deps.thread !== undefined && deps.thread !== "";
   const outcome = hasThreadTarget

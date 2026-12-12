@@ -13,6 +13,13 @@ counted, not kept. Why:
 > command and a short code, so that I build on VibeCloud from where I
 > already work and my vendor login never leaves its harness.
 
+Writing connector settings only prepares the client. Browser approval grants
+access for one person and client. Studio lists those grants from the sign-in
+service, separately from the paired computer that can drive a thread. Only
+the same person signed in through the browser can disconnect their client.
+Each request and renewal checks the grant. A new approval after disconnect
+has a new identity, so an earlier credential cannot regain access.
+
 ### The person's terminal is signed out, showing a code or signed in, and a thread is driven by nobody, my computer or the cloud
 
 It also knows whether the person has ever paired a computer, where the

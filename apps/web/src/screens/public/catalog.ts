@@ -2,11 +2,11 @@
 import { defaultHourlyMillicents, includedPerBuilder, largeHourlyMillicents, machineHourlyCents, milliPerCent, nativeMinuteCents, planPrice, smallHourlyMillicents, trialGrant, trialLength } from "@vc/billing"
 
 export const vendors = {
-  claude: { name: "Claude", harness: "Claude Code", short: "Cl", plugin: "/plugin install slop", or: "Claude Desktop: Settings → Connectors → add slop.tech" },
-  codex: { name: "Codex", harness: "Codex CLI", short: "Cx", or: "ChatGPT: add the slop.tech app" },
-  antigravity: { name: "Antigravity", harness: "Antigravity CLI", short: "Ag", or: undefined },
-  grok: { name: "Grok Build", harness: "Grok CLI", short: "Gk", or: undefined },
-  muse: { name: "Muse", harness: "Muse CLI", short: "Mu", or: undefined },
+  claude: { name: "Claude", harness: "Claude Code", short: "Cl" },
+  codex: { name: "Codex", harness: "Codex CLI", short: "Cx" },
+  antigravity: { name: "Antigravity", harness: "Antigravity CLI", short: "Ag" },
+  grok: { name: "Grok Build", harness: "Grok CLI", short: "Gk" },
+  muse: { name: "Muse", harness: "Muse CLI", short: "Mu" },
 } as const
 
 export type Vendor = keyof typeof vendors

@@ -1,4 +1,4 @@
-// spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
+// spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
 import { ids, threadNumberOf } from "@vc/kit"
@@ -89,6 +89,13 @@ function makeServer(options: ServerOptions = {}) {
   const project = options.unsharedRevision ? designProject : "harbor"
   const userId = "mara"
   const createdAt = new Date().toISOString()
+  const agents = {
+    unchanged: true,
+    connections: [
+      { id: "grant-a", clientId: "studio-a", name: "Studio CLI", scopes: ["openid", "mcp"], createdAt },
+      { id: "grant-b", clientId: "studio-b", name: "Studio CLI", scopes: ["openid"], createdAt },
+    ],
+  }
   const passkeys = [{ id: "pk1", name: "MacBook Touch ID", userId, createdAt }]
   const sessions = ["MacBook Pro · Chrome", "iPhone · slop.tech", "Windows · Firefox"].map((userAgent, i) => ({
     id: `s${i}`, token: `device-${i}`, userId, userAgent, updatedAt: createdAt,
@@ -197,15 +204,6 @@ function makeServer(options: ServerOptions = {}) {
     "project:tidewater/harbor/builds/linux": { platform: "Linux", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/builds/ios": { added: true, platform: "Ios", device: "Live", idle: 480, keptRecordings: 1, paused: false },
     "project:tidewater/harbor/builds/windows": { added: true, platform: "Windows", device: "Live", idle: 10, keptRecordings: 1, paused: false },
-    "person:mara/agents/": {
-      accounts: [
-        { id: "a1", vendor: "claude", label: "Claude Pro", way: "local", device: "MacBook Air", windows: [{ name: "5-hour", used: 0.65, resetsMin: 120 }] },
-        { id: "a2", vendor: "grok", label: "Grok API", way: "key", last4: "9012", windows: [], capCents: 5000, spentCents: 1200 },
-      ],
-      askBeforeSameVendor: true,
-      computers: [{ id: "c1", name: "MacBook Air", online: true, lastSeenMin: 0 }],
-      projects: [{ id: project, name: "Harbor Booking", account: "a1" }],
-    },
     ...approvals.frames,
     [`org:${org}/approvals/mara`]: policy,
   }
@@ -236,6 +234,13 @@ function makeServer(options: ServerOptions = {}) {
       if (!signedIn || new Headers(init?.headers).get("x-slop-person") !== userId) return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
       const body: Record<string, unknown> = typeof init?.body === "string" ? decodeRequestBody(init.body) : {}
       if (path === "/auth/passkey/list-user-passkeys") return jsonResponse(passkeys)
+      if (path === "/auth/agent-connections") return jsonResponse({ connections: agents.connections })
+      if (path === "/auth/agent-connections/disconnect" && init?.method === "POST") {
+        const index = agents.connections.findIndex((connection) => connection.id === body.id)
+        if (index < 0) return jsonResponse({}, 404)
+        if (!agents.unchanged) agents.connections.splice(index, 1)
+        return jsonResponse({ success: true })
+      }
       if (path === "/auth/list-sessions") return jsonResponse(sessions)
       if (path === "/auth/passkey/generate-authenticate-options") return jsonResponse({ challenge: "Y2hhbGxlbmdl", allowCredentials: [{ id: "cGsx" }] })
       if (path === "/auth/passkey/verify-authentication" && body.response) {
@@ -380,7 +385,7 @@ function makeServer(options: ServerOptions = {}) {
     if (typeof input === "string" && input.endsWith("/api/v1/staff/access")) await staff.accessDelays.shift()
     return response
   }
-  return { fetcher, toolCalls, passkeys, sessions, staff }
+  return { fetcher, toolCalls, passkeys, sessions, staff, agents }
 }
 
 const mountApp = (to: string, options: ServerOptions = {}) => {
@@ -581,37 +586,56 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
   await web.close()
 })
 
-it(`Agents screen enforces Vendor Terms matrix, failover order, paired computers, and role gating (spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Keep working when a limit hits")`, async () => {
+it(`Agents screen verifies a disconnect, keeps other grants and offers setup without collecting credentials (spec/handoff/index.md, "Story: Connect the agent I already use")`, async () => {
   const page = mountApp("/tidewater/agents")
-  await page.shows("Claude Pro")
-  await page.shows("5-hour 65%")
-  await page.shows("Grok API")
-  await page.shows("MacBook Air")
+  await page.shows("studio-a")
+  const row = (clientId: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="Disconnect Studio CLI (${clientId})"]`) ?? assert.fail("Missing client")
+  assert.include(row("studio-a").closest("li")?.textContent ?? "", "openid, mcp")
+  assert.include(row("studio-b").closest("li")?.textContent ?? "", "No workspace access")
+  act(() => row("studio-b").click())
+  clickByText("Confirm disconnect")
+  await page.shows("This agent still has access")
+  page.server.agents.unchanged = false
+  act(() => row("studio-b").click())
+  clickByText("Confirm disconnect")
+  await page.shows("Authorization removed")
+  assert.notInclude(page.text(), "studio-b")
+  assert.deepStrictEqual(page.server.agents.connections.map((client) => client.id), ["grant-a"])
 
-  clickByText("Add an account")
-  const vendorSelect = await vi.waitFor(() => document.querySelector<HTMLSelectElement>("#agent-vendor") ?? assert.fail("no vendor select"))
-  const waySelect = document.querySelector<HTMLSelectElement>("#agent-way") ?? assert.fail("no way select")
-  setSelect(vendorSelect, "muse")
-  assert.deepStrictEqual([...waySelect.options].map((o) => o.value), ["local"])
-  setSelect(vendorSelect, "grok")
-  const grokWays = [...waySelect.options].map((o) => o.value)
-  assert.deepStrictEqual(grokWays, ["key"])
-  const setup = vendorSelect.closest('[role="dialog"]') ?? assert.fail("missing agent setup")
+  clickByText("Connect agent")
+  const setup = await vi.waitFor(() => document.querySelector('[role="dialog"]') ?? assert.fail("missing agent setup"))
+  const pick = (name: string) => {
+    const option = setup.querySelector<HTMLButtonElement>(`[role="radio"][aria-label="${name}"]`) ?? assert.fail("Missing vendor")
+    act(() => option.click())
+  }
+  pick("Muse")
+  assert.strictEqual(setup.querySelector("a")?.getAttribute("href"), "/connect?agent=muse")
+  pick("Grok Build")
   assert.isNull(setup.querySelector('input, textarea, [contenteditable="true"]'))
   const steps = setup.querySelector<HTMLAnchorElement>("a") ?? assert.fail("missing agent connection steps")
   act(() => steps.click())
-  await page.shows("slop connect grok")
+  await page.shows(`slop connect grok --url ${window.location.origin}`)
   assert.strictEqual(`${window.location.pathname}${window.location.search}${window.location.hash}`, "/connect?agent=grok")
   assert.deepStrictEqual(page.server.toolCalls, [])
 
   act(() => navigate("/tidewater/agents"))
-  await page.shows("MacBook Air")
-  clickByText("Unpair")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "agents_forgetComputer")))
+  await page.shows("studio-a")
+  assert.notInclude(page.text(), "studio-b")
   await page.close()
 
   const billing = mountApp("/tidewater/agents", { role: "Billing" })
   await billing.shows("Agents are for Owners, Admins and Developers.")
+  act(() => navigate("/account/sign-in"))
+  await billing.shows("Authorized agents")
+  assert.notInclude(billing.text(), "studio-a")
+  clickByText("Authorized agents")
+  await billing.shows("studio-a")
+  assert.notInclude(billing.text(), "Connect agent")
+  billing.server.agents.unchanged = false
+  act(() => row("studio-a").click())
+  clickByText("Confirm disconnect")
+  await billing.shows("Authorization removed")
+  assert.deepStrictEqual(billing.server.agents.connections.map((client) => client.id), ["grant-b"])
   await billing.close()
 })
 

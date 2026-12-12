@@ -1,7 +1,8 @@
 // spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
 import { type IdemKey, ids, type OrgId, type PersonId } from "@vc/kit"
 import type { AuthRequests } from "../../session.vibe"
-import { observePageResume, pageAvailable, readCsrfCookie } from "../../shell/browser.ts"
+import { readCsrfCookie } from "../../shell/browser.ts"
+import { accessChecks } from "../account/access.vibe"
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const orgId = Schema.String.check(Schema.makeFilter((id) => ids.parse("OrgId", id) !== undefined))
@@ -49,15 +50,6 @@ export interface Visit {
 }
 
 export error StaffUnavailable { reason: "denied" | "changed" | "unavailable" }
-
-const accessChecks = Stream.callback<boolean>((queue) => effect {
-  Queue.offerUnsafe(queue, try Effect.orDie(Effect.try(pageAvailable)))
-  const stop = try Effect.orDie(Effect.try(() => observePageResume(
-    () => Queue.offerUnsafe(queue, true),
-    () => Queue.offerUnsafe(queue, false),
-  )))
-  if (stop) try Effect.addFinalizer(() => Effect.orDie(Effect.try(stop)))
-})
 
 export function staffDirectory({ jsonReq }: AuthRequests) {
   const unavailable = new StaffUnavailable({ reason: "unavailable" })

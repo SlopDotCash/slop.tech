@@ -12,6 +12,8 @@ import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, c
 import type { AskId, ClockShape, Endpoints, PersonId } from "@vc/kit"
 import { appoints, builds, inviteLifeDays } from "../gen/identity.effect.vibe"
 import type { OrganizationBootstrap } from "./organization.auth.vibe"
+import { type AuthD1Database, isAuthD1 } from "./db.vibe"
+import { agentClaims, agentConnections, ensureAgentConnections, generateAgentRefreshToken } from "./agent-connections.auth.vibe"
 
 export interface EmailDeliveryConfig {
   readonly endpoint: string
@@ -43,21 +45,6 @@ export interface TurnstileOutcome {
   readonly success: boolean
   readonly errorCodes: ReadonlyArray<string>
   readonly hostname?: string
-}
-
-export interface AuthD1Statement {
-  readonly bind: (...values: ReadonlyArray<unknown>) => AuthD1Statement
-  readonly first: <T = Record<string, unknown>>(colName?: string) => Promise<T | null>
-  readonly run: () => Promise<unknown>
-}
-
-export interface AuthD1Database {
-  readonly prepare: (query: string) => AuthD1Statement
-}
-
-function isAuthD1(value: unknown): value is AuthD1Database {
-  return typeof value === "object" && value !== null
-    && "prepare" in value && typeof (value as { readonly prepare?: unknown }).prepare === "function"
 }
 
 export interface SocialOAuthSecrets {
@@ -815,6 +802,8 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
       jwt({ disableSettingJwtHeader: true }),
       browserConsent(),
       mcp({
+        extensions: [agentClaims],
+        generateRefreshToken: generateAgentRefreshToken,
         loginPage: authPaths.signIn,
         consentPage: authPaths.consent,
         resource: mcpResource(setup.origin),
@@ -827,6 +816,7 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
         clientRegistrationAllowedResources: [mcpResource(setup.origin)],
       }),
       oauthDeviceAuthorization({ verificationUri: authPaths.signIn, expiresIn: "15m" }),
+      agentConnections,
       deviceCodesSealed(setup.secret),
       ...extraPlugins,
     ],
@@ -860,6 +850,7 @@ export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
   }
   if (db === undefined) return
   await ensureTombstoneTable(db)
+  await ensureAgentConnections(db)
   await db.prepare(`CREATE TRIGGER IF NOT EXISTS control_keep_last_passkey BEFORE DELETE ON passkey
     WHEN EXISTS (SELECT 1 FROM user WHERE id = OLD.userId)
       AND NOT EXISTS (SELECT 1 FROM passkey WHERE userId = OLD.userId AND id <> OLD.id)

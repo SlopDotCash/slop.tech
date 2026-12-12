@@ -1,4 +1,4 @@
-import { loginWithDeviceCode, logoutSession, pairComputer, unpairComputer, whoamiSession } from "./auth.ts";
+import { loginWithDeviceCode, logoutSession, pairComputer, unpairComputer, whoamiSession, type WhoamiResult } from "./auth.ts";
 import type { FetchLike } from "./client.ts";
 import { loadSession, resolveControlUrl } from "./config.ts";
 import { connectAgents, isAgentName, SUPPORTED_AGENTS, type AgentName } from "./connect.ts";
@@ -92,7 +92,7 @@ function printResult(io: CliIo, jsonMode: boolean, data: unknown, lines: readonl
 
 function usageText(): string {
   return [
-    "slop — build, preview, run heavy checks, and hand off work on slop.tech",
+    "slop — configure agents, sign in and push projects to slop.tech",
     "",
     "Usage: slop <command> [options]",
     "",
@@ -101,14 +101,16 @@ function usageText(): string {
     "  login [--url <url>] [--computer <name>] [--org <id>]",
     "  logout",
     "  whoami",
+    "  push [--org <id>] [--project <id>] [--name <name>] [--branch <branch>] [--dir <path>]",
+    "  git-credential <get|store|erase>",
+    "  status [--org <id>] [--project <id>]",
+    "  logs [--org <id>] [--project <id>] [--run <id>] [--tail <n>]",
+    "",
+    "Additional tools for servers that enable computer pairing and remote commands:",
     "  pair --org <id> [--name <computer>] [--url <url>]",
     "  unpair",
-    "  push [--org <slug>] [--project <slug>] [--name <name>] [--branch <branch>] [--dir <path>]",
-    "  git-credential <get|store|erase>",
-    "  run <command...> [--org <slug>] [--project <slug>] [--thread <id>] [--watch]",
-    "  exec <command...> [--org <slug>] [--project <slug>] [--thread <id>]",
-    "  status [--org <slug>] [--project <slug>]",
-    "  logs [--org <slug>] [--project <slug>] [--run <id>] [--tail <n>]",
+    "  run [--org <id>] [--project <id>] [--thread <id>] [--watch] <command...>",
+    "  exec [--org <id>] [--project <id>] [--thread <id>] <command...>",
     "  handoff [--thread <id>] [--note <msg>] [--target <cloud|local>] [--dir <path>]",
     "  daemon [--thread <id>] [--interval <ms>] [--quiet <ms>] [--max-beats <n>] [--dir <path>]",
   ].join("\n");
@@ -135,11 +137,21 @@ function handleConnect(rest: readonly string[], options: RunCliOptions): number 
     dryRun: boolFlag(flags, "dry-run"),
   });
   const lines = [
-    `${result.dryRun ? "[dry-run] " : ""}Connected ${result.agents.join(", ")} -> ${result.mcpUrl}`,
+    `${result.dryRun ? "Would configure" : "Configured"} ${result.agents.join(", ")} for ${result.mcpUrl}`,
     ...result.files.map((f) => `  ${f.changed ? (result.dryRun ? "would update" : "updated") : "unchanged"} ${f.path}`),
+    ...(result.dryRun ? [] : ["Reload the agent, authorize Slop in the browser when prompted, then check its MCP tools."]),
   ];
   printResult(options.io, jsonMode, result, lines);
   return 0;
+}
+
+function identityLines({ user, controlUrl, clientId, defaultOrg, savedComputer }: WhoamiResult): string[] {
+  return [
+    `Signed in to ${controlUrl} as ${user.email ?? user.name ?? user.id}`,
+    ...(clientId ? [`OAuth client ID: ${clientId}`] : []),
+    ...(defaultOrg ? [`Local default workspace: ${defaultOrg} (membership unverified)`] : []),
+    ...(savedComputer ? [`Saved computer: ${savedComputer.name} (${savedComputer.id}, pairing unverified)`] : []),
+  ];
 }
 
 async function handleAuthCommands(cmd: string, rest: readonly string[], options: RunCliOptions): Promise<number> {
@@ -163,15 +175,9 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
         else options.io.writeOut(message);
       },
     });
-    printResult(options.io, jsonMode, {
-      ok: true,
-      controlUrl: logged.session.controlUrl,
-      user: logged.session.user,
-      computer: logged.session.computer,
-      sessionPath: logged.sessionPath,
-    }, [
-      `Signed in to ${logged.session.controlUrl}`,
-    ]);
+    const { controlUrl, clientId, defaultOrg, user } = logged.session;
+    const info = { controlUrl, clientId, defaultOrg, user };
+    printResult(options.io, jsonMode, { ok: true, ...info, sessionPath: logged.sessionPath }, identityLines(info));
     return 0;
   }
 
@@ -183,12 +189,7 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
 
   if (cmd === "whoami") {
     const info = await whoamiSession({ configDir: options.configDir, env: options.env, fetchImpl: options.fetchImpl });
-    const who = info.user.email ?? info.user.name ?? info.user.id ?? "authenticated";
-    printResult(options.io, jsonMode, info, [
-      `${who} (${info.controlUrl})`,
-      ...(info.user.org === undefined ? [] : [`org: ${info.user.org}${info.user.role === undefined ? "" : ` (${info.user.role})`}`]),
-      ...(info.computer === undefined ? [] : [`computer: ${info.computer.name} (${info.computer.id})`]),
-    ]);
+    printResult(options.io, jsonMode, info, identityLines(info));
     return 0;
   }
 
@@ -206,7 +207,7 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
       nowImpl: options.nowImpl,
       sleepImpl: options.sleepImpl,
       onDeviceCode: (code, computer) => {
-        const message = `Pair ${computer}: confirm code ${code.userCode} at ${code.verificationUriComplete ?? code.verificationUri}\n`;
+        const message = `Sign in on ${computer} with code ${code.userCode} at ${code.verificationUriComplete ?? code.verificationUri}\n`;
         if (jsonMode) options.io.writeErr(message);
         else options.io.writeOut(message);
       },
@@ -332,8 +333,8 @@ async function handleHandoffCommands(cmd: string, rest: readonly string[], optio
   const { flags } = parseCommandArgs(rest);
   const jsonMode = boolFlag(flags, "json");
   if (cmd === "handoff") {
-    const rawTarget = strFlag(flags, "target");
-    const target = rawTarget === "local" ? "local" : "cloud";
+    const target = flags.target ?? "cloud";
+    if (target !== "local" && target !== "cloud") throw new Error("Choose --target local or --target cloud.");
     const result = await handoffWork({
       dir: strFlag(flags, "dir") ?? options.cwd,
       threadId: strFlag(flags, "thread"),
@@ -346,7 +347,7 @@ async function handleHandoffCommands(cmd: string, rest: readonly string[], optio
       fetchImpl: options.fetchImpl,
     });
     printResult(options.io, jsonMode, result, [
-      `Handed off ${result.branch} (${result.uncommittedFiles.length} uncommitted file(s)) to ${result.target}`,
+      `Handoff request accepted for thread ${result.threadId} (${result.target}). Keep your local changes until you verify the destination.`,
       ...(result.note === "" ? [] : [`Note: ${result.note}`]),
       ...(result.url === undefined ? [] : [`Thread: ${result.url}`]),
     ]);

@@ -1,7 +1,29 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "A signed-in person removes one of their passkeys, never the last"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "A signed-in person removes one of their passkeys, never the last"; spec/handoff/index.md, "Story: Connect the agent I already use"
+import { observePageResume, pageAvailable } from "../../shell/browser.ts"
 
 const SessionId = Schema.NonEmptyString.pipe(Schema.brand("SessionId"))
 const Timestamp = Schema.String.check(Schema.makeFilter((value) => Number.isFinite(Date.parse(value))))
+const Connection = Schema.Struct({
+  id: Schema.NonEmptyString.pipe(Schema.brand("AgentGrantId")),
+  clientId: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  scopes: Schema.Array(Schema.NonEmptyString),
+  createdAt: Timestamp,
+})
+export type AgentConnection = typeof Connection.Type
+export const decodeConnections = Schema.decodeUnknownOption(Schema.Struct({
+  connections: Schema.Array(Connection).check(Schema.makeFilter((rows) => new Set(rows.map((row) => row.id)).size === rows.length)),
+}))
+
+export const accessChecks = Stream.callback<boolean>((queue) => effect {
+  Queue.offerUnsafe(queue, try Effect.orDie(Effect.try(pageAvailable)))
+  const stop = try Effect.orDie(Effect.try(() => observePageResume(
+    () => Queue.offerUnsafe(queue, true),
+    () => Queue.offerUnsafe(queue, false),
+  )))
+  if (stop) try Effect.addFinalizer(() => Effect.orDie(Effect.try(stop)))
+})
+
 const Passkey = Schema.Struct({
   id: Schema.NonEmptyString.pipe(Schema.brand("PasskeyId")),
   userId: Schema.NonEmptyString,

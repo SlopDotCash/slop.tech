@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"
 // spec/identity/index.md, "Only an Owner or an Admin removes a member, only an Owner removes an Owner, and anyone but the last owner may leave"
 import {
   Alert,
@@ -11,6 +11,7 @@ import {
   DialogClose,
   DialogContent,
   DialogTitle,
+  Disclosure,
   Input,
   Label,
   Select,
@@ -36,6 +37,7 @@ import { useFrame } from "../../shell/watches.ts"
 import { deviceTheme, observeTheme, setDeviceTheme } from "../../shell/browser.ts"
 import { to, useSignOut } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
+import { AuthorizedAgents } from "../agents/AgentsScreen.tsx"
 import type { AccessChange, AccountAccess } from "./access.vibe"
 
 const Cents = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
@@ -290,6 +292,9 @@ export function AccountScreen({ self }: { readonly self: Self }) {
         </TabsList>
         <TabsContent value="sign-in" className="flex flex-col gap-6 pt-4">
           <SignInSection key={`sign-in/${self.viewer.id}`} self={self} />
+          <Disclosure key={`agents/${self.viewer.id}`} summary="Authorized agents">
+            <AuthorizedAgents self={self} />
+          </Disclosure>
           <Organizations key={self.viewer.id} self={self} />
         </TabsContent>
         {preferences ? (

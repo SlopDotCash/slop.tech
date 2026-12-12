@@ -45,11 +45,11 @@ export interface StreamedRunResult {
   readonly error?: string;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
-function asString(value: unknown): string | undefined {
+export function asString(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
@@ -245,6 +245,7 @@ export async function callControlTool<T = Record<string, unknown>>(
       "idempotency-key": idem,
     },
     body: JSON.stringify(input),
+    redirect: "error",
   });
   const text = await response.text();
   const parsed = parseJson(text);
@@ -404,6 +405,7 @@ export async function streamControlTool(
       "idempotency-key": crypto.randomUUID(),
     },
     body: JSON.stringify(input),
+    redirect: "error",
   });
   const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
   const state: RunState = { stdout: "", stderr: "", partialLines: { stdout: "", stderr: "" } };

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { asRecord, asString } from "./client.ts";
 
 export const DEFAULT_CONTROL_URL = "https://slop.tech";
 
@@ -11,16 +12,15 @@ export interface PairedComputer {
 }
 
 export interface SessionUser {
-  readonly id?: string;
+  readonly id: string;
   readonly email?: string;
   readonly name?: string;
-  readonly org?: string;
-  readonly role?: string;
 }
 
 export interface SessionData {
   readonly controlUrl: string;
   readonly clientId?: string;
+  readonly defaultOrg?: string;
   readonly accessToken: string;
   readonly refreshToken?: string;
   readonly tokenType: string;
@@ -74,11 +74,29 @@ export function loadSession(
   const file = sessionFilePath(configDir, env);
   if (!fs.existsSync(file)) return undefined;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-    const rec = parsed as Record<string, unknown>;
-    if (typeof rec.controlUrl !== "string" || typeof rec.accessToken !== "string" || rec.accessToken === "") return undefined;
-    return parsed as SessionData;
+    const rec = asRecord(JSON.parse(fs.readFileSync(file, "utf8")));
+    const controlUrl = asString(rec?.controlUrl);
+    const accessToken = asString(rec?.accessToken);
+    if (!rec || !controlUrl || !accessToken) return undefined;
+    const user = asRecord(rec.user);
+    const id = asString(user?.id);
+    const computer = asRecord(rec.computer);
+    const computerId = asString(computer?.id);
+    const name = asString(computer?.name);
+    const pairedAt = asString(computer?.pairedAt);
+    return {
+      controlUrl,
+      accessToken,
+      tokenType: asString(rec.tokenType) ?? "Bearer",
+      clientId: asString(rec.clientId),
+      defaultOrg: asString(rec.defaultOrg)?.trim() || asString(user?.org)?.trim() || undefined,
+      refreshToken: asString(rec.refreshToken),
+      scope: asString(rec.scope),
+      expiresAt: asString(rec.expiresAt),
+      user: id ? { id, email: asString(user?.email), name: asString(user?.name) } : undefined,
+      computer: computerId && name && pairedAt ? { id: computerId, name, pairedAt } : undefined,
+      gitHosts: Array.isArray(rec.gitHosts) ? rec.gitHosts.filter((host): host is string => typeof host === "string") : undefined,
+    };
   } catch {
     return undefined;
   }

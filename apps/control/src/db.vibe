@@ -29,6 +29,18 @@ export interface D1DatabaseLike {
   readonly exec: (query: string) => Promise<{ readonly count: number; readonly duration: number }>
 }
 
+interface AuthD1Statement extends Pick<D1StatementLike, "first" | "all" | "run"> {
+  readonly bind: (...values: ReadonlyArray<unknown>) => AuthD1Statement
+}
+
+export interface AuthD1Database {
+  readonly prepare: (query: string) => AuthD1Statement
+}
+
+export function isAuthD1(value: unknown): value is AuthD1Database {
+  return typeof value === "object" && value !== null && "prepare" in value && typeof value.prepare === "function"
+}
+
 export interface SqlOp {
   readonly sql: string
   readonly binds: ReadonlyArray<SqlValue>

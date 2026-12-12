@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
-import { ids } from "@vc/kit";
+import type { ids as kitIds } from "@vc/kit";
 import { Effect, Schedule } from "effect";
-import { callControlTool, type FetchLike } from "./client.ts";
+import { asRecord, asString, callControlTool, type FetchLike } from "./client.ts";
 import { allowedGitHosts, hostKeyOf, loadSession, saveSession } from "./config.ts";
 
 const execFileAsync = promisify(execFile);
@@ -44,14 +44,6 @@ export interface PushResult {
   readonly remoteUrl: string;
   readonly projectUrl: string;
   readonly previewUrl?: string;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
 }
 
 export async function runGit(
@@ -109,7 +101,12 @@ export function formatGitCredentialOutput(fields: GitCredentialFields): string {
   return lines.length === 0 ? "" : `${lines.join("\n")}\n\n`;
 }
 
-function parseGitRepoPath(rawPath: string | undefined, fallbackOrg?: string): { readonly org?: string; readonly project?: string } {
+async function loadGitIds() {
+  await import("vibelang/register");
+  return (await import("@vc/kit")).ids;
+}
+
+function parseGitRepoPath(ids: typeof kitIds, rawPath: string | undefined, fallbackOrg?: string): { readonly org?: string; readonly project?: string } {
   if (rawPath === undefined || rawPath === "") return { org: fallbackOrg };
   const cleaned = rawPath.replace(/^\/+/, "").replace(/^git\//, "").replace(/\.git$/, "");
   const parts = cleaned.split("/").filter((part) => part !== "");
@@ -172,10 +169,11 @@ export async function handleGitCredential(
   const allowed = allowedGitHosts(session);
   if (!allowed.has(request.host.toLowerCase())) return "";
 
-  const coords = parseGitRepoPath(request.path, session.user?.org);
   const host = request.host.toLowerCase();
   const controlHost = hostKeyOf(session.controlUrl);
-  const minted = host === controlHost ? undefined : await mintRepoToken(session.controlUrl, session.accessToken, coords, options.fetchImpl);
+  const minted = host === controlHost ? undefined : await mintRepoToken(
+    session.controlUrl, session.accessToken, parseGitRepoPath(await loadGitIds(), request.path, session.defaultOrg), options.fetchImpl,
+  );
   const expectedRemote = request.path === undefined ? undefined : `/${request.path.replace(/^\/+/, "")}`;
   const token = host === controlHost ? session.accessToken
     : minted !== undefined && hostKeyOf(minted.remote) === host && new URL(minted.remote).pathname === expectedRemote
@@ -229,8 +227,9 @@ export async function pushRepository(options: PushOptions): Promise<PushResult> 
   if (validBranch.code !== 0) throw new Error(`Invalid target branch '${branch}'.`);
   const currentRemote = await runGit(["remote", "get-url", remoteName], repoRoot);
   const oldRemote = currentRemote.code === 0 ? currentRemote.stdout.trim() : undefined;
-  const oldTarget = oldRemote?.startsWith(`${session.controlUrl}/git/`) ? parseGitRepoPath(new URL(oldRemote).pathname) : undefined;
-  const finalOrg = ids.parse("OrgId", options.org?.trim() || oldTarget?.org || session.user?.org);
+  const ids = await loadGitIds();
+  const oldTarget = oldRemote?.startsWith(`${session.controlUrl}/git/`) ? parseGitRepoPath(ids, new URL(oldRemote).pathname) : undefined;
+  const finalOrg = ids.parse("OrgId", options.org?.trim() || oldTarget?.org || session.defaultOrg);
   if (finalOrg === undefined) throw new Error("Pass the organization ID from its Slop URL with --org.");
   const requestedProject = options.project?.trim() || (finalOrg === oldTarget?.org ? oldTarget.project : undefined);
   const finalProject = requestedProject === undefined ? ids.make("ProjectId") : ids.parse("ProjectId", requestedProject);

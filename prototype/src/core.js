@@ -928,10 +928,10 @@ const VC = (() => {
         return `<div class="stack connect-panel"><div class="ways" role="radiogroup" aria-label="Computer">${online.map((b) => `<button type="button" role="radio" class="way" aria-checked="${b.id === pick}" data-act="set" data-path="ui.connect.${key}.bridge" data-value="${b.id}"><span class="way-radio" aria-hidden="true"></span><strong>${esc(b.name)}</strong>${ui.dot("ok", "online")}</button>`).join("")}</div>
           <div class="row end">${done(verb === "Connect" ? "Add" : verb, { bridge: pick })}</div></div>`;
       }
-      if (opts.printed) return `<div class="stack connect-panel">${ui.cmd(s.connect.installs[c.vendor].cmd)}
+      if (opts.printed) return `<div class="stack connect-panel"><span>Add <code>https://slop.tech/mcp</code> to ${esc(v.harness)} and approve access in your browser.</span><span>If you have the Slop CLI, sign in from your terminal.</span>${ui.cmd(s.connect.login)}
         ${opts.done ? `<div class="row base">${ui.dot("ok", "done")}<span class="grow" style="min-width:0">${esc(opts.done)}</span></div>` : `<div class="row between wrap base"><span class="quiet">Your terminal shows a link and a code</span><span class="mono quiet">${esc(s.connect.link)} · ${esc(s.connect.code)}</span></div>`}</div>`;
       const link = `signin?device=1&back=${current()}&key=${key}`;
-      return `<div class="stack connect-panel"${opts.done ? "" : ` data-connect-wait="${key}"`}>${ui.cmd(s.connect.installs[c.vendor].cmd)}
+      return `<div class="stack connect-panel"${opts.done ? "" : ` data-connect-wait="${key}"`}><span>Add <code>https://slop.tech/mcp</code> to ${esc(v.harness)} and approve access in your browser.</span><span>If you have the Slop CLI, sign in from your terminal.</span>${ui.cmd(s.connect.login)}
         <span class="quiet">Run this in your terminal. It shows a link and a code; <a href="#${link}" data-go="${link}">open the link</a> and confirm.</span>
         <div class="row base">${opts.done ? `${ui.dot("ok", "done")}<span class="grow" style="min-width:0">${esc(opts.done)}</span>` : `${ui.dot("run", "waiting")}<span class="grow" style="min-width:0">Waiting for your computer</span>`}</div></div>`;
     }
