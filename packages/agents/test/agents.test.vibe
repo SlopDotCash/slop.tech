@@ -75,7 +75,8 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
       assert.strictEqual(agy.ok, true)
       assert.strictEqual(muse.ok, true)
       assert.strictEqual(inf.ok, true)
-      assert.isAtLeast(inf.costCents, 1)
+      assert.isAbove(inf.outputTokens, 0)
+      assert.strictEqual(inf.customerChargeCents, 0)
       const origin = world.endpoints.llm.replace(/\/llm$/, "")
       const fault = try tryPromise(() => sendHttp("POST", `${origin}/__control/fault`, {
         body: { method: "POST", path: "/llm/anthropic/v1/messages", status: 200, body: { type: "error", error: { type: "api_error" } } },

@@ -169,7 +169,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
 
   const wallet = {
     made: true, spent: 4200, cap: 20000, balance: 4200, trialCredit: 0, included: 0,
-    cashSpent: 3200, markupSpent: 700, paidFor: 2, planCharged: 3000, buildsPaused: false,
+    cashSpent: 3200, markupSpent: 700, paidFor: 3, planCharged: 7500, buildsPaused: false,
     projectCap: 6543, projectSpent: 347, dormantClosed: false,
   }
   const scenes: Record<string, unknown> = {
@@ -1059,6 +1059,12 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   assert.deepStrictEqual(page.srv.decisions, [{ path: "/auth/device/approve", body: { userCode: "HBRK4472" } }])
   assert.deepStrictEqual(page.srv.toolCalls, [])
 
+  const codex = await vi.waitFor(() => [...document.querySelectorAll<HTMLButtonElement>('button[role="radio"]')]
+    .find((item) => item.textContent?.includes("Codex")) ?? assert.fail("no Codex option"))
+  act(() => codex.click())
+  clickLink("Enter the code")
+  await page.lands(`/signin?device=1&back=${encodeURIComponent("/connect?agent=codex")}`)
+
   const reviewed = publishCheckedReview(page.srv, org, project, "Deposit refund flow")
   act(() => navigate(`/${org}/${project}/chat/${reviewed.threadId}`))
   await page.shows("Deposit refund flow")
@@ -1154,6 +1160,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await clickButton("Start")
 
   await page.lands("/signin?mode=join")
+  assert.deepStrictEqual(page.srv.toolCalls, [])
   await page.shows("Start free")
   await page.shows("A kayak rental with deposits and a waiver")
   const doors = [...document.querySelectorAll("main button")].map((button) => button.textContent?.trim())
@@ -1167,9 +1174,16 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await clickButton("Email me a link")
   await page.shows("Check your email")
   await page.shows("sam@kayaks.example")
+  const resume = document.querySelector<HTMLAnchorElement>('main a[href="/start"]')?.pathname ?? assert.fail("no route to resume the draft")
+  assert.deepStrictEqual(page.srv.signInReturns, [resume])
   await page.close()
 
   const org = "org_00000000000000000000000002"
+  const resumed = await mountLoopback(resume, { firstOrg: org, staff: false })
+  await resumed.shows("Name your organization")
+  await resumed.shows("A kayak rental with deposits and a waiver")
+  assert.deepStrictEqual(resumed.srv.toolCalls, [])
+  await resumed.close()
   clearHomeDraft()
   const setup = await mountLoopback("/", { firstOrg: org, staff: false })
   await setup.shows("Name your organization")
@@ -1382,7 +1396,9 @@ it(`Journey 5 — A limit hits: live SSE window fills to 100%, Vendor Terms matr
   const vendorSelect = await vi.waitFor(() => document.querySelector<HTMLSelectElement>("#agent-vendor") ?? assert.fail("no vendor select"))
   setSelect(vendorSelect, "grok")
   const waySelect = document.querySelector<HTMLSelectElement>("#agent-way") ?? assert.fail("no way select")
-  assert.deepStrictEqual([...waySelect.options].map((o) => o.value), ["key", "metered"])
+  assert.deepStrictEqual([...waySelect.options].map((o) => o.value), ["key"])
+  setSelect(vendorSelect, "codex")
+  assert.deepStrictEqual([...waySelect.options].map((o) => o.value), ["local", "box", "key"])
   setSelect(vendorSelect, "claude")
   assert.deepStrictEqual([...waySelect.options].map((o) => o.value), ["local", "box", "key"])
   await page.close()
@@ -1498,11 +1514,11 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     if (!control) assert.fail(`no pricing disclosure for ${name}`)
     act(() => control.click())
   }
-  assert.strictEqual(total(), "$15.00")
+  assert.strictEqual(total(), "$25.00")
   example("Busy app")
-  assert.strictEqual(total(), "$184.98")
+  assert.strictEqual(total(), "$194.98")
   example("First version")
-  assert.strictEqual(total(), "$15.26")
+  assert.strictEqual(total(), "$25.26")
   const receipt = document.querySelector('[aria-label="Receipt"]') ?? assert.fail("missing estimate")
   assert.include(receipt.textContent ?? "", "$0.45")
   expand("Every line")
@@ -1516,7 +1532,18 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   adjust("GB of database", "1")
   adjust("GB of files", "10")
   adjust("Custom domains", "1")
-  assert.strictEqual(total(), "$19.17")
+  assert.strictEqual(total(), "$29.17")
+  adjust("Builders", "3")
+  assert.strictEqual(total(), "$75.00")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Infrastructure credit applied"]')?.textContent, "−$9.17")
+  example("Busy app")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Monthly builder fee"]')?.textContent, "$75.00")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Infrastructure credit applied"]')?.textContent, "−$15.00")
+  assert.strictEqual(total(), "$234.98")
+  adjust("Builders", "0")
+  assert.isUndefined(total())
+  adjust("Builders", "1")
+  assert.strictEqual(total(), "$194.98")
   expand("Full price list")
   const rates = [...document.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent))
   assert.deepStrictEqual(rates.filter(([name]) => name?.includes("vCPU and") || name?.startsWith("Browser test")).map((row) => row.slice(1)), [
@@ -1566,7 +1593,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await checkout.shows("Markup$7.00")
     await checkout.shows("Usage paid from wallet$32.00")
     await checkout.shows("Included usage remaining$0.00")
-    await checkout.shows("Plan charged · 2 builders$30.00")
+    await checkout.shows("Plan charged · 3 builders$75.00")
     assert.notInclude(checkout.text(), "Project spend caps")
     assert.notInclude(checkout.text(), "$50.00")
     assert.notInclude(checkout.text(), "$65.43")

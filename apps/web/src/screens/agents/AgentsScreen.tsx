@@ -10,7 +10,6 @@ import {
   DialogContent,
   DialogTitle,
   EmptyState,
-  Input,
   Label,
   Progress,
   Select,
@@ -22,12 +21,14 @@ import type { InstanceKey, PersonId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import type { Watch } from "../../frames.vibe"
+import { Link } from "../../Link.tsx"
 import { agoText, dollars, untilText, usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import type { Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
+import { isVendor, vendors } from "../public/catalog.ts"
 
 const Vendor = Schema.Literals(["claude", "codex", "antigravity", "grok", "muse"])
 const Way = Schema.Literals(["local", "box", "key", "metered"])
@@ -63,23 +64,27 @@ const agentsOf = (person: PersonId): Watch<AgentsFrame> => ({
   key: "" as InstanceKey,
 })
 
-const vendors: ReadonlyArray<{ readonly id: VendorId; readonly name: string; readonly ways: ReadonlyArray<WayId> }> = [
-  { id: "claude", name: "Claude", ways: ["local", "box", "key"] },
-  { id: "codex", name: "Codex", ways: ["local", "box", "key", "metered"] },
-  { id: "antigravity", name: "Antigravity", ways: ["local", "key"] },
-  { id: "grok", name: "Grok", ways: ["key", "metered"] },
-  { id: "muse", name: "Muse", ways: ["local", "metered"] },
-]
+type PersonalWay = Exclude<WayId, "metered">
+const personalWays: Readonly<Record<VendorId, readonly [PersonalWay, ...PersonalWay[]]>> = {
+  claude: ["local", "box", "key"],
+  codex: ["local", "box", "key"],
+  antigravity: ["local", "key"],
+  grok: ["key"],
+  muse: ["local"],
+}
 
 const wayNames: Readonly<Record<WayId, string>> = {
   local: "Subscription on my computer",
   box: "Subscription in a cloud box",
   key: "My API key",
-  metered: "Pay as you go",
+  metered: "Included with Slop",
 }
 
-const parseVendor = (value: string): VendorId => vendors.find((v) => v.id === value)?.id ?? "claude"
-const waysOf = (vendor: VendorId) => vendors.find((v) => v.id === vendor)?.ways ?? []
+const setup: Readonly<Record<PersonalWay, string>> = {
+  local: "Sign in to your agent on your computer, then run the connection command there.",
+  box: "Sign in to your agent in an existing cloud box, then run the connection command in that box.",
+  key: "Set your API key in your agent on your computer. Keep it there and manage spending limits with your provider.",
+}
 
 function Usage({ account }: { readonly account: AccountRow }) {
   const widest = [...account.windows].sort((a, b) => b.used - a.used)[0]
@@ -93,6 +98,7 @@ function Usage({ account }: { readonly account: AccountRow }) {
       </div>
     )
   }
+  if (account.way === "metered") return <span className="text-xs text-muted-foreground">No per-call fee</span>
   if (account.capCents !== undefined) {
     const spent = account.spentCents ?? 0
     return (
@@ -105,33 +111,24 @@ function Usage({ account }: { readonly account: AccountRow }) {
   return <span className="text-xs text-muted-foreground">Usage shown at the vendor</span>
 }
 
-function AddAccount({ open, onOpenChange, busy, onAdd }: {
+function AddAccount({ open, onOpenChange }: {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
-  readonly busy: boolean
-  readonly onAdd: (input: { readonly vendor: VendorId; readonly way: WayId; readonly credential?: string; readonly capCents?: number }) => void
 }) {
   const [vendor, setVendor] = useState<VendorId>("claude")
-  const [way, setWay] = useState<WayId>("local")
-  const [credential, setCredential] = useState("")
-  const [cap, setCap] = useState("50")
-  const ways = waysOf(vendor)
-  const chosen = ways.includes(way) ? way : ways[0] ?? "local"
+  const [way, setWay] = useState<PersonalWay>("local")
+  const ways = personalWays[vendor]
+  const chosen = ways.includes(way) ? way : ways[0]
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
-        <DialogTitle>Add an account</DialogTitle>
-        <form
-          className="flex flex-col gap-4"
-          onSubmit={(e) => {
-            e.preventDefault()
-            onAdd({ vendor, way: chosen, credential: chosen === "key" ? credential.trim() : undefined, capCents: chosen === "key" || chosen === "metered" ? Math.round(Number(cap) * 100) : undefined })
-          }}
-        >
+        <DialogTitle>Connect your personal agent</DialogTitle>
+        <div className="flex flex-col gap-4">
+          <p className="text-sm text-muted-foreground">Slop includes app generation with no per-call fee. Your provider bills you directly for personal agent use.</p>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="agent-vendor">Vendor</Label>
-            <Select id="agent-vendor" value={vendor} onValueChange={(v) => setVendor(parseVendor(v))}>
-              {vendors.map((v) => <SelectOption key={v.id} value={v.id}>{v.name}</SelectOption>)}
+            <Select id="agent-vendor" value={vendor} onValueChange={(v) => { if (isVendor(v)) setVendor(v) }}>
+              {Vendor.literals.map((id) => <SelectOption key={id} value={id}>{vendors[id].name}</SelectOption>)}
             </Select>
           </div>
           <div className="flex flex-col gap-1.5">
@@ -139,26 +136,13 @@ function AddAccount({ open, onOpenChange, busy, onAdd }: {
             <Select id="agent-way" value={chosen} onValueChange={(v) => setWay(ways.find((w) => w === v) ?? chosen)}>
               {ways.map((w) => <SelectOption key={w} value={w}>{wayNames[w]}</SelectOption>)}
             </Select>
-            <span className="text-xs text-muted-foreground">Only the ways each vendor's terms allow are offered.</span>
+            <p className="text-sm text-muted-foreground">{setup[chosen]}</p>
           </div>
-          {chosen === "key" ? (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="agent-credential">API key</Label>
-              <Input id="agent-credential" type="password" autoComplete="off" className="font-mono" value={credential} onChange={(e) => setCredential(e.target.value)} />
-              <span className="text-xs text-muted-foreground">Stored encrypted for you alone.</span>
-            </div>
-          ) : null}
-          {chosen === "key" || chosen === "metered" ? (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="agent-cap">Monthly limit (USD)</Label>
-              <Input id="agent-cap" type="number" min="1" value={cap} onChange={(e) => setCap(e.target.value)} />
-            </div>
-          ) : null}
           <CardFooter>
             <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
-            <Button type="submit" disabled={busy}>Add account</Button>
+            <Button asChild><Link to={`/connect?agent=${vendor}`}>View connection steps</Link></Button>
           </CardFooter>
-        </form>
+        </div>
       </DialogContent>
     </Dialog>
   )
@@ -224,7 +208,7 @@ export function AgentsScreen({ where }: { readonly where: Where }) {
                 <div className="flex min-w-0 flex-1 flex-col">
                   <strong className="truncate text-sm">{a.label}</strong>
                   <span className="truncate text-xs text-muted-foreground">
-                    {vendors.find((v) => v.id === a.vendor)?.name} · {a.way === "local" ? a.device ?? "Your computer" : a.way === "key" ? `API key ••••${a.last4 ?? ""}` : wayNames[a.way]}
+                    {vendors[a.vendor].name} · {a.way === "local" ? a.device ?? "Your computer" : a.way === "key" ? `API key ••••${a.last4 ?? ""}` : wayNames[a.way]}
                   </span>
                 </div>
                 <Usage account={a} />
@@ -276,12 +260,7 @@ export function AgentsScreen({ where }: { readonly where: Where }) {
         </section>
       ) : null}
 
-      <AddAccount
-        open={addOpen}
-        onOpenChange={setAddOpen}
-        busy={busy}
-        onAdd={(input) => void run(input.way === "key" ? "agents_chooseKey" : "agents_signIn", { vendor: input.vendor, way: input.way, apiKey: input.credential, capCents: input.capCents }, `Added ${vendors.find((v) => v.id === input.vendor)?.name ?? ""} account`, () => setAddOpen(false))}
-      />
+      <AddAccount open={addOpen} onOpenChange={setAddOpen} />
     </div>
   )
 }

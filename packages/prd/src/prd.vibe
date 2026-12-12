@@ -3,7 +3,7 @@ import {
   CellStore, accept, bindTools, defineArea, emit, host, wholeState,
 } from "@vc/kit"
 import type {
-  CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
+  CellRef, GenerationAdmission, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
 } from "@vc/kit"
 import * as Prd from "../gen/prd.effect.vibe"
 import type { Count, Event, Section, Shown, Standing } from "../gen/prd.effect.vibe"
@@ -106,23 +106,24 @@ interface PrdDetail {
   readonly thread?: string
 }
 
-const prdJobs: ReadonlyArray<Job<Event, Section, PrdProviders>> = [{
+const prdJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Section, PrdProviders>> => [{
   name: "draftStory",
   when: (_accepted, event) => event.type === "sendToAgent",
-  perform: (key, accepted) => effect {
+  perform: (key, accepted, _idem, context) => effect {
     const providers = try PrdProviders
     const storyId = accepted.stories[0] ?? 1
+    try admit(context.cell)
     try providers.draftStory(key as string, storyId)
     return []
   },
 }]
 
-const sectionHost = host(sectionMachine, {
+const sectionHost = (admit: GenerationAdmission) => host(sectionMachine, {
   cell: "project",
   lens: sectionLens,
   self: Effect.succeed(undefined),
   reads: () => "Build",
-  jobs: prdJobs,
+  jobs: prdJobs(admit),
 })
 
 const prdTools = bindTools(
@@ -245,9 +246,9 @@ const prdAccepts = [
   ),
 ]
 
-export const prd = defineArea({
+export const prdWithAdmission = (admit: GenerationAdmission) => defineArea({
   name: "prd",
-  hosts: [sectionHost],
+  hosts: [sectionHost(admit)],
   tools: prdTools,
   emits: prdEmits,
   accepts: prdAccepts,
@@ -256,3 +257,5 @@ export const prd = defineArea({
   secrets: ["LLM_API_KEY", "ARTIFACTS_TOKEN"],
   providers: makePrdProviders,
 })
+
+export const prd = prdWithAdmission(() => Effect.succeed(undefined))

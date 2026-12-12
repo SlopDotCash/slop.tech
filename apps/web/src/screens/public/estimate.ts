@@ -1,5 +1,5 @@
-// spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "The plan is $15 a builder a month and includes $5 of usage for each, and Billing members and reviewers are free"
-import { dayLine, hourSeconds, machineDue, markup } from "@vc/billing"
+// spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
+import { dayLine, hourSeconds, machineDue, markup, planFee } from "@vc/billing"
 import { builder, defaultMachine, type Price, prices } from "./catalog.ts"
 
 export type Dial = "machineHours" | "checkRuns" | "appleMinutes" | "requestsM" | "dbGb" | "cacheGb" | "filesGb" | "domains"
@@ -46,12 +46,13 @@ export interface Quote {
   readonly provider: number
   readonly markup: number
   readonly rounding: number
+  readonly credit: number
   readonly included: number
   readonly plan: number
   readonly total: number
 }
 
-export function quote(usage: Usage): Quote {
+export function quote(usage: Usage, builders: number): Quote {
   const uses: ReadonlyArray<readonly [Line, Uses["of"], number]> = [
     ...(Object.keys(dials) as Dial[]).map((dial) => [dials[dial].line, dials[dial].of, usage[dial]] as const),
     ["Hosting", postgres, usage.postgres ? 1 : 0],
@@ -79,6 +80,8 @@ export function quote(usage: Usage): Quote {
     if (row.pay > 0) amounts.set(line, row)
   }
   const spend = provider + fee + rounding
-  const included = Math.min(builder.includedCents, spend)
-  return { lines: [...amounts.values()], provider, markup: fee, rounding, included, plan: builder.cents, total: builder.cents + spend - included }
+  const plan = planFee(builders)
+  const credit = builder.includedCents * builders
+  const included = Math.min(credit, spend)
+  return { lines: [...amounts.values()], provider, markup: fee, rounding, credit, included, plan, total: plan + (spend - included) }
 }

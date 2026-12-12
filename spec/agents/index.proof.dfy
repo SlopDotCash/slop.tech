@@ -588,7 +588,7 @@ lemma offerBox_ensures(w: Work, by_: Actor, vendor: Vendor, offered: bool)
   }
 }
 
-// spec/agents/index.md, "Pay as you go is offered for a vendor only while VibeCloud's switch for it is on"
+// spec/agents/index.md, "Only an enabled vendor can use a provider-managed key"
 lemma offerMetered_ensures(w: Work, by_: Actor, vendor: Vendor, offered: bool)
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> alwaysWorkIsOnASignedInAccount(offerMetered(w, by_, vendor, offered)))
   ensures (inv(w) ==> canOfferMetered(w, by_, vendor, offered) ==> alwaysHarnessRunsWhereTheLoginIs(offerMetered(w, by_, vendor, offered)))

@@ -3,7 +3,7 @@ import {
   CellStore, accept, bindTools, defineArea, emit, host, wholeState,
 } from "@vc/kit"
 import type {
-  CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
+  CellRef, GenerationAdmission, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
 } from "@vc/kit"
 import * as Swarm from "../gen/swarm.effect.vibe"
 import type { Actor, Event, Goal, Mine } from "../gen/swarm.effect.vibe"
@@ -95,26 +95,37 @@ function goalAt(input: { readonly org: string; readonly project: string; readonl
   }
 }
 
-const swarmJobs: ReadonlyArray<Job<Event, Goal, SwarmProviders>> = [{
+const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, SwarmProviders>> => [{
   name: "schedule",
   when: (_accepted, event) => event.type === "planGoal" || event.type === "dispatch",
-  perform: (key, accepted) => effect {
+  prepare: ({ before, accepted }) => effect {
+    const previous = Swarm.parseState(before)
+    if (!previous) return try Effect.die("Missing prior goal for scheduling")
+    return { kind: "run" as const, input: accepted.running - previous.running }
+  },
+  perform: (key, accepted, _idem, context) => effect {
     const providers = try SwarmProviders
     const total = accepted.blocked + accepted.ready + accepted.running + accepted.retrying
+    const tasks = typeof context.input === "number" ? context.input : 0
+    const deferred = tasks > 0 ? [{ type: "deferDispatch" as const, tasks }] : []
+    const allowed = admit(context.cell) |> Effect.as(%, true) |> Effect.catch(%, (failure) =>
+      failure.retryable && !context.lastAttempt ? Effect.fail(failure) : Effect.succeed(false))
+    if (!(try allowed)) return deferred
     try providers.decompose(key as string, Math.max(1, total))
     if (accepted.running > 0) {
+      if (!(try allowed)) return deferred
       try providers.dispatchWorker("codex", `${key as string}-t${accepted.running}`, `swarm/${key as string}/${accepted.running}`)
     }
     return []
   },
 }]
 
-const goalHost = host(goalMachine, {
+const goalHost = (admit: GenerationAdmission) => host(goalMachine, {
   cell: "project",
   lens: goalLens,
   self: Effect.succeed("Chat" as Actor),
   reads: () => "Build",
-  jobs: swarmJobs,
+  jobs: swarmJobs(admit),
 })
 
 const swarmTools = bindTools(
@@ -266,9 +277,9 @@ schema PlanOutside { tasks: number; startable: number; limit: number }
 schema AttemptOutside { attempt: "First" | "Second" }
 schema EmptyOutside { note?: string }
 
-export const swarm = defineArea({
+export const swarmWithAdmission = (admit: GenerationAdmission) => defineArea({
   name: "swarm",
-  hosts: [goalHost],
+  hosts: [goalHost(admit)],
   tools: swarmTools,
   emits: swarmEmits,
   accepts: swarmAccepts,
@@ -308,3 +319,5 @@ export const swarm = defineArea({
   secrets: ["LLM_API_KEY", "ARTIFACTS_TOKEN", "HARNESS_TOKEN"],
   providers: makeSwarmProviders,
 })
+
+export const swarm = swarmWithAdmission(() => Effect.succeed(undefined))

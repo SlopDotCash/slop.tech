@@ -263,6 +263,7 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
               Start
             </Button>
           </div>
+          {!viewer ? <p className="text-xs text-muted-foreground">Sign in to generate your first app. We’ll save your draft in this tab while you sign in.</p> : null}
         </form>
         <AgentBar draft={prompt} />
       </section>

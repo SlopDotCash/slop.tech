@@ -1084,6 +1084,12 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
 
   function watch(area: string, key: InstanceKey, viewer: Acting) {
     return Stream.unwrap(effect {
+      const due = cell.wakes.get(wakeKey(area, key))
+      if (due !== undefined && mayWatch(cell.ref, viewer)) {
+        const now = try clock.now
+        const host = hostOf(cell, area)
+        if (host && due <= now) try settle(now, (r) => elapse(r, host, key, now))
+      }
       const subscription = try PubSub.subscribe(frames)
       const current = try Semaphore.withPermit(lock, effect {
         if (!(try mayRead(area, key, viewer))) return undefined

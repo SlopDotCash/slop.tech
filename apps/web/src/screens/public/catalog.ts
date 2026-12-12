@@ -1,12 +1,12 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/billing/index.md, "Story: Know what everything costs"
-import { defaultHourlyMillicents, largeHourlyMillicents, machineHourlyCents, milliPerCent, nativeMinuteCents, smallHourlyMillicents } from "@vc/billing"
+import { defaultHourlyMillicents, includedPerBuilder, largeHourlyMillicents, machineHourlyCents, milliPerCent, nativeMinuteCents, planPrice, smallHourlyMillicents, trialGrant, trialLength } from "@vc/billing"
 
 export const vendors = {
-  claude: { name: "Claude", harness: "Claude Code", short: "Cl", install: "/plugin install slop", or: "Claude Desktop: Settings → Connectors → add slop.tech" },
-  codex: { name: "Codex", harness: "Codex CLI", short: "Cx", install: "slop connect codex", or: "ChatGPT: add the slop.tech app" },
-  antigravity: { name: "Antigravity", harness: "Antigravity CLI", short: "Ag", install: "slop connect antigravity", or: undefined },
-  grok: { name: "Grok Build", harness: "Grok CLI", short: "Gk", install: "slop connect grok", or: undefined },
-  muse: { name: "Muse", harness: "Muse CLI", short: "Mu", install: "slop connect muse", or: undefined },
+  claude: { name: "Claude", harness: "Claude Code", short: "Cl", plugin: "/plugin install slop", or: "Claude Desktop: Settings → Connectors → add slop.tech" },
+  codex: { name: "Codex", harness: "Codex CLI", short: "Cx", or: "ChatGPT: add the slop.tech app" },
+  antigravity: { name: "Antigravity", harness: "Antigravity CLI", short: "Ag", or: undefined },
+  grok: { name: "Grok Build", harness: "Grok CLI", short: "Gk", or: undefined },
+  muse: { name: "Muse", harness: "Muse CLI", short: "Mu", or: undefined },
 } as const
 
 export type Vendor = keyof typeof vendors
@@ -21,9 +21,9 @@ export const targets = [
   ["Windows", "desktop"],
 ] as const
 
-export const trial = { cents: 500, days: 30 } as const
+export const trial = { cents: trialGrant, days: trialLength } as const
 
-export const builder = { cents: 1500, includedCents: 500 } as const
+export const builder = { cents: planPrice, includedCents: includedPerBuilder } as const
 
 export type Group = "Think" | "Build" | "Run" | "Service or Postgres"
 
@@ -55,15 +55,15 @@ export const prices = [
   { group: "Run", item: "Logs", unit: "per GB ingested", millicents: 25000 },
   { group: "Run", item: "Log storage", unit: "per GB a month", millicents: 10000 },
   { group: "Run", item: "App", unit: "a month", millicents: 2000 },
-  { group: "Run", item: "Custom domain", unit: "a month", millicents: 10000 },
+  { group: "Run", item: "Custom domain", unit: "hosting per month", millicents: 10000 },
   { group: "Service or Postgres", item: "CPU", unit: "per vCPU a month", millicents: 2000000 },
   { group: "Service or Postgres", item: "Memory", unit: "per GB a month", millicents: 1000000 },
   { group: "Service or Postgres", item: "Disk", unit: "per GB a month", millicents: 15000 },
   { group: "Service or Postgres", item: "Egress", unit: "per GB", millicents: 5000 },
-  { group: "Think", item: "Your subscription or API key", unit: "", millicents: "own" },
-  { group: "Think", item: "Pay as you go", unit: "", millicents: "list" },
+  { group: "Think", item: "Slop app generation", unit: "", millicents: "included" },
+  { group: "Think", item: "Your own agent subscription or API key", unit: "", millicents: "own" },
 ] as const
 
 export type Price = (typeof prices)[number]
 
-export const groups: ReadonlyArray<readonly [Group, string]> = [["Think", "Your agent"], ["Build", "Building"], ["Run", "Your live app"], ["Service or Postgres", "Servers and Postgres"]]
+export const groups: ReadonlyArray<readonly [Group, string]> = [["Think", "App generation"], ["Build", "Building"], ["Run", "Your live app"], ["Service or Postgres", "Servers and Postgres"]]

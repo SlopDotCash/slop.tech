@@ -140,7 +140,7 @@ it.live(`Redeem a key & Issue and revoke keys: staff issues VC-<WORD>-<4> percen
       assert.strictEqual(reinstated.kind, "ack")
       assert.strictEqual(revoked.kind, "done")
       assert.strictEqual((revoked.kind === "done" ? (revoked.value as Deal).status : ""), "Revoked")
-      assert.strictEqual(planFee("PercentOff", 50), 750)
+      assert.strictEqual(planFee("PercentOff", 50), 1250)
       assert.strictEqual(usagePrice(1000, "PercentOff", 50, 0), 1100)
       assert.strictEqual(usagePrice(1000, "Waived", 0, 1000), 0)
       assert.strictEqual(usagePrice(1000, "Waived", 0, 0), 1000)

@@ -16,7 +16,7 @@ export {
   price,
   smallHourlyMillicents,
 } from "../gen/billing__prices.ts";
-export { budgetFor, canQuoteDomain, canReserveDomain, initial, minimumTopUp, providerCostOf, type Wallet } from "../gen/billing.ts";
+export { budgetFor, canQuoteDomain, canReserveDomain, includedPerBuilder, initial, minimumTopUp, planFee, planPrice, providerCostOf, trialGrant, trialLength, type Wallet } from "../gen/billing.ts";
 export {
   Schemas,
   StripeBilling,
@@ -35,20 +35,15 @@ export {
   cashRevenueOf,
   funds,
   graceHours,
-  includedPerBuilder,
   keptHours,
   lowestMarginFirst,
   marginOf,
   orgMargin,
   pauseGraceSeconds,
-  planFee,
-  planPrice,
   signStripePayload,
   sortLowestMarginFirst,
   startingCap,
   stripeBillingLayer,
-  trialGrant,
-  trialLength,
   verifyStripeSignature,
   type Event,
   type Fee,

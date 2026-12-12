@@ -1,11 +1,11 @@
 // spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
 // spec/projects/index.md, "Story: Start a project from a prompt"
 import type { ProjectAdmission } from "@vc/chat"
-import type { Acting, InstanceKey, OrgId, Policies, ProjectId } from "@vc/kit"
+import type { Acting, GenerationAdmission, InstanceKey, OrgId, Policies, ProjectId } from "@vc/kit"
 import { parseProject } from "@vc/projects"
 import type { Cells } from "./cells.vibe"
 import { edgeViewer } from "./edge.auth.vibe"
-import { parseState as walletOf } from "../gen/billing.effect.vibe"
+import { generationIncluded, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as orgOf } from "../gen/identity.effect.vibe"
 import { mayWork, minute, quantum } from "../gen/system.effect.vibe"
 
@@ -28,38 +28,48 @@ const startsPerPlan: Readonly<Record<BoatPlan, { readonly minute: number; readon
 
 type WorkReader = Parameters<Policies["lease"]["mayWork"]>[0]
 
-export effect function mayStartWork(read: WorkReader, project: ProjectId, kind: "lease" | "interactive") {
+effect function workStatus(read: WorkReader, project: ProjectId, kind: "lease" | "infrastructure" | "generation") {
   const funded = walletOf(try read("billing", wholeOrg))
-  if (kind === "interactive" && (!funded?.made || funded.dormantClosed)) return false
+  if (kind !== "lease" && (!funded?.made || funded.dormantClosed)) return "paused" as const
+  if (kind === "generation" && funded && !generationIncluded(funded)) return "subscription" as const
   const projectWallet = walletOf(try read("billing", project as unknown as InstanceKey))
   const wallet = funded?.made ? funded : projectWallet
   const org = orgOf(try read("identity", wholeOrg))
   const underProjectCap = projectWallet === undefined || !projectWallet.made || projectWallet.projectSpent < projectWallet.projectCap
-  return underProjectCap && wallet !== undefined && org !== undefined && mayWork(wallet, org)
+  return underProjectCap && wallet !== undefined && org !== undefined && mayWork(wallet, org) ? "ready" as const : "paused" as const
 }
 
 export schema WalletStatus { readonly kind: "walletRefunds"; readonly organizationActive: boolean; readonly organizationSuspended?: boolean }
 
-export effect function interactiveWork(read: Cells.Shape["read"], org: OrgId, project: ProjectId, viewer: Acting) {
-  return try mayStartWork((area, key) => effect {
+export effect function interactiveWork(read: Cells.Shape["read"], org: OrgId, project: ProjectId, viewer: Acting, kind: "infrastructure" | "generation") {
+  return try workStatus((area, key) => effect {
     const frame = try read({ kind: "org", org }, area, key, viewer)
     if (area === "billing" && key === wholeOrg) {
       const status = Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0])
       if (Option.isNone(status) || !status.value.organizationActive || status.value.organizationSuspended) return undefined
     }
     return frame?.state
-  }, project, "interactive")
+  }, project, kind)
+}
+
+export function generationAdmission(read: Cells.Shape["read"]): GenerationAdmission {
+  return (cell) => effect {
+    if (cell.kind !== "project") throw { retryable: false }
+    const status = try Effect.exit(interactiveWork(read, cell.org, cell.project, edgeViewer, "generation"))
+    if (Exit.isFailure(status)) throw { retryable: true }
+    if (status.value !== "ready") throw { retryable: false }
+  }
 }
 
 export function projectAdmission(read: Cells.Shape["read"]): ProjectAdmission {
-  return ({ org, project }) => effect {
+  return ({ org, project }, operation) => effect {
     const result = try Effect.exit(effect {
       const frame = try read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
       const state = parseProject(frame?.state)
       if (!state) return "unavailable" as const
       if (state.phase === "Provisioning") return "provisioning" as const
       if (state.phase !== "Active") return "inactive" as const
-      return (try interactiveWork(read, org, project, edgeViewer)) ? "ready" as const : "paused" as const
+      return try interactiveWork(read, org, project, edgeViewer, operation)
     })
     return Exit.isSuccess(result) ? result.value : "unavailable" as const
   }
@@ -71,7 +81,9 @@ export function policiesFor(plan: BoatPlan): Policies {
     lease: {
       quantumMs: quantum * minute * secondMs,
       renewAtFraction: 1 / 2,
-      mayWork: (read, project) => mayStartWork(read, project, "lease"),
+      mayWork: (read, project) => effect {
+        return (try workStatus(read, project, "lease")) === "ready"
+      },
     },
     permits: {
       buckets: {

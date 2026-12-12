@@ -62,6 +62,7 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
   assert.notInclude(home.text(), "VibeCloud")
   assert.notInclude(home.text(), "per builder, a month")
   assert.notInclude(home.text(), "$15")
+  assert.notInclude(home.text(), "$25")
   assert.isNull(document.querySelector("figure"))
 
   const header = document.querySelector("header") ?? assert.fail("no header")

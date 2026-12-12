@@ -53,7 +53,7 @@ export interface InferenceResult {
   readonly status: number
   readonly inputTokens: number
   readonly outputTokens: number
-  readonly costCents: number
+  readonly customerChargeCents: 0
 }
 
 export service AgentsProvider {
@@ -295,10 +295,9 @@ export function makeAgentsProviderLayer(secrets: Readonly<Record<string, string>
         throw { retryable: true }
       }
       if (!res.ok && (res.status === 429 || res.status === 529 || res.status >= 500)) throw { retryable: true }
-      if (!res.ok) return { ok: false, status: res.status, inputTokens: 0, outputTokens: 0, costCents: 0 }
+      if (!res.ok) return { ok: false, status: res.status, inputTokens: 0, outputTokens: 0, customerChargeCents: 0 as const }
       const { inputTokens, outputTokens } = try readSurplusMessage(res.json)
-      const costCents = Math.max(1, Math.ceil((inputTokens + outputTokens * 3) / 1000))
-      return { ok: true, status: res.status, inputTokens, outputTokens, costCents }
+      return { ok: true, status: res.status, inputTokens, outputTokens, customerChargeCents: 0 as const }
     },
   })
 }

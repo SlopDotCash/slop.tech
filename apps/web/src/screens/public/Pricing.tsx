@@ -30,18 +30,23 @@ function Plans({ viewer }: { readonly viewer: Viewer | undefined }) {
       <div className={card}>
         <strong>Trial</strong>
         <div className="flex items-baseline gap-2"><span className={big}>{dollars(trial.cents)}</span><span className="text-muted-foreground">of usage</span></div>
-        <ul className="flex flex-col gap-2"><li>{trial.days} days</li><li>No card</li></ul>
+        <ul className="flex flex-col gap-2">
+          <li>Sign in to generate apps for up to {trial.days} days while trial credit remains.</li>
+          <li>No card required. Model calls never use your trial credit.</li>
+        </ul>
         {start}
       </div>
       <div className={card}>
-        <strong>Builder</strong>
-        <div className="flex flex-wrap items-baseline gap-2"><span className={big}>{usd(builder.cents, 0)}</span><span className="text-muted-foreground">per builder, a month</span></div>
+        <strong>Builder · Preview</strong>
+        <div className="flex flex-wrap items-baseline gap-2"><span className={big}>{usd(builder.cents, 0)}</span><span className="text-muted-foreground">per builder per month</span></div>
         <ul className="flex flex-col gap-2">
-          <li>{dollars(builder.includedCents)} of usage included</li>
-          <li>+{markupPercent}% on hosting and builds. Machine and browser rates round up to the next cent per hour.</li>
-          <li>+$0 on your own agent</li>
+          <li>Slop app generation is included with no per-call fee.</li>
+          <li>Each builder adds {dollars(builder.includedCents)} to your team’s monthly infrastructure credit.</li>
+          <li>Owners, Admins and Developers count as builders. Billing members and reviewers are free.</li>
+          <li>Machine time, builds and hosting cost the provider rate +{markupPercent}%. Machine and browser rates round up to the next cent per hour.</li>
+          <li>Slop charges nothing extra for your own agent subscription or API key.</li>
         </ul>
-        {start}
+        <p className="mt-auto text-sm text-muted-foreground">Paid enrollment isn’t open yet. A wallet top-up only pays for separate purchases and usage.</p>
       </div>
     </div>
   )
@@ -49,8 +54,8 @@ function Plans({ viewer }: { readonly viewer: Viewer | undefined }) {
 
 const swatch = (tone: string) => <span aria-hidden className={cn("size-2.5 shrink-0 rounded-sm", tone)} />
 
-function Receipt({ usage }: { readonly usage: Usage }) {
-  const q = quote(usage)
+function Receipt({ usage, builders }: { readonly usage: Usage; readonly builders: number }) {
+  const q = quote(usage, builders)
   const usageCents = q.provider + q.markup + q.rounding
   const paid = usageCents ? (usageCents - q.included) / usageCents : 0
   const parts = [
@@ -72,8 +77,8 @@ function Receipt({ usage }: { readonly usage: Usage }) {
         {line("bg-foreground", "Provider price", usd(q.provider))}
         {line("bg-info", `Markup ${markupPercent}%`, usd(q.markup))}
         {q.rounding > 0 ? line("bg-warn", "Hourly rate rounding", usd(q.rounding)) : null}
-        {line("bg-card ring-1 ring-input ring-inset", "Included usage", usd(-q.included))}
-        {line("bg-input", "Builder plan", usd(q.plan))}
+        {line("bg-card ring-1 ring-input ring-inset", `Credit used (of ${usd(q.credit)})`, <output aria-label="Infrastructure credit applied">{usd(-q.included)}</output>)}
+        {line("bg-input", `${builders} ${builders === 1 ? "builder" : "builders"}`, <output aria-label="Monthly builder fee">{usd(q.plan)}</output>)}
       </div>
       <Disclosure summary="Every line">
         {q.lines.length === 0 ? <span className="text-sm text-muted-foreground">Nothing yet</span> : (
@@ -95,10 +100,17 @@ function Receipt({ usage }: { readonly usage: Usage }) {
 
 function Estimate() {
   const [usage, setUsage] = useState<Usage>(presets[1][2])
+  const [count, setCount] = useState("1")
+  const builders = Number(count)
+  const valid = Number.isSafeInteger(builders) && builders > 0 && builders <= Number.MAX_SAFE_INTEGER / builder.cents
   const same = (a: Usage, b: Usage) => (Object.keys(a) as Array<keyof Usage>).every((k) => a[k] === b[k])
   return (
     <section aria-label="Estimate" className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] lg:gap-8">
       <div className="flex flex-col gap-6">
+        <label className="flex items-center justify-between gap-3">
+          Builders
+          <Input type="number" inputMode="numeric" min={1} step={1} value={count} aria-invalid={!valid} onChange={(event) => setCount(event.target.value)} className="w-28 tabular-nums" />
+        </label>
         <div role="group" aria-label="Examples" className="grid grid-cols-3 gap-2">
           {presets.map(([name, per, set]) => (
             <button
@@ -109,7 +121,7 @@ function Estimate() {
               className="flex flex-col gap-1 rounded-lg border border-border bg-card p-2 text-left transition-colors hover:border-input aria-pressed:border-info aria-pressed:ring-1 aria-pressed:ring-info sm:p-3.5"
             >
               <span className="text-sm">{name}</span>
-              <span className="text-lg font-medium tracking-tight tabular-nums sm:text-2xl">{usd(quote(set).total)}</span>
+              <span className="text-lg font-medium tracking-tight tabular-nums sm:text-2xl">{valid ? usd(quote(set, builders).total) : "—"}</span>
               <span className="text-xs text-muted-foreground">{per}</span>
             </button>
           ))}
@@ -138,7 +150,10 @@ function Estimate() {
           </div>
         </Disclosure>
       </div>
-      <Receipt usage={usage} />
+      <div className="flex flex-col gap-3">
+        {valid ? <Receipt usage={usage} builders={builders} /> : <p role="alert">Enter a whole number of builders, starting at one.</p>}
+        <p className="text-sm text-muted-foreground">Custom domain estimates cover hosting only. Registration and renewal prices vary by domain and are quoted separately.</p>
+      </div>
     </section>
   )
 }
@@ -149,8 +164,8 @@ const cents = (millicents: number) => {
 }
 
 function PriceCells({ price }: { readonly price: Price }) {
-  if (price.millicents === "own") return <><td className="px-4 py-2 text-right text-muted-foreground">yours</td><td className="px-4 py-2 text-right font-semibold">$0</td></>
-  if (price.millicents === "list") return <><td className="px-4 py-2 text-right text-muted-foreground">list price</td><td className="px-4 py-2 text-right font-semibold whitespace-nowrap">list +{markupPercent}%</td></>
+  if (price.millicents === "included") return <><td className="px-4 py-2 text-right text-muted-foreground">Slop</td><td className="px-4 py-2 text-right font-semibold">Included</td></>
+  if (price.millicents === "own") return <><td className="px-4 py-2 text-right text-muted-foreground">Your provider bills you</td><td className="px-4 py-2 text-right font-semibold">$0 to Slop</td></>
   const pay = "hourlyCents" in price ? price.hourlyCents * milliPerCent : price.millicents * (1 + markupPercent / 100)
   return <><td className="px-4 py-2 text-right tabular-nums">{cents(price.millicents)}</td><td className="px-4 py-2 text-right font-semibold tabular-nums">{cents(pay)}</td></>
 }
@@ -158,7 +173,7 @@ function PriceCells({ price }: { readonly price: Price }) {
 function PriceList() {
   return (
     <Disclosure summary="Full price list">
-      <span className="text-sm text-muted-foreground">We add {markupPercent}% to the provider price. For machines and browser tests, we round the hourly rate up to a whole cent once and bill by the second.</span>
+      <span className="text-sm text-muted-foreground">We add {markupPercent}% to provider prices for builds and hosting. For machines and browser tests, we round the hourly rate up to a whole cent once and bill by the second.</span>
       <div className="overflow-x-auto rounded-lg border border-border bg-card">
         <table className="w-full border-collapse text-xs sm:text-sm">
           <thead><tr className="text-muted-foreground"><th className="px-4 py-2 text-left font-normal">Item</th><th className="px-4 py-2 text-right font-normal">Provider</th><th className="px-4 py-2 text-right font-normal">You pay</th></tr></thead>

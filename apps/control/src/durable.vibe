@@ -8,6 +8,8 @@ import { chatWithAdmission } from "@vc/chat"
 import { checksForRevision } from "@vc/checks"
 import { leasedContainers } from "@vc/containers"
 import { hostingWithPublication } from "@vc/hosting"
+import { prdWithAdmission } from "@vc/prd"
+import { swarmWithAdmission } from "@vc/swarm"
 import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
 import { CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
 import { attachmentReader, stageAttachments } from "./attachments.vibe"
@@ -19,7 +21,7 @@ import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, wat
 import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, d1ListsStore, projectAfterPump, projectListHosts, withProjectTimer, type ListsStore } from "./lists.vibe"
-import { boatPlans, policiesFor, projectAdmission } from "./policies.vibe"
+import { boatPlans, generationAdmission, policiesFor, projectAdmission } from "./policies.vibe"
 import { serverRegistrar } from "./registration.vibe"
 import { SmokeTarget, customerDomains, tenantPublication } from "./revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy } from "./revision.policy.vibe"
@@ -327,7 +329,10 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     }
     const coordinator = chatWithAdmission(enabled && publicationTarget && endpoints.llm && secrets.LLM_API_KEY?.trim()
       ? projectAdmission(readCell) : () => Effect.succeed("unavailable" as const), attachmentReader(env?.STORAGE))
+    const admitGeneration = generationAdmission(readCell)
     let active = areas.map((area) => {
+      if (area.name === "prd") return prdWithAdmission(admitGeneration)
+      if (area.name === "swarm") return swarmWithAdmission(admitGeneration)
       if (area.name === "chat") return coordinator
       if (area.name === "checks") return checksForRevision(() => false)
       if (area.name === "hosting") return hostingWithPublication()
@@ -344,8 +349,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       const domains = publicationTarget === "production" && zoneId && hostnameToken
         ? customerDomains(routes, { apiUrl: "https://api.cloudflare.com", accountId, zoneId, token: hostnameToken, dispatchNamespace })
         : undefined
-      active = areas.map((area) => {
-        if (area.name === "chat") return coordinator
+      active = active.map((area) => {
         if (area.name === "checks") return checksForRevision(() => true)
         if (area.name === "containers") return leasedContainers(build)
         if (area.name === "hosting") return hostingWithPublication(tenantPublication(routes, publicationTarget), domains)
