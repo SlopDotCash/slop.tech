@@ -281,14 +281,14 @@ const JOURNEYS = [
     };
     at("open macOS"); await tap('.ship-dest a[href="#ship/macos"]'); await route("ship/macos"); await see("Your part");
     at("follow the checklist"); await walk("Build");
-    at("build it"); await press("Build"); await toast("Build 1 started"); await wait(14);
+    at("build it"); await press("Build", page.locator(".ship-head")); await toast("Build 1 started"); await wait(14);
     at("try it on a Mac"); await press("Try on Mac"); await route("ship/macos"); await expect('[data-act="ship-try-stop"]', "no Try panel");
     at("release the download"); await press("Release download"); if (await dialog().count()) await passkey(); await toast("public download"); await see("HarborBooking-1.dmg");
     at("start a new project"); await reach('.rail [data-act="new-project"]'); await fill("#np-prompt", "A booking page for my yoga studio with class passes"); await fill("#np-name", "Yoga Studio"); await press("Start", dialog()); await route("chat");
     at("approve the plan for this project"); await press("Review plan"); await press("Approve plan & build"); await route("design");
     at("open iOS"); await nav("ship"); await tap('.ship-dest a[href="#ship/ios"]'); await route("ship/ios");
     at("walk the Apple checklist"); await walk("Build");
-    at("build for TestFlight"); await press("Build"); await wait(14); await see("In TestFlight");
+    at("build for TestFlight"); await press("Build", page.locator(".ship-head")); await wait(14); await see("In TestFlight");
     at("try on an iPhone"); await press("Try on iPhone"); await route("ship/ios"); await expect('[data-act="ship-try-stop"]', "no Try panel");
     at("submit with a passkey"); await press("Submit to App Store"); await passkey(); await toast("submitted"); await route("ship/ios");
   }],

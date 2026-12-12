@@ -25,6 +25,7 @@ interface StudioFocus {
   readonly section?: string
   readonly story?: string
   readonly revision?: string
+  readonly view?: "edit" | "review"
 }
 
 export function studioFocus({ route }: Where): StudioFocus {
@@ -47,6 +48,7 @@ export const to = {
       section: place === "design" || place === "build" || place === "chat" ? focus.section : undefined,
       story: place === "ship" ? undefined : focus.story,
       revision: place === "chat" || place === "prd" ? undefined : focus.revision,
+      view: place === "design" ? focus.view ?? "edit" : undefined,
     }),
   orgPlace: (org: OrgId, place: "agents" | "billing" | "team") => href(`/:org/${place}` as "/:org/billing", { org }),
   account: () => href("/account/:section?"),
