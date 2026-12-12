@@ -1443,6 +1443,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const savedAccount = openDatabase(dbPathFor(env.dir, { kind: "person", person: owner }))
       savedAccount.run("update machine set state = json_remove(state, '$.reminder.failed') where area = 'billing'")
       savedAccount.close()
+      try env.stack.cells.crash({ kind: "person", person: owner })
       try same((try account()).plan, "P20")
       try expectStatus(try env.apiTool("projects_create", session, { ...at, origin: "Prompted", name: "Shopfront", prompt: "A shop front" }), 200, "domains projects_create")
       const projRef: CellRef = { kind: "project", org, project }
@@ -1467,6 +1468,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const savedDomain = openDatabase(dbPathFor(env.dir, { kind: "platform" }))
       savedDomain.run("update machine set state = json_remove(state, '$.token', '$.tries', '$.attentionSince', '$.lastTried') where area = 'hosting__domains' and key = 'www.mine.example'")
       savedDomain.close()
+      try env.stack.cells.crash({ kind: "platform" })
       const recheck = try domainOf(at)
       try same([recheck.domain.standing, recheck.record?.name, recheck.record?.value === connected.record.value], ["SettingUp", "www", false])
       try activate("www.mine.example", recheck.record?.value ?? "")
