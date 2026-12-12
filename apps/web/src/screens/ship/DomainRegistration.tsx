@@ -1,6 +1,6 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { Alert, Badge, Button, Card, CardTitle, Checkbox, Input, Label } from "@repo/ui"
-import { BuyDomainInput, canQuoteDomain, canReserveDomain, type DomainOrderSchema, liveRegistrationLimitCents, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
+import { BuyDomainInput, canQuoteDomain, canReserveDomain, type DomainOrderSchema, liveRegistrationLimitCents, minimumTopUp, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
 import { type AskId, ids, type IdemKey } from "@vc/kit"
 import { Option, Schema } from "effect"
 import { useState } from "react"
@@ -171,7 +171,7 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
   const blocked = offer && !offer.sandbox && offer.registrationCents > liveRegistrationLimitCents
     ? unavailableReason.exceeds_limit
     : offer && !canReserveDomain(wallet, offer.registrationCents, role) ? (
-    wallet.balance < offer.registrationCents ? "Add paid funds to your wallet. Trial credit cannot cover a domain."
+    wallet.balance < offer.registrationCents ? `Add paid funds to your wallet. Trial credit cannot cover a domain. Top up at least ${usd(Math.max(minimumTopUp, offer.registrationCents - wallet.balance))} in Billing.`
       : "The price must fit the available organization and project spending caps."
   ) : undefined
   const query = lookup({ ...project, hostname })
