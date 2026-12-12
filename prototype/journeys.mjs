@@ -585,6 +585,21 @@ const JOURNEYS = [
         await picker.selectOption({ label: screen });
         const action = app.contentFrame().getByRole(role, { name: control }).first();
         await action.waitFor({ timeout: 10000 });
+        if (id === "cash") {
+          at("follow the contributor FAQ to the Projects section");
+          const faq = app.contentFrame().getByRole("link", { name: "project", exact: true });
+          await faq.click();
+          await app.contentFrame().getByRole("heading", { name: "Projects", exact: true }).waitFor({ timeout: 10000 });
+          const home = await (await app.elementHandle()).contentFrame();
+          await home.waitForFunction(() => {
+            const section = document.getElementById("projects")?.getBoundingClientRect();
+            return window.guestLocation.hash === "#projects" && scrollY > 0 && section?.top < innerHeight && section.bottom > 0;
+          }, undefined, { timeout: 4000 });
+          at("go back to the contributor FAQ");
+          await page.goBack();
+          await faq.waitFor({ timeout: 10000 });
+          await action.waitFor({ timeout: 10000 });
+        }
 
         await open("Build");
         const [download] = await Promise.all([
