@@ -500,9 +500,9 @@ it.live(`Work as a team: resume interrupted setup, give the verified founder one
         status: "Active", seq: 2, updatedAt: now, data: { prompt: "Private update" },
       })
       assert.strictEqual((await tool("identity_openSupportView", opening)).status, 409)
-      const fresh = await tool("identity_openSupportView", { ...opening, "idempotency-key": "next-visit" })
-      assert.strictEqual(fresh.status, 200)
-      assert.deepStrictEqual((fresh.body as { value: unknown }).value, {
+      const nextVisit = await tool("identity_openSupportView", { ...opening, "idempotency-key": "next-visit" })
+      assert.strictEqual(nextVisit.status, 200)
+      assert.deepStrictEqual((nextVisit.body as { value: unknown }).value, {
         org: firstOrg, name: "First Studio", builders: 2, plan: "Trial", billCents: 0, suspended: false,
         projects: [{ id: project, name: "Updated app" }],
         activity: [{ id: visits[0]?.id, summary, occurredAt: visits[0]?.occurred_at }],
