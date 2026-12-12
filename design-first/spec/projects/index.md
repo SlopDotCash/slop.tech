@@ -1,0 +1,479 @@
+# Projects
+
+One project's life, from the prompt that starts it to the day its data is
+gone. A project is owned by one person and lives in their own space; the
+parts behind it are never the person's to set up. Times are whole days.
+Why: [PRD, Projects](../product/prd.md#projects).
+
+## Story: Start a project from a prompt
+
+> As a person, I want to start a project by typing what I want and nothing
+> else, so that I am working on my app before I have thought about a
+> repository, a cache or a server.
+
+On screen, a prompt typed on the home page before sign-up is kept through
+sign-up and never asked for again: once the person has signed in, the
+project is made from it and opens with the prompt as its first message.
+
+### A project is absent, provisioning, active, deleted or purged
+
+What a person is to a project is one of three words: its owner, someone who
+can edit it, or someone who can view it
+([Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else)).
+The owner is the person whose own space holds the project; an editor builds,
+renames and duplicates; a viewer only looks. Anyone else is an outsider. The
+sweeper is slop.tech's own and holds no role. A project also knows whether it
+was made from a prompt or as a copy, its name, how many pieces of work run in
+it, whether it was published and serves, and whether deleting its owner's
+account deleted it.
+
+```quint
+import identity as I from "../identity"
+type Phase = Absent | Provisioning | Active | Deleted | Purged
+type Actor = Owner | Editor | Viewer | Outsider | Sweeper
+type Origin = Named | Prompted | Copied
+type Project = { name: str, phase: Phase, provisioned: int, running: int, deployed: bool, serving: bool, daysDeleted: int, byOrganization: bool, keptPrompt: bool, fromPrompt: bool, copied: bool }
+
+pure val initial: Project = {
+  name: "", phase: Absent, provisioned: 0, running: 0, deployed: false, serving: false,
+  daysDeleted: 0, byOrganization: false, keptPrompt: false, fromPrompt: false, copied: false
+}
+
+pure def builds(by: Actor): bool = by == Owner or by == Editor
+
+pure def roleOf(by: Actor): I::Role =
+  if (by == Owner) I::Owner else if (by == Editor) I::Editor else if (by == Viewer) I::Viewer else I::Outsider
+
+pure def lawBuildsIsIdentitys(by: Actor): bool = builds(by) iff I::may(roleOf(by), I::Build)
+```
+
+### A prompt typed before sign-up is kept, and the person's first project can be made from it with nothing else asked
+
+```quint
+pure def canKeepPrompt(p: Project, by: Actor): bool = by == Outsider and p.phase == Absent
+pure def keepPrompt(p: Project, by: Actor): Project = { ...p, keptPrompt: true }
+
+pure def sometimesMadeFromKeptPrompt(p: Project): bool = p.phase == Active and p.keptPrompt
+
+pure val eval_witness_sometimesMadeFromKeptPrompt =
+  (("keepPrompt", Outsider), ("create", Prompted, "Recipes", Owner),
+   ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner))
+```
+
+### A person creates a project in their own space from a name or a prompt, and nothing else is asked
+
+The person who creates it is its owner. The project takes the name it is
+made with, which may be empty until it is renamed, and remembers whether it
+was made from a prompt. A copy is made the same way by duplicating a
+project.
+
+```quint
+pure val nameValues = Set("", "Recipes")
+
+pure def canCreate(p: Project, origin: Origin, name: str, by: Actor): bool = by == Owner and p.phase == Absent
+pure def create(p: Project, origin: Origin, name: str, by: Actor): Project =
+  { ...p, phase: Provisioning, fromPrompt: origin == Prompted, copied: origin == Copied, name: name }
+```
+
+### The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there
+
+The repository comes first, so it is there before anything that needs it.
+
+On screen, while a project is provisioning, its card on the projects page and
+the header of its chat read "Setting up · N of 4", N being the parts set up
+so far. A project made from a prompt shows the prompt as its first message,
+and the thread that prompt starts waits, queued, until the project is
+active. The composer takes messages meanwhile, and each waits, queued, in the
+same way, since no work starts before the project is active.
+
+```quint
+pure val partsNeeded = 4
+
+pure def hasRepository(p: Project): bool = p.provisioned >= 1
+pure def whole(p: Project): bool = p.provisioned == partsNeeded
+
+pure def canProvision(p: Project): bool = p.phase == Provisioning
+pure def provision(p: Project): Project =
+  val made = p.provisioned + 1
+  { ...p, provisioned: made, phase: if (made >= partsNeeded) Active else Provisioning }
+```
+
+### Provisioning never waits on the member
+
+No provisioning step has a sender or takes an answer: once created, a
+project becomes active on its own, and nothing else can become of it on the
+way. Provisioning, the end of a piece of work and the passing of days are
+the platform's own and have no sender.
+
+```quint
+pure def leadsToActive(p: Project, later: Project): bool = p.phase == Provisioning implies later.phase == Active
+
+pure val fair_provision = "weak"
+
+pure def stepProvisioningEndsActive(before: Project, after: Project): bool =
+  before.phase == Provisioning implies (after.phase == Provisioning or after.phase == Active)
+```
+
+### A project still provisioning has a part yet to set up, an active or deleted one has had all four set up, and an absent one has none
+
+The count is of parts that have been set up for the project, not of
+containers and previews alive now.
+
+```quint
+pure def alwaysPartsFollowPhase(p: Project): bool =
+  0 <= p.provisioned and p.provisioned <= partsNeeded and
+  (p.phase == Provisioning implies p.provisioned < partsNeeded) and
+  ((p.phase == Active or p.phase == Deleted) implies whole(p)) and
+  (p.phase == Absent implies p.provisioned == 0)
+```
+
+### Only the owner or an editor starts work, and only in an active project
+
+```quint
+pure def canStartWork(p: Project, by: Actor): bool = builds(by) and p.phase == Active
+pure def startWork(p: Project, by: Actor): Project = { ...p, running: p.running + 1 }
+
+pure def canFinishWork(p: Project): bool = p.running > 0
+pure def finishWork(p: Project): Project = { ...p, running: p.running - 1 }
+
+pure def alwaysOnlyActiveRuns(p: Project): bool = p.running >= 0 and (p.phase != Active implies p.running == 0)
+```
+
+### A project made from a prompt keeps the prompt as its first message
+
+From the moment a project is made from a prompt, while it is still being set
+up, that prompt is the first message of its conversation, and it stays the
+first message for the project's life. A project made from a name, or as a
+copy, has no such message.
+
+```quint
+pure def alwaysOnlyAProjectMadeFromAPromptHasIt(p: Project): bool =
+  (p.fromPrompt implies p.phase != Absent) and not(p.fromPrompt and p.copied)
+
+pure def stepThePromptStaysTheFirstMessage(before: Project, after: Project): bool =
+  before.fromPrompt implies after.fromPrompt
+
+pure def sometimesSettingUpFromThePrompt(p: Project): bool = p.fromPrompt and p.phase == Provisioning
+
+pure val eval_witness_sometimesSettingUpFromThePrompt = ("create", Prompted, "Recipes", Owner)
+```
+
+### The owner or an editor renames an active project, and its addresses and history stay as they were
+
+A rename changes the project's name and nothing else, and once the project
+is made nothing but a rename changes it. On screen this is Rename in a
+card's menu and in the project name menu, which a viewer does not see.
+
+```quint
+pure val newNameValues = Set("Recipes", "Recipe box")
+
+pure def canRename(p: Project, newName: str, by: Actor): bool = builds(by) and p.phase == Active and newName != ""
+pure def rename(p: Project, newName: str, by: Actor): Project = { ...p, name: newName }
+
+pure def stepRenameChangesOnlyTheName(before: Project, via: str, after: Project): bool =
+  (via == "rename" implies after == { ...before, name: after.name }) and
+  (after.name != before.name implies (via == "rename" or via == "create"))
+
+pure def sometimesRenamed(p: Project): bool = p.phase == Active and p.name != ""
+
+pure val eval_witness_sometimesRenamed =
+  (("create", Named, "Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
+   ("provision", Owner), ("rename", "Recipe box", Editor))
+```
+
+### Only an active project that has been published serves its app
+
+Publishing is [Hosting](../hosting/index.md)'s; once the app is published the
+project serves it while it is active.
+
+```quint
+pure def canDeploy(p: Project, by: Actor): bool = by == Owner and p.phase == Active
+pure def deploy(p: Project, by: Actor): Project = { ...p, deployed: true, serving: true }
+
+pure def alwaysOnlyActiveServes(p: Project): bool = p.serving iff (p.phase == Active and p.deployed)
+
+pure def alwaysDeployedOnlyOnceActive(p: Project): bool =
+  (p.phase == Absent or p.phase == Provisioning) implies not(p.deployed)
+```
+
+### A project created from a name or a prompt alone can be at work
+
+```quint
+pure def sometimesAtWork(p: Project): bool = p.phase == Active and p.running > 0
+```
+
+## Story: Keep my work mine
+
+> As a person, I want my projects to be mine alone, copies I make to be mine,
+> and only me to delete or restore them, so that nothing I make is lost or
+> taken by someone I shared it with.
+
+On screen, a card's menu and the project name menu offer Rename, Duplicate
+and Delete; a person who can edit sees Rename and Duplicate, and a person
+who can only view has no menu. Delete asks once and says what will stop. The
+owner restores a deleted project from Deleted on the projects page, which
+lists only their own.
+
+### The owner or an editor duplicates an active project, which leaves the original as it was
+
+The copy is a new project in the duplicating person's own space, owned by
+them, named "Copy of" and the name. It starts from the design and stories as
+they are now ([Design](../design/index.md#story-start-a-copy-of-a-design)),
+with no earlier versions, no sharing, no app and no domain. Duplicating
+changes nothing in the original.
+
+```quint
+pure def canDuplicate(p: Project, by: Actor): bool = builds(by) and p.phase == Active
+pure def duplicate(p: Project, by: Actor): Project = p
+
+pure def stepDuplicatingLeavesTheOriginal(before: Project, via: str, after: Project): bool =
+  via == "duplicate" implies after == before
+
+pure def sometimesACopy(p: Project): bool = p.phase == Active and p.copied and not(p.deployed)
+
+pure val eval_witness_sometimesACopy =
+  (("create", Copied, "Copy of Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
+   ("provision", Owner))
+```
+
+### Only the owner deletes an active project, which stops everything it runs and takes its app offline at once
+
+Someone who can edit or view cannot delete it. Everything it runs is its
+work. Its links, its preview and its published app stop answering at once,
+and nothing else is lost: its design, stories, versions, conversation,
+sharing, app and addresses are kept.
+
+```quint
+pure def canRemove(p: Project, by: Actor): bool = by == Owner and p.phase == Active
+pure def remove(p: Project, by: Actor): Project =
+  { ...p, phase: Deleted, running: 0, serving: false, daysDeleted: 0, byOrganization: false }
+
+pure def stepDeletingStopsEverything(before: Project, after: Project): bool =
+  (before.phase == Active and after.phase == Deleted) implies
+    (after.running == 0 and not(after.serving) and whole(after) and after.deployed == before.deployed and
+     after.daysDeleted == 0)
+```
+
+### Deleting the owner's account deletes each of their projects at once, and each is kept 30 days as any deleted project is
+
+A project still provisioning becomes active first, since provisioning never
+waits. The project remembers that deleting the account deleted it.
+
+```quint
+pure def canRemoveWithOrganization(p: Project, by: Actor): bool = by == Owner and p.phase == Active
+pure def removeWithOrganization(p: Project, by: Actor): Project = { ...remove(p, by), byOrganization: true }
+
+pure val eval_witness_canRemoveWithOrganization =
+  (("create", Named, "Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
+   ("removeWithOrganization", Owner))
+```
+
+### A deleted project is kept whole for 30 days, unchanged until the purge
+
+Only the purge ever takes a part away.
+
+```quint
+pure val retentionDays = 30
+pure val daysValues = Set(1, 10, 30)
+
+pure def atMost(a: int, b: int): int = if (a < b) a else b
+
+pure def canElapse(p: Project, days: int): bool = days > 0 and p.phase == Deleted
+pure def elapse(p: Project, days: int): Project =
+  { ...p, daysDeleted: atMost(p.daysDeleted + days, retentionDays) }
+
+pure def alwaysDaysWithinRetention(p: Project): bool = 0 <= p.daysDeleted and p.daysDeleted <= retentionDays
+
+pure def stepKeptUntilPurged(before: Project, after: Project): bool =
+  (after.provisioned < before.provisioned implies after.phase == Purged) and
+  ((before.phase == Deleted and after.phase != Purged) implies
+    (after.provisioned == before.provisioned and after.deployed == before.deployed))
+```
+
+### Only the owner restores a deleted project within 30 days, and it comes back whole
+
+Whole is every part set up and the app as it was: a published app serves
+again at once, at the same addresses. Restoring starts nothing. A project
+that deleting the account deleted does not come back.
+
+```quint
+pure def canRestore(p: Project, by: Actor): bool =
+  by == Owner and p.phase == Deleted and p.daysDeleted < retentionDays and not(p.byOrganization)
+pure def restore(p: Project, by: Actor): Project = { ...p, phase: Active, serving: p.deployed, byOrganization: false }
+
+pure def stepRestoredWhole(before: Project, after: Project): bool =
+  (before.phase == Deleted and after.phase == Active) implies
+    (before.daysDeleted < retentionDays and whole(after) and after.deployed == before.deployed and
+     after.serving == before.deployed and after.running == 0 and not(after.byOrganization))
+```
+
+### Only the owner's restore brings a deleted project back
+
+```quint
+pure def stepOnlyTheOwnerBringsItBack(before: Project, via: str, after: Project): bool =
+  (before.phase == Deleted and after.phase == Active) implies via == "restore"
+```
+
+### After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever
+
+The purge forgets the project's model calls
+([Models](../models/index.md#a-deleted-projects-calls-are-forgotten)), lets
+its app's name go ([Hosting](../hosting/names.md#a-purged-projects-name-is-released))
+and its app's two addresses stop for good, and disconnects its domain
+([Domains](../hosting/domains.md#disconnecting-a-domain-stops-the-app-answering-on-it-and-the-domain-is-gone-once-the-platform-has-let-it-go)),
+which the person can then connect to another of their apps. Its build
+helpers' logs are erased within a day. A domain bought for it stays the
+person's.
+
+```quint
+pure def canPurge(p: Project, by: Actor): bool =
+  by == Sweeper and p.phase == Deleted and p.daysDeleted >= retentionDays
+pure def purge(p: Project, by: Actor): Project =
+  { ...p, phase: Purged, provisioned: 0, deployed: false, serving: false }
+
+pure def alwaysPurgedAfterRetention(p: Project): bool =
+  p.phase == Purged implies (p.daysDeleted >= retentionDays and p.provisioned == 0 and not(p.deployed))
+
+pure def stepPurgedIsForEver(before: Project, after: Project): bool = before.phase == Purged implies after == before
+
+pure def leadsToPurged(p: Project, later: Project): bool =
+  (p.phase == Deleted and p.daysDeleted >= retentionDays) implies later.phase == Purged
+
+pure val fair_purge = "weak"
+```
+
+### A deleted project can come back with its app, and one left alone is purged
+
+```quint
+pure def sometimesRestored(p: Project): bool = p.phase == Active and p.daysDeleted > 0 and p.serving
+
+pure def sometimesPurged(p: Project): bool = p.phase == Purged
+
+pure val eval_witness_sometimesRestored =
+  (("create", Prompted, "Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
+   ("deploy", Owner), ("remove", Owner), ("elapse", 10, Sweeper), ("restore", Owner))
+
+pure val eval_witness_sometimesPurged =
+  (("create", Named, "Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
+   ("remove", Owner), ("elapse", 30, Sweeper), ("purge", Sweeper))
+```
+
+## Story: Wire and tool bindings for projects
+
+> As the control plane, I want projects' cross-area wires and external tools
+> declared beside its machine, so that creation, copying, deletion,
+> restoration and the purge coordinate cleanly across every area.
+
+### Projects declares its cross-area wires and external tools
+
+```quint
+import wire as W from "../kinds/wire"
+import tool as T from "../kinds/tool"
+
+pure val emitProjectsStopContainers: W::Wire = {
+  name: "projectsStopContainers", side: W::Emit, from: "projects",
+  after: Set("remove", "removeWithOrganization", "restore"),
+  to: "containers", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsStopPool: W::Wire = {
+  name: "projectsStopPool", side: W::Emit, from: "projects",
+  after: Set("remove", "removeWithOrganization", "restore"),
+  to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsStopChecks: W::Wire = {
+  name: "projectsStopChecks", side: W::Emit, from: "projects",
+  after: Set("remove", "removeWithOrganization"),
+  to: "checks", does: "stopWithItsWork", as: "", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsWithdrawHosting: W::Wire = {
+  name: "projectsWithdrawHosting", side: W::Emit, from: "projects",
+  after: Set("remove", "removeWithOrganization"),
+  to: "hosting", does: "withdraw", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsStopBuilds: W::Wire = {
+  name: "projectsStopBuilds", side: W::Emit, from: "projects",
+  after: Set("remove", "removeWithOrganization"), to: "builds",
+  does: "withdraw", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsForgetHosting: W::Wire = {
+  name: "projectsForgetHosting", side: W::Emit, from: "projects",
+  after: Set("purge"),
+  to: "hosting", does: "forget", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsBringBackHosting: W::Wire = {
+  name: "projectsBringBackHosting", side: W::Emit, from: "projects",
+  after: Set("restore"),
+  to: "hosting", does: "bringBack", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsCopyProjects: W::Wire = {
+  name: "projectsCopyProjects", side: W::Emit, from: "projects",
+  after: Set("duplicate"), to: "projects",
+  does: "create", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val acceptProjectsCopyProjects: W::Wire = {
+  name: "projectsCopyProjects", side: W::Accept, from: "projects",
+  after: Set("duplicate"), to: "projects",
+  does: "create", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsDuplicateDesign: W::Wire = {
+  name: "projectsDuplicateDesign", side: W::Emit, from: "projects",
+  after: Set("duplicate"), to: "design",
+  does: "seedFrom", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsPromptChat: W::Wire = {
+  name: "projectsPromptChat", side: W::Emit, from: "projects",
+  after: Set("create"), to: "chat",
+  does: "prompt", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsPurgeModels: W::Wire = {
+  name: "projectsPurgeModels", side: W::Emit, from: "projects",
+  after: Set("purge"), to: "models",
+  does: "forget", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsReleaseNames: W::Wire = {
+  name: "projectsReleaseNames", side: W::Emit, from: "projects",
+  after: Set("purge"), to: "hosting__names",
+  does: "release", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsReleaseDomains: W::Wire = {
+  name: "projectsReleaseDomains", side: W::Emit, from: "projects",
+  after: Set("purge"), to: "hosting__domains",
+  does: "disconnect", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+
+pure val acceptHostingPromoteProjects: W::Wire = {
+  name: "hostingPromoteProjects", side: W::Accept, from: "hosting",
+  after: Set("publish"), to: "projects",
+  does: "deploy", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+
+pure val toolReadProject: T::Tool = {
+  name: "readProject", fullName: "projects_readProject", does: T::Reads, as: Set(),
+  needs: "Nothing", surfaces: Set(T::Web, T::Run), machine: reflected
+}
+pure val toolCreateProject: T::Tool = {
+  name: "create", fullName: "projects_create", does: T::Sends("create"),
+  as: Set("Owner"), needs: "Build",
+  surfaces: Set(T::Web, T::Run), machine: reflected
+}
+pure val toolRenameProject: T::Tool = {
+  name: "rename", fullName: "projects_rename", does: T::Sends("rename"),
+  as: Set("Owner", "Editor"), needs: "Build",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolDuplicateProject: T::Tool = {
+  name: "duplicate", fullName: "projects_duplicate", does: T::Sends("duplicate"),
+  as: Set("Owner", "Editor"), needs: "Build",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolRemoveProject: T::Tool = {
+  name: "remove", fullName: "projects_remove", does: T::Sends("remove"),
+  as: Set("Owner"), needs: "DeleteProject",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolRestoreProject: T::Tool = {
+  name: "restore", fullName: "projects_restore", does: T::Sends("restore"),
+  as: Set("Owner"), needs: "DeleteProject",
+  surfaces: Set(T::Web), machine: reflected
+}
+```

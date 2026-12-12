@@ -1,0 +1,139 @@
+// spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"
+import { type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
+import { Schemas as BuildSchemas, toolCreate, toolDismiss, toolReadBuild, toolStop, toolUpdate } from "../gen/builds.effect.vibe"
+import { Schemas as HostingSchemas, toolGoBack, toolPublish, toolReadHosting, toolRepublish, toolStopPublishing } from "../gen/hosting.effect.vibe"
+import { Schemas as DomainSchemas, toolReadDomain } from "../gen/hosting__domains.effect.vibe"
+import { cardSaid, primaryOf } from "../gen/web.effect.vibe"
+import { read } from "./lists.vibe"
+import { asked, Refused, subscribeInvalidation } from "./transport.vibe"
+
+const BuildShape = Schema.Struct({ builds: BuildSchemas.Builds, outOfDate: Schema.Boolean })
+
+const HostingShape = Schema.Struct({
+  app: HostingSchemas.App,
+  takenDown: Schema.Struct({ preview: Schema.String, published: Schema.String }),
+})
+
+const RefusalShape = Schema.Literals(["Free", "Malformed", "Reserved", "Taken", "LooksLikeABrand"])
+
+schema Addresses {
+  readonly published: string
+  readonly preview: string
+}
+
+const NameShape = Schema.Struct({
+  name: Schema.String,
+  addresses: Schema.optionalKey(Addresses),
+  refusal: Schema.optionalKey(RefusalShape),
+  suggestion: Schema.optionalKey(Schema.String),
+})
+
+schema ClaimShape {
+  readonly named: boolean
+  readonly refusal: RefusalShape
+  readonly suggestion: string
+}
+
+export type BuildView = typeof BuildShape.Type
+export type HostingView = typeof HostingShape.Type
+export type NameView = typeof NameShape.Type
+export type Refusal = typeof RefusalShape.Type
+
+export interface CardView {
+  readonly build: BuildView
+  readonly hosting: HostingView
+}
+
+const DomainShape = Schema.Struct({ domain: DomainSchemas.Domain })
+
+export interface AppView extends CardView {
+  readonly name: NameView
+  readonly domain: typeof DomainSchemas.Domain.Type
+}
+
+export error NameRefused { refusal: Refusal; suggestion: string }
+
+export const watched = (org: OrgId, project: ProjectId, area: string, key: string) =>
+  Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "project", org, project }, area, key as InstanceKey))))
+
+export const invalidations = (areas: ReadonlyArray<string>) =>
+  Stream.callback<void>((queue) => effect {
+    const off = subscribeInvalidation((changed) => {
+      if (areas.includes(changed)) Queue.offerUnsafe(queue, undefined)
+    })
+    try Effect.addFinalizer(() => sync(off))
+  })
+
+const changes = (org: OrgId, project: ProjectId) =>
+  Stream.mergeAll([
+    watched(org, project, "builds", "builds") |> Stream.map(%, () => undefined),
+    watched(org, project, "hosting", "") |> Stream.map(%, () => undefined),
+    watched(org, project, "design", "design") |> Stream.map(%, () => undefined),
+    invalidations(["builds", "hosting"]),
+  ], { concurrency: "unbounded" })
+
+const buildNow = (org: OrgId, project: ProjectId) => read(toolReadBuild.instance.fullName, { org, project }, BuildShape)
+
+const hostingNow = (org: OrgId, project: ProjectId) => read(toolReadHosting.instance.fullName, { org, project }, HostingShape)
+
+effect function appNow(org: OrgId, project: ProjectId) {
+  const [build, hosting, name, held] = try Effect.all([buildNow(org, project), hostingNow(org, project), read("hosting_checkName", { org, project }, NameShape), read(toolReadDomain.instance.fullName, { org, project }, DomainShape)], { concurrency: 4 })
+  return { build, hosting, name, domain: held.domain } satisfies AppView
+}
+
+effect function cardNow(org: OrgId, project: ProjectId) {
+  const [build, hosting] = try Effect.all([buildNow(org, project), hostingNow(org, project)], { concurrency: 2 })
+  return { build, hosting } satisfies CardView
+}
+
+export const primaryNow = (view: CardView) => primaryOf(view.build.builds, view.build.outOfDate, view.hosting.app)
+
+export const cardSaidNow = (view: CardView) => cardSaid(view.build.builds, view.build.outOfDate, view.hosting.app)
+
+export const latest = <E, R>(triggers: Stream.Stream<void, E, R>) => Stream.concat(Stream.make(undefined), triggers) |> Stream.buffer(%, { capacity: 1, strategy: "sliding" })
+
+export const appViewOf = (org: OrgId, project: ProjectId) => latest(changes(org, project)) |> Stream.mapEffect(%, () => appNow(org, project))
+
+export const cardViewOf = (org: OrgId, project: ProjectId) => latest(invalidations(["builds", "hosting"])) |> Stream.mapEffect(%, () => cardNow(org, project))
+
+effect function claimed(org: OrgId, project: ProjectId, fullName: string, name: string) {
+  const reply = try asked(fullName, { org, project, name })
+  const claim = try Effect.mapError(Schema.decodeUnknownEffect(ClaimShape)(reply.value), () => new Refused({ reason: "That address could not be checked. Try again." }))
+  if (!claim.named) throw new NameRefused({ refusal: claim.refusal, suggestion: claim.suggestion })
+}
+
+effect function named(org: OrgId, project: ProjectId, name: string) {
+  const seen = try Effect.mapError(
+    Stream.concat(Stream.make(undefined), watched(org, project, "builds", "builds"))
+      |> Stream.mapEffect(%, () => buildNow(org, project))
+      |> Stream.filter(%, (build) => build.builds.app === name)
+      |> Stream.runHead(%)
+      |> Effect.timeout(%, Duration.seconds(30)),
+    () => new Refused({ reason: "The address is yours, but the build did not start. Try again." }),
+  )
+  if (Option.isNone(seen)) throw new Refused({ reason: "The address is yours, but the build did not start. Try again." })
+}
+
+export effect function createApp(org: OrgId, project: ProjectId, name: string, held: string) {
+  try claimed(org, project, held === "" || held === name ? "hosting_claimName" : "hosting_renameApp", name)
+  try named(org, project, name)
+  try asked(toolCreate.instance.fullName, { org, project })
+}
+
+export effect function updateApp(org: OrgId, project: ProjectId, name: string) {
+  if (name !== "") try claimed(org, project, "hosting_claimName", name)
+  try asked(toolUpdate.instance.fullName, { org, project })
+}
+
+export effect function renameApp(org: OrgId, project: ProjectId, name: string) {
+  try claimed(org, project, "hosting_renameApp", name)
+}
+
+const sent = (fullName: string) => (org: OrgId, project: ProjectId) => Effect.asVoid(asked(fullName, { org, project }))
+
+export const stopBuild = sent(toolStop.instance.fullName)
+export const dismissBuild = sent(toolDismiss.instance.fullName)
+export const publishApp = sent(toolPublish.instance.fullName)
+export const goBack = sent(toolGoBack.instance.fullName)
+export const stopPublishing = sent(toolStopPublishing.instance.fullName)
+export const republish = sent(toolRepublish.instance.fullName)

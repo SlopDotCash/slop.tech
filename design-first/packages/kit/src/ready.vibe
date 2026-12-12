@@ -1,0 +1,18 @@
+import { BoatRefused, stateOf } from "./boat.ts"
+import type { BoatAt } from "./boat.ts"
+
+const firstLookMs = 25
+const longestLookMs = 2000
+const readyWithinMs = 60_000
+
+export effect function readied(boat: BoatAt, sandbox: string): string!BoatRefused {
+  let waited = 0
+  let pause = firstLookMs
+  while (true) {
+    const state = try Effect.tryPromise({ try: () => stateOf(boat, sandbox), catch: (cause) => cause instanceof BoatRefused ? cause : new BoatRefused(String(cause), true) })
+    if (state !== "provisioning" || waited >= readyWithinMs) return state
+    try sleep(`${pause} millis`)
+    waited += pause
+    pause = Math.min(longestLookMs, pause * 2)
+  }
+}

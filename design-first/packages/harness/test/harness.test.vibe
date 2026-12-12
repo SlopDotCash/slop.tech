@@ -1,0 +1,228 @@
+// spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"
+import { assert, it } from "@effect/vitest"
+import { Transport, accept, bindTools, defineArea, emit, host, ids, remoteMachine } from "@vc/kit"
+import type { CellRef, GenMachine, InstanceKey, OrgId, ProjectId, WireInstance } from "@vc/kit"
+import { startTwins } from "@vc/twins"
+import { inCells } from "../src/index.ts"
+import { memberOf } from "./session.auth.vibe"
+
+const story = `spec/delivery/index.md, "Story: A message between cells is applied once"`
+const kept = `spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"`
+const committed = `spec/delivery/index.md, "A step commits with its outbox row"`
+const appliedOnce = `spec/delivery/index.md, "A message is applied only if the inbox has not seen it, and is always acknowledged"`
+
+schema Bump { type: "Bump" }
+schema Heard { type: "Heard" }
+schema CounterState { count: number }
+schema EchoState { heard: number }
+schema Bumped { project: string }
+schema Addressed { org: string; key: string }
+
+const applyCounter = (current: CounterState, _event: Bump) =>
+  current.count >= 1 ? Effect.fail({ kind: "Rejected" as const }) : Effect.succeed({ count: current.count + 1 })
+
+const counter: GenMachine<CounterState, Bump, unknown, CounterState> = {
+  module: "probe__counter",
+  initial: { count: 0 },
+  apply: applyCounter,
+  decodeEvent: Schema.decodeUnknownEffect(Bump),
+  decodeState: Schema.decodeUnknownEffect(CounterState),
+}
+
+const echo: GenMachine<EchoState, Heard, unknown, EchoState> = {
+  module: "probe__echo",
+  initial: { heard: 0 },
+  apply: (current) => Effect.succeed({ heard: current.heard + 1 }),
+  decodeEvent: Schema.decodeUnknownEffect(Heard),
+  decodeState: Schema.decodeUnknownEffect(EchoState),
+}
+
+export service Chime {
+  ring(key: InstanceKey): void!!
+}
+
+const chimed: InstanceKey[] = []
+
+const wire = { name: "counterToEcho", from: "probe__counter", after: ["Bump"], to: "probe__echo", does: "Heard", as: "platform", onRefused: "Alert" as const }
+const self = Effect.succeed("platform" as unknown)
+
+const probe = defineArea({
+  name: "probe",
+  hosts: [
+    host(counter, { cell: "org", self, reads: () => "Build" }),
+    host(echo, {
+      cell: "project",
+      self,
+      reads: () => "Build",
+      jobs: [{ name: "chime", when: () => true, perform: (key: InstanceKey) => effect {
+        try (try Chime).ring(key)
+        return []
+      } }],
+    }),
+  ],
+  tools: bindTools(
+    { bump: { name: "bump", fullName: "probe_bump", does: { tag: "Sends", value: "Bump" }, as: ["Editor"], needs: "Build", surfaces: ["Run"] } },
+    { bump: Addressed },
+    { bump: { at: (input) => ({ cell: { kind: "org", org: input.org as OrgId }, key: input.key as InstanceKey }), run: (_acting, input, send) => send(input.key as InstanceKey, { type: "Bump" }, "person") } },
+  ),
+  emits: [
+    emit({ ...wire, side: "Emit" } satisfies WireInstance & { readonly side: "Emit" }, (_accepted, _before, _detail, key) => ({ project: key as string }), (msg, from) => ({
+      cell: { kind: "project", org: (from as Extract<CellRef, { kind: "org" }>).org, project: msg.project as ProjectId },
+      key: "echo" as InstanceKey,
+    })),
+  ],
+  accepts: [accept({ ...wire, side: "Accept" } satisfies WireInstance & { readonly side: "Accept" }, Bumped, () => ({ event: { type: "Heard" as const }, detail: undefined }), () => self)],
+  listens: [],
+  webhooks: [],
+  secrets: [],
+  providers: () => Layer.succeed(Chime, { ring: (key) => sync(() => { chimed.push(key) }) }),
+})
+
+export service Counter {
+  readonly changes: Stream.Stream<CounterState>
+  get(): CounterState!!
+  send(event: Bump): CounterState!unknown
+  receive(input: unknown): CounterState!unknown
+}
+
+effect function check(condition: boolean, message: string) {
+  try Effect.try(() => assert.isTrue(condition, message))
+}
+
+effect function same(actual: unknown, expected: unknown) {
+  try Effect.try(() => assert.deepStrictEqual(actual, expected))
+}
+
+effect function heard(cells: Effect.Success<ReturnType<typeof inCells>>, ref: CellRef) {
+  const runtime = try cells.at(ref)
+  const viewer = memberOf((ref as Extract<CellRef, { kind: "project" }>).org)
+  const frames = try (runtime.watch("probe__echo", "echo" as InstanceKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%))
+  return (frames[0]?.state as EchoState | undefined)?.heard ?? 0
+}
+
+it.live(`A message between cells is applied once: a page's machine round-trips an accepted event and a refused one through the cells, the wire the accepted event emits is heard once in another cell, and the job it starts there runs once with its area's providers (${story}; ${committed}; ${appliedOnce})`, () => effect {
+  provide startTwins(["clock"]) {
+    const cells = try inCells([probe])
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const machine = remoteMachine({
+      tag: Counter,
+      cell: { kind: "org", org },
+      area: "probe__counter",
+      key: project as unknown as InstanceKey,
+      decodeState: Schema.decodeUnknownEffect(CounterState),
+      apply: applyCounter,
+      toolFor: () => "probe_bump",
+    })
+    const transport = Layer.succeed(Transport, cells.transport(memberOf(org)))
+    provide Layer.provide(machine, transport) {
+      const counted = try Counter
+      try same(try counted.get(), { count: 0 })
+      try same(try counted.send({ type: "Bump" }), { count: 1 })
+      try same(try counted.get(), { count: 1 })
+      try same(try heard(cells, { kind: "project", org, project }), 1)
+      try same(chimed.filter((key) => key === "echo").length, 1)
+      const refused = counted.send({ type: "Bump" }) |> Effect.map(%, () => "accepted") catch (error) => error
+      try same(refused, { kind: "Rejected" })
+      try same(try counted.get(), { count: 1 })
+    }
+  }
+})
+
+it.live(`Nothing is lost and nothing is taken twice: a manual network holds messages until delivered, repeats them, and a crash on either side loses none and applies none twice (${kept}; ${story})`, () => effect {
+  provide startTwins(["clock"]) {
+    const cells = try inCells([probe], { schedule: "manual" })
+    const org = ids.make("OrgId")
+    const first = ids.make("ProjectId")
+    const second = ids.make("ProjectId")
+    const sender: CellRef = { kind: "org", org }
+    const toFirst: CellRef = { kind: "project", org, project: first }
+    const toSecond: CellRef = { kind: "project", org, project: second }
+    const transport = cells.transport(memberOf(org))
+
+    try transport.tool("probe_bump", { org, key: first }, ids.make("Idem") as never)
+    try same(cells.inFlight().length, 1)
+    try heard(cells, toFirst)
+    try cells.crash(toFirst)
+    try cells.repeat(0)
+    try same(cells.inFlight().length, 2)
+    try cells.deliver(0)
+    try same(try heard(cells, toFirst), 1)
+    try cells.deliver(0)
+    try same(try heard(cells, toFirst), 1)
+    try same(cells.inFlight().length, 0)
+    try cells.advance(60 * 60_000)
+    try same(cells.inFlight().length, 0)
+
+    try transport.tool("probe_bump", { org, key: second }, ids.make("Idem") as never)
+    try same(cells.inFlight().length, 1)
+    try cells.crash(sender)
+    try cells.deliver(0)
+    try same(try heard(cells, toSecond), 1)
+    try cells.advance(60 * 60_000)
+    try same(cells.inFlight().length, 1)
+    try cells.deliver(0)
+    try same(try heard(cells, toSecond), 1)
+    try cells.advance(60 * 60_000)
+    try check(cells.inFlight().length === 0, "the sender kept a row the receiver acknowledged")
+  }
+})
+
+it.live(`Nothing is lost and nothing is taken twice: eager settle() fails loudly if pending outbox work does not converge within maxSettleRounds (${kept}; ${story})`, () => effect {
+  const pingMachine: GenMachine<CounterState, Bump, unknown, CounterState> = {
+    module: "spin__ping",
+    initial: { count: 0 },
+    apply: (current) => Effect.succeed({ count: current.count + 1 }),
+    decodeEvent: Schema.decodeUnknownEffect(Bump),
+    decodeState: Schema.decodeUnknownEffect(CounterState),
+  }
+  const pongMachine: GenMachine<EchoState, Heard, unknown, EchoState> = {
+    module: "spin__pong",
+    initial: { heard: 0 },
+    apply: (current) => Effect.succeed({ heard: current.heard + 1 }),
+    decodeEvent: Schema.decodeUnknownEffect(Heard),
+    decodeState: Schema.decodeUnknownEffect(EchoState),
+  }
+  const pingToPong = { name: "pingToPong", from: "spin__ping", after: ["Bump"], to: "spin__pong", does: "Heard", as: "platform", onRefused: "Alert" as const }
+  const pongToPing = { name: "pongToPing", from: "spin__pong", after: ["Heard"], to: "spin__ping", does: "Bump", as: "platform", onRefused: "Alert" as const }
+  const spinner = defineArea({
+    name: "spin",
+    hosts: [
+      host(pingMachine, { cell: "org", self, reads: () => "Build" }),
+      host(pongMachine, { cell: "project", self, reads: () => "Build" }),
+    ],
+    tools: bindTools(
+      { kick: { name: "kick", fullName: "spin_kick", does: { tag: "Sends", value: "Bump" }, as: ["Editor"], needs: "Build", surfaces: ["Run"] } },
+      { kick: Addressed },
+      { kick: { at: (input) => ({ cell: { kind: "org", org: input.org as OrgId }, key: input.key as InstanceKey }), run: (_acting, input, send) => send(input.key as InstanceKey, { type: "Bump" }, "person") } },
+    ),
+    emits: [
+      emit({ ...pingToPong, side: "Emit" } satisfies WireInstance & { readonly side: "Emit" }, (_accepted, _before, _detail, key) => ({ project: key as string }), (msg, from) => ({
+        cell: { kind: "project", org: (from as Extract<CellRef, { kind: "org" }>).org, project: msg.project as ProjectId },
+        key: msg.project as InstanceKey,
+      })),
+      emit({ ...pongToPing, side: "Emit" } satisfies WireInstance & { readonly side: "Emit" }, (_accepted, _before, _detail, key) => ({ project: key as string }), (msg, from) => ({
+        cell: { kind: "org", org: (from as Extract<CellRef, { kind: "project" }>).org },
+        key: msg.project as InstanceKey,
+      })),
+    ],
+    accepts: [
+      accept({ ...pingToPong, side: "Accept" } satisfies WireInstance & { readonly side: "Accept" }, Bumped, () => ({ event: { type: "Heard" as const }, detail: undefined }), () => self),
+      accept({ ...pongToPing, side: "Accept" } satisfies WireInstance & { readonly side: "Accept" }, Bumped, () => ({ event: { type: "Bump" as const }, detail: undefined }), () => self),
+    ],
+    listens: [],
+    webhooks: [],
+    secrets: [],
+    providers: () => Layer.empty,
+  })
+  provide startTwins(["clock"]) {
+    const cells = try inCells([spinner], { maxSettleRounds: 5 })
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const transport = cells.transport(memberOf(org))
+    const exit = try Effect.exit(transport.tool("spin_kick", { org, key: project }, ids.make("Idem") as never))
+    try check(exit._tag === "Failure", "infinite wire loop must fail settle() instead of silently succeeding")
+    const defect = exit._tag === "Failure" ? String(exit.cause) : ""
+    try check(defect.includes("did not converge after 5 rounds"), `expected convergence error, got: ${defect}`)
+  }
+})

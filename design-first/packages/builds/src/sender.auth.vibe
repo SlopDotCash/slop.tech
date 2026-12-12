@@ -1,0 +1,7 @@
+// spec/builds/index.md, "Story: Wire and tool bindings for builds"
+import type { Sender as Party } from "../gen/builds.effect.vibe"
+import { authenticated, type Sender } from "../gen/_machine.ts"
+
+export function senderOf(party: Party): Sender<Party> {
+  return authenticated(party)
+}

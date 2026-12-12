@@ -1,0 +1,19 @@
+import type { AreaModule } from "@vc/kit"
+import { billing } from "@vc/billing"
+import { builds } from "@vc/builds"
+import { chat } from "@vc/chat"
+import { cache } from "@vc/cache"
+import { checks } from "@vc/checks"
+import { containers } from "@vc/containers"
+import { design } from "@vc/design"
+import { hosting } from "@vc/hosting"
+import { identity } from "@vc/identity"
+import { models } from "@vc/models"
+import { projects } from "@vc/projects"
+import { review } from "@vc/review"
+import { swarm } from "@vc/swarm"
+
+export const areas: ReadonlyArray<AreaModule<string>> = [
+  identity, billing, projects, hosting, containers, cache, checks,
+  swarm, review, design, models, chat, builds,
+]

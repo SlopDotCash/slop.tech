@@ -1,0 +1,359 @@
+// spec/identity/index.md, "Story: Sign in and stay signed in"
+import { ids, spaceOf, type OrgId, type PersonId } from "@vc/kit"
+import { browserRedirect, defaultFetch, requestPasskeyAssertion, requestPasskeyCreation } from "./shell/browser.ts"
+import { invalidated } from "./transport.vibe"
+
+export interface OrgLink {
+  readonly id: OrgId
+  readonly name: string
+}
+
+export interface Viewer {
+  readonly id: PersonId
+  readonly name: string
+  readonly email: string
+  readonly device: string
+  readonly orgs: ReadonlyArray<OrgLink>
+}
+
+export type Provider = "Google" | "Apple"
+
+export type Door =
+  | { readonly kind: "passkey" }
+  | { readonly kind: "provider"; readonly provider: Provider }
+  | { readonly kind: "email"; readonly email: string }
+
+export type Entry = { readonly kind: "signedIn"; readonly viewer: Viewer } | { readonly kind: "linkSent"; readonly email: string }
+
+export error SignInRefused { reason: string }
+
+export service Session {
+  readonly viewer: Stream.Stream<Viewer | undefined>
+  signIn(door: Door, back?: string): Entry!SignInRefused
+  signOut(): void!!
+  signOutDevice(token: string): void!SignInRefused
+  signOutOthers(): void!SignInRefused
+  addPasskey(): void!SignInRefused
+  removePasskey(id: string): void!SignInRefused
+}
+
+export effect function signIn(door: Door, back?: string) {
+  const session = try Session
+  return try session.signIn(door, back)
+}
+
+export effect function signOutDevice(token: string) {
+  const session = try Session
+  try session.signOutDevice(token)
+}
+
+export effect function signOutOthers() {
+  const session = try Session
+  try session.signOutOthers()
+}
+
+export effect function addPasskey() {
+  const session = try Session
+  try session.addPasskey()
+}
+
+export effect function removePasskey(id: string) {
+  const session = try Session
+  try session.removePasskey(id)
+}
+
+export effect function signOut() {
+  const session = try Session
+  try session.signOut()
+}
+
+export const viewer = Stream.unwrap(Session.use((session) => succeed(session.viewer)))
+
+export interface HttpSessionOptions {
+  readonly baseUrl?: string
+  readonly fetch?: typeof globalThis.fetch
+  readonly redirect?: (url: string) => void
+  readonly getAssertion?: (options: CredentialRequestOptions) => Promise<Credential | null>
+  readonly makeCredential?: (options: CredentialCreationOptions) => Promise<Credential | null>
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null
+
+const fromBase64Url = (encoded: string): ArrayBuffer => {
+  const padded = encoded.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (encoded.length % 4)) % 4)
+  const binary = atob(padded)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  return bytes.buffer
+}
+
+const toBase64Url = (buffer: ArrayBuffer): string => {
+  const bytes = new Uint8Array(buffer)
+  let binary = ""
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+
+const decodeTeams = (raw: unknown): ReadonlyArray<OrgLink> => {
+  const list = isRecord(raw) && Array.isArray(raw.items) ? raw.items : []
+  const teams: Array<OrgLink> = []
+  for (const item of list) {
+    if (!isRecord(item) || item.watched === "Invited" || item.space !== "Team" || typeof item.name !== "string") continue
+    const id = ids.parse("OrgId", item.org)
+    if (id !== undefined) teams.push({ id, name: item.name })
+  }
+  return teams
+}
+
+const decodeViewer = (sessionPayload: unknown, orgsPayload: unknown): Viewer | undefined => {
+  if (!isRecord(sessionPayload)) return undefined
+  const user = isRecord(sessionPayload.user) ? sessionPayload.user : undefined
+  const id = isRecord(user) ? ids.parse("PersonId", user.id) : undefined
+  if (user === undefined || id === undefined || typeof user.email !== "string") return undefined
+  const name = typeof user.name === "string" && user.name.length > 0 ? user.name : user.email
+  const device = isRecord(sessionPayload.session) && typeof sessionPayload.session.token === "string" ? sessionPayload.session.token : ""
+  return { id, name, email: user.email, device, orgs: [{ id: spaceOf(id), name }, ...decodeTeams(orgsPayload)] }
+}
+
+const errorReason = (raw: unknown, fallback: string): string => {
+  if (isRecord(raw) && typeof raw.message === "string" && raw.message.length > 0) return raw.message
+  if (isRecord(raw) && typeof raw.error === "string" && raw.error.length > 0) return raw.error
+  return fallback
+}
+
+const serializeAttestation = (credential: PublicKeyCredential) => {
+  const response = credential.response as AuthenticatorAttestationResponse
+  return {
+    id: credential.id,
+    rawId: toBase64Url(credential.rawId),
+    type: credential.type,
+    response: {
+      clientDataJSON: toBase64Url(response.clientDataJSON),
+      attestationObject: toBase64Url(response.attestationObject),
+      transports: typeof response.getTransports === "function" ? response.getTransports() : [],
+    },
+    clientExtensionResults: {},
+  }
+}
+
+const descriptorsOf = (raw: unknown): Array<PublicKeyCredentialDescriptor> =>
+  (Array.isArray(raw) ? raw : []).flatMap((entry) => (isRecord(entry) && typeof entry.id === "string" ? [{ id: fromBase64Url(entry.id), type: "public-key" as const }] : []))
+
+const creationOf = (raw: Record<string, unknown>): PublicKeyCredentialCreationOptions | undefined => {
+  const rp = isRecord(raw.rp) ? raw.rp : undefined
+  const user = isRecord(raw.user) ? raw.user : undefined
+  if (typeof raw.challenge !== "string" || rp === undefined || typeof rp.name !== "string" || user === undefined || typeof user.id !== "string" || typeof user.name !== "string") return undefined
+  const params = (Array.isArray(raw.pubKeyCredParams) ? raw.pubKeyCredParams : []).flatMap((p) => (isRecord(p) && typeof p.alg === "number" ? [{ type: "public-key" as const, alg: p.alg }] : []))
+  return {
+    challenge: fromBase64Url(raw.challenge),
+    rp: { name: rp.name, ...(typeof rp.id === "string" ? { id: rp.id } : {}) },
+    user: { id: fromBase64Url(user.id), name: user.name, displayName: typeof user.displayName === "string" ? user.displayName : user.name },
+    pubKeyCredParams: params,
+    excludeCredentials: descriptorsOf(raw.excludeCredentials),
+    ...(isRecord(raw.authenticatorSelection) ? { authenticatorSelection: raw.authenticatorSelection as AuthenticatorSelectionCriteria } : {}),
+  }
+}
+
+const serializeAssertion = (credential: PublicKeyCredential) => {
+  const response = credential.response as AuthenticatorAssertionResponse
+  return {
+    id: credential.id,
+    rawId: toBase64Url(credential.rawId),
+    type: credential.type,
+    response: {
+      authenticatorData: toBase64Url(response.authenticatorData),
+      clientDataJSON: toBase64Url(response.clientDataJSON),
+      signature: toBase64Url(response.signature),
+      userHandle: response.userHandle ? toBase64Url(response.userHandle) : null,
+    },
+  }
+}
+
+export function makeHttpSession(options: HttpSessionOptions = {}) {
+  const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
+  const fetcher = options.fetch ?? defaultFetch
+  const redirect = options.redirect ?? browserRedirect
+  const getAssertion = options.getAssertion ?? requestPasskeyAssertion
+  const makeCredential = options.makeCredential ?? requestPasskeyCreation
+
+  const jsonReq = (path: string, init: RequestInit = {}) =>
+    Effect.tryPromise({
+      try: async () => {
+        const res = await fetcher(`${baseUrl}${path}`, {
+          credentials: "include",
+          headers: { accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}), ...(init.headers as Record<string, string> | undefined) },
+          ...init,
+        })
+        let body: unknown
+        try {
+          body = await res.json()
+        } catch {
+          body = undefined
+        }
+        return { ok: res.ok, status: res.status, body }
+      },
+      catch: () => new SignInRefused({ reason: "Could not reach authentication server." }),
+    })
+
+  const fetchViewer = effect {
+    const sess = jsonReq("/auth/get-session") catch () => ({ ok: false, status: 0, body: undefined })
+    if (!sess.ok) return undefined
+    const orgs = jsonReq("/api/v1/lists/spaces") catch () => ({ ok: false, status: 0, body: {} })
+    return decodeViewer(sess.body, orgs.ok ? orgs.body : [])
+  }
+
+  return Layer.effect(Session, effect {
+    const ref = try SubscriptionRef.make<Viewer | undefined>(undefined)
+    let loaded = false
+
+    const ensureLoaded = effect {
+      if (loaded) return
+      const current = try fetchViewer
+      if (loaded) return
+      try SubscriptionRef.set(ref, current)
+      loaded = true
+    }
+
+    const viewerStream = Stream.unwrap(effect {
+      try ensureLoaded
+      return SubscriptionRef.changes(ref)
+    })
+
+    const presentedPasskey = effect {
+      const challengeRes = try jsonReq("/auth/passkey/generate-authenticate-options", { method: "GET" })
+      if (!challengeRes.ok || !isRecord(challengeRes.body) || typeof challengeRes.body.challenge !== "string") {
+        throw new SignInRefused({ reason: errorReason(challengeRes.body, "Passkey sign-in is unavailable.") })
+      }
+      const allowRaw = Array.isArray(challengeRes.body.allowCredentials) ? challengeRes.body.allowCredentials : []
+      const allowCredentials: Array<PublicKeyCredentialDescriptor> = []
+      for (const entry of allowRaw) {
+        if (isRecord(entry) && typeof entry.id === "string") {
+          allowCredentials.push({ id: fromBase64Url(entry.id), type: "public-key" })
+        }
+      }
+      const publicKey: PublicKeyCredentialRequestOptions = {
+        challenge: fromBase64Url(challengeRes.body.challenge),
+        rpId: typeof challengeRes.body.rpId === "string" ? challengeRes.body.rpId : undefined,
+        allowCredentials: allowCredentials.length > 0 ? allowCredentials : undefined,
+        userVerification: "preferred",
+      }
+      const credential = try Effect.tryPromise({
+        try: () => getAssertion({ publicKey }),
+        catch: () => new SignInRefused({ reason: "Passkey verification was cancelled." }),
+      })
+      if (credential === null || !("rawId" in credential)) {
+        throw new SignInRefused({ reason: "No passkey was presented." })
+      }
+      const verifyRes = try jsonReq("/auth/passkey/verify-authentication", {
+        method: "POST",
+        body: JSON.stringify({ response: serializeAssertion(credential as PublicKeyCredential) }),
+      })
+      if (!verifyRes.ok) {
+        throw new SignInRefused({ reason: errorReason(verifyRes.body, "Passkey verification failed.") })
+      }
+      const who = try fetchViewer
+      if (who === undefined) throw new SignInRefused({ reason: "Session could not be established." })
+      return who
+    }
+
+    const passkeySignIn = effect {
+      const who = try presentedPasskey
+      loaded = true
+      try SubscriptionRef.set(ref, who)
+      return { kind: "signedIn", viewer: who } satisfies Entry
+    }
+
+    const withAFreshPasskey = <A>(change: { readonly ok: boolean; readonly status: number; readonly body: unknown }!SignInRefused, done: (body: unknown) => A!SignInRefused) => effect {
+      const first = try change
+      if (first.ok) return try done(first.body)
+      if (first.status !== 403) throw new SignInRefused({ reason: errorReason(first.body, "Your passkey did not change. Try again.") })
+      const was = try SubscriptionRef.get(ref)
+      const now = try presentedPasskey
+      loaded = true
+      if (was !== undefined && now.id !== was.id) {
+        jsonReq("/auth/sign-out", { method: "POST", body: "{}" }) catch () => undefined
+        try SubscriptionRef.set(ref, undefined)
+        throw new SignInRefused({ reason: "That passkey belongs to another account, so nothing changed and this device is signed out. Sign in again with your own." })
+      }
+      try SubscriptionRef.set(ref, now)
+      if (was !== undefined && was.device !== "" && now.device !== was.device) {
+        jsonReq("/auth/revoke-session", { method: "POST", body: JSON.stringify({ token: was.device }) }) catch () => undefined
+        invalidated("sessions")
+      }
+      const again = try change
+      if (!again.ok) throw new SignInRefused({ reason: errorReason(again.body, "Your passkey did not change. Try again.") })
+      return try done(again.body)
+    }
+
+    const registered = (raw: unknown) => effect {
+      const publicKey = isRecord(raw) ? creationOf(raw) : undefined
+      if (publicKey === undefined) throw new SignInRefused({ reason: "Passkeys are unavailable right now. Try again." })
+      const credential = try Effect.tryPromise({
+        try: () => makeCredential({ publicKey }),
+        catch: () => new SignInRefused({ reason: "Adding the passkey was cancelled." }),
+      })
+      if (credential === null || !("rawId" in credential)) throw new SignInRefused({ reason: "No passkey was made." })
+      const verified = try jsonReq("/auth/passkey/verify-registration", { method: "POST", body: JSON.stringify({ response: serializeAttestation(credential as PublicKeyCredential) }) })
+      if (!verified.ok) throw new SignInRefused({ reason: errorReason(verified.body, "The passkey was not added. Try again.") })
+      invalidated("passkeys")
+    }
+
+    return {
+      viewer: viewerStream,
+      effect signIn(door: Door, back?: string) {
+        const callbackURL = back ?? "/projects"
+        if (door.kind === "email") {
+          const res = try jsonReq("/auth/sign-in/magic-link", {
+            method: "POST",
+            body: JSON.stringify({ email: door.email, callbackURL }),
+          })
+          if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "Could not send sign-in link.") })
+          return { kind: "linkSent", email: door.email } satisfies Entry
+        }
+
+        if (door.kind === "provider") {
+          const res = try jsonReq("/auth/sign-in/social", {
+            method: "POST",
+            body: JSON.stringify({ provider: door.provider.toLowerCase(), callbackURL }),
+          })
+          if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, `Could not start ${door.provider} sign-in.`) })
+          if (isRecord(res.body) && typeof res.body.url === "string") {
+            const target = res.body.url
+            Effect.try(() => redirect(target)) catch () => undefined
+          }
+          const who = try fetchViewer
+          if (who === undefined) {
+            throw new SignInRefused({ reason: `Continue in ${door.provider} to finish signing in.` })
+          }
+          loaded = true
+          try SubscriptionRef.set(ref, who)
+          return { kind: "signedIn", viewer: who } satisfies Entry
+        }
+
+        return try passkeySignIn
+      },
+      effect signOut() {
+        jsonReq("/auth/sign-out", { method: "POST", body: "{}" }) catch () => undefined
+        loaded = true
+        try SubscriptionRef.set(ref, undefined)
+      },
+      effect signOutDevice(token: string) {
+        const res = try jsonReq("/auth/revoke-session", { method: "POST", body: JSON.stringify({ token }) })
+        if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "That device is still signed in. Try again.") })
+        invalidated("sessions")
+      },
+      effect signOutOthers() {
+        const res = try jsonReq("/auth/revoke-other-sessions", { method: "POST", body: "{}" })
+        if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "The other devices are still signed in. Try again.") })
+        invalidated("sessions")
+      },
+      effect addPasskey() {
+        try withAFreshPasskey(jsonReq("/auth/passkey/generate-register-options", { method: "GET" }), registered)
+      },
+      effect removePasskey(id: string) {
+        try withAFreshPasskey(jsonReq("/auth/passkey/delete-passkey", { method: "POST", body: JSON.stringify({ id }) }), () => sync(() => invalidated("passkeys")))
+      },
+    }
+  })
+}

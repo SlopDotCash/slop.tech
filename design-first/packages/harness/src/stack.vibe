@@ -1,0 +1,184 @@
+// spec/delivery/index.md, "Story: A message between cells is applied once"
+import type { AreaModule, Instant } from "@vc/kit"
+import { Twins, startTwins, twinNames, type TwinName } from "@vc/twins"
+import { inCells, type CellsOptions } from "./cells.vibe"
+import {
+  sendHttp,
+  startWorkerHttpServer,
+  type HttpRequestOptions,
+  type HttpResponse,
+  type LoopbackServer,
+  type WorkerFetchHandler,
+} from "./http.ts"
+
+export interface StackOptions extends CellsOptions {
+  readonly control?: WorkerFetchHandler
+  readonly dispatch?: WorkerFetchHandler
+  readonly cache?: WorkerFetchHandler
+  readonly twins?: ReadonlyArray<TwinName>
+}
+
+export interface StackUrls {
+  readonly twins: string
+  readonly webhooks: string
+  readonly control?: string
+  readonly dispatch?: string
+  readonly cache?: string
+}
+
+export interface StackHttpClient {
+  readonly request: <T = unknown>(method: string, url: string, options?: HttpRequestOptions) => HttpResponse<T>!!
+  readonly get: <T = unknown>(url: string, options?: Omit<HttpRequestOptions, "method" | "body">) => HttpResponse<T>!!
+  readonly post: <T = unknown>(url: string, body?: unknown, options?: Omit<HttpRequestOptions, "method" | "body">) => HttpResponse<T>!!
+  readonly put: <T = unknown>(url: string, body?: unknown, options?: Omit<HttpRequestOptions, "method" | "body">) => HttpResponse<T>!!
+  readonly patch: <T = unknown>(url: string, body?: unknown, options?: Omit<HttpRequestOptions, "method" | "body">) => HttpResponse<T>!!
+  readonly del: <T = unknown>(url: string, options?: Omit<HttpRequestOptions, "method" | "body">) => HttpResponse<T>!!
+}
+
+export function fullTwinLayer(which: ReadonlyArray<TwinName> = twinNames) {
+  return startTwins(which)
+}
+
+export effect function inStack(areas: ReadonlyArray<AreaModule<string>>, options: StackOptions = {}) {
+  const { endpoints } = try Twins
+  const twinsOrigin = endpoints.clock.replace(/\/clock$/, "")
+  const cells = try inCells(areas, { ...options, webhooks: true })
+  const namespace = cells.namespace
+
+  const controlServer: LoopbackServer | undefined =
+    options.control === undefined
+      ? undefined
+      : try orDie(Effect.tryPromise(() => startWorkerHttpServer(options.control as WorkerFetchHandler)))
+  const dispatchServer: LoopbackServer | undefined =
+    options.dispatch === undefined
+      ? undefined
+      : try orDie(Effect.tryPromise(() => startWorkerHttpServer(options.dispatch as WorkerFetchHandler)))
+  const cacheServer: LoopbackServer | undefined =
+    options.cache === undefined
+      ? undefined
+      : try orDie(Effect.tryPromise(() => startWorkerHttpServer(options.cache as WorkerFetchHandler)))
+
+  const urls: StackUrls = {
+    twins: twinsOrigin,
+    webhooks: cells.webhookUrl ?? "",
+    ...(controlServer !== undefined ? { control: controlServer.url } : {}),
+    ...(dispatchServer !== undefined ? { dispatch: dispatchServer.url } : {}),
+    ...(cacheServer !== undefined ? { cache: cacheServer.url } : {}),
+  }
+
+  effect function req<T = unknown>(method: string, url: string, opts: HttpRequestOptions = {}): HttpResponse<T>!! {
+    return try orDie(
+      Effect.tryPromise(() =>
+        sendHttp<T>(method, url, {
+          ...opts,
+          namespace: opts.namespace ?? namespace,
+        }),
+      ),
+    )
+  }
+
+  const http: StackHttpClient = {
+    request: (method, url, opts) => req(method, url, opts),
+    get: (url, opts) => req("GET", url, opts),
+    post: (url, body, opts) => req("POST", url, { ...opts, ...(body === undefined ? {} : { body }) }),
+    put: (url, body, opts) => req("PUT", url, { ...opts, ...(body === undefined ? {} : { body }) }),
+    patch: (url, body, opts) => req("PATCH", url, { ...opts, ...(body === undefined ? {} : { body }) }),
+    del: (url, opts) => req("DELETE", url, opts),
+  }
+
+  effect function flushWorkers() {
+    if (controlServer !== undefined) try orDie(Effect.tryPromise(() => controlServer.flushWaitUntil()))
+    if (dispatchServer !== undefined) try orDie(Effect.tryPromise(() => dispatchServer.flushWaitUntil()))
+    if (cacheServer !== undefined) try orDie(Effect.tryPromise(() => cacheServer.flushWaitUntil()))
+  }
+
+  effect function deliverAll() {
+    try cells.deliverAll()
+    try flushWorkers()
+  }
+
+  effect function advanceClock(ms: number): Instant!! {
+    const moved = try cells.advance(ms)
+    try flushWorkers()
+    return moved
+  }
+
+  effect function setClock(at: number): Instant!! {
+    const moved = try cells.setClock(at)
+    try flushWorkers()
+    return moved
+  }
+
+  effect function reset() {
+    try req("POST", `${twinsOrigin}/__control/reset`, { body: { namespace } })
+    cells.clearWebhookDeliveries()
+    try cells.registerTwinWebhooks()
+    try cells.clock.now
+  }
+
+  effect function close() {
+    try flushWorkers()
+    if (controlServer !== undefined) try orDie(Effect.tryPromise(() => controlServer.close()))
+    if (dispatchServer !== undefined) try orDie(Effect.tryPromise(() => dispatchServer.close()))
+    if (cacheServer !== undefined) try orDie(Effect.tryPromise(() => cacheServer.close()))
+    try cells.close()
+  }
+
+  const ambientScope = try Effect.serviceOption(Scope.Scope)
+  if (Option.isSome(ambientScope)) {
+    try Scope.addFinalizer(ambientScope.value, close())
+  }
+
+  effect function fetchTwin<T = unknown>(twin: TwinName, path: string, opts: HttpRequestOptions = {}): HttpResponse<T>!! {
+    const normalized = path.startsWith("/") ? path : `/${path}`
+    return try req<T>(opts.method ?? "GET", `${endpoints[twin]}${normalized}`, opts)
+  }
+
+  effect function fetchControl<T = unknown>(path: string, opts: HttpRequestOptions = {}): HttpResponse<T>!! {
+    if (controlServer === undefined) return try die(new Error("control worker is not mounted in this stack"))
+    const normalized = path.startsWith("/") ? path : `/${path}`
+    return try req<T>(opts.method ?? "GET", `${controlServer.url}${normalized}`, opts)
+  }
+
+  effect function fetchDispatch<T = unknown>(host: string, path: string, opts: HttpRequestOptions = {}): HttpResponse<T>!! {
+    if (dispatchServer === undefined) return try die(new Error("dispatch worker is not mounted in this stack"))
+    const normalized = path.startsWith("/") ? path : `/${path}`
+    return try req<T>(opts.method ?? "GET", `${dispatchServer.url}${normalized}`, { ...opts, host })
+  }
+
+  effect function fetchCache<T = unknown>(path: string, opts: HttpRequestOptions = {}): HttpResponse<T>!! {
+    if (cacheServer === undefined) return try die(new Error("cache gateway worker is not mounted in this stack"))
+    const normalized = path.startsWith("/") ? path : `/${path}`
+    return try req<T>(opts.method ?? "GET", `${cacheServer.url}${normalized}`, opts)
+  }
+
+  effect function deliverWebhook<T = unknown>(vendor: string, body: string | Uint8Array, headers: Readonly<Record<string, string>> = {}): HttpResponse<T>!! {
+    if (cells.webhookUrl === undefined) return try die(new Error("webhook server is not running in this stack"))
+    return try req<T>("POST", `${cells.webhookUrl}/hooks/${encodeURIComponent(vendor)}`, {
+      raw: body,
+      headers: { "content-type": "application/json", ...headers },
+    })
+  }
+
+  return {
+    namespace,
+    endpoints,
+    twinsOrigin,
+    urls,
+    cells,
+    http,
+    now: cells.clock.now,
+    clockNow: cells.clockNow,
+    advanceClock,
+    setClock,
+    deliverAll,
+    flushWorkers,
+    reset,
+    close,
+    fetchTwin,
+    fetchControl,
+    fetchDispatch,
+    fetchCache,
+    deliverWebhook,
+  }
+}

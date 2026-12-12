@@ -1,0 +1,29 @@
+/* Projects: the grid, its cards and the Deleted list. */
+.view > .page.projects { gap: 1.25rem; }
+.ptabs > a > span { white-space: nowrap; }
+@media (max-width: 479px) {
+  .ptabs { gap: 1rem; }
+  .ptabs.tight > .right > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+.pgrid { gap: 1.5rem 1.25rem; padding-top: 0.25rem; grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr)); }
+.pcard { position: relative; display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); transition: border-color var(--fast), box-shadow var(--fast); }
+.pcard:not(.gone):hover { border-color: var(--input); box-shadow: var(--shadow); }
+.pcard-open { display: flex; flex-direction: column; width: 100%; border-radius: inherit; cursor: pointer; }
+.pcard-open:focus-visible { border-radius: var(--radius); }
+.pcard .thumb { border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; border-bottom: 1px solid var(--border); }
+.pcard .thumb.pcard-blank { display: flex; align-items: center; justify-content: center; color: var(--input); }
+.pcard-text { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; padding: 0.625rem 0.75rem 0.75rem; }
+.pcard-text.has-menu { padding-right: 2.75rem; }
+.pcard-text.row { flex-direction: row; gap: 0.75rem; }
+.pcard-text strong { font-weight: 500; }
+.pcard-mark { color: var(--foreground); font-weight: 500; }
+.pcard-mark > .dot { margin-right: 0.375rem; vertical-align: 0.0625rem; }
+.pcard-menu { position: absolute; right: 0.375rem; bottom: 0.9375rem; }
+.pcard.gone .thumb { opacity: 0.55; filter: grayscale(1); }
+
+.pstart { display: flex; flex-direction: column; gap: 1.5rem; width: 100%; max-width: 40rem; margin: clamp(1.5rem, 9vh, 5rem) auto 0; }
+.pstart > label { font: 600 clamp(1.5rem, 5vw, 2.125rem)/1.15 var(--sans); letter-spacing: -0.02em; text-align: center; text-wrap: balance; }
+.pstart textarea { min-height: 5.5rem; font-size: 1rem; }
+
+.pstops > li > .clip { text-align: right; }

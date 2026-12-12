@@ -1,0 +1,150 @@
+// spec/web/index.md, "Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Undo, redo and restore"
+import type { Comment } from "../../../gen/design.effect.vibe"
+import type { Account } from "../../../gen/billing.effect.vibe"
+import { quarters, weightOf } from "../../../gen/billing__prices.ts"
+import type { Turn, Why } from "../../../gen/chat.ts"
+import type { Size } from "../../../gen/models__sizes.ts"
+import { callsLeft, type DomainSaid, type Offer, unreached } from "../../../gen/web.effect.vibe"
+import { type HistoryEntry, leadsOf, type ScreenView, type Shown, type ShownElement, type Version } from "../../design.vibe"
+
+export const domainWords: Readonly<Record<DomainSaid, readonly [string, "neutral" | "info" | "success" | "warning" | "danger"]>> = {
+  NoDomainYet: ["No domain yet", "neutral"],
+  SaysSettingUp: ["Setting up", "info"],
+  SaysActive: ["Active", "success"],
+  SaysNeedsAttention: ["Needs attention", "warning"],
+  SaysDisconnecting: ["Disconnecting", "neutral"],
+  SaysPausedWhileTakenDown: ["Paused while the app is taken down", "danger"],
+}
+
+const quoted = (text: string) => `"${text}"`
+
+export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
+export function partName(element: ShownElement | undefined): string {
+  if (element === undefined) return "a part that was removed"
+  const label = element.label || element.words
+  if (label === "") return `the ${element.kind}`
+  return element.kind === "text" ? quoted(label) : `the ${label} ${element.kind}`
+}
+
+export const elementIn = (screens: ReadonlyArray<ScreenView>, id: number): ShownElement | undefined =>
+  screens.flatMap((s) => s.elements).find((e) => e.id === id)
+
+const listed = (items: ReadonlyArray<string>) =>
+  items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1) ?? ""}`
+
+export function lostScreens(before: Shown, after: Shown): ReadonlyArray<string> {
+  const was = new Set(unreached(before.view.doc, leadsOf(before.view.doc, before.screens)))
+  const now = unreached(after.view.doc, leadsOf(after.view.doc, after.screens)).filter((id) => !was.has(id))
+  return after.view.doc.screens.filter((s) => now.includes(s.id)).map((s) => s.name)
+}
+
+export function removedSaid(name: string, steps: ReadonlyArray<string>, stories: ReadonlyArray<string>, lost: ReadonlyArray<string> = []): string {
+  const went = [...steps.map((s) => `the step '${s}'`), ...stories.map((s) => `the story '${s}'`)]
+  const removed = capital(went.length === 0 ? `Removed ${name}` : `Removed ${name} and ${listed(went)}`)
+  return lost.length === 0 ? removed : `${removed}. Nothing leads to ${listed(lost.map((s) => `the ${s} screen`))} now`
+}
+
+export function historySaid(entry: HistoryEntry, viewer: string): string {
+  switch (entry.why) {
+    case "Started":
+      return "Started the design"
+    case "Copied":
+      return "Copied from another project"
+    case "Sent":
+      return entry.note === "" ? "Changed the design" : capital(entry.note)
+    case "Deleted":
+    case "Edited":
+    case "Restored":
+    case "StoryEdited":
+      return versionSaid(entry, viewer)
+  }
+}
+
+export interface Person {
+  readonly key: string
+  readonly name: string
+}
+
+const nameIn = (people: ReadonlyArray<Person>, who: string): string | undefined => people.find((person) => person.key === who)?.name
+
+export const authorSaid = (comment: Pick<Comment, "author" | "visitor">, viewer: string, people: ReadonlyArray<Person>): string | undefined =>
+  comment.visitor ? `from ${comment.author}` : comment.author === viewer ? undefined : `from ${nameIn(people, comment.author) ?? "another editor"}`
+
+export const whenSaid = (at: number | undefined): string => (at === undefined ? "" : new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))
+
+export function versionSaid(version: Version, viewer: string): string {
+  const mine = version.who === viewer
+  if (version.note === "") return mine ? "You changed the design" : "Another editor changed the design"
+  return `${mine ? "You" : "Another editor"} ${version.note}`
+}
+
+export function undoneSaid(kind: "undo" | "redo", version: Version | undefined): string {
+  const note = version?.note ?? ""
+  if (note.startsWith("deleted ")) {
+    const part = note.slice("deleted ".length)
+    return kind === "undo" ? `Brought back ${part}` : `Removed ${part} again`
+  }
+  if (note === "") return kind === "undo" ? "Took back the last change" : "Made the change again"
+  return kind === "undo" ? `Took back: ${note}` : `Made again: ${note}`
+}
+
+
+export const sizeHints: Readonly<Record<Size, string>> = {
+  Tiny: "Fastest. Good for small fixes.",
+  Small: "Quick, for everyday changes.",
+  Medium: "Best for most things.",
+  Large: "For big or tricky changes.",
+}
+
+export const usesSaid = (weight: number): string => (weight < quarters ? "less than 1 call" : weight === quarters ? "1 call" : `${Math.floor(weight / quarters)} calls`)
+
+export const leftSaid = (left: number): string => (left === 1 ? "1 call left" : `${left.toLocaleString("en-US")} calls left`)
+
+export function offerSaid(offer: Offer, account: Account, size: Size): string | undefined {
+  switch (offer) {
+    case "SendIt":
+      return undefined
+    case "CallsInUse":
+      return "Your remaining calls are in use right now"
+    case "AccountClosed":
+      return "Your account is closed, so nothing can be sent"
+    case "TooFewAtThisSize":
+    case "NoCallsLeft":
+      return `Needs ${usesSaid(weightOf(size))}. ${capital(leftSaid(callsLeft(account)))}.`
+  }
+}
+
+export const whySaid: Readonly<Record<Exclude<Why, "NoReason">, string>> = {
+  OutOfCalls: "You don't have enough calls left for this, so nothing was sent and nothing was used.",
+  NotOnPlan: "That size is on paid plans, so nothing was sent and nothing was used.",
+  Closed: "Your account is closed, so nothing was sent and nothing was used.",
+  Unreachable: "slop.tech couldn't reach the design helper, so nothing changed and nothing was used.",
+  Busy: "Our helpers are busy right now. Nothing was used. Try again in a minute.",
+  Malformed: "That didn't work. Nothing was used. Try again.",
+  DroppedIds: "That didn't work. Nothing was used. Try again.",
+  OutOfScope: "That didn't work. Nothing was used. Try again.",
+  NotAsWritten: "That didn't work. Nothing was used. Try again.",
+  Overtaken: "The design changed while this was being written, so nothing changed and nothing was used. Try again.",
+}
+
+export function endedSaid(turn: Pick<Turn, "phase" | "why">): string | undefined {
+  switch (turn.phase) {
+    case "Failed":
+      return turn.why === "NoReason" ? whySaid.Malformed : whySaid[turn.why]
+    case "Stopped":
+      return "Stopped. Nothing was used."
+    case "Cancelled":
+      return "Taken back. Nothing was used."
+    case "AskedBack":
+      return "No call used"
+    case "Applied":
+    case "Queued":
+    case "Reserving":
+    case "Asked":
+    case "Applying":
+      return undefined
+  }
+}
+
+export const senderSaid = (who: string, viewer: string, people: ReadonlyArray<Person>): string => (who === viewer ? "You" : nameIn(people, who) ?? "Another editor")

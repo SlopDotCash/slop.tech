@@ -1,0 +1,402 @@
+// spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
+import { BoatRefused, CellStore, Progress, RepoRefused, accept, bindTools, boatOf, defineArea, dropOneOff, emit, host, ids, makeOneOff, openRepo, readied, repoStoreOf, repoStoreSecrets, runIn, taskBranch, wholeState } from "@vc/kit"
+import type { Acting, BoatAt, CellRef, Endpoints, GenMachine, InstanceKey, Job, OpenedRepo, OrgId, ProjectId, RepoAt, ToolError } from "@vc/kit"
+import * as Swarm from "../gen/swarm.effect.vibe"
+import type { Activity, Actor, Event, Goal, ReportedActivity, Stage, Task } from "../gen/swarm.effect.vibe"
+
+const goalMachine: GenMachine<Goal, Event, Actor, Goal> = {
+  module: "swarm",
+  initial: Swarm.initial,
+  apply: (current, event, by) =>
+    Swarm.apply(current, event, by as never)
+      |> Effect.map(%, (proven) => proven as unknown as Goal)
+      |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
+  decodeEvent: Swarm.decodeEvent,
+  decodeState: Swarm.decodeState,
+}
+
+effect function readGoalState(key: InstanceKey): Goal!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return Swarm.initial
+  const [row] = store.value.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", "swarm", key)
+  if (row === undefined) return Swarm.initial
+  return Swarm.parseState(Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined) ?? Swarm.initial
+}
+
+function tasksWhere(goal: Goal, keep: (task: number) => boolean): ReadonlyArray<number> {
+  return goal.numbers.filter(keep)
+}
+
+function taskRunKey(goal: InstanceKey, task: number, attempt: number): InstanceKey {
+  return `${goal}/task-${task}-${attempt}` as InstanceKey
+}
+
+function mainRunKey(goal: InstanceKey, fix: number): InstanceKey {
+  return `${goal}/main-${fix}` as InstanceKey
+}
+
+function projectKey(from: CellRef): InstanceKey {
+  return (from.kind === "project" ? from.project : "") as InstanceKey
+}
+
+function changedTask(after: Goal, before: Goal, from: ReadonlyArray<Stage>, to: Stage): number | undefined {
+  return after.numbers.find((task) => from.includes(Swarm.taskAt(before, task).stage) && Swarm.taskAt(after, task).stage === to)
+}
+
+export error MergeFailed { retryable: boolean; message: string }
+
+export service Merger {
+  merge(repo: RepoAt, goal: string, task: number): ("merged" | "conflict")!MergeFailed
+}
+
+const conflicted = 3
+
+const mergeScript = [
+  "git init -q merge && cd merge || exit 1",
+  "git config user.name 'slop.tech' && git config user.email 'merge@slop.tech' || exit 1",
+  "git fetch -q \"$REMOTE\" \"+refs/heads/$BRANCH:refs/remotes/task\" || exit 1",
+  "for try in 1 2 3 4 5; do",
+  "  heads=$(git ls-remote \"$REMOTE\" refs/heads/main) || exit 1",
+  "  if [ -n \"$heads\" ]; then",
+  "    git fetch -q \"$REMOTE\" \"+refs/heads/main:refs/remotes/main\" && git checkout -q -B main refs/remotes/main || exit 1",
+  "    if ! git merge -q --no-edit --allow-unrelated-histories -m \"$MESSAGE\" refs/remotes/task; then",
+  `      [ -n "$(git diff --name-only --diff-filter=U)" ] && exit ${conflicted}`,
+  "      exit 1",
+  "    fi",
+  "  else",
+  "    git checkout -q -B main refs/remotes/task || exit 1",
+  "  fi",
+  "  git push -q \"$REMOTE\" HEAD:refs/heads/main && exit 0",
+  "done",
+  "exit 1",
+].join("\n")
+
+function mergeFailed(retryable: boolean, message: string): MergeFailed {
+  return new MergeFailed({ retryable, message })
+}
+
+function boatFailed(cause: unknown): MergeFailed {
+  return mergeFailed(cause instanceof BoatRefused ? cause.retryable : true, String(cause))
+}
+
+effect function mergeInBox(boat: BoatAt, repo: RepoAt, goal: string, task: number, opened: OpenedRepo): ("merged" | "conflict")!MergeFailed {
+  const reaches = [new URL(opened.remote).hostname]
+  const sandbox = try Effect.tryPromise({
+    try: () => makeOneOff(boat, { name: `merge-${ids.make("IdemKey").slice(-12).toLowerCase()}`, ttlSeconds: 600, labels: { role: "merge", org: repo.org, project: repo.project, goal }, reaches }),
+    catch: boatFailed,
+  })
+  const ran = effect {
+    const state = try (readied(boat, sandbox) |> Effect.mapError(%, boatFailed))
+    if (state !== "ready") throw mergeFailed(true, `the merge machine is ${state}, not ready`)
+    return try Effect.tryPromise({
+      try: () => runIn(boat, sandbox, {
+        command: mergeScript,
+        env: { ...opened.env, REMOTE: opened.remote, BRANCH: taskBranch(goal, task), MESSAGE: `Merge task ${task} of ${goal}` },
+        reaches,
+        timeoutSeconds: 300,
+      }),
+      catch: boatFailed,
+    })
+  }
+  const result = try ensuring(ran, Effect.promise(() => dropOneOff(boat, sandbox)))
+  if (result.exitCode === 0) return "merged"
+  if (result.exitCode === conflicted) return "conflict"
+  throw mergeFailed(true, `the merge ended ${result.timedOut ? "timed out" : `with ${result.exitCode ?? "no exit code"}`}: ${result.output.slice(0, 2000)}`)
+}
+
+export function makeMerger(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): Merger.Shape {
+  const wiring = repoStoreOf(secrets, endpoints)
+  const boat = boatOf(secrets, endpoints.boat)
+  return {
+    merge: (repo, goal, task) => effect {
+      if (wiring.kind === "unwired") throw mergeFailed(false, `merging is not wired: ${wiring.missing.join(", ")} missing`)
+      if (boat === undefined) throw mergeFailed(false, "merging is not wired: VC_ENDPOINTS.boat or BOAT_API_KEY missing")
+      const opened = try Effect.tryPromise({
+        try: () => openRepo(wiring.store, repo, "write"),
+        catch: (cause) => mergeFailed(cause instanceof RepoRefused ? cause.retryable : true, String(cause)),
+      })
+      return try mergeInBox(boat, repo, goal, task, opened)
+    },
+  }
+}
+
+effect function mergeTasks(goal: InstanceKey, cell: CellRef): ReadonlyArray<Event>!{ readonly retryable: boolean }!(Merger | CellStore | Progress) {
+  if (cell.kind !== "project") return []
+  const merger = try Merger
+  const progress = try Progress
+  const tried = new Set<number>()
+  for (;;) {
+    const now = try readGoalState(goal)
+    const [task] = tasksWhere(now, (each) => Swarm.taskAt(now, each).stage === "Merging" && !tried.has(each))
+    if (task === undefined) return []
+    tried.add(task)
+    const outcome = try (merger.merge({ org: cell.org, project: cell.project }, goal, task) |> Effect.tapError(%, (failed) =>
+      Effect.logWarning("a passed task could not be merged into main") |> Effect.annotateLogs(%, { goal, task, reason: failed.message })) |> Effect.mapError(%, (failed) => ({ retryable: failed.retryable })))
+    try progress.report([outcome === "merged" ? { type: "merge" as const, task } : { type: "conflict" as const, task }])
+  }
+}
+
+const swarmJobs: ReadonlyArray<Job<Event, Goal, Merger | CellStore | Progress>> = [
+  {
+    name: "swarm_start_ready",
+    when: (accepted, event) =>
+      Swarm.anyStartable(accepted) &&
+      (event.type === "planGoal" || event.type === "merge" || event.type === "loseTask" || event.type === "recordChecks"),
+    perform: (_key, accepted) =>
+      Effect.succeed(tasksWhere(accepted, (task) => Swarm.startable(accepted, task))
+        .map((task) => ({ type: "start" as const, task, container: ids.make("ContainerId") as string }))),
+  },
+  {
+    name: "swarm_merge",
+    when: (_accepted, event) => event.type === "passChecks",
+    perform: (key, _accepted, _idem, cell) => mergeTasks(key, cell),
+    giveUp: (_key, accepted) => tasksWhere(accepted, (task) => Swarm.taskAt(accepted, task).stage === "Merging").map((task) => ({ type: "conflict" as const, task })),
+  },
+  {
+    name: "swarm_end_tasks",
+    when: (accepted) => (accepted.phase === "Stopped" || accepted.phase === "Failed") && Swarm.anyActive(accepted),
+    perform: (_key, accepted) =>
+      Effect.succeed(tasksWhere(accepted, (task) => Swarm.isActive(Swarm.taskAt(accepted, task).stage))
+        .map((task) => ({ type: "stopTask" as const, task }))),
+  },
+]
+
+const goalHost = host(goalMachine, {
+  cell: "project",
+  lens: wholeState<Goal, Goal>(Swarm.decodeState, Swarm.initial),
+  self: Effect.succeed("Platform" as Actor),
+  reads: () => "Nothing",
+  jobs: swarmJobs,
+  view: readGoalState,
+})
+
+schema GoalAddress {
+  org: string
+  project: string
+  goal: string
+}
+
+schema ReportInput {
+  org: string
+  project: string
+  goal: string
+  task: number
+  activity: "Reading" | "Writing" | "Commanding" | "Testing"
+}
+
+schema HandInInput {
+  org: string
+  project: string
+  goal: string
+  task: number
+}
+
+function goalAt(input: GoalAddress) {
+  return {
+    cell: { kind: "project" as const, org: input.org as OrgId, project: input.project as ProjectId },
+    key: input.goal as InstanceKey,
+  }
+}
+
+effect function runOfTask(acting: Acting, goal: InstanceKey, task: number): Actor!ToolError {
+  const state = try readGoalState(goal)
+  const principal = acting.principal
+  if (principal.kind !== "run" || principal.container !== Swarm.taskAt(state, task).container) {
+    throw { kind: "NotPermitted", needs: "the run of this task's container" } satisfies ToolError
+  }
+  return "Run"
+}
+
+const swarmTools = bindTools(
+  {
+    readGoal: Swarm.toolReadGoal.instance,
+    report: Swarm.toolReport.instance,
+    handIn: Swarm.toolHandIn.instance,
+  },
+  {
+    readGoal: GoalAddress,
+    report: ReportInput,
+    handIn: HandInInput,
+  },
+  {
+    readGoal: {
+      at: goalAt,
+      run: (_acting, input) => readGoalState(input.goal as InstanceKey),
+    },
+    report: {
+      at: goalAt,
+      run: (acting, input, send) => effect {
+        const by = try runOfTask(acting, input.goal as InstanceKey, input.task)
+        const stepped = try send(input.goal as InstanceKey, { type: "report", task: input.task, activity: input.activity as ReportedActivity } satisfies Event, by)
+        return stepped.after as Goal
+      },
+    },
+    handIn: {
+      at: goalAt,
+      run: (acting, input, send) => effect {
+        const by = try runOfTask(acting, input.goal as InstanceKey, input.task)
+        const stepped = try send(input.goal as InstanceKey, { type: "handIn", task: input.task } satisfies Event, by)
+        return stepped.after as Goal
+      },
+    },
+  },
+)
+
+const buildsKey = "builds" as InstanceKey
+
+function buildOfGoal(goal: InstanceKey): number | undefined {
+  const found = /^build-([1-9][0-9]*)$/.exec(goal)
+  return found === null ? undefined : Number(found[1])
+}
+
+function progressOf(task: Task): "Waiting" | "Working" | "Repairing" | "Done" | undefined {
+  if (task.stage === "Merged") return "Done"
+  if (task.stage === "Ended") return undefined
+  if (task.repairs > 0) return "Repairing"
+  return task.stage === "Waiting" ? "Waiting" : "Working"
+}
+
+function movedTask(after: Goal, before: Goal): number | undefined {
+  return after.numbers.find((task) => JSON.stringify(Swarm.taskAt(after, task)) !== JSON.stringify(Swarm.taskAt(before, task)) || !before.numbers.includes(task))
+}
+
+const closeOf: Readonly<Partial<Record<Goal["phase"], "GoalDone" | "GoalFailed" | "GoalStopped">>> = { Done: "GoalDone", Failed: "GoalFailed", Stopped: "GoalStopped" }
+
+const swarmEmits = [
+  emit<Goal, void, { readonly build: number; readonly task: number; readonly progress: "Waiting" | "Working" | "Repairing" | "Done"; readonly activity: Activity; readonly merged: boolean }>(
+    Swarm.emitSwarmStepBuilds.instance,
+    (after, before, _detail, goal) => {
+      const build = buildOfGoal(goal)
+      const task = movedTask(after, before as Goal)
+      if (build === undefined || task === undefined) return undefined
+      const progress = progressOf(Swarm.taskAt(after, task))
+      if (progress === undefined) return undefined
+      const activity = progress === "Working" || progress === "Repairing" ? Swarm.taskAt(after, task).activity : "Idle"
+      return { build, task, progress, activity, merged: Swarm.allMerged(after) }
+    },
+    (_msg, from) => ({ cell: from, key: buildsKey }),
+  ),
+  emit<Goal, void, { readonly build: number; readonly close: "GoalDone" | "GoalFailed" | "GoalStopped" }>(
+    Swarm.emitSwarmFinishBuilds.instance,
+    (after, before, _detail, goal) => {
+      const build = buildOfGoal(goal)
+      const close = closeOf[after.phase]
+      return build === undefined || close === undefined || (before as Goal).phase !== "Running" ? undefined : { build, close }
+    },
+    (_msg, from) => ({ cell: from, key: buildsKey }),
+  ),
+  emit<Goal, void, { readonly container: string; readonly goal: string; readonly task: number }>(
+    Swarm.emitSwarmStartPool.instance,
+    (after, before, _detail, goal) => {
+      const task = changedTask(after, before as Goal, ["Waiting"], "Working")
+      return task === undefined ? undefined : { container: Swarm.taskAt(after, task).container, goal, task }
+    },
+    (_msg, from) => ({ cell: from, key: projectKey(from) }),
+  ),
+  emit<Goal, void, { readonly container: string }>(
+    Swarm.emitSwarmReleasePool.instance,
+    (after, before) => {
+      const task = changedTask(after, before as Goal, ["Working", "Checking", "Merging"], "Merged") ??
+        changedTask(after, before as Goal, ["Working", "Checking", "Merging"], "Ended")
+      return task === undefined ? undefined : { container: Swarm.taskAt(after, task).container }
+    },
+    (_msg, from) => ({ cell: from, key: projectKey(from) }),
+  ),
+  emit<Goal, void, { readonly runKey: InstanceKey; readonly trigger: "Push" | "Merge" }>(
+    Swarm.emitSwarmHandInChecks.instance,
+    (after, before, _detail, goal) => {
+      const handedIn = changedTask(after, before as Goal, ["Working"], "Checking")
+      if (handedIn !== undefined) return { runKey: taskRunKey(goal, handedIn, Swarm.taskAt(after, handedIn).repairs), trigger: "Push" }
+      return Swarm.allMerged(after) ? { runKey: mainRunKey(goal, after.fixes), trigger: "Merge" } : undefined
+    },
+    (msg, from) => ({ cell: from, key: msg.runKey }),
+  ),
+  emit<Goal, void, { readonly runKey: InstanceKey; readonly spent: number }>(
+    Swarm.emitSwarmDiscardChecks.instance,
+    (after, before, _detail, goal) => {
+      if ((before as Goal).phase === "Running" && after.phase === "Stopped") return Swarm.allMerged(after) ? { runKey: mainRunKey(goal, after.fixes), spent: 0 } : undefined
+      const task = changedTask(after, before as Goal, ["Checking", "Merging"], "Ended")
+      return task === undefined ? undefined : { runKey: taskRunKey(goal, task, Swarm.taskAt(after, task).repairs), spent: 0 }
+    },
+    (msg, from) => ({ cell: from, key: msg.runKey }),
+  ),
+]
+
+schema ToggleMsg { on: boolean }
+schema RunMsg { runKey: string }
+schema FinalMsg { passed: boolean }
+schema LostMsg { task: number }
+
+function attemptOfRun(runKey: string): { readonly task: number; readonly attempt: number } {
+  const found = /\/task-(\d+)-(\d+)$/.exec(runKey)
+  return found === null ? { task: -1, attempt: -1 } : { task: Number(found[1]), attempt: Number(found[2]) }
+}
+
+const platform = () => Effect.succeed("Platform" as Actor)
+const builds = () => Effect.succeed("Builds" as Actor)
+const checksSender = () => Effect.succeed("Checks" as Actor)
+
+schema NeedsMsg { needs: ReadonlyArray<number> }
+
+const swarmAccepts = [
+  accept(
+    Swarm.acceptBuildsOpenSwarm.instance,
+    NeedsMsg,
+    (msg) => ({ event: { type: "planTask" as const, needs: [...new Set(msg.needs)] }, detail: undefined }),
+    builds,
+  ),
+  accept(
+    Swarm.acceptBuildsRunSwarm.instance,
+    Schema.Struct({}),
+    () => ({ event: { type: "planGoal" as const }, detail: undefined }),
+    builds,
+  ),
+  accept(
+    Swarm.acceptBuildsStopSwarm.instance,
+    Schema.Struct({}),
+    () => ({ event: { type: "stopGoal" as const }, detail: undefined }),
+    builds,
+  ),
+  accept(
+    Swarm.acceptIdentitySuspendSwarm.instance,
+    ToggleMsg,
+    (msg) => ({ event: { type: "setSuspended" as const, on: msg.on }, detail: undefined }),
+    platform,
+  ),
+  accept(
+    Swarm.acceptChecksPassSwarm.instance,
+    RunMsg,
+    (msg) => ({ event: { type: "passChecks" as const, ...attemptOfRun(msg.runKey) }, detail: undefined }),
+    checksSender,
+  ),
+  accept(
+    Swarm.acceptChecksFailSwarm.instance,
+    RunMsg,
+    (msg) => ({ event: { type: "failChecks" as const, ...attemptOfRun(msg.runKey) }, detail: undefined }),
+    checksSender,
+  ),
+  accept(
+    Swarm.acceptChecksFinalSwarm.instance,
+    FinalMsg,
+    (msg) => ({ event: { type: "recordChecks" as const, passed: msg.passed }, detail: undefined }),
+    checksSender,
+  ),
+  accept(
+    Swarm.acceptContainersLoseSwarm.instance,
+    LostMsg,
+    (msg) => ({ event: { type: "loseTask" as const, task: msg.task }, detail: undefined }),
+    platform,
+  ),
+]
+
+export const swarm = defineArea({
+  name: "swarm",
+  hosts: [goalHost],
+  tools: swarmTools,
+  emits: swarmEmits,
+  accepts: swarmAccepts,
+  listens: [],
+  webhooks: [],
+  secrets: ["BOAT_API_KEY", "TWIN_NAMESPACE", ...repoStoreSecrets],
+  providers: (secrets, endpoints) => Layer.succeed(Merger, makeMerger(secrets, endpoints)),
+})

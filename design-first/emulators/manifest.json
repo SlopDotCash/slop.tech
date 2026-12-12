@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "service": "artifacts",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "ARTIFACTS_API_BASE_URL",
+      "docsUrl": "https://developers.cloudflare.com/artifacts/",
+      "files": [
+        "packages/twins/src/artifacts.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "beeff39504e0f12f78954eb7ac52ddb35f3c4357c81ac31b465ab1a244546baf",
+      "notes": "Cloudflare Artifacts git hosting & scoped token emulator backed by real bare git repositories (mounted at /artifacts)."
+    },
+    {
+      "service": "boat",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "BOAT_API_BASE_URL",
+      "docsUrl": "https://boat.dev/docs",
+      "files": [
+        "packages/twins/src/boat.vibe"
+      ],
+      "status": "verified",
+      "contractHash": "9cc304494824cd5b19014c01caf59f7c93843aa45a57ad08ee22c5a1be9e2fbc",
+      "notes": "Boat.dev sandbox provisioning, exec, preview proxy, metering, and concurrency cap emulator (mounted at /boat).",
+      "verifiedAt": "2026-12-11T21:20:14.261Z",
+      "verifiedEndpoints": [
+        "GET /api/v1/sandboxes"
+      ],
+      "capturesDir": "emulators/captures/boat"
+    },
+    {
+      "service": "clock",
+      "kind": "custom",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "CLOCK_BASE_URL",
+      "files": [
+        "packages/twins/src/clock.vibe",
+        "packages/twins/src/server.vibe",
+        "packages/twins/src/twin.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "1823d4852a59fa12acf80bfb08e4c6d501ecdc399b41756bdb4eb8518b5d8d80",
+      "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
+    },
+    {
+      "service": "cloudflare",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "CLOUDFLARE_API_BASE_URL",
+      "docsUrl": "https://developers.cloudflare.com/api/",
+      "files": [
+        "packages/twins/src/cloudflare.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "cfbba70e50c4c3cfb812897e6f5c058e4653c959b8283876a4a302d982c5a531",
+      "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, GraphQL metering, and workerd preview runtime emulator (mounted at /cloudflare)."
+    },
+    {
+      "service": "email",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "EMAIL_API_BASE_URL",
+      "docsUrl": "https://developers.cloudflare.com/email-routing/",
+      "files": [
+        "packages/twins/src/email.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "ff14e3c25eaae03f6868e07db961dc5f753c0a5d30429f15146972560d3acbd0",
+      "notes": "Cloudflare Email Service outbound + Email Routing inbound (DMARC/SPF/DKIM, suppressions, rate limits, link/code extraction; mounted at /email)."
+    },
+    {
+      "service": "llm",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "LLM_API_BASE_URL",
+      "docsUrl": "https://docs.anthropic.com/en/api/messages",
+      "files": [
+        "packages/twins/src/llm.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "deff0979c926e8b357425816bc9194e4f39b3b65316ff60c6e528c749007c9f5",
+      "notes": "Deterministic LLM emulator covering Anthropic Messages, OpenAI Responses/Chat, Gemini generateContent, the model gateway's OpenAI-compatible chat completions (an Idempotency-Key replays its first answer per key) and model list at its root (/v1), SSE streaming, token usage, and strict QA mode (mounted at /llm)."
+    },
+    {
+      "service": "oauth",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "OAUTH_BASE_URL",
+      "docsUrl": "https://openid.net/specs/openid-connect-core-1_0.html",
+      "files": [
+        "packages/twins/src/oauth.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "25d66b69eaa16d763089be7176bf2b528cb3b6a39b31417d980b40d6de8acdf0",
+      "notes": "OAuth 2.0 / OIDC emulator for Google and Apple Sign-In with PKCE, JWKS, device flow, and token revocation (mounted at /oauth).",
+      "capturesDir": "emulators/captures/oauth"
+    },
+    {
+      "service": "r2",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "R2_API_BASE_URL",
+      "docsUrl": "https://developers.cloudflare.com/r2/api/s3/api/",
+      "files": [
+        "packages/twins/src/r2.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "c7a7437a85af4f8f135f54ae33026dca415a69f219a10c754db71f247d980ab5",
+      "notes": "Cloudflare R2 S3-compatible object storage and presigned URL emulator for logs, uploads, and build artifacts (mounted at /r2)."
+    },
+    {
+      "service": "stripe",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "STRIPE_API_BASE_URL",
+      "docsUrl": "https://docs.stripe.com/api",
+      "files": [
+        "packages/twins/src/stripe.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "538232f9598b93513e0cd7919388cb3d745a57a840559e2ee8b39d61901733b7",
+      "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire (at the expires_at asked, 30 minutes to 24 hours out), PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and HMAC-signed webhook emulator (mounted at /stripe)."
+    },
+    {
+      "service": "turnstile",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "TURNSTILE_BASE_URL",
+      "docsUrl": "https://developers.cloudflare.com/turnstile/get-started/server-side-validation/",
+      "files": [
+        "packages/twins/src/turnstile.vibe"
+      ],
+      "status": "verified",
+      "contractHash": "4d174c266e2d4c2123997dc272f36f2eb958bb4e039f0ef2e0d7b55d2e947daf",
+      "notes": "Cloudflare Turnstile /0/siteverify emulator with deterministic pass/fail/expired/duplicate token semantics (mounted at /turnstile).",
+      "verifiedAt": "2026-12-06T11:42:23.909Z",
+      "verifiedEndpoints": [
+        "POST /turnstile/v0/siteverify"
+      ],
+      "capturesDir": "emulators/captures/turnstile"
+    },
+    {
+      "service": "registrar",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "REGISTRAR_BASE_URL",
+      "docsUrl": "https://docs.name.com/docs/api-reference",
+      "files": [
+        "packages/twins/src/registrar.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "5e241878ab3d7a2d7e727c0c7bbd0485d44f7ef79238cf5a864e73e77a7ae317",
+      "notes": "Domain registrar emulator in the shape of the Name.com v4 API: availability and search with a yearly price, registration with a registrant contact whose phone is in the registry form +CC.NNNN, renewal (no idempotency key, as Name.com documents none), DNS records refusing a duplicate, unlock (refused in the 60 days after registration) and transfer codes, each domain's renewal price on its record and in availability, with controls to mark names taken, change purchase and renewal prices, make the registry refuse a name and transfer a domain out of the account (mounted at /registrar)."
+    }
+  ],
+  "ignoreHosts": [
+    "cell",
+    "deeplinks.fun",
+    "git.slop.tech",
+    "preview.slop.tech",
+    "slop.tech",
+    "vibecloud.dev"
+  ],
+  "ignoreDirs": [
+    "packages/twins/src"
+  ]
+}

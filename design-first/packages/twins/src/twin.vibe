@@ -1,0 +1,16 @@
+export interface Controls {
+  readonly namespace: string
+  readonly now: number!!
+  readonly webhookUrl: (twin: string) => (string | undefined)!!
+}
+
+export interface Running {
+  readonly answer: (request: HttpServerRequest.HttpServerRequest, path: string) => HttpServerResponse.HttpServerResponse!unknown
+  readonly control?: (request: HttpServerRequest.HttpServerRequest, action: string) => HttpServerResponse.HttpServerResponse!unknown
+  readonly snapshot?: () => unknown!!
+}
+
+export interface Twin {
+  readonly name: string
+  readonly start: (controls: Controls) => Running!!
+}

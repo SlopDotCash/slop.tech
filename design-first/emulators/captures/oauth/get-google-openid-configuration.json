@@ -1,0 +1,183 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-06T11:42:24.130Z",
+  "request": {
+    "method": "GET",
+    "url": "https://accounts.google.com/.well-known/openid-configuration",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {
+      "accept-ranges": "bytes",
+      "access-control-allow-origin": "*",
+      "age": "2933",
+      "alt-svc": "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000",
+      "cache-control": "public, max-age=3600",
+      "content-encoding": "gzip",
+      "content-length": "496",
+      "content-security-policy-report-only": "require-trusted-types-for 'script'; report-uri https://csp.withgoogle.com/csp/federated-signon-mpm-access",
+      "content-type": "application/json",
+      "cross-origin-opener-policy": "same-origin; report-to=\"federated-signon-mpm-access\"",
+      "date": "Sun, 06 Dec 2026 10:53:31 GMT",
+      "expires": "Sun, 06 Dec 2026 11:53:31 GMT",
+      "last-modified": "Tue, 17 Mar 2026 14:48:34 GMT",
+      "report-to": "{\"group\":\"federated-signon-mpm-access\",\"max_age\":2592000,\"endpoints\":[{\"url\":\"https://csp.withgoogle.com/csp/report-to/federated-signon-mpm-access\"}]}",
+      "server": "sffe",
+      "vary": "Accept-Encoding",
+      "x-content-type-options": "nosniff",
+      "x-xss-protection": "0"
+    },
+    "body": {
+      "issuer": "https://accounts.google.com/",
+      "authorization_endpoint": "[REDACTED]",
+      "device_authorization_endpoint": "[REDACTED]",
+      "token_endpoint": "https://oauth2.googleapis.com/token",
+      "userinfo_endpoint": "https://openidconnect.googleapis.com/v1/userinfo",
+      "revocation_endpoint": "https://oauth2.googleapis.com/revoke",
+      "jwks_uri": "https://www.googleapis.com/oauth2/v3/certs",
+      "response_types_supported": [
+        "code",
+        "token",
+        "id_token",
+        "code token",
+        "code id_token",
+        "token id_token",
+        "code token id_token",
+        "none"
+      ],
+      "response_modes_supported": [
+        "query",
+        "fragment",
+        "form_post"
+      ],
+      "subject_types_supported": [
+        "public"
+      ],
+      "id_token_signing_alg_values_supported": [
+        "RS256"
+      ],
+      "scopes_supported": [
+        "openid",
+        "email",
+        "profile"
+      ],
+      "token_endpoint_auth_methods_supported": [
+        "client_secret_post",
+        "client_secret_basic"
+      ],
+      "claims_supported": [
+        "aud",
+        "email",
+        "email_verified",
+        "exp",
+        "family_name",
+        "given_name",
+        "iat",
+        "iss",
+        "name",
+        "picture",
+        "sub"
+      ],
+      "code_challenge_methods_supported": [
+        "plain",
+        "S256"
+      ],
+      "grant_types_supported": [
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:device_code",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer"
+      ],
+      "authorization_response_iss_parameter_supported": true
+    }
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "authorization_endpoint": {
+          "kind": "string"
+        },
+        "authorization_response_iss_parameter_supported": {
+          "kind": "boolean"
+        },
+        "claims_supported": {
+          "kind": "array",
+          "item": {
+            "kind": "string"
+          }
+        },
+        "code_challenge_methods_supported": {
+          "kind": "array",
+          "item": {
+            "kind": "string"
+          }
+        },
+        "device_authorization_endpoint": {
+          "kind": "string"
+        },
+        "grant_types_supported": {
+          "kind": "array",
+          "item": {
+            "kind": "string"
+          }
+        },
+        "id_token_signing_alg_values_supported": {
+          "kind": "array",
+          "item": {
+            "kind": "string"
+          }
+        },
+        "issuer": {
+          "kind": "string"
+        },
+        "jwks_uri": {
+          "kind": "string"
+        },
+        "response_modes_supported": {
+          "kind": "array",
+          "item": {
+            "kind": "string"
+          }
+        },
+        "response_types_supported": {
+          "kind": "array",
+          "item": {
+            "kind": "string"
+          }
+        },
+        "revocation_endpoint": {
+          "kind": "string"
+        },
+        "scopes_supported": {
+          "kind": "array",
+          "item": {
+            "kind": "string"
+          }
+        },
+        "subject_types_supported": {
+          "kind": "array",
+          "item": {
+            "kind": "string"
+          }
+        },
+        "token_endpoint": {
+          "kind": "string"
+        },
+        "token_endpoint_auth_methods_supported": {
+          "kind": "array",
+          "item": {
+            "kind": "string"
+          }
+        },
+        "userinfo_endpoint": {
+          "kind": "string"
+        }
+      }
+    }
+  }
+}

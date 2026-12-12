@@ -1,0 +1,238 @@
+// spec/models/index.md, "Story: Record every model call"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
+import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId, Tally } from "@vc/kit"
+import { Clock, ProviderInputs, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart } from "@vc/kit"
+import type { Call, CallPlace, Size } from "@vc/models"
+import { CallRecords, makeCallRecords, mayReadRecord, modelOf, modelsMachine, parts, sizeNamed, whole } from "@vc/models"
+import { buildsKey, buildsMachine, goalOf } from "@vc/builds"
+import { Cells } from "./cells.vibe"
+import { Credentials, acting, platformActing, runTask, teamWorks } from "./edge.auth.vibe"
+import { readMeteredBody } from "./git.vibe"
+import { ListsService } from "./lists.vibe"
+
+type Request = HttpServerRequest.HttpServerRequest
+type RunEvidence = Extract<Evidence, { readonly kind: "runToken" }>
+type Ending = "Answered" | "Failed" | "Stopped"
+
+interface Proxied {
+  readonly evidence: RunEvidence
+  readonly cell: CellRef
+  readonly proxy: Acting
+  readonly call: string
+  readonly trace: string
+  readonly whose: string
+}
+
+interface Answering extends Proxied {
+  readonly tally: Ref.Ref<Tally>
+  readonly settled: Ref.Ref<boolean>
+}
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
+
+const gatewayError = (status: number, code: string, message: string) =>
+  json({ error: { message, type: "invalid_request_error", code } }, status)
+
+const tracePattern = /^[A-Za-z0-9_.:-]{1,128}$/
+
+function bodyOf(raw: unknown): Readonly<Record<string, unknown>> | undefined {
+  return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw as Readonly<Record<string, unknown>> : undefined
+}
+
+function proxiedFor(evidence: RunEvidence, call: string, trace: string, whose: string): Proxied {
+  const cell: CellRef = { kind: "project", org: evidence.org, project: evidence.project }
+  return {
+    evidence,
+    cell,
+    call,
+    trace,
+    whose,
+    proxy: platformActing(cell, "models", call as InstanceKey, evidence.org),
+  }
+}
+
+effect function whoseFor(evidence: RunEvidence) {
+  const helper = `run:${evidence.org}/${evidence.project}/${evidence.container}`
+  const held = try runTask(evidence)
+  if (held === undefined) return helper
+  const cell: CellRef = { kind: "project", org: evidence.org, project: evidence.project }
+  const frame = try (try Cells).read(cell, "builds", buildsKey, platformActing(cell, "builds", buildsKey, evidence.org))
+  const state = buildsMachine.decodeState(frame?.state) catch () => buildsMachine.initial
+  return goalOf(state.current.number) === held.goal && state.current.who !== "" ? state.current.who : helper
+}
+
+effect function command(proxied: Proxied, tool: string, input: Record<string, unknown>, at: number) {
+  const idem = `gateway/${proxied.call}/${tool}/${at}/${ids.make("IdemKey")}` as IdemKey
+  const reply = try (try Cells).command(proxied.cell, { kind: "tool", tool, acting: proxied.proxy, input: { org: proxied.evidence.org, project: proxied.evidence.project, call: proxied.call, ...input, at }, idem })
+  return reply.kind === "done" ? reply.value as Call : undefined
+}
+
+effect function settle(proxied: Proxied, ending: Ending, tally: Tally) {
+  const settled = try command(proxied, "models_settle", { ending, response: replyOf(tally), ...tally.usage }, try (try Clock).now)
+  if (settled === undefined) try (Effect.logWarning("the proxy could not settle a call") |> Effect.annotateLogs(%, { call: proxied.call, ending }))
+}
+
+effect function current(proxied: Proxied) {
+  const frame = try (try Cells).read(proxied.cell, "models", proxied.call as InstanceKey, proxied.proxy)
+  return modelsMachine.decodeState(frame?.state) catch () => modelsMachine.initial
+}
+
+effect function refusal(proxied: Proxied, size: Size) {
+  const call = try current(proxied)
+  if (call.phase === "Open") return gatewayError(409, "call_in_progress", `The call ${proxied.call} is still being answered.`)
+  if (call.phase === "Answered") return gatewayError(409, "call_answered", `The call ${proxied.call} was already answered.`)
+  if (call.phase === "Forgotten") return gatewayError(410, "call_forgotten", `The call ${proxied.call} belonged to a deleted project.`)
+  if (call.phase !== "Unopened" && (call.size !== size || call.whose !== proxied.whose || call.trace !== proxied.trace)) {
+    return gatewayError(409, "call_mismatch", `The call ${proxied.call} was opened with another size, box or trace.`)
+  }
+  return gatewayError(503, "record_unavailable", `The call ${proxied.call} could not be recorded; try it again.`)
+}
+
+effect function fetched(asked: HttpClientRequest.HttpClientRequest) {
+  provide FetchHttpClient.layer {
+    return HttpClient.execute(asked) catch () => undefined
+  }
+}
+
+effect function storedCall(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, place: CallPlace) {
+  provide makeCallRecords(secrets, endpoints) {
+    const records = try CallRecords
+    const attempt = (records.storedAttempts(place) catch () => [])[0]
+    if (attempt === undefined) return { attempt, record: undefined, whole: { request: undefined, response: undefined } }
+    const record = records.get({ ...place, attempt }) catch () => undefined
+    const [request, response] = try Effect.forEach(parts, (part) => effect { return records.getWhole({ ...place, attempt }, part) catch () => undefined }, { concurrency: 2 })
+    return { attempt, record, whole: { request, response } }
+  }
+}
+
+function endingOf(exit: Exit.Exit<unknown, unknown>, tally: Tally): Ending {
+  if (Exit.isSuccess(exit)) return tally.failed ? "Failed" : "Answered"
+  return Cause.hasInterruptsOnly(exit.cause) ? "Stopped" : "Failed"
+}
+
+export effect function proxyCompletion(request: Request) {
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence === undefined || evidence.kind !== "runToken") return gatewayError(401, "run_token_required", "Only a build helper's run token reaches the gateway.")
+  if (!(try teamWorks(evidence.org))) return gatewayError(403, "team_may_not_work", "This team may not start work now.")
+  const body = bodyOf(request.json catch () => undefined)
+  if (body === undefined) return gatewayError(400, "invalid_request", "The body is a chat completion request.")
+  const size = sizeNamed(body.model)
+  if (size === undefined) return gatewayError(400, "size_required", "Name a size as the model: Tiny, Small, Medium or Large.")
+  const asked = request.headers["x-slop-call"]
+  const named = request.headers["x-slop-trace"] ?? evidence.lease
+  const call = asked === undefined ? ids.make("Call") : ids.parse("Call", asked)
+  const trace = tracePattern.test(named) ? named : undefined
+  if (call === undefined || trace === undefined) return gatewayError(400, "invalid_request", "x-slop-call is a call id and x-slop-trace a trace id.")
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  const key = Option.isNone(inputs) ? "" : inputs.value.secrets.GATEWAY_BUILD_KEY ?? ""
+  if (Option.isNone(inputs) || key === "" || inputs.value.endpoints.r2 === "") return gatewayError(503, "gateway_unconfigured", "The gateway is not configured.")
+  const proxied = proxiedFor(evidence, call, trace, try whoseFor(evidence))
+  const sent = gatewayBody(modelOf(size), body)
+  const opened = try command(proxied, "models_open", { size, whose: proxied.whose, trace, request: sent }, try (try Clock).now)
+  if (opened === undefined) return try refusal(proxied, size)
+  const answering: Answering = { ...proxied, tally: try Ref.make(tallyStart), settled: try Ref.make(false) }
+  try Effect.addFinalizer((exit) => effect {
+    if (try Ref.get(answering.settled)) return
+    const ended = tallyEnd(try Ref.get(answering.tally))
+    try settle(answering, endingOf(exit, ended), ended)
+  })
+  return try forwarded(answering, gatewayRequest(gatewayBase(inputs.value.endpoints), key, attemptOf(call, opened.attempts), sent), body.stream === true)
+}
+
+effect function settleNow(answering: Answering, ending: Ending, ended: Tally) {
+  try Effect.uninterruptible(effect {
+    try settle(answering, ending, ended)
+    try Ref.set(answering.settled, true)
+  })
+}
+
+effect function forwarded(answering: Answering, asked: HttpClientRequest.HttpClientRequest, streamed: boolean) {
+  const headers = { "x-slop-call": answering.call, "x-slop-trace": answering.trace }
+  const upstream = try fetched(asked)
+  if (upstream === undefined) {
+    try settleNow(answering, "Failed", tallyStart)
+    return gatewayError(502, "gateway_unreachable", "The gateway could not be reached.")
+  }
+  if (upstream.status >= 300) {
+    const text = upstream.text catch () => ""
+    try settleNow(answering, "Failed", tallyEnd(tallyFeed(tallyStart, text)))
+    return HttpServerResponse.text(text, { status: upstream.status, contentType: upstream.headers["content-type"] ?? "application/json", headers })
+  }
+  if (!streamed) {
+    const text = upstream.text catch () => undefined
+    const whole = tallyEnd(tallyFeed(tallyStart, text ?? ""))
+    try settleNow(answering, text === undefined || whole.failed ? "Failed" : "Answered", whole)
+    if (text === undefined) return gatewayError(502, "gateway_unreachable", "The gateway stopped answering.")
+    return whole.failed ? json({ error: whole.error }, 502, headers) : json(replyOf(whole), 200, headers)
+  }
+  const decoder = new TextDecoder()
+  const stream = Stream.tap(upstream.stream, (bytes) => Ref.update(answering.tally, (seen) => tallyFeed(seen, decoder.decode(bytes, { stream: true }))))
+  return HttpServerResponse.stream(stream, { contentType: "text/event-stream", headers: { ...headers, "cache-control": "no-cache" } })
+}
+
+export effect function readCall(request: Request, raw: string) {
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence === undefined || evidence.kind !== "access") return json({ error: "only staff read a call's record" }, 403)
+  const call = ids.parse("Call", raw)
+  if (call === undefined) return json({ error: "not a call id" }, 400)
+  const url = new URL(request.url, "http://control")
+  const reason = evidence.opening === undefined ? (url.searchParams.get("reason") ?? "").trim() : undefined
+  if (reason !== undefined && (!mayReadRecord("Staff", reason) || reason.length > 500)) return json({ error: "name the reason for reading this record (reason, up to 500 characters)" }, 400)
+  const lists = try Effect.serviceOption(ListsService)
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  if (Option.isNone(lists) || Option.isNone(inputs)) return json({ error: "records are not configured" }, 503)
+  const rows = try promise(() => lists.value.store.query({
+    kind: "calls",
+    call,
+    orgId: ids.parse("OrgId", url.searchParams.get("org") ?? ""),
+    projectId: ids.parse("ProjectId", url.searchParams.get("project") ?? ""),
+    limit: 2,
+    offset: 0,
+  }))
+  if (rows.length > 1) return json({ error: `the call id ${call} is in more than one project; name its org and project`, places: rows.map((row) => ({ org: row.org_id, project: row.project_id })) }, 409)
+  const org = ids.parse("OrgId", rows[0]?.org_id)
+  const project = ids.parse("ProjectId", rows[0]?.project_id)
+  if (org === undefined || project === undefined) return json({ error: `no call ${call}` }, 404)
+  const cell: CellRef = { kind: "project", org: org as OrgId, project: project as ProjectId }
+  const who = try Effect.option(acting(evidence, cell, "read", "models", false, reason))
+  if (Option.isNone(who)) return json({ error: "only staff read a call's record" }, 403)
+  const frame = try (try Cells).read(cell, "models", (call as string) as InstanceKey, who.value)
+  const state = modelsMachine.decodeState(frame?.state) catch () => modelsMachine.initial
+  const stored = try storedCall(inputs.value.secrets, inputs.value.endpoints, { org, project, call })
+  return json({ call, org, project, state: frame?.state, attempts: state.attempts, attempt: stored.attempt, record: stored.record, whole: stored.whole })
+}
+
+const HelperLog = Schema.Struct({
+  attempt: Schema.Number,
+  exec: Schema.Array(Schema.Unknown),
+  egress: Schema.Array(Schema.Unknown),
+})
+
+const helperLogLimit = 8 * 1024 * 1024
+
+export effect function keepHelperLog(request: Request) {
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence === undefined || evidence.kind !== "runToken") return json({ error: "only a build helper's run token keeps a helper's log" }, 401)
+  if (!(try teamWorks(evidence.org))) return json({ error: "team_may_not_work" }, 403)
+  const held = try runTask(evidence)
+  if (held === undefined) return json({ error: "this helper's container holds no task" }, 403)
+  const bytes = try readMeteredBody(request, helperLogLimit)
+  if (bytes === "tooLarge") return json({ error: `a helper's log is at most ${helperLogLimit} bytes` }, 413)
+  const log = Schema.decodeUnknownEffect(Schema.fromJsonString(HelperLog))(new TextDecoder().decode(bytes)) catch () => undefined
+  if (log === undefined || !Number.isSafeInteger(log.attempt) || log.attempt < 0) {
+    return json({ error: "the body is a helper's log: attempt, exec frames and egress entries" }, 400)
+  }
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  const lists = try Effect.serviceOption(ListsService)
+  if (Option.isNone(inputs) || inputs.value.endpoints.r2 === "" || Option.isNone(lists)) return json({ error: "records are not configured" }, 503)
+  const place = { org: evidence.org, project: evidence.project, trace: held.goal, task: held.task, attempt: log.attempt, run: evidence.lease }
+  provide makeCallRecords(inputs.value.secrets, inputs.value.endpoints) {
+    const records = try CallRecords
+    const kept = effect {
+      try Effect.tryPromise(() => lists.value.store.noteHelperLogs(place))
+      try records.putHelper(place, "exec", whole(log.exec))
+      try records.putHelper(place, "egress", whole(log.egress))
+      return true
+    } catch () => false
+    return kept ? json({ kept: true }) : json({ error: "the log could not be stored; send it again" }, 503)
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "mode": "vibelang",
+  "spec": {
+    "exclude": [
+      "product"
+    ],
+    "owners": {
+      "system": "apps/control",
+      "delivery": "packages/kit"
+    }
+  }
+}

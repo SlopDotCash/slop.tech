@@ -1,0 +1,455 @@
+// spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/review/index.md, "Story: Share the design"
+import * as Cloudflare from "@alchemy.run/cloudflare"
+import type { RawWebSocket } from "@alchemy.run/cloudflare"
+import type { FunctionContext } from "alchemy/Runtime/Function"
+import { RuntimeContext } from "alchemy/RuntimeContext"
+import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, PersonId, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
+import { CellStore, Clock, Courier, Projector, ProviderInputs, cellName, cellsOf, parseCellName, repoStoreOf, repoStoreSecrets, serveCell, unwiredEndpoints } from "@vc/kit"
+import { Cells, firstFrame, sure } from "./cells.vibe"
+import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
+import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
+import type { Watching } from "./durable.platform.ts"
+import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
+import { Credentials, Invites, Shares, StaffAudit, edgeViewer, viewerFromJson, welcome } from "./edge.auth.vibe"
+import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
+import { ListsService, d1ListsStore, listingMine, toOwnProjects, type ListsStore, type Reaching } from "./lists.vibe"
+import { boatPlans, policiesFor } from "./policies.vibe"
+import { present } from "./presence.vibe"
+import { dispatchQueue, dispatchScheduled, isQueueBinding, projectedNow, queued, type QueueMessageLike } from "./scheduled.vibe"
+import { AuthService, edge } from "./worker.vibe"
+
+export interface CellShape {
+  readonly command: (name: string, command: Command) => Reply!!
+  readonly read: (name: string, area: string, key: InstanceKey, viewer: Acting) => (Frame | undefined)!!
+}
+
+export interface PlatformCellShape extends CellShape {
+  readonly sqlQuery: (op: SqlOp) => ReadonlyArray<Record<string, unknown>>!!
+  readonly sqlBatch: (ops: ReadonlyArray<SqlOp>) => ReadonlyArray<ReadonlyArray<Record<string, unknown>>>!!
+}
+
+export class OrgCell extends Cloudflare.DurableObject<OrgCell, CellShape>()("OrgCell") {}
+export class ProjectCell extends Cloudflare.DurableObject<ProjectCell, CellShape>()("ProjectCell") {}
+export class ThreadCell extends Cloudflare.DurableObject<ThreadCell, CellShape>()("ThreadCell") {}
+export class ContainerCell extends Cloudflare.DurableObject<ContainerCell, CellShape>()("ContainerCell") {}
+export class PersonCell extends Cloudflare.DurableObject<PersonCell, CellShape>()("PersonCell") {}
+export class CacheCell extends Cloudflare.DurableObject<CacheCell, CellShape>()("CacheCell") {}
+export class PlatformCell extends Cloudflare.DurableObject<PlatformCell, PlatformCellShape>()("PlatformCell") {}
+
+export interface AuthWorkerDeps {
+  readonly db: D1DatabaseLike
+  readonly clock: ClockShape
+  readonly endpoints: Endpoints
+  readonly secrets: Readonly<Record<string, string>>
+  readonly welcome: (person: PersonId) => Promise<void>
+}
+
+export interface AuthWorkerBundle {
+  readonly auth: AuthService.Shape
+  readonly credentials: Credentials.Shape
+  readonly shares: Shares.Shape
+  readonly staffAudit: StaffAudit.Shape
+  readonly invites: Invites.Shape
+  readonly forget: (person: PersonId) => Promise<void>
+}
+
+export type AuthWorkerFactory = (deps: AuthWorkerDeps) => AuthWorkerBundle
+
+const refusedWatch = 4403
+
+const unwritten: SqlDriver = { rows: () => [], run: () => undefined, transaction: (body) => body(), setAlarm: () => undefined }
+
+schema Wired {
+  readonly stripe: string; readonly boat: string; readonly artifacts: string
+  readonly cloudflare: string
+  readonly oauth: string; readonly clock: string
+  readonly email?: string; readonly llm?: string; readonly turnstile?: string; readonly r2?: string
+  readonly registrar?: string
+}
+
+const controlSecretNames: ReadonlyArray<string> = [
+  "AUTH_SECRET",
+  "STAFF_SECRET",
+  "STAFF_ALLOWLIST",
+  "VC_ORIGIN",
+  "PREVIEW_PASS_SECRET",
+  "CF_ACCOUNT_ID",
+  "CF_API_TOKEN",
+  "CF_EMAIL_TOKEN",
+  "EMAIL_FROM",
+  "TURNSTILE_SECRET",
+  ...repoStoreSecrets,
+  "PUSH_BODY_LIMIT",
+  "GOOGLE_CLIENT_ID",
+  "GOOGLE_CLIENT_SECRET",
+  "APPLE_CLIENT_ID",
+  "APPLE_CLIENT_SECRET",
+]
+
+interface Wiring {
+  readonly clock: ClockShape
+  readonly pollMs: number | undefined
+  readonly inputs: ProviderInputsShape
+  readonly policy: Policies
+}
+
+effect function cellNamespaces() {
+  return {
+    org: try OrgCell, project: try ProjectCell, thread: try ThreadCell, container: try ContainerCell,
+    person: try PersonCell, cache: try CacheCell, platform: try PlatformCell,
+  }
+}
+
+type Namespaces = Effect.Success<ReturnType<typeof cellNamespaces>>
+
+interface Reach { namespaces: Namespaces | undefined; lists: ListsStore | undefined; forget: ((person: PersonId) => Promise<void>) | undefined }
+
+effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
+  const configured = try Effect.orDie(Config.option(Config.String("VC_ENDPOINTS")))
+  const endpoints: Endpoints = Option.isNone(configured)
+    ? unwiredEndpoints
+    : { ...unwiredEndpoints, ...(try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(configured.value))) }
+  const secrets: Record<string, string> = {}
+  for (const name of new Set([...areas.flatMap((area) => area.secrets), ...controlSecretNames])) {
+    const secret = try Effect.orDie(Config.option(Config.String(name)))
+    if (Option.isSome(secret)) secrets[name] = secret.value
+  }
+  const plan = try Effect.orDie(Config.option(Config.String("BOAT_PLAN")))
+  return {
+    clock: endpoints.clock === "" ? systemClock : twinClock(endpoints.clock),
+    pollMs: endpoints.clock === "" ? undefined : twinPollMs,
+    inputs: { secrets, endpoints },
+    policy: policiesFor(Option.isNone(plan) ? "20" : try Effect.orDie(Schema.decodeUnknownEffect(boatPlans)(plan.value))),
+  } satisfies Wiring
+}
+
+effect function stubOf(namespaces: Namespaces, ref: CellRef) {
+  const name = try sure(() => cellName(ref))
+  return { name, stub: try sure(() => namespaces[ref.kind].getByName(name)) }
+}
+
+function reaching(reach: Reach): Reaching {
+  return {
+    command: (to, command) => effect {
+      const namespaces = reach.namespaces
+      if (namespaces === undefined) return false
+      const { name, stub } = try stubOf(namespaces, to)
+      const reply = try Effect.exit(stub.command(name, command))
+      if (Exit.isSuccess(reply)) return reply.value.kind !== "refused"
+      try (Effect.logWarning("a closed account's team or project is told on a later pump") |> Effect.annotateLogs(%, { cell: name, cause: Cause.pretty(reply.cause) }))
+      return false
+    },
+    read: (to, area, key) => effect {
+      const namespaces = reach.namespaces
+      if (namespaces === undefined) return undefined
+      const { name, stub } = try stubOf(namespaces, to)
+      const frame = try Effect.exit(stub.read(name, area, key, edgeViewer))
+      return Exit.isSuccess(frame) ? frame.value?.state : undefined
+    },
+    forgetSignIns: (person) => effect {
+      const forget = reach.forget
+      if (forget === undefined) return false
+      return Effect.tryPromise(() => forget(person)) |> Effect.as(%, true) catch effect (cause) => {
+        try (Effect.logWarning("a deleted account's sign-ins could not be removed yet") |> Effect.annotateLogs(%, { person, cause: String(cause) }))
+        return false
+      }
+    },
+  }
+}
+
+function courierOver(reach: Reach): CourierShape {
+  return {
+    deliver: toOwnProjects(() => reach.lists, (signal: Signal) => effect {
+      const namespaces = reach.namespaces
+      if (namespaces === undefined) throw { kind: "Unreachable" as const }
+      const { name, stub } = try stubOf(namespaces, signal.to)
+      return try Effect.catchCause(stub.command(name, { kind: "signal", signal }), () => fail({ kind: "Unreachable" as const }))
+    }),
+  }
+}
+
+effect function forward(runtime: CellRuntime, socket: RawWebSocket, watch: Watching) {
+  const frames = runtime.watch(watch.area, watch.key, watch.viewer)
+  const ended = Stream.runForEach(frames, (frame) => sure(() => say(socket, JSON.stringify(frame)))) catch () => "forbidden" as const
+  hangUp(socket, ended === "forbidden" ? refusedWatch : 1000, ended === "forbidden" ? "forbidden" : "ended")
+}
+
+effect function readWatch(header: string | undefined) {
+  if (header === undefined) return undefined
+  const raw = Effect.try(() => JSON.parse(header) as { readonly area: string; readonly key: InstanceKey; readonly viewer: Parameters<typeof viewerFromJson>[0] }) catch () => undefined
+  if (raw === undefined) return undefined
+  return { area: raw.area, key: raw.key, viewer: viewerFromJson(raw.viewer) } satisfies Watching
+}
+
+function cellProjector(env: Record<string, unknown> | undefined, reach: Reach): ProjectorShape {
+  if (isQueueBinding(env?.CONTROL_QUEUE)) return queued(env.CONTROL_QUEUE)
+  if (isD1Like(env?.DB)) return projectedNow(d1ListsStore(env.DB))
+  return {
+    project: (row) => reach.namespaces === undefined
+      ? Effect.fail({ retryable: true })
+      : projectedNow(d1ListsStore(platformSqlDatabase(reach.namespaces))).project(row),
+  }
+}
+
+export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
+  return effect {
+    const state = try Cloudflare.DurableObjectState
+    const env = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
+    return effect {
+      const time = followed(wired.clock, wired.pollMs)
+      const store = sqlDriver(state.raw, time.wall)
+      const courier = courierOver(reach)
+      let running: CellRuntime | undefined = undefined
+      const forwarding = new Map<RawWebSocket, Fiber.Fiber<void>>()
+      const follow = (runtime: CellRuntime, socket: RawWebSocket, watch: Watching) => effect {
+        forwarding.set(socket, fork.detached forward(runtime, socket, watch))
+      }
+      effect function cellRef(name: string) {
+        const ref = try sure(() => parseCellName(name))
+        if (ref === undefined || ref.kind !== def.kind) return try Effect.die(`${name} is not a ${def.kind} cell`)
+        return ref
+      }
+      effect function served(ref: CellRef, over: SqlDriver) {
+        provide CellStore = over, Courier = courier, Clock = time.clock, ProviderInputs = wired.inputs, Projector = cellProjector(env, reach) {
+          return try serveCell(def, ref as never, wired.policy)
+        }
+      }
+      effect function runtimeFor(name: string) {
+        if (running !== undefined) return running
+        const ref = try cellRef(name)
+        try sure(() => store.run("create table if not exists cell (name text primary key)"))
+        try sure(() => store.run("insert or ignore into cell (name) values (?)", name))
+        const runtime = present(ref, listingMine(ref, try served(ref, store), () => reach.lists, reaching(reach)), () => reach.lists)
+        running = runtime
+        for (const { socket, watch } of watching(state.raw)) try follow(runtime, socket, watch)
+        return runtime
+      }
+      const named = () => sure(() => store.rows<{ readonly name: string }>("select name from sqlite_master where type = 'table' and name = 'cell'").length === 0
+        ? undefined
+        : store.rows<{ readonly name: string }>("select name from cell")[0]?.name)
+      effect function made(name: string) {
+        return running !== undefined || (try named()) === name
+      }
+      effect function readable(name: string) {
+        return (try made(name)) ? try runtimeFor(name) : try served(try cellRef(name), unwritten)
+      }
+      const base = {
+        command: (name: string, command: Command) => effect {
+          const runtime = try runtimeFor(name)
+          return try runtime.command(command)
+        },
+        read: (name: string, area: string, key: InstanceKey, viewer: Acting) => effect {
+          return try firstFrame((try readable(name)).watch(area, key, viewer))
+        },
+        fetch: effect {
+          const request = try HttpServerRequest.HttpServerRequest
+          const url = Option.getOrUndefined(HttpServerRequest.toURL(request))
+          const name = url?.searchParams.get("cell") ?? undefined
+          const watch = try readWatch(request.headers["x-watch"])
+          if (name === undefined || watch === undefined) return HttpServerResponse.empty({ status: 400 })
+          const live = try made(name)
+          const runtime = try readable(name)
+          const opened = live ? undefined : try Effect.exit(Stream.runHead(runtime.watch(watch.area, watch.key, watch.viewer)))
+          if (opened !== undefined && Exit.isFailure(opened)) return HttpServerResponse.empty({ status: 403 })
+          const [response, socket] = try Cloudflare.upgrade({ tags: [`${watch.area}/${watch.key}`] })
+          remember(socket.ws, watch)
+          const head = opened === undefined ? undefined : Option.getOrUndefined(opened.value)
+          if (live) try follow(runtime, socket.ws, watch)
+          else if (head !== undefined) try sure(() => say(socket.ws, JSON.stringify(head)))
+          return response
+        },
+        alarm: () => effect {
+          const name = try named()
+          if (name === undefined) return
+          const runtime = try runtimeFor(name)
+          try runtime.command({ kind: "alarm", now: try time.clock.now })
+          try runtime.pump
+        },
+        webSocketMessage: (socket: Cloudflare.WebSocket, message: string | ArrayBuffer) => effect {
+          const name = try named()
+          if (name !== undefined) try runtimeFor(name)
+          if (message === "ping") try socket.send("pong")
+        },
+        webSocketClose: (socket: Cloudflare.WebSocket) => effect {
+          const fiber = forwarding.get(socket.ws)
+          forwarding.delete(socket.ws)
+          if (fiber !== undefined) try Fiber.interrupt(fiber)
+          try socket.close(1000, "closed")
+        },
+      }
+      if (def.kind === "platform") {
+        return {
+          ...base,
+          sqlQuery: (op: SqlOp) => sure(() => store.rows<Record<string, unknown>>(op.sql, ...op.binds)),
+          sqlBatch: (ops: ReadonlyArray<SqlOp>) => sure(() => store.transaction(() => ops.map((op) => store.rows<Record<string, unknown>>(op.sql, ...op.binds)))),
+        }
+      }
+      return base
+    }
+  }
+}
+
+function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
+  return Layer.unwrap(effect {
+    const defs = try Effect.orDie(Effect.try(() => cellsOf(areas)))
+    const wired = try wiring(areas)
+    return Layer.mergeAll(
+      OrgCell.make(lower(defs.org, wired, reach)),
+      ProjectCell.make(lower(defs.project, wired, reach)),
+      ThreadCell.make(lower(defs.thread, wired, reach)),
+      ContainerCell.make(lower(defs.container, wired, reach)),
+      PersonCell.make(lower(defs.person, wired, reach)),
+      CacheCell.make(lower(defs.cache, wired, reach)),
+      PlatformCell.make(lower(defs.platform, wired, reach) as never),
+    )
+  })
+}
+
+function platformSqlDatabase(namespaces: Namespaces): D1DatabaseLike {
+  const stub = () => namespaces.platform.getByName("platform-db")
+  return d1FromBridge({
+    query: (op) => Effect.runPromise(stub().sqlQuery(op)),
+    batch: (ops) => Effect.runPromise(stub().sqlBatch(ops)),
+  })
+}
+
+function resolveDatabase(env: Record<string, unknown> | undefined, namespaces: Namespaces): D1DatabaseLike {
+  if (env !== undefined && isD1Like(env.DB)) return env.DB
+  return platformSqlDatabase(namespaces)
+}
+
+function buildGitConfig(wired: Wiring, db: D1DatabaseLike): GitEdgeConfig | undefined {
+  const store = repoStoreOf(wired.inputs.secrets, wired.inputs.endpoints)
+  if (store.kind === "unwired") return undefined
+  const limitRaw = Number(wired.inputs.secrets.PUSH_BODY_LIMIT ?? "")
+  return {
+    ...store.store,
+    pushBodyLimit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : defaultPushBodyLimit,
+    permits: d1PermitStore(db),
+    clock: wired.clock,
+  }
+}
+
+export function controlWorker(
+  areas: ReadonlyArray<AreaModule<string>>,
+  credentials: Credentials.Shape,
+  makeAuthBundle?: AuthWorkerFactory,
+) {
+  const reach: Reach = { namespaces: undefined, lists: undefined, forget: undefined }
+  return Effect.flatMap(Effect.orDie(Effect.mapError(edge(areas), (refused) => new Error(refused._tag === "MisnamedNeeds" ? refused.tools : refused.vendors))), (app) => Effect.provide(effect {
+    const namespaces = try cellNamespaces()
+    reach.namespaces = namespaces
+    const wired = try wiring(areas)
+    const workerEnv = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
+    const db = resolveDatabase(workerEnv, namespaces)
+    const listsStore = d1ListsStore(db)
+    reach.lists = listsStore
+    const gitConfig = buildGitConfig(wired, db)
+    const cells: Cells.Shape = {
+      command: (ref: CellRef, command: Command) => effect {
+        const { name, stub } = try stubOf(namespaces, ref)
+        return try stub.command(name, command)
+      },
+      read: (ref: CellRef, area: string, key: InstanceKey, viewer: Acting) => effect {
+        const { name, stub } = try stubOf(namespaces, ref)
+        return try stub.read(name, area, key, viewer)
+      },
+      watch: (ref: CellRef, area: string, key: InstanceKey, viewer: Acting) => Stream.unwrap(effect {
+        const { name, stub } = try stubOf(namespaces, ref)
+        const header = try sure(() => JSON.stringify({ area, key, viewer }))
+        const response = stub.fetch(watchRequest(name, header)) catch () => undefined
+        const socket = response === undefined ? undefined : socketOf(response)
+        if (socket === undefined) return Stream.fail({ kind: "Forbidden" as const })
+        return Stream.fromReadableStream({ evaluate: () => messages(socket, refusedWatch), onError: () => ({ kind: "Forbidden" as const }) }).pipe(
+          Stream.filter((text) => text.startsWith("{")),
+          Stream.mapEffect((text) => Effect.orDie(Effect.try((): Frame => JSON.parse(text)))),
+        )
+      }),
+    }
+
+    const authBundle = makeAuthBundle === undefined
+      ? undefined
+      : makeAuthBundle({
+        db,
+        clock: wired.clock,
+        endpoints: wired.inputs.endpoints,
+        secrets: wired.inputs.secrets,
+        welcome: (person) => Effect.runPromise(
+          welcome(cells, wired.clock, person)
+            |> Effect.asVoid(%)
+            |> Effect.catchCause(%, (cause) => Effect.logWarning("welcome did not finish; the edge makes the own space on the next request") |> Effect.annotateLogs(%, { person, cause: Cause.pretty(cause) })),
+        ),
+      })
+    const resolvedCredentials = authBundle?.credentials ?? credentials
+    if (authBundle !== undefined) reach.forget = authBundle.forget
+
+    const runtimeCtx = Option.getOrUndefined(try Effect.serviceOption(RuntimeContext)) as unknown as FunctionContext | undefined
+    if (runtimeCtx !== undefined && typeof runtimeCtx.listen === "function") {
+      try runtimeCtx.listen((event: unknown) => {
+        if (!Cloudflare.Workers.isWorkerEvent(event)) return
+        if (event.type === "scheduled") {
+          const controller = event.input as { readonly cron: string; readonly scheduledTime: number }
+          return Effect.provideService(
+            Effect.provideService(
+              Effect.asVoid(dispatchScheduled(controller.cron, controller.scheduledTime)),
+              Cells,
+              cells,
+            ),
+            ListsService,
+            { store: listsStore },
+          ).pipe(Effect.provideService(ProviderInputs, wired.inputs), Effect.ignoreCause)
+        }
+        if (event.type === "queue") {
+          const batch = event.input as { readonly messages: ReadonlyArray<QueueMessageLike> }
+          return Effect.provideService(
+            Effect.provideService(
+              Effect.asVoid(dispatchQueue(batch.messages)),
+              Cells,
+              cells,
+            ),
+            ListsService,
+            { store: listsStore },
+          ).pipe(Effect.provideService(ProviderInputs, wired.inputs), Effect.ignoreCause)
+        }
+        return undefined
+      })
+    }
+
+    let handler = Effect.provideService(
+      Effect.provideService(
+        Effect.provideService(
+          Effect.provideService(
+            Effect.provideService(app, Cells, cells),
+            Credentials,
+            resolvedCredentials,
+          ),
+          Clock,
+          wired.clock,
+        ),
+        ListsService,
+        { store: listsStore },
+      ),
+      ProviderInputs,
+      wired.inputs,
+    )
+    if (authBundle !== undefined) {
+      handler = Effect.provideService(
+        Effect.provideService(
+          Effect.provideService(
+            Effect.provideService(handler, AuthService, authBundle.auth),
+            Shares,
+            authBundle.shares,
+          ),
+          StaffAudit,
+          authBundle.staffAudit,
+        ),
+        Invites,
+        authBundle.invites,
+      )
+    }
+    if (gitConfig !== undefined) {
+      handler = Effect.provideService(handler, GitEdge, { config: gitConfig })
+    }
+    return { fetch: handler }
+  }, cellLayers(areas, reach)))
+}

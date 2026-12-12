@@ -1,0 +1,344 @@
+// spec/projects/index.md, "Story: Keep my work mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
+import type { Evidence } from "@vc/kit"
+import { ids, taskBranch } from "@vc/kit"
+import { Cells } from "./cells.vibe"
+import type { D1DatabaseLike } from "./db.vibe"
+import { acting, permits, runTask, teamWorks } from "./edge.auth.vibe"
+import { webHeaders } from "./edge.web.ts"
+import {
+  PushTooLarge,
+  RepoMissing,
+  RestDeferred,
+  cloneWebResponse,
+  confirmDirectPush,
+  defaultAccountWindows,
+  defaultPushBodyLimit,
+  defaultShareWindows,
+  executePushProxy,
+  executeReadProxy,
+  gitRouteOf,
+  isPushRoute,
+  mintDirectRepoToken,
+  pushId,
+  repoName,
+  type Allowance,
+  type Deferral,
+  type GitEdgeConfig,
+  type GitRoute,
+  type PermitAsk,
+  type PermitBucketStore,
+  type PermitWindow,
+  type PushedEvent,
+  type RepoRef,
+} from "./git.platform.ts"
+
+export {
+  PushTooLarge,
+  RepoMissing,
+  RestDeferred,
+  confirmDirectPush,
+  defaultAccountWindows,
+  defaultPushBodyLimit,
+  defaultShareWindows,
+  gitRouteOf,
+  isPushRoute,
+  mintDirectRepoToken,
+  pushId,
+  repoName,
+  type Allowance,
+  type Deferral,
+  type GitEdgeConfig,
+  type GitRoute,
+  type PermitAsk,
+  type PermitBucketStore,
+  type PermitWindow,
+  type PushedEvent,
+  type RepoRef,
+}
+
+export service GitEdge {
+  readonly config: GitEdgeConfig
+}
+
+error GitUpstreamError { cause: unknown }
+
+error BodyLimitExceeded {}
+
+const tooLargeResponse = (limit: number) =>
+  HttpServerResponse.text(
+    `this push is larger than the ${limit} bytes the git edge accepts; push with a repository token from the repoToken tool instead\n`,
+    { status: 413, headers: { connection: "close" } },
+  )
+
+export effect function readMeteredBody(request: HttpServerRequest.HttpServerRequest, limit: number): (Uint8Array | "tooLarge")!! {
+  const chunks: Array<Uint8Array> = []
+  let seen = 0
+  const outcome = try Effect.result(
+    Stream.runForEach(request.stream, (chunk) => effect {
+      seen += chunk.byteLength
+      if (seen > limit) throw new BodyLimitExceeded()
+      chunks.push(chunk)
+    }),
+  )
+  if (Result.isFailure(outcome)) {
+    if (outcome.failure instanceof BodyLimitExceeded) return "tooLarge" as const
+    return new Uint8Array(0)
+  }
+  const out = new Uint8Array(seen)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+effect function drainBounded(request: HttpServerRequest.HttpServerRequest, maxBytes: number): void!! {
+  let seen = 0
+  Stream.runForEach(request.stream, (chunk) => effect {
+    seen += chunk.byteLength
+    if (seen >= maxBytes) throw new BodyLimitExceeded()
+  }) catch () => undefined
+}
+
+export async function ensurePermitTables(db: D1DatabaseLike) {
+  await db.batch([
+    db.prepare("CREATE TABLE IF NOT EXISTS permit_counts (key TEXT NOT NULL, window_ms INTEGER NOT NULL, start INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (key, window_ms, start))"),
+    db.prepare("CREATE TABLE IF NOT EXISTS permit_holds (key TEXT PRIMARY KEY, until INTEGER NOT NULL)"),
+  ])
+}
+
+export function d1PermitStore(db: D1DatabaseLike): PermitBucketStore {
+  let ready: Promise<void> | undefined = undefined
+  const init = () => (ready ??= ensurePermitTables(db))
+  return {
+    take: async (now, asks) => {
+      await init()
+      await db.batch([
+        db.prepare("DELETE FROM permit_counts WHERE start + window_ms <= ?").bind(now),
+        db.prepare("DELETE FROM permit_holds WHERE until <= ?").bind(now),
+      ])
+      const counted = asks.flatMap(({ allowance, key, windows }) =>
+        windows.map(({ limit, windowMs }) => ({ allowance, key, limit, windowMs, start: now - (now % windowMs) })),
+      )
+      const blocked: Array<{ readonly allowance: Allowance; readonly until: number }> = []
+      for (const ask of asks) {
+        const hold = await db.prepare("SELECT until FROM permit_holds WHERE key = ?").bind(ask.key).first<{ readonly until: number }>()
+        if (hold !== null && hold.until > now) blocked.push({ allowance: ask.allowance, until: hold.until })
+      }
+      for (const window of counted) {
+        const row = await db.prepare("SELECT used FROM permit_counts WHERE key = ? AND window_ms = ? AND start = ?").bind(window.key, window.windowMs, window.start).first<{ readonly used: number }>()
+        if ((row?.used ?? 0) >= window.limit) blocked.push({ allowance: window.allowance, until: window.start + window.windowMs })
+      }
+      let latest: { readonly allowance: Allowance; readonly until: number } | undefined = undefined
+      for (const item of blocked) {
+        if (latest === undefined || item.until > latest.until) latest = item
+      }
+      if (latest !== undefined) return { allowance: latest.allowance, until: latest.until, waitMs: Math.max(1, latest.until - now) }
+      if (counted.length > 0) {
+        await db.batch(
+          counted.map(({ key, windowMs, start }) =>
+            db.prepare("INSERT INTO permit_counts (key, window_ms, start, used) VALUES (?, ?, ?, 1) ON CONFLICT (key, window_ms, start) DO UPDATE SET used = used + 1").bind(key, windowMs, start),
+          ),
+        )
+      }
+      return undefined
+    },
+    hold: async (now, ask, waitMs) => {
+      await init()
+      const nextUntil = now + waitMs
+      const existing = await db.prepare("SELECT until FROM permit_holds WHERE key = ?").bind(ask.key).first<{ readonly until: number }>()
+      const until = existing !== null && existing.until > nextUntil ? existing.until : nextUntil
+      await db.prepare("INSERT INTO permit_holds (key, until) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET until = max(until, excluded.until)").bind(ask.key, until).run()
+      return { allowance: ask.allowance, until, waitMs: Math.max(1, until - now) }
+    },
+  }
+}
+
+export function memoryPermitStore(): PermitBucketStore {
+  const counts = new Map<string, number>()
+  const holds = new Map<string, number>()
+  return {
+    take: async (now, asks) => {
+      for (const [key, until] of holds) if (until <= now) holds.delete(key)
+      const counted = asks.flatMap(({ allowance, key, windows }) =>
+        windows.map(({ limit, windowMs }) => ({ allowance, key, limit, windowMs, start: now - (now % windowMs), bucket: `${key}:${windowMs}:${now - (now % windowMs)}` })),
+      )
+      const blocked: Array<{ readonly allowance: Allowance; readonly until: number }> = []
+      for (const ask of asks) {
+        const until = holds.get(ask.key)
+        if (until !== undefined && until > now) blocked.push({ allowance: ask.allowance, until })
+      }
+      for (const w of counted) {
+        if ((counts.get(w.bucket) ?? 0) >= w.limit) blocked.push({ allowance: w.allowance, until: w.start + w.windowMs })
+      }
+      let latest: { readonly allowance: Allowance; readonly until: number } | undefined = undefined
+      for (const item of blocked) {
+        if (latest === undefined || item.until > latest.until) latest = item
+      }
+      if (latest !== undefined) return { allowance: latest.allowance, until: latest.until, waitMs: Math.max(1, latest.until - now) }
+      for (const w of counted) counts.set(w.bucket, (counts.get(w.bucket) ?? 0) + 1)
+      return undefined
+    },
+    hold: async (now, ask, waitMs) => {
+      const prev = holds.get(ask.key) ?? 0
+      const until = Math.max(prev, now + waitMs)
+      holds.set(ask.key, until)
+      return { allowance: ask.allowance, until, waitMs: Math.max(1, until - now) }
+    },
+  }
+}
+
+function deferredResponse(error: RestDeferred) {
+  return HttpServerResponse.jsonUnsafe(
+    { error: error.message, allowance: error.deferral.allowance },
+    { status: 503, headers: { "retry-after": String(Math.max(1, Math.ceil(error.deferral.waitMs / 1000))) } },
+  )
+}
+
+function mapGitError(cause: unknown, fallback: string) {
+  if (cause instanceof RestDeferred) return deferredResponse(cause)
+  if (cause instanceof RepoMissing) return HttpServerResponse.jsonUnsafe({ error: cause.message }, { status: 404 })
+  return HttpServerResponse.jsonUnsafe({ error: cause instanceof Error ? cause.message : fallback }, { status: 502 })
+}
+
+export effect function handleGitSmartHttp(
+  request: HttpServerRequest.HttpServerRequest,
+  url: URL,
+  evidence: Evidence,
+  subject: string,
+  rawOrg: string,
+  rawProject: string,
+  rest: string,
+): HttpServerResponse.HttpServerResponse!!(Cells) {
+  const gitSvc = try Effect.serviceOption(GitEdge)
+  if (Option.isNone(gitSvc)) return HttpServerResponse.jsonUnsafe({ error: "git edge is not configured" }, { status: 503 })
+  const org = ids.parse("OrgId", rawOrg)
+  const project = ids.parse("ProjectId", rawProject)
+  if (org === undefined || project === undefined) return HttpServerResponse.jsonUnsafe({ error: "invalid org or project id" }, { status: 400 })
+  const route = gitRouteOf(request.method, url, rest)
+  if (route === undefined) return HttpServerResponse.jsonUnsafe({ error: "unsupported git route" }, { status: 404 })
+
+  const pushing = isPushRoute(route)
+  const needed = "Build"
+  const mode = pushing ? "write" : "read"
+  const who = try Effect.option(acting(evidence, { kind: "project", org, project }, mode, "git"))
+  const run = Option.isSome(who) && who.value.principal.kind === "run" ? who.value.principal : undefined
+  if (Option.isNone(who) || !(run !== undefined || permits(who.value, needed, mode))) {
+    return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: needed }, { status: 403 })
+  }
+  if (run !== undefined && !(try teamWorks(org))) return HttpServerResponse.jsonUnsafe({ error: "team_may_not_work" }, { status: 403 })
+  const held = run === undefined || !pushing ? undefined : try runTask(run)
+  if (run !== undefined && pushing && held === undefined) return HttpServerResponse.jsonUnsafe({ error: "this helper's container holds no task" }, { status: 403 })
+  const ownBranch = held === undefined ? undefined : `refs/heads/${taskBranch(held.goal, held.task)}`
+
+  const config = gitSvc.value.config
+  const limit = config.pushBodyLimit ?? defaultPushBodyLimit
+  const declaredLength = Number(request.headers["content-length"] ?? "0")
+  if (pushing && !route.advertise && Number.isFinite(declaredLength) && declaredLength > limit) {
+    try drainBounded(request, Math.min(declaredLength, 4 * 1024 * 1024))
+    return tooLargeResponse(limit)
+  }
+
+  const headers = webHeaders(request.headers)
+  const cells = try Cells
+  const repo: RepoRef = { org, project }
+  const deliver = (pushed: PushedEvent) =>
+    Effect.runPromise(
+      cells.command({ kind: "project", org, project }, {
+        kind: "outside",
+        type: "repo.pushed",
+        body: pushed,
+        id: pushed.id,
+      }),
+    )
+
+  let bytes: Uint8Array | undefined = undefined
+  if (request.method === "POST") {
+    if (pushing && !route.advertise) {
+      const metered = try readMeteredBody(request, limit)
+      if (metered === "tooLarge") return tooLargeResponse(limit)
+      bytes = metered
+    } else {
+      bytes = new Uint8Array(request.arrayBuffer catch () => new ArrayBuffer(0))
+    }
+  }
+
+  const outcome = try Effect.result(
+    Effect.tryPromise({
+      try: () => pushing && !route.advertise
+        ? ownBranch !== undefined
+          ? executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), () => Promise.resolve(), (ref) => ref === ownBranch)
+          : executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), deliver)
+        : executeReadProxy(config, repo, subject, route, request.method, headers, bytes),
+      catch: (cause) => new GitUpstreamError({ cause }),
+    }),
+  )
+  if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "git upstream error")
+  return HttpServerResponse.fromWeb(cloneWebResponse(outcome.success))
+}
+
+export effect function handleGitRepoToken(
+  request: HttpServerRequest.HttpServerRequest,
+  evidence: Evidence,
+  subject: string,
+): HttpServerResponse.HttpServerResponse!!(Cells) {
+  const gitSvc = try Effect.serviceOption(GitEdge)
+  if (Option.isNone(gitSvc)) return HttpServerResponse.jsonUnsafe({ error: "git edge is not configured" }, { status: 503 })
+  const raw = (request.json catch () => undefined) as Record<string, unknown> | undefined
+  const org = ids.parse("OrgId", raw?.org)
+  const project = ids.parse("ProjectId", raw?.project)
+  if (org === undefined || project === undefined) return HttpServerResponse.jsonUnsafe({ error: "org and project are required" }, { status: 400 })
+  const who = try Effect.option(acting(evidence, { kind: "project", org, project }, "write", "git"))
+  if (Option.isNone(who) || !permits(who.value, "Build", "write")) {
+    return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: "Build" }, { status: 403 })
+  }
+  const outcome = try Effect.result(
+    Effect.tryPromise({
+      try: () => mintDirectRepoToken(gitSvc.value.config, { org, project }, subject),
+      catch: (cause) => new GitUpstreamError({ cause }),
+    }),
+  )
+  if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "failed to mint repo token")
+  return HttpServerResponse.jsonUnsafe(outcome.success, { status: 200 })
+}
+
+export effect function handleGitDirectPushed(
+  request: HttpServerRequest.HttpServerRequest,
+  evidence: Evidence,
+  subject: string,
+): HttpServerResponse.HttpServerResponse!!(Cells) {
+  const gitSvc = try Effect.serviceOption(GitEdge)
+  if (Option.isNone(gitSvc)) return HttpServerResponse.jsonUnsafe({ error: "git edge is not configured" }, { status: 503 })
+  const raw = (request.json catch () => undefined) as Record<string, unknown> | undefined
+  const org = ids.parse("OrgId", raw?.org)
+  const project = ids.parse("ProjectId", raw?.project)
+  const thread = typeof raw?.thread === "string" && raw.thread !== "" ? raw.thread : undefined
+  const sha = typeof raw?.sha === "string" && /^[0-9a-f]{40}$/.test(raw.sha) ? raw.sha : undefined
+  if (org === undefined || project === undefined || thread === undefined || sha === undefined) {
+    return HttpServerResponse.jsonUnsafe({ error: "org, project, thread and 40-char sha are required" }, { status: 400 })
+  }
+  const who = try Effect.option(acting(evidence, { kind: "project", org, project }, "write", "git"))
+  if (Option.isNone(who) || !permits(who.value, "Build", "write")) {
+    return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: "Build" }, { status: 403 })
+  }
+  const cells = try Cells
+  const deliver = (pushed: PushedEvent) =>
+    Effect.runPromise(
+      cells.command({ kind: "project", org, project }, {
+        kind: "outside",
+        type: "repo.pushed",
+        body: pushed,
+        id: pushed.id,
+      }),
+    )
+  const outcome = try Effect.result(
+    Effect.tryPromise({
+      try: () => confirmDirectPush(gitSvc.value.config, { org, project }, subject, thread, sha, deliver),
+      catch: (cause) => new GitUpstreamError({ cause }),
+    }),
+  )
+  if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "failed to confirm push")
+  if (!outcome.success) return HttpServerResponse.jsonUnsafe({ confirmed: false, error: "upstream ref does not match sha" }, { status: 409 })
+  return HttpServerResponse.jsonUnsafe({ confirmed: true, id: pushId({ org, project }, thread.startsWith("refs/") ? thread : `refs/heads/${thread}`, sha) }, { status: 200 })
+}

@@ -1,0 +1,390 @@
+// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Send from the workspace"; spec/chat/index.md, "Story: Design by chatting"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
+import { ids } from "@vc/kit"
+import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
+import { type AppKept, makeAppTwin } from "./appTwin.ts"
+import { type DomainKept, domainTools, makeDomainTwin } from "./domainTwin.ts"
+import { makeStaffTwin, type StaffKept } from "./staffTwin.ts"
+import { type ChatKept, type HelperChange, type Helper, type Landed, makeChatTwin } from "./chatTwin.ts"
+import { type Done, designTool, freshDesign, landTurn, reads, type TwinDesign, wholeOf } from "./designTwin.vibe"
+import { parseJson } from "../shell/browser.ts"
+import { makeShareTwin, projectSub, type Role, type ShareKept, type Visitor } from "./shareTwin.ts"
+
+export type TwinPhase = "Provisioning" | "Active" | "Deleted"
+
+export interface TwinProject {
+  readonly org: string
+  readonly project: string
+  readonly name: string
+  readonly phase: TwinPhase
+  readonly changedAt: number
+  readonly prompt?: string
+}
+
+interface Kept extends AccountKept, ChatKept, ShareKept, AppKept, DomainKept, StaffKept {
+  projects: Array<TwinProject>
+  replies: Record<string, unknown>
+  designs: Record<string, TwinDesign>
+  pages: Record<string, string>
+}
+
+export interface ControlTwin {
+  readonly fetch: typeof globalThis.fetch
+  readonly openLink: (email: string) => string | undefined
+  readonly projects: () => ReadonlyArray<TwinProject>
+  readonly tools: () => ReadonlyArray<string>
+  readonly failNextList: (status: number) => void
+  readonly failNextRead: () => void
+  readonly stripe: (url: string) => string
+  readonly signInElsewhere: (email: string, userAgent: string) => void
+  readonly staffRead: (email: string, what: string, about: string, times?: number) => void
+  readonly passkey: (email: string, id: string) => void
+  readonly published: (email: string, times: number) => void
+  readonly teams: () => ReadonlyArray<Team>
+  readonly advanceBuild: (project: string) => boolean
+  readonly failBuild: (project: string) => boolean
+  readonly takeDown: (project: string, part: "ThePreview" | "ThePublished", why: string) => boolean
+  readonly reinstate: (project: string, part: "ThePreview" | "ThePublished") => boolean
+  readonly domainSeen: (project: string) => boolean
+}
+
+export interface ControlTwinOptions {
+  readonly storage?: Storage
+  readonly now?: () => number
+  readonly helper?: Helper
+  readonly buildByHand?: boolean
+  readonly staff?: ReadonlyArray<string>
+}
+
+const storageKey = "slop.control-twin"
+
+const restore = (storage: Storage | undefined): Kept => {
+  const raw = storage?.getItem(storageKey)
+  const parsed = raw ? parseJson(raw) : undefined
+  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, reports: [], builds: {}, hosting: {}, names: {}, calls: [], endings: [], domains: {}, suspended: {}, openings: [], reserved: [] }
+  return isRecord(parsed) ? { ...fresh, ...(parsed as unknown as Partial<Kept>) } : fresh
+}
+
+const added = (now: ReadonlyArray<{ readonly id: number }>, was: ReadonlyArray<{ readonly id: number }>) => now.map((x) => x.id).filter((id) => !was.some((w) => w.id === id))
+
+const appReads = ["builds_readBuild", "hosting_readHosting", "hosting_checkName", "hosting_readDomain"]
+
+const readTools = new Set([...reads, ...appReads, "billing_readAccount", "chat_readConversation", "review_readSharing"])
+
+const ownerOnly = new Set(["projects_remove", "projects_restore", "review_choose", "review_invite", "review_uninvite"])
+
+const viewerMay = new Set([...reads, ...appReads, "chat_readConversation", "design_comment", "review_report"])
+
+const mayUse = (tool: string, role: Role) => (role === "Owner" ? tool !== "review_report" : role === "Editor" ? !ownerOnly.has(tool) : viewerMay.has(tool) && tool !== "design_download")
+
+function makeWatchers() {
+  const watchers = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>()
+  const encoder = new TextEncoder()
+  const tell = (sub: string, text: string) => {
+    const event = encoder.encode(text)
+    for (const watcher of [...(watchers.get(sub) ?? [])]) watcher.enqueue(event)
+  }
+  const watch = (sub: string, signal: AbortSignal | undefined, first?: string, leave?: () => void) => {
+    let mine: ReadableStreamDefaultController<Uint8Array> | undefined
+    const listening = watchers.get(sub) ?? new Set()
+    watchers.set(sub, listening)
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        mine = controller
+        listening.add(controller)
+        if (first !== undefined) controller.enqueue(encoder.encode(first))
+        signal?.addEventListener("abort", () => {
+          listening.delete(controller)
+          leave?.()
+          controller.close()
+        })
+      },
+      cancel: () => {
+        if (mine) listening.delete(mine)
+        leave?.()
+      },
+    })
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+  }
+  return { tell, watch }
+}
+
+export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
+  const now = options.now ?? (() => Date.now())
+  const kept = restore(options.storage)
+  const links = new Map<string, string>()
+  const called: Array<string> = []
+  const failing: Array<number> = []
+  let refusedReads = 0
+
+  const save = () => options.storage?.setItem(storageKey, JSON.stringify(kept))
+
+  let seq = 0
+  const next = () => (seq += 1)
+  const { tell, watch } = makeWatchers()
+
+  const clock = { now, next, save, tell }
+  const { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf } = makeBillingTwin(kept, clock)
+  const { someone, addDevice, teamTool, lists, revoke, identityFrame, identitySub, orgFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn, controls: peopleControls } = makePeopleTwin(kept, clock)
+
+  const share = makeShareTwin(kept, clock, someone)
+
+  const signIn = (email: string) => {
+    const who = someone(email)
+    kept.person = who
+    kept.signedIn = true
+    kept.here = addDevice(who, typeof navigator === "undefined" ? "" : navigator.userAgent)
+    save()
+  }
+
+  const changed = () => {
+    save()
+    const who = kept.person
+    if (who !== undefined) tell(`list:${who.id}:mine`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "mine", updatedAt: now() })}\n\n`)
+    share.tellShared()
+  }
+
+  const designSub = (p: TwinProject) => projectSub(p, "design", "design")
+
+  const designOf = (p: TwinProject) => (kept.designs[p.project] ??= freshDesign(now()))
+
+  const told = (p: TwinProject, done: Done | undefined) => {
+    if (done !== undefined && done.seq > 0) tell(designSub(p), frameEvent(done.seq))
+    return done
+  }
+
+  const chatSub = (p: { readonly org: string; readonly project: string }) => projectSub(p, "chat", "chat")
+
+  const projectAt = (at: { readonly project: string }) => kept.projects.find((p) => p.project === at.project)
+
+  const landFor = (at: { readonly project: string }, change: HelperChange & { readonly comments: ReadonlyArray<number> }): Landed | undefined => {
+    const p = projectAt(at)
+    if (p === undefined) return undefined
+    const d = designOf(p)
+    const before = d.state.doc
+    if (told(p, landTurn(d, kept.pages, change, now())) === undefined) return undefined
+    return { revision: d.state.cursor, screens: added(d.state.doc.screens, before.screens), stories: added(d.state.doc.stories, before.stories) }
+  }
+
+  const shownIn = (at: { readonly project: string }) => {
+    const p = projectAt(at)
+    const d = p === undefined ? freshDesign(now()) : designOf(p)
+    return { doc: d.state.doc, comments: d.state.comments, design: wholeOf(d, kept.pages), version: d.state.cursor }
+  }
+
+  const app = makeAppTwin(kept, clock, { hold, settle }, shownIn, projectAt, options.buildByHand === true)
+
+  const domains = makeDomainTwin(kept, clock, { accountOf, setAccount })
+
+  const staffProject = (tool: string, input: Record<string, unknown>, owner: Person, at: { readonly project: string }) => {
+    const p = projectAt(at)
+    if (p === undefined) return undefined
+    if (tool === "chat_readConversation") return { value: chat.chatTool(tool, input, owner, p), seq: 0 }
+    return tool.startsWith("review_") ? share.reviewTool(tool, input, "Staff", undefined, p) : domainTools.has(tool) ? domains.domainTool(tool, input, owner, p, "Owner") : app.appTool(tool, input, owner, p, "Owner")
+  }
+
+  const staff = makeStaffTwin(kept, clock, options.staff ?? [], { accountOf, viewOf, billingFrame, identitySub, orgFrame, projectTool: staffProject, takeDown: app.controls.takeDown, reinstate: app.controls.reinstate })
+
+  const chat = makeChatTwin(kept, clock, { hold, settle }, { shown: shownIn, land: landFor }, chatSub, options.helper)
+
+  const person = () => (kept.signedIn ? kept.person : undefined)
+
+  const setUp = () => {
+    if (!kept.projects.some((p) => p.phase === "Provisioning")) return
+    kept.projects = kept.projects.map((p) => (p.phase === "Provisioning" ? { ...p, phase: "Active", changedAt: now() } : p))
+    changed()
+  }
+
+  const update = (project: string, from: TwinPhase, change: (p: TwinProject) => TwinProject) => {
+    const at = kept.projects.findIndex((p) => p.project === project && p.phase === from)
+    if (at < 0) return false
+    kept.projects[at] = change(kept.projects[at])
+    return true
+  }
+
+  const projectTool = (tool: string, input: Record<string, unknown>, who: Person): boolean => {
+    const project = text(input.project)
+    if (tool === "projects_create") {
+      if (kept.projects.some((p) => p.project === project) || ids.parse("ProjectId", project) === undefined) return false
+      const prompt = text(input.prompt)
+      const made: TwinProject = { org: who.org, project, name: text(input.name) || "Untitled", phase: "Provisioning", changedAt: now(), ...(prompt ? { prompt } : {}) }
+      kept.projects.push(made)
+      if (prompt) chat.prompted(made, who, prompt)
+      return true
+    }
+    if (tool === "projects_rename") return text(input.newName) !== "" && update(project, "Active", (p) => ({ ...p, name: text(input.newName), changedAt: now() }))
+    if (tool === "projects_remove") return update(project, "Active", (p) => ({ ...p, phase: "Deleted", changedAt: now() }))
+    if (tool === "projects_restore") return update(project, "Deleted", (p) => ({ ...p, phase: "Active", changedAt: now() }))
+    return false
+  }
+
+  const duplicate = (from: TwinProject, who: Person): Done | undefined => {
+    if (from.phase !== "Active") return undefined
+    const project = ids.make("ProjectId")
+    const name = `Copy of ${from.name}`
+    kept.projects.push({ org: who.org, project, name, phase: "Active", changedAt: now() })
+    const design = kept.designs[from.project]
+    if (design !== undefined) kept.designs[project] = structuredClone(design)
+    return { value: { org: who.org, project, name }, seq: called.length }
+  }
+
+  const perform = (tool: string, input: Record<string, unknown>, who: Person): Done | undefined => {
+    if (tool.startsWith("billing_")) return billingTool(tool, input, who)
+    if (tool.startsWith("identity_")) {
+      if (!teamTool(tool, input, who)) return undefined
+      for (const each of kept.people) tell(`list:${each.id}:spaces`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "spaces", updatedAt: now() })}\n\n`)
+      for (const team of kept.teams) tell(`list:${team.org}:members`, `event: list_invalidated\ndata: ${JSON.stringify({ kind: "members", updatedAt: now() })}\n\n`)
+      return { value: null, seq: next() }
+    }
+    if (tool === "projects_create") return text(input.org) === who.org && projectTool(tool, input, who) ? { value: null, seq: called.length } : undefined
+    const at = kept.projects.find((p) => p.project === text(input.project) && p.org === text(input.org))
+    const role = at === undefined ? undefined : share.roleOf(who, at)
+    if (at === undefined || role === undefined || !mayUse(tool, role)) return undefined
+    if (tool.startsWith("review_")) return share.reviewTool(tool, input, role, who, at)
+    if (tool === "projects_duplicate") return duplicate(at, who)
+    if (domainTools.has(tool)) return at.phase === "Deleted" ? undefined : domains.domainTool(tool, input, who, at, role)
+    if (tool.startsWith("builds_") || tool.startsWith("hosting_")) return at.phase === "Deleted" ? undefined : app.appTool(tool, input, who, at, role)
+    if (!tool.startsWith("design_") && !tool.startsWith("chat_")) return projectTool(tool, input, who) ? { value: null, seq: called.length } : undefined
+    if (at.phase === "Deleted") return undefined
+    if (!tool.startsWith("chat_")) return told(at, designTool(tool, input, designOf(at), kept.pages, who.id, now()))
+    const talk = chat.chatTool(tool, input, who, at)
+    return talk === undefined ? undefined : { value: talk, seq: next() }
+  }
+
+  const tool = (name: string, body: unknown, idem: string, headers: Headers) => {
+    const visitor = share.visitorOf(headers)
+    if (visitor !== undefined) return share.visitorReply(name, body, visitor, (tool, input) => {
+      const at = projectAt(visitor.project)
+      return at === undefined ? undefined : told(at, designTool(tool, input, designOf(at), kept.pages, visitor.name, now(), "Visitor"))
+    }, changed)
+    const who = person()
+    if (who === undefined) return json({ kind: "refused", why: { kind: "NotPermitted", needs: "a session" } }, 401)
+    const supported = staff.tool(name, body, who, headers)
+    if (supported !== undefined) return supported
+    const replayed = kept.replies[idem]
+    if (replayed !== undefined) return json(replayed)
+    const reading = readTools.has(name)
+    if (reading && refusedReads > 0) {
+      refusedReads -= 1
+      return json({ kind: "refused", why: { kind: "Rejected", event: name } })
+    }
+    if (!reading && (kept.suspended[who.id] ?? "") !== "" && !name.startsWith("identity_") && !name.startsWith("billing_")) return json({ kind: "refused", why: { kind: "NotPermitted", needs: "an account that is not paused" } }, 403)
+    if (!reading) called.push(name)
+    const done = perform(name, isRecord(body) ? body : {}, who)
+    const reply = done === undefined ? { kind: "refused", why: { kind: "Rejected", event: name } } : { kind: "done", ...done }
+    if (reading) return json(reply)
+    kept.replies[idem] = reply
+    changed()
+    return json(reply)
+  }
+
+  const watching = (sub: string, who: Person, headers: Headers, signal: AbortSignal | undefined): Response | undefined => {
+    const supported = staff.watched(sub, who, headers)
+    if (supported !== undefined) return watch(sub, signal, supported)
+    if (staff.supporting(who, headers, "")) return projectWatch(sub, kept.projects.filter((p) => staff.opened(who, headers, p.org)), who, signal, () => false)
+    if (sub === `list:${who.id}:mine`) {
+      const listening = watch(sub, signal)
+      setUp()
+      return listening
+    }
+    if (sub === `list:${who.id}:spaces` || sub === `list:${who.org}:record`) return watch(sub, signal)
+    if (kept.teams.some((t) => sub === `list:${t.org}:members` && (t.owners.includes(who.id) || t.members.includes(who.id)))) return watch(sub, signal)
+    const first = billingFrame(sub, who) ?? identityFrame(sub, who)
+    if (first !== undefined) return watch(sub, signal, first)
+    if (sub === `list:${who.id}:shared`) return watch(sub, signal)
+    const open = kept.projects.filter((p) => p.phase !== "Deleted" && share.roleOf(who, p) !== undefined)
+    return projectWatch(sub, open, who, signal, (p) => p.org === who.org || share.roleOf(who, p) !== "Viewer")
+  }
+
+  const projectWatch = (sub: string, open: ReadonlyArray<TwinProject>, here: Person | Visitor, signal: AbortSignal | undefined, talks: (p: TwinProject) => boolean): Response | undefined => {
+    const watched = open.find((p) => designSub(p) === sub)
+    if (watched !== undefined) return watch(sub, signal, frameEvent(designOf(watched).seq))
+    const building = open.map((p) => app.firstFrame(p, sub)).find((first) => first !== undefined)
+    if (building !== undefined) return watch(sub, signal, building)
+    const named = open.find((p) => projectSub(p, "projects", p.project) === sub)
+    if (named !== undefined) return watch(sub, signal, frameEvent(next(), { name: named.name, phase: named.phase }))
+    if (open.some((p) => projectSub(p, "presence", "here") === sub)) {
+      const { first, leave } = share.arrive(sub, share.hereOf(here))
+      return watch(sub, signal, first, leave)
+    }
+    const talking = open.find((p) => chatSub(p) === sub && talks(p))
+    return talking === undefined ? undefined : watch(sub, signal, frameEvent(next()))
+  }
+
+  const handle = (url: URL, method: string, body: unknown, headers: Headers, signal: AbortSignal | undefined): Response => {
+    const path = url.pathname
+    const who = person()
+    if (path === "/auth/get-session") return json(who ? { user: { id: who.id, name: who.name, email: who.email }, session: { token: kept.here } } : null)
+    if (path === "/auth/sign-in/magic-link" && method === "POST") {
+      links.set(text(isRecord(body) ? body.email : ""), text(isRecord(body) ? body.callbackURL : "") || "/projects")
+      return json({ status: true })
+    }
+    if (path === "/auth/sign-in/social" && method === "POST") {
+      signIn(`${text(isRecord(body) ? body.provider : "someone")}@example.com`)
+      return json({ url: text(isRecord(body) ? body.callbackURL : "/projects"), redirect: true })
+    }
+    if (path === "/auth/passkey/generate-authenticate-options") {
+      return Object.values(kept.passkeys).some((keys) => keys.length > 0) ? json({ challenge: "Y2hhbGxlbmdl", rpId: "slop.localhost", allowCredentials: [] }) : json({ message: "There is no passkey on this device yet." }, 400)
+    }
+    if (path === "/auth/passkey/verify-authentication" && method === "POST") {
+      const owner = passkeyOf(text(isRecord(body) && isRecord(body.response) ? body.response.id : ""))
+      if (owner === undefined) return json({ message: "That passkey is not known here." }, 401)
+      signIn(owner.email)
+      passkeySignedIn(kept.here)
+      return json({ session: { token: kept.here } })
+    }
+    if (path === "/auth/sign-out" && method === "POST") {
+      if (who !== undefined) kept.devices[who.id] = (kept.devices[who.id] ?? []).filter((d) => d.token !== kept.here)
+      kept.signedIn = false
+      save()
+      return json({ success: true })
+    }
+    if (path.startsWith("/api/v1/tools/") && method === "POST") return tool(decodeURIComponent(path.slice("/api/v1/tools/".length)), body, headers.get("idempotency-key") ?? "", headers)
+    const visitor = share.visitorOf(headers)
+    if (visitor !== undefined && path === "/api/v1/watch") {
+      const at = projectAt(visitor.project)
+      return (at === undefined ? undefined : projectWatch(url.searchParams.get("sub") ?? "", [at], visitor, signal, () => false)) ?? json({ error: "forbidden" }, 403)
+    }
+    if (who === undefined) return json({ error: "unauthorized" }, 401)
+    if (path === "/auth/passkey/generate-register-options") return passkeyOptions(who)
+    if (method === "POST") return staff.posted(path, body, who, headers) ?? passkeyChange(path, body, who) ?? revoke(path, body, who) ?? json({ error: "not found" }, 404)
+    const supported = staff.lists(url, who, headers)
+    if (supported !== undefined) return supported
+    if (path === "/api/v1/lists/mine") {
+      const status = failing.shift()
+      if (status !== undefined) return json({ error: "unavailable" }, status)
+      const one = url.searchParams.get("project")
+      const { limit, offset } = pageOf(url)
+      const items = kept.projects.filter((p) => p.org === who.org && (one === null || p.project === one)).toSorted((a, b) => b.changedAt - a.changedAt).slice(offset, offset + limit)
+      return json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner" })), limit, offset })
+    }
+    if (path === "/api/v1/watch") return watching(url.searchParams.get("sub") ?? "", who, headers, signal) ?? json({ error: "not found" }, 404)
+    return lists(url, who) ?? share.lists(url, who) ?? json({ error: "not found" }, 404)
+  }
+
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://slop.localhost")
+    const raw = typeof init?.body === "string" ? init.body : ""
+    const body = raw ? parseJson(raw) : undefined
+    return Promise.resolve(handle(url, init?.method ?? "GET", body, new Headers(init?.headers), init?.signal ?? undefined))
+  }
+
+  return {
+    fetch,
+    openLink: (email) => {
+      const back = links.get(email)
+      if (back === undefined) return undefined
+      links.delete(email)
+      signIn(email)
+      return back
+    },
+    projects: () => kept.projects,
+    tools: () => called,
+    failNextList: (status) => void failing.push(status),
+    failNextRead: () => void (refusedReads += 1),
+    stripe: (url) => domains.stripe(url) ?? stripe(url),
+    teams: () => kept.teams,
+    ...peopleControls,
+    ...app.controls,
+    domainSeen: domains.domainSeen,
+  }
+}

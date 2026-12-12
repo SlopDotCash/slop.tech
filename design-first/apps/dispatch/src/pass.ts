@@ -1,0 +1,111 @@
+import { Schema } from "effect"
+import * as Option from "effect/Option"
+
+export const ticketPath = "/__slop/ticket"
+export const ticketRoute = "/api/v1/preview-ticket"
+export const passCookie = "__Host-slop_pass"
+export const nonceCookie = "__Host-slop_nonce"
+export const passLifeMs = 60_000
+export const checkedLifeMs = 600_000
+export const keptLifeMs = 43_200_000
+
+const PreviewPass = Schema.Struct({ host: Schema.String, person: Schema.String, epoch: Schema.Number, exp: Schema.Number, nonce: Schema.String })
+export type PreviewPass = typeof PreviewPass.Type
+
+const KeptPass = Schema.Struct({ host: Schema.String, person: Schema.String, epoch: Schema.Number, checked: Schema.Number })
+export type KeptPass = typeof KeptPass.Type
+
+type Purpose = "pass" | "kept"
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+/** @throws {never} */
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = ""
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+
+/** @throws {never} */
+function fromBase64Url(text: string): Uint8Array<ArrayBuffer> | undefined {
+  if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return undefined
+  const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (text.length % 4)) % 4))
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
+  return out
+}
+
+function keyOf(secret: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"])
+}
+
+async function sealed(secret: string, purpose: Purpose, value: PreviewPass | KeptPass): Promise<string> {
+  const body = toBase64Url(encoder.encode(JSON.stringify(value)))
+  const signature = await crypto.subtle.sign("HMAC", await keyOf(secret), encoder.encode(`${purpose}:${body}`))
+  return `${body}.${toBase64Url(new Uint8Array(signature))}`
+}
+
+async function opened<A>(secret: string, purpose: Purpose, schema: Schema.Codec<A>, token: string | undefined): Promise<A | undefined> {
+  if (secret === "" || token === undefined) return undefined
+  const [body = "", signature = "", ...extra] = token.split(".")
+  const signed = fromBase64Url(signature)
+  const bytes = fromBase64Url(body)
+  if (extra.length > 0 || signed === undefined || bytes === undefined) return undefined
+  if (!(await crypto.subtle.verify("HMAC", await keyOf(secret), signed, encoder.encode(`${purpose}:${body}`)))) return undefined
+  try {
+    return Option.getOrUndefined(Schema.decodeUnknownOption(schema)(JSON.parse(decoder.decode(bytes))))
+  } catch {
+    return undefined
+  }
+}
+
+export function mintPass(secret: string, pass: PreviewPass): Promise<string> {
+  return sealed(secret, "pass", pass)
+}
+
+export async function openPass(secret: string, token: string | undefined, now: number): Promise<PreviewPass | undefined> {
+  const pass = await opened(secret, "pass", PreviewPass, token)
+  return pass !== undefined && pass.exp > now ? pass : undefined
+}
+
+export function keepPass(secret: string, kept: KeptPass): Promise<string> {
+  return sealed(secret, "kept", kept)
+}
+
+export function openKept(secret: string, token: string | undefined): Promise<KeptPass | undefined> {
+  return opened(secret, "kept", KeptPass, token)
+}
+
+export async function nonceDigest(nonce: string): Promise<string> {
+  return toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(nonce))))
+}
+
+/** @throws {never} */
+export function nonceCookieFor(digest: string): string {
+  return `${nonceCookie}_${digest}`
+}
+
+/** @throws {never} */
+export function freshNonce(): string {
+  return toBase64Url(crypto.getRandomValues(new Uint8Array(16)))
+}
+
+/** @throws {never} */
+export function pathBack(raw: string | null): string {
+  return raw !== null && raw.startsWith("/") && !raw.startsWith("//") && !raw.includes("\\") ? raw : "/"
+}
+
+/** @throws {never} */
+export function cookieOf(header: string | null, name: string): string | undefined {
+  for (const part of (header ?? "").split(";")) {
+    const eq = part.indexOf("=")
+    if (eq > 0 && part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim()
+  }
+  return undefined
+}
+
+/** @throws {never} */
+export function hostCookie(name: string, value: string, maxAgeS: number): string {
+  return `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAgeS}`
+}

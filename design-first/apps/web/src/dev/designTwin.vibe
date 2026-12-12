@@ -1,0 +1,224 @@
+// spec/design/index.md, "Story: Reach the design from the web"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Comment on an element"; spec/design/index.md, "Story: Undo, redo and restore"
+import { changeOf, DesignChange, describe, pageOf, stamp, without, withWords, wordsOf } from "@vc/design"
+import * as Design from "../../gen/design.ts"
+
+interface KeptVersion {
+  readonly doc: Design.Doc
+  readonly who: string
+  readonly note: string
+  readonly at: number
+}
+
+export interface TwinDesign {
+  state: Design.Design
+  versions: Array<KeptVersion>
+  seq: number
+}
+
+export interface Done {
+  readonly value: unknown
+  readonly seq: number
+}
+
+interface Detail {
+  readonly pages?: Readonly<Record<string, string>>
+  readonly who?: string
+  readonly note?: string
+  readonly at: number
+}
+
+type Pages = Record<string, string>
+
+export const freshDesign = (at: number): TwinDesign => ({ state: Design.initial, versions: [{ doc: Design.initial.doc, who: "", note: "", at }], seq: 1 })
+
+const count = (value: unknown) => (typeof value === "number" && Number.isInteger(value) ? value : -1)
+const text = (value: unknown) => (typeof value === "string" ? value : "")
+const quoted = (words: string) => `"${words}"`
+
+const idsOn = (doc: Design.Doc, screen: number) => doc.elements.filter((e) => e.screen === screen).map((e) => e.id)
+
+const htmlOf = (pages: Pages, doc: Design.Doc, screen: Design.Screen) => stamp(pages[screen.page] ?? "", idsOn(doc, screen.id))
+
+function screenView(pages: Pages, doc: Design.Doc, screen: Design.Screen) {
+  const html = htmlOf(pages, doc, screen)
+  const inside = new Map(doc.elements.map((e) => [e.id, e.inside] as const))
+  return {
+    id: screen.id,
+    name: screen.name,
+    html,
+    elements: describe(html).map((d) => ({ id: Number(d.token), kind: d.kind, label: d.label, words: d.words, ...(d.to === undefined ? {} : { to: d.to }), inside: inside.get(Number(d.token)) ?? [] })),
+  }
+}
+
+function versionOf(d: TwinDesign, version: number) {
+  const revision = d.state.revisions[version]
+  return revision === undefined ? undefined : { version, why: revision.why, who: d.versions[version]?.who ?? "", note: d.versions[version]?.note ?? "" }
+}
+
+function viewOf(d: TwinDesign) {
+  const undo = Design.parentOf(d.state) >= 0 ? versionOf(d, d.state.cursor) : undefined
+  const redo = d.state.redo.length > 0 ? versionOf(d, Design.topOfRedo(d.state)) : undefined
+  return {
+    version: d.state.cursor,
+    versions: d.state.revisions.length,
+    doc: d.state.doc,
+    comments: d.state.comments,
+    ...(undo === undefined ? {} : { undo }),
+    ...(redo === undefined ? {} : { redo }),
+  }
+}
+
+function stepped(d: TwinDesign, pages: Pages, event: Design.Event, by: Design.Sender, detail: Detail): Done | undefined {
+  if (!Design.enabled(d.state, event, by)) return undefined
+  Object.assign(pages, detail.pages ?? {})
+  const after = Design.step(d.state, event, by)
+  if (after.revisions.length > d.state.revisions.length) d.versions[after.cursor] = { doc: after.doc, who: detail.who ?? "", note: detail.note ?? "", at: detail.at }
+  d.state = after
+  d.seq += 1
+  return { value: viewOf(d), seq: d.seq }
+}
+
+export function wholeOf(d: TwinDesign, pages: Pages) {
+  const { doc } = d.state
+  return {
+    summary: "",
+    screens: doc.screens.map((s) => ({ id: s.id, name: s.name, html: htmlOf(pages, doc, s) })),
+    stories: doc.stories.map((s) => ({ id: s.id, title: s.title, purpose: s.purpose, behind: s.behind, steps: s.steps.map((p) => ({ id: p.id, text: p.text, elements: p.links.map(String) })) })),
+    removed: [] as Array<number>,
+  }
+}
+
+const turnOf = Schema.decodeUnknownOption(DesignChange)
+
+export function landTurn(d: TwinDesign, pages: Pages, turn: unknown, at: number): Done | undefined {
+  const parsed = turnOf(turn)
+  if (Option.isNone(parsed)) return undefined
+  const change = parsed.value
+  const { change: landing, pages: fresh } = changeOf(change, d.state.cursor)
+  return stepped(d, pages, { type: "applyTurn", turn: d.state.turns.length + 1, change: landing }, "Chat", { pages: fresh, who: "Chat", note: change.summary, at })
+}
+
+const screenOf = (doc: Design.Doc, element: number) => {
+  const on = doc.elements.find((e) => e.id === element)
+  return on === undefined ? undefined : doc.screens.find((s) => s.id === on.screen)
+}
+
+export const reads = new Set(["design_readDocument", "design_readScreen", "design_readHistory", "design_readVersion", "design_download"])
+
+interface StepInput {
+  readonly id?: number
+  readonly text: string
+  readonly links: ReadonlyArray<number>
+}
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === "object" && value !== null
+
+const stepsOf = (value: unknown): ReadonlyArray<StepInput> =>
+  Array.isArray(value) ? value.filter(isRecord).map((p) => ({ ...(typeof p.id === "number" ? { id: p.id } : {}), text: text(p.text), links: Array.isArray(p.links) ? p.links.filter((e): e is number => typeof e === "number") : [] })) : []
+
+function historyOf(d: TwinDesign) {
+  return d.state.revisions.map((revision, version) => ({
+    version,
+    why: revision.why,
+    who: d.versions[version]?.who ?? "",
+    note: d.versions[version]?.note ?? "",
+    ...(version === 0 ? {} : { at: d.versions[version]?.at ?? 0 }),
+    shown: version === d.state.cursor,
+  })).reverse()
+}
+
+export function designTool(tool: string, input: Readonly<Record<string, unknown>>, d: TwinDesign, pages: Pages, who: string, at: number, by: Design.Sender = "Person"): Done | undefined {
+  const doc = d.state.doc
+  const person = (event: Design.Event, detail: Omit<Detail, "at"> = {}) => stepped(d, pages, event, by, { who, at, ...detail })
+  switch (tool) {
+    case "design_readDocument":
+      return { value: viewOf(d), seq: 0 }
+    case "design_readScreen": {
+      const screen = doc.screens.find((s) => s.id === count(input.screen))
+      return screen === undefined ? undefined : { value: screenView(pages, doc, screen), seq: 0 }
+    }
+    case "design_editText": {
+      const element = count(input.element)
+      const screen = screenOf(doc, element)
+      const words = text(input.words).trim()
+      if (screen === undefined || words === "") return undefined
+      const html = htmlOf(pages, doc, screen)
+      const was = wordsOf(html, String(element)) ?? ""
+      const edited = withWords(html, String(element), words)
+      if (edited === undefined || was === words) return undefined
+      const { page, pages: fresh } = pageOf(edited)
+      return person({ type: "editText", element, page }, { pages: fresh, note: `changed ${quoted(was)} to ${quoted(words)}` })
+    }
+    case "design_renameScreen": {
+      const was = doc.screens.find((s) => s.id === count(input.screen))?.name ?? ""
+      const name = text(input.name).trim()
+      return person({ type: "renameScreen", screen: count(input.screen), name }, { note: `renamed the ${was} screen to ${name}` })
+    }
+    case "design_moveScreen":
+      return person({ type: "moveScreen", at: count(input.at), target: count(input.to) }, { note: `moved the ${doc.screens[count(input.at)]?.name ?? ""} screen` })
+    case "design_deleteScreen":
+      return person({ type: "deleteScreen", screen: count(input.screen) }, { note: `deleted the ${doc.screens.find((s) => s.id === count(input.screen))?.name ?? ""} screen` })
+    case "design_deleteElement": {
+      const element = count(input.element)
+      const screen = screenOf(doc, element)
+      if (screen === undefined) return undefined
+      const html = htmlOf(pages, doc, screen)
+      const label = describe(html).find((x) => x.token === String(element))
+      const left = without(html, String(element))
+      if (left === undefined) return undefined
+      const { page, pages: fresh } = pageOf(left)
+      const named = label === undefined ? "an element" : label.kind === "text" || label.kind === "heading" ? `the ${label.kind} ${quoted(label.label)}` : `the ${label.label} ${label.kind}`
+      return person({ type: "deleteElement", element, page }, { pages: fresh, note: `deleted ${named}` })
+    }
+    case "design_comment":
+      return person({ type: "comment", element: count(input.element), text: text(input.text).trim(), author: who })
+    case "design_rewordComment":
+      return person({ type: "rewordComment", id: count(input.comment), text: text(input.text).trim() })
+    case "design_dismissComment":
+      return person({ type: "dismissComment", id: count(input.comment) })
+    case "design_readHistory":
+      return { value: historyOf(d), seq: 0 }
+    case "design_download":
+      return { value: { doc, next: d.state.nextId, pages: Object.fromEntries(doc.screens.map((s) => [s.page, pages[s.page] ?? ""] as const)), screens: doc.screens.map((s) => ({ id: s.id, name: s.name, html: htmlOf(pages, doc, s) })) }, seq: 0 }
+    case "design_readVersion": {
+      const kept = d.versions[count(input.version)]
+      if (kept === undefined) return undefined
+      const screen = input.screen === undefined ? kept.doc.screens[0] : kept.doc.screens.find((s) => s.id === count(input.screen))
+      if (input.screen !== undefined && screen === undefined) return undefined
+      return { value: { version: count(input.version), doc: kept.doc, ...(screen === undefined ? {} : { screen: screenView(pages, kept.doc, screen) }) }, seq: 0 }
+    }
+    case "design_saveStory": {
+      const story = isRecord(input.story) ? input.story : {}
+      let fresh = 0
+      const next = () => {
+        fresh += 1
+        return -fresh
+      }
+      const id = typeof story.id === "number" ? story.id : next()
+      const title = text(story.title).trim()
+      const steps = stepsOf(story.steps).filter((p) => p.text.trim() !== "").map((p) => ({ id: p.id ?? next(), text: p.text.trim(), links: [...new Set(p.links)] }))
+      const verb = typeof story.id === "number" ? "edited" : "added"
+      return person({ type: "saveStory", edit: { story: { id, title, purpose: text(story.purpose).trim(), behind: false, steps }, fresh } }, { note: `${verb} the story ${quoted(title)}` })
+    }
+    case "design_deleteStory":
+      return person({ type: "deleteStory", story: count(input.story) }, { note: `deleted the story ${quoted(doc.stories.find((s) => s.id === count(input.story))?.title ?? "")}` })
+    case "design_moveStory":
+      return person({ type: "moveStory", at: count(input.at), target: count(input.to) }, { note: `moved the story ${quoted(doc.stories[count(input.at)]?.title ?? "")}` })
+    case "design_restore": {
+      const version = count(input.version)
+      const kept = d.versions[version]
+      if (kept === undefined) return undefined
+      return person({ type: "restore", revision: version, doc: kept.doc }, { note: `restored ${kept.note === "" ? `version ${version + 1}` : quoted(kept.note)}` })
+    }
+    case "design_undo": {
+      const back = d.versions[Design.parentOf(d.state)]
+      return back === undefined ? undefined : person({ type: "undo", doc: back.doc })
+    }
+    case "design_redo": {
+      const back = d.versions[Design.topOfRedo(d.state)]
+      return back === undefined ? undefined : person({ type: "redo", doc: back.doc })
+    }
+    default:
+      return undefined
+  }
+}

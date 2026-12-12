@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-06T11:42:26.278Z",
+  "request": {
+    "method": "GET",
+    "url": "https://boat.dev/api/v1/sandboxes",
+    "headers": {}
+  },
+  "response": {
+    "status": 401,
+    "contentType": "application/json;charset=utf-8",
+    "headers": {
+      "access-control-allow-credentials": "[REDACTED]",
+      "access-control-allow-headers": "Content-Type, Authorization, X-Ascii-Confirm-Delete, X-Box-Org, X-Boat-Org, If-None-Match",
+      "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+      "access-control-allow-origin": "http://localhost:1420/",
+      "access-control-expose-headers": "ETag, RateLimit-Policy, RateLimit, Retry-After",
+      "access-control-max-age": "86400",
+      "cache-control": "no-store",
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a65b06f5af63a6a0-EWR",
+      "content-length": "251",
+      "content-type": "application/json;charset=utf-8",
+      "date": "Sun, 06 Dec 2026 11:42:26 GMT",
+      "ratelimit": "\"ip\";r=9990;t=60",
+      "ratelimit-policy": "\"ip\";q=10000;w=60",
+      "server": "cloudflare",
+      "via": "1.1 Caddy",
+      "www-authenticate": "[REDACTED]"
+    },
+    "body": {
+      "ok": false,
+      "type": "sandbox.error",
+      "status": 401,
+      "code": "unauthorized",
+      "message": "unauthorized",
+      "error": {
+        "code": "unauthorized",
+        "message": "unauthorized",
+        "status": 401,
+        "details": {
+          "error": "unauthorized"
+        }
+      },
+      "requestId": "req_c2b1356eadaf48db90b52081a58cae8d"
+    }
+  },
+  "shape": {
+    "status": 401,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "code": {
+          "kind": "string"
+        },
+        "error": {
+          "kind": "object",
+          "fields": {
+            "code": {
+              "kind": "string"
+            },
+            "details": {
+              "kind": "object",
+              "fields": {
+                "error": {
+                  "kind": "string"
+                }
+              }
+            },
+            "message": {
+              "kind": "string"
+            },
+            "status": {
+              "kind": "number"
+            }
+          }
+        },
+        "message": {
+          "kind": "string"
+        },
+        "ok": {
+          "kind": "boolean"
+        },
+        "status": {
+          "kind": "number"
+        },
+        "type": {
+          "kind": "string"
+        }
+      }
+    }
+  }
+}

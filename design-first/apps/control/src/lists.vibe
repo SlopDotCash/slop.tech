@@ -1,0 +1,1088 @@
+// spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each opening of one is recorded once"; spec/review/index.md, "Story: Share the design"; spec/builds/index.md, "A finish is noticed: the person gets an email and a notice in the project, until they dismiss it"
+import type { CellRef, CellRuntime, Command, ContainerId, CourierShape, Evidence, InstanceKey, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
+import { ProviderInputs, everyProject, ids, ownerOfSpace, recordAreas, spaceOf, type MineRow, type RecordRow, type BuildRow, type ReportRow, type ShareCan, type SharedPart, type SharesRow, type SpaceRow } from "@vc/kit"
+import { callRates, marginOf } from "@vc/billing"
+import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
+import { Cells, firstFrame } from "./cells.vibe"
+import { belongs, lastOwnerOfOthers, parseState } from "../gen/identity.effect.vibe"
+import type { D1DatabaseLike } from "./db.vibe"
+import { acting, edgeViewer, grantsOf, paysToEdit, permits } from "./edge.auth.vibe"
+
+export const listKinds = [
+  "projects",
+  "activity",
+  "margins",
+  "orphans",
+  "cells",
+  "orgs",
+  "mine",
+  "calls",
+  "spaces",
+  "record",
+  "members",
+  "shared",
+  "grantees",
+  "reports",
+  "failures",
+  "builds",
+  "find",
+  "plans",
+] as const
+export type ListKind = (typeof listKinds)[number]
+
+const staffOnlyKinds: ReadonlySet<ListKind> = new Set(["orphans", "margins", "cells", "orgs", "calls", "reports", "failures", "builds", "find", "plans"])
+
+export function isListKind(value: string): value is ListKind {
+  return (listKinds as ReadonlyArray<string>).includes(value)
+}
+
+const personalKinds: ReadonlySet<ListKind> = new Set(["mine", "spaces", "shared"])
+
+export type ListProjectionUpdate =
+  | SpaceRow
+  | SharesRow
+  | ReportRow
+  | BuildRow
+  | RecordRow
+  | {
+      readonly kind: "projects"
+      readonly op: "upsert"
+      readonly orgId: OrgId
+      readonly projectId: ProjectId
+      readonly name: string
+      readonly slug: string
+      readonly status: string
+      readonly seq: number
+      readonly updatedAt: number
+      readonly data?: Record<string, unknown>
+    }
+  | { readonly kind: "projects"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly updatedAt: number }
+  | {
+      readonly kind: "activity"
+      readonly op: "upsert"
+      readonly orgId: OrgId
+      readonly projectId: ProjectId
+      readonly eventId: string
+      readonly actor: string
+      readonly eventKind: string
+      readonly summary: string
+      readonly occurredAt: number
+      readonly data?: Record<string, unknown>
+    }
+  | {
+      readonly kind: "margins"
+      readonly op: "upsert"
+      readonly personId: string
+      readonly period: number
+      readonly plan: string
+      readonly revenueCents: number
+      readonly startsAt: number
+      readonly endsAt: number
+    }
+  | {
+      readonly kind: "orphans"
+      readonly op: "upsert"
+      readonly orphanId: string
+      readonly resourceKind: string
+      readonly resourceRef: string
+      readonly orgId?: OrgId
+      readonly status: string
+      readonly detectedAt: number
+      readonly seq: number
+      readonly updatedAt: number
+      readonly data?: Record<string, unknown>
+    }
+  | { readonly kind: "orphans"; readonly op: "delete"; readonly orphanId: string; readonly updatedAt: number }
+  | {
+      readonly kind: "cells"
+      readonly op: "upsert"
+      readonly cellName: string
+      readonly cellKind: string
+      readonly orgId?: OrgId
+      readonly status: string
+      readonly machines: number
+      readonly outboxPending: number
+      readonly seq: number
+      readonly updatedAt: number
+      readonly data?: Record<string, unknown>
+    }
+  | { readonly kind: "cells"; readonly op: "delete"; readonly cellName: string; readonly updatedAt: number }
+  | {
+      readonly kind: "orgs"
+      readonly op: "upsert"
+      readonly orgId: OrgId
+      readonly name: string
+      readonly slug: string
+      readonly status: string
+      readonly suspended: boolean
+      readonly seq: number
+      readonly updatedAt: number
+      readonly data?: Record<string, unknown>
+    }
+  | { readonly kind: "orgs"; readonly op: "delete"; readonly orgId: OrgId; readonly updatedAt: number }
+  | MineRow
+  | {
+      readonly kind: "calls"
+      readonly op: "upsert" | "forget"
+      readonly orgId: string
+      readonly projectId: string
+      readonly callId: string
+      readonly trace: string
+      readonly phase: string
+      readonly size: string
+      readonly whose: string
+      readonly origin: string
+      readonly attempts: number
+      readonly input: number
+      readonly output: number
+      readonly cached: number
+      readonly openedAt: number
+      readonly ended: number
+      readonly kept: boolean
+      readonly seq: number
+    }
+
+export type Named =
+  | { readonly kind: "Person"; readonly id: string; readonly name: string; readonly address: string; readonly account: boolean }
+  | { readonly kind: "Team"; readonly id: string; readonly name: string; readonly members: number }
+
+const peopleNamedSql = `SELECT p.value AS id, COALESCE(u.name, '') AS name, COALESCE(u.email, i.email, '') AS address, u.id IS NOT NULL AS account
+FROM json_each(?) p LEFT JOIN "user" u ON u.id = p.value LEFT JOIN invited_people i ON i.person = p.value`
+
+const teamsNamedSql = `SELECT t.value AS id, COALESCE(MAX(s.name), '') AS name,
+  COALESCE(SUM(s.phase = 'Active' AND s.account_deleted = 0 AND s.watched IN ('Owner', 'Member')), 0) AS members
+FROM json_each(?) t LEFT JOIN lists_spaces s ON s.org_id = t.value AND s.space = 'Team'
+GROUP BY t.value`
+
+export interface ListInvalidation {
+  readonly kind: ListKind
+  readonly scope: string
+  readonly updatedAt: number
+}
+
+export interface ListsStore {
+  readonly ensureSchema: () => Promise<void>
+  readonly project: (update: ListProjectionUpdate) => Promise<void>
+  readonly query: (params: {
+    readonly kind: ListKind
+    readonly call?: string
+    readonly trace?: string
+    readonly orgId?: OrgId
+    readonly projectId?: ProjectId
+    readonly personId?: PersonId
+    readonly cell?: string
+    readonly area?: string
+    readonly q?: string
+    readonly limit: number
+    readonly offset: number
+  }) => Promise<ReadonlyArray<Record<string, unknown>>>
+  readonly subscribe: (scope: string, kind: ListKind) => Stream.Stream<ListInvalidation>
+  readonly accountClosed: (person: PersonId) => Promise<boolean>
+  readonly spacesToSweep: () => Promise<ReadonlyArray<OrgId>>
+  readonly forgetExpired: (now: number) => Promise<void>
+  readonly holdDeletion: (deletion: HeldDeletion) => Promise<void>
+  readonly heldDeletions: () => Promise<ReadonlyArray<HeldDeletion>>
+  readonly releaseDeletion: (person: PersonId) => Promise<void>
+  readonly noteHelperLogs: (place: ProjectPlace) => Promise<void>
+  readonly purgedWithLogs: () => Promise<ReadonlyArray<ProjectPlace>>
+  readonly logsErased: (place: ProjectPlace) => Promise<void>
+  readonly named: (wanted: ReadonlyArray<string>) => Promise<ReadonlyArray<Named>>
+}
+
+export interface ProjectPlace {
+  readonly org: string
+  readonly project: string
+}
+
+export interface HeldDeletion {
+  readonly person: PersonId
+  readonly cell: CellRef
+  readonly type: string
+  readonly body: unknown
+}
+
+const recordKeptMs = 365 * 24 * 60 * 60 * 1000
+
+export service ListsService {
+  readonly store: ListsStore
+}
+
+const schemaStatements: ReadonlyArray<string> = [
+  "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
+  "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
+  "CREATE TABLE IF NOT EXISTS lists_plans (person_id TEXT NOT NULL, period INTEGER NOT NULL, plan TEXT NOT NULL, revenue_cents INTEGER NOT NULL, starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, PRIMARY KEY (person_id, period))",
+  "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS lists_cells (cell_name TEXT PRIMARY KEY, cell_kind TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, machines INTEGER NOT NULL DEFAULT 0, outbox_pending INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS lists_orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
+  "DROP TABLE IF EXISTS lists_running",
+  "DROP TABLE IF EXISTS lists_mine",
+  "DROP TABLE IF EXISTS lists_waiting",
+  "DROP TABLE IF EXISTS lists_sections",
+  "DROP TABLE IF EXISTS lists_keys",
+  "DROP TABLE IF EXISTS lists_mine_access",
+  "CREATE TABLE IF NOT EXISTS lists_mine_projects (project_id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, changed_at INTEGER NOT NULL, seq INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS lists_mine_projects_org ON lists_mine_projects (org_id)",
+  "CREATE TABLE IF NOT EXISTS lists_calls (org_id TEXT NOT NULL, project_id TEXT NOT NULL, call_id TEXT NOT NULL, trace TEXT NOT NULL, phase TEXT NOT NULL, size TEXT NOT NULL, whose TEXT NOT NULL, opened_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, call_id))",
+  "CREATE INDEX IF NOT EXISTS lists_calls_call ON lists_calls (call_id)",
+  "CREATE INDEX IF NOT EXISTS lists_calls_trace ON lists_calls (trace)",
+  "CREATE INDEX IF NOT EXISTS lists_calls_whose ON lists_calls (whose, opened_at)",
+  "CREATE TABLE IF NOT EXISTS lists_spaces (person_id TEXT NOT NULL, org_id TEXT NOT NULL, space TEXT NOT NULL, name TEXT NOT NULL, watched TEXT NOT NULL, phase TEXT NOT NULL, suspended INTEGER NOT NULL, account_deleted INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (person_id, org_id))",
+  "CREATE TABLE IF NOT EXISTS lists_record (org_id TEXT NOT NULL, entry TEXT NOT NULL, area TEXT NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL, about TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (org_id, entry))",
+  "CREATE INDEX IF NOT EXISTS lists_record_at ON lists_record (at)",
+  "CREATE INDEX IF NOT EXISTS lists_record_area ON lists_record (org_id, area, at)",
+  "CREATE INDEX IF NOT EXISTS lists_spaces_org ON lists_spaces (org_id)",
+  "CREATE TABLE IF NOT EXISTS lists_helper_logs (org_id TEXT NOT NULL, project_id TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
+  "CREATE TABLE IF NOT EXISTS lists_shares (org_id TEXT NOT NULL, project_id TEXT NOT NULL, part TEXT NOT NULL, audience TEXT NOT NULL, link TEXT NOT NULL, taken_down TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (org_id, project_id, part))",
+  "CREATE INDEX IF NOT EXISTS lists_shares_link ON lists_shares (link)",
+  "CREATE TABLE IF NOT EXISTS lists_share_grants (org_id TEXT NOT NULL, project_id TEXT NOT NULL, part TEXT NOT NULL, grantee TEXT NOT NULL, can TEXT NOT NULL, PRIMARY KEY (org_id, project_id, part, grantee))",
+  "CREATE INDEX IF NOT EXISTS lists_share_grants_grantee ON lists_share_grants (grantee)",
+  "CREATE TABLE IF NOT EXISTS lists_reports (entry TEXT PRIMARY KEY, org_id TEXT NOT NULL, project_id TEXT NOT NULL, part TEXT NOT NULL, why TEXT NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS lists_reports_at ON lists_reports (at)",
+  "CREATE TABLE IF NOT EXISTS lists_builds (entry TEXT PRIMARY KEY, org_id TEXT NOT NULL, project_id TEXT NOT NULL, trace TEXT NOT NULL, outcome TEXT NOT NULL, why TEXT NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS lists_builds_at ON lists_builds (at)",
+  "CREATE INDEX IF NOT EXISTS lists_builds_place ON lists_builds (org_id, project_id, at)",
+  "CREATE INDEX IF NOT EXISTS lists_builds_trace ON lists_builds (trace)",
+  "CREATE TABLE IF NOT EXISTS lists_failures (entry TEXT PRIMARY KEY, org_id TEXT NOT NULL, project_id TEXT NOT NULL, trace TEXT NOT NULL, why TEXT NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL)",
+  "INSERT OR IGNORE INTO lists_builds (entry, org_id, project_id, trace, outcome, why, who, at) SELECT entry, org_id, project_id, trace, 'Failed', why, who, at FROM lists_failures",
+  "DROP TABLE lists_failures",
+  "CREATE TABLE IF NOT EXISTS staff_openings (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, org_id TEXT NOT NULL, seen TEXT NOT NULL, why TEXT NOT NULL, opened_at INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS staff_openings_org ON staff_openings (org_id, opened_at)",
+  "CREATE TABLE IF NOT EXISTS staff_access_audit (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, org_id TEXT NOT NULL, cell TEXT NOT NULL, area TEXT, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL)",
+  "INSERT OR IGNORE INTO staff_openings (id, person_id, org_id, seen, why, opened_at) SELECT id, person_id, org_id, 'Record', summary, occurred_at FROM staff_access_audit",
+  "DROP TABLE staff_access_audit",
+  "CREATE TABLE IF NOT EXISTS lists_held_deletions (person_id TEXT PRIMARY KEY, cell TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL)",
+]
+
+export async function ensureListsSchema(db: D1DatabaseLike) {
+  await db.batch(schemaStatements.map((sql) => db.prepare(sql)))
+}
+
+async function scopesOfUpdate(db: D1DatabaseLike, update: ListProjectionUpdate): Promise<ReadonlyArray<string>> {
+  if (
+    update.kind === "orphans"
+    || update.kind === "margins"
+    || update.kind === "cells"
+    || update.kind === "orgs"
+    || update.kind === "calls"
+    || update.kind === "reports"
+    || update.kind === "builds"
+  ) {
+    return ["platform"]
+  }
+  if (update.kind === "spaces") return [update.personId]
+  if (update.kind === "shares") return sharedWith(db, update)
+  if (update.kind !== "mine") return [update.orgId]
+  return [ownerOfSpace(update.orgId as OrgId)]
+}
+
+function decodeRow(row: Record<string, unknown>): Record<string, unknown> {
+  const { data_json, ...rest } = row
+  let data: unknown = {}
+  if (typeof data_json === "string" && data_json !== "") {
+    try {
+      data = JSON.parse(data_json)
+    } catch {
+      data = {}
+    }
+  }
+  return { ...rest, data }
+}
+
+async function sharedWith(db: D1DatabaseLike, { orgId, projectId }: { readonly orgId: string; readonly projectId: string }): Promise<ReadonlyArray<string>> {
+  const rows = await db.prepare(
+    "SELECT grantee AS person FROM lists_share_grants WHERE org_id = ? AND project_id = ? AND substr(grantee, 1, 4) = 'per_' UNION SELECT s.person_id AS person FROM lists_share_grants g JOIN lists_spaces s ON s.org_id = g.grantee WHERE g.org_id = ? AND g.project_id = ? AND s.watched IN ('Owner', 'Member')",
+  ).bind(orgId, projectId, orgId, projectId).all()
+  return rows.results.map((row) => String(row.person))
+}
+
+async function applyShares(db: D1DatabaseLike, update: SharesRow) {
+  const kept = await db.prepare("SELECT MAX(seq) AS seq FROM lists_shares WHERE org_id = ? AND project_id = ?").bind(update.orgId, update.projectId).first<{ readonly seq: number | null }>()
+  if (kept !== null && kept.seq !== null && kept.seq >= update.seq) return
+  await db.batch([
+    db.prepare("DELETE FROM lists_share_grants WHERE org_id = ? AND project_id = ?").bind(update.orgId, update.projectId),
+    ...update.parts.map((part) => db.prepare(
+      "INSERT INTO lists_shares (org_id, project_id, part, audience, link, taken_down, seq) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id, part) DO UPDATE SET audience = excluded.audience, link = excluded.link, taken_down = excluded.taken_down, seq = excluded.seq",
+    ).bind(update.orgId, update.projectId, part.part, part.audience, part.link, part.takenDown, update.seq)),
+    ...update.parts.flatMap((part) => part.grants.map((grant) => db.prepare(
+      "INSERT INTO lists_share_grants (org_id, project_id, part, grantee, can) VALUES (?, ?, ?, ?, ?)",
+    ).bind(update.orgId, update.projectId, part.part, grant.grantee, grant.can))),
+  ])
+}
+
+const sharedSql = `SELECT g.org_id AS org, g.project_id AS project, p.name, p.changed_at AS changedAt, p.state,
+  CASE WHEN instr(COALESCE(u.name, ''), '@') > 0 THEN substr(u.name, 1, instr(u.name, '@') - 1) ELSE COALESCE(u.name, '') END AS owner,
+  CASE WHEN MAX(g.part = 'Design' AND g.can = 'CanEdit') = 1 THEN 'CanEdit' ELSE 'CanView' END AS access
+FROM lists_share_grants g
+JOIN lists_shares sh ON sh.org_id = g.org_id AND sh.project_id = g.project_id AND sh.part = g.part AND sh.audience != 'OnlyMe' AND sh.taken_down = ''
+JOIN lists_mine_projects p ON p.org_id = g.org_id AND p.project_id = g.project_id AND p.state = 'Active'
+LEFT JOIN "user" u ON u.id = 'per_' || substr(g.org_id, 5)
+WHERE g.org_id != ? AND (g.grantee = ? OR g.grantee IN (SELECT org_id FROM lists_spaces WHERE person_id = ? AND space = 'Team' AND phase = 'Active' AND account_deleted = 0 AND watched IN ('Owner', 'Member')))
+GROUP BY g.org_id, g.project_id
+ORDER BY p.changed_at DESC, g.project_id LIMIT ? OFFSET ?`
+
+async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate) {
+  const jsonOf = (data?: Record<string, unknown>) => JSON.stringify(data ?? {})
+  if (update.kind === "shares") {
+    await applyShares(db, update)
+    return
+  }
+  if (update.kind === "reports") {
+    await db.prepare("INSERT OR IGNORE INTO lists_reports (entry, org_id, project_id, part, why, who, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(update.entry, update.orgId, update.projectId, update.part, update.why, update.who, update.at).run()
+    return
+  }
+  if (update.kind === "builds") {
+    await db.prepare("INSERT OR IGNORE INTO lists_builds (entry, org_id, project_id, trace, outcome, why, who, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(update.entry, update.orgId, update.projectId, update.trace, update.outcome, update.why, update.who, update.at).run()
+    return
+  }
+  if (update.kind === "projects") {
+    if (update.op === "delete") {
+      await db.prepare("DELETE FROM lists_projects WHERE org_id = ? AND project_id = ?").bind(update.orgId, update.projectId).run()
+      return
+    }
+    await db.prepare(
+      "INSERT INTO lists_projects (org_id, project_id, name, slug, status, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, status = excluded.status, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_projects.seq",
+    ).bind(update.orgId, update.projectId, update.name, update.slug, update.status, update.seq, update.updatedAt, jsonOf(update.data)).run()
+    return
+  }
+  if (update.kind === "activity") {
+    await db.prepare(
+      "INSERT INTO lists_activity (org_id, project_id, event_id, actor, event_kind, summary, occurred_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, event_id) DO NOTHING",
+    ).bind(update.orgId, update.projectId, update.eventId, update.actor, update.eventKind, update.summary, update.occurredAt, jsonOf(update.data)).run()
+    return
+  }
+  if (update.kind === "margins") {
+    await db.prepare(
+      "INSERT INTO lists_plans (person_id, period, plan, revenue_cents, starts_at, ends_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (person_id, period) DO UPDATE SET plan = excluded.plan, revenue_cents = max(lists_plans.revenue_cents, excluded.revenue_cents), starts_at = excluded.starts_at, ends_at = excluded.ends_at",
+    ).bind(update.personId, update.period, update.plan, update.revenueCents, update.startsAt, update.endsAt).run()
+    return
+  }
+  if (update.kind === "cells") {
+    if (update.op === "delete") {
+      await db.prepare("DELETE FROM lists_cells WHERE cell_name = ?").bind(update.cellName).run()
+      return
+    }
+    await db.prepare(
+      "INSERT INTO lists_cells (cell_name, cell_kind, org_id, status, machines, outbox_pending, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (cell_name) DO UPDATE SET cell_kind = excluded.cell_kind, org_id = excluded.org_id, status = excluded.status, machines = excluded.machines, outbox_pending = excluded.outbox_pending, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_cells.seq",
+    ).bind(update.cellName, update.cellKind, update.orgId ?? null, update.status, update.machines, update.outboxPending, update.seq, update.updatedAt, jsonOf(update.data)).run()
+    return
+  }
+  if (update.kind === "orgs") {
+    if (update.op === "delete") {
+      await db.prepare("DELETE FROM lists_orgs WHERE org_id = ?").bind(update.orgId).run()
+      return
+    }
+    await db.prepare(
+      "INSERT INTO lists_orgs (org_id, name, slug, status, suspended, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, status = excluded.status, suspended = excluded.suspended, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_orgs.seq",
+    ).bind(update.orgId, update.name, update.slug, update.status, update.suspended ? 1 : 0, update.seq, update.updatedAt, jsonOf(update.data)).run()
+    return
+  }
+  if (update.kind === "calls") {
+    if (update.op === "forget") {
+      await db.prepare(
+        "UPDATE lists_calls SET phase = ?, seq = ?, data_json = json_object('usage', json(COALESCE(json_extract(data_json, '$.usage'), '{}'))) WHERE org_id = ? AND project_id = ? AND call_id = ? AND ? >= seq",
+      ).bind(update.phase, update.seq, update.orgId, update.projectId, update.callId, update.seq).run()
+      return
+    }
+    const data = { origin: update.origin, attempts: update.attempts, usage: { input: update.input, output: update.output, cached: update.cached }, ended: update.ended, kept: update.kept }
+    await db.prepare(
+      "INSERT INTO lists_calls (org_id, project_id, call_id, trace, phase, size, whose, opened_at, seq, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id, call_id) DO UPDATE SET trace = excluded.trace, phase = excluded.phase, size = excluded.size, whose = excluded.whose, opened_at = excluded.opened_at, seq = excluded.seq, data_json = excluded.data_json WHERE excluded.seq >= lists_calls.seq",
+    ).bind(update.orgId, update.projectId, update.callId, update.trace, update.phase, update.size, update.whose, update.openedAt, update.seq, jsonOf(data)).run()
+    return
+  }
+  if (update.kind === "spaces") {
+    await db.prepare(
+      "INSERT INTO lists_spaces (person_id, org_id, space, name, watched, phase, suspended, account_deleted, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (person_id, org_id) DO UPDATE SET space = excluded.space, name = excluded.name, watched = excluded.watched, phase = excluded.phase, suspended = excluded.suspended, account_deleted = excluded.account_deleted, seq = excluded.seq WHERE excluded.seq >= lists_spaces.seq",
+    ).bind(update.personId, update.orgId, update.space, update.name, update.watched, update.phase, update.suspended ? 1 : 0, update.accountDeleted ? 1 : 0, update.seq).run()
+    return
+  }
+  if (update.kind === "record") {
+    await db.prepare(
+      "INSERT INTO lists_record (org_id, entry, area, who, what, about, at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, entry) DO NOTHING",
+    ).bind(update.orgId, update.entry, update.area, update.who, update.what, update.about, update.at).run()
+    return
+  }
+  if (update.kind === "mine") {
+    await db.prepare(
+      "INSERT INTO lists_mine_projects (project_id, org_id, name, state, changed_at, seq) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id) DO UPDATE SET org_id = excluded.org_id, name = excluded.name, state = excluded.state, changed_at = CASE WHEN lists_mine_projects.name = excluded.name AND lists_mine_projects.state = excluded.state THEN lists_mine_projects.changed_at ELSE excluded.changed_at END, seq = excluded.seq WHERE excluded.seq > lists_mine_projects.seq",
+    ).bind(update.projectId, update.orgId, update.name, update.state, update.changedAt, update.seq).run()
+    return
+  }
+  if (update.op === "delete") {
+    await db.prepare("DELETE FROM lists_orphans WHERE orphan_id = ?").bind(update.orphanId).run()
+    return
+  }
+  await db.prepare(
+    "INSERT INTO lists_orphans (orphan_id, resource_kind, resource_ref, org_id, status, detected_at, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (orphan_id) DO UPDATE SET status = excluded.status, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_orphans.seq",
+  ).bind(update.orphanId, update.resourceKind, update.resourceRef, update.orgId ?? null, update.status, update.detectedAt, update.seq, update.updatedAt, jsonOf(update.data)).run()
+}
+
+const usageOf = (part: string) => `COALESCE(json_extract(c.data_json, '$.usage.${part}'), 0)`
+
+const millionthsOfCall = `CASE c.size ${callRates.map((r) => `WHEN '${r.size}' THEN ${usageOf("input")} * ${r.input} + ${usageOf("output")} * ${r.output} + ${usageOf("cached")} * ${r.cached}`).join(" ")} ELSE 0 END`
+
+const marginsSql = (months: string) => `SELECT * FROM (
+  SELECT m.person_id, m.period, m.plan, m.revenue_cents, m.starts_at, m.ends_at, (COALESCE(SUM(${millionthsOfCall}), 0) + 999999) / 1000000 AS cost_cents
+  FROM (
+    SELECT p.person_id, p.period, p.plan, p.revenue_cents, p.starts_at, p.ends_at,
+      COALESCE((SELECT q.starts_at FROM lists_plans q WHERE q.person_id = p.person_id AND q.period > p.period ORDER BY q.period ASC LIMIT 1), p.ends_at) AS until_at
+    FROM lists_plans p ${months}
+  ) m LEFT JOIN lists_calls c ON c.whose = m.person_id AND c.opened_at >= m.starts_at AND c.opened_at < m.until_at
+  GROUP BY m.person_id, m.period
+) ORDER BY revenue_cents - cost_cents ASC, ends_at DESC`
+
+function placeFilter(orgId: OrgId | undefined, projectId: ProjectId | undefined, more: ReadonlyArray<string> = [], moreBinds: ReadonlyArray<string> = []): readonly [string, ReadonlyArray<string>] {
+  const filters = [...(orgId === undefined ? [] : ["org_id = ?"]), ...(projectId === undefined ? [] : ["project_id = ?"]), ...more]
+  return [filters.length === 0 ? "" : `WHERE ${filters.join(" AND ")}`, [...(orgId === undefined ? [] : [orgId]), ...(projectId === undefined ? [] : [projectId]), ...moreBinds]]
+}
+
+const findPeopleSql = `SELECT 'Person' AS kind, u.id AS person, COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email, '' AS org, '' AS project
+  FROM "user" u WHERE u.id = ? OR lower(u.email) LIKE ? ESCAPE '\\' OR lower(u.name) LIKE ? ESCAPE '\\' ORDER BY u.email LIMIT 200`
+
+const findProjectsSql = `SELECT 'Project' AS kind, '' AS person, p.name AS name, '' AS email, p.org_id AS org, p.project_id AS project
+  FROM lists_mine_projects p WHERE p.state != 'Purged' AND (p.project_id = ? OR lower(p.name) LIKE ? ESCAPE '\\') ORDER BY p.name LIMIT 200`
+
+async function hasPeople(db: D1DatabaseLike): Promise<boolean> {
+  return (await db.prepare("SELECT 1 AS held FROM sqlite_master WHERE type = 'table' AND name = 'user'").first()) !== null
+}
+
+async function peopleNamed(db: D1DatabaseLike, people: ReadonlyArray<string>): Promise<ReadonlyMap<string, { readonly name: string; readonly email: string }>> {
+  if (people.length === 0 || !(await hasPeople(db))) return new Map()
+  const rows = (await db.prepare(`SELECT u.id, COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email FROM json_each(?) p JOIN "user" u ON u.id = p.value`).bind(JSON.stringify(people)).all()).results
+  return new Map(rows.map((row) => [String(row.id), { name: String(row.name), email: String(row.email) }]))
+}
+
+const plansSql = `SELECT plan, COUNT(*) AS people, SUM(revenue_cents) AS revenue_cents, SUM(cost_cents) AS cost_cents FROM (
+  ${marginsSql("WHERE p.period = (SELECT MAX(l.period) FROM lists_plans l WHERE l.person_id = p.person_id)")}
+) GROUP BY plan ORDER BY SUM(revenue_cents) - SUM(cost_cents) ASC, plan`
+
+async function queryListRows(
+  db: D1DatabaseLike,
+  kind: ListKind,
+  call: string | undefined,
+  trace: string | undefined,
+  orgId: OrgId | undefined,
+  projectId: ProjectId | undefined,
+  personId: PersonId | undefined,
+  cell: string | undefined,
+  area: string | undefined,
+  q: string | undefined,
+  limit: number,
+  offset: number,
+): Promise<ReadonlyArray<Record<string, unknown>>> {
+  if (kind === "mine") {
+    if (personId === undefined) return []
+    const mine = "SELECT p.org_id AS org, p.project_id AS project, p.name, p.changed_at AS changedAt, p.state, 'Owner' AS access FROM lists_mine_projects p WHERE p.org_id = ? AND p.state != 'Purged'"
+    const stmt = projectId !== undefined
+      ? db.prepare(`${mine} AND p.project_id = ? LIMIT 1`).bind(spaceOf(personId), projectId)
+      : db.prepare(`${mine} ORDER BY p.changed_at DESC LIMIT ? OFFSET ?`).bind(spaceOf(personId), limit, offset)
+    return (await stmt.all()).results
+  }
+  if (kind === "spaces") {
+    if (personId === undefined) return []
+    const rows = await db.prepare(
+      "SELECT org_id AS org, space, name, watched, phase, suspended FROM lists_spaces WHERE person_id = ? AND account_deleted = 0 AND watched IN ('Owner', 'Member', 'Invited') AND phase != 'Purged' ORDER BY space, org_id LIMIT ? OFFSET ?",
+    ).bind(personId, limit, offset).all()
+    return rows.results.map((row) => ({ ...row, suspended: row.suspended === 1 || row.suspended === true }))
+  }
+  if (kind === "shared") {
+    if (personId === undefined) return []
+    return (await db.prepare(sharedSql).bind(spaceOf(personId), personId, personId, limit, offset).all()).results
+  }
+  if (kind === "reports") {
+    const [where, binds] = placeFilter(orgId, projectId)
+    return (await db.prepare(`SELECT r.entry, r.org_id AS org, r.project_id AS project, COALESCE(p.name, '') AS name, r.part, r.why, r.who, r.at FROM (SELECT * FROM lists_reports ${where}) r LEFT JOIN lists_mine_projects p ON p.project_id = r.project_id ORDER BY r.at DESC, r.entry LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all()).results
+  }
+  if (kind === "failures" || kind === "builds") {
+    const [where, binds] = placeFilter(orgId, projectId, kind === "failures" ? ["outcome = 'Failed'"] : trace === undefined || trace === "" ? [] : ["trace = ?"], kind === "builds" && trace !== undefined && trace !== "" ? [trace] : [])
+    const rows = (await db.prepare(`SELECT b.entry, b.org_id AS org, b.project_id AS project, COALESCE(p.name, '') AS name, b.trace, b.outcome, b.why, b.who, b.at FROM (SELECT * FROM lists_builds ${where}) b LEFT JOIN lists_mine_projects p ON p.project_id = b.project_id ORDER BY b.at DESC, b.entry LIMIT ? OFFSET ?`).bind(...binds, limit, offset).all()).results
+    const named = await peopleNamed(db, rows.map((row) => String(row.who)))
+    return rows.map((row) => ({ ...row, whoName: named.get(String(row.who))?.name || named.get(String(row.who))?.email || "" }))
+  }
+  if (kind === "find") {
+    const asked = personId ?? projectId ?? q ?? ""
+    if (asked === "") return []
+    const like = `%${asked.toLowerCase().replace(/[%_\\]/g, (c) => `\\${c}`)}%`
+    const people = await hasPeople(db) ? (await db.prepare(findPeopleSql).bind(asked, like, like).all()).results : []
+    const projects = (await db.prepare(findProjectsSql).bind(asked, like).all()).results
+    return [...people, ...projects].slice(offset, offset + limit)
+  }
+  if (kind === "plans") {
+    const rows = await db.prepare(plansSql).all()
+    return rows.results.map((row) => {
+      const margin = { revenue: Number(row.revenue_cents), cost: Number(row.cost_cents) }
+      return { plan: String(row.plan), people: Number(row.people), revenueCents: margin.revenue, costCents: margin.cost, marginCents: marginOf(margin) }
+    })
+  }
+  if (kind === "record") {
+    if (orgId === undefined) return []
+    const stmt = area === undefined
+      ? db.prepare("SELECT entry, area, who, what, about, at FROM lists_record WHERE org_id = ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, limit, offset)
+      : db.prepare("SELECT entry, area, who, what, about, at FROM lists_record WHERE org_id = ? AND area = ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, area, limit, offset)
+    return (await stmt.all()).results
+  }
+  if (kind === "members") {
+    if (orgId === undefined) return []
+    return (await db.prepare(
+      "SELECT s.person_id AS key, s.watched, COALESCE(u.name, '') AS name, COALESCE(u.email, i.email, '') AS email FROM lists_spaces s LEFT JOIN \"user\" u ON u.id = s.person_id LEFT JOIN invited_people i ON i.person = s.person_id WHERE s.org_id = ? AND s.space = 'Team' AND s.phase = 'Active' AND s.account_deleted = 0 AND s.watched IN ('Owner', 'Member', 'Invited') ORDER BY CASE s.watched WHEN 'Owner' THEN 0 WHEN 'Member' THEN 1 ELSE 2 END, email, s.person_id LIMIT ? OFFSET ?",
+    ).bind(orgId, limit, offset).all()).results
+  }
+  if (kind === "calls") {
+    const filters = ([["org_id", orgId], ["project_id", projectId], ["call_id", call], ["trace", trace]] as const)
+      .flatMap(([column, value]) => value === undefined || value === "" ? [] : [[column, value] as const])
+    const where = ["phase != 'Forgotten'", ...filters.map(([column]) => `${column} = ?`)].join(" AND ")
+    const stmt = db.prepare(`SELECT * FROM lists_calls WHERE ${where} ORDER BY opened_at DESC LIMIT ? OFFSET ?`).bind(...filters.map(([, value]) => value), limit, offset)
+    return (await stmt.all()).results.map((raw) => {
+      const decoded = decodeRow(raw)
+      return { ...decoded, call: decoded.call_id, org: decoded.org_id, project: decoded.project_id, openedAt: decoded.opened_at }
+    })
+  }
+  if (kind === "orphans") {
+    const stmt = orgId !== undefined
+      ? db.prepare("SELECT * FROM lists_orphans WHERE org_id = ? ORDER BY detected_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
+      : db.prepare("SELECT * FROM lists_orphans ORDER BY detected_at DESC LIMIT ? OFFSET ?").bind(limit, offset)
+    return (await stmt.all()).results.map(decodeRow)
+  }
+  if (kind === "margins") {
+    const months = personId === undefined ? "" : "WHERE p.person_id = ?"
+    const rows = await db.prepare(`${marginsSql(months)} LIMIT ? OFFSET ?`).bind(...(personId === undefined ? [] : [personId]), limit, offset).all()
+    const named = await peopleNamed(db, rows.results.map((row) => String(row.person_id)))
+    return rows.results.map((row) => {
+      const margin = { revenue: Number(row.revenue_cents), cost: Number(row.cost_cents) }
+      const person = String(row.person_id)
+      return { person, name: named.get(person)?.name ?? "", email: named.get(person)?.email ?? "", period: Number(row.period), plan: String(row.plan), startsAt: Number(row.starts_at), endsAt: Number(row.ends_at), revenueCents: margin.revenue, costCents: margin.cost, marginCents: marginOf(margin) }
+    })
+  }
+  if (kind === "cells") {
+    const stmt = cell !== undefined && cell !== ""
+      ? db.prepare("SELECT * FROM lists_cells WHERE cell_name = ? OR cell_name LIKE ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(cell, `%${cell}%`, limit, offset)
+      : orgId !== undefined
+        ? db.prepare("SELECT * FROM lists_cells WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
+        : db.prepare("SELECT * FROM lists_cells ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(limit, offset)
+    return (await stmt.all()).results.map((raw) => {
+      const decoded = decodeRow(raw)
+      return { ...decoded, cell: decoded.cell_name, outboxPending: decoded.outbox_pending }
+    })
+  }
+  if (kind === "orgs") {
+    const stmt = orgId !== undefined
+      ? db.prepare("SELECT * FROM lists_orgs WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
+      : db.prepare("SELECT * FROM lists_orgs ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(limit, offset)
+    return (await stmt.all()).results.map((raw) => {
+      const decoded = decodeRow(raw)
+      return {
+        ...decoded,
+        id: decoded.org_id,
+        orgId: decoded.org_id,
+        suspended: decoded.suspended === 1 || decoded.suspended === true,
+      }
+    })
+  }
+  if (orgId === undefined) return []
+  if (kind === "projects") {
+    const res = await db.prepare("SELECT * FROM lists_projects WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()
+    return res.results.map(decodeRow)
+  }
+  const table = `lists_${kind}`
+  const orderCol = kind === "activity" ? "occurred_at" : "updated_at"
+  const stmt = projectId !== undefined
+    ? db.prepare(`SELECT * FROM ${table} WHERE org_id = ? AND project_id = ? ORDER BY ${orderCol} DESC LIMIT ? OFFSET ?`).bind(orgId, projectId, limit, offset)
+    : db.prepare(`SELECT * FROM ${table} WHERE org_id = ? ORDER BY ${orderCol} DESC LIMIT ? OFFSET ?`).bind(orgId, limit, offset)
+  return (await stmt.all()).results.map(decodeRow)
+}
+
+export function d1ListsStore(db: D1DatabaseLike): ListsStore {
+  let schemaReady: Promise<void> | undefined = undefined
+  const listeners = new Map<string, Set<(event: ListInvalidation) => void>>()
+
+  const ensureSchema = () => (schemaReady ??= ensureListsSchema(db))
+
+  const notify = (event: ListInvalidation) => {
+    const key = `${event.scope}:${event.kind}`
+    for (const listener of listeners.get(key) ?? []) listener(event)
+  }
+
+  return {
+    ensureSchema,
+    project: async (update) => {
+      await ensureSchema()
+      const before = update.kind === "shares" ? await sharedWith(db, update) : []
+      await applyProjection(db, update)
+      const updatedAt = update.kind === "activity" ? update.occurredAt : update.kind === "mine" ? update.changedAt : update.kind === "calls" ? Math.max(update.openedAt, update.ended) : update.kind === "margins" ? update.endsAt : update.kind === "record" || update.kind === "reports" || update.kind === "builds" ? update.at : update.kind === "spaces" || update.kind === "shares" ? Date.now() : update.updatedAt
+      const kind = update.kind === "shares" ? "shared" : update.kind
+      for (const scope of new Set([...before, ...await scopesOfUpdate(db, update)])) notify({ kind, scope, updatedAt })
+      if (update.kind === "builds" && update.outcome === "Failed") notify({ kind: "failures", scope: "platform", updatedAt })
+      if (update.kind === "mine") {
+        for (const scope of await sharedWith(db, update)) notify({ kind: "shared", scope, updatedAt })
+      }
+      if (update.kind === "spaces") {
+        notify({ kind: "members", scope: update.orgId, updatedAt })
+        notify({ kind: "shared", scope: update.personId, updatedAt })
+      }
+    },
+    query: async ({ kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset }) => {
+      await ensureSchema()
+      return queryListRows(db, kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset)
+    },
+    accountClosed: async (person) => {
+      await ensureSchema()
+      const row = await db.prepare("SELECT account_deleted FROM lists_spaces WHERE person_id = ? AND org_id = ?").bind(person, spaceOf(person)).first()
+      return row !== null && (row.account_deleted === 1 || row.account_deleted === true)
+    },
+    spacesToSweep: async () => {
+      await ensureSchema()
+      const rows = await db.prepare("SELECT DISTINCT org_id FROM lists_spaces WHERE (space = 'Team' AND phase != 'Purged') OR (space = 'Own' AND phase = 'Deleted') ORDER BY org_id").all()
+      return rows.results.flatMap((row) => ids.parse("OrgId", row.org_id) ?? [])
+    },
+    forgetExpired: async (now) => {
+      await ensureSchema()
+      await db.batch([
+        db.prepare("DELETE FROM lists_reports WHERE project_id IN (SELECT project_id FROM lists_mine_projects WHERE state = 'Purged')"),
+        db.prepare("DELETE FROM lists_builds WHERE project_id IN (SELECT project_id FROM lists_mine_projects WHERE state = 'Purged')"),
+        db.prepare("DELETE FROM lists_shares WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_projects WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')"),
+        db.prepare("DELETE FROM lists_share_grants WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_projects WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') OR grantee IN (SELECT org_id FROM lists_spaces WHERE space = 'Team' AND phase = 'Purged') OR grantee IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
+        db.prepare("DELETE FROM lists_record WHERE at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
+        db.prepare("DELETE FROM staff_openings WHERE opened_at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
+        db.prepare("DELETE FROM lists_mine_projects WHERE org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') AND project_id NOT IN (SELECT project_id FROM lists_helper_logs)"),
+        db.prepare("DELETE FROM lists_spaces WHERE person_id IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
+        db.prepare("DELETE FROM lists_spaces WHERE phase = 'Purged'"),
+      ])
+    },
+    holdDeletion: async ({ person, cell, type, body }) => {
+      await ensureSchema()
+      await db.prepare("INSERT INTO lists_held_deletions (person_id, cell, type, body) VALUES (?, ?, ?, ?) ON CONFLICT (person_id) DO NOTHING")
+        .bind(person, JSON.stringify(cell), type, JSON.stringify(body)).run()
+    },
+    heldDeletions: async () => {
+      await ensureSchema()
+      const rows = await db.prepare("SELECT person_id, cell, type, body FROM lists_held_deletions ORDER BY person_id").all()
+      return rows.results.flatMap((row) => {
+        const person = ids.parse("PersonId", row.person_id)
+        return person === undefined ? [] : [{ person, cell: JSON.parse(String(row.cell)) as CellRef, type: String(row.type), body: JSON.parse(String(row.body)) as unknown }]
+      })
+    },
+    releaseDeletion: async (person) => {
+      await ensureSchema()
+      await db.prepare("DELETE FROM lists_held_deletions WHERE person_id = ?").bind(person).run()
+    },
+    noteHelperLogs: async ({ org, project }) => {
+      await ensureSchema()
+      await db.prepare("INSERT INTO lists_helper_logs (org_id, project_id) VALUES (?, ?) ON CONFLICT (org_id, project_id) DO NOTHING").bind(org, project).run()
+    },
+    purgedWithLogs: async () => {
+      await ensureSchema()
+      const rows = await db.prepare("SELECT h.org_id, h.project_id FROM lists_helper_logs h JOIN lists_mine_projects p ON p.project_id = h.project_id AND p.org_id = h.org_id WHERE p.state = 'Purged' ORDER BY h.org_id, h.project_id").all()
+      return rows.results.map((row) => ({ org: String(row.org_id), project: String(row.project_id) }))
+    },
+    logsErased: async ({ org, project }) => {
+      await ensureSchema()
+      await db.prepare("DELETE FROM lists_helper_logs WHERE org_id = ? AND project_id = ?").bind(org, project).run()
+    },
+    named: async (wanted) => {
+      await ensureSchema()
+      const people = wanted.filter((id) => ids.parse("PersonId", id) !== undefined)
+      const teams = wanted.filter((id) => ids.parse("OrgId", id) !== undefined)
+      const [named, grouped] = await Promise.all([
+        people.length === 0 ? [] : (await db.prepare(peopleNamedSql).bind(JSON.stringify(people)).all()).results,
+        teams.length === 0 ? [] : (await db.prepare(teamsNamedSql).bind(JSON.stringify(teams)).all()).results,
+      ])
+      return [
+        ...named.map((row): Named => ({ kind: "Person", id: String(row.id), name: String(row.name), address: String(row.address), account: row.account === 1 || row.account === true })),
+        ...grouped.map((row): Named => ({ kind: "Team", id: String(row.id), name: String(row.name), members: Number(row.members) })),
+      ]
+    },
+    subscribe: (scope, kind) => {
+      const key = `${scope}:${kind}`
+      const set = listeners.get(key) ?? new Set<(event: ListInvalidation) => void>()
+      listeners.set(key, set)
+      const pending: Array<ListInvalidation> = []
+      let sink: ((event: ListInvalidation) => void) | undefined = undefined
+      const push = (event: ListInvalidation) => {
+        if (sink !== undefined) sink(event)
+        else pending.push(event)
+      }
+      set.add(push)
+      return Stream.callback<ListInvalidation>((queue) => effect {
+        sink = (event: ListInvalidation) => {
+          Queue.offerUnsafe(queue, event)
+        }
+        while (pending.length > 0) {
+          const next = pending.shift()
+          if (next !== undefined) Queue.offerUnsafe(queue, next)
+        }
+        try Effect.addFinalizer(() => sync(() => {
+          sink = undefined
+          set.delete(push)
+          if (set.size === 0) listeners.delete(key)
+        }))
+      })
+    },
+  }
+}
+
+export interface ListSubscription {
+  readonly sub: string
+  readonly scope: "platform" | OrgId | PersonId
+  readonly kind: ListKind
+}
+
+export function parseListSubscription(sub: string): ListSubscription | undefined {
+  if (!sub.startsWith("list:")) return undefined
+  const parts = sub.slice("list:".length).split(":")
+  if (parts.length !== 2) return undefined
+  const [rawScope = "", rawKind = ""] = parts
+  if (!isListKind(rawKind)) return undefined
+  if (rawScope === "platform") return staffOnlyKinds.has(rawKind) ? { sub, scope: "platform", kind: rawKind } : undefined
+  if (personalKinds.has(rawKind)) {
+    const person = ids.parse("PersonId", rawScope)
+    if (person !== undefined) return { sub, scope: person, kind: rawKind }
+  }
+  const org = ids.parse("OrgId", rawScope)
+  return org !== undefined ? { sub, scope: org, kind: rawKind } : undefined
+}
+
+schema ProjectOnCard {
+  phase: string
+}
+
+schema OwnAccount {
+  appsPaused: boolean
+  lapsedAt: number
+  paused: ReadonlyArray<string>
+  closed: boolean
+}
+
+export interface Reaching {
+  readonly command: (ref: CellRef, command: Command) => boolean!!
+  readonly read: (ref: CellRef, area: string, key: InstanceKey) => unknown!!
+  readonly forgetSignIns: (person: PersonId) => boolean!!
+}
+
+const listPage = 500
+
+async function everyRow(store: ListsStore, person: PersonId, kind: "mine" | "spaces") {
+  const rows: Array<Record<string, unknown>> = []
+  for (;;) {
+    const page = await store.query({ kind, personId: person, limit: listPage, offset: rows.length })
+    rows.push(...page)
+    if (page.length < listPage) return rows
+  }
+}
+
+effect function listed(store: ListsStore | undefined, person: PersonId, kind: "mine" | "spaces") {
+  if (store === undefined) {
+    try (Effect.logWarning("a person's list could not be read: the lists store is not ready") |> Effect.annotateLogs(%, { person, kind }))
+    return undefined
+  }
+  const rows = try Effect.exit(Effect.tryPromise(() => everyRow(store, person, kind)))
+  if (Exit.isSuccess(rows)) return rows.value
+  try (Effect.logWarning("a person's list could not be read") |> Effect.annotateLogs(%, { person, kind, cause: Cause.pretty(rows.cause) }))
+  return undefined
+}
+
+effect function ownProjects(person: PersonId, lists: () => ListsStore | undefined) {
+  const rows = try listed(lists(), person, "mine")
+  return rows?.flatMap((row) => {
+    const org = ids.parse("OrgId", row.org)
+    const project = ids.parse("ProjectId", row.project)
+    return org === undefined || project === undefined ? [] : [{ org, project, state: String(row.state) }]
+  })
+}
+
+effect function teamsOf(person: PersonId, lists: () => ListsStore | undefined) {
+  const rows = try listed(lists(), person, "spaces")
+  return rows?.flatMap((row) => {
+    const org = ids.parse("OrgId", row.org)
+    return org === undefined || row.space !== "Team" ? [] : [org]
+  })
+}
+
+effect function closeAccount(person: PersonId, lists: () => ListsStore | undefined, reach: Reaching) {
+  const own = try ownProjects(person, lists)
+  const teams = try teamsOf(person, lists)
+  if (own === undefined || teams === undefined) return false
+  let told = true
+  for (const org of teams) {
+    if (!(try reach.command({ kind: "org", org }, { kind: "outside", type: "identity.accountClosed", body: { person }, id: `closed:${person}:${org}` }))) told = false
+  }
+  for (const { org, project } of own.filter((p) => p.state === "Active")) {
+    if (!(try reach.command({ kind: "project", org, project }, { kind: "outside", type: "projects.accountClosed", body: { project }, id: `closed:${person}:${project}` }))) told = false
+  }
+  const forgotten = try reach.forgetSignIns(person)
+  return told && forgotten && own.every((p) => p.state !== "Provisioning")
+}
+
+function keepingOwnProjects(person: PersonId, runtime: CellRuntime, lists: () => ListsStore | undefined, reach: Reaching): CellRuntime {
+  let pausedFor = -1
+  let closedDone = false
+  const follow = effect {
+    const frame = try firstFrame(runtime.watch("billing", "" as InstanceKey, edgeViewer))
+    const account = Schema.decodeUnknownOption(OwnAccount)(frame?.state)
+    if (Option.isNone(account)) return
+    const { appsPaused, lapsedAt, paused, closed } = account.value
+    if (closed && !closedDone) closedDone = try closeAccount(person, lists, reach)
+    if (!appsPaused || lapsedAt === pausedFor) return
+    const own = try ownProjects(person, lists)
+    if (own === undefined) return
+    const apps = own.map(({ org, project }) => `${org}/${project}`).filter((app) => !paused.includes(app))
+    const reply = apps.length === 0
+      ? undefined
+      : try runtime.command({ kind: "outside", type: "billing.ownedApps", body: { apps }, id: `owned:${person}:${lapsedAt}:${apps.join(",")}` })
+    if (reply === undefined || reply.kind === "done") pausedFor = lapsedAt
+  }
+  return {
+    ...runtime,
+    command: (command) => effect {
+      const reply = try runtime.command(command)
+      try follow
+      return reply
+    },
+    pump: effect {
+      try runtime.pump
+      try follow
+    },
+  }
+}
+
+const working: ReadonlySet<string> = new Set(["Provisioning", "Active"])
+
+function placeOf(to: CellRef, org: OrgId, project: ProjectId): CellRef {
+  return to.kind === "container" ? { kind: "container", org, project, container: project as string as ContainerId } : { kind: "project", org, project }
+}
+
+export function toOwnProjects(lists: () => ListsStore | undefined, deliver: CourierShape["deliver"]): CourierShape["deliver"] {
+  return (signal: Signal) => effect {
+    const to = signal.to
+    if ((to.kind !== "project" && to.kind !== "container") || to.project !== everyProject) return try deliver(signal)
+    const own = try ownProjects(ownerOfSpace(to.org), lists)
+    if (own === undefined) throw { kind: "Unreachable" as const }
+    let delivered = true
+    for (const { org, project } of own.filter((p) => working.has(p.state))) {
+      const key = signal.key === (everyProject as string as InstanceKey) ? project as string as InstanceKey : signal.key
+      const reply = try Effect.exit(deliver({ ...signal, id: `${signal.id}:${project}`, to: placeOf(to, org, project), key }))
+      if (Exit.isFailure(reply) || reply.value.kind === "refused") delivered = false
+    }
+    if (!delivered) throw { kind: "Unreachable" as const }
+    return { kind: "ack" as const }
+  }
+}
+
+export function listingMine(ref: CellRef, runtime: CellRuntime, lists: () => ListsStore | undefined, reach: Reaching): CellRuntime {
+  if (ref.kind === "person") return keepingOwnProjects(ref.person, runtime, lists, reach)
+  if (ref.kind !== "project") return runtime
+  const key = ref.project as unknown as InstanceKey
+  const owner = ownerOfSpace(ref.org)
+  let known = false
+  const closedWhileSettingUp = effect {
+    if (known) return
+    const frame = try firstFrame(runtime.watch("projects", key, edgeViewer))
+    const project = Schema.decodeUnknownOption(ProjectOnCard)(frame?.state)
+    if (Option.isNone(project) || project.value.phase !== "Active") return
+    const store = lists()
+    if (store === undefined) return
+    const listed = Effect.tryPromise(() => store.query({ kind: "mine", personId: owner, projectId: ref.project, limit: 1, offset: 0 })) catch () => []
+    if (listed.length === 0) return
+    const account = parseState(try reach.read({ kind: "org", org: ref.org }, "identity", owner as unknown as InstanceKey))
+    if (account === undefined) return
+    known = true
+    if (account.accountDeleted) try runtime.command({ kind: "outside", type: "projects.accountClosed", body: { project: ref.project }, id: `closed:${owner}:${ref.project}` })
+  }
+  return {
+    ...runtime,
+    command: (command) => effect {
+      const reply = try runtime.command(command)
+      try closedWhileSettingUp
+      return reply
+    },
+    pump: effect {
+      try runtime.pump
+      try closedWhileSettingUp
+    },
+  }
+}
+
+export effect function keptByATeam(person: PersonId): boolean!!(Cells) {
+  const svc = try Effect.serviceOption(ListsService)
+  const teams = try teamsOf(person, () => Option.getOrUndefined(svc)?.store)
+  if (teams === undefined) return true
+  const cells = try Cells
+  for (const org of teams) {
+    const frame = try cells.read({ kind: "org", org }, "identity", person as unknown as InstanceKey, edgeViewer)
+    const place = parseState(frame?.state)
+    if (place !== undefined && lastOwnerOfOthers(place)) return true
+  }
+  return false
+}
+
+export effect function holdDeletion(deletion: HeldDeletion) {
+  const svc = try Effect.serviceOption(ListsService)
+  if (Option.isNone(svc)) return false
+  const outcome = try Effect.exit(Effect.tryPromise(() => svc.value.store.holdDeletion(deletion)))
+  if (Exit.isSuccess(outcome)) return true
+  try (Effect.logWarning("a held account deletion could not be kept") |> Effect.annotateLogs(%, { person: deletion.person, cause: Cause.pretty(outcome.cause) }))
+  return false
+}
+
+export effect function eraseLogsOfPurged() {
+  const svc = try Effect.serviceOption(ListsService)
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  if (Option.isNone(svc) || Option.isNone(inputs)) return
+  const store = svc.value.store
+  const purged = Effect.tryPromise(() => store.purgedWithLogs()) catch effect (cause) => {
+    try (Effect.logWarning("the purged projects with build logs could not be read") |> Effect.annotateLogs(%, { cause: String(cause) }))
+    return [] as ReadonlyArray<ProjectPlace>
+  }
+  provide makeCallRecords(inputs.value.secrets, inputs.value.endpoints) {
+    const records = try CallRecords
+    for (const place of purged) {
+      const erased = try Effect.exit(records.removeTraces(place) |> Effect.andThen(%, Effect.tryPromise(() => store.logsErased(place))))
+      if (Exit.isFailure(erased)) try (Effect.logWarning("a purged project's build logs are erased on a later sweep") |> Effect.annotateLogs(%, { ...place, cause: Cause.pretty(erased.cause) }))
+    }
+  }
+}
+
+export effect function carryOutHeldDeletions(): void!!(Cells) {
+  const svc = try Effect.serviceOption(ListsService)
+  if (Option.isNone(svc)) return
+  const store = svc.value.store
+  const held = Effect.tryPromise(() => store.heldDeletions()) catch effect (cause) => {
+    try (Effect.logWarning("the held account deletions could not be read") |> Effect.annotateLogs(%, { cause: String(cause) }))
+    return [] as ReadonlyArray<HeldDeletion>
+  }
+  const cells = try Cells
+  for (const { person, cell, type, body } of held) {
+    const closed = Effect.tryPromise(() => store.accountClosed(person)) catch () => false
+    if (!closed) {
+      if (try keptByATeam(person)) continue
+      const reply = try cells.command(cell, { kind: "outside", type, body, id: `held-deletion:${person}` })
+      if (reply.kind === "refused") continue
+    }
+    Effect.tryPromise(() => store.releaseDeletion(person)) catch effect (cause) => {
+      try (Effect.logWarning("a carried-out account deletion is still held") |> Effect.annotateLogs(%, { person, cause: String(cause) }))
+    }
+  }
+}
+
+function personOfEvidence(evidence: Evidence): PersonId | undefined {
+  if (evidence.kind === "session") return evidence.person
+  return undefined
+}
+
+export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org?: OrgId, person?: PersonId, why?: string): boolean!!(Cells) {
+  if (staffOnlyKinds.has(kind)) {
+    const who = try Effect.option(acting(evidence, { kind: "platform" }, "read", `lists:${kind}`))
+    if (Option.isNone(who) || who.value.role !== "Staff") return false
+    if (org !== undefined) {
+      const audited = try Effect.option(acting(evidence, { kind: "org", org }, "read", kind === "calls" ? "models" : `lists:${kind}`, false, why))
+      return Option.isSome(audited) && audited.value.role === "Staff"
+    }
+    return true
+  }
+  if (personalKinds.has(kind)) {
+    if (evidence.kind !== "access" || kind !== "mine" || person === undefined) return person !== undefined && personOfEvidence(evidence) === person
+    return Option.isSome(try Effect.option(acting(evidence, { kind: "org", org: spaceOf(person) }, "read", "lists:mine")))
+  }
+  if (org === undefined || kind === "grantees") return false
+  const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
+  if (Option.isNone(who)) return false
+  if (kind === "members") return who.value.role !== undefined && belongs(who.value.role)
+  const needed = kind === "activity" || kind === "record" ? "ReadRecord" : "Build"
+  return permits(who.value, needed, "read")
+}
+
+export type Grantee = { readonly part: SharedPart; readonly grantee: string; readonly can: ShareCan } & (
+  | { readonly kind: "Person"; readonly name: string; readonly address: string; readonly account: boolean; readonly needsPlan: boolean }
+  | { readonly kind: "Team"; readonly name: string; readonly members: number }
+)
+
+effect function granteesOf(store: ListsStore, org: OrgId, project: ProjectId) {
+  const grants = try grantsOf({ kind: "project", org, project })
+  const named = try promise(() => store.named([...new Set(grants.map((grant) => grant.grantee))]))
+  const byId = new Map(named.map((each) => [each.id, each] as const))
+  const rows: Array<Grantee> = []
+  for (const grant of grants) {
+    const who = byId.get(grant.grantee)
+    if (who?.kind === "Team") rows.push({ ...grant, kind: "Team", name: who.name, members: who.members })
+    if (who?.kind !== "Person") continue
+    const person = ids.parse("PersonId", who.id)
+    const needsPlan = grant.can === "CanEdit" && person !== undefined && !(try paysToEdit(person))
+    rows.push({ ...grant, kind: "Person", name: who.name, address: who.address, account: who.account, needsPlan })
+  }
+  return rows
+}
+
+effect function grantees(store: ListsStore, evidence: Evidence, org: OrgId | undefined, project: ProjectId | undefined) {
+  if (org === undefined || project === undefined) return HttpServerResponse.jsonUnsafe({ error: "org and project query parameters are required" }, { status: 400 })
+  const who = try Effect.option(acting(evidence, { kind: "project", org, project }, "read", "review"))
+  if (Option.isNone(who) || !permits(who.value, "Build", "read")) return HttpServerResponse.jsonUnsafe({ error: "forbidden" }, { status: 403 })
+  return HttpServerResponse.jsonUnsafe({ kind: "grantees", org, project, items: try granteesOf(store, org, project) })
+}
+
+export effect function handleGetList(
+  url: URL,
+  evidence: Evidence,
+  rawKind: string,
+): HttpServerResponse.HttpServerResponse!!(Cells) {
+  if (!isListKind(rawKind)) return HttpServerResponse.jsonUnsafe({ error: `unknown list kind ${rawKind}` }, { status: 404 })
+  const svc = try Effect.serviceOption(ListsService)
+  if (Option.isNone(svc)) return HttpServerResponse.jsonUnsafe({ error: "lists read model is not configured" }, { status: 503 })
+  const rawOrg = url.searchParams.get("org")
+  const rawProject = url.searchParams.get("project")
+  const rawCell = url.searchParams.get("cell") ?? undefined
+  const rawCall = url.searchParams.get("call") ?? undefined
+  const rawTrace = url.searchParams.get("trace") ?? undefined
+  const org = rawOrg !== null && rawOrg !== "" ? ids.parse("OrgId", rawOrg) : undefined
+  const project = rawProject !== null && rawProject !== "" ? ids.parse("ProjectId", rawProject) : undefined
+  const rawPerson = url.searchParams.get("person")
+  const asked = rawPerson !== null && rawPerson !== "" ? ids.parse("PersonId", rawPerson) : undefined
+  const person = personalKinds.has(rawKind) ? (evidence.kind === "access" && rawKind === "mine" ? asked : personOfEvidence(evidence)) : undefined
+  const marginsOf = rawKind === "margins" || rawKind === "find" ? asked : undefined
+  if (rawOrg !== null && rawOrg !== "" && org === undefined) {
+    return HttpServerResponse.jsonUnsafe({ error: "invalid org query parameter" }, { status: 400 })
+  }
+  if (rawProject !== null && rawProject !== "" && project === undefined) {
+    return HttpServerResponse.jsonUnsafe({ error: "invalid project query parameter" }, { status: 400 })
+  }
+  if (rawPerson !== null && rawPerson !== "" && asked === undefined) {
+    return HttpServerResponse.jsonUnsafe({ error: "invalid person query parameter" }, { status: 400 })
+  }
+  if (rawKind === "grantees") return try grantees(svc.value.store, evidence, org, project)
+  const rawArea = url.searchParams.get("area") ?? undefined
+  const area = recordAreas.find((each) => each === rawArea)
+  if (rawArea !== undefined && (rawKind !== "record" || area === undefined)) {
+    return HttpServerResponse.jsonUnsafe({ error: `area filters only the record, by one of ${recordAreas.join(", ")}` }, { status: 400 })
+  }
+  const allowsPlatform = staffOnlyKinds.has(rawKind)
+  if (!allowsPlatform && !personalKinds.has(rawKind) && org === undefined) {
+    return HttpServerResponse.jsonUnsafe({ error: "org query parameter is required" }, { status: 400 })
+  }
+  const reason = rawKind === "calls" && (evidence.kind !== "access" || evidence.opening === undefined) ? (url.searchParams.get("reason") ?? "").trim() : undefined
+  if (reason !== undefined && (!mayReadRecord("Staff", reason) || reason.length > 500)) {
+    return HttpServerResponse.jsonUnsafe({ error: "name the reason for reading these records (reason, up to 500 characters)" }, { status: 400 })
+  }
+  const allowed = try authorizeListRead(evidence, rawKind, org, person, reason)
+  if (!allowed) return HttpServerResponse.jsonUnsafe({ error: "forbidden" }, { status: 403 })
+  const rawLimit = Number(url.searchParams.get("limit") ?? "50")
+  const rawOffset = Number(url.searchParams.get("offset") ?? "0")
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50
+  const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
+  const rawQuery = (url.searchParams.get("q") ?? "").trim()
+  const found = try promise(() => svc.value.store.query({ kind: rawKind, call: rawCall, trace: rawTrace, orgId: org, projectId: project, personId: person ?? marginsOf, cell: rawCell, area, q: rawQuery, limit, offset }))
+  const readable = new Set<string>(org === undefined ? [] : [org])
+  if (rawKind === "calls") {
+    for (const each of new Set(found.flatMap((row) => ids.parse("OrgId", row.org_id) ?? []))) {
+      if (!readable.has(each) && Option.isSome(try Effect.option(acting(evidence, { kind: "org", org: each }, "read", "models", false, reason)))) readable.add(each)
+    }
+  }
+  const items = rawKind === "calls" ? found.filter((row) => readable.has(String(row.org_id))) : found
+  return HttpServerResponse.jsonUnsafe({
+    kind: rawKind,
+    ...(org !== undefined ? { org } : {}),
+    ...(person !== undefined ? { person } : {}),
+    ...(area !== undefined ? { area } : {}),
+    items,
+    limit,
+    offset,
+  })
+}

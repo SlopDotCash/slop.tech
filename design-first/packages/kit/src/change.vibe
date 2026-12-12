@@ -1,0 +1,107 @@
+// spec/design/index.md, "A change names what it keeps by id and gives what is new a placeholder, which the design turns into the next ids"; spec/design/index.md, "A turn lands only once, on the version it was made from, keeps every id it does not name as removed, and invents no id"; spec/chat/index.md, "A comment-only send changes only the screens its comments are on and the stories linked there, and a story send touches its story"
+import { sanitise, scan } from "./page.ts"
+import type { InstanceKey, PeersShape } from "./kit.ts"
+
+export const Kept = Schema.Int.check(Schema.isGreaterThan(0)).annotate({ description: "An id the design already gave, as the design now shows it" })
+const StepScreen = Schema.String.annotate({
+  description: "The name of the screen in this change whose data-el names `elements` uses; needed only when that name is on more than one screen",
+})
+const StepElements = Schema.Array(Schema.String).annotate({
+  description: "The elements that carry out the step: an element's id, or a data-el name used on its screen in this change, which links every element with that name there",
+})
+const ScreenHtml = Schema.String.annotate({
+  description: "The whole page. Every element a step or comment can point at has data-el: its id if it is kept, or a name of your choosing if it is new; a name is new on each screen and for each element that has it",
+})
+const Removed = Schema.Array(Kept).annotate({
+  description: "Every id the change drops on purpose; an id that is neither kept nor named here makes the design refuse the change",
+})
+const StoryBehind = Schema.Boolean.annotate({
+  description: "True while the design does not yet do what the story says; false when this change brings the design up to date with it",
+})
+const Summary = Schema.String.annotate({
+  description: "Written first: what changed, by screen and story, in plain words for the person; no code, HTML or reasoning",
+})
+
+export schema ChangeStep {
+  readonly id?: Kept
+  readonly text: string
+  readonly screen?: StepScreen
+  readonly elements: StepElements
+}
+
+export schema ChangeStory {
+  readonly id?: Kept
+  readonly title: string
+  readonly purpose: string
+  readonly behind: StoryBehind
+  readonly steps: ReadonlyArray<ChangeStep>
+}
+
+export schema ChangeScreen {
+  readonly id?: Kept
+  readonly name: string
+  readonly html: ScreenHtml
+}
+
+export schema HelperChange {
+  readonly summary: Summary
+  readonly screens: ReadonlyArray<ChangeScreen>
+  readonly stories: ReadonlyArray<ChangeStory>
+  readonly removed: Removed
+}
+
+export schema DesignChange {
+  readonly summary: string
+  readonly screens: ReadonlyArray<ChangeScreen>
+  readonly stories: ReadonlyArray<ChangeStory>
+  readonly removed: ReadonlyArray<Kept>
+  readonly comments: ReadonlyArray<Kept>
+}
+
+export schema TurnMessage {
+  readonly turn: number
+  readonly who: string
+  readonly base: number
+  readonly change: DesignChange
+}
+
+export function keptId(token: string): number | undefined {
+  return /^[1-9][0-9]*$/.test(token) ? Number(token) : undefined
+}
+
+export function keptIdsIn(html: string): ReadonlyArray<number> {
+  return scan(sanitise(html)).flatMap((found) => {
+    const id = keptId(found.token)
+    return id === undefined ? [] : [id]
+  })
+}
+
+const plain = (html: string) => sanitise(html).replace(/\s+/g, " ").trim()
+
+export function samePage(was: string, now: string): boolean {
+  return plain(was) === plain(now)
+}
+
+export const ShownDesign = Schema.Struct({
+  doc: Schema.Struct({
+    elements: Schema.Array(Schema.Struct({ id: Schema.Number, screen: Schema.Number })),
+    stories: Schema.Array(Schema.Struct({
+      id: Schema.Number,
+      title: Schema.String,
+      purpose: Schema.String,
+      behind: Schema.Boolean,
+      steps: Schema.Array(Schema.Struct({ id: Schema.Number, text: Schema.String, links: Schema.Array(Schema.Number) })),
+    })),
+  }),
+  screens: Schema.Array(Schema.Struct({ id: Schema.Number, name: Schema.String, html: Schema.String })),
+  comments: Schema.Array(Schema.Struct({ id: Schema.Number, element: Schema.Number, text: Schema.String })),
+  version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+})
+export type Shown = typeof ShownDesign.Type
+
+const noDesign: Shown = { doc: { elements: [], stories: [] }, screens: [], comments: [], version: 0 }
+
+export effect function shownBy(peers: PeersShape): Shown!never {
+  const view = try peers.view("design", "design" as InstanceKey)
+  return Option.getOrElse(Schema.decodeUnknownOption(ShownDesign)(view), () => noDesign)
+}

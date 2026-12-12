@@ -1,0 +1,279 @@
+// spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"
+import {
+  Alert,
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  EmptyState,
+  Label,
+  Skeleton,
+  Spinner,
+  Textarea,
+  useToast,
+} from "@repo/ui"
+import { ids, type OrgId } from "@vc/kit"
+import { Stream } from "effect"
+import { useState } from "react"
+import { useMachine } from "../../../gen/web.react.ts"
+import { actionsOn, type CardSaid, daysLeft, dotOn, enoughToStart, sharedAccess, type Shelf, teamsOf } from "../../../gen/web.effect.vibe"
+import { Icon } from "../../Icon.tsx"
+import { Link } from "../../Link.tsx"
+import { mine, onShelf, type ProjectCard } from "../../lists.vibe"
+import { useLive } from "../../live.ts"
+import { navigate } from "../../location.ts"
+import { accountOf, spacesOf } from "../../account.vibe"
+import { cardSaidNow, cardViewOf, primaryNow } from "../../building.vibe"
+import { createProject, restoreProject, startKept } from "../../projects.vibe"
+import { to } from "../../routes.ts"
+import { attempt } from "../../run.ts"
+import type { AppRuntime } from "../../runtime.vibe"
+import type { Viewer } from "../../session.vibe"
+import { sharedWithMe } from "../../sharing.vibe"
+import { LoadFailed, Notice } from "../../shell/Notices.tsx"
+import { Said } from "../public/Said.tsx"
+import { DeleteProject, FormDialog, RenameProject } from "./ProjectDialogs.tsx"
+import { useDuplicate } from "./useDuplicate.ts"
+
+const minute = 60_000
+
+const agoText = (at: number, now: number): string => {
+  const minutes = Math.floor((now - at) / minute)
+  if (minutes < 1) return "just now"
+  if (minutes < 60) return `${minutes} min ago`
+  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)} h ago`
+  const days = Math.floor(minutes / (60 * 24))
+  return days === 1 ? "yesterday" : `${days} days ago`
+}
+
+const daysText = (days: number) => (days === 1 ? "1 day" : `${days} days`)
+
+type Open = { readonly kind: "none" } | { readonly kind: "new" } | { readonly kind: "rename"; readonly card: ProjectCard } | { readonly kind: "delete"; readonly card: ProjectCard }
+
+const closed: Open = { kind: "none" }
+
+interface ActProps {
+  readonly runtime: AppRuntime
+  readonly org: OrgId
+  readonly onClose: () => void
+}
+
+function NewProject({ runtime, org, onClose }: ActProps) {
+  const [project] = useState(() => ids.make("ProjectId"))
+  const [prompt, setPrompt] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | undefined>(undefined)
+  const submit = async () => {
+    if (!enoughToStart(prompt.trim())) return setProblem("Say what you want to make.")
+    setBusy(true)
+    const outcome = await attempt(runtime, createProject(org, project, prompt.trim()))
+    setBusy(false)
+    if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "The project was not made. Try again.")
+    navigate(to.tab(project, "design"))
+  }
+  return (
+    <FormDialog title="New project" open busy={busy} problem={problem} submit="Create project" onClose={onClose} onSubmit={() => void submit()}>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="new-prompt">What do you want to make?</Label>
+        <Textarea id="new-prompt" placeholder="A booking page for my yoga studio with class passes" value={prompt} onChange={(event) => setPrompt(event.target.value)} />
+      </div>
+    </FormDialog>
+  )
+}
+
+function RestoreButton({ runtime, card }: { readonly runtime: AppRuntime; readonly card: ProjectCard }) {
+  const { toast } = useToast()
+  const [busy, setBusy] = useState(false)
+  const restore = async () => {
+    setBusy(true)
+    const outcome = await attempt(runtime, restoreProject(card.org, card.project))
+    setBusy(false)
+    toast(outcome.kind === "failed"
+      ? { title: outcome.error?.reason ?? `${card.name} was not restored. Try again.`, variant: "danger" }
+      : { title: `${card.name} is back in My projects`, variant: "success" })
+  }
+  return <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void restore()} aria-label={`Restore ${card.name}`}>Restore</Button>
+}
+
+function Tile({ runtime, card, now, owner, onOpen }: { readonly runtime: AppRuntime; readonly card: ProjectCard; readonly now: number; readonly owner?: string; readonly onOpen: (open: Open) => void }) {
+  const duplicate = useDuplicate(runtime)
+  const actions = actionsOn(card.access, card.phase)
+  const menu = actions.filter((action) => action !== "Restore")
+  const where = card.phase === "Deleted" ? `Gone for good in ${daysText(daysLeft(card.changedAt, now))}` : card.phase === "Provisioning" ? "Setting up" : `Changed ${agoText(card.changedAt, now)}`
+  return (
+    <li className="relative flex min-h-28 flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-sm transition-colors has-[a:hover]:border-input">
+      <div className="flex items-start justify-between gap-2">
+        {card.phase === "Deleted" ? (
+          <span className="min-w-0 truncate font-medium tracking-tight">{card.name}</span>
+        ) : (
+          <Link to={to.tab(card.project, "design")} className="min-w-0 truncate font-medium tracking-tight text-foreground no-underline after:absolute after:inset-0 after:rounded-xl">{card.name}</Link>
+        )}
+        {menu.length > 0 ? (
+          <div className="relative z-10">
+            <DropdownMenu>
+              <DropdownMenuTrigger aria-label={`${card.name}, more`} className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+                <Icon name="more" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {menu.map((action) => (
+                  <DropdownMenuItem
+                    key={action}
+                    variant={action === "Delete" ? "destructive" : "default"}
+                    onSelect={() => (action === "Duplicate" ? void duplicate(card) : onOpen(action === "Delete" ? { kind: "delete", card } : { kind: "rename", card }))}
+                  >
+                    {action}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        ) : null}
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm text-muted-foreground">{owner === undefined ? where : `${owner} · ${card.access === "Editor" ? "Can edit" : "Can view"}`}</span>
+        {actions.includes("Restore") ? <div className="relative z-10"><RestoreButton runtime={runtime} card={card} /></div> : null}
+        {card.phase === "Active" ? <AppStatus runtime={runtime} card={card} /> : null}
+      </div>
+    </li>
+  )
+}
+
+const cardWords: Readonly<Record<CardSaid, string>> = {
+  SaysNothing: "",
+  SaysBuilding: "Building the app",
+  SaysFailed: "The build failed",
+  SaysPreviewReady: "Preview ready",
+  SaysDesignChanged: "The design changed since the app was built",
+  SaysPublished: "Published",
+  SaysPaused: "Paused",
+  SaysTakenDown: "Taken down",
+}
+
+function AppStatus({ runtime, card }: { readonly runtime: AppRuntime; readonly card: ProjectCard }) {
+  const app = useLive(runtime, `app-card/${card.org}/${card.project}`, () => cardViewOf(card.org, card.project))
+  if (app.kind !== "value") return null
+  const said = cardWords[cardSaidNow(app.value)]
+  if (said === "") return null
+  return (
+    <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      {dotOn(primaryNow(app.value)) ? <span role="img" aria-label="Something new" className="size-2 rounded-full bg-primary" /> : null}
+      {said}
+    </span>
+  )
+}
+
+function KeptStart({ runtime, org, kept }: { readonly runtime: AppRuntime; readonly org: OrgId; readonly kept: string }) {
+  const { send } = useMachine(runtime)
+  const started = useLive(runtime, `kept/${org}`, () => Stream.fromEffect(startKept(org, (project) => navigate(to.tab(project, "design"), { replace: true }))))
+  if (started.kind !== "failed") {
+    return (
+      <div role="status" className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+        <Said text={kept} />
+        <span className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />Starting your project</span>
+      </div>
+    )
+  }
+  return (
+    <Alert variant="destructive">
+      <div className="flex flex-col gap-3">
+        <span>{started.error?.reason ?? "Your project was not started."}</span>
+        <Said text={kept} />
+        <div className="flex gap-2">
+          <Button size="sm" onClick={started.retry}>Try again</Button>
+          <Button size="sm" variant="ghost" onClick={() => void send({ type: "dropKept" })}>Let it go</Button>
+        </div>
+      </div>
+    </Alert>
+  )
+}
+
+const shelves: ReadonlyArray<readonly [Shelf, string, string]> = [
+  ["MyProjects", "My projects", to.projects],
+  ["SharedWithMe", "Shared with me", to.sharedWithMe],
+  ["DeletedProjects", "Deleted", to.deleted],
+]
+
+function TeamProjects({ runtime, viewer, team }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly team: string }) {
+  const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
+  const name = live.kind === "value" ? teamsOf([...live.value]).find((space) => space.org === team)?.name : undefined
+  return (
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+      <h1 className="text-2xl font-semibold tracking-tight">{name === undefined ? "Projects" : `Projects of ${name}`}</h1>
+      {live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Your teams" /> : null}
+      {live.kind === "waiting" ? <Skeleton className="h-28 rounded-xl" /> : (
+        <EmptyState title={name === undefined ? "You are not in this team" : `Nothing is shared with ${name} yet`}>
+          <p className="text-sm text-muted-foreground">Projects shared with the team show here. A new project is private wherever you make it.</p>
+          <Button asChild variant="outline"><Link to={to.projects}>Show my projects</Link></Button>
+        </EmptyState>
+      )}
+    </div>
+  )
+}
+
+export function Projects({ runtime, viewer, shelf, team }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly shelf: Shelf; readonly team: string | undefined }) {
+  return team === undefined ? <MyProjects runtime={runtime} viewer={viewer} shelf={shelf} /> : <TeamProjects runtime={runtime} viewer={viewer} team={team} />
+}
+
+function SharedShelf({ runtime, viewer, onOpen }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly onOpen: (open: Open) => void }) {
+  const live = useLive(runtime, `shared/${viewer.id}`, () => sharedWithMe(viewer.id))
+  const account = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
+  if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="What is shared with you" />
+  if (live.kind === "waiting" || account.kind === "waiting") return <Skeleton className="h-28 rounded-xl" />
+  const plan = account.kind === "value" ? account.value.account.plan : "Free"
+  const rows = live.value.map((row) => ({ ...row, card: { ...row.card, access: sharedAccess(row.can, plan) } }))
+  const owners = new Map(rows.map((row) => [row.card.project, row.owner]))
+  const cards = onShelf(rows.map((row) => row.card), "SharedWithMe")
+  if (cards.length === 0) return <EmptyState title="Nothing is shared with you yet"><p className="text-sm text-muted-foreground">Projects others share with you, or with your teams, show here.</p></EmptyState>
+  return (
+    <ul aria-label="Shared with me" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {cards.map((card) => <Tile key={card.project} runtime={runtime} card={card} now={card.changedAt} owner={owners.get(card.project) ?? ""} onOpen={onOpen} />)}
+    </ul>
+  )
+}
+
+function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly shelf: Shelf }) {
+  const org = viewer.orgs[0]?.id
+  const kept = useMachine(runtime).state?.kept ?? ""
+  const live = useLive(runtime, `mine/${viewer.id}`, () => mine(viewer.id))
+  const [open, setOpen] = useState<Open>(closed)
+  const close = () => setOpen(closed)
+  const now = live.kind === "value" ? live.value.readAt : 0
+  const cards = live.kind === "value" ? onShelf(live.value.cards, shelf) : undefined
+  return (
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+      <div className="flex items-center gap-3">
+        <h1 className="text-2xl font-semibold tracking-tight">Projects</h1>
+        {org ? <Button className="ml-auto" onClick={() => setOpen({ kind: "new" })}><Icon name="plus" />New project</Button> : null}
+      </div>
+      <Notice />
+      {org === undefined ? <Alert variant="warn">Your account has no workspace yet, so there is nowhere to make a project.</Alert> : null}
+      {org !== undefined && kept !== "" ? <KeptStart runtime={runtime} org={org} kept={kept} /> : null}
+      <nav aria-label="Shelves" className="flex gap-1 border-b border-border">
+        {shelves.map(([id, label, path]) => (
+          <Link key={id} to={path} aria-current={shelf === id ? "page" : undefined} className="-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground no-underline hover:text-foreground aria-[current=page]:border-foreground aria-[current=page]:font-medium aria-[current=page]:text-foreground">
+            {label}
+          </Link>
+        ))}
+      </nav>
+      {shelf === "SharedWithMe" ? <SharedShelf runtime={runtime} viewer={viewer} onOpen={setOpen} /> : live.kind === "failed" ? (
+        <LoadFailed why={live.error} retry={live.retry} />
+      ) : cards === undefined ? (
+        <ul aria-label="Loading projects" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {[0, 1, 2].map((n) => <li key={n}><Skeleton className="h-28 rounded-xl" /></li>)}
+        </ul>
+      ) : cards.length === 0 ? (
+        <EmptyState title={shelf === "DeletedProjects" ? "Nothing deleted" : "No projects yet"}>
+          {shelf === "MyProjects" && org ? <Button variant="outline" onClick={() => setOpen({ kind: "new" })}>New project</Button> : null}
+        </EmptyState>
+      ) : (
+        <ul aria-label={shelf === "DeletedProjects" ? "Deleted" : "My projects"} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {cards.map((card) => <Tile key={card.project} runtime={runtime} card={card} now={now} onOpen={setOpen} />)}
+        </ul>
+      )}
+      {org && open.kind === "new" ? <NewProject runtime={runtime} org={org} onClose={close} /> : null}
+      {open.kind === "rename" ? <RenameProject key={open.card.project} runtime={runtime} card={open.card} onClose={close} /> : null}
+      {open.kind === "delete" ? <DeleteProject key={open.card.project} runtime={runtime} card={open.card} onClose={close} /> : null}
+    </div>
+  )
+}

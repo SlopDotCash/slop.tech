@@ -1,0 +1,745 @@
+import type { Endpoints } from "@vc/kit"
+import type { Controls, Running, Twin } from "./twin.vibe"
+
+module node {
+  import { createServer } from "node:http"
+  import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node"
+  import type { HttpServerRequest } from "effect/http/HttpServerRequest"
+  import {
+    asBoolean,
+    asNumber,
+    asRecord,
+    asString,
+    DEFAULT_NAMESPACE,
+    FaultArmory,
+    NAMESPACE_COOKIE,
+    NAMESPACE_HEADER,
+    parseCookies,
+    type FaultRule,
+    type FaultRuleInput,
+    type RecordedRequest,
+    type RequestLogFilter,
+  } from "vibestack/emulate"
+
+  export { DEFAULT_NAMESPACE, NAMESPACE_COOKIE, NAMESPACE_HEADER }
+  export type { FaultRule, FaultRuleInput, RecordedRequest, RequestLogFilter }
+
+  const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"])
+  const NAMESPACE_RE = /^[A-Za-z0-9._:-]{1,64}$/
+  const DEFAULT_MAX_LOG = 500
+  const MAX_CAPTURED_BODY_BYTES = 65_536
+
+  export function listening(port: number) {
+    return NodeHttpServer.layer(createServer, { port, host: "127.0.0.1", gracefulShutdownTimeout: 0 })
+  }
+
+  /** @throws {never} */
+  export function sanitizeNamespace(raw: string | undefined): string | undefined {
+    if (raw === undefined) return undefined
+    const trimmed = raw.trim()
+    if (trimmed === "" || FORBIDDEN_KEYS.has(trimmed) || !NAMESPACE_RE.test(trimmed)) return undefined
+    return trimmed
+  }
+
+  /** @throws {never} */
+  export function resolveRequestNamespace(headers: Readonly<Record<string, string | undefined>>): { readonly namespace: string; readonly explicit: string | undefined } {
+    const headerVal = sanitizeNamespace(headers[NAMESPACE_HEADER])
+    if (headerVal !== undefined) return { namespace: headerVal, explicit: headerVal }
+    const cookies = parseCookies(headers["cookie"])
+    const cookieVal = sanitizeNamespace(cookies[NAMESPACE_COOKIE])
+    if (cookieVal !== undefined) return { namespace: cookieVal, explicit: cookieVal }
+    return { namespace: DEFAULT_NAMESPACE, explicit: undefined }
+  }
+
+  /** @throws {never} */
+  export function parseQueryParams(rawUrl: string): Record<string, string> {
+    const at = rawUrl.indexOf("?")
+    const out: Record<string, string> = Object.create(null) as Record<string, string>
+    if (at < 0) return out
+    for (const [key, value] of new URLSearchParams(rawUrl.slice(at + 1))) {
+      if (FORBIDDEN_KEYS.has(key)) continue
+      out[key] = value
+    }
+    return { ...out }
+  }
+
+  /** @throws {never} */
+  export function cleanHeaders(raw: Readonly<Record<string, string | undefined>>): Record<string, string> {
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(raw)) {
+      const lower = key.toLowerCase()
+      if (FORBIDDEN_KEYS.has(lower) || value === undefined) continue
+      out[lower] = value
+    }
+    return out
+  }
+
+  function stripForbidden(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map((item) => stripForbidden(item))
+    if (typeof value !== "object" || value === null) return value
+    const clean: Record<string, unknown> = {}
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_KEYS.has(key)) continue
+      clean[key] = stripForbidden(entry)
+    }
+    return clean
+  }
+
+  /** @throws {never} */
+  export function parseBodyValue(rawBody: string, contentType: string): unknown {
+    if (rawBody.trim() === "") return undefined
+    const lower = contentType.toLowerCase()
+    if (lower.includes("application/x-www-form-urlencoded")) {
+      const form: Record<string, string> = {}
+      for (const [key, value] of new URLSearchParams(rawBody)) {
+        if (FORBIDDEN_KEYS.has(key)) continue
+        form[key] = value
+      }
+      return form
+    }
+    if (lower.includes("application/json") || rawBody.trimStart().startsWith("{") || rawBody.trimStart().startsWith("[")) {
+      try {
+        return stripForbidden(JSON.parse(rawBody) as unknown)
+      } catch {
+        return rawBody
+      }
+    }
+    return rawBody
+  }
+
+  /** @throws {never} */
+  export function shouldCaptureBody(method: string, headers: Readonly<Record<string, string>>): boolean {
+    if (method === "GET" || method === "HEAD") return false
+    const ct = (headers["content-type"] ?? "").toLowerCase()
+    if (ct.includes("multipart/form-data") || ct.includes("octet-stream") || ct.includes("x-git-")) return false
+    const declared = Number(headers["content-length"])
+    if (Number.isFinite(declared) && declared > MAX_CAPTURED_BODY_BYTES) return false
+    return true
+  }
+
+  /** @throws {never} */
+  export function mergedParams(query: Readonly<Record<string, string>>, body: unknown): Record<string, unknown> {
+    const params: Record<string, unknown> = { ...query }
+    const rec = asRecord(body)
+    if (rec !== undefined) {
+      for (const [key, value] of Object.entries(rec)) {
+        if (FORBIDDEN_KEYS.has(key)) continue
+        params[key] = value
+      }
+    }
+    return params
+  }
+
+  function matchesPathPrefix(itemPath: string, filterPath: string): boolean {
+    if (itemPath === filterPath) return true
+    const prefix = filterPath.endsWith("/") ? filterPath : `${filterPath}/`
+    return itemPath.startsWith(prefix)
+  }
+
+  export interface LogStore {
+    readonly items: RecordedRequest[]
+    seq: number
+    readonly capacity: number
+  }
+
+  /** @throws {never} */
+  export function makeLogStore(capacity = DEFAULT_MAX_LOG): LogStore {
+    return { items: [], seq: 0, capacity }
+  }
+
+  /** @throws {never} */
+  export function recordLog(store: LogStore, entry: Omit<RecordedRequest, "seq">): RecordedRequest {
+    const recorded: RecordedRequest = { seq: ++store.seq, ...entry }
+    store.items.push(recorded)
+    if (store.items.length > store.capacity) store.items.splice(0, store.items.length - store.capacity)
+    return recorded
+  }
+
+  /** @throws {never} */
+  export function listLog(store: LogStore, filter?: RequestLogFilter): readonly RecordedRequest[] {
+    if (filter === undefined) return [...store.items]
+    const upper = filter.method?.toUpperCase()
+    return store.items.filter((item) => {
+      if (filter.namespace !== undefined && item.namespace !== filter.namespace) return false
+      if (upper !== undefined && item.method !== upper) return false
+      if (filter.path !== undefined && !matchesPathPrefix(item.path, filter.path)) return false
+      return true
+    })
+  }
+
+  /** @throws {never} */
+  export function clearLog(store: LogStore, namespace?: string): void {
+    if (namespace === undefined) {
+      store.items.length = 0
+      return
+    }
+    for (let i = store.items.length - 1; i >= 0; i -= 1) {
+      if (store.items[i]?.namespace === namespace) store.items.splice(i, 1)
+    }
+  }
+
+  export interface FaultStore {
+    readonly armory: FaultArmory
+  }
+
+  function sanitizeHeaderMap(raw: unknown): Record<string, string> | undefined {
+    const rec = asRecord(raw)
+    if (rec === undefined) return undefined
+    const out: Record<string, string> = {}
+    let count = 0
+    for (const [k, v] of Object.entries(rec)) {
+      const lower = k.toLowerCase()
+      if (FORBIDDEN_KEYS.has(lower)) continue
+      if (typeof v === "string") {
+        out[lower] = v
+        count += 1
+      }
+    }
+    return count > 0 ? out : undefined
+  }
+
+  function legacyGlob(route: string): string {
+    if (route === "" || route === "*" || route === "**") return "**"
+    return `**${route}**`
+  }
+
+  /** @throws {never} */
+  export function makeFaultStore(): FaultStore {
+    return { armory: new FaultArmory() }
+  }
+
+  /** @throws {never} */
+  export function armFaults(store: FaultStore, params: Readonly<Record<string, unknown>>, defaultNs: string): { readonly ok: true; readonly armed: readonly FaultRule[] } | { readonly ok: false; readonly detail: string } {
+    if (asBoolean(params.clear) === true) {
+      const rawNs = asString(params.namespace)
+      const target = rawNs === "*" ? undefined : (sanitizeNamespace(rawNs) ?? defaultNs)
+      store.armory.clear(target)
+      return { ok: true, armed: store.armory.list(target) }
+    }
+    const rawList = Array.isArray(params.rules) ? params.rules : [params]
+    try {
+      for (const item of rawList) {
+        const rec = asRecord(item)
+        if (rec === undefined) continue
+        const pathVal = asString(rec.path) ?? (asString(rec.route) !== undefined ? legacyGlob(asString(rec.route) ?? "") : "**")
+        const delayMs = asNumber(rec.delayMs ?? rec.delay_ms)
+        const stall = asBoolean(rec.stall)
+        const dropConnection = asBoolean(rec.dropConnection ?? rec.drop_connection)
+        let rawStatus: number | undefined
+        if (rec.status !== undefined) {
+          const parsedStatus = asNumber(rec.status)
+          if (parsedStatus === undefined || !Number.isInteger(parsedStatus) || parsedStatus < 100 || parsedStatus > 599) {
+            return { ok: false, detail: `Invalid fault HTTP status ${String(rec.status)}: expected integer between 100 and 599` }
+          }
+          rawStatus = parsedStatus
+        }
+        const status = rawStatus ?? (delayMs === undefined && !stall && !dropConnection ? 503 : undefined)
+        const headers = sanitizeHeaderMap(rec.headers)
+        const ruleNsRaw = asString(rec.namespace)
+        const ruleNs = ruleNsRaw === "*" ? undefined : (sanitizeNamespace(ruleNsRaw) ?? defaultNs)
+        store.armory.arm({
+          method: asString(rec.method),
+          path: pathVal,
+          namespace: ruleNs,
+          status,
+          retryAfter: asNumber(rec.retryAfter ?? rec.retry_after),
+          ...(headers !== undefined ? { headers } : {}),
+          body: rec.body,
+          remaining: asNumber(rec.remaining ?? rec.count ?? rec.times) ?? 1,
+          delayMs,
+          stall,
+          dropConnection,
+        })
+      }
+    } catch (error) {
+      return { ok: false, detail: error instanceof Error ? error.message : String(error) }
+    }
+    const paramNs = asString(params.namespace)
+    const target = paramNs === "*" ? undefined : (sanitizeNamespace(paramNs) ?? defaultNs)
+    return { ok: true, armed: store.armory.list(target) }
+  }
+
+  /** @throws {never} */
+  export function armLegacyFault(store: FaultStore, route: string, times: number, status: number, namespace: string): void {
+    store.armory.arm({
+      path: legacyGlob(route),
+      namespace,
+      status,
+      body: { error: "failed by /__twin/fail" },
+      remaining: times,
+    })
+  }
+
+  /** @throws {never} */
+  export function consumeFault(store: FaultStore, method: string, pathname: string, namespace: string): FaultRule | undefined {
+    return store.armory.consume(method, pathname, namespace)
+  }
+
+  /** @throws {never} */
+  export function listFaults(store: FaultStore, namespace?: string): readonly FaultRule[] {
+    return store.armory.list(namespace)
+  }
+
+  /** @throws {never} */
+  export function clearFaults(store: FaultStore, namespace?: string): void {
+    store.armory.clear(namespace, { includeUnscoped: namespace === DEFAULT_NAMESPACE })
+  }
+
+  /** @throws {never} */
+  export function dropSocket(request: HttpServerRequest): void {
+    try {
+      const res = NodeHttpServerRequest.toServerResponse(request)
+      res.socket?.destroy()
+      res.destroy()
+    } catch {
+      void 0
+    }
+    try {
+      const req = NodeHttpServerRequest.toIncomingMessage(request)
+      req.socket?.destroy()
+    } catch {
+      void 0
+    }
+  }
+
+  /** @throws {never} */
+  export function readParamBool(params: Readonly<Record<string, unknown>>, key: string): boolean {
+    return asBoolean(params[key]) === true
+  }
+
+  /** @throws {never} */
+  export function readParamString(params: Readonly<Record<string, unknown>>, key: string): string | undefined {
+    return asString(params[key])
+  }
+
+  /** @throws {never} */
+  export function readParamNumber(params: Readonly<Record<string, unknown>>, key: string): number | undefined {
+    return asNumber(params[key])
+  }
+
+  /** @throws {never} */
+  export function sortedKeys<T>(map: ReadonlyMap<string, T>): ReadonlyArray<string> {
+    return [...map.keys()].sort()
+  }
+
+  /** @throws {never} */
+  export function mapToObject<T>(map: ReadonlyMap<string, T>): Record<string, T> {
+    const out: Record<string, T> = {}
+    for (const [k, v] of map) out[k] = v
+    return out
+  }
+}
+import {
+  armFaults,
+  armLegacyFault,
+  cleanHeaders,
+  clearFaults,
+  clearLog,
+  consumeFault,
+  DEFAULT_NAMESPACE,
+  dropSocket,
+  listFaults,
+  listening,
+  listLog,
+  makeFaultStore,
+  makeLogStore,
+  mapToObject,
+  mergedParams,
+  NAMESPACE_COOKIE,
+  NAMESPACE_HEADER,
+  parseBodyValue,
+  parseQueryParams,
+  readParamBool,
+  readParamNumber,
+  readParamString,
+  recordLog,
+  resolveRequestNamespace,
+  sanitizeNamespace,
+  shouldCaptureBody,
+  sortedKeys,
+} from node
+import type { FaultRule, FaultRuleInput, FaultStore, LogStore, RecordedRequest, RequestLogFilter } from node
+export { DEFAULT_NAMESPACE, NAMESPACE_COOKIE, NAMESPACE_HEADER }
+export type { FaultRule, FaultRuleInput, RecordedRequest, RequestLogFilter }
+
+export interface Call {
+  readonly method: string
+  readonly path: string
+  readonly at: number
+}
+
+schema Advance { advance: number }
+schema MoveTo { at: number }
+schema FailNext { route: string; times: number; status: number }
+const ClockMove = Schema.Union([Advance, MoveTo])
+
+export service Twins {
+  readonly endpoints: Endpoints
+  webhookTo(twin: string, url: string, namespace?: string): void!!
+}
+
+interface NamespaceWorld {
+  readonly namespace: string
+  readonly offset: Ref.Ref<number>
+  readonly webhooks: Ref.Ref<ReadonlyMap<string, string>>
+  readonly running: Ref.Ref<ReadonlyMap<string, Running>>
+  readonly scope: Scope.Closeable
+}
+
+interface State {
+  readonly rootScope: Scope.Scope
+  readonly twins: ReadonlyArray<Twin>
+  readonly twinByName: ReadonlyMap<string, Twin>
+  readonly defaultWebhooks: Ref.Ref<ReadonlyMap<string, string>>
+  readonly worlds: Ref.Ref<ReadonlyMap<string, NamespaceWorld>>
+  readonly requests: LogStore
+  readonly faults: FaultStore
+}
+
+effect function nowIn(world: NamespaceWorld) {
+  return (try Clock.currentTimeMillis) + (try Ref.get(world.offset))
+}
+
+function controlsFor(state: State, world: NamespaceWorld): Controls {
+  return {
+    namespace: world.namespace,
+    now: nowIn(world),
+    webhookUrl: (twin) => effect {
+      const scopedUrl = (try Ref.get(world.webhooks)).get(twin)
+      if (scopedUrl !== undefined) return scopedUrl
+      return (try Ref.get(state.defaultWebhooks)).get(twin)
+    },
+  }
+}
+
+effect function makeWorld(state: State, namespace: string, eager: boolean) {
+  const scope = try Scope.fork(state.rootScope)
+  const world: NamespaceWorld = {
+    namespace,
+    offset: try Ref.make(0),
+    webhooks: try Ref.make<ReadonlyMap<string, string>>(new Map()),
+    running: try Ref.make<ReadonlyMap<string, Running>>(new Map()),
+    scope,
+  }
+  if (eager) {
+    const controls = controlsFor(state, world)
+    const started = new Map<string, Running>()
+    for (const twin of state.twins) {
+      started.set(twin.name, try Scope.provide(twin.start(controls), world.scope))
+    }
+    try Ref.set(world.running, started)
+  }
+  return world
+}
+
+effect function worldOf(state: State, namespace: string) {
+  const worlds = try Ref.get(state.worlds)
+  const existing = worlds.get(namespace)
+  if (existing !== undefined) return existing
+  const fresh = try makeWorld(state, namespace, false)
+  try Ref.update(state.worlds, (all) => new Map([...all, [namespace, fresh]]))
+  return fresh
+}
+
+effect function runningIn(state: State, world: NamespaceWorld, name: string) {
+  const current = try Ref.get(world.running)
+  const existing = current.get(name)
+  if (existing !== undefined) return existing
+  const twin = state.twinByName.get(name)
+  if (twin === undefined) return undefined
+  const started = try Scope.provide(twin.start(controlsFor(state, world)), world.scope)
+  try Ref.update(world.running, (all) => new Map([...all, [name, started]]))
+  return started
+}
+
+effect function resetNamespace(state: State, namespace: string) {
+  const worlds = try Ref.get(state.worlds)
+  const previous = worlds.get(namespace)
+  if (previous !== undefined) try Scope.close(previous.scope, Exit.void)
+  clearLog(state.requests, namespace)
+  clearFaults(state.faults, namespace)
+  if (namespace === DEFAULT_NAMESPACE) try Ref.set(state.defaultWebhooks, new Map())
+  const fresh = try makeWorld(state, namespace, namespace === DEFAULT_NAMESPACE)
+  try Ref.update(state.worlds, (all) => new Map([...all, [namespace, fresh]]))
+}
+
+effect function resetAll(state: State) {
+  const worlds = try Ref.get(state.worlds)
+  for (const world of worlds.values()) try Scope.close(world.scope, Exit.void)
+  clearLog(state.requests)
+  clearFaults(state.faults)
+  try Ref.set(state.defaultWebhooks, new Map())
+  const freshDefault = try makeWorld(state, DEFAULT_NAMESPACE, true)
+  try Ref.set(state.worlds, new Map([[DEFAULT_NAMESPACE, freshDefault]]))
+}
+
+effect function snapshotWorld(state: State, world: NamespaceWorld) {
+  const running = try Ref.get(world.running)
+  const twinStates: Record<string, unknown> = {}
+  for (const [name, instance] of running) {
+    if (instance.snapshot !== undefined) twinStates[name] = try instance.snapshot()
+  }
+  const mergedHooks = new Map<string, string>([...(try Ref.get(state.defaultWebhooks)), ...(try Ref.get(world.webhooks))])
+  return {
+    namespace: world.namespace,
+    clock: { now: try nowIn(world), offset: try Ref.get(world.offset) },
+    webhooks: mapToObject(mergedHooks),
+    twins: twinStates,
+  }
+}
+
+effect function readControlParams(request: HttpServerRequest.HttpServerRequest) {
+  const query = parseQueryParams(request.url)
+  const headers = cleanHeaders(request.headers)
+  const rawBody = request.method === "GET" || request.method === "HEAD" ? "" : (request.text catch () => "")
+  const body = parseBodyValue(rawBody, headers["content-type"] ?? "")
+  return { query, headers, body, params: mergedParams(query, body) }
+}
+
+effect function legacyControl(state: State, request: HttpServerRequest.HttpServerRequest, name: string, namespace: string) {
+  const json = (body: unknown, status = 200) => HttpServerResponse.json(body, { status })
+  if (request.method === "POST" && name === "reset") {
+    try resetNamespace(state, namespace)
+    return try json({ reset: true })
+  }
+  if (name === "clock") {
+    const world = try worldOf(state, namespace)
+    if (request.method === "POST") {
+      const move = try HttpServerRequest.schemaBodyJson(ClockMove)
+      const wall = try Clock.currentTimeMillis
+      try Ref.update(world.offset, (offset) => "advance" in move ? offset + move.advance : move.at - wall)
+    }
+    return try json({ now: try nowIn(world) })
+  }
+  if (request.method === "GET" && name === "calls") {
+    const calls = listLog(state.requests, { namespace }).map((r): Call => ({ method: r.method, path: r.path, at: r.at }))
+    return try json(calls)
+  }
+  if (request.method === "POST" && name === "fail") {
+    const failure = try HttpServerRequest.schemaBodyJson(FailNext)
+    armLegacyFault(state.faults, failure.route, failure.times, failure.status, namespace)
+    return try json(failure)
+  }
+  return try json({ error: `no twin control ${request.method} /__twin/${name}` }, 404)
+}
+
+effect function sharedControl(
+  state: State,
+  request: HttpServerRequest.HttpServerRequest,
+  rest: ReadonlyArray<string>,
+  namespace: string,
+  explicitNamespace: string | undefined,
+) {
+  const json = (body: unknown, status = 200) => HttpServerResponse.json(body, { status })
+  const action = rest[0] ?? ""
+  const { query, params } = try readControlParams(request)
+
+  if (action === "reset" && request.method === "POST") {
+    if (readParamBool(params, "all")) {
+      try resetAll(state)
+      return try json({ ok: true, reset: true, namespace: "*" })
+    }
+    const target = sanitizeNamespace(readParamString(params, "namespace")) ?? namespace
+    try resetNamespace(state, target)
+    return try json({ ok: true, reset: true, namespace: target })
+  }
+
+  if (action === "requests" && request.method === "GET") {
+    const queryNs = query["namespace"]
+    const nsFilter = queryNs === "*" ? undefined : (sanitizeNamespace(queryNs) ?? namespace)
+    const requests = listLog(state.requests, {
+      path: query["path"],
+      method: query["method"],
+      namespace: nsFilter,
+    })
+    return try json({ ok: true, requests })
+  }
+
+  if (action === "state" && request.method === "GET") {
+    if (readParamBool(params, "all")) {
+      const worlds = try Ref.get(state.worlds)
+      const namespaces: Record<string, unknown> = {}
+      for (const ns of sortedKeys(worlds)) {
+        const w = worlds.get(ns)
+        if (w !== undefined) namespaces[ns] = try snapshotWorld(state, w)
+      }
+      return try json({ ok: true, namespaces })
+    }
+    const target = sanitizeNamespace(query["namespace"]) ?? namespace
+    const world = try worldOf(state, target)
+    return try json({ ok: true, namespace: target, state: try snapshotWorld(state, world) })
+  }
+
+  if (action === "fault") {
+    if (request.method === "GET") {
+      const queryNs = query["namespace"]
+      const target = queryNs === "*" ? undefined : (sanitizeNamespace(queryNs) ?? namespace)
+      return try json({ ok: true, armed: listFaults(state.faults, target) })
+    }
+    if (request.method === "POST") {
+      const armed = armFaults(state.faults, params, explicitNamespace ?? namespace)
+      if (!armed.ok) return try json({ ok: false, error: "invalid_fault", detail: armed.detail }, 400)
+      return try json({ ok: true, armed: armed.armed })
+    }
+    if (request.method === "DELETE") {
+      const queryNs = query["namespace"] ?? readParamString(params, "namespace")
+      const target = queryNs === "*" ? undefined : (sanitizeNamespace(queryNs) ?? namespace)
+      clearFaults(state.faults, target)
+      return try json({ ok: true, cleared: true, armed: listFaults(state.faults, target) })
+    }
+  }
+
+  if (action === "clock") {
+    const target = sanitizeNamespace(readParamString(params, "namespace")) ?? namespace
+    const world = try worldOf(state, target)
+    if (request.method === "POST") {
+      const advance = readParamNumber(params, "advance")
+      const at = readParamNumber(params, "at")
+      const wall = try Clock.currentTimeMillis
+      if (advance !== undefined) try Ref.update(world.offset, (offset) => offset + advance)
+      else if (at !== undefined) try Ref.set(world.offset, at - wall)
+      else return try json({ ok: false, error: "invalid_clock", detail: "provide advance or at (milliseconds)" }, 400)
+    }
+    return try json({ ok: true, namespace: target, now: try nowIn(world), offset: try Ref.get(world.offset) })
+  }
+
+  if (action === "webhooks") {
+    const target = sanitizeNamespace(readParamString(params, "namespace")) ?? namespace
+    const world = try worldOf(state, target)
+    if (request.method === "POST") {
+      const twin = readParamString(params, "twin")
+      const url = readParamString(params, "url")
+      if (twin === undefined || url === undefined) return try json({ ok: false, error: "invalid_webhook", detail: "twin and url are required" }, 400)
+      try Ref.update(world.webhooks, (hooks) => new Map([...hooks, [twin, url]]))
+    }
+    const merged = new Map<string, string>([...(try Ref.get(state.defaultWebhooks)), ...(try Ref.get(world.webhooks))])
+    return try json({ ok: true, namespace: target, webhooks: mapToObject(merged) })
+  }
+
+  if (action !== "" && state.twinByName.has(action)) {
+    const world = try worldOf(state, namespace)
+    const running = try runningIn(state, world, action)
+    if (running !== undefined) {
+      const sub = rest.slice(1).join("/")
+      if (running.control !== undefined) return try running.control(request, sub)
+      return try running.answer(request, `/__control/${sub}`)
+    }
+  }
+
+  return try json({ ok: false, error: "unknown_control_route", route: `${request.method} /__control/${rest.join("/")}` }, 404)
+}
+
+effect function applyFault(request: HttpServerRequest.HttpServerRequest, fault: FaultRule) {
+  if (fault.delayMs !== undefined && fault.delayMs > 0) try sleep(`${fault.delayMs} millis`)
+  if (fault.dropConnection === true) {
+    dropSocket(request)
+    return HttpServerResponse.empty({ status: 500 })
+  }
+  if (fault.stall === true) return try Effect.never
+  if (fault.status !== undefined) {
+    const headers: Record<string, string> = {
+      ...(fault.headers ?? {}),
+      ...(fault.retryAfter !== undefined ? { "retry-after": String(fault.retryAfter) } : {}),
+    }
+    const body = fault.body ?? { ok: false, error: `http_${fault.status}` }
+    return try HttpServerResponse.json(body, { status: fault.status, headers })
+  }
+  return undefined
+}
+
+effect function vendor(state: State, request: HttpServerRequest.HttpServerRequest, name: string, path: string, namespace: string) {
+  const world = try worldOf(state, namespace)
+  const running = try runningIn(state, world, name)
+  if (running === undefined) return try HttpServerResponse.json({ error: `no twin named ${name} is running` }, { status: 404 })
+  if (path.startsWith("/__control/")) {
+    const sub = path.slice("/__control/".length)
+    if (running.control !== undefined) return try running.control(request, sub)
+    return try running.answer(request, path)
+  }
+  const full = `/${name}${path}`
+  const at = try nowIn(world)
+  const headers = cleanHeaders(request.headers)
+  const query = parseQueryParams(request.url)
+  const rawBody = shouldCaptureBody(request.method, headers) ? (request.text catch () => "") : ""
+  const body = rawBody === "" ? undefined : parseBodyValue(rawBody, headers["content-type"] ?? "")
+  recordLog(state.requests, { at, namespace, method: request.method.toUpperCase(), path: full, query, headers, body })
+  const fault = consumeFault(state.faults, request.method, full, namespace)
+  if (fault !== undefined) {
+    const answered = try applyFault(request, fault)
+    if (answered !== undefined) return answered
+  }
+  return try running.answer(request, path)
+}
+
+const loopbackHost = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/
+
+const loopbackOrigin = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/
+
+function refusal(request: HttpServerRequest.HttpServerRequest) {
+  if (!loopbackHost.test(request.headers["host"] ?? "")) return { status: 421, error: "this twin answers only requests addressed to 127.0.0.1, localhost or [::1]" }
+  const from = request.headers["origin"]
+  if (from !== undefined && !loopbackOrigin.test(from)) return { status: 403, error: "this twin answers only pages served from 127.0.0.1, localhost or [::1]" }
+  return undefined
+}
+
+effect function route(state: State, request: HttpServerRequest.HttpServerRequest) {
+  const refused = refusal(request)
+  if (refused !== undefined) return try HttpServerResponse.json({ error: refused.error }, { status: refused.status })
+  const [pathname] = request.url.split("?")
+  const [, first = "", ...rest] = pathname.split("/")
+  const { namespace, explicit } = resolveRequestNamespace(request.headers)
+  if (first === "__twin") return try legacyControl(state, request, rest.join("/"), namespace)
+  if (first === "__control") return try sharedControl(state, request, rest, namespace, explicit)
+  return try vendor(state, request, first, `/${rest.join("/")}`, namespace)
+}
+
+effect function answer(state: State, request: HttpServerRequest.HttpServerRequest) {
+  return route(state, request) catch effect (error) => {
+    return try HttpServerResponse.json({ error: String(error) }, { status: 500 })
+  }
+}
+
+function endpointsAt(base: string): Endpoints {
+  const at = (name: keyof Endpoints) => `${base}/${name}`
+  return {
+    stripe: at("stripe"), boat: at("boat"), artifacts: at("artifacts"),
+    cloudflare: at("cloudflare"),
+    oauth: at("oauth"), clock: at("clock"),
+    email: at("email"), llm: at("llm"), turnstile: at("turnstile"), r2: at("r2"),
+    registrar: at("registrar"),
+  }
+}
+
+export function serveTwins(twins: ReadonlyArray<Twin>, port = 0) {
+  const app = Layer.unwrap(effect {
+    const rootScope = try Scope.Scope
+    const state: State = {
+      rootScope,
+      twins,
+      twinByName: new Map(twins.map((twin) => [twin.name, twin])),
+      defaultWebhooks: try Ref.make<ReadonlyMap<string, string>>(new Map()),
+      worlds: try Ref.make<ReadonlyMap<string, NamespaceWorld>>(new Map()),
+      requests: makeLogStore(),
+      faults: makeFaultStore(),
+    }
+    try resetAll(state)
+    const served = HttpRouter.serve(HttpRouter.add("*", "*", (request) => answer(state, request)), { disableLogger: true, disableListenLog: true })
+    const described = Layer.effect(Twins, effect {
+      const { address } = try HttpServer.HttpServer
+      const base = "port" in address ? `http://127.0.0.1:${address.port}` : ""
+      return {
+        endpoints: endpointsAt(base),
+        webhookTo: (twin: string, url: string, namespace?: string) => effect {
+          if (namespace === undefined) {
+            try Ref.update(state.defaultWebhooks, (webhooks) => new Map([...webhooks, [twin, url]]))
+          } else {
+            const world = try worldOf(state, sanitizeNamespace(namespace) ?? DEFAULT_NAMESPACE)
+            try Ref.update(world.webhooks, (webhooks) => new Map([...webhooks, [twin, url]]))
+          }
+        },
+      }
+    })
+    return Layer.merge(served, described)
+  })
+  return Layer.provide(app, listening(port))
+}

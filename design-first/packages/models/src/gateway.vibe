@@ -1,0 +1,151 @@
+// spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Only what masking leaves alone is kept"; spec/models/sizes.md, "Story: Ask for a size, not a model"
+import { ask, usedTools } from "@vc/kit"
+import type { Usage } from "@vc/kit"
+import type { Size } from "../gen/models__sizes.effect.vibe"
+import { Schemas as SizeSchemas, modelOf, sizes } from "../gen/models__sizes.effect.vibe"
+
+const digitRun = /\d(?:[ -]?\d)*/g
+const keyPattern = /\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{8,}|\b(?:inf|whsec|ghp|gho|github_pat|xoxb|xoxp|vc_run|AIza)_?[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{16}\b/g
+const cardFirstDigits = "23456"
+const cardShortest = 13
+const cardLongest = 19
+
+function luhn(digits: string): boolean {
+  let sum = 0
+  for (let index = 0; index < digits.length; index++) {
+    const digit = Number(digits[digits.length - 1 - index])
+    const doubled = index % 2 === 1 ? digit * 2 : digit
+    sum += doubled > 9 ? doubled - 9 : doubled
+  }
+  return sum % 10 === 0
+}
+
+function cardDigits(digits: string): ReadonlyArray<boolean> {
+  const hidden = Array.from(digits, () => false)
+  for (let start = 0; start + cardShortest <= digits.length; start++) {
+    if (cardFirstDigits.includes(digits[start] ?? "")) {
+      for (let length = cardShortest; length <= cardLongest && start + length <= digits.length; length++) {
+        if (luhn(digits.slice(start, start + length))) hidden.fill(true, start, start + length)
+      }
+    }
+  }
+  return hidden
+}
+
+function maskedRun(run: string): string {
+  const places = Array.from(run.matchAll(/\d/g), (found) => found.index ?? 0)
+  const hidden = cardDigits(places.map((place) => run[place]).join(""))
+  const spans: Array<{ start: number; end: number }> = []
+  hidden.forEach((covered, index) => {
+    const place = places[index] ?? 0
+    const last = spans[spans.length - 1]
+    if (covered && last !== undefined && hidden[index - 1] === true) last.end = place + 1
+    else if (covered) spans.push({ start: place, end: place + 1 })
+  })
+  return spans.reduceRight((text, span) => `${text.slice(0, span.start)}[card]${text.slice(span.end)}`, run)
+}
+
+export function mask(text: string): string {
+  const once = text.replace(keyPattern, "[secret]").replace(digitRun, maskedRun)
+  return once === text ? text : mask(once)
+}
+
+function maskedLeaves(value: unknown): unknown {
+  if (typeof value === "string") return mask(value)
+  if (typeof value === "number") {
+    const digits = String(value)
+    const hidden = mask(digits)
+    return hidden === digits ? value : hidden
+  }
+  if (Array.isArray(value)) return value.map(maskedLeaves)
+  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, inner]) => [mask(key), maskedLeaves(inner)]))
+  return value
+}
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+export function masked(text: string): boolean {
+  const value = decodeJson(text)
+  if (Option.isNone(value)) return mask(text) === text
+  return JSON.stringify(maskedLeaves(value.value)) === JSON.stringify(value.value)
+}
+
+export const keptLimit = 262144
+
+const encoder = new TextEncoder()
+
+function sizeOf(text: string): number {
+  return encoder.encode(text).length
+}
+
+function cutLeaves(value: unknown, longest: number): unknown {
+  if (typeof value === "string") return value.length <= longest ? value : `${value.slice(0, longest)} [${value.length - longest} characters cut]`
+  if (Array.isArray(value)) return value.map((inner) => cutLeaves(inner, longest))
+  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, cutLeaves(inner, longest)]))
+  return value
+}
+
+export function whole(value: unknown): string {
+  return JSON.stringify(maskedLeaves(value)) ?? "null"
+}
+
+export function kept(value: unknown): string {
+  const hidden = maskedLeaves(value)
+  const text = JSON.stringify(hidden) ?? "null"
+  if (sizeOf(text) <= keptLimit) return text
+  let low = 0
+  let high = keptLimit
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (sizeOf(JSON.stringify(cutLeaves(hidden, middle))) <= keptLimit) low = middle
+    else high = middle - 1
+  }
+  const cut = JSON.stringify(cutLeaves(hidden, low))
+  return sizeOf(cut) <= keptLimit ? cut : JSON.stringify({ cut: sizeOf(text) })
+}
+
+export function sizeNamed(name: unknown): Size | undefined {
+  return Schema.is(SizeSchemas.Size)(name) ? name : undefined
+}
+
+function record(value: unknown): Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : {}
+}
+
+export effect function listed(base: string, key: string): ReadonlyArray<string>!{ readonly retryable: boolean } {
+  provide FetchHttpClient.layer {
+    const request = HttpClientRequest.get(`${base}/v1/models`) |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${key}`)
+    const response = HttpClient.execute(request) catch effect () => { throw { retryable: true } }
+    const body = response.json catch effect () => { throw { retryable: true } }
+    const data = record(body).data
+    return Array.isArray(data) ? data.flatMap((entry) => typeof record(entry).id === "string" ? [String(record(entry).id)] : []) : []
+  }
+}
+
+export function missingModels(offered: ReadonlyArray<string>): ReadonlyArray<string> {
+  return sizes.map(modelOf).filter((model) => !offered.includes(model))
+}
+
+export interface Probe {
+  readonly base: string
+  readonly missing: ReadonlyArray<string>
+  readonly streamed: boolean
+  readonly toolUse: boolean
+  readonly usage: Usage
+  readonly ok: boolean
+}
+
+const probeBody = {
+  messages: [{ role: "user", content: "Call the ping tool once." }],
+  tools: [{ type: "function", function: { name: "ping", description: "Answers pong.", parameters: { type: "object", properties: {} } } }],
+  tool_choice: "required",
+  max_tokens: 64,
+}
+
+export effect function probe(base: string, key: string): Probe!{ readonly retryable: boolean } {
+  const missing = missingModels(try listed(base, key))
+  const asked = try ask(base, key, `probe_${try Clock.currentTimeMillis}`, modelOf("Tiny"), probeBody)
+  const streamed = asked.status < 300 && asked.tally.streamed && !asked.tally.failed
+  const toolUse = usedTools(asked.tally)
+  return { base, missing, streamed, toolUse, usage: asked.tally.usage, ok: missing.length === 0 && streamed && toolUse }
+}

@@ -1,0 +1,80 @@
+// spec/hosting/index.md, "Story: Open the preview"; spec/review/index.md, "Story: Share the design"
+import type { CellRef, InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import { Clock, ProviderInputs } from "@vc/kit"
+import { appOfName, previewOf } from "@vc/hosting"
+import { mintPass, parseDispatchHost, passLifeMs, pathBack, refusalResponse, ticketPath } from "@vc/dispatch"
+import { makeWebRequest } from "./auth.platform.ts"
+import { Cells } from "./cells.vibe"
+import { Credentials, acting, platformActing } from "./edge.auth.vibe"
+import { webHeaders } from "./edge.web.ts"
+
+type Request = HttpServerRequest.HttpServerRequest
+
+const privatePreview = {
+  status: 403,
+  code: "preview_private",
+  title: "This Preview Is Private",
+  detail: "Only the people invited can open this preview. Ask the person who shared it for access.",
+}
+
+const notAnswering = {
+  status: 404,
+  code: "no_preview",
+  title: "No Preview Here",
+  detail: "No app answers at this preview address right now.",
+}
+
+const unwired = {
+  status: 503,
+  code: "preview_unwired",
+  title: "Try Again Soon",
+  detail: "Previews for invited people are not open yet.",
+  retryAfter: 300,
+}
+
+function page(request: Request, url: URL, spec: typeof privatePreview | typeof notAnswering | typeof unwired) {
+  return HttpServerResponse.fromWeb(refusalResponse(makeWebRequest(url.toString(), "GET", webHeaders(request.headers)), spec))
+}
+
+const away = (location: string) => HttpServerResponse.redirect(location, { status: 302, headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" } })
+
+effect function projectNamed(name: string) {
+  const platform: CellRef = { kind: "platform" }
+  const names = try (try Cells).read(platform, "hosting__names", "" as InstanceKey, platformActing(platform, "hosting__names", "" as InstanceKey))
+  const [org = "", project = ""] = (appOfName(names?.state, name) ?? "").split("/")
+  return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
+}
+
+export effect function previewTicket(request: Request, url: URL) {
+  const host = parseDispatchHost(url.searchParams.get("host") ?? "")
+  const nonce = url.searchParams.get("nonce") ?? ""
+  if (host.kind !== "app" || host.part !== "preview" || nonce === "") return page(request, url, notAnswering)
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  const secret = Option.isNone(inputs) ? "" : (inputs.value.secrets.PREVIEW_PASS_SECRET ?? "").trim()
+  if (secret === "") return page(request, url, unwired)
+  const cell = try projectNamed(host.name)
+  if (cell === undefined) return page(request, url, notAnswering)
+  const app = previewOf((try (try Cells).read(cell, "hosting", "" as InstanceKey, platformActing(cell, "hosting", "" as InstanceKey, cell.org)))?.state)
+  if (app === undefined || !app.answers) return page(request, url, notAnswering)
+  const visitor = app.anyone ? anyone : try visitorOf(request, cell)
+  if (visitor.kind === "signedOut") return away(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+  if (visitor.kind === "uninvited") return page(request, url, privatePreview)
+  const now = try (try Clock).now
+  const pass = try promise(() => mintPass(secret, { host: host.host, person: visitor.person, epoch: app.epoch, exp: now + passLifeMs, nonce }))
+  const back = new URL(`https://${host.host}${ticketPath}`)
+  back.searchParams.set("pass", pass)
+  back.searchParams.set("back", pathBack(url.searchParams.get("back")))
+  return away(back.toString())
+}
+
+type Visitor = { readonly kind: "signedOut" } | { readonly kind: "uninvited" } | { readonly kind: "admitted"; readonly person: string }
+
+const anyone: Visitor = { kind: "admitted", person: "" }
+
+effect function visitorOf(request: Request, cell: CellRef) {
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence?.kind !== "session") return { kind: "signedOut" } satisfies Visitor
+  const who = try Effect.option(acting(evidence, cell, "read", "hosting"))
+  const opens = Option.isSome(who) && (who.value.role === "Owner" || (who.value.opens ?? []).includes("AppPreview"))
+  return (opens ? { kind: "admitted", person: evidence.person } : { kind: "uninvited" }) satisfies Visitor
+}

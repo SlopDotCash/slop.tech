@@ -1,0 +1,53 @@
+// spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"
+import { type IdemKey, ids, type OrgId, type ProjectId } from "@vc/kit"
+import { asked } from "./transport.vibe"
+import { toolCreateProject, toolDuplicateProject, toolRemoveProject, toolRenameProject, toolRestoreProject } from "../gen/projects.ts"
+import { Machine, originOf } from "../gen/web.effect.vibe"
+
+const idemFor = (project: ProjectId): IdemKey => ids.parse("IdemKey", `idemkey_${project.slice(-26)}`) ?? ids.make("IdemKey")
+
+export const titleOf = (prompt: string): string => {
+  const words = prompt.replace(/[^\p{L}\p{N}\s'-]/gu, " ").trim().split(/\s+/).filter(Boolean).slice(0, 6).join(" ")
+  const title = words.length > 40 ? words.slice(0, 40).trimEnd() : words
+  return title.charAt(0).toUpperCase() + title.slice(1)
+}
+
+export effect function createProject(org: OrgId, project: ProjectId, prompt: string) {
+  const input = { org, project, origin: originOf(prompt), name: titleOf(prompt), prompt }
+  try asked(toolCreateProject.fullName, input, idemFor(project))
+  return project
+}
+
+export effect function renameProject(org: OrgId, project: ProjectId, newName: string) {
+  try asked(toolRenameProject.fullName, { org, project, newName }, ids.make("IdemKey"))
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+export effect function duplicateProject(org: OrgId, project: ProjectId, name: string) {
+  const reply = try asked(toolDuplicateProject.fullName, { org, project }, ids.make("IdemKey"))
+  const copy = isRecord(reply.value) ? ids.parse("ProjectId", reply.value.project) : undefined
+  return { project: copy, name: isRecord(reply.value) && typeof reply.value.name === "string" ? reply.value.name : `Copy of ${name}` }
+}
+
+export effect function deleteProject(org: OrgId, project: ProjectId) {
+  try asked(toolRemoveProject.fullName, { org, project }, ids.make("IdemKey"))
+}
+
+export effect function restoreProject(org: OrgId, project: ProjectId) {
+  try asked(toolRestoreProject.fullName, { org, project }, ids.make("IdemKey"))
+}
+
+export effect function startKept(org: OrgId, opened: (project: ProjectId) => void) {
+  const machine = try Machine
+  const now = try machine.get()
+  const chosen = ids.parse("ProjectId", now.making)
+  const project = chosen ?? ids.make("ProjectId")
+  if (chosen === undefined) try Effect.orDie(machine.send({ type: "makeFromKept", project }))
+  try createProject(org, project, now.kept)
+  try Effect.uninterruptible(effect {
+    opened(project)
+    try Effect.orDie(machine.send({ type: "madeFromKept" }))
+  })
+  return project
+}

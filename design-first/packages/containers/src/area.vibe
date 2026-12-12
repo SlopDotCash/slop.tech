@@ -1,0 +1,560 @@
+import { CellStore, Clock as CellClock, Permits, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
+import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
+import * as gen from "../gen/containers.effect.vibe"
+import type { AtProvider, Container, Event } from "../gen/containers.effect.vibe"
+import * as poolGen from "../gen/containers__pool.effect.vibe"
+import type { Event as PoolEvent, Held, Pool } from "../gen/containers__pool.effect.vibe"
+import { BoatProvider, PACKAGE_SOURCES, makeBoatProviderLayer, snapshotNameOf, verifyBoatWebhook } from "./providers.ts"
+import type { BoatSandboxInfo } from "./providers.ts"
+import { taskLaunchLimit, taskRunning } from "./box.ts"
+
+const SECOND_MS = 1000
+const MINUTE_MS = 60 * SECOND_MS
+const TASK_TTL_SECONDS = 6 * 60 * 60
+const launchesLabel = "launches"
+const checkedLabel = "checked"
+const HELPER_CHECK_SECONDS = 60
+
+export function sweepOrphanProviders(resources: ReadonlyArray<AtProvider>): ReadonlyArray<AtProvider> {
+  return resources.map((resource) => gen.sweepProvider(resource))
+}
+
+export function containersMachine(): GenMachine<Container, Event, unknown, Container> {
+  return {
+    module: "containers",
+    initial: gen.initial,
+    apply: (current, event) =>
+      gen.apply(current, event)
+        |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
+    decodeEvent: gen.decodeEvent,
+    decodeState: gen.decodeState,
+  }
+}
+
+export function poolMachine(): GenMachine<Pool, PoolEvent, unknown, Pool> {
+  return {
+    module: "containers__pool",
+    initial: poolGen.initial,
+    apply: (current, event) =>
+      poolGen.apply(current, event)
+        |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
+    decodeEvent: poolGen.decodeEvent,
+    decodeState: poolGen.decodeState,
+  }
+}
+
+function mayBuild(acting: Acting): boolean {
+  return acting.principal.kind === "service" || acting.principal.kind === "staff" ||
+    acting.role === "Owner" || acting.role === "Editor"
+}
+
+function containerCellOf(input: { readonly org: string; readonly project: string; readonly container: string }): CellRef {
+  return {
+    kind: "container",
+    org: input.org as OrgId,
+    project: input.project as ProjectId,
+    container: input.container as ContainerId,
+  }
+}
+
+function projectCellOf(input: { readonly org: string; readonly project: string }): CellRef {
+  return {
+    kind: "project",
+    org: input.org as OrgId,
+    project: input.project as ProjectId,
+  }
+}
+
+schema ContainerKeyInput {
+  org: string
+  project: string
+  container: string
+}
+
+schema PoolKeyInput {
+  org: string
+  project: string
+}
+
+schema StopContainersMsg {
+  stopped: boolean
+  halted?: boolean
+}
+
+schema StopPoolMsg {
+  stopped: boolean
+}
+
+schema StartTaskPoolMsg {
+  container: string
+  goal: string
+  task: number
+}
+
+schema ReleasePoolMsg {
+  container: string
+}
+
+schema TaskLostPayload {
+  project: string
+  container: string
+}
+
+effect function currentPool(key: InstanceKey, accepted: Pool): Pool!!CellStore {
+  const [row] = (try CellStore).rows<{ readonly state: string }>("select state from machine where area = 'containers__pool' and key = ?", key)
+  if (row === undefined) return accepted
+  return poolGen.parseState(Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined) ?? accepted
+}
+
+export function heldTask(state: unknown, container: string): Held | undefined {
+  return poolGen.parseState(state)?.held.find((each) => each.container === container)
+}
+
+function taskLabels(cell: CellRef, held: Held): Readonly<Record<string, string>> {
+  const where: Readonly<Record<string, string>> = cell.kind === "project" ? { org: cell.org as string, project: cell.project as string } : {}
+  return { ...where, role: "task", goal: held.goal, task: String(held.task), container: held.container }
+}
+
+schema BoatOutsidePayload {
+  sandboxId: string
+  state?: string
+  host?: string
+  reason?: string
+}
+
+schema OrphanSweepPayload {
+  sweep: string
+  now: number
+  bucket: number
+  target: string
+}
+
+function containerClock(state: Container, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
+  const secs = Math.floor(Math.max(0, now - last) / SECOND_MS)
+  const events: Array<Event> = []
+  const awakePhase = state.phase === "Ready" || state.phase === "Busy"
+  if (secs > 0 && (awakePhase || state.phase === "Hibernated")) {
+    events.push({ type: "elapse", seconds: secs })
+  }
+  if (state.phase === "Ready") {
+    if (state.stopped) {
+      events.push({ type: "sleepStopped" })
+    } else if (state.idle + secs >= gen.idleLimit) {
+      events.push({ type: "sleepIdle" })
+    }
+  } else if (state.phase === "Hibernated") {
+    if (state.asleep + secs >= gen.retention) {
+      events.push({ type: "sweep" })
+    }
+  }
+  if (state.snapshotLive && secs > 0) {
+    events.push({ type: "ageSnapshot", seconds: secs })
+  }
+  if (state.snapshotLive && state.snapshotUnused + secs >= gen.snapshotRetention) {
+    events.push({ type: "sweepSnapshot" })
+  }
+
+  let nextMs: number | undefined
+  const schedule = (at: number) => {
+    nextMs = nextMs === undefined ? at : Math.min(nextMs, at)
+  }
+  if (state.phase === "Ready") {
+    if (state.stopped) {
+      schedule(now + SECOND_MS)
+    } else {
+      const remain = Math.max(1, gen.idleLimit - state.idle)
+      schedule(now + remain * SECOND_MS)
+    }
+  } else if (state.phase === "Busy") {
+    schedule(now + MINUTE_MS)
+  } else if (state.phase === "Hibernated") {
+    const remain = Math.max(1, gen.retention - state.asleep)
+    schedule(now + remain * SECOND_MS)
+  }
+  if (state.snapshotLive) {
+    const remainSnap = Math.max(1, gen.snapshotRetention - state.snapshotUnused)
+    schedule(now + remainSnap * SECOND_MS)
+  }
+  return nextMs === undefined ? { events } : { events, next: nextMs as Instant }
+}
+
+function poolClock(state: Pool, last: Instant, now: Instant): { readonly events: ReadonlyArray<PoolEvent>; readonly next?: Instant } {
+  const secs = Math.floor(Math.max(0, now - last) / SECOND_MS)
+  const events: Array<PoolEvent> = []
+  if (secs > 0) {
+    events.push({ type: "elapse", seconds: secs })
+  }
+  if (state.spares > 0 && state.waited + secs >= gen.idleLimit) {
+    events.push({ type: "sleepSpare" })
+  }
+  const spareDue = state.spares > 0 ? now + Math.max(1, gen.idleLimit - state.waited) * SECOND_MS : undefined
+  const heldDue = state.held.length > 0 ? now + HELPER_CHECK_SECONDS * SECOND_MS : undefined
+  const nextMs = spareDue === undefined ? heldDue : heldDue === undefined ? spareDue : Math.min(spareDue, heldDue)
+  return nextMs === undefined ? { events } : { events, next: nextMs as Instant }
+}
+
+const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>> = [
+  {
+    name: "boat_provision",
+    when: (_accepted, event) => event.type === "provision",
+    perform: (key, _accepted, idem) => effect {
+      try (try Permits).take("boatStart")
+      const boat = try BoatProvider
+      try boat.createSandbox({
+        name: key as string,
+        ttlSeconds: gen.idleLimit,
+        idempotencyKey: idem as string,
+      })
+      return [{ type: "restore" as const }]
+    },
+  },
+  {
+    name: "boat_stop",
+    when: (accepted, event) =>
+      event.type === "hibernate" ||
+      event.type === "sleepIdle" ||
+      event.type === "sleepStopped" ||
+      (event.type === "setStopped" && accepted.halted && accepted.phase === "Hibernated"),
+    perform: (key) => effect {
+      const boat = try BoatProvider
+      try boat.stopSandbox(key as string)
+      return []
+    },
+  },
+  {
+    name: "boat_resume",
+    when: (_accepted, event) => event.type === "wake",
+    perform: (key) => effect {
+      try (try Permits).take("boatStart")
+      const boat = try BoatProvider
+      try boat.resumeSandbox(key as string)
+      return []
+    },
+  },
+  {
+    name: "boat_destroy",
+    when: (_accepted, event) => event.type === "destroy" || event.type === "sweep",
+    perform: (key) => effect {
+      const boat = try BoatProvider
+      try boat.deleteSandbox(key as string)
+      return []
+    },
+  },
+  {
+    name: "boat_save_snapshot",
+    when: (_accepted, event) => event.type === "saveSnapshot",
+    perform: (key) => effect {
+      const boat = try BoatProvider
+      try boat.saveSnapshot(key as string, snapshotNameOf(key as string))
+      return []
+    },
+  },
+  {
+    name: "boat_sweep_snapshot",
+    when: (_accepted, event) => event.type === "sweepSnapshot",
+    perform: (key) => effect {
+      const boat = try BoatProvider
+      try boat.deleteSavedSnapshot(snapshotNameOf(key as string))
+      return []
+    },
+  },
+]
+
+effect function giveContainer(cell: CellRef, held: Held): boolean!{retryable: boolean}!(BoatProvider | Permits) {
+  const boat = try BoatProvider
+  const labels = taskLabels(cell, held)
+  if (held.spare !== "" && (try boat.relabelSandbox(held.spare, labels, TASK_TTL_SECONDS))) return true
+  try (try Permits).take("boatStart")
+  try boat.createSandbox({ name: `task-${held.container}`, labels, ttlSeconds: TASK_TTL_SECONDS, idempotencyKey: held.container })
+  return true
+}
+
+effect function readied(sandbox: BoatSandboxInfo): boolean!{retryable: boolean}!BoatProvider {
+  if (sandbox.state === "ready") return true
+  if (sandbox.state !== "provisioning") return false
+  const boat = try BoatProvider
+  for (let look = 0; look < 40; look++) {
+    try sleep("250 millis")
+    const now = try boat.getSandbox(sandbox.id)
+    if (now?.state === "ready") return true
+    if (now?.state !== "provisioning") return false
+  }
+  return false
+}
+
+effect function launchOne(cell: Extract<CellRef, { readonly kind: "project" }>, sandbox: BoatSandboxInfo, held: Held, now: number): (PoolEvent | undefined)!{retryable: boolean, reason?: string}!BoatProvider {
+  const boat = try BoatProvider
+  const launches = Number(sandbox.labels?.[launchesLabel] ?? "0")
+  const marked = (count: number) => boat.relabelSandbox(sandbox.id, { ...taskLabels(cell, held), [launchesLabel]: String(count), [checkedLabel]: String(now) }, TASK_TTL_SECONDS)
+  if (launches > 0 && now - Number(sandbox.labels?.[checkedLabel] ?? "0") < HELPER_CHECK_SECONDS * SECOND_MS) return undefined
+  if (!(try readied(sandbox))) return undefined
+  if (launches > 0 && (try boat.execCommand({ sandboxId: sandbox.id, command: taskRunning, timeoutSeconds: 10 })).exitCode === 0) {
+    try marked(launches)
+    return undefined
+  }
+  if (launches >= taskLaunchLimit) return { type: "loseTask", container: held.container }
+  const container = ids.parse("ContainerId", held.container)
+  if (container === undefined) {
+    try (Effect.logWarning("a held task names no container id, so no helper is launched for it") |> Effect.annotateLogs(%, { sandbox: sandbox.id, container: held.container }))
+    return undefined
+  }
+  try boat.launchTask(sandbox.id, { org: cell.org, project: cell.project, container, goal: held.goal, task: held.task, lease: ids.make("LeaseId") }, now)
+  try marked(launches + 1)
+  return undefined
+}
+
+effect function launchHeld(cell: CellRef, present: ReadonlyArray<BoatSandboxInfo>, held: ReadonlyArray<Held>): ReadonlyArray<PoolEvent>!{retryable: boolean}!BoatProvider {
+  if (cell.kind !== "project" || held.length === 0) return []
+  const clock = try Effect.serviceOption(CellClock)
+  const now = Option.isSome(clock) ? (try clock.value.now) : Date.now()
+  const byContainer = new Map(held.map((each) => [each.container, each] as const))
+  const lost: Array<PoolEvent> = []
+  for (const sandbox of present) {
+    const each = byContainer.get(sandbox.labels?.container ?? "")
+    if (each === undefined) continue
+    const step = launchOne(cell, sandbox, each, now) catch effect (error) => {
+      if (error.retryable) throw error
+      try (Effect.logWarning("a task's helper could not be launched") |> Effect.annotateLogs(%, { sandbox: sandbox.id, container: each.container, reason: error.reason ?? "Boat refused the launch" }))
+      return undefined
+    }
+    if (step !== undefined) lost.push(step)
+  }
+  return lost
+}
+
+const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | CellStore>> = [
+  {
+    name: "pool_tasks",
+    when: (accepted, event) =>
+      event.type === "startTask" || event.type === "letGo" || event.type === "loseTask" || event.type === "setStopped" ||
+      (event.type === "elapse" && accepted.held.length > 0),
+    perform: (key, accepted, _idem, cell) => effect {
+      const boat = try BoatProvider
+      const present = try boat.listSandboxes({ role: "task", project: key as string })
+      const pool = try currentPool(key, accepted)
+      const held = new Set(pool.stopped ? [] : pool.held.map((h) => h.container))
+      for (const sandbox of present) {
+        if (!held.has(sandbox.labels?.container ?? "")) try boat.deleteSandbox(sandbox.id)
+        else if (sandbox.state === "provisioning" || sandbox.state === "ready") try boat.extendSandbox(sandbox.id, TASK_TTL_SECONDS)
+      }
+      if (pool.stopped) return []
+      const running = new Set(present.map((sandbox) => sandbox.labels?.container ?? ""))
+      const lost: Array<PoolEvent> = []
+      for (const each of pool.held.filter((h) => !running.has(h.container))) {
+        const given = giveContainer(cell, each) catch effect (error) => {
+          if (error.retryable) throw error
+          return false
+        }
+        if (!given) lost.push({ type: "loseTask", container: each.container })
+      }
+      const given = try boat.listSandboxes({ role: "task", project: key as string })
+      return [...lost, ...(try launchHeld(cell, given, pool.held.filter((each) => !lost.some((gone) => gone.type === "loseTask" && gone.container === each.container))))]
+    },
+  },
+  {
+    name: "pool_warm_spare",
+    when: (accepted, event) => event.type === "startTask" && !accepted.stopped && accepted.spares === 0,
+    perform: (key, accepted) => effect {
+      const pool = try currentPool(key, accepted)
+      if (pool.stopped || pool.spares > 0) return []
+      try (try Permits).take("boatStart")
+      const boat = try BoatProvider
+      const name = `spare-${key as string}-${pool.warmed}`
+      const spare = try boat.createSandbox({
+        name,
+        ttlSeconds: gen.idleLimit,
+        labels: { role: "spare", project: key as string },
+        idempotencyKey: name,
+      })
+      return [{ type: "warm" as const, spare: spare.id, generation: pool.warmed }]
+    },
+  },
+]
+
+const containerTools = bindTools(
+  {
+    readContainer: gen.toolReadContainer.instance,
+    saveSnapshot: gen.toolSaveSnapshot.instance,
+    readPool: poolGen.toolReadPool.instance,
+  },
+  {
+    readContainer: ContainerKeyInput,
+    saveSnapshot: ContainerKeyInput,
+    readPool: PoolKeyInput,
+  },
+  {
+    readContainer: {
+      at: (input) => ({ cell: containerCellOf(input), key: input.container as InstanceKey }),
+      run: (_acting, input) => succeed({
+        org: input.org,
+        project: input.project,
+        container: input.container,
+        idleLimit: gen.idleLimit,
+        retention: gen.retention,
+        snapshotRetention: gen.snapshotRetention,
+        outbound: PACKAGE_SOURCES,
+        gatewayProxy: true,
+      }),
+    },
+    saveSnapshot: {
+      at: (input) => ({ cell: containerCellOf(input), key: input.container as InstanceKey }),
+      run: (acting, input, send) => effect {
+        if (!mayBuild(acting)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
+        const stepped = try send(input.container as InstanceKey, { type: "saveSnapshot" } satisfies Event, undefined)
+        return stepped.after
+      },
+    },
+    readPool: {
+      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
+      run: (_acting, input) => succeed({
+        org: input.org,
+        project: input.project,
+        idleLimit: gen.idleLimit,
+      }),
+    },
+  },
+)
+
+export const containers = defineArea({
+  name: "containers",
+  hosts: [
+    host(containersMachine(), {
+      cell: "container",
+      self: succeed(undefined as unknown),
+      reads: () => "Nothing",
+      clock: containerClock,
+      jobs: containerJobs,
+      lease: {
+        gated: ["provision", "startRun", "wake", "makeSpare"],
+        onEnd: (state: Container): ReadonlyArray<Event> => {
+          if (state.phase === "Busy" || state.phase === "Ready" || state.phase === "Provisioning") {
+            if (!state.halted) return [{ type: "setStopped", stopped: true, halted: true }]
+            if (state.phase === "Ready") return [{ type: "sleepStopped" }]
+          }
+          return []
+        },
+      },
+    }),
+    host(poolMachine(), {
+      cell: "project",
+      lens: wholeState<Pool, Pool>(poolGen.decodeState, poolGen.initial),
+      self: succeed(undefined as unknown),
+      reads: () => "Nothing",
+      clock: poolClock,
+      jobs: poolJobs,
+    }),
+  ],
+  tools: containerTools,
+  emits: [
+    emit<Pool, void, { readonly goal: string; readonly task: number }>(
+      poolGen.emitContainersLoseSwarm.instance,
+      (after, before) => {
+        const gone = (before as Pool).held.find((h) => !poolGen.holds(after, h.container))
+        return gone === undefined ? undefined : { goal: gone.goal, task: gone.task }
+      },
+      (msg, from) => ({ cell: from, key: msg.goal as InstanceKey }),
+    ),
+  ],
+  accepts: [
+    accept(
+      gen.acceptIdentityStopContainers.instance,
+      StopContainersMsg,
+      (msg) => ({
+        event: { type: "setStopped" as const, stopped: msg.stopped, halted: msg.halted ?? msg.stopped } satisfies Event,
+        detail: undefined,
+      }),
+      () => succeed(undefined as unknown),
+    ),
+    accept(
+      gen.acceptProjectsStopContainers.instance,
+      StopContainersMsg,
+      (msg) => ({
+        event: { type: "setStopped" as const, stopped: msg.stopped, halted: msg.halted ?? msg.stopped } satisfies Event,
+        detail: undefined,
+      }),
+      () => succeed(undefined as unknown),
+    ),
+    accept(
+      poolGen.acceptIdentityStopPool.instance,
+      StopPoolMsg,
+      (msg) => ({
+        event: { type: "setStopped" as const, stopped: msg.stopped } satisfies PoolEvent,
+        detail: undefined,
+      }),
+      () => succeed(undefined as unknown),
+    ),
+    accept(
+      poolGen.acceptProjectsStopPool.instance,
+      StopPoolMsg,
+      (msg) => ({
+        event: { type: "setStopped" as const, stopped: msg.stopped } satisfies PoolEvent,
+        detail: undefined,
+      }),
+      () => succeed(undefined as unknown),
+    ),
+    accept(
+      poolGen.acceptSwarmStartPool.instance,
+      StartTaskPoolMsg,
+      (started) => ({
+        event: { type: "startTask" as const, container: started.container, goal: started.goal, task: started.task } satisfies PoolEvent,
+        detail: undefined,
+      }),
+      () => succeed(undefined as unknown),
+    ),
+    accept(
+      poolGen.acceptSwarmReleasePool.instance,
+      ReleasePoolMsg,
+      (released) => ({
+        event: { type: "letGo" as const, container: released.container } satisfies PoolEvent,
+        detail: undefined,
+      }),
+      () => succeed(undefined as unknown),
+    ),
+  ],
+  listens: [
+    {
+      type: "boat.sandbox.ready",
+      decode: BoatOutsidePayload,
+      event: () => [{ event: { type: "restore" } satisfies Event, detail: undefined }],
+      sender: () => succeed(undefined as unknown),
+    },
+    {
+      type: "boat.sandbox.archived",
+      decode: BoatOutsidePayload,
+      event: () => [{ event: { type: "sleepIdle" } satisfies Event, detail: undefined }],
+      sender: () => succeed(undefined as unknown),
+    },
+    {
+      type: "boat.sandbox.deleted",
+      decode: BoatOutsidePayload,
+      event: () => [{ event: { type: "sweep" } satisfies Event, detail: undefined }],
+      sender: () => succeed(undefined as unknown),
+    },
+    {
+      type: "boat.sandbox.egress_blocked",
+      decode: BoatOutsidePayload,
+      event: () => [{ event: { type: "requestOutbound", dest: "OtherHost" } satisfies Event, detail: undefined }],
+      sender: () => succeed(undefined as unknown),
+    },
+    {
+      type: "boat.task.lost",
+      decode: TaskLostPayload,
+      event: (lost: TaskLostPayload) => [{ event: { type: "loseTask", container: lost.container } satisfies PoolEvent, detail: undefined, key: lost.project as InstanceKey }],
+      sender: () => succeed(undefined as unknown),
+    },
+    {
+      type: "cron.orphan_sweep",
+      decode: OrphanSweepPayload,
+      event: () => [],
+      sender: () => succeed(undefined as unknown),
+    },
+  ],
+  webhooks: [
+    {
+      vendor: "boat",
+      verify: verifyBoatWebhook,
+    },
+  ],
+  secrets: ["BOAT_API_KEY", "BOAT_WEBHOOK_SECRET", "VC_ORIGIN", "AUTH_SECRET"],
+  providers: (secrets, endpoints) => makeBoatProviderLayer(secrets, endpoints),
+})

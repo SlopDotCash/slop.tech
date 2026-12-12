@@ -1,0 +1,106 @@
+// spec/identity/index.md, "Story: Work as a team"
+import type { SqlValue } from "@vc/kit"
+
+export interface D1Meta {
+  readonly changes?: number
+  readonly duration?: number
+  readonly last_row_id?: number
+  readonly rows_read?: number
+  readonly rows_written?: number
+}
+
+export interface D1Result<T = Record<string, unknown>> {
+  readonly results: Array<T>
+  readonly success: boolean
+  readonly meta?: D1Meta
+}
+
+export interface D1StatementLike {
+  readonly bind: (...values: ReadonlyArray<unknown>) => D1StatementLike
+  readonly first: <T = Record<string, unknown>>(colName?: string) => Promise<T | null>
+  readonly all: <T = Record<string, unknown>>() => Promise<D1Result<T>>
+  readonly run: () => Promise<D1Result<Record<string, unknown>>>
+  readonly raw: <T = unknown[]>(options?: { readonly columnNames?: boolean }) => Promise<Array<T>>
+}
+
+export interface D1DatabaseLike {
+  readonly prepare: (query: string) => D1StatementLike
+  readonly batch: <T = Record<string, unknown>>(statements: ReadonlyArray<D1StatementLike>) => Promise<Array<D1Result<T>>>
+  readonly exec: (query: string) => Promise<{ readonly count: number; readonly duration: number }>
+}
+
+export interface SqlOp {
+  readonly sql: string
+  readonly binds: ReadonlyArray<SqlValue>
+}
+
+export interface SqlBridge {
+  readonly query: (op: SqlOp) => Promise<ReadonlyArray<Record<string, unknown>>>
+  readonly batch: (ops: ReadonlyArray<SqlOp>) => Promise<ReadonlyArray<ReadonlyArray<Record<string, unknown>>>>
+}
+
+interface BoundStatement extends D1StatementLike {
+  readonly op: SqlOp
+}
+
+function normalizeParam(value: unknown): SqlValue {
+  if (value === null || value === undefined) return null
+  if (typeof value === "string" || typeof value === "number") return value
+  if (typeof value === "boolean") return value ? 1 : 0
+  if (value instanceof Uint8Array) return value
+  if (value instanceof ArrayBuffer) return new Uint8Array(value)
+  return String(value)
+}
+
+function makeStatement(bridge: SqlBridge, sql: string, binds: ReadonlyArray<SqlValue>): BoundStatement {
+  const op: SqlOp = { sql, binds }
+  const runRows = async <T = Record<string, unknown>>(): Promise<Array<T>> => [...(await bridge.query(op))] as Array<T>
+  return {
+    op,
+    bind: (...values) => makeStatement(bridge, sql, values.map(normalizeParam)),
+    first: async <T = Record<string, unknown>>(colName?: string) => {
+      const rows = await runRows<Record<string, unknown>>()
+      const head = rows[0]
+      if (head === undefined) return null
+      if (colName !== undefined) return (head[colName] ?? null) as T | null
+      return head as T
+    },
+    all: async <T = Record<string, unknown>>() => {
+      const results = await runRows<T>()
+      return { results, success: true, meta: { rows_read: results.length, rows_written: 0 } }
+    },
+    run: async () => {
+      const results = await runRows<Record<string, unknown>>()
+      return { results, success: true, meta: { rows_read: results.length, rows_written: 1 } }
+    },
+    raw: async <T = unknown[]>(options?: { readonly columnNames?: boolean }) => {
+      const rows = await runRows<Record<string, unknown>>()
+      if (rows.length === 0) return []
+      const cols = Object.keys(rows[0] ?? {})
+      const body = rows.map((row) => cols.map((col) => row[col])) as Array<T>
+      return options?.columnNames ? [cols as unknown as T, ...body] : body
+    },
+  }
+}
+
+export function d1FromBridge(bridge: SqlBridge): D1DatabaseLike {
+  return {
+    prepare: (query: string) => makeStatement(bridge, query, []),
+    batch: async <T = Record<string, unknown>>(statements: ReadonlyArray<D1StatementLike>) => {
+      const ops = statements.map((stmt) => (stmt as BoundStatement).op)
+      const outputs = await bridge.batch(ops)
+      return outputs.map((rows) => ({ results: [...rows] as Array<T>, success: true, meta: { rows_read: rows.length } }))
+    },
+    exec: async (query: string) => {
+      const parts = query.split(";").map((part) => part.trim()).filter((part) => part !== "")
+      if (parts.length > 0) await bridge.batch(parts.map((sql) => ({ sql, binds: [] })))
+      return { count: parts.length, duration: 0 }
+    },
+  }
+}
+
+export function isD1Like(value: unknown): value is D1DatabaseLike {
+  return typeof value === "object" && value !== null
+    && "prepare" in value && typeof (value as { readonly prepare?: unknown }).prepare === "function"
+    && "batch" in value && typeof (value as { readonly batch?: unknown }).batch === "function"
+}

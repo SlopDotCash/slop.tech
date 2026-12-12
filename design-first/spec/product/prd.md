@@ -1,0 +1,1076 @@
+# slop.tech PRD
+
+slop.tech is where a person who cannot program designs an app by talking,
+sees the design change as they talk, and then turns that design into a real,
+published app. Three things stay in step the whole way: the conversation, a
+clickable design, and the stories that say what the app is for. It is for
+anyone who can use Claude artifacts or Claude design, and first for UX and UI
+designers who want to build a complete app. Everything happens in the cloud,
+in a browser.
+
+It was called VibeCloud, and it was a hosted platform for programmers who
+brought their own coding agent. That product is gone;
+[What was removed and why](#what-was-removed-and-why) lists what went.
+
+Each requirement area below names the spec area that will hold its rules.
+The evidence is in the [research](./research.md): the
+[model gateway](./research/model-gateway.md), the
+[design tools](./research/design-tools.md) this product borrows from, the
+[competitors](./research/competitors.md) and
+[Cloudflare](./research/cloudflare.md). The
+[prototype](../../prototype/index.html) shows every place named here, at the
+hash route given beside it.
+
+## Problem
+
+A designer can draw an app in Figma, and can prompt one into existence in
+Lovable or Bolt. Neither gets them to a finished app they understand.
+
+- **Prompt-to-app tools are built around code and credits.** The thing on
+  screen is a code project. A message costs an amount nobody can predict, and
+  the loudest complaint against Bolt, Lovable and v0 is paying for the tool to
+  repair its own mistakes.
+- **The reasons are not kept.** None of them keeps the user journeys as a
+  document linked to the design. The only record of why a screen exists is a
+  chat scroll.
+- **A bad change sticks.** Claude design, the best way yet to comment on a
+  part of a design, has no version history, and its own help page says a
+  comment may not reach the model.
+- **The design stops at the design.** Claude design ends at a picture or a
+  handoff to a programmer's tool. Building, hosting, an address and a domain
+  are each a console a designer has never opened.
+- **Sharing is taxed.** Figma bills the owner when someone else clicks, caps
+  free files at three, and reserves prototype links for paid plans.
+
+## Goals
+
+| Goal | Held by |
+|---|---|
+| So simple that someone who has never built software makes a first design from one sentence | [Workspace and chat](#workspace-and-chat), [Measures](#measures) |
+| Chat changes the design and the stories together, and the person sees both change | [Workspace and chat](#workspace-and-chat), [Stories and links](#stories-and-links) |
+| Point at a part of the design and say what is wrong with it; the comments ride the next message | [Design canvas and comments](#design-canvas-and-comments) |
+| Design and stories never drift: editing a story changes the design, and deleting a part of the design changes its story | [Stories and links](#stories-and-links) |
+| Nothing is ever lost: one Undo takes back any change, on both sides, at once and for free | [Revisions and undo](#revisions-and-undo) |
+| The design becomes a real app at its own address, with the person watching roughly what is happening and operating nothing | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
+| Sharing costs nothing: anyone added can look and comment, with no seats and no limits | [Sharing and teams](#sharing-and-teams) |
+| A price a person can predict: one message is one call, the count left is always in view, and the tool's own failures are free | [Plans and payments](#plans-and-payments) |
+| Rules, states and formal models exist for every app and are seen by nobody who did not ask | [Advanced mode](#advanced-mode) |
+| Every model call is recorded whole, so any result can be explained and any cost measured | [Models and records](#models-and-records) |
+| Leaving is easy: a download of the design, the stories and the app code, and a domain that stays the person's | [Plans and payments](#plans-and-payments), [Preview, publish and domains](#preview-publish-and-domains) |
+
+## Not goals
+
+- **A tool for programmers.** There is no code editor, no terminal, nothing to
+  connect or install, and no word on screen that needs a programmer to
+  explain it.
+- **Bring your own model.** slop.tech supplies the models. Nobody connects a
+  subscription or pastes a key.
+- **A drawing tool.** There are no vector tools, layers or style panels. A
+  person changes the design by saying what they want, by commenting on a
+  part, or by retyping its text.
+- **Apps for the phone and desktop stores.** The app a project builds is a web
+  app that works on every screen size.
+- **A general host.** slop.tech hosts the apps it builds and nothing else.
+- **Charging for people.** No seats, no charge per member, no limit on viewers
+  or team members, and no feature whose purpose is to make someone upgrade a
+  colleague.
+- **Holding work hostage.** Nothing a person made is ever hidden, locked or
+  deleted because a plan ended or calls ran out.
+
+## People
+
+| Who | Wants | Uses |
+|---|---|---|
+| **Designer** | To take a design all the way to a working app without handing it to anyone | The chat, comments on elements, Stories, Version history, Create app |
+| **Maker** with no technical background | To describe an idea in their own words and get something real, without learning a new vocabulary | The Home prompt, the chat, Undo, Publish |
+| **Stakeholder** | To see the thing and say what is wrong with it, without paying and often without an account | The shared view and its comments |
+| **Team** | To work on the same projects, and to share a project with everyone at once | People, the Share dialog, "Shared with me" |
+| **Staff** | To help a person who is stuck, watch cost against revenue and stop abuse | The Staff console, outside the customer product |
+
+## Product map
+
+There is no sidebar anywhere. Signed out, a person sees Home, Pricing, Sign
+in, and whatever has been shared with them. Signed in, they see a list of
+projects; clicking one opens it. Plan, people and settings are in one menu at
+the top right.
+
+```mermaid
+flowchart LR
+  subgraph Public
+    HOME["Home<br/>#home"]
+    PRICE["Pricing<br/>#pricing"]
+    SIGN["Sign in<br/>#signin"]
+    PRIV["Privacy<br/>#privacy"]
+    SHARED["Shared view<br/>#shared/design · #shared/app"]
+  end
+  PAY["Stripe's pages<br/>#checkout · #portal"]
+  subgraph SIGNED["Signed in"]
+    PROJ["Projects<br/>#projects · #projects/shared · #projects/deleted"]
+    subgraph Project
+      CHAT["Chat<br/>left side of every tab"]
+      DESIGN["Design<br/>#project/design"]
+      STORIES["Stories<br/>#project/stories"]
+      APP["App<br/>#project/app"]
+      DOMAIN["Domain<br/>#project/app/domain"]
+      HIST["Version history<br/>#project/history"]
+      SHARE["Share dialog<br/>?dialog=share"]
+    end
+    MENU["Account menu"]
+    BILL["Plan and billing<br/>#billing"]
+    PEOPLE["People<br/>#people"]
+    SET["Settings<br/>#settings"]
+    HELP["Help<br/>#help"]
+  end
+  STAFF["Staff console<br/>#staff"]
+  HOME -- the prompt is kept --> SIGN --> PROJ
+  HOME --> PRICE
+  PROJ -- open a project --> DESIGN
+  CHAT --- DESIGN
+  DESIGN --- STORIES --- APP
+  APP --> DOMAIN
+  DESIGN --> HIST
+  DESIGN --> SHARE --> SHARED
+  PROJ --> MENU
+  MENU --> BILL
+  MENU --> PEOPLE
+  MENU --> SET
+  MENU --> HELP
+  PRICE --> BILL
+  BILL --> PAY
+  DOMAIN --> PAY
+```
+
+| Place | Shows | Prototype |
+|---|---|---|
+| Home | One prompt box: "What do you want to make?" The prompt survives sign-up. | `#home` |
+| Pricing | The four plans and what one message at each size uses; signed in, the slim top bar and a way back to the project the person came from | `#pricing` |
+| Sign in | The sign-in doors; with an invitation, who invited the person and to what | `#signin`, `#signin?invite=<id>`; the provider's account page `#signin?with=google` or `apple`; "Check your email" `#signin?step=sent`; the emailed link `#signin?link=<id>` |
+| Privacy | What is recorded, who can read it and how to delete it | `#privacy` |
+| Shared view | A shared design, to click through and comment on; or the way in to a shared app preview | `#shared/design`, `#shared/app` |
+| Projects | A grid of live thumbnails; New project; tabs "My projects" and "Shared with me"; Deleted | `#projects`, `#projects/shared`, `#projects/deleted` |
+| Project: Design | The chat beside the live clickable design | `#project/design` |
+| Project: Stories | The chat beside the stories and their steps | `#project/stories` |
+| Project: App | The chat beside the app: its build, preview, published address | `#project/app` |
+| Project: Domain | Connect a domain or buy one, inside the App tab | `#project/app/domain` |
+| Project: Version history | Every change in plain words, each restorable | `#project/history` |
+| Share dialog | Who can see the design and the app preview; opens over any project tab | `?dialog=share` on a `#project/…` route; it opens on App preview from the App tab |
+| Plan and billing | The plan, calls used and left, receipts (date, what it was for, amount, download), change or cancel; one column as wide as Settings, People and Help | `#billing` |
+| People | Teams and the people in them | `#people` |
+| Settings | Theme, Advanced mode, signed-in devices, download, delete account | `#settings` |
+| Help | Short answers in plain words, and a way to reach a person | `#help` |
+| Stripe's pages | The hosted payment page for a first plan or a domain, and the billing page for the card, receipts and a move between paid plans. The prototype draws stand-ins. | `#checkout?for=plan&plan=<id>`, `#checkout?for=domain&name=<name>`, `#portal`, `#portal?plan=<id>` |
+| Staff console | For staff only, outside the customer product: find, a person, a project, a record, cost, failed builds, reports, reserved names, activity | `#staff`, `#staff/person?id=<id>`, `#staff/project?id=<id>`, `#staff/record?id=<trace>`, `#staff/cost`, `#staff/builds`, `#staff/reports`, `#staff/names`, `#staff/log` |
+
+In the prototype `#project/…` is the project last opened from Projects; a
+seeded one is open on first load. `node prototype/check.mjs` opens every
+route above, in each of its states, at desktop and phone widths in light and
+dark. The prototype's Demo tab in the bottom-left corner plays the people and events
+a single browser cannot: a stakeholder opening a link, an email arriving, a
+payment declined.
+
+**The top bar** is on every signed-in page: the logo, which goes to Projects,
+and on the right "N calls left" and the account menu. The account menu holds
+the person's name and email, "Show the projects of" with Just me and each of
+their teams (only when they have a team), Plan and billing, People, Settings,
+Help and Sign out.
+
+**Inside a project** the top bar is, from the left: back to Projects; the
+project name with a small menu (Rename, Duplicate, Version history, Delete);
+Undo and Redo; in the centre the tabs Design, Stories and App; then the
+avatars of the people in the project now, Share, and one primary button.
+Share and the primary button wait until the project has a design. The App
+tab holds its own action, so the primary button is hidden there. On Free the
+primary button is an outlined See plans, and it is outlined, not filled,
+whenever the person has too few calls for it.
+
+| The project's state | Primary button | Dot |
+|---|---|---|
+| No app yet | Create app | |
+| The app is being built | Building, which opens the App tab | |
+| The design has changed since the app was built | Update app | yes |
+| The preview is newer than the published app, or nothing is published yet | Publish | yes |
+| Design, preview and published app are in step | Open app | |
+
+The first row that is true, reading down, decides the button.
+
+**On every screen:**
+
+- An action shows its button busy until the server answers. A failure keeps
+  the person where they were, with the reason in plain words and a way to try
+  again.
+- A screen shows its layout with placeholder shapes until its content
+  arrives. A failed load shows the reason and Retry in place.
+- An address for something deleted for good, or never there, goes to Projects
+  with a notice naming what was not found.
+- When live updates drop, the top bar says Reconnecting until they return.
+- Words are the ones a non-technical person uses: app, preview, publish,
+  version, story, step, helper, message, call, address. Outside Advanced mode
+  the product never says deploy, repository, branch, merge, commit,
+  container, sandbox, build pipeline, token, API, environment, spec or Quint.
+- No screen shows code, a log or a stack trace outside Advanced mode.
+
+## Journeys
+
+Each journey is carried by the requirements named and is walked end to end in
+the prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
+
+| # | Journey | Steps | Prototype | Requirements |
+|---|---|---|---|---|
+| 1 | **First design from the home prompt** | On Home, type what the app is for and press Start → sign up; the prompt is kept and never asked for again → the project opens on Design with its first screens and their stories, made as one version → the top bar reads "9 calls left" | `#home`, `#signin`, `#project/design` | [Projects](#projects), [Workspace and chat](#workspace-and-chat), [Identity](#identity) |
+| 2 | **Comment on elements and send** | In Design, switch to Comment → click the Book button, choose Comment and type "Make this stand out" → it becomes a chip in the composer → comment on a second element → press Send once: both chips go as one call and come back as one version, and both comments are marked done | `#project/design` | [Design canvas and comments](#design-canvas-and-comments) |
+| 3 | **Direct edit and delete, and the story follows** | Click a heading, choose Edit text and retype it: instant, no call → click the Sign up button and choose Delete → a toast says "Removed the Sign up button and the step 'Create an account'", with Undo → Stories shows the step gone | `#project/design`, `#project/stories` | [Design canvas and comments](#design-canvas-and-comments), [Stories and links](#stories-and-links) |
+| 4 | **Edit a story and the design follows** | In Stories, add the step "Pick a time" to "Book a table" → press "Save and update design · 1 call" → the booking screen gains a time picker linked to the new step; or press "Save only", see "Design not updated yet" on the story, and press "Update design · 1 call" later | `#project/stories`, `#project/design` | [Stories and links](#stories-and-links) |
+| 5 | **Undo, redo and version history** | Press Undo: the last change leaves the design and the stories together → press Redo: it returns → open Version history from the project name → read the changes in plain words → restore "Changed the booking screen" → the restore is itself a version, and Undo takes it back | `#project/design`, `#project/history` | [Revisions and undo](#revisions-and-undo) |
+| 6 | **Keep my projects in order** | On Projects press New project and say what to make; the name comes from it → from a card's menu Rename it, Duplicate it, Delete it → open Deleted, press Restore, and it is back with its versions | `#projects`, `#projects/deleted` | [Projects](#projects) |
+| 7 | **Share the design with a stakeholder who comments** | Press Share → under Design choose "Anyone with the link" and copy the link that appears → the stakeholder opens it with no account, clicks through, gives a name and comments on an element → the owner finds the comment as a chip in the composer and presses Send | `#project/design?dialog=share`, `#shared/design`, `#project/design` | [Sharing and teams](#sharing-and-teams), [Design canvas and comments](#design-canvas-and-comments) |
+| 8 | **Run out of free calls and choose a plan** | Send the tenth message on Free → the composer shows one prompt, "You have used your 10 free calls this month", with See plans; everything stays open, shareable and downloadable → choose the $20 plan → pay on Stripe's page → return to the project with 300 calls and all four sizes | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
+| 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · 25 calls" and confirm the app's address → Planning, Building and Checking pass, with lines such as "Building the booking screen" and the same rough time left the App tab gave before → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
+| 10 | **Preview, publish and go back** | Open the preview at its address → in Share, under App preview, invite a stakeholder, who opens it → press Publish: the app is live at its own address → later press "Go back to the previous version", and the earlier version is live again | `#project/app`, `#project/app?dialog=share`, `#shared/app` | [Preview, publish and domains](#preview-publish-and-domains), [Sharing and teams](#sharing-and-teams) |
+| 11 | **Update the app after a design change** | Change the design by chat → the primary button turns to Update app, with a dot → press "Update app · 5 calls" → the build names only what changed → the preview is new and Publish shows a dot → press Publish | `#project/design`, `#project/app` | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
+| 12 | **Connect or buy a domain** | On App open Domain → search a name, see its price per year, pay on Stripe's page → the domain reads Setting up, then Active, and the published app answers on it; or choose "Use one I own", add the one record shown, and wait for Active | `#project/app/domain`, `#checkout` | [Preview, publish and domains](#preview-publish-and-domains), [Plans and payments](#plans-and-payments) |
+| 13 | **Work with a team** | Open People from the account menu → make a team and add people by email → in a project's Share dialog add the team as "Can view" → each member finds the project under "Shared with me" → a member invited as "Can edit" who has no paid plan views and comments, and sees what a plan adds | `#people`, `#project/design?dialog=share`, `#projects/shared` | [Sharing and teams](#sharing-and-teams), [Identity](#identity) |
+| 14 | **Turn on Advanced mode** | In Settings switch on Advanced mode → Stories shows each story's rules, each rule's state and its formal model → App shows technical build detail and "Download app code" → switch it off and all of it is gone | `#settings`, `#project/stories`, `#project/app` | [Advanced mode](#advanced-mode) |
+
+## Requirements
+
+Every requirement is one sentence that can be checked. Its rules will be
+written in the spec area named at the top of its section; an area marked new
+does not exist yet.
+
+### Projects
+
+Spec area: `projects`; the grid is `web` (new). Prototype: `#projects`,
+`#projects/shared`, `#projects/deleted`.
+
+1. Projects is the first page after sign-in: a grid of cards, each with a
+   live thumbnail of the project's first screen as it is now, its name, and
+   when it last changed, most recent first.
+2. New project asks only what to make. The name comes from the prompt ("A
+   page for my book club" makes Book Club) and can be renamed later.
+3. A prompt typed on Home before sign-up is kept through sign-up, makes the
+   person's first project, and is never asked for again.
+4. A card's menu offers Rename, Duplicate and Delete. The project name menu
+   inside a project offers the same three and Version history.
+5. Duplicate makes a private copy of the design and stories as they are now,
+   named "Copy of" and the name, owned by the person who duplicated it. The
+   copy has no sharing, no app, no domain and no earlier versions.
+6. Delete asks once and says what will stop: the project's links, its preview
+   and its published app stop answering at once.
+7. A deleted project is listed under Deleted for 30 days with Restore, and
+   Restore brings it back whole: design, stories, versions, conversation,
+   sharing, app and addresses.
+8. After 30 days a deleted project is removed for good, with its records
+   ([Privacy and records](#privacy-and-records)). A domain bought for it
+   stays the person's.
+9. "My projects" lists the projects the person owns. "Shared with me" lists
+   the projects others shared with them, each showing its owner and whether
+   the person can view or edit.
+10. Only the owner deletes or restores a project. A person who can edit may
+    rename and duplicate it. A person who can only view has no card menu.
+11. No plan limits how many projects a person has.
+
+### Workspace and chat
+
+Spec areas: `chat`, `web` (new). Prototype: `#project/design`,
+`#project/stories`, `#project/app`.
+
+1. A project is one screen: the chat on the left and, on the right, the
+   canvas of the tab chosen. On a phone the two are a two-way switch: Chat and
+   the tab's name (Design, Stories or App).
+2. A project has one conversation, shared by everyone who can edit it and
+   kept for the life of the project. Each message shows who sent it.
+3. The composer holds the text, any comment chips, the size picker and Send.
+   Nothing is sent until the person presses Send.
+4. A send may change the design and the stories together, and what it changes
+   lands as one version.
+5. The reply says in plain words what changed ("Added a booking screen and two
+   steps to 'Book a table'") and links to the screens and stories it touched.
+   It never shows code or the model's thinking. "Show changes" opens the
+   changed screen with what changed briefly highlighted.
+6. While a send runs the reply streams, and the composer shows Stop. Stopping
+   before the change lands leaves the project as it was and uses no call.
+7. One send runs in a project at a time. A send made meanwhile waits, labelled
+   "Runs after the current change", and can be cancelled until it starts.
+8. A send that fails leaves the project as it was, uses no call, keeps the
+   message and its chips in the composer, and says why in plain words ("slop.tech
+   couldn't reach the design helper, so nothing changed and nothing was
+   used"). The way to try again is the composer's own Send; the failure adds
+   no second button.
+9. A reply that changes nothing and only asks the person a question uses no
+   call.
+10. Each reply shows what it used: "1 call", or "3 calls" at Large.
+11. The size picker offers the sizes of the [Plans](#plans) table as plain
+    sizes, each with its one-line hint. The model's name is secondary text,
+    and no other vendor wording appears.
+12. On Free the picker shows Medium, with the other sizes marked "On paid
+    plans".
+13. The top bar shows the calls left as a whole number, less the calls a
+    running send or build has set aside. The product counts in calls only:
+    the size picker shows what one message at each size uses ("1 call", "3
+    calls", "Less than 1 call"), and nothing converts calls into messages
+    left.
+14. Send shows its cost whenever that is not one call.
+15. Another editor's change appears without a reload, and the top bar shows
+    the avatars of the people in the project now.
+16. The primary button follows the table in [Product map](#product-map).
+
+### Design canvas and comments
+
+Spec areas: `design` (new), `web` (new); a viewer's comments are `review`.
+Prototype: `#project/design`, `#shared/design`.
+
+1. The Design tab shows the live clickable prototype of the person's app. Its
+   screens are a strip of thumbnails; clicking one shows that screen.
+2. The canvas has two modes, "Use" and "Comment". In Use, clicks work as they
+   would in the app, and until the person first switches, one line says to
+   switch to Comment to comment on a part or change it. In Comment, hovering
+   outlines an element and clicking selects it; its popover holds Comment,
+   Edit text and Delete.
+3. Switching mode, screen or tab never sends anything.
+4. Selecting an element opens a small popover with Comment, Edit text and
+   Delete, and the story and step the element belongs to, or "Not part of a
+   story yet". Clicking the story's name opens it in Stories.
+5. Comment takes a line of text and makes a chip in the composer that names
+   the element. The element carries a small marker while its comment waits,
+   numbered as its chip is.
+6. A chip can be reworded or removed before it is sent, and survives a reload
+   and a closed tab. Chips leave the composer only on Send or when removed.
+7. Any number of chips ride one send, with or without typed text, and cost
+   what that one send costs.
+8. A send that carries only comments changes only the elements commented on
+   and what their steps need. When text is typed too, the text decides how
+   far the change goes.
+9. When the change lands, each comment it carried is marked done. When the
+   send fails or is stopped, the chips are back in the composer.
+10. Edit text changes an element's words in place: instant, free, no model
+    call, one version.
+11. Delete removes an element: instant, free, no model call, one version,
+    with its story following as [Stories and links](#stories-and-links)
+    requires.
+12. A screen can be renamed, moved in the strip or deleted from the strip.
+    Each is a direct edit, and deleting a screen deletes its elements under
+    the same rule.
+13. Every element has an id that never changes and is never used again. A
+    send keeps the id of every element it does not remove, so links and
+    waiting comments survive a restyle.
+14. A chip whose element has since been deleted stays in the composer, marked
+    "This part was removed", and can still be sent or removed.
+15. A viewer's comment arrives in the project as a chip carrying the viewer's
+    name, ready for a person who can edit to send or remove.
+16. Changing screen or tab, Undo and Redo show stored content at once and make
+    no model call.
+
+### Stories and links
+
+Spec area: `design` (new). Prototype: `#project/stories`.
+
+1. A story is a user journey in plain words: a title, one sentence of the
+   form "As a … I want … so that …", and an ordered list of steps.
+2. Each step is linked to the screen and the elements that carry it out.
+   Hovering a step highlights its elements; clicking it opens its screen in
+   Design with them selected, under a label naming the story and the step
+   ("step 2 of 6") with Previous and Next step.
+3. A person can add, edit, reorder and delete stories and steps by hand.
+4. A story whose steps are all in the design is saved with one free Save. When
+   a step is new or not in the design yet, "Save and update design · 1 call"
+   is the primary button and runs as a send: the story edit and the design
+   change it causes are one version, and the button shows the cost at the
+   size chosen in the composer. The editor has no size picker of its own.
+5. Beside it, the quiet "Save only" saves the story for free as one version,
+   marks it "Design not updated yet", and leaves "Update design · 1 call" on
+   the story until the design has caught up.
+6. With no calls left, "Save only" still works.
+7. A chat send may add, change or remove stories and steps along with the
+   design, as one version.
+8. Deleting an element removes its links. A step whose every element is gone
+   is removed. A story with no steps left is removed. All of it is the same
+   version as the delete.
+9. A delete that changes a story says so in a toast that names what went and
+   offers Undo. When it leaves a screen that nothing leads to, the toast says
+   so, and Stories flags each story on that screen. A screen counts as reached
+   when any chain of clicks from the first screen leads to it, through other
+   screens included. The flag is the owner's to act on and never shows in the
+   shared view.
+10. A link exists only while both its ends exist.
+11. A step with no element yet, after "Save only", is marked "Not in the
+    design yet". An element with no story is allowed.
+12. No rule, state or formal model appears on Stories unless the person has
+    Advanced mode on.
+
+### Revisions and undo
+
+Spec area: `design` (new). Prototype: Undo and Redo on every `#project/…`
+route, `#project/history`.
+
+1. Every change is exactly one version covering design and stories: a send, a
+   direct edit, a story edit, a delete, a restore.
+2. Undo takes back the latest version, design and stories together. Redo
+   brings it back.
+3. Undo and Redo are instant, free, make no model call and work with no calls
+   left.
+4. Undo is per project and shared by its editors: it takes back the project's
+   latest change whoever made it, and names whose change it was.
+5. A new change made after an Undo empties Redo. The versions Redo would have
+   brought back stay in Version history.
+6. Undoing a send does not return its call, and redoing it costs nothing.
+7. Version history lists every version, newest first, in plain words, with
+   who and when: "You deleted the Sign up button", "Changed the booking
+   screen". A send's version reads as its reply's first sentence, with "and
+   N more changes" when it made more.
+8. Any version can be looked at and restored. A restore is a new version, so
+   it loses nothing and Undo takes it back.
+9. Versions are kept for the life of the project on every plan.
+10. Undoing and then redoing a version returns exactly the design and stories
+    that were there before.
+11. Undo covers the design and the stories only. It never unshares,
+    unpublishes or changes the app; the app has its own "Go back to the
+    previous version".
+12. Cmd or Ctrl with Z is Undo, and with Shift it is Redo.
+13. Undo and Redo say what they did in the same words: "Brought back the Sign
+    up button", "Removed the Sign up button again".
+
+### Sharing and teams
+
+Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
+`#shared/design`, `#shared/app`, `#people`, `#projects/shared`.
+
+1. A project is private until its owner shares it.
+2. One Share dialog has two parts, "Design" and "App preview", each set on its
+   own.
+3. Each part asks one question, who can open it: "Only me" (at first),
+   "People I invite" or "Anyone with the link".
+4. A person is invited by email as "Can view" or, under Design, "Can edit".
+5. "Can view" is free forever and includes commenting.
+6. "Can edit" needs the invited person's own paid plan. Without one they view
+   and comment, and see one line saying what a plan adds. Nobody is charged
+   for inviting anyone, or for anything an invited person does.
+7. "Anyone with the link" shows the link to copy; the other two show none.
+   Choosing "Only me" stops the link, and choosing "Anyone with the link"
+   again makes the same link work.
+8. A viewer of "Anyone with the link" needs no account and gives a name before
+   their first comment. A person invited by email needs a free account with
+   that address.
+9. An invitation opened while signed in with another address says which
+   address it is for and offers Sign out.
+10. The shared design is the clickable prototype with its stories to read. A
+    viewer clicks through it and comments on elements; they cannot edit, send
+    or see the conversation.
+11. A viewer's comment reaches the project as a chip, and the viewer sees it
+    marked done once the change it asked for has landed.
+12. Viewing and commenting never use anyone's calls. A send uses the calls of
+    the person who pressed Send.
+13. A person who can edit can do everything in the project except delete it,
+    change who can edit it, or connect or buy its domain.
+14. A team is a named group of people. Sharing a project with a team gives
+    every member the access chosen, and adding someone to the team later
+    gives it to them too.
+15. A team has no seats, no charge per member and no limit on members.
+    Projects have no limit on viewers.
+16. People lists the person's teams and their members. A team's owner renames
+    it, adds people by email, removes them and deletes it; a member can leave.
+17. Deleting a team, or removing someone from it, ends the access that came
+    through the team and nothing else.
+18. The team switcher in the account menu chooses whose projects the Projects
+    page lists: the person's own view, or the projects shared with one of
+    their teams. A new project is private wherever it is made.
+19. The project's menu offers "Download a copy" of the design and the stories
+    to the owner and to anyone who can edit; Settings downloads every project
+    the person owns.
+20. A link, a preview address and a published app each carry a way to report
+    it to staff. A visitor of a published app sees a slim bar naming the app,
+    its maker and its address, with "Report this page" at the foot, and
+    nothing that asks them to sign in to slop.tech.
+
+### Plans and payments
+
+Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
+`#portal`. The numbers are in
+[Plans](#plans).
+
+1. A plan belongs to a person, not to a team or a project.
+2. Free gives 10 calls a month at Medium, with the whole of design, stories,
+   version history and sharing, and no app builds.
+3. The paid plans cost $20, $100 and $200 a month and give all four sizes, app
+   builds, publishing and domains, with 300, 2,000 and 5,000 calls a month.
+4. One send uses one call at Medium, three at Large and a quarter at Small or
+   Tiny. The count is kept in quarters and shown as whole calls, rounded
+   down.
+5. Create app and Update app use a fixed number of calls, shown on the button
+   before it is pressed: 25 and 5.
+6. A button that would use more calls than the person has is off, and says
+   how many it needs and how many they have.
+7. These are always free: direct edits, Undo and Redo, viewing, commenting,
+   sharing, publishing, a failed or stopped send, a failed build, and the
+   system's own repairs.
+8. Calls return to the plan's full number each month, on the day the plan
+   began, or for Free the day the person signed up. Unused calls do not carry
+   over.
+9. At zero calls sending stops, with one calm prompt that says when the calls
+   return and offers See plans. Everything made stays open, shareable and
+   downloadable, and published apps keep running.
+10. The first subscription is paid on Stripe's hosted Checkout. Changing the
+    plan, the card and reading receipts happen in Stripe's Customer Portal,
+    opened from Plan and billing.
+11. Moving to a larger plan takes effect at once and gives the larger number
+    of calls at once. Moving to a smaller plan takes effect at the end of the
+    paid month.
+12. Cancelling takes two clicks from Plan and billing and no conversation.
+13. After cancelling, the paid plan lasts to the end of the paid month.
+    Published apps keep running for 30 more days, with a reminder by email at
+    the start, at 14 days and at 3 days. Then they are paused, not deleted,
+    and return when the person takes a plan again.
+14. A person's plan is whatever their Stripe subscription says it is. An
+    event from Stripe that cannot be matched to a subscription changes
+    nothing.
+15. A failed monthly payment keeps the plan while Stripe retries, tells the
+    person by email and in Plan and billing, and then counts as a
+    cancellation.
+16. A domain is paid for on a one-off Stripe Checkout, apart from the plan.
+17. A download of the design and the stories is always available. A download
+    of the app's code is available in Advanced mode. Neither depends on the
+    plan.
+18. The product never uses the word credits, never charges for another
+    person's action, and never shows a price for the first time after the
+    button is pressed.
+
+### Models and records
+
+Spec area: `models` (new). No screen of its own; the size picker is in the
+composer, and what is recorded is told on `#privacy`.
+
+1. Every model call goes through one gateway, surplusintelligence.ai, over
+   its OpenAI-compatible interface, and only to providers the gateway marks
+   trusted.
+2. One table maps each size to one model: Tiny is `deepseek-v4.1-flash`,
+   Small is `claude-haiku-5.5`, Medium is `claude-sonnet-5.5`, Large is
+   `claude-opus-5.5`. No other file names a model.
+3. A deploy stops when a model in the table is missing from the gateway's
+   list.
+4. slop.tech itself records every call: the full input, the output, the usage
+   the gateway reports, timing, status, the size and model, and whose call it
+   was.
+5. A call that fails, is stopped or is retried is recorded too. A retry of
+   the same call is one record.
+6. Every record carries a trace id. One trace id follows a send, or a build,
+   through every part of the system that works on it.
+7. Build helpers reach models only through slop.tech's own gateway proxy, so
+   their calls are recorded as chat sends are. A build helper cannot reach a
+   model any other way.
+8. Builds and platform components write structured logs carrying the same
+   trace id.
+9. Recording never delays a reply: a call does not wait for its record to be
+   stored, and a record that could not be stored is retried until it is.
+10. Anything in a recorded input or output that has the form of a card number
+    or a secret key is masked in the stored copy.
+11. Records are deleted with their project, and all of a person's with their
+    account.
+12. Only staff read records, each reading is itself recorded with who, when
+    and why, and the person can see that list in Settings.
+13. When the gateway cannot serve a size, the send fails free and says "Our
+    helpers are busy right now. Nothing was used. Try again in a minute."
+14. Chat and builds use separate gateway keys, each with a spending ceiling,
+    so a build cannot starve the chat.
+
+### App builds and progress
+
+Spec areas: `builds` (the build a person sees), `swarm` (the parallel work
+under it), `checks`, `containers`, `cache`. Prototype: `#project/app`.
+
+1. Before the first build the App tab explains in plain words what Create app
+   does, about how long it will take ("about 6 minutes", worked out from
+   what this project's build will do) and what it uses, and offers "Create
+   app · 25 calls". On Free it offers See plans instead.
+2. Create app asks for one thing, the app's name, which becomes its address,
+   and builds from the design and stories as they are at that moment.
+3. A build shows four stages: Planning, Building, Checking, Preview ready.
+4. Under the current stage is a short live list of what the helpers are
+   doing, in plain words named after the stories: "Planning 'Book a
+   table'", "Building the booking screen", "Checking that a booking cannot
+   overlap". Each line is waiting,
+   working or done.
+5. The build shows a rough time left ("About 6 minutes left"), worked out the
+   same way as the estimate before it started, and no counters of helpers or
+   time so far.
+6. A build never shows thinking text, logs or code. Progress is read from the
+   state of the work, never from what a model wrote.
+7. A build keeps going when the tab or the browser closes. Opening the
+   project again shows it where it now is.
+8. When a build finishes, the person gets an email and a notice in the app: a
+   banner in the project and a dot on its card in Projects.
+9. A step that fails is repaired by the system with no action from the
+   person and no extra calls. The list says so calmly, as work in progress:
+   "Tidying up the booking screen. Nothing for you to do".
+10. When repair does not succeed, the build ends with "Something went wrong.
+    Try again", uses no calls, leaves the preview and the published app as
+    they were, and tells staff. It never shows a stack trace.
+11. A project has one build at a time. The person can stop it; a stopped
+    build uses no calls and changes nothing.
+12. The design stays open for changes while a build runs. Changes made
+    meanwhile show afterwards as Update app.
+13. Update app builds what has changed in the design and stories since the
+    last build, and its list names only that.
+14. Each build records the version of the design it was made from and what
+    that design held. The app is out of date exactly when the design's
+    content differs from what was built: any change after the build makes it
+    out of date, and an Undo back to what was built does not.
+15. The planning stage writes the rules and formal models for each story, and
+    Checking proves or tests them. Nobody writes them by hand, and they are
+    seen only in Advanced mode.
+16. The work runs in machines the person never sees, started from a stored
+    copy with everything already in place. Nothing a build fetched or made
+    once is fetched or made again.
+17. A helper's machine reaches only slop.tech's gateway proxy and the package
+    sources a build needs.
+18. Builds choose their own model sizes. The size picker does not apply to
+    them.
+
+### Preview, publish and domains
+
+Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
+`#shared/app`.
+
+1. A finished build is the preview, at `<name>--preview.slop.tech`, with Open
+   and Share beside the address.
+2. The preview is seen by whoever the App preview part of the Share dialog
+   allows: only people invited, or anyone with the link.
+3. A person invited to a restricted preview signs in to slop.tech once and is
+   taken to the preview. Anyone else sees a plain page saying it is private.
+4. Publish makes the preview the published app, at `<name>.slop.tech`, open
+   to anyone. It is one press, uses no calls and needs no second person.
+5. A dot shows whenever the published app is behind the preview, and Update
+   app shows whenever the design is ahead of the app.
+6. "Go back to the previous version" makes the last published version live
+   again in one press. It changes the app, not what the app's users have
+   saved, and says so.
+7. An app's name is unique across slop.tech. A name that is taken, reserved
+   or imitates a known brand, digits for letters included ("paypa1",
+   "g00gle"), is refused with the reason and a suggestion that is itself
+   free. The field is labelled Address and shows ".slop.tech" after it.
+8. The name can be changed from the App tab. The change says, before it is
+   made, that the old address will stop working.
+9. A built app has storage, and sign-in for its own users, without the person
+   choosing or setting up either. No database or hosting choice is shown.
+10. Domain offers two ways: connect a domain the person owns, or search for
+    one and buy it.
+11. Connecting shows the one record to add at the person's domain company and
+    waits. Its fields carry the names domain companies use ("Name, or Host",
+    "Value, or Points to"), with where to add it at the common companies and
+    a way to copy the steps to send someone. No certificate, zone or DNS
+    vocabulary beyond that record appears.
+12. Buying shows each name's price per year before anything is paid. After
+    payment the domain is set up with no record for the person to add.
+13. A domain is in one of four states, in these words: Setting up, Active,
+    Needs attention, Disconnecting. Needs attention says what to do.
+14. The person is the registrant of a domain they buy and can transfer it out
+    at any time, plan or no plan. Taken off an app, it stays theirs and is
+    offered again under Domain on any of their apps, with its renewal switch
+    and the way to move it out beside it. A search never offers to sell a
+    domain someone already holds.
+15. A bought domain renews at cost price. A reminder with the amount is sent
+    30 days and 7 days before, and renewal can be switched off.
+16. A payment that succeeds for a domain that then cannot be registered is
+    refunded in full without being asked.
+17. With a domain Active, the published app answers on it, and
+    `<name>.slop.tech` sends visitors there. Every place that names where the
+    app answers, published or not yet, names the domain.
+18. A published app keeps running when calls run out, and after a
+    cancellation for as long as [Plans and payments](#plans-and-payments)
+    says.
+19. "Stop publishing" takes the published app offline in one press: the app
+    is private again, the preview stays, and the toast offers Undo. Publishing
+    again later brings back the same version.
+20. A published app staff took down shows the takedown as its one status: its
+    domain reads "Paused while the app is taken down" and "Go back to the
+    previous version" is not offered.
+
+### Identity
+
+Spec area: `identity`. Prototype: `#signin`, `#settings`.
+
+1. A person signs in with Google, Apple or a link sent to their email. There
+   is no password.
+2. The first sign-in makes the account. An emailed link works once and
+   expires after 15 minutes.
+3. A passkey can be added in Settings. On that device Sign in then offers
+   "Sign in with a passkey" first, and it signs in to that account.
+4. Each device holds its own sign-in. Settings lists them and signs out one,
+   or all the others.
+5. A person has one account and one Free allowance, however many addresses
+   they hold.
+6. Access is three words: owner, can edit, can view. The plan, not the role,
+   decides whether a person can send.
+7. Advanced mode is a switch per person, off by default, kept across devices.
+8. A person can delete their account. Their projects, versions, conversations
+   and records are deleted, their published apps stop, their plan is
+   cancelled, and a domain they bought stays theirs to transfer.
+9. A deleted account is never signed in to again: the same sign-in later
+   makes a new, empty account.
+10. A team that still has other members cannot lose its last owner: the
+    owner names another before they leave or delete their account.
+11. Changes to who may see or edit a project, to a plan, and to what is
+    published are recorded with who and when.
+
+### Advanced mode
+
+Spec areas: `identity` (the switch), `design` (new; what it shows on a
+story), `checks` (a rule's state), `web` (new; the gate). Prototype:
+`#settings`, `#project/stories`, `#project/app`.
+
+1. Advanced mode is off for every new person and is switched on in Settings.
+   It changes only what that person sees.
+2. With it on, each story shows the rules derived from it.
+3. Each rule shows one state: proved, tested, failing or not checked yet.
+4. Each rule shows its formal model, in Quint, on request.
+5. Before a project's first build a story says "No rules yet. They are
+   written when the app is created."
+6. With it on, the App tab shows technical detail of each build stage and
+   offers "Download app code".
+7. Rules and models are written by a build's planning stage and by checks,
+   never by a person. Advanced mode shows them and edits nothing.
+8. With it off, none of this is reachable: not from a menu, and not from an
+   address typed by hand.
+9. Nothing else programmer-facing exists in the product, with the switch on
+   or off.
+
+### Staff
+
+Spec areas: `identity` (who is staff, and the record of what they did),
+`billing` (cost against revenue), `models` (reading records). Prototype:
+`#staff` and the routes under it in [Product map](#product-map). The console
+is outside the customer product and no customer menu leads to it.
+
+1. Staff find a person or a project and see its plan, calls used, builds and
+   their outcome.
+2. Staff open the records and logs of one send or one build by its trace id.
+   Each opening is recorded with who, when and why, and the person can see it
+   in Settings.
+3. Staff see revenue against model and hosting cost, per plan and per person,
+   lowest margin first.
+4. Staff see every build that ended in "Something went wrong", with its trace.
+5. Staff take down a shared link, a preview or a published app that was
+   reported and breaks the rules, and the owner is told why: by email, and
+   in the Share dialog or the App tab where it was. The owner cannot put it
+   back; staff can.
+6. Staff suspend an account. A suspended person can sign in, read, download
+   and pay; nothing new starts until staff reinstate them, and every
+   signed-in page says the account is paused and why.
+7. Staff keep the list of reserved app names.
+8. Staff never send a message, publish or spend calls as a customer.
+
+## Plans
+
+One send at Medium is one call. The calls for each plan, the weight of each
+size and the cost of a build are defaults until real cost is measured
+([Risks and open questions](#risks-and-open-questions)).
+
+| | Free | $20 a month | $100 a month | $200 a month |
+|---|---|---|---|---|
+| Calls each month | 10 | 300 | 2,000 | 5,000 |
+| Sizes | Medium | Tiny, Small, Medium, Large | Tiny, Small, Medium, Large | Tiny, Small, Medium, Large |
+| Design, stories, direct edits, Undo, Version history | yes | yes | yes | yes |
+| Share the design; viewers comment | yes | yes | yes | yes |
+| Edit a project someone else shared | no | yes | yes | yes |
+| Create app (25 calls) and Update app (5 calls) | no | yes | yes | yes |
+| Preview, Publish, Go back | no | yes | yes | yes |
+| Connect or buy a domain | no | yes | yes | yes |
+| Projects, viewers, team members | no limit | no limit | no limit | no limit |
+| Download design and stories | yes | yes | yes | yes |
+
+| Size | Hint shown | One send uses | Model, as secondary text | Gateway id |
+|---|---|---|---|---|
+| Tiny | "Fastest. Good for small fixes." | a quarter of a call | DeepSeek V4.1 Flash | `deepseek-v4.1-flash` |
+| Small | "Quick, for everyday changes." | a quarter of a call | Claude Haiku 5.5 | `claude-haiku-5.5` |
+| Medium | "Best for most things." | 1 call | Claude Sonnet 5.5 | `claude-sonnet-5.5` |
+| Large | "For big or tricky changes." | 3 calls | Claude Opus 5.5 | `claude-opus-5.5` |
+
+The interface counts in calls only and never shows a fraction: the calls
+left as a whole number, and what one message at each size uses ("1 call",
+"3 calls", "Less than 1 call"; on Pricing, "4 messages a call" at Small and
+Tiny). Tiny and Small weigh the same; they differ in speed and care.
+
+Never charged, on any plan: a direct edit, Undo, Redo, viewing, commenting,
+sharing, publishing, a failed or stopped send, a failed or stopped build, a
+repair the system makes to its own work, and a reply that only asks a
+question.
+
+## Privacy and records
+
+The privacy page says this in the same plain words.
+
+- **What is kept.** Every message a person sends, the design and stories that
+  went to the model with it, everything the model sent back, how long it took
+  and what it used. The same for every call a build makes. Logs of each build
+  and of the platform's own parts.
+- **Why.** To explain a result when a person asks why it came out as it did,
+  to repair failures, to measure what a plan really costs, and to make the
+  product better.
+- **Where it travels.** Each call passes through surplusintelligence.ai, a
+  marketplace that routes it to a model provider. slop.tech uses its trusted
+  providers only and asks for content to be kept from the seller of the
+  capacity. slop.tech does not promise that no provider keeps anything; the
+  marketplace does not offer that promise today.
+- **Who can read it.** The person reads their own conversation and versions.
+  Staff read records only to help that person or to investigate a failure or
+  abuse; each opening is recorded once with its reason, and the person can see the list in
+  Settings. Records are not sold.
+- **What is masked.** Anything with the form of a card number or a secret key
+  is masked in the stored copy.
+- **How long.** Records are kept while their project exists. Deleting a
+  project deletes them when the 30 days in Deleted end; deleting an account
+  deletes all of them. Platform logs are kept 30 days.
+- **What is never held.** Card numbers stay with Stripe. slop.tech holds no
+  password.
+
+## Architecture
+
+Everything runs on Cloudflare, with sandboxes for build work and Stripe for
+money. Most of it is already in the codebase from VibeCloud; the table says
+which parts are new.
+
+| Need | Runs on | Today |
+|---|---|---|
+| The web app and its API | The control Worker with static assets (`apps/control`, `apps/web`) | Exists; screens are rewritten around one workspace, and the web app gains its own small spec-backed machine (`web`) for selection, the comment queue, a pending send and the undo cursor |
+| A project's document: screens, elements, stories, links, versions, conversation | One SQLite Durable Object cell per project | Cells exist; the `design` package is new and replaces `prd` and the version half of `review` |
+| Screen HTML, version snapshots, thumbnails, call-record bodies, build output | R2, addressed by the hash of the content | R2 is bound; these uses are new |
+| Lists and indexes: projects, shares, plans, the call-record index | D1 | Exists |
+| Work that must not delay a reply: writing records, starting builds, email | The control Queue | Exists |
+| Model calls | One gateway client in a new `models` package, to surplusintelligence.ai's `/v1/chat/completions`, always streamed | New; replaces four placeholder adapters whose replies are discarded today |
+| A build | A build record in `builds`, over the existing `swarm` and `checks` machines | The machines exist and are proved; the planner and the helper launcher are stubs today |
+| Build machines | Sandboxes from Boat, driven by the daemon in `apps/box`; warm spares from `containers` | Exists; egress narrows to the gateway proxy and package sources |
+| Build cache | The cache-gateway Worker over R2 (`cache`) | Exists, unchanged, unseen |
+| The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Exists; nothing writes route records yet, and dispatch has no check of who may see a preview |
+| An app's storage and its users' sign-in | SQLite Durable Objects belonging to the app | Storage exists; Postgres and long-running services on Railway are removed |
+| Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Partly there (connect only) |
+| Bought domains | A registrar reseller's API, behind one interface | New |
+| Sign-in | Better Auth on Workers | Exists; device codes and agent sign-in are removed |
+| Payments | Stripe Checkout, Customer Portal and signed webhooks | A Stripe client and webhook listener exist; subscriptions and the portal have never run in product code |
+| Email | Cloudflare Email, through the existing delivery area | Exists |
+
+```mermaid
+flowchart TB
+  B[Browser] --> API[Control Worker<br/>web app and API]
+  subgraph Cloudflare
+    API --- CELL[(Project cell<br/>document · versions · conversation)]
+    API --- R2[(R2<br/>screens · snapshots · records · build output)]
+    API --- D1[(D1<br/>lists · shares · plans · record index)]
+    API --- Q[Queue]
+    PROXY[Gateway proxy<br/>inside the control Worker]
+    DISP[Dispatch Worker] --> APPS[Apps<br/>preview and published]
+  end
+  API --> PROXY --> GW[surplusintelligence.ai]
+  Q --> BOX[Boat sandboxes<br/>build helpers]
+  BOX --> PROXY
+  BOX --> R2
+  Q --> APPS
+  V[Visitor] --> DISP
+  API --> STRIPE[Stripe]
+  API --> REG[Domain registrar]
+```
+
+**The element-id model.** A design is HTML, one document per screen, kept in
+R2 by content hash. Every meaningful node carries a stable id. The server
+parses each screen into an index of elements (id, screen, kind, label) and is
+the only thing that makes ids: a model must keep the id of every element it
+does not remove, and the server gives ids to what is new. A story has an id,
+its steps have ids, and a link is a pair of a step and an element that exists
+only while both ends exist. Comments, links and the "belongs to" line in the
+popover all hang off the same ids, which is why a restyle does not lose them.
+The canvas is a sandboxed frame; a small script inside it reports the nearest
+element id for a hover or click.
+
+**The revision log.** Each project has one append-only log. A revision
+records who made it, when, why (a send, a direct edit, a story edit, a
+delete, a restore), the changes to design, stories and links, and the hash of
+the resulting snapshot. A cursor points at the current revision: Undo and
+Redo move the cursor, and a new change after an Undo starts from the cursor.
+Because one revision holds both sides, one Undo takes back both. Snapshots
+are content-addressed, and that is the cache: Undo, Redo, restore,
+thumbnails and the shared view read stored bytes and never call a model.
+
+**One path for model calls.** The `models` package is the only code that
+calls a model and the only place a call is recorded. A chat send reserves its
+calls, streams through the gateway, applies one revision and settles; a
+failure releases the reservation. Build helpers hold no gateway key: their
+machines can reach only the proxy, which adds the key, attaches the build's
+trace id and records the call.
+
+**Tenancy.** Person → project → preview or published. A restricted preview is
+at a different address from the product, so a visitor proves who they are by
+signing in to slop.tech and arriving with a one-time pass that dispatch
+checks.
+
+## What was removed and why
+
+Removed entirely, not hidden. Advanced mode reveals rules, states, formal
+models and technical build detail; it does not bring any of this back.
+
+| Removed | Why |
+|---|---|
+| Bring your own agent subscriptions and keys; connect your agent | The audience does not have a coding agent. slop.tech supplies the models, through one gateway. |
+| The user CLI and the connector | Nothing is installed; everything is in the browser. |
+| Start local, continue in the cloud; paired computers | There is no local. |
+| Threads, merges, rebases and "what is running" | A person sends a message and sees a change. Builds merge and repair by themselves. |
+| The GitHub mirror, clone and repository export | The audience has no use for a repository. The app code is a download in Advanced mode. |
+| Deal keys | Plans are four flat prices. A promotion, if wanted, is a Stripe code. |
+| Telegram and passkey approvals; the publish approval gate | One person owns a project; nobody is there to be the second approver. Publish is one press with a way back. |
+| Phone-store and desktop builds; device sessions | The product builds web apps. Store accounts and signing are a programmer's errand. |
+| Secrets and machines settings | A built app gets what it needs without the person naming it. |
+| A preview per thread | A project has one preview and one published app. |
+| Wallet, top-ups, caps and provider-plus-markup lines | A person cannot predict them. A plan is a price and a number of calls. |
+| The roles Developer, Billing and Reviewer; organizations with seats | Access is owner, can edit, can view. A team is a list of people and carries no bill. |
+| Postgres and long-running services on Railway | They were a hosting choice with a monthly fee. A built app has storage by default. |
+| The PRD screen with sections linked to stories | Stories linked to elements replace it, in the same place as the design. |
+
+A staff console remains, for staff, outside the customer product.
+
+Removing these removes their rules from the specs of `chat`, `billing`,
+`hosting`, `identity`, `review`, `swarm`, `checks`, `builds` and `projects`,
+and removes the areas for agents, handoff, deal keys, approvals and the old
+PRD screen. Each area's rewrite names every rule it removes or changes and
+proposes the tests that go with them.
+
+## Risks and open questions
+
+| Risk | Effect | What we do |
+|---|---|---|
+| The model gateway is a marketplace and does not guarantee that a request is served by the model named | A person on Large may not be getting Claude Opus 5.5 | Trusted providers only; say on Pricing that models are supplied through a marketplace; spot-check answers against a direct provider before launch |
+| The gateway has no uptime promise, is prepaid, and may drop a model without notice | Sends and builds stop for everyone | Automatic top-up and a low-balance alarm; a failed send is free and says so calmly; decide on a direct-provider fallback |
+| Margins are unmeasured: trusted-route prices move daily and no real send or build has been costed | A plan may lose money, most of all $20 with Large | The plan numbers are defaults; measure real sends and builds before the pricing page is final; separate spending ceilings on the chat and build keys |
+| Streaming, tool use and prompt caching on the four models are documented by the gateway and untested by us, from Workers in particular | The chat or the build may need another interface | Authenticated test calls on all four ids before release 1 |
+| Whether a swarm can build a working app through this gateway is unproven; today's planner and helper launcher are stubs | The App tab has nothing real behind it | A spike that builds a one-story app end to end before release 3 is planned in detail |
+| Builds are slow and can fail in ways only a programmer can read | A person waits and then cannot act | Progress, the email, free automatic repair, "Try again" at no cost, and a staff alert on every failed build |
+| A model drops or renames element ids | Links and waiting comments break | The server checks every change: an id that vanished without being named as removed triggers one free repair, and otherwise the change is refused as a failed send |
+| Undo is shared, so one editor's Undo takes back another's change | Surprise between collaborators | Undo names whose change it took back; Redo and Version history lose nothing |
+| Saving a story spends a call | A person spends a call without meaning to | The button states the cost; "Save only" sits beside it |
+| Every prompt and output is stored | The product's largest privacy liability | Masking, deletion with the project or account, recorded staff reads, a plain privacy page approved before launch |
+| Each call passes through the marketplace and a provider that slop.tech does not control | A provider could keep content | Trusted providers; the gateway's seller-private setting; no promise of zero retention; ask for a data processing agreement |
+| Apps are served under slop.tech, the same registrable domain as the product | A built app could try to read or set the product's cookies | Host-only session cookies on the product's own host; dispatch strips cookies and sign-in headers; a separate apps domain stays an option |
+| App names are one global space | Squatting and impersonation | Reserved names, refusal of look-alikes, report and takedown |
+| Anyone-with-the-link previews and published apps are open to the internet | Phishing pages on slop.tech addresses; traffic cost with no usage price | Report links, staff takedown, a fair-use ceiling per app watched by staff |
+| A restricted preview must know who the visitor is, at an address the product's sign-in cookie does not reach | Restricted previews leak or lock everyone out | The one-time pass in [Architecture](#architecture), specified and tested before previews can be restricted |
+| A connected domain without "www" needs a Cloudflare feature sold only on its largest plan | "example.com" cannot be connected | Connect "www.example.com" and forward the bare name; a bought domain works bare |
+| Cloudflare's own registrar API is in beta, is not a reseller product, and cannot renew or transfer | Buying a domain cannot ship on it | A registrar with a reseller API (Name.com is the candidate); connect ships first |
+| All built apps share one Cloudflare account and its limit of 1,200 API requests in 5 minutes | Many builds at once queue or fail | Queue provisioning calls; ask Cloudflare for platform terms |
+| The Stripe twin used in tests is unverified against Stripe, and subscriptions have never run in product code | Billing bugs at launch | Test-mode runs of journeys 8 and 12 against real Stripe before release 2 |
+| "So simple my mom could use it" is untested | The product is simple only to its makers | A moderated test of journeys 1 to 3 with five people from the audience before each release; the words rule checked by a lint |
+
+### The owner's calls
+
+Each is written above as fact, with this default, and is the owner's to
+change.
+
+| Question | Default in this document |
+|---|---|
+| Who holds a plan: each person, or a team as one shared pool? | Each person. A team carries no bill. |
+| Is Free 10 calls a month, or 10 once? | 10 a month. |
+| May Free build an app? | No. Free covers design, stories, sharing and the prototype. |
+| How many calls a month on the paid plans? | 300, 2,000 and 5,000, to be set from measured cost. |
+| What does each size weigh? | Medium 1, Large 3, Small and Tiny a quarter. |
+| What do Create app and Update app use? | 25 and 5 calls, to be set after real builds are measured. |
+| What happens to published apps after a cancellation? | They run to the end of the paid month and then for 30 days with reminders, and are then paused, not deleted. |
+
+### Defaults this document chose
+
+Not settled by the owner; chosen so the requirements are complete.
+
+| Question | Default |
+|---|---|
+| Is "Deepseek v4.1" the gateway's `deepseek-v4.1-flash`? The gateway lists no plain v4.1. | Yes. |
+| Do unused calls carry over to the next month? | No. |
+| Does a reply that only asks a question use a call? | No. |
+| Does a build the person stops use its calls? | No. |
+| Is GitHub sign-in, which the code has today, kept? | No: Google, Apple and an emailed link. |
+| What sign-in does a built app give its own users? | A link sent to their email. |
+| May a viewer of a shared design read its stories? | Yes. |
+| Do stakeholders give a verdict ("Looks good", "Needs changes"), which the code has today? | No: commenting is enough. |
+| May staff read the content of records, or only their size and timing? | The content, each reading recorded and shown to the person. |
+| How long are platform logs kept? | 30 days. |
+| Is there a limit on a published app's traffic? | None shown; a fair-use ceiling watched by staff. |
+| Do the plans have names? | Their prices. |
+| Is there a direct-provider fallback when the gateway has no trusted provider for a model? | Not at launch. |
+| Are apps for the phone stores gone for good, or for now? | Out of this document; not promised. |
+
+### Unverified about the model gateway
+
+Read from surplusintelligence.ai's documents and public catalog on
+2026-12-06; no authenticated call has been made
+([research](./research/model-gateway.md)).
+
+- **Model authenticity is not guaranteed.** The marketplace's own terms say
+  it cannot guarantee that a request is served by the exact model a seller
+  lists, and it has no proof of it.
+- **There is no service level.** No uptime commitment, models and providers
+  may be removed without notice, and liability is capped at a small sum.
+- **Margins are unmeasured.** Prices are a list price times each seller's
+  discount, they move constantly, and the large discounts advertised come
+  from providers it does not mark trusted.
+- Streaming, tool use, usage reporting and prompt caching on these four ids
+  are as documented, not as observed.
+- Its limits are stated per minute and per key. Nothing is documented about
+  concurrency, long requests or use from Cloudflare Workers.
+- Reselling needs an agreement its documents mention and do not show. Whether
+  a data processing agreement is offered is unclear.
+- Whether sellers' resale of Anthropic and DeepSeek capacity is within those
+  companies' own terms is left by the marketplace to sellers and buyers.
+
+### What needs the owner's accounts
+
+| Account | Needed for | Until then |
+|---|---|---|
+| surplusintelligence.ai: an account, a chat key and a build key with ceilings, a funded balance with automatic top-up, the reseller agreement | Every real model call | Sends and builds run against the model twin; nothing about the real gateway is verified |
+| Stripe: live and test keys, the webhook secret, three products with monthly prices of $20, $100 and $200, a configured Customer Portal | Plans and domain payments | Billing is built and tested against the Stripe twin only |
+| Cloudflare: Workers for Platforms and Cloudflare for SaaS on the account, an API token, the slop.tech zone with its wildcard addresses | Previews, published apps, connected domains, deploying the product itself | Hosting is verified offline only |
+| A domain registrar reseller account with an API and confirmed resale terms | Buying a domain | Connecting a domain ships; buying stops at its tested twin |
+| Boat: an API key and webhook secret | Real builds | Builds run against the sandbox twin |
+| A sending address for email on slop.tech | Sign-in links, build notices, reminders | Email is tested against its twin |
+| Approved privacy and terms text | Opening to the public | Recording is built; the product stays closed |
+
+## Release order
+
+Before release 1: authenticated calls to the gateway on all four models with
+streaming and tool use, and the spike that builds a one-story app through it.
+Either can change the plan numbers and the shape of release 3.
+
+1. **Design.** Home, sign-in, Projects, the workspace and chat, the design
+   canvas, comments, direct edits, stories and links, versions and Undo, the
+   model gateway with records, and the Free allowance. Journeys 1 to 6.
+2. **Share and pay.** The Share dialog and shared view for the design, teams
+   and People, the paid plans on Stripe, the staff console's person and
+   record views. Journeys 7, 8 and 13.
+3. **App.** Create app, progress, preview and its sharing, Publish, Go back,
+   Update app, Advanced mode, the staff console's cost view. Journeys 9, 10,
+   11 and 14.
+4. **Domains.** Connect a domain first, then buy one. Journey 12.
+
+### Later
+
+Wanted, in no requirement above, and promised by nothing here.
+
+| What | Area |
+|---|---|
+| Attach a picture or a file to a message | `chat` |
+| See the design at phone and desktop widths side by side | `design` |
+| "Make a copy" of a shared design, when its owner allows it | `review` |
+| Name a version so it is easy to find again | `design` |
+| A promotion code at checkout | `billing` |
+| A second model supplier for when the gateway cannot serve | `models` |
+
+## Measures
+
+Targets, to be confirmed against the first measured weeks.
+
+- From pressing Send on a first prompt to a first design on screen: under 60
+  seconds at the median.
+- A send at Medium returns its change in under 45 seconds at the median.
+- Undo, Redo and a direct edit show in under 200 milliseconds.
+- In a moderated test, 4 of 5 people from the audience complete journeys 1 to
+  3 without help.
+- Sends that fail: under 2%. Calls charged for a failed send: none.
+- Builds that reach Preview ready with no action from the person: above 90%.
+- A first build finishes in under 20 minutes at the median.
+- Model calls with a complete record: all of them, checked daily against the
+  gateway's own usage list.
+- Links with a missing end: none, ever.
+- Charges for something the person did not press a priced button for: none.
+- Margin on each paid plan after model, hosting and card costs: above 30%,
+  once costs are measured.
