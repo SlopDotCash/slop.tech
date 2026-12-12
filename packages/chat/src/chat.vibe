@@ -392,6 +392,7 @@ interface ThreadLink {
 
 interface ThreadDetail extends ThreadLink {
   readonly prdPrompt?: string
+  readonly reviewPrompt?: string
   readonly org?: string
   readonly project?: string
   readonly thread?: string
@@ -742,6 +743,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           if (origin.prdPrompt) try recordUserAndAck(key, "startThread", accepted.mode, origin.prdPrompt, [], undefined)
         } else if (origin?.reviewKey !== undefined) {
           try writeRowJson("link", key, { reviewKey: origin.reviewKey } satisfies ThreadLink)
+          if (origin.reviewPrompt) try recordUserAndAck(key, "startThread", accepted.mode, origin.reviewPrompt, [], undefined)
         }
       }
       const turns = try readTurns(key)
@@ -1430,7 +1432,7 @@ const PrdSendMsg = Schema.Struct({
   ...TurnMsg.fields, section: Schema.optional(Schema.String), storyId: Schema.optional(Schema.Number),
   version: Schema.optional(Schema.Number), prompt: Schema.optional(Schema.String),
 })
-const ReviewSendMsg = Schema.Struct({ ...TurnMsg.fields, reviewKey: Schema.optional(Schema.String) })
+const ReviewSendMsg = Schema.Struct({ ...TurnMsg.fields, reviewKey: Schema.optional(Schema.String), prompt: Schema.optional(Schema.String) })
 
 const chatEmits = [
   emit<Thread, ThreadDetail | undefined, { readonly thread: string }>(
@@ -1595,7 +1597,7 @@ const chatAccepts = [
   accept(
     Chat.acceptReviewSendChat.instance,
     ReviewSendMsg,
-    (msg) => ({ event: { type: "startThread" as const }, detail: { reviewKey: msg.reviewKey, person: msg.person, owner: msg.owner } satisfies ThreadDetail }),
+    (msg) => ({ event: { type: "startThread" as const }, detail: { reviewKey: msg.reviewKey, reviewPrompt: msg.prompt, person: msg.person, owner: msg.owner } satisfies ThreadDetail }),
     () => Effect.succeed("Person" as Actor),
   ),
   accept(

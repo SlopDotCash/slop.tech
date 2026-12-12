@@ -63,6 +63,7 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
 
     const joined = try done<ReviewSnapshot>(try client.tool("review_joinReview", { ...base, who: 1, withName: true, withEmail: true, email: "ines@client.dev" }, ids.make("IdemKey")), "joinReview")
     try same(joined.state.subscribers, [1])
+    try cells.crash(projectCell)
 
     const commented = try done<ReviewSnapshot>(try client.tool("review_comment", { ...base, who: 1 }, ids.make("IdemKey")), "comment")
     try same(commented.state.openComments, 1)
@@ -87,8 +88,7 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
 
     const emailLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.email}/__twin/messages`))
     const messages = (emailLog.json as { readonly messages?: ReadonlyArray<{ readonly to?: ReadonlyArray<string> }> }).messages ?? []
-    try check(messages.length >= 2, "notify job delivered real emails through endpoints.email")
-    try check(messages.every((m) => (m.to ?? []).includes("ines@client.dev") && !(m.to ?? []).some((addr) => addr.endsWith("@example.test"))), "notify job uses stored reviewer email, never @example.test")
+    try same(messages.map((m) => m.to).sort(), [["builder@acme.dev"], ["builder@acme.dev"], ["ines@client.dev"]])
 
     const expirySet = try done<ReviewSnapshot>(try builder.tool("review_setExpiry", base, ids.make("IdemKey")), "setExpiry")
     try same(expirySet.state.expiry, "ExpiresLater")

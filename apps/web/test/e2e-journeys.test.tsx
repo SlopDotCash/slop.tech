@@ -38,6 +38,7 @@ interface LoopbackOptions {
   readonly firstOrg?: string
   readonly needsPasskey?: boolean
   readonly publishRelease?: boolean
+  readonly reviewProject?: boolean
   readonly failCreateProject?: string
   readonly failCreateOrg?: string
   readonly interruptAcceptance?: boolean
@@ -51,6 +52,7 @@ interface ToolRecord {
 }
 
 interface ReviewState {
+  me?: { name: string; verdict?: "approved" | "changes" }
   project: string
   versions: Array<{ readonly n: number; readonly minutesAgo: number; readonly url: string }>
   comments: Array<{
@@ -192,8 +194,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const reviewState: ReviewState = {
     project: "Harbor Booking",
     versions: [
-      { n: 2, minutesAgo: 15, url: "https://proto.slop.example/harbor/v2" },
-      { n: 1, minutesAgo: 200, url: "https://proto.slop.example/harbor/v1" },
+      { n: 2, minutesAgo: 15, url: `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"2".repeat(40)}/` },
+      { n: 1, minutesAgo: 200, url: `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"1".repeat(40)}/` },
     ],
     comments: [
       { n: 1, v: 2, x: 40, y: 30, by: "Nadia (Client)", text: "Make the deposit total bolder", state: "open", replies: [] },
@@ -286,11 +288,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         },
       ],
     },
-    "project:tidewater/harbor/review/": {
-      versions: reviewState.versions,
-      share: { on: true, link: "https://slop.example/r/harbor-abc", expiresDays: 14, opens: 3 },
-      comments: reviewState.comments,
-    },
+    "project:tidewater/harbor/review/review": { version: 2 },
     "project:tidewater/harbor/hosting/ship": {
       web: {
         production: { version: "v12", url: "harbor.slop.example", state: "live" },
@@ -400,6 +398,15 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   rowsBySub.set("project:tidewater/harbor/hosting/", [{
     kind: "hosting_detail",
     previews: [{ thread: 1, threadId: "t1", previewUrl: "https://tidewater--harbor--t1.preview.slop.tech", state: "Live" }],
+  }])
+  const board = {
+    kind: "reviewBoard", version: 2, approvals: 0, changes: 0, comments: reviewState.comments,
+    share: { on: options.reviewProject === true, link: "harbor-abc", threadId: "t1", sha: "2".repeat(40), version: 2, opens: 3 },
+  }
+  rowsBySub.set("project:tidewater/harbor/review/review", [board])
+  if (options.reviewProject) rowsBySub.set("project:tidewater/harbor/hosting/", [{
+    kind: "hosting_detail",
+    previews: [{ thread: 1, threadId: "t1", sha: "2".repeat(40), previewUrl: `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"2".repeat(40)}/`, state: "Live" }],
   }])
   if (options.checkoutOrg !== undefined) {
     rowsBySub.set(`org:${options.checkoutOrg}/billing/`, [{ kind: "walletRefunds", organizationActive: true, refundableCents: 4200 }])
@@ -964,6 +971,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           if (body.link === "ended") return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
         }
+        if (tool === "review_joinReview" && typeof body.name === "string") reviewState.me = { name: body.name }
+        if (tool === "review_approve" && reviewState.me) reviewState.me.verdict = "approved"
+        if (tool === "review_joinReview" || tool === "review_approve") {
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
+        }
         if (tool === "review_comment") {
           const nextN = Math.max(0, ...reviewState.comments.map((c) => c.n)) + 1
           reviewState.comments.push({
@@ -976,11 +988,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             state: "open",
             replies: [],
           })
-          publish("project:tidewater/harbor/review/", {
-            versions: [...reviewState.versions],
-            share: { on: true, link: "https://slop.example/r/harbor-abc", expiresDays: 14, opens: 4 },
-            comments: [...reviewState.comments],
-          })
+          publish("project:tidewater/harbor/review/review", { version: 2 }, [board])
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
         }
         if (tool === "review_sendToAgent") {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { thread: "t-rev" } })
@@ -1712,15 +1721,15 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   await client.shows("Comment 2 posted")
   await client.close()
 
-  const builder = await mountLoopback("/tidewater/harbor/design")
-  await builder.shows("https://slop.example/r/harbor-abc")
+  const builder = await mountLoopback("/tidewater/harbor/design", { reviewProject: true })
+  await builder.shows(`${globalThis.location.origin}/r/harbor-abc`)
   const pin = document.querySelector<HTMLButtonElement>('button[aria-label="Comment 1"]') ?? assert.fail("no pin 1")
   act(() => pin.click())
   await clickButton("Send to agent")
   await vi.waitFor(() => assert.isTrue(builder.srv.toolCalls.some((c) => c.tool === "review_sendToAgent")))
   await builder.lands("/tidewater/harbor/chat/t-rev")
 
-  builder.srv.reviewState.versions.unshift({ n: 3, minutesAgo: 0, url: "https://proto.slop.example/harbor/v3" })
+  builder.srv.reviewState.versions.unshift({ n: 3, minutesAgo: 0, url: `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"3".repeat(40)}/` })
   builder.srv.reviewState.since = { versions: [3], fixed: [1] }
 
   act(() => navigate("/r/harbor-abc"))

@@ -12,7 +12,13 @@ Why: [PRD, Prototype and client review](../product/prd.md#prototype-and-client-r
 > prototype, with no account to create, so that their feedback starts the
 > moment they open it.
 
-On screen the share link is the client link.
+On screen the share link is the client link. The builder shares a checked
+prototype from this project. The server binds the link to its published
+thread, revision and review version. A private preview URL never goes to
+the client. The isolated tenant host serves the checked files only while
+the publication is current, the link is open and the project and organization
+allow previews. Stopping sharing ends access to both feedback and files.
+Turning sharing on again creates a new link.
 
 ### A prototype has a newest version, a share link, named reviewers, comments and verdicts
 
@@ -115,6 +121,10 @@ gave the name; the same name typed in another browser is a new reviewer, and
 Change name starts a new reviewer, so a reviewer gives a name once. A named
 reviewer without an email may add one at any time while the link opens;
 adding it is not a visit. Only a reviewer who gave a name has given an email.
+The server identifies each browser through a host-only, HTTP-only cookie.
+An opening or submission cannot select a reviewer number, a member role or
+another project. The page receives the prototype, comment pins and replies,
+and that browser's own name and verdict. Contact addresses stay private.
 
 ```quint
 pure def canJoinReview(r: Review, who: int, withName: bool, by: Actor): bool =

@@ -1,6 +1,7 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import {
   Badge,
+  Button,
   Card,
   CopyButton,
   EmptyState,
@@ -13,7 +14,7 @@ import {
 import type { InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
-import type { Watch } from "../../frames.vibe"
+import { normalizePreviewUrl, type Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { navigate } from "../../location.ts"
 import { agoText } from "../../money.ts"
@@ -22,16 +23,23 @@ import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
+import { hostingOf } from "../chat/chatFrames.ts"
 import { ChatScreen } from "../chat/ChatScreen.tsx"
-import { CommentSchema, type CommentRow, commentVariant, isPrototypeVersion, type ReplyRow, threadOf, VersionSchema } from "./frames.ts"
+import { CommentSchema, commentVariant, threadOf } from "./frames.ts"
 import { CommentThread, PrototypeViewer } from "./Prototype.tsx"
 
 const DesignFrameSchema = Schema.Struct({
-  versions: Schema.Array(VersionSchema),
+  version: Schema.Int,
+  approvals: Schema.Int,
+  changes: Schema.Int,
   share: Schema.Struct({
     on: Schema.Boolean,
     link: Schema.String,
-    expiresDays: Schema.Number,
+    threadId: Schema.optional(Schema.String),
+    sha: Schema.optional(Schema.String),
+    version: Schema.optional(Schema.Int),
+    expiresAt: Schema.optional(Schema.Int),
+    expired: Schema.optional(Schema.Boolean),
     opens: Schema.Number,
   }),
   comments: Schema.Array(CommentSchema),
@@ -43,7 +51,7 @@ const designOf = (org: OrgId, project: ProjectId): Watch<DesignFrame> => ({
   schema: DesignFrameSchema,
   cell: { kind: "project", org, project },
   area: "review",
-  key: "" as InstanceKey,
+  key: "review" as InstanceKey,
 })
 
 export function DesignScreen({ where }: { readonly where: Where }) {
@@ -52,20 +60,21 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   const canBuild = may(where.orgFrame?.role, "build")
   const live = useFrame(where.runtime, canBuild && projectId ? designOf(where.org, projectId) : undefined, "missing")
   const frame = valueOf(live)
-  const [versionPick, setVersionPick] = useState<number | undefined>(undefined)
+  const hosting = useFrame(where.runtime, canBuild && projectId ? hostingOf(where.org, projectId) : undefined, "missing")
+  const [previewPick, setPreviewPick] = useState<string | undefined>(undefined)
   const [selected, setSelected] = useState<number | undefined>(undefined)
-  const [shareOverride, setShareOverride] = useState<boolean | undefined>(undefined)
-  const [states, setStates] = useState<Readonly<Record<number, CommentRow["state"]>>>({})
-  const [replies, setReplies] = useState<Readonly<Record<number, ReadonlyArray<ReplyRow>>>>({})
   const [busy, setBusy] = useState(false)
 
   if (where.orgFrame && !canBuild) return <EmptyState title="This account cannot open project previews." />
-  if (live.kind === "waiting") return <EmptyState title="Loading the prototype" />
-  const versions = [...(frame?.versions ?? [])].sort((a, b) => b.n - a.n)
-  const newest = versions[0]
-  if (!frame || !newest) return <ChatScreen where={where} />
+  if (live.kind === "waiting" || hosting.kind === "waiting") return <EmptyState title="Loading the prototype" />
+  const active = valueOf(hosting)
   const focus = studioFocus(where)
   const thread = studioThread(where)
+  const previews = active && !active.stopped && !active.paused ? active.previews.flatMap((row) => {
+    const url = normalizePreviewUrl(row.previewUrl, row.sha, globalThis.location.hostname)
+    return row.state === "Live" && row.threadId && row.sha && url ? [{ ...row, url, sha: row.sha, threadId: row.threadId }] : []
+  }).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)) : []
+  if (!frame || (!frame.share.on && !previews.length)) return <ChatScreen where={where} />
   const work = (view: "edit" | "review") => to.spine(where.org, projectId, "design", thread, { ...focus, view })
   const editing = where.route.query.get("view") === "edit" || (!where.route.query.has("view") && (thread || focus.section || focus.revision))
   if (editing) return (
@@ -77,15 +86,19 @@ export function DesignScreen({ where }: { readonly where: Where }) {
     </>
   )
 
-  const version = versions.find((v) => v.n === versionPick) ?? newest
-  if (!isPrototypeVersion(version)) return <EmptyState title="This preview is unavailable." />
-  const shareOn = shareOverride ?? frame.share.on
+  const shareOn = frame.share.on
+  const preview = shareOn ? previews.find((p) => p.threadId === frame.share.threadId && p.sha === frame.share.sha)
+    : previews.find((p) => p.threadId === (previewPick ?? thread)) ?? previews[0]
+  const link = shareOn && frame.share.link ? `${globalThis.location.origin}/r/${frame.share.link}` : ""
+  const sameVersion = frame.share.version !== frame.version || !frame.share.sha || frame.share.sha === preview?.sha
+  const version = preview && {
+    n: frame.version, url: preview.url, minutesAgo: Math.max(0, Math.floor((Date.now() - (preview.updatedAt ?? Date.now())) / 60_000)),
+  }
+  const currentShare = !frame.share.expired && version && sameVersion && frame.share.version === frame.version
   const comments = frame.comments
-    .filter((c) => c.v <= version.n)
-    .map((c) => ({ ...c, state: states[c.n] ?? c.state, replies: [...c.replies, ...(replies[c.n] ?? [])] }))
-  const active = comments.find((c) => c.n === selected)
+  const selectedPin = comments.find((c) => c.n === selected)
 
-  const run = async (tool: string, input: Record<string, unknown>, message: string, after?: () => void) => {
+  const run = async (tool: string, input: Record<string, unknown>, message: string) => {
     setBusy(true)
     const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...input }))
     setBusy(false)
@@ -93,13 +106,12 @@ export function DesignScreen({ where }: { readonly where: Where }) {
       toast({ title: "Could not complete that", variant: "danger" })
       return undefined
     }
-    after?.()
     toast({ title: message, variant: "success" })
     return outcome.value.value
   }
 
   const sendToAgent = async (n: number) => {
-    const value = await run("review_sendToAgent", { comment: n }, `Comment ${n} sent to an agent`, () => setStates((p) => ({ ...p, [n]: "sent" })))
+    const value = await run("review_sendToAgent", { comment: n }, `Comment ${n} sent to an agent`)
     const thread = threadOf(value)
     if (thread) navigate(to.chat(where.org, projectId, thread))
   }
@@ -110,15 +122,21 @@ export function DesignScreen({ where }: { readonly where: Where }) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <Link to={work("edit")} className="text-sm font-medium">Edit with Chat</Link>
-            <Label htmlFor="design-version">Version</Label>
-            <Select id="design-version" value={String(version.n)} onValueChange={(v) => setVersionPick(Number(v))} className="w-28">
-              {versions.map((v) => <SelectOption key={v.n} value={String(v.n)}>v{v.n}</SelectOption>)}
-            </Select>
-            <span className="text-xs text-muted-foreground">{agoText(version.minutesAgo)} ago</span>
+            {version ? (
+              <>
+                <Label htmlFor="design-version">Version {version.n}</Label>
+                <Select id="design-version" value={preview?.threadId} onValueChange={setPreviewPick} disabled={shareOn || previews.length < 2} className="w-32">
+                  {previews.map((p) => <SelectOption key={p.threadId} value={p.threadId}>{p.sha.slice(0, 8)}</SelectOption>)}
+                </Select>
+                <span className="text-xs text-muted-foreground">{agoText(version.minutesAgo)} ago</span>
+              </>
+            ) : null}
           </div>
           <span className="text-xs text-muted-foreground">{comments.filter((c) => c.state === "open").length} open comments</span>
         </div>
-        <PrototypeViewer version={version} comments={comments} selected={selected} onSelect={setSelected} />
+        {version && sameVersion && (!shareOn || frame.share.version === frame.version) ? (
+          <PrototypeViewer version={version} comments={comments} selected={selected} onSelect={setSelected} />
+        ) : <EmptyState title={shareOn ? "The shared preview is unavailable. Turn off sharing to choose a new preview." : "Publish a new prototype version before sharing this change."} />}
       </section>
 
       <aside aria-label="Sharing and comments" className="flex flex-col gap-4">
@@ -128,31 +146,41 @@ export function DesignScreen({ where }: { readonly where: Where }) {
             <Switch
               id="design-share"
               checked={shareOn}
-              disabled={!canBuild || busy}
-              onCheckedChange={(on) => void run(on ? "review_share" : "review_stopSharing", { on }, on ? "Share link on" : "Share link off", () => setShareOverride(on))}
+              disabled={!canBuild || busy || (!shareOn && (!preview || !sameVersion))}
+              onCheckedChange={(on) => void run(on ? "review_share" : "review_stopSharing",
+                on ? { threadId: preview?.threadId, sha: preview?.sha } : { link: frame.share.link }, on ? "Share link on" : "Share link off")}
             />
           </div>
           {shareOn ? (
             <>
               <div className="flex items-center gap-2 rounded-md bg-muted px-2 py-1">
-                <span className="min-w-0 flex-1 truncate font-mono text-xs">{frame.share.link}</span>
-                <CopyButton value={frame.share.link} label="Copy share link" />
+                {currentShare ? (
+                  <>
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs">{link}</span>
+                    <CopyButton value={link} label="Copy share link" />
+                  </>
+                ) : <span className="text-sm">{frame.share.expired ? "The link expired." : "The shared preview is unavailable."}</span>}
               </div>
               <span className="text-xs text-muted-foreground">
-                Expires in {frame.share.expiresDays}d · opened {frame.share.opens} {frame.share.opens === 1 ? "time" : "times"} by people outside the team
+                {frame.share.expiresAt ? `Expires ${new Date(frame.share.expiresAt).toLocaleDateString()} · ` : ""}opened {frame.share.opens} {frame.share.opens === 1 ? "time" : "times"} by people outside the team
               </span>
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => void run(
+                frame.share.expiresAt ? "review_clearExpiry" : "review_setExpiry", { link: frame.share.link },
+                frame.share.expiresAt ? "Removed the link expiry" : "Link expires in seven days",
+              )}>{frame.share.expiresAt ? "Remove expiry" : "Expire in seven days"}</Button>
+              {currentShare ? <Link to={`/r/${frame.share.link}`} className="text-sm font-medium">Reply as a reviewer</Link> : null}
             </>
           ) : null}
         </Card>
 
-        {active ? (
+        <span className="text-xs text-muted-foreground">{frame.approvals} approved · {frame.changes} asked for changes</span>
+        {selectedPin ? (
           <CommentThread
-            comment={active}
+            comment={selectedPin}
             canAct={canBuild}
             busy={busy}
-            onReply={(text) => void run("review_reply", { comment: active.n, text }, "Reply posted", () => setReplies((p) => ({ ...p, [active.n]: [...(p[active.n] ?? []), { by: where.viewer.name, text }] })))}
-            onSend={() => void sendToAgent(active.n)}
-            onResolve={() => void run("review_markNoChangeNeeded", { comment: active.n }, `Comment ${active.n} resolved`, () => setStates((p) => ({ ...p, [active.n]: "resolved" })))}
+            onSend={() => void sendToAgent(selectedPin.n)}
+            onResolve={() => void run("review_markNoChangeNeeded", { comment: selectedPin.n }, `Comment ${selectedPin.n} resolved`)}
           />
         ) : comments.length > 0 ? (
           <div className="flex flex-col gap-1">

@@ -24,13 +24,14 @@ export type ReplyRow = Schema.Schema.Type<typeof ReplySchema>
 export type CommentRow = Schema.Schema.Type<typeof CommentSchema>
 export type VersionRow = Schema.Schema.Type<typeof VersionSchema>
 
-const snapshotAddress = /^https:\/\/(proto\.[a-z0-9-]+\.[a-z]{2,})\/[a-z0-9-]+\/v([1-9][0-9]*)$/i
+const snapshotAddress = /^https:\/\/(tenant(?:-stage)?\.slop\.tech)\/_slop\/review\/[a-f0-9]{64}\/[a-f0-9]{40}\/$/
 
 export function isPrototypeVersion(version: VersionRow): boolean {
   const match = snapshotAddress.exec(version.url)
-  if (!match || Number(match[2]) !== version.n) return false
-  const host = match[1]?.toLowerCase()
-  return host !== "proto.slop.tech" && host !== "proto.slop.cash"
+  if (!match || !Number.isSafeInteger(version.n) || version.n < 1) return false
+  const site = globalThis.location.hostname
+  return (site !== "slop.tech" || match[1] === "tenant.slop.tech") &&
+    (site !== "staging.slop.tech" || match[1] === "tenant-stage.slop.tech")
 }
 
 export const commentVariant = { open: "warning", sent: "info", resolved: "success" } as const

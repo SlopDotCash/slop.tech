@@ -1,0 +1,182 @@
+// spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
+import { lookupReviewPublication, storeReviewPublication, type PreviewHost } from "@vc/dispatch"
+import { ids, randomKey, verifiedFrom, type CellRef, type Evidence, type IdemKey, type InstanceKey } from "@vc/kit"
+import { parseProject } from "@vc/projects"
+import { cookieValue } from "./auth.platform.ts"
+import { Cells } from "./cells.vibe"
+import type { D1DatabaseLike } from "./db.vibe"
+import { acting, edgeViewer, membership, organizationState, permits } from "./edge.auth.vibe"
+import { digest } from "./edge.web.ts"
+
+const visitorCookie = "__Host-slop-review"
+const token = /^[a-f0-9]{64}$/
+const Verdict = Schema.Literals(["approved", "changes"])
+const coordinate = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }))
+const GuestRequest = Schema.Struct({
+  link: Schema.String.check(Schema.isPattern(token)),
+  name: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
+  email: Schema.optional(Schema.String.check(Schema.isMaxLength(254), Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/))),
+  text: Schema.optional(Schema.String.check(Schema.isMaxLength(4000))),
+  x: Schema.optional(coordinate), y: Schema.optional(coordinate),
+  comment: Schema.optional(Schema.Int), version: Schema.optional(Schema.Int), verdict: Schema.optional(Verdict),
+})
+const GuestResult = Schema.Struct({
+  version: Schema.Int, comments: Schema.Array(Schema.Struct({
+    n: Schema.Int, v: Schema.Int, x: coordinate, y: coordinate, by: Schema.String, text: Schema.String,
+    state: Schema.Literals(["open", "sent", "resolved"]), replies: Schema.Array(Schema.Struct({ by: Schema.String, text: Schema.String })),
+  })),
+  me: Schema.optional(Schema.Struct({ name: Schema.String, verdict: Schema.optional(Verdict) })),
+  since: Schema.optional(Schema.Struct({ versions: Schema.Array(Schema.Int), fixed: Schema.Array(Schema.Int) })),
+})
+const ShareRequest = Schema.Struct({
+  org: Schema.String, project: Schema.String, link: Schema.optional(Schema.String.check(Schema.isPattern(token))),
+  threadId: Schema.optional(Schema.String), sha: Schema.optional(Schema.String),
+})
+const ShareReceipt = Schema.Struct({
+  binding: Schema.optional(Schema.Struct({ link: Schema.String, registration: Schema.String, sha: Schema.String })),
+  expiresAt: Schema.optional(Schema.Int), linkOpens: Schema.Boolean,
+})
+const Published = Schema.Struct({ previews: Schema.Array(Schema.Struct({
+  threadId: Schema.optional(Schema.String), sha: Schema.optional(Schema.String), previewUrl: Schema.String, state: Schema.String,
+})) })
+const visitorTools = new Set(["review_openLink", "review_joinReview", "review_addEmail", "review_comment", "review_reply",
+  "review_approve", "review_wantChanges", "review_changeVerdict"])
+const shareTools = new Set(["review_share", "review_stopSharing", "review_setExpiry", "review_clearExpiry"])
+const respond = (status: number, value?: unknown, cookie?: string) => HttpServerResponse.jsonUnsafe(
+  status === 200 ? { kind: "done", value, seq: 0 } : { kind: "refused", why: { kind: "Rejected", event: status >= 500 ? "reviewUnavailable" : "review" } },
+  { status, headers: {
+    "cache-control": "private, no-store",
+    ...(cookie ? { "set-cookie": `${visitorCookie}=${cookie}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=31536000` } : {}),
+  } },
+)
+
+type Project = Extract<CellRef, { kind: "project" }>
+
+effect function currentProject(cells: Cells.Shape, cell: Project) {
+  const org = try organizationState(cells, cell.org)
+  if (!org || org.phase !== "Active" || org.suspended) return undefined
+  const frame = try cells.read(cell, "projects", cell.project as unknown as InstanceKey, edgeViewer)
+  const project = parseProject(frame?.state)
+  return project?.phase === "Active" ? project : undefined
+}
+
+effect function forBuilder(
+  db: D1DatabaseLike, host: PreviewHost, tool: string, raw: unknown, evidence: Evidence | undefined, header: string,
+) {
+  if (evidence?.kind !== "session") return respond(403)
+  const request = Option.getOrUndefined(Schema.decodeUnknownOption(ShareRequest)(raw, { onExcessProperty: "error" }))
+  const org = ids.parse("OrgId", request?.org)
+  const project = ids.parse("ProjectId", request?.project)
+  if (!request || !org || !project) return respond(400)
+  const cell = { kind: "project" as const, org, project }
+  const owner = Option.getOrUndefined(try Effect.option(acting(evidence, cell, "write", tool)))
+  if (!owner || !permits(owner, "Build")) return respond(403)
+  const cells = try Cells
+  let checked: { readonly registration: string; readonly sha: string; readonly threadId: string } | undefined
+  if (tool === "review_share") {
+    if (!(try currentProject(cells, cell))) return respond(403)
+    const frame = try cells.read(cell, "hosting", "" as InstanceKey, owner)
+    const row = Option.getOrUndefined(Schema.decodeUnknownOption(Published)(frame?.rows?.[0]))
+    const preview = row?.previews.find((p) => p.state === "Live" && p.threadId === request.threadId && p.sha === request.sha)
+    if (!preview?.threadId || !preview.sha) return respond(409)
+    const receipt = /^https:\/\/(tenant(?:-stage)?\.slop\.tech)\/_slop\/preview\/([a-f0-9]{32})[a-f0-9]{32}\/([a-f0-9]{40})\/$/.exec(preview.previewUrl)
+    if (receipt?.[1] !== host || !receipt[2] || receipt[3] !== preview.sha) return respond(409)
+    checked = { registration: receipt[2], sha: preview.sha, threadId: preview.threadId }
+  }
+  if (tool !== "review_share" && !request.link) return respond(400)
+  if (tool === "review_stopSharing") {
+    const frame = try cells.read(cell, "review", "review" as InstanceKey, owner)
+    const board = Schema.Struct({ share: Schema.Struct({ link: Schema.String, on: Schema.Boolean }) })
+    const held = Option.getOrUndefined(Schema.decodeUnknownOption(board)(frame?.rows?.[0]))
+    if (!frame || !held?.share.on || !request.link || request.link !== held.share.link) return respond(409)
+    const linkHash = try promise(() => digest("review", held.share.link))
+    const revoked = try Effect.result(Effect.tryPromise(() => storeReviewPublication(db, {
+      org, project, seq: frame.seq, linkHash, registration: "", sha: "", active: false, revoked: true,
+    })))
+    if (Result.isFailure(revoked)) return respond(503)
+  }
+  const idem = `api/${evidence.person}/${header}` as IdemKey
+  const reply = try cells.command(cell, { kind: "tool", tool, input: { org, project, checked, link: request.link }, acting: owner, idem })
+  if (reply.kind !== "done") return respond(409)
+  const snapshot = Option.getOrUndefined(Schema.decodeUnknownOption(ShareReceipt)(reply.value))
+  if (!snapshot) return respond(503)
+  const { binding, expiresAt, linkOpens } = snapshot
+  if (!binding || tool === "review_stopSharing") return respond(200, { linkOpens })
+  const linkHash = try promise(() => digest("review", binding.link))
+  const share = { org, project, seq: reply.seq, linkHash, registration: binding.registration, sha: binding.sha, active: linkOpens, expiresAt }
+  const stored = try Effect.option(Effect.tryPromise(async () => {
+    await storeReviewPublication(db, share)
+    return !linkOpens || !!(await lookupReviewPublication(db, host, { linkHash }, Date.now()))
+  }))
+  if (!Option.getOrUndefined(stored)) return respond(503)
+  return respond(200, { linkOpens, ...(linkOpens ? { link: binding.link } : {}) })
+}
+
+effect function forVisitor(
+  db: D1DatabaseLike, host: PreviewHost, tool: string, raw: unknown, evidence: Evidence | undefined, header: string, cookies: string | undefined,
+) {
+  const body = Option.getOrUndefined(Schema.decodeUnknownOption(GuestRequest)(raw, { onExcessProperty: "error" }))
+  if (!body) return respond(400)
+  const { link, email, verdict, version, x, y, comment } = body
+  const name = body.name?.trim()
+  const text = body.text?.trim()
+  if ((tool === "review_joinReview" && !name) || (tool === "review_addEmail" && !email) ||
+      (tool === "review_comment" && (!text || !version || x === undefined || y === undefined)) ||
+      (tool === "review_reply" && (!text || !comment)) ||
+      (tool === "review_approve" && verdict !== "approved") || (tool === "review_wantChanges" && verdict !== "changes") ||
+      (tool === "review_changeVerdict" && !verdict)) return respond(400)
+  const held = cookieValue(cookies, visitorCookie)
+  const browser = held && token.test(held) ? held : undefined
+  if (!browser && tool !== "review_openLink") return respond(403)
+  const linkHash = try promise(() => digest("review", link))
+  const now = Date.now()
+  const found = try Effect.result(Effect.tryPromise(() => lookupReviewPublication(db, host, { linkHash }, now)))
+  if (Result.isFailure(found)) return respond(503)
+  const publication = found.success
+  const org = ids.parse("OrgId", publication?.route.orgId)
+  const project = ids.parse("ProjectId", publication?.route.projectId)
+  if (!publication || !org || !project) return respond(404)
+  const cell = { kind: "project" as const, org, project }
+  const cells = try Cells
+  const current = try currentProject(cells, cell)
+  if (!current) return respond(404)
+  const member = tool === "review_openLink" && evidence?.kind === "session" && !!(try membership(cells, org, evidence.person))
+  const secret = browser ?? randomKey()
+  const identity = try promise(() => digest("visitor", `${org}/${project}/${secret}`))
+  const who = Number.parseInt(identity.slice(-13), 16)
+  const viewer = { principal: verifiedFrom({ kind: "review", link: identity }), role: "Reviewer" as const, org }
+  if (!permits(viewer, "Comment")) return respond(403)
+  const builders = tool === "review_openLink" || tool === "review_joinReview" || tool === "review_addEmail" ? undefined
+    : (Effect.tryPromise(async () => {
+      const directory = await db.prepare(`SELECT DISTINCT u.email FROM member m JOIN user u ON u.id = m.userId
+        WHERE m.organizationId = ? AND m.role IN ('owner','admin','developer') AND u.emailVerified = 1 ORDER BY u.email`)
+        .bind(org).all<{ readonly email: string }>()
+      return directory.results.map((entry) => entry.email)
+    }) catch () => [])
+  const input = {
+    org, project, link, who, builders, member, name, withName: !!name, email, withEmail: !!email,
+    version, onVersion: version, x, y, text, comment, verdict,
+  }
+  const reply = try cells.command(cell, { kind: "tool", tool, input, acting: viewer, idem: `api/${identity}/${header}` as IdemKey })
+  if (reply.kind !== "done") return respond(409)
+  const feedback = Option.getOrUndefined(Schema.decodeUnknownOption(GuestResult)(reply.value))
+  if (!feedback) return respond(503)
+  const { route, url } = publication
+  const minutesAgo = Math.max(0, Math.floor((now - (route.deployedAt ?? now)) / 60_000))
+  return respond(200, {
+    project: current.name, versions: [{ n: feedback.version, minutesAgo, url }],
+    comments: feedback.comments, me: feedback.me, since: feedback.since,
+  }, browser ? undefined : secret)
+}
+
+export effect function reviewRequest(
+  db: D1DatabaseLike, request: HttpServerRequest.HttpServerRequest, origin: string, tool: string,
+  raw: unknown, evidence: Evidence | undefined, header: string,
+) {
+  if (request.headers.origin !== origin) return respond(403)
+  const host = origin === "https://slop.tech" ? "tenant.slop.tech" : origin === "https://staging.slop.tech" ? "tenant-stage.slop.tech" : undefined
+  if (!host) return respond(403)
+  if (visitorTools.has(tool)) return try forVisitor(db, host, tool, raw, evidence, header, request.headers.cookie)
+  if (shareTools.has(tool)) return try forBuilder(db, host, tool, raw, evidence, header)
+  return undefined
+}

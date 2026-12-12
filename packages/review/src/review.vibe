@@ -1,9 +1,9 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import {
-  CellStore, accept, bindTools, builderPerson, defineArea, emit, host, parseCellName, wholeState, type BuildOwner,
+  CellStore, accept, bindTools, builderPerson, defineArea, emit, host, ids, randomKey, wholeState, type BuildOwner,
 } from "@vc/kit"
 import type {
-  CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
+  Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, ThreadId,
 } from "@vc/kit"
 import * as Review from "../gen/review.effect.vibe"
 import type { Actor, Event, Outcome, Review as ReviewState } from "../gen/review.effect.vibe"
@@ -40,7 +40,64 @@ const reviewMachine: GenMachine<ReviewState, Event, Actor, ReviewState> = {
   decodeState: Review.decodeState,
 }
 
-const reviewLens = wholeState<ReviewState, ReviewState>(Review.decodeState, Review.initial)
+const ReplyRow = Schema.Struct({ by: Schema.String, text: Schema.String })
+const Pin = Schema.Struct({
+  n: Schema.Int, v: Schema.Int, x: Schema.Number, y: Schema.Number, by: Schema.String, text: Schema.String,
+  state: Schema.Literals(["open", "sent", "resolved"]), replies: Schema.Array(ReplyRow), thread: Schema.optional(Schema.String),
+})
+const Binding = Schema.Struct({
+  link: Schema.String, registration: Schema.String, threadId: Schema.String, sha: Schema.String, version: Schema.Int,
+})
+const BoardSchema = Schema.Struct({
+  binding: Schema.optional(Binding), expiresAt: Schema.optional(Schema.Int),
+  names: Schema.Record(Schema.String, Schema.String), comments: Schema.Array(Pin),
+})
+type Board = typeof BoardSchema.Type
+const BoardJson = Schema.fromJsonString(BoardSchema)
+
+effect function readBoard(key: InstanceKey): Board!! {
+  const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+  const [row] = store?.rows<{ readonly body: string }>(
+    "select body from row where area = 'review' and kind = 'board' and id = ?", key,
+  ) ?? []
+  if (!row) return { comments: [], names: {} }
+  return try Effect.orDie(Schema.decodeUnknownEffect(BoardJson)(row.body))
+}
+
+effect function saveBoard(key: InstanceKey, board: Board) {
+  const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+  store?.run(
+    "insert into row (area, kind, id, body) values ('review', 'board', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+    key, JSON.stringify(board),
+  )
+}
+
+const PinOutcome = Schema.Struct({ thread: Schema.String, state: Schema.Literals(["open", "resolved"]) })
+const baseLens = wholeState<ReviewState, ReviewState>(Review.decodeState, Review.initial)
+const reviewLens = {
+  ...baseLens,
+  write: (key: InstanceKey, accepted: ReviewState, detail: unknown) => effect {
+    try baseLens.write(key, accepted, undefined)
+    if (!Schema.is(PinOutcome)(detail)) return
+    const board = try readBoard(key)
+    const comments = board.comments.map((pin) => pin.state === "sent" && pin.thread === detail.thread
+      ? { ...pin, state: detail.state, thread: undefined } : pin)
+    try saveBoard(key, { ...board, comments })
+  },
+  rows: (key: InstanceKey) => effect {
+    const state = try baseLens.load(key)
+    const { binding, expiresAt, comments } = try readBoard(key)
+    return [{
+      kind: "reviewBoard", version: state.version, comments,
+      share: {
+        on: state.linkOn, opens: state.views, expiresAt, expired: state.expiry === "Expired",
+        link: state.linkOn && binding ? binding.link : "",
+        threadId: binding?.threadId, sha: binding?.sha, version: binding?.version,
+      },
+      approved: Review.approved(state), approvals: state.approvedBy.length, changes: state.changesBy.length,
+    }]
+  },
+}
 
 effect function readReviewState(key: InstanceKey): ReviewState!! {
   const store = try Effect.serviceOption(CellStore)
@@ -55,61 +112,30 @@ effect function readReviewState(key: InstanceKey): ReviewState!! {
   return parsed ?? Review.initial
 }
 
-interface ReviewContacts {
-  readonly builderEmail?: string
-  readonly reviewers: Readonly<Record<string, string>>
+const Contacts = Schema.Struct({
+  builderEmail: Schema.optional(Schema.String), reviewers: Schema.Record(Schema.String, Schema.String),
+})
+const ContactsJson = Schema.fromJsonString(Contacts)
+
+effect function readContacts(key: InstanceKey): (typeof Contacts.Type)!! {
+  const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+  const [row] = store?.rows<{ readonly body: string }>(
+    "select body from row where area = 'review' and kind = 'contacts' and id = ?", key,
+  ) ?? []
+  return row ? try Effect.orDie(Schema.decodeUnknownEffect(ContactsJson)(row.body)) : { reviewers: {} }
 }
 
-const reviewContactCache = new Map<string, ReviewContacts>()
-
-function contactScopeKey(org: string, project: string, key: string): string {
-  return `${org}:${project}:${key}`
-}
-
-effect function persistReviewContact(org: string, project: string, key: string, update: { readonly builderEmail?: string; readonly reviewer?: readonly [number, string] }) {
-  const scope = contactScopeKey(org, project, key)
-  let current: ReviewContacts = reviewContactCache.get(scope) ?? { reviewers: {} }
-  const store = try Effect.serviceOption(CellStore)
-  if (Option.isSome(store)) {
-    const [row] = store.value.rows<{ readonly body: string }>(
-      "select body from row where area = ? and kind = 'contacts' and id = ?",
-      "review",
-      key,
-    )
-    if (row !== undefined) {
-      const parsed = Effect.try(() => JSON.parse(row.body) as ReviewContacts) catch () => undefined
-      if (parsed !== undefined && typeof parsed.reviewers === "object" && parsed.reviewers !== null) {
-        current = parsed
-      }
-    }
+effect function persistReviewContact(key: InstanceKey, update: { readonly builderEmail?: string; readonly reviewer?: readonly [number, string] }) {
+  const held = try readContacts(key)
+  const next = {
+    builderEmail: update.builderEmail?.trim() || held.builderEmail,
+    reviewers: update.reviewer ? { ...held.reviewers, [update.reviewer[0]]: update.reviewer[1].trim() } : held.reviewers,
   }
-  const nextReviewers: Record<string, string> = { ...current.reviewers }
-  if (update.reviewer !== undefined && update.reviewer[1].trim() !== "") {
-    nextReviewers[String(update.reviewer[0])] = update.reviewer[1].trim()
-  }
-  const builderEmail = update.builderEmail !== undefined && update.builderEmail.trim() !== ""
-    ? update.builderEmail.trim()
-    : current.builderEmail
-  const next: ReviewContacts = {
-    ...(builderEmail === undefined ? {} : { builderEmail }),
-    reviewers: nextReviewers,
-  }
-  reviewContactCache.set(scope, next)
-  if (Option.isSome(store)) {
-    store.value.run(
-      "insert into row (area, kind, id, body) values (?, 'contacts', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
-      "review",
-      key,
-      JSON.stringify(next),
-    )
-  }
-}
-
-function contactsForJob(idem: string, key: string): ReviewContacts | undefined {
-  const colon = idem.lastIndexOf(":")
-  const ref = colon > 0 ? parseCellName(idem.slice(0, colon)) : undefined
-  if (ref === undefined || ref.kind !== "project") return undefined
-  return reviewContactCache.get(contactScopeKey(ref.org, ref.project, key))
+  const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+  store?.run(
+    "insert into row (area, kind, id, body) values ('review', 'contacts', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+    key, JSON.stringify(next),
+  )
 }
 
 schema ReviewAddress {
@@ -117,6 +143,9 @@ schema ReviewAddress {
   project: string
   review?: string
   builderEmail?: string
+  checked?: { readonly registration: string; readonly threadId: string; readonly sha: string }
+  link?: string
+  comment?: number
 }
 
 schema ReadReviewInput {
@@ -131,6 +160,7 @@ schema SendCommentInput {
   project: string
   review?: string
   thread?: string
+  comment?: number
 }
 
 schema OpenLinkInput {
@@ -139,6 +169,7 @@ schema OpenLinkInput {
   review?: string
   who: number
   member: boolean
+  link?: string
 }
 
 schema JoinReviewInput {
@@ -149,6 +180,8 @@ schema JoinReviewInput {
   withName: boolean
   withEmail: boolean
   email?: string
+  name?: string
+  link?: string
 }
 
 schema ReviewerInput {
@@ -156,7 +189,16 @@ schema ReviewerInput {
   project: string
   review?: string
   who: number
+  link?: string
   email?: string
+  name?: string
+  text?: string
+  version?: number
+  comment?: number
+  x?: number
+  y?: number
+  verdict?: string
+  builders?: ReadonlyArray<string>
 }
 
 schema VerdictInput {
@@ -165,6 +207,9 @@ schema VerdictInput {
   review?: string
   who: number
   onVersion: number
+  link?: string
+  verdict?: string
+  builders?: ReadonlyArray<string>
 }
 
 function reviewKey(input: { readonly review?: string }): InstanceKey {
@@ -183,10 +228,13 @@ function reviewAt(input: { readonly org: string; readonly project: string; reado
 }
 
 interface ReviewDetail {
+  readonly prompt?: string
   readonly thread?: string
   readonly person?: string
   readonly owner?: BuildOwner
 }
+
+const Addresses = Schema.Array(Schema.String)
 
 const reviewJobs: ReadonlyArray<Job<Event, ReviewState, ReviewProviders>> = [{
   name: "notify",
@@ -197,24 +245,26 @@ const reviewJobs: ReadonlyArray<Job<Event, ReviewState, ReviewProviders>> = [{
     || event.type === "approve"
     || event.type === "wantChanges"
     || event.type === "changeVerdict",
-  perform: (key, accepted, idem) => effect {
+  prepare: ({ key, event, accepted, detail }) => effect {
+    const contacts = try readContacts(key)
+    const builders = Schema.decodeUnknownOption(Addresses)(detail)
+    const recipients = event.type === "publish"
+      ? accepted.subscribers.map((id) => contacts.reviewers[String(id)])
+      : Option.isSome(builders) ? builders.value : [contacts.builderEmail]
+    const valid = recipients.filter((address): address is string => !!address && address.includes("@"))
+    return valid.length === 0 ? { kind: "skip" as const } : { kind: "run" as const, input: [...new Set(valid)] }
+  },
+  perform: (_key, accepted, _idem, context) => effect {
     const providers = try ReviewProviders
-    const contacts = contactsForJob(idem as string, key as string)
-    const subscriberEmails = accepted.subscribers
-      .map((id) => contacts?.reviewers[String(id)])
-      .filter((addr): addr is string => addr !== undefined && addr.includes("@"))
-    const recipients = subscriberEmails.length > 0
-      ? subscriberEmails
-      : contacts?.builderEmail !== undefined && contacts.builderEmail.includes("@")
-        ? [contacts.builderEmail]
-        : []
-    if (recipients.length === 0) return []
-    try providers.sendNotice(
-      recipients,
-      `Prototype v${accepted.version} update`,
-      `Prototype ${key as string} is now at v${accepted.version} (open=${accepted.openComments}, resolved=${accepted.resolvedComments}, approved=${accepted.approvedBy.length}).`,
-      `<p>Prototype ${key as string} is now at v${accepted.version}.</p>`,
-    )
+    const recipients = Option.getOrUndefined(Schema.decodeUnknownOption(Addresses)(context.input)) ?? []
+    for (const recipient of recipients) {
+      try providers.sendNotice(
+        [recipient],
+        `Prototype v${accepted.version} update`,
+        `Prototype v${accepted.version} has ${accepted.openComments} open comments, ${accepted.resolvedComments} resolved comments and ${accepted.approvedBy.length} approvals.`,
+        `<p>Prototype v${accepted.version} has ${accepted.openComments} open comments, ${accepted.resolvedComments} resolved comments and ${accepted.approvedBy.length} approvals.</p>`,
+      )
+    }
     return []
   },
 }]
@@ -223,13 +273,100 @@ const reviewHost = host(reviewMachine, {
   cell: "project",
   lens: reviewLens,
   self: Effect.succeed("Platform" as Actor),
-  reads: () => "Comment",
+  reads: () => "Build",
   clock: (state, _last, _now, ticks, event) => ({
     events: state.expiry === "ExpiresLater" && ticks("link", defaultExpiryMs, { restart: event?.type === "setExpiry" }) > 0
       ? [{ type: "expire" as const }] : [],
   }),
   jobs: reviewJobs,
 })
+
+type LinkAction = "share" | "stopSharing" | "setExpiry" | "clearExpiry"
+
+effect function changeLink(input: ReviewAddress, action: LinkAction, send: SendIn) {
+  const key = reviewKey(input)
+  const board = try readBoard(key)
+  const before = try readReviewState(key)
+  const target = input.checked
+  if (action !== "share" && board.binding && board.binding.link !== input.link) throw rejectedReview
+  if (action === "share" && target && board.binding?.version === before.version && board.binding.sha !== target.sha) {
+    throw { kind: "Rejected" as const, event: "UnpublishedVersion" }
+  }
+  const stepped = try send(key, { type: action }, "Builder" as Actor)
+  const state = stepped.after as ReviewState
+  const binding = action === "share" && target
+    ? { ...target, link: randomKey(), version: state.version }
+    : board.binding
+  const expiresAt = action === "setExpiry" ? Date.now() + defaultExpiryMs
+    : action === "clearExpiry" ? undefined : board.expiresAt
+  if (binding || expiresAt !== board.expiresAt) try saveBoard(key, { ...board, binding, expiresAt })
+  if (action === "share" && input.builderEmail !== undefined) {
+    try persistReviewContact(key, { builderEmail: input.builderEmail })
+  }
+  return { ...reviewSnapshotOf(state), binding, expiresAt }
+}
+
+const rejectedReview = { kind: "Rejected" as const, event: "review" }
+
+effect function clientAction(input: ReviewerInput, event: Event, send: SendIn) {
+  const key = reviewKey(input)
+  const board = try readBoard(key)
+  const { who, name, email, text, comment, link } = input
+  const before = try readReviewState(key)
+  const binding = board.binding
+  const by = board.names[String(who)]
+  if (link || binding) {
+    if (!binding || binding.link !== link || !Review.linkOpens(before) || binding.version !== before.version) throw rejectedReview
+    if (event.type === "joinReview" && !name) throw rejectedReview
+    if (event.type !== "openLink" && event.type !== "joinReview" && !by) throw rejectedReview
+    if (event.type === "comment" && (!text || input.version !== before.version)) throw rejectedReview
+    if (event.type === "reply" && (!text || !board.comments.some((pin) => pin.n === comment && pin.state !== "resolved"))) throw rejectedReview
+    if (event.type === "changeVerdict" && (input.verdict === "approved") !== before.changesBy.includes(who)) throw rejectedReview
+  }
+  const step = try send(key, event, "Reviewer" as Actor, input.builders)
+  if ((event.type === "joinReview" || event.type === "addEmail") && email !== undefined) {
+    try persistReviewContact(key, { reviewer: [who, email] })
+  }
+  const state = step.after as ReviewState
+  if (!binding) return reviewSnapshotOf(state, who)
+  const names = event.type === "joinReview" && name ? { ...board.names, [who]: name } : board.names
+  let comments = board.comments
+  if (event.type === "comment" && by && text) {
+    comments = [...comments, {
+      n: Review.commentsMade(state), v: state.version, x: input.x ?? 50, y: input.y ?? 50,
+      by, text, state: "open", replies: [],
+    }]
+  }
+  if (event.type === "reply" && by && text) {
+    comments = comments.map((pin) => pin.n === comment ? { ...pin, replies: [...pin.replies, { by, text }] } : pin)
+  }
+  if (names !== board.names || comments !== board.comments) try saveBoard(key, { ...board, names, comments })
+  const verdict = state.approvedBy.includes(who) ? "approved" : state.changesBy.includes(who) ? "changes" : undefined
+  const reviewer = names[String(who)]
+  const seen = before.seen[who]
+  return {
+    version: state.version, comments, ...(reviewer ? { me: { name: reviewer, verdict } } : {}),
+    ...(event.type === "openLink" && seen !== undefined && seen < state.version
+      ? { since: { versions: [state.version], fixed: [] } } : {}),
+  }
+}
+
+effect function actOnComment(acting: Acting, input: SendCommentInput, send: SendIn, action: "markNoChangeNeeded" | "sendToAgent") {
+  const key = reviewKey(input)
+  const board = try readBoard(key)
+  const selected = board.comments.find((pin) => pin.n === input.comment && pin.state === "open")
+  if (board.binding && !selected) throw rejectedReview
+  const thread = action === "sendToAgent" ? (selected ? ids.make("ThreadId") : input.thread ?? ids.make("ThreadId")) : undefined
+  const prompt = selected ? `Address client comment ${selected.n} on prototype v${selected.v} at (${selected.x}%, ${selected.y}%): ${selected.text}` : undefined
+  const detail: ReviewDetail = { thread, prompt, person: builderPerson(acting), owner: acting.owner }
+  const stepped = try send(key, { type: action }, "Builder" as Actor, detail)
+  if (selected) {
+    const state = action === "sendToAgent" ? "sent" as const : "resolved" as const
+    const comments = board.comments.map((pin) => pin === selected ? { ...pin, state, thread } : pin)
+    try saveBoard(key, { ...board, comments })
+  }
+  return { ...reviewSnapshotOf(stepped.after as ReviewState), thread }
+}
 
 const reviewTools = bindTools(
   {
@@ -274,112 +411,43 @@ const reviewTools = bindTools(
         return reviewSnapshotOf(state, input.who)
       },
     },
-    share: {
-      at: reviewAt,
-      run: (_acting, input, send) => effect {
-        const k = reviewKey(input)
-        const stepped = try send(k, { type: "share" }, "Builder" as Actor)
-        if (input.builderEmail !== undefined) {
-          try persistReviewContact(input.org, input.project, k as string, { builderEmail: input.builderEmail })
-        }
-        return reviewSnapshotOf(stepped.after as ReviewState)
-      },
-    },
-    stopSharing: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "stopSharing" }, "Builder" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
-    },
-    setExpiry: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "setExpiry" }, "Builder" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
-    },
-    clearExpiry: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "clearExpiry" }, "Builder" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
-    },
-    sendToAgent: {
-      at: reviewAt,
-      run: (acting, input, send) =>
-        send(
-          reviewKey(input),
-          { type: "sendToAgent" },
-          "Builder" as Actor,
-          { thread: input.thread, person: builderPerson(acting), owner: acting.owner } satisfies ReviewDetail,
-        ) |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
-    },
-    markNoChangeNeeded: {
-      at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "markNoChangeNeeded" }, "Builder" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState)),
-    },
+    share: { at: reviewAt, run: (_acting, input, send) => changeLink(input, "share", send) },
+    stopSharing: { at: reviewAt, run: (_acting, input, send) => changeLink(input, "stopSharing", send) },
+    setExpiry: { at: reviewAt, run: (_acting, input, send) => changeLink(input, "setExpiry", send) },
+    clearExpiry: { at: reviewAt, run: (_acting, input, send) => changeLink(input, "clearExpiry", send) },
+    sendToAgent: { at: reviewAt, run: (acting, input, send) => actOnComment(acting, input, send, "sendToAgent") },
+    markNoChangeNeeded: { at: reviewAt, run: (acting, input, send) => actOnComment(acting, input, send, "markNoChangeNeeded") },
     openLink: {
       at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "openLink", who: input.who, member: input.member }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
+      run: (_acting, input, send) => clientAction(input, { type: "openLink", who: input.who, member: input.member }, send),
     },
     joinReview: {
       at: reviewAt,
-      run: (_acting, input, send) => effect {
-        const k = reviewKey(input)
-        const stepped = try send(
-          k,
-          { type: "joinReview", who: input.who, withName: input.withName, withEmail: input.withEmail },
-          "Reviewer" as Actor,
-        )
-        if (input.email !== undefined) {
-          try persistReviewContact(input.org, input.project, k as string, { reviewer: [input.who, input.email] })
-        }
-        return reviewSnapshotOf(stepped.after as ReviewState, input.who)
-      },
+      run: (_acting, input, send) => clientAction(input, { type: "joinReview", who: input.who, withName: input.withName, withEmail: input.withEmail }, send),
     },
     addEmail: {
       at: reviewAt,
-      run: (_acting, input, send) => effect {
-        const k = reviewKey(input)
-        const stepped = try send(k, { type: "addEmail", who: input.who }, "Reviewer" as Actor)
-        if (input.email !== undefined) {
-          try persistReviewContact(input.org, input.project, k as string, { reviewer: [input.who, input.email] })
-        }
-        return reviewSnapshotOf(stepped.after as ReviewState, input.who)
-      },
+      run: (_acting, input, send) => clientAction(input, { type: "addEmail", who: input.who }, send),
     },
     comment: {
       at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "comment", who: input.who }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
+      run: (_acting, input, send) => clientAction(input, { type: "comment", who: input.who }, send),
     },
     reply: {
       at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "reply", who: input.who }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
+      run: (_acting, input, send) => clientAction(input, { type: "reply", who: input.who }, send),
     },
     approve: {
       at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "approve", who: input.who, onVersion: input.onVersion }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
+      run: (_acting, input, send) => clientAction(input, { type: "approve", who: input.who, onVersion: input.onVersion }, send),
     },
     wantChanges: {
       at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "wantChanges", who: input.who, onVersion: input.onVersion }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
+      run: (_acting, input, send) => clientAction(input, { type: "wantChanges", who: input.who, onVersion: input.onVersion }, send),
     },
     changeVerdict: {
       at: reviewAt,
-      run: (_acting, input, send) =>
-        send(reviewKey(input), { type: "changeVerdict", who: input.who, onVersion: input.onVersion }, "Reviewer" as Actor)
-          |> Effect.map(%, ({ after }) => reviewSnapshotOf(after as ReviewState, input.who)),
+      run: (_acting, input, send) => clientAction(input, { type: "changeVerdict", who: input.who, onVersion: input.onVersion }, send),
     },
   },
 )
@@ -398,6 +466,7 @@ const reviewEmits = [
     (after, _before, detail, key) => ({
       thread: detail?.thread ?? `review-${key as string}-${after.sentComments}`,
       reviewKey: key as string,
+      ...(detail?.prompt ? { prompt: detail.prompt } : {}),
       person: detail?.person,
       owner: detail?.owner,
     }),
@@ -409,13 +478,24 @@ const reviewAccepts = [
   accept(
     Review.acceptChatDiscardReview.instance,
     DiscardMsg,
-    () => ({ event: { type: "returnToOpen" as const }, detail: undefined }),
+    (_msg, cause, key) => effect {
+      const board = try readBoard(key)
+      const thread = cause.cell.kind === "thread" ? cause.cell.thread : undefined
+      if (board.binding && (!thread || !board.comments.some((pin) => pin.state === "sent" && pin.thread === thread))) return []
+      return [{ event: { type: "returnToOpen" as const }, detail: { thread, state: "open" } }]
+    },
     () => Effect.succeed("Platform" as Actor),
   ),
   accept(
     Review.acceptChatMergeReview.instance,
     PublishMsg,
-    (msg) => ({ event: { type: "publish" as const, merged: msg.merged }, detail: undefined }),
+    (msg, cause, key) => effect {
+      const board = try readBoard(key)
+      const thread = cause.cell.kind === "thread" ? cause.cell.thread : undefined
+      if (board.binding && msg.merged > 0 && (!thread || msg.merged !== 1 ||
+        !board.comments.some((pin) => pin.state === "sent" && pin.thread === thread))) return []
+      return [{ event: { type: "publish" as const, merged: msg.merged }, detail: msg.merged ? { thread, state: "resolved" } : undefined }]
+    },
     () => Effect.succeed("Agent" as Actor),
   ),
 ]

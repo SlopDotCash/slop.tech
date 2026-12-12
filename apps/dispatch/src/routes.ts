@@ -299,15 +299,20 @@ export async function registerPrivatePreview(
   return row.handle
 }
 
+const currentPreview = `p.paused = 0 AND ${productionAllowed} AND ${projectAllowed("r.payload", "")}`
+
+function validAt(payload: unknown, host: PreviewHost, now: number) {
+  const preview = verifiedPreview(payload)
+  return preview.host === host && preview.deployedAt <= now && now < preview.deployedAt + PREVIEW_TTL_MS ? preview : undefined
+}
+
 async function previewAt(db: D1DatabaseLike, host: PreviewHost, handle: string, now: number) {
   if (!/^[a-f0-9]{32}$/.test(handle)) return undefined
   const row = await db.prepare(`SELECT r.payload FROM dispatch_private_preview r
     JOIN dispatch_org_policy p ON p.org_id = json_extract(r.payload, '$.org')
-    WHERE r.handle = ? AND p.paused = 0 AND ${productionAllowed} AND ${projectAllowed("r.payload", "")}`)
+    WHERE r.handle = ? AND ${currentPreview}`)
     .bind(handle, now).first<{ readonly payload: unknown }>()
-  if (!row) return undefined
-  const preview = verifiedPreview(row.payload)
-  return preview.host === host && preview.deployedAt <= now && now < preview.deployedAt + PREVIEW_TTL_MS ? preview : undefined
+  return row ? validAt(row.payload, host, now) : undefined
 }
 
 async function previewGrant(preview: StoredPreview, handle: string, now: number) {
@@ -342,6 +347,59 @@ export async function lookupPrivatePreview(
   if (!preview || preview.sha !== sha) return undefined
   const current = await previewGrant(preview, handle, now)
   if (!sameGrant(current, token) && !sameGrant(await previewGrant(preview, handle, now - grantWindow), token)) return undefined
+  return previewRecord(preview)
+}
+
+export interface ReviewPublication {
+  readonly org: string
+  readonly project: string
+  readonly seq: number
+  readonly linkHash: string
+  readonly revoked?: boolean
+  readonly registration: string
+  readonly sha: string
+  readonly expiresAt?: number
+  readonly active: boolean
+}
+
+export async function storeReviewPublication(db: DispatchRouteDatabase, share: ReviewPublication) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_review (
+    org_id TEXT NOT NULL, project_id TEXT NOT NULL, seq INTEGER NOT NULL, link_hash TEXT NOT NULL UNIQUE,
+    token TEXT NOT NULL UNIQUE, handle TEXT NOT NULL, sha TEXT NOT NULL, expires_at INTEGER, active INTEGER NOT NULL,
+    PRIMARY KEY (org_id, project_id)
+  )`).bind().run()
+  await db.prepare(`INSERT INTO dispatch_review
+      (org_id,project_id,seq,link_hash,token,handle,sha,expires_at,active) VALUES (?,?,?,?,?,?,?,?,?)
+    ON CONFLICT (org_id,project_id) DO UPDATE SET seq=excluded.seq, link_hash=excluded.link_hash,
+      token=CASE WHEN excluded.link_hash=dispatch_review.link_hash THEN dispatch_review.token ELSE excluded.token END,
+      handle=excluded.handle, sha=excluded.sha, expires_at=excluded.expires_at, active=excluded.active
+    WHERE (excluded.seq > dispatch_review.seq OR (excluded.seq = dispatch_review.seq AND excluded.active = -1))
+      AND (dispatch_review.active != -1 OR excluded.link_hash != dispatch_review.link_hash)`)
+    .bind(share.org, share.project, share.seq, share.linkHash, hex(crypto.getRandomValues(new Uint8Array(32))),
+      share.registration, share.sha, share.expiresAt ?? null, share.revoked ? -1 : share.active ? 1 : 0).run()
+}
+
+export async function lookupReviewPublication(
+  db: D1DatabaseLike, host: PreviewHost, key: { readonly token: string } | { readonly linkHash: string }, now: number,
+) {
+  const row = await db.prepare(`SELECT s.token,r.payload FROM dispatch_review s
+    JOIN dispatch_private_preview r ON r.handle = s.handle
+    JOIN dispatch_org_policy p ON p.org_id = s.org_id
+    WHERE s.${"token" in key ? "token" : "link_hash"} = ? AND s.active = 1 AND (s.expires_at IS NULL OR s.expires_at > ?)
+      AND s.sha = json_extract(r.payload, '$.sha') AND s.org_id = json_extract(r.payload, '$.org')
+      AND s.project_id = json_extract(r.payload, '$.project') AND ${currentPreview}`)
+    .bind("token" in key ? key.token : key.linkHash, now, now)
+    .first<{ token: string; payload: unknown }>()
+  if (!row || !/^[a-f0-9]{64}$/.test(row.token)) return undefined
+  const preview = validAt(row.payload, host, now)
+  if (!preview) return undefined
+  return {
+    url: `https://${host}/_slop/review/${row.token}/${preview.sha}/`,
+    route: previewRecord(preview),
+  }
+}
+
+function previewRecord(preview: StoredPreview): RouteRecord {
   return {
     env: "preview", status: "active", orgId: preview.org, projectId: preview.project,
     scriptName: preview.scriptName, threadId: preview.threadId, revisionSha: preview.sha, deployedAt: preview.deployedAt,
