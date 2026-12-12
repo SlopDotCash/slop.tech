@@ -172,12 +172,17 @@ effect function getJson(url: string, headers: Readonly<Record<string, string>>, 
   return response.json catch effect () => { throw retryable }
 }
 
-effect function mainHead(remote: string, token: string) {
+effect function workspaceHead(remote: string, token: string) {
   const request = HttpClientRequest.setHeader(HttpClientRequest.get(`${remote}/info/refs?service=git-upload-pack`), "authorization", `Bearer ${token}`)
   const response = HttpClient.execute(request) catch effect () => { throw retryable }
   if (response.status !== 200) throw retryable
   const refs = response.arrayBuffer catch effect () => { throw retryable }
-  return advertisedCommit(new Uint8Array(refs), "refs/heads/main")
+  const bytes = new Uint8Array(refs)
+  for (const ref of ["refs/heads/main", "HEAD"]) {
+    const sha = advertisedCommit(bytes, ref)
+    if (sha) return { ref, sha }
+  }
+  return undefined
 }
 
 const RASTER_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"])
@@ -520,9 +525,12 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const repo = try artifactsRemoteFor(input.org, input.project)
     if (!repo) throw retryable
     const token = try mintToken(repo.name, "read")
-    const sha = input.threadSha ?? (try editorRequest(mainHead(repo.remote, token)))
-    if (input.threadSha !== undefined && (!Schema.is(SourceRevisionSchema.fields.sha)(sha) || input.branch !== `thread/${input.thread}`)) throw terminal
-    if (!sha) return { kind: "empty" }
+    if (input.threadSha !== undefined && (!Schema.is(SourceRevisionSchema.fields.sha)(input.threadSha) || input.branch !== `thread/${input.thread}`)) throw terminal
+    const head = input.threadSha === undefined
+      ? try editorRequest(workspaceHead(repo.remote, token))
+      : { ref: `refs/heads/${input.branch}`, sha: input.threadSha }
+    if (!head) return { kind: "empty" }
+    const { ref, sha } = head
     if (!(try input.canPublish)) throw terminal
     return try Effect.acquireUseRelease(
       editorFor(input, true),
@@ -534,7 +542,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
           stdin: JSON.stringify({ starter }),
           env: {
             SLOP_REPO_URL: repo.remote, SLOP_REPO_AUTH: token, SLOP_BRANCH: input.branch,
-            SLOP_REF: input.threadSha ? `refs/heads/${input.branch}` : "refs/heads/main", SLOP_SHA: sha, GIT_TERMINAL_PROMPT: "0",
+            SLOP_REF: ref, SLOP_SHA: sha, GIT_TERMINAL_PROMPT: "0",
           },
         }), { duration: "130 seconds", orElse: () => Effect.fail(retryable) })
         return try decodeSnapshot(command, sha)

@@ -94,10 +94,10 @@ effect function scriptReplies(llm: string, ...replies: ReadonlyArray<unknown>) {
   try same(result.status, 200)
 }
 
-effect function createRepo(artifacts: string, org: OrgId, project: ProjectId) {
+effect function createRepo(artifacts: string, org: OrgId, project: ProjectId, defaultBranch = "main") {
   const repos = `${artifacts}/client/v4/accounts/${buildSecrets.CF_ACCOUNT_ID}/artifacts/namespaces/${buildSecrets.ARTIFACTS_NAMESPACE}/repos`
   const name = artifactsRepoName({ org, project })
-  const created = try Effect.tryPromise(() => sendHttp("POST", repos, { headers: repoHeaders, body: { name, default_branch: "main" } }))
+  const created = try Effect.tryPromise(() => sendHttp("POST", repos, { headers: repoHeaders, body: { name, default_branch: defaultBranch } }))
   try same(created.status, 200)
   return `${repos}/${name}`
 }
@@ -125,7 +125,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
-    try createRepo(endpoints.artifacts, org, project)
+    const repo = try createRepo(endpoints.artifacts, org, project, `thread/${thread}`)
     const acting = memberOf(org)
     const person = builderPerson(acting)
     const admitted = chatWithAdmission((_cell, _operation, requester) =>
@@ -164,6 +164,10 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const key = followUp.thread as unknown as InstanceKey
     try scriptReplies(endpoints.llm, { kind: "text", text: "Draft plan" }, { kind: "text", text: "Revised plan" })
     try done<ThreadSnapshot>(try transport.tool("chat_startThread", { ...followUp, mode: "Plan", prompt: "Plan the weekly menu" }, ids.make("IdemKey")), "start a plan")
+    const imported = try done<ThreadSnapshot>(try transport.tool("chat_readThread", followUp, ids.make("IdemKey")), "plan from the default branch")
+    const baseSha = try head(repo, `thread/${thread}`)
+    try check(Boolean(baseSha), "the repository has a default branch commit")
+    try same([try head(repo, "main"), imported.buildState.planBase], [undefined, baseSha])
     const answer = (seq: number, requester?: string) => effect {
       const signal = wireSignal({ kind: "org", org }, ref, key, "approvalsAnswerChat", { thread: ref.thread, person: requester }, seq)
       try (try cells.at(ref)).command({ kind: "signal", signal })

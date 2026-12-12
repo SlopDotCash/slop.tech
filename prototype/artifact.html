@@ -5727,7 +5727,8 @@ const VC_DERIVE = (o) => {
 .public-body > .page.home { max-width: 73.75rem; gap: clamp(3rem, 7vw, 6rem); padding-top: clamp(1.25rem, 3vw, 2.5rem); }
 .public-body:has(.home) { overflow-x: clip; }
 .home-hero { position: relative; isolation: isolate; }
-.home-hero slop-studio[view="orbit"] { position: absolute; inset: 0; pointer-events: none; z-index: -1; }
+.home-hero slop-studio[view="orbit"] { position: absolute; inset: -2.5rem 0 0; pointer-events: none; z-index: -1; }
+slop-studio[view="showcase"] { position: relative; }
 .home-hero .composer { width: 100%; padding: 1rem; border-radius: calc(var(--radius) + 0.25rem); }
 .home-hero .composer-foot .btn { min-height: 2.75rem; font-weight: 700; }
 @media (min-width: 48rem) { .home-hero .composer { max-width: min(61%, 45rem); } }

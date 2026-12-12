@@ -335,7 +335,9 @@ export function PrdScreen({ where }: { readonly where: Where }) {
   const visible = focused ? [focused] : sections
   const removed = editing && !visible.some((section) => section.id === editing.id)
   const ready = canBuild && active && planReady(active)
-  const designUrl = to.spine(where.org, projectId, "design", thread)
+  const designUrl = to.spine(where.org, projectId, "design", thread, {
+    section: focused?.id, story: openStory ?? undefined, revision: ready ? undefined : active?.buildState?.sha,
+  })
   const build = async () => {
     if (!ready || !active || starting || editing) return
     if (active.draftAttachments?.length) {
@@ -378,7 +380,7 @@ export function PrdScreen({ where }: { readonly where: Where }) {
           <div className="flex flex-wrap items-center gap-2">
             {!openStory && canBuild ? <Button asChild variant="outline" size="sm"><Link to={chatUrl} kept={focused ? { prompt: `Update “${focused.title}” in the plan and prototype. ` } : undefined}>Ask for a change</Link></Button> : null}
             {ready ? <Button size="sm" disabled={starting || !!editing} onClick={() => void build()}>Approve plan & build</Button>
-              : <Button asChild size="sm"><Link to={designUrl}>View design</Link></Button>}
+              : !openStory ? <Button asChild size="sm"><Link to={designUrl}>View design</Link></Button> : null}
           </div>
         </div>
         {current && !focused ? <p className="mb-4 text-muted-foreground">That section has moved. Showing the full PRD.</p> : null}

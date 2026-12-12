@@ -176,6 +176,14 @@ export const projectStateOf = (org: OrgId, project: ProjectId): Watch<ProjectCel
     ? { schema: ProjectCellFrame, cell: { kind: "project", org, project }, area: "projects", key: project as unknown as InstanceKey }
     : undefined
 
+export const canShowImport = (active: Thread | undefined, selectedThread: string | undefined) =>
+  selectedThread === undefined && (!active || (active.state === "unstarted" && !active.buildState?.sha))
+
+export function revisionSource(active: Thread | undefined, selectedThread: string | undefined, project: ProjectCellFrame | undefined) {
+  if (active?.merged && active.buildState?.sha) return { sha: active.buildState.sha, ref: "refs/heads/main" }
+  return canShowImport(active, selectedThread) ? project?.importRevision : undefined
+}
+
 export const revisionChecks = (org: OrgId, project: ProjectId, source: ProjectCellFrame["importRevision"]): CellWatch<ChecksCellFrame> | undefined =>
   source && Schema.is(SourceRevisionSchema.fields.sha)(source.sha) && Schema.is(SourceRevisionSchema.fields.ref)(source.ref)
     ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: checksRunKey(source.ref, source.sha) }
@@ -189,9 +197,14 @@ export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, activ
   return build.runKey === key ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key } : undefined
 }
 
-export const currentChecks = (active: Thread, checks: ChecksCellFrame | undefined) =>
-  checks?.trigger === "Push" && checks.thread === active.id && checks.runKey !== undefined && checks.runKey === active.buildState?.runKey
+export function currentChecks(active: Thread | undefined, checks: ChecksCellFrame | undefined, source: ProjectCellFrame["importRevision"]) {
+  if (source) {
+    const trigger = source.ref === "refs/heads/main" ? "Merge" : "Push"
+    return checks?.trigger === trigger && checks.sha === source.sha && checks.runKey === checksRunKey(source.ref, source.sha) ? checks : undefined
+  }
+  return active && checks?.trigger === "Push" && checks.thread === active.id && checks.runKey !== undefined && checks.runKey === active.buildState?.runKey
     && checks.sha === active.buildState.sha ? checks : undefined
+}
 
 export const hostingOf = (org: OrgId, project: ProjectId): Watch<HostingCellFrame> => ({
   schema: HostingCellFrame,

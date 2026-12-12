@@ -2394,6 +2394,10 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
         const branch = `thread/${thread}`
         provide makeChatProviders({ ...secrets, BOAT_API_KEY: "boat_twin_key" }, endpoints) {
           const editor = try ChatProviders
+          const inspected = try editor.readWorkspace({
+            org, project, thread, branch, operationId: ids.make("IdemKey"), canPublish: Effect.succeed(true),
+          })
+          try same(inspected.kind, "blocked")
           const written = try editor.executeWorkspace({
             org, project, thread, branch, operationId: ids.make("IdemKey"), canPublish: Effect.succeed(true),
             files: [{ path: "src/App.tsx", content: "export default function App() { return null }" }],
