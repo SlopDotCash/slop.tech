@@ -73,6 +73,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   const role = options.role ?? "Owner"
   let isSignedIn = options.signedIn ?? true
   const toolCalls: Array<{ readonly tool: string; readonly input: unknown; readonly idem: string | null }> = []
+  const exportResponses: Array<() => Response> = []
   let projects = options.projects ?? [
     { id: "harbor", name: "Harbor Booking", running: 2, waiting: 1 },
     { id: "fieldnotes", name: "Fieldnotes", running: 0, waiting: 0 },
@@ -82,6 +83,13 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   const secretsSub = "project:tidewater/harbor/hosting/"
   let sendSecrets: ((text: string) => void) | undefined
   const names = { productionSecrets: ["STRIPE_SECRET_KEY"], previewSecrets: [] as string[] }
+  const production = { sha: "a".repeat(40), version: 1, revisionId: "release-1", status: "live", url: "https://harbor.example" }
+  const publish = (sha: string) => {
+    production.sha = sha
+    production.version += 1
+    production.revisionId = "release-" + production.version
+    sendSecrets?.(`event: frame\ndata: ${JSON.stringify({ sub: secretsSub, frame: { seq: toolCalls.length, state: names } })}\n\n`)
+  }
   let requested: { readonly tool: string; readonly idem: string; readonly ask: string; verified: boolean } | undefined
   const mara = { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
   const devon = { id: "devon", name: "Devon Brooks", email: "devon@tidewater.example" }
@@ -267,8 +275,14 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         sendSecrets?.(`event: frame\ndata: ${JSON.stringify({ sub: secretsSub, frame: { seq, state: names } })}\n\n`)
         return jsonResponse({ kind: "done", seq, value })
       }
+      if (tool === "hosting_readHosting") {
+        return jsonResponse({ kind: "done", seq: toolCalls.length, value: { release: { production } } })
+      }
       if (tool === "projects_exportProject") {
-        const value = { sha: "a".repeat(40), digest: "b".repeat(64), size: 2048, expires: Date.now() + 600_000, filename: "harbor-export.tar.gz", href: "/api/v1/git/archive?grant=one" }
+        const next = exportResponses.shift()
+        if (next) return next()
+        const sha = parsed && typeof parsed === "object" && "selected" in parsed ? parsed.selected : production.sha
+        const value = { sha, digest: "b".repeat(64), size: 2048, expires: Date.now() + 600_000, filename: "harbor-export.tar.gz", href: "/api/v1/git/archive?grant=one" }
         return jsonResponse({ kind: "done", seq: toolCalls.length, value })
       }
       if (tool === "keys_redeem") {
@@ -346,7 +360,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
 
   const fetcher: typeof globalThis.fetch = (input, init) => Promise.resolve(handleFetch(input, init))
 
-  return { fetcher, toolCalls, watchCounts }
+  return { fetcher, toolCalls, watchCounts, exportResponses, publish }
 }
 
 const mountApp = (to: string, options: FakeServerOptions = {}) => {
@@ -710,17 +724,63 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   const workspace = awake.find((row) => row.textContent?.includes("harbor-1"))
   assert.include(workspace?.textContent ?? "", "$0.05")
 
-  clickByText("Code")
+  await act(() => Promise.resolve(clickByText("Code")))
   await page.shows("git clone https://slop.example/tidewater/harbor.git")
-  clickByText("Export source")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "projects_exportProject")))
+  const exportsSent = () => page.server.toolCalls.filter((call) => call.tool === "projects_exportProject")
+  const interrupted = async (response: () => Response, button = "Export source") => {
+    const count = exportsSent().length
+    page.server.exportResponses.push(response)
+    await act(() => Promise.resolve(clickByText(button)))
+    await vi.waitFor(() => {
+      assert.lengthOf(exportsSent(), count + 1)
+      assert.isTrue([...document.querySelectorAll("button")].some((el) => el.textContent === button && !el.disabled))
+      assert.isNull(document.querySelector("a[download]"))
+    })
+    return ids.parse("IdemKey", exportsSent().at(-1)?.idem) ?? assert.fail("Export missing request key")
+  }
+  const lost = () => { throw new TypeError("Connection closed") }
+  const pending = () => jsonResponse({ kind: "refused", why: { kind: "NotAnInput", issues: "Preparing archive", retryable: true } }, 409)
+  const initial = "a".repeat(40)
+  const promoted = "c".repeat(40)
+  await page.shows("Live · " + initial.slice(0, 12))
+  const original = await interrupted(lost)
+  await act(() => Promise.resolve(page.server.publish(promoted)))
+  await page.shows("Live · " + promoted.slice(0, 12))
+  await page.shows("Selected · " + initial.slice(0, 12))
+  assert.equal(await interrupted(() => new Response("truncated")), original)
+  assert.equal(await interrupted(() => jsonResponse({ error: "gateway unavailable" }, 503)), original)
+  assert.equal(await interrupted(() => jsonResponse({ kind: "refused", why: { kind: "NotAnInput", issues: {} } }, 409)), original)
+  assert.equal(await interrupted(() => jsonResponse({ kind: "refused", why: { kind: "NotAnInput", issues: "Interrupted", retryable: "yes" } }, 409)), original)
+  assert.equal(await interrupted(() => jsonResponse({ kind: "done", seq: 1, value: {} })), original)
+  const wrong = { sha: promoted, digest: "b".repeat(64), size: 2048, expires: Date.now() + 600_000, filename: "wrong.tar.gz", href: "/api/v1/git/archive?grant=wrong" }
+  assert.equal(await interrupted(() => jsonResponse({ kind: "done", seq: 2, value: wrong })), original)
+  assert.equal(await interrupted(pending), original)
+  await act(() => Promise.resolve(clickByText("Export source")))
   await page.shows("harbor-export.tar.gz")
-  assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "projects_exportProject")?.input, { scope: "source" })
+  for (const sent of exportsSent()) {
+    assert.equal(sent.idem, original)
+    assert.deepInclude(sent.input, { scope: "source", selected: initial })
+  }
   assert.equal(document.querySelector("a[download]")?.getAttribute("href"), "/api/v1/git/archive?grant=one")
-  clickByText("Export complete project")
-  await vi.waitFor(() => assert.deepInclude(page.server.toolCalls.filter((c) => c.tool === "projects_exportProject").at(-1)?.input, { scope: "complete" }))
+  const nextSource = await interrupted(pending)
+  assert.notEqual(nextSource, original)
+  assert.deepInclude(exportsSent().at(-1)?.input, { scope: "source", selected: promoted })
+  const complete = await interrupted(pending, "Export complete project")
+  assert.notEqual(complete, nextSource)
+  const expired = () => jsonResponse({ kind: "refused", why: { kind: "NotAnInput", issues: "Expired" } }, 409)
+  assert.equal(await interrupted(expired, "Export complete project"), complete)
+  await act(() => Promise.resolve(clickByText("Export complete project")))
+  await page.shows("harbor-export.tar.gz")
+  assert.deepInclude(exportsSent().at(-1)?.input, { scope: "complete" })
+  assert.notEqual(exportsSent().at(-1)?.idem, complete)
   clickByText("View history")
   await page.shows("Before the edit")
+  await act(() => Promise.resolve(clickByText("Select for export")))
+  assert.isNull(document.querySelector("a[download]"))
+  const selected = await interrupted(lost)
+  assert.deepInclude(exportsSent().at(-1)?.input, { selected: "b".repeat(40) })
+  await act(() => Promise.resolve(clickByText("Use default")))
+  assert.notEqual(await interrupted(lost), selected)
   clickByText("Compare")
   await page.shows("Restore as a new change")
   assert.isFalse(page.server.toolCalls.some((c) => c.tool === "chat_startThread"))

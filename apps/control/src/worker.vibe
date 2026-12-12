@@ -427,7 +427,10 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   if (name === "projects_exportProject" || name === "projects_startMirror") {
     const access = { quota: subjectOf(evidence), archive: toolSubject(evidence) }
     const handled = try Effect.result(sourceTool(name, raw, who.value, access, idem))
-    if (Result.isFailure(handled)) return { status: 409, reply: refused({ kind: "NotAnInput", issues: handled.failure }) }
+    if (Result.isFailure(handled)) {
+      const reason = typeof handled.failure === "string" ? { issues: handled.failure } : handled.failure
+      return { status: 409, reply: refused({ kind: "NotAnInput", ...reason }) }
+    }
     const reply = handled.success
     return { status: reply.kind === "refused" ? statusOf(reply.why) : 200, reply }
   }

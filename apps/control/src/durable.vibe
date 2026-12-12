@@ -445,6 +445,7 @@ function buildGitConfig(wired: Wiring, db: D1DatabaseLike): GitEdgeConfig | unde
     token,
     pushBodyLimit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : defaultPushBodyLimit,
     permits: d1PermitStore(db),
+    exportDb: db,
     clock: wired.clock,
   }
 }

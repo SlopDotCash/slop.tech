@@ -245,7 +245,7 @@ export const bindTools: <
 
 export type ToolError =
   | { readonly kind: "Rejected"; readonly event: string }
-  | { readonly kind: "NotAnInput"; readonly issues: string }
+  | { readonly kind: "NotAnInput"; readonly issues: string; readonly retryable?: true }
   | { readonly kind: "NotPermitted"; readonly needs: string }
   | { readonly kind: "NoLease" }
   | { readonly kind: "NeedsBrowser"; readonly url: string }

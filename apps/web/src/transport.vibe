@@ -1,4 +1,4 @@
-// spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/approvals/index.md, "Story: Step up for anything risky"
+// spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/projects/index.md, "Story: Keep my work mine"
 import { SourceResult, type SourceRequest, type OrgId, type ProjectId, type AskId, type CellRef, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
 import { browserRedirect, defaultFetch, isBrowserOffline, openBodyReader, readCsrfCookie } from "./shell/browser.ts"
 
@@ -54,8 +54,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
 
 const isToolError = (value: unknown): value is ToolError => {
-  if (!isRecord(value) || typeof value.kind !== "string") return false
-  return ["Rejected", "NotAnInput", "NotPermitted", "NoLease", "NeedsBrowser"].includes(value.kind)
+  if (!isRecord(value)) return false
+  if (value.kind === "NotAnInput") return typeof value.issues === "string" && (value.retryable === undefined || value.retryable === true)
+  if (value.kind === "NotPermitted") return typeof value.needs === "string"
+  if (value.kind === "NeedsBrowser") return typeof value.url === "string"
+  if (value.kind === "Rejected") return typeof value.event === "string"
+  return value.kind === "NoLease"
 }
 
 const decodeReply = (raw: unknown, fullName: string, status: number): Reply => {
@@ -63,11 +67,15 @@ const decodeReply = (raw: unknown, fullName: string, status: number): Reply => {
     return raw as unknown as Reply
   }
   if (isRecord(raw) && raw.kind === "ack") return { kind: "ack" }
-  if (isRecord(raw) && raw.kind === "refused" && isToolError(raw.why)) {
+  const refused = isRecord(raw) && raw.kind === "refused"
+  if (refused && isToolError(raw.why)) {
     return { kind: "refused", why: raw.why }
   }
   if (status === 401) return { kind: "refused", why: { kind: "NotPermitted", needs: "a session" } }
   if (status === 403) return { kind: "refused", why: { kind: "NotPermitted", needs: "permission" } }
+  if (fullName === "projects_exportProject" && (refused || status >= 500 || raw === undefined || (status >= 200 && status < 300))) {
+    return { kind: "refused", why: { kind: "NotAnInput", issues: "Could not confirm the export. Try again.", retryable: true } }
+  }
   if (isRecord(raw) && typeof raw.error === "string" && raw.error.length > 0) {
     return { kind: "refused", why: { kind: "NotAnInput", issues: raw.error } }
   }

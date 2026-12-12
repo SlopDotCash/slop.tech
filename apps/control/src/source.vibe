@@ -91,6 +91,8 @@ const appSetup = "GitHub App credentials are missing or invalid. Check the app I
 const mirrorAccess = "Connect the GitHub App to a private repository for this project."
 const mirrorDenied = "The builder who connected this mirror no longer has access to run checks."
 const archiveLifetimeSeconds = 600
+const sandboxSeconds = revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + archiveLifetimeSeconds
+const requestLifetimeMs = 24 * 60 * 60 * 1000
 const archiveLimit = 32 * 1024 * 1024
 
 effect function githubRequest(access: string, path: string, body?: unknown) {
@@ -305,7 +307,7 @@ effect function execute(
     const sandbox = boat.createSandbox({
       name: "source-" + ids.make("IdemKey").slice(-12),
       noEnv: true,
-      ttlSeconds: revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + archiveLifetimeSeconds,
+      ttlSeconds: sandboxSeconds,
     }) catch effect () => { throw unavailable }
     let retain = false
     return try ensuring(effect {
@@ -543,9 +545,76 @@ effect function enableMirror(
   return reply
 }
 
+const PreparedExport = Schema.Struct({ ...ExportReceipt.fields, kind: Schema.Literal("export") })
+const ExportRequest = Schema.Struct({
+  choice: Schema.String, started: Schema.Int, ticket: Schema.NullOr(Schema.String),
+  receipt: Schema.NullOr(Schema.fromJsonString(PreparedExport)),
+})
+const retryExport = { issues: "This export is still being prepared. Retry shortly.", retryable: true } as const
+const exportStoreUnavailable = { issues: "Could not confirm the export request. Retry shortly.", retryable: true } as const
+type SourceFailure = string | typeof retryExport | typeof exportStoreUnavailable
+
+effect function prepareExport(
+  cell: Project, selection: typeof Selection.Type, viewer: Acting, access: Required<SourceAccess>, idem: IdemKey,
+) {
+  const service = try Effect.serviceOption(GitEdge)
+  if (Option.isNone(service)) throw unavailable
+  const git = service.value.config
+  const db = git.exportDb
+  if (!db) throw unavailable
+  const now = try git.clock.now
+  const cutoff = now - requestLifetimeMs
+  const choice = JSON.stringify([selection.scope ?? "source", selection.selected ?? null])
+  const ticket = ids.make("IdemKey")
+  const key = try Effect.tryPromise({
+    try: () => digest("sha256", JSON.stringify([cell.org, cell.project, access.archive, idem])),
+    catch: () => unavailable,
+  })
+  const raw = try Effect.tryPromise({
+    try: async () => {
+      const result = await db.batch([
+        db.prepare("CREATE TABLE IF NOT EXISTS source_exports (id TEXT PRIMARY KEY, choice TEXT NOT NULL, started INTEGER NOT NULL, ticket TEXT, receipt TEXT)"),
+        db.prepare("CREATE INDEX IF NOT EXISTS source_exports_started ON source_exports(started)"),
+        db.prepare("DELETE FROM source_exports WHERE id = ? AND started <= ?").bind(key, cutoff),
+        db.prepare("DELETE FROM source_exports WHERE id IN (SELECT id FROM source_exports WHERE started <= ? ORDER BY started LIMIT 2)").bind(cutoff),
+        db.prepare("INSERT INTO source_exports (id, choice, started, ticket) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING").bind(key, choice, now, ticket),
+        db.prepare("SELECT choice, started, ticket, receipt FROM source_exports WHERE id = ?").bind(key),
+      ])
+      return result.at(-1)?.results[0]
+    },
+    catch: () => exportStoreUnavailable,
+  })
+  const row = Schema.decodeUnknownOption(ExportRequest)(raw)
+  if (Option.isNone(row)) throw invalidArchive
+  const saved = row.value
+  if (saved.choice !== choice) throw "This export request already has a different scope or revision."
+  if (saved.receipt) {
+    if (saved.receipt.expires <= now) throw "This download expired. Prepare a new copy."
+    return saved.receipt
+  }
+  if (saved.ticket !== ticket) {
+    if (!saved.ticket || now - saved.started >= sandboxSeconds * 1000) throw "This export did not finish. Prepare a new copy."
+    throw retryExport
+  }
+  const prepared = try Effect.result(effect {
+    const result = try execute(cell, access, try exportOptions(cell, selection, viewer))
+    if (!Schema.is(PreparedExport)(result)) throw invalidArchive
+    return result
+  })
+  const receipt = Result.isSuccess(prepared) ? JSON.stringify(prepared.success) : null
+  const stored = try Effect.tryPromise({
+    try: () => db.prepare("UPDATE source_exports SET receipt = ?, ticket = NULL WHERE id = ? AND ticket = ? RETURNING id")
+      .bind(receipt, key, ticket).first<string>("id"),
+    catch: () => exportStoreUnavailable,
+  })
+  if (stored !== key) throw exportStoreUnavailable
+  if (Result.isFailure(prepared)) throw prepared.failure
+  return prepared.success
+}
+
 export effect function sourceTool(
   name: string, raw: unknown, viewer: Acting, access: Required<SourceAccess>, idem: IdemKey,
-): Reply!string!Cells {
+): Reply!SourceFailure!Cells {
   const cells = try Cells
   const cell = projectOf(raw)
   if (!cell) throw inactive
@@ -574,10 +643,10 @@ export effect function sourceTool(
   if (Option.isNone(selection)) throw "Choose a valid commit."
   const complete = selection.value.scope === "complete"
   if (complete && viewer.role !== "Owner") return { kind: "refused", why: { kind: "NotPermitted", needs: "Owner" } }
-  const result = try execute(cell, access, try exportOptions(cell, selection.value, viewer))
+  const result = try prepareExport(cell, selection.value, viewer, access, idem)
   const tool = !complete ? "projects_cloneRepository" : name
   const reply = try cells.command(cell, { kind: "tool", tool, acting: viewer, input, idem })
-  return reply.kind === "done" && result ? { ...reply, value: result } : reply
+  return reply.kind === "done" ? { ...reply, value: result } : reply
 }
 
 const denied = (error: string, status: number) => HttpServerResponse.jsonUnsafe({ error }, { status, headers: { "cache-control": "no-store" } })
