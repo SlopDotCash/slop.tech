@@ -3,7 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { billing, BuilderPlanSchema } from "@vc/billing"
 import { ChatProviders, chatWithAdmission, makeChatProviders } from "@vc/chat"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
-import { prdWithAdmission } from "@vc/prd"
+import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
 import { artifactsRepoName, cellName, ids, type AskId, type CellRef, type Command, type OrgId, type PersonId } from "@vc/kit"
@@ -43,7 +43,7 @@ import {
 import { Cells, firstFrame } from "../src/cells.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
 import { builderRoster, membershipCeiling } from "../src/organization.auth.vibe"
-import { generationAdmission, projectAdmission } from "../src/policies.vibe"
+import { projectAdmission } from "../src/policies.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
 import { ListsService, organizationListHosts, projectAfterPump, projectListHosts } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
@@ -254,7 +254,7 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
 }
 
 it.live(`Work as a team: resume interrupted setup, recover the roster, require a paid seat on rejoining and close only after the plan ends (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky")`, () => effect {
-  provide startTwins(["clock", "email", "llm", "stripe", "boat", "artifacts"]) {
+  provide startTwins(["clock", "email", "llm", "stripe", "boat", "artifacts", "cloudflare", "r2"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     let lostFounderInsert = true
@@ -275,13 +275,18 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
     }
     const provider = try Effect.try(() => makeBoatProviderLayer(buildKeys, endpoints))
     const builds = activeBuilds(mem.db, provider)
-    const secrets = { VC_ORIGIN: "https://staging.slop.tech", STRIPE_SECRET_KEY: "sk_test_twin", STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin", LLM_API_KEY: "sk-ant-twin" }
-    const admission = generationAdmission({
-      read: (...args) => readCells(cells)(...args),
+    const secrets = {
+      ...buildKeys, VC_ORIGIN: "https://staging.slop.tech", STRIPE_SECRET_KEY: "sk_test_twin", STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
+      LLM_API_KEY: "sk-ant-twin", CACHE_GATEWAY_URL: endpoints.r2, WFP_RUNTIME_TOKEN: "wfp_twin_token", CLOUDFLARE_DISPATCH_NAMESPACE: "vibecloud-tenants-staging",
+    }
+    let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
+    const admission = projectAdmission({
+      read: (...args) => read(...args),
       membershipCeiling: (org, person) => Effect.orDie(Effect.tryPromise(() => membershipCeiling(mem.db, org, person))),
     })
-    const modules = [identity, { ...billing, hosts: organizationListHosts(billing.hosts, lists) }, prdWithAdmission(admission)]
+    const modules = [identity, { ...billing, hosts: organizationListHosts(billing.hosts, lists) }, projects, prd, chatWithAdmission(admission, undefined, builds)]
     const cells = try inCells(modules, { policy: policiesFor("20"), dir: scratchDir(), secrets })
+    read = readCells(cells)
     let unavailable = true
     let membershipInterrupted = false
     const control = (allowlist = "SUPPORT@vibecloud.test", registry?: typeof builds) => effect {
@@ -292,7 +297,7 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
         endpoints,
         secrets: { AUTH_SECRET: authSecret, STAFF_SECRET: staffSecret, STAFF_ALLOWLIST: allowlist, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
         cells: {
-          read: readCells(cells),
+          read,
           command: (ref, command) => effect {
             if (membershipInterrupted && command.kind === "outside" && command.type === "billing.rosterConfirmed") {
               membershipInterrupted = false
@@ -824,12 +829,32 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           assert.deepStrictEqual(await seats(), { builders: 2, billers: 0, ...paidSeats })
           await close(400)
           const paidProject = ids.make("ProjectId")
+          const scripts = `/cloudflare/client/v4/accounts/${secrets.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${secrets.CLOUDFLARE_DISPATCH_NAMESPACE}/scripts`
+          for (const [path, body] of [
+            ["/r2/health", { ok: true, service: "cache-gateway" }],
+            [scripts, { success: true, result: [] }],
+            ["/boat/limits", { ok: true, type: "limits.info", canStart: true }],
+          ] as const) {
+            const probe = await sendHttp("POST", `${new URL(endpoints.boat).origin}/__control/fault`, {
+              body: { method: "GET", path, status: 200, count: 1, body },
+            })
+            assert.strictEqual(probe.status, 200)
+          }
+          assert.strictEqual((await asMember("projects_create", { project: paidProject, origin: "Named", name: "Planner" })).status, 200)
+          const answer = { kind: "text", text: JSON.stringify({ question: "Which calendar should I use?" }) }
+          await twinJson(`${endpoints.llm}/__twin/script`, { method: "POST", body: JSON.stringify({ replies: [answer, answer] }) })
+          const brief = (section: string) => `Show the ${section} calendar on the home page.`
           const generate = async (section: string, auth: string, expected: 200 | 409) => {
             const input = { project: paidProject, section, id: 1, thread: ids.make("ThreadId") }
-            for (const op of ["prd_writeStory", "prd_editPrd"]) assert.strictEqual((await asMember(op, input, auth)).status, 200, op)
+            assert.strictEqual((await asMember("prd_writeStory", input, auth)).status, 200)
+            assert.strictEqual((await asMember("prd_editPrd", { ...input, body: brief(section) }, auth)).status, 200)
             const result = await asMember("prd_sendToAgent", input, auth)
             assert.strictEqual(result.status, expected, section)
             if (expected === 409) assert.deepStrictEqual(result.body, { kind: "refused", why: { kind: "NoLease" } })
+            else {
+              const reply = Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({ thread: Schema.String }) }))(result.body)
+              assert.strictEqual(reply.value.thread, input.thread)
+            }
           }
           await generate("covered", joinedCookie, 200)
           const added = "newcomer@vibecloud.test"
@@ -859,9 +884,9 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           const { messages } = Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(
             await twinJson(`${endpoints.llm}/__twin/messages`),
           )
-          assert.deepStrictEqual(messages.map((message) => message.prompt), [
-            "Reconcile PRD section covered with story 1", "Reconcile PRD section founder with story 1",
-          ])
+          assert.strictEqual(messages.length, 2)
+          assert.include(messages[0]?.prompt ?? "", brief("covered"))
+          assert.include(messages[1]?.prompt ?? "", brief("founder"))
           if (!after.paidThrough) throw new Error("Paid term is missing")
           const stopRenewal = await askFor("billing_stopRenewal", { revision: after.revision, periodEnd: after.paidThrough, renewing: after.renewing })
           assert.strictEqual((await stopRenewal()).status, 200)
