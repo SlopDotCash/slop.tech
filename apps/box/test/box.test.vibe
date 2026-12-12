@@ -486,12 +486,17 @@ it.live(`Check every change & Preview every change & Never install twice: real c
           assert.deepStrictEqual([signedProof.status, signedProof.body.trusted, signedProof.body.payloadBase64], [200, true, payloadBase64])
           const withoutKey = try Effect.scoped(effect {
             const unconfigured = try runBoxDaemon({
-              org, project, container, workspaceDir, volumesRoot, runTokenSecret: signingSecret,
-              cacheUrl: cacheGw.url, cacheToken: cacheGw.token, clock: () => nowMs,
+              ...configFromEnv({
+                VC_ORG_ID: org, VC_PROJECT_ID: project, VC_CONTAINER_ID: container,
+                VC_BOX_SIGNING_MATERIAL: signingSecret, VC_WORKSPACE_DIR: workspaceDir, VC_VOLUMES_ROOT: volumesRoot,
+                VC_CACHE_URL: cacheGw.url, VC_CACHE_TOKEN: cacheGw.token,
+              }),
+              clock: () => nowMs,
             })
             return try httpJson(`${unconfigured.url}/cache/restore`, { method: "POST", token, body: proof })
           })
           assert.deepStrictEqual([withoutKey.status, withoutKey.body.payloadBase64], [502, undefined])
+          assert.include(String(withoutKey.body.error), "no valid trusted manifest signature")
 
           cacheGw.corruptNextGet("body")
           const corruptRes = try httpJson(`${daemon.url}/cache/restore`, {
