@@ -570,6 +570,9 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const head = input.threadSha !== undefined && !input.cache
       ? { ref: branch, sha: input.threadSha }
       : try editorRequest(workspaceHead(repo.remote, token, input.threadSha ? [branch] : [branch, "refs/heads/main", "HEAD"]))
+    if (input.threadSha === undefined && head?.ref === branch) {
+      return { kind: "blocked", message: "This branch already exists outside the chat. Start a new thread to use the current project." }
+    }
     if (!head && input.threadSha) return { kind: "blocked", message: "The thread branch is unavailable. Check the repository before continuing." }
     if (input.cache?.kind === "repair" && (!input.threadSha || head?.sha !== input.threadSha)) {
       return { kind: "blocked", message: "The branch changed after checks ran. Send a new instruction to use its latest revision." }

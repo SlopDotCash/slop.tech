@@ -987,6 +987,8 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
       if (!firstWrite.pushed) throw new UnexpectedReply({ label: "retry a transient start" })
       try same(try providers.executeWorkspace(replay), firstWrite)
       try same(try head(repo, write.branch), firstWrite.sha)
+      const unrecorded = try providers.readWorkspace({ ...write, operationId: ids.make("IdemKey") })
+      try same(unrecorded.kind, "blocked")
       try same((try editors()).length, beforeRejected.length + 1)
       for (const files of [
         Array.from({ length: 100 }, (_, n) => ({ path: `src/components/Widget${n}.tsx`, content: "export default 1" })),
