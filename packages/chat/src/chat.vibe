@@ -210,10 +210,6 @@ effect function readTitle(key: InstanceKey): string!! {
   return typeof meta?.title === "string" && meta.title.trim() !== "" ? meta.title : "New thread"
 }
 
-effect function writeTitle(key: InstanceKey, title: string): void!! {
-  try writeRowJson("meta", key, { title })
-}
-
 effect function readFiles(key: InstanceKey): Readonly<Record<string, string>>!! {
   const raw = try readRowJson<unknown>("files", key)
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {}
@@ -750,6 +746,11 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         }
       }
       const turns = try readTurns(key)
+      if (event.type === "startThread" || event.type === "chatStartThread") {
+        const prompt = turns.find((turn) => turn.role === "user" && turn.action === "startThread")?.text
+        const title = prompt?.trim() ? deriveThreadTitle(prompt) : undefined
+        try writeRowJson("meta", key, { title, starter: origin?.person })
+      }
       const previousFiles = try readFiles(key)
       const buildState = try readBuildState(key)
       if (event.type === "rebase") {
@@ -1120,9 +1121,6 @@ effect function recordUserAndAck(
       createdAt: now,
     })
   }
-  if (action === "startThread" && text !== undefined && text.trim() !== "") {
-    try writeTitle(key, deriveThreadTitle(text))
-  }
   if (action !== "addToGoal" && (action === "answer" || text !== undefined || attachments.length > 0)) {
     try appendTurn(key, {
       role: "assistant",
@@ -1313,7 +1311,10 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
-        const { after } = try send(key, { type: "continueThread" }, actorFor(acting), baseDetail(acting, input))
+        const detail = baseDetail(acting, input)
+        if (!detail.person) throw { kind: "Rejected" as const, event: "continueThread" }
+        const { after } = try send(key, { type: "continueThread" }, actorFor(acting), detail)
+        try writeRowJson("meta", key, { title: try readTitle(key), starter: detail.person })
         return try snapshotFor(key, after as Thread)
       },
     },

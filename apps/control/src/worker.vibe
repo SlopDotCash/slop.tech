@@ -445,6 +445,10 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   const tool = tools.find((t) => t.instance.fullName === name)
   if (tool === undefined) return { status: 404, reply: refused({ kind: "NotAnInput", issues: `no tool named ${name}` }) }
   const keyedAsk = name.startsWith("approvals_") && isRecord(raw) && ids.parse("AskId", raw.key) !== undefined
+  if ((name === "approvals_approve" || name === "approvals_refuse" || name === "approvals_answer") &&
+      isRecord(raw) && raw.channel !== undefined && raw.channel !== "Session") {
+    return { status: 400, reply: refused({ kind: "NotAnInput", issues: "Only a verified channel can deliver an external reply." }) }
+  }
   const input = try Effect.option(Schema.decodeUnknownEffect(tool.input as Schema.Codec<unknown>)(raw, keyedAsk || pairingTools.has(name) ? { onExcessProperty: "error" } : undefined))
   if (Option.isNone(input)) return { status: 400, reply: refused({ kind: "NotAnInput", issues: `not an input of ${name}` }) }
   const at = try sure(() => tool.handler.at(input.value))

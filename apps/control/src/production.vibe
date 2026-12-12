@@ -102,9 +102,11 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
 }
 
 // spec/agents/index.md, "Story: Bring my own subscriptions"; spec/handoff/index.md, "Story: Connect the agent I already use"
+// spec/approvals/index.md, "Story: Answer from anywhere"
 export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
   const organizationTools = new Set(["readOrg", "closeOrganization", "restore", "suspend", "reinstate", "openSupportView", "exportRecord"])
   const computerTools = new Set(["readHandoff", "requestCode", "confirmCode", "forgetComputer", "releaseComputer", "handOff"])
+  const approvalTools = new Set(["readPending", "requireApproval", "setSpendLimit", "requestApproval", "presentPasskey", "approve", "refuse", "actOwn"])
   return areas.filter((area) => area.name !== "agents").map((area) => {
     if (area.name === "hosting") return leasedHosting
     if (area.name === "keys") return { ...area, tools: [] }
@@ -116,7 +118,14 @@ export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
         emits: area.emits.filter(({ wire }) => wire.to !== "agents"),
       }
     }
-    if (area.name === "approvals") return { ...area, accepts: area.accepts.filter(({ wire }) => wire.from !== "agents") }
+    if (area.name === "approvals") return {
+      ...area,
+      tools: area.tools.filter(({ instance }) => approvalTools.has(instance.name)),
+      accepts: area.accepts.filter(({ wire }) => wire.from !== "agents"),
+      hosts: area.hosts.map((host) => ({ ...host, jobs: host.jobs.filter(({ name }) => name !== "dispatchChannelNotice") })),
+      listens: [],
+      webhooks: [],
+    }
     return area
   })
 }

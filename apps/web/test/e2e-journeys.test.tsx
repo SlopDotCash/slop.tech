@@ -126,7 +126,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let signedIn = options.signedIn ?? true
   let organization = options.firstOrg === undefined ? { id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" } : undefined
   const organizationId = organization?.id ?? "tidewater"
-  const harbor = options.sharedComments ? reviewedProject : "harbor"
+  const harbor = options.sharedComments || options.workspaceApproval ? reviewedProject : "harbor"
   const harborCell = `project:${organizationId}/${harbor}`
   const approval = approvalServer(organizationId, "CapRaise", 2000)
   let preferences = policy
@@ -212,9 +212,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let rejectNextRestore = false
   let denyDeletedList = false
   let waitingWatches = 0
+  const questionThread = ids.make("ThreadId")
   let waitingRows = [
     ...(options.workspaceApproval ? [{ ask_id: pendingApproval, org_id: organizationId, data: { title: "Review spending cap increase" }, created_at: Date.now() - 120_000 }] : []),
-    { id: "w1", title: "Approve deposit refund grace period", project: "harbor", minutesAgo: 10 },
+    ...(options.workspaceApproval ? [harbor, domainProject].map((project) => ({
+      org_id: organizationId, project_id: project, ask_id: questionThread, data: { id: questionThread, project, title: "Choose an address" },
+    })) : []),
+    { id: "w1", title: "Approve deposit refund grace period", project: harbor, minutesAgo: 10 },
   ]
   const runningRows = [
     { thread: "t1", title: "Deposit refund flow", harness: "Claude Code", where: "MacBook Air", minutes: 9 },
@@ -671,7 +675,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!signedIn || url.searchParams.get("person") !== "mara") return writeJson(req, res, 403, { error: "forbidden" })
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
-        const items = waitingRows.filter((row) => "ask_id" in row ? role === "Owner" || role === "Billing" : role !== "Billing")
+        const items = orgParam === joinedOrg.id ? [] : waitingRows.filter((row) =>
+          "ask_id" in row && !("project_id" in row) ? role === "Owner" || role === "Billing" : role !== "Billing")
         return writeJson(req, res, 200, { kind: "waiting", org: orgParam, person: "mara", ...listPage(url, items, options.workspaceApproval ? 1 : 50) })
       }
       if (path === "/api/v1/lists/running") {
@@ -1100,6 +1105,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     checkoutUrl,
     domainOrder: () => domainOrder,
     domainProject,
+    questionThread,
     deletionAsk,
     waitingWatches: () => waitingWatches,
     answerQuestion: () => { waitingRows = waitingRows.filter((row) => "ask_id" in row) },
@@ -2043,7 +2049,7 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 7 — Out and about: notification channels, approval policy, workspace approval link with HTTP 403 NeedsBrowser, and WebAuthn passkey ceremony (spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
+it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approval link with HTTP 403 NeedsBrowser, and WebAuthn passkey ceremony (spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
   const originalCreds = navigator.credentials
   Object.defineProperty(navigator, "credentials", {
     configurable: true,
@@ -2072,10 +2078,16 @@ it(`Journey 7 — Out and about: notification channels, approval policy, workspa
     assert.lengthOf(guest.srv.toolCalls.filter(({ tool }) => tool === "approvals_presentPasskey"), 1)
     await guest.close()
 
-    const page = await mountLoopback("/account/notifications", { checkoutOrg: org, workspaceApproval: true })
-    await page.shows("Paired channels")
-    await page.shows("Email")
+    const page = await mountLoopback("/account/notifications", { checkoutOrg: org, workspaceApproval: true, anotherWorkspace: true })
+    const organization = () => document.querySelector<HTMLSelectElement>("#prefs-org") ?? assert.fail("Missing organization selector")
+    await page.shows("Open inbox")
+    assert.include(page.text(), "can’t reply to approval requests by email, Telegram or push notification")
+    assert.notInclude(page.text(), "Paired channels")
+    assert.strictEqual(page.srv.waitingWatches(), 0)
+    assert.strictEqual(organization().value, page.srv.joinedOrg.id)
+    setSelect(organization(), org)
     await clickButton("Approvals")
+    await vi.waitFor(() => assert.strictEqual(organization().value, org))
     await page.shows("Production deploys")
     const threshold = () => document.querySelector<HTMLInputElement>("#prefs-spend") ?? assert.fail("missing threshold")
     setInput(threshold(), "3.755")
@@ -2101,11 +2113,24 @@ it(`Journey 7 — Out and about: notification channels, approval policy, workspa
     act(() => navigate("/tidewater"))
     await page.shows("Review spending cap increase")
     await page.shows("Approve deposit refund grace period")
+    const bothQuestions = () => vi.waitFor(() => {
+      for (const project of [reviewedProject, page.srv.domainProject]) {
+        assert.ok(document.querySelector(`a[href="/${org}/${project}/chat/${page.srv.questionThread}"]`))
+      }
+    })
+    await bothQuestions()
     await vi.waitFor(() => assert.strictEqual(page.srv.waitingWatches(), 1))
     page.srv.answerQuestion()
     act(() => { window.dispatchEvent(new Event("pageshow")) })
     await vi.waitFor(() => assert.notInclude(page.text(), "Approve deposit refund grace period"))
     assert.strictEqual(page.srv.waitingWatches(), 1)
+    act(() => navigate("/account/notifications"))
+    await page.shows("Open inbox")
+    setSelect(organization(), org)
+    await clickButton("Open inbox")
+    await page.shows("Review spending cap increase")
+    await bothQuestions()
+    assert.notInclude(page.text(), "Approve deposit refund grace period")
     clickLink("Review spending cap increase")
     await page.lands(`/approve/${pendingApproval}?org=${org}`)
     await page.shows("Spending cap increase")

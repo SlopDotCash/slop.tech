@@ -5,6 +5,7 @@ import type { ReactNode } from "react"
 import type { ProjectRow, WaitingFrame, WaitRow } from "../frames.vibe"
 import { useBuildNotice } from "./useBuildNotice.ts"
 import { Link } from "../Link.tsx"
+import { waitingKey } from "../lists.vibe"
 import { agoText } from "../money.ts"
 import { type Frame, runningOf, useFrame } from "./watches.ts"
 import { to, type Where } from "./where.ts"
@@ -66,7 +67,7 @@ function WaitingItem({ where, row }: { readonly where: Where; readonly row: Wait
   const destination = to.waiting(where.org, row)
   const here = row.project !== undefined && row.project === where.project?.id
   return (
-    <div className="flex flex-col gap-1.5 border-t border-border px-4 py-3.5 first:border-t-0">
+    <div className="flex flex-col gap-1.5 border-t border-border px-4 py-3.5 wrap-anywhere first:border-t-0">
       <span className="text-xs text-muted-foreground">{here || project === undefined ? "" : `${project.name} · `}{agoText(row.minutesAgo)}</span>
       {destination ? <Link to={destination} className="font-medium text-foreground">{row.title}</Link> : <strong className="font-medium">{row.title}</strong>}
     </div>
@@ -92,7 +93,7 @@ export function BellDrawer({ where, waiting, open, onOpenChange }: { readonly wh
           ? <Alert variant="destructive">{waiting.trouble === "broken" ? "What waits on you could not load. Reload to try again." : "What waits on you is not shown to you."}</Alert>
           : sorted.length === 0
             ? build?.checked || build?.error ? null : <p className="text-muted-foreground">Nothing waits on you</p>
-            : <div className="overflow-hidden rounded-lg border border-border bg-card">{sorted.map((row) => <WaitingItem key={row.id} where={where} row={row} />)}</div>}
+            : <div className="shrink-0 overflow-hidden rounded-lg border border-border bg-card">{sorted.map((row) => <WaitingItem key={waitingKey(row)} where={where} row={row} />)}</div>}
     </Drawer>
   )
 }

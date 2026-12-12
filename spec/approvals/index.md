@@ -20,6 +20,16 @@ Times are whole hours, and a pairing code's life is whole minutes. Why: [PRD, Me
 > email, and to answer with a reply, so that work does not wait until I am
 > back at my desk.
 
+Hosted Studio delivers questions through Waiting on you and handles
+approvals in a signed-in session. The external channels below describe
+the model and local walkthrough. Hosted delivery requires proof of
+control of each destination and a durable link to the individual member.
+Until both are verified, Studio accepts no channel pairing or external
+replies and sends no question or approval notices to those destinations.
+Sign-in email and in-app passkey prompts are independent of those channels.
+An in-app decision cannot claim to have arrived by email, Telegram or push.
+Switching between Notifications and Approvals keeps the selected workspace.
+
 ### A request is a question or an approval, and waits until it is settled
 
 It also knows the change an approval is for and its spend in cents, the

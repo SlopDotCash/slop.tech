@@ -2155,6 +2155,7 @@ it.live(`Journey 9: Approvals and channels — passkey step-up, Telegram and Ema
       try same((try env.apiTool("approvals_setSpendLimit", `session:${owner}`, { org, origin: "Session", cents: 500 })).status, 200)
 
       try same((try env.apiTool("approvals_requestApproval", `session:${owner}`, { org, project, change: "ProductionDeploy", cents: 0 })).status, 200)
+      try expectStatus(try env.apiTool("approvals_refuse", `session:${owner}`, { org, project, channel: "Email" }), 400, "a browser cannot impersonate a paired email reply")
       try env.apiPasskeyTool("approvals_presentPasskey", owner, { org, origin: "Session" })
       try same((try env.apiTool("approvals_approve", `session:${owner}`, { org, project, channel: "Session" })).status, 200)
 

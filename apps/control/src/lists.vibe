@@ -1,5 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"
 // spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"; spec/approvals/index.md, "An approval expires after 24 hours, and a question waits as long as it takes"
+// spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "A thread whose starter left waits for a builder to continue it on their own account"
 import { approvalExpiryHours, approvalPermission, parseAsk } from "@vc/approvals"
 import type { AreaModule, AskId, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, SqlDriver } from "@vc/kit"
 import { Clock, ids, suspensionActivity } from "@vc/kit"
@@ -81,7 +82,7 @@ export type ListProjectionUpdate =
       readonly updatedAt: number
       readonly data?: Record<string, unknown>
     }
-  | { readonly kind: "running"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly containerId: string; readonly updatedAt: number }
+  | { readonly kind: "running"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly containerId: string; readonly seq: number; readonly updatedAt: number }
   | {
       readonly kind: "waiting"
       readonly op: "upsert"
@@ -89,6 +90,7 @@ export type ListProjectionUpdate =
       readonly projectId: ProjectId
       readonly askId: string
       readonly askKind: string
+      readonly starter?: PersonId
       readonly requestedBy?: string
       readonly createdAt: number
       readonly expiresAt: number
@@ -96,7 +98,7 @@ export type ListProjectionUpdate =
       readonly updatedAt: number
       readonly data?: Record<string, unknown>
     }
-  | { readonly kind: "waiting"; readonly op: "delete"; readonly orgId: OrgId; readonly askId: string; readonly updatedAt: number }
+  | { readonly kind: "waiting"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly askId: string; readonly seq: number; readonly updatedAt: number }
   | {
       readonly kind: "waiting"
       readonly op: "approval"
@@ -288,6 +290,8 @@ function decodeRow(row: Record<string, unknown>): Record<string, unknown> {
 }
 
 const dayMs = 86_400_000
+const noNewerThread = "NOT EXISTS (SELECT 1 FROM lists_threads WHERE org_id = ? AND project_id = ? AND thread_id = ? AND seq > ?)"
+const questionPrefix = (projectId: string) => `${projectId}:`
 
 async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate) {
   const jsonOf = (data?: Record<string, unknown>) => JSON.stringify(data ?? {})
@@ -332,18 +336,24 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
   }
   if (update.kind === "running") {
     if (update.op === "delete") {
-      await db.prepare("DELETE FROM lists_running WHERE org_id = ? AND project_id = ? AND container_id = ?").bind(update.orgId, update.projectId, update.containerId).run()
+      await db.prepare("DELETE FROM lists_running WHERE org_id = ? AND project_id = ? AND container_id = ? AND seq <= ?").bind(update.orgId, update.projectId, update.containerId, update.seq).run()
       return
     }
     await db.prepare(
-      "INSERT INTO lists_running (org_id, project_id, container_id, status, started_at, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id, container_id) DO UPDATE SET status = excluded.status, started_at = excluded.started_at, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_running.seq",
-    ).bind(update.orgId, update.projectId, update.containerId, update.status, update.startedAt, update.seq, update.updatedAt, jsonOf(update.data)).run()
+      `INSERT INTO lists_running (org_id, project_id, container_id, status, started_at, seq, updated_at, data_json)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${noNewerThread}
+       ON CONFLICT (org_id, project_id, container_id) DO UPDATE SET status = excluded.status, started_at = excluded.started_at,
+         seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_running.seq`,
+    ).bind(update.orgId, update.projectId, update.containerId, update.status, update.startedAt, update.seq, update.updatedAt, jsonOf(update.data),
+      update.orgId, update.projectId, update.containerId, update.seq).run()
     return
   }
   if (update.kind === "waiting") {
     if (update.op === "delete") {
-      await db.prepare("DELETE FROM lists_waiting WHERE org_id = ? AND ask_id = ? AND project_id <> ''").bind(update.orgId, update.askId).run()
-      return
+      const row = await db.prepare(
+        "DELETE FROM lists_waiting WHERE org_id = ? AND project_id = ? AND ask_id IN (?, ?) AND seq <= ? RETURNING requested_by",
+      ).bind(update.orgId, update.projectId, questionPrefix(update.projectId) + update.askId, update.askId, update.seq).first()
+      return typeof row?.requested_by === "string" ? row.requested_by : undefined
     }
     if (update.op === "approval") {
       const expiresAt = update.pending ? update.updatedAt + approvalExpiryHours * 3_600_000 : 0
@@ -356,20 +366,26 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
       return
     }
     const { orgId, projectId, askId } = update
+    const scoped = questionPrefix(projectId) + askId
     const row = await db.prepare(
-      `INSERT INTO lists_waiting (org_id, project_id, ask_id, ask_kind, requested_by, created_at, expires_at, seq, updated_at, data_json)
-       VALUES (?, ?, ?, ?, COALESCE(
+      `WITH prior AS (
+         SELECT ask_id, requested_by FROM lists_waiting WHERE org_id = ? AND project_id = ? AND ask_id IN (?, ?)
+         ORDER BY ask_id = ? DESC LIMIT 1
+       )
+       INSERT INTO lists_waiting (org_id, project_id, ask_id, ask_kind, requested_by, created_at, expires_at, seq, updated_at, data_json)
+       SELECT ?, ?, COALESCE((SELECT ask_id FROM prior), ?), ?, COALESCE(?,
+         (SELECT requested_by FROM prior WHERE requested_by NOT IN ('', 'member')),
          (SELECT actor FROM lists_activity WHERE org_id = ? AND project_id = ?
            AND event_kind = 'chat_startThread' AND actor NOT IN ('', 'member')
            AND json_extract(data_json, '$.thread') = ? ORDER BY occurred_at LIMIT 1),
-         (SELECT requested_by FROM lists_waiting WHERE org_id = ? AND project_id = ? AND ask_id = ? AND requested_by NOT IN ('', 'member')),
-         ?, ''), ?, ?, ?, ?, ?)
-       ON CONFLICT (org_id, ask_id) DO UPDATE SET ask_kind = excluded.ask_kind, requested_by = excluded.requested_by,
+         ?, ''), ?, ?, ?, ?, ? WHERE ${noNewerThread}
+       ON CONFLICT (org_id, ask_id) DO UPDATE SET ask_id = ?, ask_kind = excluded.ask_kind, requested_by = excluded.requested_by,
          expires_at = excluded.expires_at, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
        WHERE lists_waiting.project_id = excluded.project_id AND excluded.seq >= lists_waiting.seq
        RETURNING requested_by`,
-    ).bind(orgId, projectId, askId, update.askKind, orgId, projectId, askId, orgId, projectId, askId, update.requestedBy ?? null,
-      update.createdAt, update.expiresAt, update.seq, update.updatedAt, jsonOf(update.data)).first()
+    ).bind(orgId, projectId, scoped, askId, scoped, orgId, projectId, scoped, update.askKind, update.starter ?? null,
+      orgId, projectId, askId, update.requestedBy ?? null, update.createdAt, update.expiresAt, update.seq, update.updatedAt,
+      jsonOf(update.data), orgId, projectId, askId, update.seq, scoped).first()
     return typeof row?.requested_by === "string" ? row.requested_by : undefined
   }
   if (update.kind === "sections") {
@@ -548,9 +564,14 @@ async function queryListRows(
          ORDER BY updated_at DESC, ask_id LIMIT ? OFFSET ?`,
       ).bind(orgId, projectId ?? null, projectId ?? null, personal, now,
         waiting.caps ? "SetCaps" : null, waiting.production ? "ApproveProduction" : null, limit, offset)
-    return (await stmt.all()).results.map((row) => row.project_id === ""
-      ? { ask_id: row.ask_id, org_id: row.org_id, created_at: row.created_at, data: decodeRow(row).data }
-      : decodeRow(row))
+    return (await stmt.all()).results.map((row) => {
+      const decoded = decodeRow(row)
+      if (row.project_id === "") return { ask_id: row.ask_id, org_id: row.org_id, created_at: row.created_at, data: decoded.data }
+      const prefix = questionPrefix(String(row.project_id))
+      return typeof row.ask_id === "string" && row.ask_id.startsWith(prefix)
+        ? { ...decoded, ask_id: row.ask_id.slice(prefix.length) }
+        : decoded
+    })
   }
   if (orgId === undefined) return []
   if (kind === "deleted") {
@@ -667,12 +688,14 @@ export interface ThreadListProjection {
   readonly actor?: string
   readonly eventKind?: string
   readonly summary?: string
+  readonly starter?: PersonId
   readonly requestedBy?: string
   readonly data?: Record<string, unknown>
 }
 
 export schema ProjectMeta { name: string; prompt?: string }
 schema ProjectTimer { deleted: number }
+schema ThreadMetadata { title?: string; starter?: string }
 
 export function withProjectTimer(store: SqlDriver, key: string, frame: Frame): Frame {
   if (frame.seq === 0 || parseProject(frame.state)?.phase !== "Deleted") return frame
@@ -851,7 +874,7 @@ export effect function projectAfterPump(lists: ListsStore, store: SqlDriver, ref
     const st = Effect.try(() => JSON.parse(mRow.state) as { readonly stage?: string; readonly need?: string; readonly mode?: string; readonly agents?: number }) catch () => undefined
     if (st === undefined || typeof st.stage !== "string") return
     const [metaRow] = store.rows<{ readonly body: string }>("select body from row where area = 'chat' and kind = 'meta' and id = ?", ref.thread)
-    const meta = metaRow === undefined ? undefined : (Effect.try(() => JSON.parse(metaRow.body) as { readonly title?: string }) catch () => undefined)
+    const meta = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ThreadMetadata))(metaRow?.body))
     const [bsRow] = store.rows<{ readonly body: string }>("select body from row where area = 'chat' and kind = 'build_state' and id = ?", ref.thread)
     const bs = bsRow === undefined ? undefined : (Effect.try(() => JSON.parse(bsRow.body) as { readonly phase?: string; readonly previewUrl?: string; readonly currentStep?: string }) catch () => undefined)
     Effect.tryPromise(() => projectThreadState(lists, {
@@ -859,6 +882,7 @@ export effect function projectAfterPump(lists: ListsStore, store: SqlDriver, ref
       projectId: ref.project,
       threadId: ref.thread,
       title: typeof meta?.title === "string" && meta.title.trim() !== "" ? meta.title : ref.thread,
+      starter: parsePersonId(meta?.starter ?? null),
       stage: st.stage ?? "Working",
       need: typeof st.need === "string" ? st.need : "NoNeed",
       mode: typeof st.mode === "string" ? st.mode : "Build",
@@ -922,6 +946,7 @@ export async function projectThreadState(store: ListsStore, input: ThreadListPro
       orgId: input.orgId,
       projectId: input.projectId,
       containerId: input.threadId,
+      seq: input.seq,
       updatedAt: input.updatedAt,
     })
   }
@@ -933,7 +958,8 @@ export async function projectThreadState(store: ListsStore, input: ThreadListPro
       projectId: input.projectId,
       askId: input.threadId,
       askKind: input.need || "Question",
-      requestedBy: input.requestedBy ?? input.actor,
+      starter: input.starter ?? (input.eventKind === "chat_continueThread" ? parsePersonId(input.actor ?? null) : undefined),
+      requestedBy: input.eventKind === undefined || input.eventKind === "chat_startThread" ? input.requestedBy ?? input.actor : undefined,
       createdAt: input.updatedAt,
       expiresAt: input.updatedAt + 24 * 60 * 60 * 1000,
       seq: input.seq,
@@ -951,7 +977,9 @@ export async function projectThreadState(store: ListsStore, input: ThreadListPro
       kind: "waiting",
       op: "delete",
       orgId: input.orgId,
+      projectId: input.projectId,
       askId: input.threadId,
+      seq: input.seq,
       updatedAt: input.updatedAt,
     })
   }
