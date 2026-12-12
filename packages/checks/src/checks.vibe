@@ -9,7 +9,7 @@ import {
   acceptIdentityStopChecks,
   acceptProjectsImportChecks,
   acceptProjectsStopChecks,
-  sourceRepairAllowed,
+  mayRepairSource,
   emitChecksFailSwarm,
   emitChecksBuildRevision,
   emitChecksFinalSwarm,
@@ -278,7 +278,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks) {
     diagnostic: issue ? issueGuidance[issue] : started
       ? stageGuidance[stage]
       : "The build machine could not complete the checks. Retry the build before changing the app.",
-    repairable: sourceRepairAllowed(stage, started, sourceFailure),
+    repairable: mayRepairSource(stage, started, sourceFailure),
   }
 }
 
