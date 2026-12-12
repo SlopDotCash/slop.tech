@@ -20,7 +20,8 @@ import {
   useToast,
 } from "@repo/ui"
 import { type IdemKey, ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
-import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from "react"
+import { Schema } from "effect"
+import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, useRef, useState } from "react"
 import { DocumentText } from "../../DocumentText.tsx"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
@@ -72,6 +73,7 @@ import {
   type Thread,
 } from "./chatFrames.ts"
 import { InspectionPanel, type InspectionTab } from "./InspectionPanel.tsx"
+import { ThreadComputer } from "./ThreadComputer.tsx"
 
 const threadBadgeVariant = (state: Thread["state"]) => {
   switch (state) {
@@ -194,6 +196,7 @@ function BuildProgressCard({
 interface ChatMessagesCardProps {
   readonly active: Thread
   readonly title: string
+  readonly options: ReactNode
   readonly messages: ReadonlyArray<ChatMessage>
   readonly steps: ReadonlyArray<BuildStep>
   readonly diffFiles: ReadonlyArray<DiffFile>
@@ -225,6 +228,7 @@ function GitHubReview({ repo }: { repo?: string }) {
 function ChatMessagesCard({
   active,
   title,
+  options,
   messages,
   steps,
   diffFiles,
@@ -266,12 +270,11 @@ function ChatMessagesCard({
           {active.mode ? <Badge variant="neutral">{active.mode === "plan" ? "Plan" : "Build"}</Badge> : null}
           {containerBadge ? <Badge variant={containerBadge.variant} dot>{containerBadge.label}</Badge> : null}
         </div>
-        {active.harness ? (
-          <span className="text-xs text-muted-foreground">
-            {active.harness}{active.where ? ` · ${active.where}` : ""}
-          </span>
-        ) : active.where ? (
-          <span className="text-xs text-muted-foreground">{active.where}</span>
+        {active.harness || active.where || options ? (
+          <div className="ml-auto flex min-w-0 items-center gap-2">
+            <span className="truncate text-xs text-muted-foreground">{[active.harness, active.where].filter(Boolean).join(" · ")}</span>
+            {options}
+          </div>
         ) : null}
       </div>
 
@@ -630,6 +633,16 @@ function ChatSidebar({
   )
 }
 
+const isCloudHandoff = Schema.is(Schema.Struct({
+  after: Schema.Struct({ driver: Schema.Literals(["Local", "Cloud"]), pending: Schema.Literals(["Nobody", "Cloud"]) }),
+}))
+
+function handoffMessage(value: unknown) {
+  if (!isCloudHandoff(value)) return undefined
+  if (value.after.pending === "Cloud") return "Cloud handoff queued"
+  return value.after.driver === "Cloud" ? "Continuing in the cloud" : undefined
+}
+
 interface ChatBannersProps {
   readonly where: Where
   readonly active: Thread
@@ -638,14 +651,13 @@ interface ChatBannersProps {
   readonly goal: { readonly id: string; readonly title: string; readonly done: number; readonly total: number; readonly running: boolean } | undefined
   readonly goalStopped: boolean
   readonly asleepDevice: string | undefined
-  readonly showHandoff: boolean
   readonly showConflict: boolean
   readonly canBuild: boolean
   readonly busy: boolean
   readonly onDismissThreadError: () => void
   readonly onContinueThread: () => void
   readonly onStopGoal: () => void
-  readonly onHandOff: () => void
+  readonly onHandOff: (confirmed: () => void) => void
   readonly onRebase: () => void
 }
 
@@ -657,7 +669,6 @@ function ChatBanners({
   goal,
   goalStopped,
   asleepDevice,
-  showHandoff,
   showConflict,
   canBuild,
   busy,
@@ -667,6 +678,7 @@ function ChatBanners({
   onHandOff,
   onRebase,
 }: ChatBannersProps) {
+  const [handedOff, setHandedOff] = useState(false)
   return (
     <>
       {threadError ? (
@@ -740,12 +752,12 @@ function ChatBanners({
         </Card>
       ) : null}
 
-      {showHandoff ? (
+      {asleepDevice && !handedOff ? (
         <Alert variant="info">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>{asleepDevice} went to sleep while working on this thread.</span>
             {canBuild ? (
-              <Button size="sm" disabled={busy} onClick={onHandOff}>
+              <Button size="sm" disabled={busy} onClick={() => onHandOff(() => setHandedOff(true))}>
                 Continue in the cloud
               </Button>
             ) : null}
@@ -915,7 +927,7 @@ function createChatActions(args: {
     navigate(url.pathname + url.search + url.hash, { replace: true })
   }
 
-  const runAction = async (tool: string, input: Record<string, unknown>, successMessage: string, after?: () => void) => {
+  const runAction = async (tool: string, input: Record<string, unknown>, successMessage: string | ((receipt: unknown) => string | undefined), after?: () => void) => {
     if ((tool === "chat_answer" || tool === "chat_steer") && draftFiles.attachments.length) {
       draftFiles.update({ attachError: "Send or remove your draft files first so they aren't submitted with this action." })
       return
@@ -930,9 +942,14 @@ function createChatActions(args: {
       toast({ title: failure ?? "Action is still unconfirmed", variant: "danger" })
       return
     }
+    const title = typeof successMessage === "string" ? successMessage : successMessage(outcome.value.value)
+    if (!title) {
+      toast({ title: "Action is still unconfirmed", variant: "danger" })
+      return
+    }
     if (["chat_answer", "chat_steer", "chat_rebase", "chat_mergeThread", "chat_mergeReady"].includes(tool)) followChanges(from)
     after?.()
-    toast({ title: successMessage, variant: "success" })
+    toast({ title, variant: "success" })
   }
 
   const handleModeChange = async (next: "plan" | "build") => {
@@ -1114,9 +1131,9 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
   const [autoMergeOverride, setAutoMergeOverride] = useState<{ readonly value: boolean; readonly syncedFrom: boolean | undefined } | undefined>(undefined)
   const [goalStopped, setGoalStopped] = useState(false)
-  const [handedOffIds, setHandedOffIds] = useState<ReadonlyArray<string>>([])
   const draftFiles = useChatDraft(where, projectId, active, canBuild, here.kept)
   const { scope, busy } = draftFiles
+  const thread = ids.parse("ThreadId", active.id)
 
   const serverAutoMerge = live?.autoMerge
   const autoMerge = autoMergeOverride && autoMergeOverride.syncedFrom === serverAutoMerge
@@ -1128,7 +1145,6 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const messages = reconcileMessages(active, here.kept.sentTurn, localMessages[scope] ?? [])
   const asleepDevice = active.asleepDevice ?? handoffLive?.asleepDevice
   const showConflict = active.conflict === true
-  const showHandoff = asleepDevice !== undefined && !handedOffIds.includes(active.id)
   const goalActive = live?.goal?.running === true && !goalStopped
   const sendAction = sendActionFor(active, mode, goalActive)
   const startNewThread = () => navigate(to.chat(where.org, projectId, ids.make("ThreadId")))
@@ -1262,6 +1278,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           </p>
         ) : null}
         <ChatBanners
+          key={scope + "/" + (asleepDevice ?? "")}
           where={where}
           active={active}
           threadError={draftFiles.dismissed ? undefined : here.kept.threadError}
@@ -1269,14 +1286,13 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           goal={live?.goal}
           goalStopped={goalStopped}
           asleepDevice={asleepDevice}
-          showHandoff={showHandoff}
           showConflict={showConflict}
           canBuild={canBuild}
           busy={busy}
           onDismissThreadError={() => draftFiles.update({ dismissed: true })}
           onContinueThread={() => void runAction("chat_continueThread", { thread: active.id }, "Continuing thread on your account")}
           onStopGoal={() => void runAction("swarm_stopGoal", { goal: live?.goal?.id }, "Swarm goal stopped", () => setGoalStopped(true))}
-          onHandOff={() => void runAction("handoff_handOff", { thread: active.id, target: "Cloud" }, "Continuing in the cloud", () => setHandedOffIds((prev) => [...prev, active.id]))}
+          onHandOff={(confirmed) => void runAction("handoff_handOff", { thread: active.id, target: "Cloud" }, handoffMessage, confirmed)}
           onRebase={() => void runAction("chat_rebase", { thread: active.id }, "Rebase started")}
         />
 
@@ -1290,6 +1306,10 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           <ChatMessagesCard
             active={active}
             title={activeTitle}
+            options={canBuild && !design && thread && active.state !== "unstarted" && ids.parse("OrgId", where.org) && ids.parse("ProjectId", projectId)
+              ? <ThreadComputer key={scope} where={where} target={{ org: where.org, project: projectId, thread }} title={activeTitle}
+                  canPair={projectLive?.phase === "Active" && !active.merged && !active.setAside} />
+              : null}
             messages={messages}
             steps={buildSteps}
             diffFiles={diffFiles}

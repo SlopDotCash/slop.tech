@@ -1878,14 +1878,40 @@ it.live(`Journey 5: Start local, continue in the cloud — device pair, 2-minute
       const rt = try env.stack.cells.at(threadRef)
 
       const cli = `agent:vibecloud-cli:mcp:${dev}`
-      try expectStatus(try env.apiTool("handoff_requestCode", cli, { org, project, thread, person: dev }), 200, "j5 requestCode")
-      try expectStatus(try env.apiTool("handoff_confirmCode", `session:${dev}`, { org, project, thread, person: dev }), 200, "j5 confirmCode")
+      const session = `session:${dev}`
+      const target = { org, project, thread }
+      const request = { ...target, code: "A1B2C3D4E5", name: "Builder laptop", proof: "a".repeat(64) }
+      try expectStatus(try env.apiTool("handoff_requestCode", cli, request), 409, "j5 missing thread")
+      try expectStatus(try env.apiTool("projects_create", session, { org, project, origin: "Named", name: "Pairing" }), 200, "j5 project")
+      try env.stack.cells.settle()
+      try expectStatus(try env.apiTool("chat_startThread", session, { ...target, mode: "Plan", prompt: "Plan the implementation" }), 200, "j5 thread")
+      try expectStatus(try env.apiTool("handoff_requestCode", cli, { ...request, person: dev }), 400, "j5 impersonation")
+      const pending = try env.apiTool("handoff_requestCode", cli, request)
+      try expectStatus(pending, 200, "j5 requestCode")
+      const { computerId } = try Schema.decodeUnknownEffect(Schema.Struct({ computerId: Schema.NonEmptyString }))(pending.json.value)
+      try expectStatus(try env.apiTool("handoff_confirmCode", session, { ...target, computerId, code: request.code }), 200, "j5 confirmCode")
+      const billing = ids.make("PersonId")
+      try env.seatMember(org, billing, "Billing")
+      try expectStatus(try env.apiTool("handoff_readHandoff", "session:" + billing, target), 403, "billing cannot read a paired thread")
       try expectStatus(try env.apiTool("handoff_signInVendor", `session:${dev}`, { org, project, thread, place: "Local" }), 200, "j5 signInVendor")
       try expectStatus(try env.apiTool("handoff_addCloudKey", `session:${dev}`, { org, project, thread }), 200, "j5 addCloudKey")
       try expectStatus(try env.apiTool("handoff_startDriving", `session:${dev}`, { org, project, thread, place: "Local" }), 200, "j5 startDriving")
 
-      const heavy = try env.apiTool("handoff_runHeavyCommand", cli, { org, project, thread, command: "echo cloud-ok" })
+      const boat = env.endpoints.boat
+      const headers = { authorization: "Bearer boat_twin_e2e_key" }
+      const created = try Effect.promise(() => sendHttp("POST", boat + "/sandboxes", { headers, body: {} }))
+      try same(created.status, 202)
+      const { sandbox: { id: sandboxId } } = try Schema.decodeUnknownEffect(Schema.Struct({
+        sandbox: Schema.Struct({ id: Schema.NonEmptyString }),
+      }))(created.json)
+      try Effect.promise(() => sendHttp("POST", boat + "/__twin/webhook", { body: { type: "sandbox.ready", sandboxId } }))
+      const heavy = try env.apiTool("handoff_runHeavyCommand", cli, { ...target, sandboxId, command: "printf cloud-ok > result.txt" })
       try expectStatus(heavy, 200, "j5 runHeavyCommand")
+      try env.stack.cells.settle()
+      const observed = try Effect.promise(() => sendHttp("POST", boat + "/sandboxes/" + sandboxId + "/commands", {
+        headers, body: { command: "cat result.txt" },
+      }))
+      try Schema.decodeUnknownEffect(Schema.Struct({ success: Schema.Literal(true), stdout: Schema.Literal("cloud-ok") }))(observed.json)
 
       try rt.command({ kind: "outside", type: "handoff.localTurn", id: "j5-start", body: { action: "startTurn" } })
       try rt.command({ kind: "outside", type: "handoff.localTurn", id: "j5-end", body: { action: "endTurn", edits: 3 } })

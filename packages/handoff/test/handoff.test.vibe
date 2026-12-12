@@ -4,7 +4,7 @@ import { inCells, sendHttp } from "@vc/harness"
 import { ids, type Acting, type CellRef, type IdemKey, type InstanceKey } from "@vc/kit"
 import { startTwins } from "@vc/twins"
 import { initial, instances } from "../gen/handoff.effect.vibe"
-import { clearHandoffTargets, configureHandoffTarget, handoff, handoffScopeKey } from "../src/index.ts"
+import { handoff, HandoffProvider, makeHandoffProviderLayer } from "../src/index.ts"
 import type { Work } from "../src/index.ts"
 import { cliActing, personActing } from "./acting.auth.vibe"
 import { driver } from "./drivers/handoff.ts"
@@ -23,8 +23,8 @@ effect function readState(world: Effect.Success<ReturnType<typeof inCells>>, cel
 
 it.live('Connect the agent I already use: device code pairing, 15m code expiry, 2m quiet detection, vendor cloud handoff, and boat heavy commands (spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser")', effect () => {
   provide twins {
-    clearHandoffTargets()
-    const world = try inCells([handoff], { secrets: { BOAT_API_KEY: "boat_twin_key" } })
+    const secrets = { BOAT_API_KEY: "boat_twin_key", HARNESS_API_KEY: "grok_twin_key" }
+    const world = try inCells([handoff], { secrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
@@ -45,32 +45,55 @@ it.live('Connect the agent I already use: device code pairing, 15m code expiry, 
       }),
     )
     assert.isTrue(sbRes.status === 201 || sbRes.status === 202)
-    const sandboxId = String((sbRes.json as Record<string, unknown>).id)
+    const { sandbox: { id: sandboxId } } = try Schema.decodeUnknownEffect(Schema.Struct({
+      sandbox: Schema.Struct({ id: Schema.NonEmptyString }),
+    }))(sbRes.json)
+    try tryPromise(() => sendHttp("POST", `${world.endpoints.boat}/__twin/webhook`, { body: { type: "sandbox.ready", sandboxId } }))
+    const destination = { vendor: "grok" as const, repository: "https://slop.tech/git/acme/recipe-box.git", branch: "feat/handoff" }
 
-    configureHandoffTarget(handoffScopeKey(org, project, thread), {
-      org,
-      project,
-      thread,
-      vendor: "grok",
-      repository: "https://slop.tech/git/acme/recipe-box.git",
-      branch: "feat/handoff",
-      sandboxId,
-      command: "echo heavy-check-ok",
-    })
-
-    try cliTx.tool("handoff_requestCode", { org, project, thread }, idem())
+    const target = { org, project, thread }
+    const terminal = { ...target, name: "Studio laptop", code: "pair:code", proof: "pair:installation" }
+    const request = try cliTx.tool("handoff_requestCode", terminal, idem())
+    const receipt = Schema.Struct({ value: Schema.Struct({ computerId: Schema.NonEmptyString }) })
+    const expired = (try Schema.decodeUnknownEffect(receipt)(request)).value
     assert.strictEqual((try readState(world, cell, owner)).access, "CodeShown")
 
     try world.advance(15 * 60_000 + 1000)
     assert.strictEqual((try readState(world, cell, owner)).access, "SignedOut")
 
-    try cliTx.tool("handoff_requestCode", { org, project, thread }, idem())
-    try ownerTx.tool("handoff_confirmCode", { org, project, thread, person }, idem())
+    const second = try cliTx.tool("handoff_requestCode", terminal, idem())
+    const { computerId } = (try Schema.decodeUnknownEffect(receipt)(second)).value
+    const confirm = { ...target, computerId, code: terminal.code }
+    assert.notStrictEqual(computerId, expired.computerId)
+    for (const input of [{ ...confirm, ...expired }, { ...confirm, code: "wrong" }]) {
+      const failed = try Effect.result(ownerTx.tool("handoff_confirmCode", input, idem()))
+      assert.isTrue(Result.isFailure(failed) || failed.success.kind === "refused")
+    }
+    const other = world.transport(personActing(org, ids.make("PersonId")))
+    const stranger = try Effect.result(other.tool("handoff_confirmCode", confirm, idem()))
+    assert.isTrue(Result.isFailure(stranger) || stranger.success.kind === "refused")
+    assert.strictEqual((try readState(world, cell, owner)).access, "CodeShown")
+    try ownerTx.tool("handoff_confirmCode", confirm, idem())
     assert.strictEqual((try readState(world, cell, owner)).access, "SignedIn")
 
     try ownerTx.tool("handoff_signInVendor", { org, project, thread, place: "Local" }, idem())
     try ownerTx.tool("handoff_startDriving", { org, project, thread, place: "Local" }, idem())
-    try cliTx.tool("handoff_runHeavyCommand", { org, project, thread }, idem())
+    const command = { ...target, sandboxId, command: "printf heavy-check-ok > result.txt" }
+    const operation = idem()
+    try cliTx.tool("handoff_runHeavyCommand", command, operation)
+    try cliTx.tool("handoff_runHeavyCommand", command, operation)
+    provide makeHandoffProviderLayer(secrets, world.endpoints) {
+      const provider = try HandoffProvider
+      const output = try provider.runContainerCommand({ sandboxId, command: "cat result.txt" }, idem())
+      assert.strictEqual(output.stdout, "heavy-check-ok")
+      const failed = try Effect.result(provider.runContainerCommand({ sandboxId, command: "exit 7" }, idem()))
+      assert.isTrue(Result.isFailure(failed))
+    }
+    provide makeHandoffProviderLayer({}, world.endpoints) {
+      const provider = try HandoffProvider
+      assert.isTrue(Result.isFailure(try Effect.result(provider.runContainerCommand(command, idem()))))
+      assert.isTrue(Result.isFailure(try Effect.result(provider.dispatchVendorCloud({ ...destination, prompt: "Continue" }, idem()))))
+    }
     assert.strictEqual((try readState(world, cell, owner)).machineRuns, 1)
 
     const rt = try world.at(cell)
@@ -82,7 +105,10 @@ it.live('Connect the agent I already use: device code pairing, 15m code expiry, 
     try world.advance(2 * 60_000 + 1000)
     assert.strictEqual((try readState(world, cell, owner)).machineAway, true)
 
-    try ownerTx.tool("handoff_handOff", { org, project, thread, target: "Cloud" }, idem())
+    const missing = try Effect.result(ownerTx.tool("handoff_handOff", { ...target, target: "Cloud" }, idem()))
+    assert.isTrue(Result.isFailure(missing) || missing.success.kind === "refused")
+    assert.strictEqual((try readState(world, cell, owner)).driver, "Local")
+    try ownerTx.tool("handoff_handOff", { ...target, target: "Cloud", ...destination }, idem())
     try world.settle()
     const handed = try readState(world, cell, owner)
     assert.strictEqual(handed.driver, "Cloud")
@@ -95,13 +121,29 @@ it.live('Connect the agent I already use: device code pairing, 15m code expiry, 
     assert.strictEqual(readVal.state.driver, "Cloud")
     assert.strictEqual(readVal.state.everPaired, true)
 
+    try ownerTx.tool("handoff_handOff", { ...target, target: "Local" }, idem())
+    try rt.command({ kind: "outside", type: "handoff.localTurn", body: { action: "startTurn" }, id: "next-turn" })
+    const queued = { ...destination, branch: "feat/resumed" }
+    try ownerTx.tool("handoff_handOff", { ...target, target: "Cloud", ...queued }, idem())
+    assert.strictEqual((try readState(world, cell, owner)).pending, "Cloud")
+    try world.crash(cell)
+    const resumed = try world.at(cell)
+    try resumed.command({ kind: "outside", type: "handoff.localTurn", body: { action: "endTurn", edits: 1 }, id: "next-end" })
+    try resumed.command({ kind: "outside", type: "handoff.turn", body: { action: "finishHandOff" }, id: "next-finish" })
+    try world.crash(cell)
+    try world.settle()
+    assert.strictEqual((try readState(world, cell, owner)).driver, "Cloud")
+
     const grokAgents = try tryPromise(() =>
       sendHttp("GET", `${world.endpoints.harness}/grok/v1/agents`, {
         headers: { authorization: "Bearer grok_twin_key" },
       }),
     )
     assert.strictEqual(grokAgents.status, 200)
-    assert.isAtLeast(((grokAgents.json as Record<string, unknown>).agents as unknown[]).length, 1)
+    const { agents } = try Schema.decodeUnknownEffect(Schema.Struct({
+      agents: Schema.Array(Schema.Struct({ source: Schema.Struct({ repository: Schema.String, ref: Schema.String }) })),
+    }))(grokAgents.json)
+    assert.deepStrictEqual(agents, [destination, queued].map(({ repository, branch }) => ({ source: { repository, ref: branch } })))
 
     try tryPromise(async () => {
       await driver.reset()

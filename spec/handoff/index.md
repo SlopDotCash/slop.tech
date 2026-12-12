@@ -86,6 +86,26 @@ The person confirms the code on a VibeCloud page, after signing in there;
 the page names the agent, the computer and the person. Confirming it pairs
 that computer with the person.
 
+In Studio, open the thread menu and choose Connect computer. Run
+`slop pair --org <org> --project <project> --thread <thread>` in the terminal.
+Refresh the dialog, check the computer name, account and thread, then enter
+the code from that terminal. Only a builder of this active project may
+request a code for an existing thread. Reading the thread's computer status
+also requires Build permission. Approval requires the same membership
+and a browser session for that person. The thread has one pairing, separate
+from its driver. Pairing reads no project files and moves no work.
+
+The thread cell keeps the computer ID, name, person, membership tenure, agent
+grant and digests of the code and installation secret private. The signed-in
+owner can inspect and remove this pairing. Only the same grant with the
+installation secret can poll it or release its own computer with
+`slop unpair`. The command signs that terminal out. Removing a computer
+in Studio clears its authority to act on the thread. A disconnected client or
+a later membership cannot use the pairing. Studio lets the person clear
+a disconnected pairing. Neither a public client name nor a computer ID
+proves possession of the computer. The CLI saves the installation secret
+only with its private session and omits it from command output.
+
 ```quint
 pure def canRequestCode(w: Work): bool = w.access == SignedOut
 pure def requestCode(w: Work): Work = { ...w, access: CodeShown }
@@ -222,9 +242,11 @@ pure def clearCloudLogin(w: Work, by: Actor): Work = removeVendorLogin(w, Cloud,
 
 ### The person forgets their own computer only when no turn runs on it, and its harness stops driving there
 
-Only the person forgets a computer they paired, and VibeCloud forgets it when
-their account goes; never while a turn runs on it. Forgetting the pairing is
-all VibeCloud does to the computer: its vendor logins stay on it, but here
+The person can forget their own computer. Losing the account, Build
+membership or connected agent revokes that computer's access. When a new
+computer requests the thread, VibeCloud checks the exact previous pairing
+and forgets a revoked computer before issuing the code. No removal runs
+during a local turn. Vendor logins stay on the computer, but here
 they end as when the person signs out, so its terminal is signed out and its
 harness drives nothing. A thread it drove waits with its branch, its
 uncommitted changes as of its last turn and its history until the person puts
@@ -510,6 +532,11 @@ my cloud box. While the project is paused only a vendor's own handoff goes
 Asked for while a turn runs, it waits for that turn to end
 ([below](#a-handoff-asked-for-while-a-turn-runs-goes-when-that-turn-ends-with-the-changes-it-sent)).
 
+A dispatch uses only the repository and branch saved on that thread.
+Keep the destination and command inputs with the job through restart.
+Without an explicit destination, credentials where required or an accepted
+provider response, report failure. Never assume a command ran.
+
 ```quint
 pure def vendorTakes(target: Driver, w: Work): bool =
   w.driver == Local and target == Cloud and w.vendorHandsOff
@@ -748,6 +775,11 @@ pure val eval_witness_sometimesBackOnMyMachine =
 
 ### Handoff declares its cross-area wires and external tools
 
+A CLI or agent with Build permission can request a pairing or release
+its own installation. Only a signed-in builder on the web can confirm the
+code. The person can forget a paired computer there. Both ways to unpair
+send the same removal event to identity and agents.
+
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
@@ -791,15 +823,15 @@ pure val acceptBillingPauseHandoff: W::Wire = {
 
 pure val toolReadHandoff: T::Tool = {
   name: "readHandoff", fullName: "handoff_readHandoff", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolRequestCode: T::Tool = {
   name: "requestCode", fullName: "handoff_requestCode", does: T::Sends("requestCode"),
-  as: Set("LocalHarness"), needs: "Nothing", surfaces: Set(T::Cli), stepUp: T::NoStepUp, machine: reflected
+  as: Set("LocalHarness"), needs: "Build", surfaces: Set(T::Cli, T::Agent), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolConfirmCode: T::Tool = {
   name: "confirmCode", fullName: "handoff_confirmCode", does: T::Sends("confirmCode"),
-  as: Set("Person"), needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolSignInVendor: T::Tool = {
   name: "signInVendor", fullName: "handoff_signInVendor", does: T::Sends("signInVendor"),
@@ -819,7 +851,11 @@ pure val toolRemoveVendorLogin: T::Tool = {
 }
 pure val toolForgetComputerHandoff: T::Tool = {
   name: "forgetComputer", fullName: "handoff_forgetComputer", does: T::Sends("forgetComputer"),
-  as: Set("Person"), needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+}
+pure val toolReleaseComputer: T::Tool = {
+  name: "releaseComputer", fullName: "handoff_releaseComputer", does: T::Sends("forgetComputer"),
+  as: Set("VibeCloud"), needs: "Build", surfaces: Set(T::Cli, T::Agent), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolHandOff: T::Tool = {
   name: "handOff", fullName: "handoff_handOff", does: T::Sends("handOff"),

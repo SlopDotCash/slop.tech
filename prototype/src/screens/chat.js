@@ -734,6 +734,7 @@
     const homeOnline = home && machineOf(s, home) && machineOf(s, home).online;
     const e = previewOf(s, t);
     const items = [
+      VC.may("build") && { label: "Connect computer", act: "thread-computer", data: { id: t.id } },
       t.state === "working" && cloud && { label: "Continue in the cloud", act: "handoff-ask", data: { id: t.id } },
       open(t) && a.where !== "local" && homeOnline && movable(t) && !VC.project().capPaused && { label: `Continue on ${home.device}`, act: "handoff-back", data: { id: t.id } },
       e && e.state === "ok" && VC.may("preview") && { label: "Open preview ↗", act: "open-preview", data: { url: e.url } },
@@ -1350,6 +1351,57 @@
     const next = m.choose;
     m.choose = null;
     build(s, next);
+  });
+
+  const pairable = (t) => open(t) || t.state === "review";
+  VC.on("thread-computer", (el) => {
+    Object.assign(VC.state.ui, { dialog: "thread-computer", dialogArg: el.dataset.id, removePair: null });
+  });
+  VC.dialog("thread-computer", {
+    title: "Connect computer",
+    render: (s) => {
+      const t = thread(s, s.ui.dialogArg);
+      if (!t || !VC.may("build")) return "";
+      const p = VC.project();
+      const paired = t.pairedBy === s.me.email;
+      const detaching = paired && s.ui.removePair === t.id;
+      const pending = pairable(t) && !paired && t.pendingPair === s.me.email;
+      const target = `slop pair --org ${s.org.slug} --project ${p.id} --thread ${t.id} --url https://slop.tech`;
+      return `<div class="stack loose">
+        <div class="stack tight"><strong>${esc(p.name)} / ${esc(t.title)}</strong><span class="small quiet">${esc(s.org.name)} · ${esc(s.me.email)}</span></div>
+        ${paired ? `<div class="row">${ui.icon("check")}<strong>Studio laptop</strong><span>Paired</span></div>`
+          : pending ? `<p>Studio laptop</p><span class="small quiet">Requested by Slop CLI (example)</span><span class="small quiet">Example terminal code <code>AE721-DB894</code></span><label class="field"><span>Pairing code</span><input class="input mono" id="thread-pair-code" placeholder="XXXXX-XXXXX" autocomplete="off"></label>`
+          : !pairable(t) ? "<p>Pair a computer on an open thread in an active project.</p>"
+          : t.pairedBy || t.pendingPair ? "<p>Another computer is paired or awaiting approval on this thread.</p>"
+          : `<p>Example Slop CLI command. Pairing shares no files.</p>${ui.cmd(target)}<span class="small quiet">In this prototype, Refresh opens a sample request.</span>`}
+        ${detaching ? "<p>Disconnect Studio laptop from this thread?</p>" : ""}
+        <div class="row end">${detaching ? ui.btn("Cancel", "thread-pair-cancel") : ui.btn("Refresh", "thread-pair-refresh")}
+          ${paired ? ui.btn(detaching ? "Confirm disconnect" : "Disconnect computer", "thread-pair-remove", { kind: detaching ? "destructive" : "ghost" }) : pending ? ui.btn("Approve pairing", "thread-pair-approve", { kind: "primary" }) : ""}</div>
+      </div>`;
+    },
+  });
+  VC.on("thread-pair-refresh", () => {
+    const s = VC.state;
+    const t = thread(s, s.ui.dialogArg);
+    if (t && VC.may("build") && pairable(t) && !t.pairedBy && !t.pendingPair) t.pendingPair = s.me.email;
+  });
+  VC.on("thread-pair-approve", () => {
+    const s = VC.state;
+    const t = thread(s, s.ui.dialogArg);
+    if (!t || !VC.may("build") || !pairable(t) || t.pendingPair !== s.me.email) return;
+    if (!/^AE721-?DB894$/i.test(document.getElementById("thread-pair-code").value.trim())) return VC.toast("Check the code in your terminal");
+    t.pairedBy = s.me.email;
+    delete t.pendingPair;
+  });
+  VC.on("thread-pair-cancel", () => { VC.state.ui.removePair = null; });
+  VC.on("thread-pair-remove", () => {
+    const s = VC.state;
+    const t = thread(s, s.ui.dialogArg);
+    if (!t || !VC.may("build") || t.pairedBy !== s.me.email) return;
+    if (s.ui.removePair !== t.id) { s.ui.removePair = t.id; return; }
+    delete t.pairedBy;
+    s.ui.removePair = null;
+    delete t.pendingPair;
   });
 
   /* Continuing in the cloud moves the branch, the uncommitted changes and a note; the login stays on the computer. */

@@ -659,6 +659,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         starterLeft: raw.starterLeft === true,
         merging: raw.merging === true,
         merged: raw.merged === true,
+        setAside: raw.setAside === true,
         messages,
         ...(draftAttachments !== undefined ? { draftAttachments } : {}),
         ...(buildState !== undefined ? { buildState } : {}),
