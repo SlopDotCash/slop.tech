@@ -1,7 +1,7 @@
 // spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"
-import { type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
+import { AppBundle, type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
 import { Schemas as BuildSchemas, toolCreate, toolDismiss, toolReadBuild, toolStop, toolUpdate } from "../gen/builds.effect.vibe"
-import { Schemas as HostingSchemas, toolGoBack, toolPublish, toolReadHosting, toolRepublish, toolStopPublishing } from "../gen/hosting.effect.vibe"
+import { Schemas as HostingSchemas, toolDownloadSource, toolRestoreRelease, toolGoBack, toolPublish, toolReadHosting, toolRepublish, toolStopPublishing } from "../gen/hosting.effect.vibe"
 import { Schemas as DomainSchemas, toolReadDomain } from "../gen/hosting__domains.effect.vibe"
 import { cardSaid, primaryOf } from "../gen/web.effect.vibe"
 import { read } from "./lists.vibe"
@@ -134,6 +134,15 @@ const sent = (fullName: string) => (org: OrgId, project: ProjectId) => Effect.as
 export const stopBuild = sent(toolStop.instance.fullName)
 export const dismissBuild = sent(toolDismiss.instance.fullName)
 export const publishApp = sent(toolPublish.instance.fullName)
-export const goBack = sent(toolGoBack.instance.fullName)
+export const goBack = (org: OrgId, project: ProjectId, version: number, expected: number) =>
+  Effect.asVoid(asked(toolGoBack.instance.fullName, { org, project, version, expected }))
+export const restoreRelease = (org: OrgId, project: ProjectId, version: number, expected: number) =>
+  Effect.asVoid(asked(toolRestoreRelease.instance.fullName, { org, project, version, expected }))
+const ExportedApp = Schema.Struct({
+  ...AppBundle.fields,
+  customerData: Schema.Struct({ status: Schema.Literal("not-provisioned"), hosting: Schema.Literal("static-assets") }),
+})
+export const sourceOf = (org: OrgId, project: ProjectId, version: number, archive: "source" | "project") =>
+  read(toolDownloadSource.instance.fullName, { org, project, version, archive }, ExportedApp)
 export const stopPublishing = sent(toolStopPublishing.instance.fullName)
 export const republish = sent(toolRepublish.instance.fullName)

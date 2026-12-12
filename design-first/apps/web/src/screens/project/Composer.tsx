@@ -144,9 +144,10 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, v
   const running = talk !== undefined && talk.busy && (talk.current.phase === "Reserving" || talk.current.phase === "Asked") ? talk.current : undefined
   const blocked = offer === "NoCallsLeft" || offer === "TooFewAtThisSize" || offer === "AccountClosed"
   const nothing = typed.trim() === "" && chipsWaiting.length === 0
+  const canSend = !nothing && offer === "SendIt" && asking === "NotAsking" && shown !== undefined && talk !== undefined
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (nothing || offer !== "SendIt" || shown === undefined || talk === undefined) return
+    if (!canSend) return
     await sent(place, sendMessage(place.org, place.project, size, chipsWaiting.map((c) => c.id)))
   }
   const stop = (turn: Turn) => void sent(place, stopSend(place.org, place.project, turn.id))
@@ -180,7 +181,7 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, v
           <span className="flex items-center gap-2">
             {running === undefined ? null : <Button type="button" variant="ghost" size="sm" onClick={() => stop(running)}><Icon name="close" />Stop</Button>}
             {blocked ? null : (
-              <Button type="submit" size="sm" loading={asking === "AskingMessage"} disabled={nothing || offer !== "SendIt" || asking !== "NotAsking" || talk === undefined}>
+              <Button type="submit" size="sm" loading={asking === "AskingMessage"} disabled={!canSend}>
                 <Icon name="arrow" />{weight === weightOf("Medium") ? "Send" : `Send · ${usesSaid(weight)}`}
               </Button>
             )}

@@ -130,6 +130,7 @@ function historyOf(d: TwinDesign) {
 export function designTool(tool: string, input: Readonly<Record<string, unknown>>, d: TwinDesign, pages: Pages, who: string, at: number, by: Design.Sender = "Person"): Done | undefined {
   const doc = d.state.doc
   const person = (event: Design.Event, detail: Omit<Detail, "at"> = {}) => stepped(d, pages, event, by, { who, at, ...detail })
+  if ((input.expected !== undefined && input.expected !== d.state.cursor) || (input.versions !== undefined && input.versions !== d.state.revisions.length)) return undefined
   switch (tool) {
     case "design_readDocument":
       return { value: viewOf(d), seq: 0 }
@@ -178,8 +179,12 @@ export function designTool(tool: string, input: Readonly<Record<string, unknown>
       return person({ type: "dismissComment", id: count(input.comment) })
     case "design_readHistory":
       return { value: historyOf(d), seq: 0 }
-    case "design_download":
-      return { value: { doc, next: d.state.nextId, pages: Object.fromEntries(doc.screens.map((s) => [s.page, pages[s.page] ?? ""] as const)), screens: doc.screens.map((s) => ({ id: s.id, name: s.name, html: htmlOf(pages, doc, s) })) }, seq: 0 }
+    case "design_download": {
+      const version = input.version === undefined ? d.state.cursor : count(input.version)
+      const doc = d.versions[version]?.doc
+      if (doc === undefined) return undefined
+      return { value: { version, doc, next: d.state.nextId, pages: Object.fromEntries(doc.screens.map((s) => [s.page, pages[s.page] ?? ""] as const)), screens: doc.screens.map((s) => ({ id: s.id, name: s.name, html: htmlOf(pages, doc, s) })) }, seq: 0 }
+    }
     case "design_readVersion": {
       const kept = d.versions[count(input.version)]
       if (kept === undefined) return undefined

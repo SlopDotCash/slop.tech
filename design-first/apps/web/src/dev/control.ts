@@ -60,7 +60,7 @@ const storageKey = "slop.control-twin"
 const restore = (storage: Storage | undefined): Kept => {
   const raw = storage?.getItem(storageKey)
   const parsed = raw ? parseJson(raw) : undefined
-  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, reports: [], builds: {}, hosting: {}, names: {}, calls: [], endings: [], domains: {}, suspended: {}, openings: [], reserved: [] }
+  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, reports: [], builds: {}, hosting: {}, bundles: {}, names: {}, calls: [], endings: [], domains: {}, suspended: {}, openings: [], reserved: [] }
   return isRecord(parsed) ? { ...fresh, ...(parsed as unknown as Partial<Kept>) } : fresh
 }
 
@@ -68,13 +68,13 @@ const added = (now: ReadonlyArray<{ readonly id: number }>, was: ReadonlyArray<{
 
 const appReads = ["builds_readBuild", "hosting_readHosting", "hosting_checkName", "hosting_readDomain"]
 
-const readTools = new Set([...reads, ...appReads, "billing_readAccount", "chat_readConversation", "review_readSharing"])
+const readTools = new Set([...reads, ...appReads, "hosting_downloadSource", "billing_readAccount", "chat_readConversation", "review_readSharing"])
 
 const ownerOnly = new Set(["projects_remove", "projects_restore", "review_choose", "review_invite", "review_uninvite"])
 
 const viewerMay = new Set([...reads, ...appReads, "chat_readConversation", "design_comment", "review_report"])
 
-const mayUse = (tool: string, role: Role) => (role === "Owner" ? tool !== "review_report" : role === "Editor" ? !ownerOnly.has(tool) : viewerMay.has(tool) && tool !== "design_download")
+const mayUse = (tool: string, role: Role) => (role === "Owner" ? tool !== "review_report" : role === "Editor" ? !ownerOnly.has(tool) : viewerMay.has(tool) && !["design_download", "design_readHistory", "design_readVersion"].includes(tool))
 
 function makeWatchers() {
   const watchers = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>()

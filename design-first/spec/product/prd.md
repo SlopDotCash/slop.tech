@@ -68,8 +68,6 @@ Lovable or Bolt. Neither gets them to a finished app they understand.
 - **A drawing tool.** There are no vector tools, layers or style panels. A
   person changes the design by saying what they want, by commenting on a
   part, or by retyping its text.
-- **Apps for the phone and desktop stores.** The app a project builds is a web
-  app that works on every screen size.
 - **A general host.** slop.tech hosts the apps it builds and nothing else.
 - **Charging for people.** No seats, no charge per member, no limit on viewers
   or team members, and no feature whose purpose is to make someone upgrade a
@@ -418,7 +416,9 @@ route, `#project/history`.
    screen". A send's version reads as its reply's first sentence, with "and
    N more changes" when it made more.
 8. Any version can be looked at and restored. A restore is a new version, so
-   it loses nothing and Undo takes it back.
+   it loses nothing and Undo takes it back. A person can open its story
+   steps and save that design and its stories without restoring them. Undo,
+   Redo and Restore refuse a stale version if another editor got there first.
 9. Versions are kept for the life of the project on every plan.
 10. Undoing and then redoing a version returns exactly the design and stories
     that were there before.
@@ -475,7 +475,14 @@ Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
     their teams. A new project is private wherever it is made.
 19. The project's menu offers "Download a copy" of the design and the stories
     to the owner and to anyone who can edit; Settings downloads every project
-    the person owns.
+    the person owns. Once a build exists, this menu and Export project in
+    App also offer a ZIP of the source for the preview or a chosen published
+    version. Only the owner can download the full project ZIP. It adds the
+    current design, stories, rendered screens and built website. Its manifest
+    identifies the design revision, app version and Git commit separately.
+    The static hosting provider provisions no customer database. The manifest
+    records that explicitly. External services, data saved in browsers,
+    account credentials and environment files stay out of the archive.
 20. A link, a preview address and a published app each carry a way to report
     it to staff. A visitor of a published app sees a slim bar naming the app,
     its maker and its address, with "Report this page" at the foot, and
@@ -641,7 +648,9 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
    app shows whenever the design is ahead of the app.
 6. "Go back to the previous version" makes the last published version live
    again in one press. It changes the app, not what the app's users have
-   saved, and says so.
+   saved, and says so. Published versions lets an editor restore any
+   retained release and move forward again. It checks that the live version
+   is still the one shown before switching.
 7. An app's name is unique across slop.tech. A name that is taken, reserved
    or imitates a known brand, digits for letters included ("paypa1",
    "g00gle"), is refused with the reason and a suggestion that is itself
@@ -650,6 +659,9 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
    made, that the old address will stop working.
 9. A built app has storage, and sign-in for its own users, without the person
    choosing or setting up either. No database or hosting choice is shown.
+   The current static hosting provider does not yet provision this storage
+   or sign-in. Downloading the site cannot recover data the browser or an
+   external service stores.
 10. Domain offers two ways: connect a domain the person owns, or search for
     one and buy it.
 11. Connecting shows the one record to add at the person's domain company and
@@ -682,6 +694,27 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
 20. A published app staff took down shows the takedown as its one status: its
     domain reads "Paused while the app is taken down" and "Go back to the
     previous version" is not offered.
+
+### Publish to stores
+
+Open **App → Publish to stores** as the project owner. Choose a platform and
+application ID. Build from the current checked preview. If it has changed,
+refresh before approving. A failed build may be retried. Open the test
+device or download a desktop installer, then review the app ID, build,
+source commit, destination and package checksum. Approve each submission
+separately. Returning to the project recovers past builds and receipts.
+
+| Platform | Test route | Public destination |
+|---|---|---|
+| iOS | Simulator, then external TestFlight | App Store |
+| Android | Emulator, then Play closed testing | Google Play |
+| macOS | Mac VM or DMG | Mac App Store |
+| Windows | Windows VM or MSI | Microsoft Store |
+| Linux | Linux VM, AppImage or Snap candidate | Snap Store stable |
+
+The web Publish button still publishes only the website. Restore and
+rebuild a design to ship a correction to installed apps. A website rollback
+leaves installed versions alone.
 
 ### Identity
 
@@ -724,7 +757,7 @@ story), `checks` (a rule's state), `web` (new; the gate). Prototype:
 5. Before a project's first build a story says "No rules yet. They are
    written when the app is created."
 6. With it on, the App tab shows technical detail of each build stage and
-   offers "Download app code".
+   offers a shortcut to “Download app code” in the project export dialog.
 7. Rules and models are written by a build's planning stage and by checks,
    never by a person. Advanced mode shows them and edits nothing.
 8. With it off, none of this is reachable: not from a menu, and not from an
@@ -839,7 +872,7 @@ which parts are new.
 | Build machines | Sandboxes from Boat, driven by the daemon in `apps/box`; warm spares from `containers` | Exists; egress narrows to the gateway proxy and package sources |
 | Build cache | The cache-gateway Worker over R2 (`cache`) | Exists, unchanged, unseen |
 | The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Exists; nothing writes route records yet, and dispatch has no check of who may see a preview |
-| An app's storage and its users' sign-in | SQLite Durable Objects belonging to the app | Storage exists; Postgres and long-running services on Railway are removed |
+| An app's storage and its users' sign-in | SQLite Durable Objects belonging to the app | The current static asset worker has no app storage binding. Postgres and long-running services on Railway are removed |
 | Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Partly there (connect only) |
 | Bought domains | A registrar reseller's API, behind one interface | New |
 | Sign-in | Better Auth on Workers | Exists; device codes and agent sign-in are removed |
@@ -910,10 +943,9 @@ models and technical build detail; it does not bring any of this back.
 | The user CLI and the connector | Nothing is installed; everything is in the browser. |
 | Start local, continue in the cloud; paired computers | There is no local. |
 | Threads, merges, rebases and "what is running" | A person sends a message and sees a change. Builds merge and repair by themselves. |
-| The GitHub mirror, clone and repository export | The audience has no use for a repository. The app code is a download in Advanced mode. |
+| The GitHub mirror, clone and repository export | Export gives the person a portable source ZIP. Advanced mode includes a shortcut to it. |
 | Deal keys | Plans are four flat prices. A promotion, if wanted, is a Stripe code. |
 | Telegram and passkey approvals; the publish approval gate | One person owns a project; nobody is there to be the second approver. Publish is one press with a way back. |
-| Phone-store and desktop builds; device sessions | The product builds web apps. Store accounts and signing are a programmer's errand. |
 | Secrets and machines settings | A built app gets what it needs without the person naming it. |
 | A preview per thread | A project has one preview and one published app. |
 | Wallet, top-ups, caps and provider-plus-markup lines | A person cannot predict them. A plan is a price and a number of calls. |
@@ -988,7 +1020,7 @@ Not settled by the owner; chosen so the requirements are complete.
 | Is there a limit on a published app's traffic? | None shown; a fair-use ceiling watched by staff. |
 | Do the plans have names? | Their prices. |
 | Is there a direct-provider fallback when the gateway has no trusted provider for a model? | Not at launch. |
-| Are apps for the phone stores gone for good, or for now? | Out of this document; not promised. |
+| Who can release an app to a store? | The owner confirms a checked package under their publisher account in App → Publish to stores. |
 
 ### Unverified about the model gateway
 
@@ -1074,3 +1106,123 @@ Targets, to be confirmed against the first measured weeks.
 - Charges for something the person did not press a priced button for: none.
 - Margin on each paid plan after model, hosting and card costs: above 30%,
   once costs are measured.
+
+## Native packaging and release operations
+
+Use a dedicated runner per OS. Each runner accepts only the configured
+organization, project, application ID and target. Before enrollment, test
+the publisher's own shell with its normal signing tools. Keep the shell
+outside the repository and the results directory. Only checked client
+assets go into its fresh `dist` directory. An exported project cannot
+choose a build command or supply its own signing shell.
+
+1. Prepare a private JSON file with `origin` (the runner's HTTPS origin),
+   an absolute, private `directory` for SQLite and artifacts, and a
+   `profiles` array. Each entry needs `org`, `project`, `appId`, `target`,
+   `template` (absolute shell directory), and a `device` to open previews.
+   The `signing` map holds per-profile credentials and tool settings.
+   Protect the file with the runner account's permissions and keep it out
+   of source control. See [Preview device setup](#preview-device-setup).
+2. Inspect the profile mapping with `pnpm cli native --config host.json --json`.
+   Use `--verify` to list missing shell files, programs and device settings
+   without building. A clean report still needs a signed installation test
+   and confirmation of store access.
+   Start with `pnpm cli native --config host.json --serve --port 8197`.
+   Use a private `RUNNERS_API_TOKEN` of at least 32 characters on both
+   sides. Put the loopback listener behind TLS. Route the authenticated
+   `/v1/` API only to Control and the trusted publisher integration.
+   Keep `/preview/` URLs private, short lived and out of access logs.
+3. Bind `RUNNERS_URL` in Control to a JSON object mapping `macos`,
+   `windows` and `linux` to those HTTPS origins. A single origin also works
+   for an installation with one host. Use one writer per results directory.
+   Store credentials, API tokens and build output never belong in the
+   checked client bundle.
+
+| Profile | Publisher setup and local tools | Files produced |
+|---|---|---|
+| `ios` on Mac | Installed Capacitor project using `dist`, Swift Package Manager, the App Xcode scheme, provisioning and `ExportOptions.plist`. Fastlane uses `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY`, plus `TESTFLIGHT_GROUP` and `RELEASE_NOTES` for external testers. | Simulator app ZIP and App Store IPA |
+| `android` on Linux | Installed Capacitor project, Android SDK, JDK, Gradle wrapper, signed release configuration, `bundletool` and Fastlane with `PLAY_SERVICE_ACCOUNT_JSON`. | Debug APK and signed release AAB |
+| `macos` on Mac | Tauri shell with Developer ID, notarization and stapling. Configure `src-tauri/tauri.store.conf.json` for App Store signing, `INSTALLER_IDENTITY` for productbuild and the App Store Connect credentials above. | DMG and Mac App Store PKG |
+| `windows` on Windows | Tauri with a signing command, Windows SDK SignTool and MakeAppx. Supply `store.map` with the product manifest and release files, set `product` to the Partner Center product ID and authenticate `msstore` on this host. | MSI and Microsoft Store MSIX |
+| `linux` on Linux | Tauri with AppImage dependencies, Snapcraft recipe for this app, `unsquashfs` and `SNAPCRAFT_STORE_CREDENTIALS`. Use the registered snap name for `appId`. | AppImage and Snap |
+
+Install desktop dependencies and the Tauri CLI on the runner. Configure
+the updater key for `cargo tauri signer sign` using `TAURI_PRIVATE_KEY` or
+`TAURI_PRIVATE_KEY_PATH` and `TAURI_PRIVATE_KEY_PASSWORD`. The shell reads
+`APP_ID`, `BUILD_NUMBER` and `APP_VERSION` for platform packaging. Check
+the application ID, version, entitlements, signing identity and installation
+on a clean test machine before enrolling a shell. Android verifies the
+release manifest and JAR signature. Signed desktop downloads also require
+a separate update signature. Keep the account's store listing, privacy
+disclosures, pricing, countries and review details current.
+
+### Release confirmation and recovery
+
+After publisher approval the runner verifies the stored bytes and records
+the attempt before contacting the store. A successful upload means
+**Submitted**. The publisher integration must reconcile the provider's
+response before reporting review, rejection or availability. An interrupted
+upload stays **Unconfirmed**. Look up its receipt in the job's submissions
+and compare it with the actual publisher account before making another
+attempt. Never infer acceptance from elapsed time.
+
+The trusted publisher integration posts a verified status to
+`/v1/release-status` with runner authentication and the original receipt ID.
+The JSON body contains `type` equal to `release.updated`, `job` with `id`
+and `clientReference`, and `release` with `id`, package `sha256`, `status`
+(`in_review`, `released` or `rejected`), and optional `reason` and HTTPS
+`url`. For a Snap candidate whose upload response was lost, supply the
+verified Snap Store `revision` as a decimal string. Promotion uses this
+exact revision. Once recorded, it cannot change.
+Use a distinct `RUNNERS_WEBHOOK_SECRET` of at least 32 characters.
+Set `x-runners-signature` to `t=<Unix seconds>,v1=<hex HMAC-SHA256>`
+over the timestamp, a dot and the exact JSON body. The timestamp must be
+within five minutes. The runner saves the state for polling and forwards
+the signed update to `RUNNERS_WEBHOOK_URL` if configured. Retry failed
+delivery with the same receipt. Terminal outcomes cannot be reversed.
+An operator can also use `pnpm cli native --config host.json --reconcile
+receipt.json --json` on the running host. Use the same JSON body and
+secrets. Compare the actual publisher record, build and destination before
+recording its state. This command authenticates and records that observation.
+It does not query the store or submit a package.
+
+A new approval after rejection needs a new request ID. To replace an app
+already installed, build a higher version from the restored source and
+repeat verification and review.
+
+## Preview device setup
+
+Use a dedicated packaging host and test accounts with no personal data.
+Give each native profile a `device` value from the table. Keep the VM images
+free of signing keys, host mounts and production access. Without a device,
+the package can still be downloaded. Preview links show a new image every
+second until the session ends or the ten-minute maximum expires. Keep the
+link private. Anyone holding it can see the test device until it expires.
+
+| Target | Example `device` | One-time setup |
+|---|---|---|
+| iOS | The simulator UDID | Install Xcode, its command-line tools and the iOS runtime. In Xcode create a simulator named `vc-preview-ios`, stop it and copy its UDID from `xcrun simctl list devices available`. Leave the template shut down. Each preview boots and deletes a clone. |
+| Android | `system-images;android-35;google_apis;x86_64` | Use a dedicated Linux host with KVM and `setpriv` from util-linux. Set `ANDROID_HOME` and add its `cmdline-tools/latest/bin`, `emulator` and `platform-tools` to `PATH`. Install the matching image with `sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"`. Leave ports 5554 and 5555 free. The runner uses [avdmanager](https://developer.android.com/tools/avdmanager) to create a fresh virtual device for each preview and deletes it on close. The APK must expose `.MainActivity`. |
+| macOS | `tart:vc-preview-mac` | On an Apple silicon Mac with macOS 14 or newer, install [Tart](https://tart.run/), create the `vc-preview-mac` guest from a macOS 14 or newer image, enable automatic login for a test user and install Tart Guest Agent. Grant the agent Screen Recording inside the guest. Leave this template stopped. The runner attaches the DMG read-only, opens its app and reads images from the disposable guest. |
+| Windows | `vbox:vc-preview-windows` | Create the VirtualBox guest below with Windows, PowerShell, Task Scheduler and WebView2. Its interactive test account must be able to register a task. Use an MSI with a single application executable. |
+| Linux | `vbox:vc-preview-linux` | Create the VirtualBox guest below with the matching CPU architecture, an X11 desktop on `:0`, `/home/preview/.Xauthority` and the WebKitGTK libraries required by the AppImage. |
+
+For Windows or Linux, install [VirtualBox 7.2](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/vboxmanage.html)
+and put `VBoxManage` on the runner's PATH. Create a VM named after the portion
+following `vbox:`. Install matching Guest Additions, create a local user named
+`preview` with automatic login and turn off shared folders, clipboard sharing
+and drag and drop. Shut the guest down. In the runner's private `directory`,
+write that user's password as a single line in `<VM name>.password`, readable
+only by the runner account. The runner clones the VM, launches it headlessly
+and deletes the clone on close.
+
+To use a dedicated desktop farm instead, set `device` to `adapter:vc-preview-ci`
+and put a trusted `preview` executable (`preview.exe` on Windows) in the profile's
+template. The runner passes `launch`, `capture` or `close` followed by the
+target OS, app ID, device name and verified package path. Have `capture` write
+only PNG bytes to standard output. Run the app exclusively on the named
+test device. Return a nonzero status if an operation fails.
+
+Check configuration with `pnpm cli native --config /absolute/path/to/host.json --json`.
+In the app, build the checked revision, open the device preview and end the
+session. Confirm the browser link expires and the disposable guest is gone.

@@ -5,7 +5,7 @@ import type { CellRef, Reply, Signal, WireInstance } from "@vc/kit"
 import { inCells } from "@vc/harness"
 import { startTwins } from "@vc/twins"
 import { acceptTurn, design, designKey } from "../src/index.ts"
-import type { DesignChange, DocumentView, HistoryEntry, ScreenView, TurnMessage, VersionView } from "../src/index.ts"
+import type { DesignChange, DocumentView, Download, HistoryEntry, ScreenView, TurnMessage, VersionView } from "../src/index.ts"
 import { memberOf, runOf, visitorOf } from "./session.auth.vibe"
 
 const storyChange = `spec/design/index.md, "Story: Change the design and its stories together"`
@@ -159,7 +159,13 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
     try same({ version: deleted.version, versions: deleted.versions, doc: outline(deleted) }, { version: 3, versions: 4, doc: afterDelete })
     try check(!(try screenOf("the screen without Buy")).html.includes("Buy"), "the page loses the deleted button")
 
-    const undone = try done<DocumentView>(try member.tool("design_undo", base, ids.make("IdemKey")), "undo the delete")
+    const stale = (act("design_undo", { expected: sent.version, versions: sent.versions }) |> Effect.map(%, () => "done")) catch (error) => error
+    try check(stale !== "done", "Undo cannot remove a change another editor made after the version shown")
+    const denied = (visitor.tool("design_download", { ...base, version: 2 }, ids.make("IdemKey")) |> Effect.map(%, () => "done")) catch (error) => error
+    try check(denied !== "done", "a shared viewer cannot export a historical design")
+    const copy = try done<Download>(try act("design_download", { version: 2 }), "download the design before deleting the button")
+    try same([copy.version, copy.doc, copy.screens[0]?.html, (try read("after download")).version], [2, sent.doc, (try done<VersionView>(try act("design_readVersion", { version: 2 }), "the second design")).screen?.html, 3])
+    const undone = try done<DocumentView>(try act("design_undo", { expected: deleted.version, versions: deleted.versions }), "undo the delete")
     try same({ version: undone.version, versions: undone.versions, doc: outline(undone), redo: undone.redo?.why }, { version: 2, versions: 4, doc: landed, redo: "Deleted" })
     const redone = try done<DocumentView>(try member.tool("design_redo", base, ids.make("IdemKey")), "redo the delete")
     try same({ version: redone.version, doc: outline(redone) }, { version: 3, doc: afterDelete })

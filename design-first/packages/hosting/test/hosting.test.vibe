@@ -1,7 +1,7 @@
 // spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { assert, it } from "@effect/vitest"
 import { dropBundle, ids, putBundle, runBundle, versionBundle } from "@vc/kit"
-import type { Acting, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
+import type { Acting, AppBundle, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
 import { inCells, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { appKey, appScripts, hosting, readRoute, routeKeys } from "../src/index.ts"
@@ -92,7 +92,7 @@ effect function passMain(cells: Cells, ref: CellRef, seq: number) {
   const { endpoints } = try Twins
   if (ref.kind !== "project") return
   const store = { bucket: `${endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache`, token: "", namespace: cells.namespace }
-  try Effect.tryPromise(() => putBundle(store, runBundle(ref, `main-${seq}`), { files: [{ path: "index.html", base64: btoa(`<h1>${ref.org} version ${seq}</h1>`) }] }))
+  try Effect.tryPromise(() => putBundle(store, runBundle(ref, `main-${seq}`), { commit: seq.toString(16).padStart(40, "0"), source: [{ path: "app.ts", base64: btoa(`${ref.org} source ${seq}`) }], files: [{ path: "index.html", base64: btoa(`<h1>${ref.org} version ${seq}</h1>`) }] }))
   const runtime = try cells.at(ref)
   try runtime.command({
     kind: "signal",
@@ -253,6 +253,28 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
 
       for (const seq of [3, 4, 5]) try passMain(cells, ref, seq)
       const keptBuilt = try builtKeys(cells, ref)
+      const source = try value<AppBundle>(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 1 })
+      try same(source.files, [])
+      const projectZip = { ...at, version: 1, archive: "project" }
+      try check(!(try call(cells, memberOf(org, "Editor"), "hosting_downloadSource", projectZip)).ok, "a project ZIP requires its owner")
+      const exported = try value<AppBundle & { readonly customerData: unknown }>(cells, owner, "hosting_downloadSource", projectZip)
+      try same([atob(exported.files[0]?.base64 ?? ""), exported.customerData], [`<h1>${org} version 1</h1>`, { status: "not-provisioned", hosting: "static-assets" }])
+      try same([source.commit, source.source], ["1".padStart(40, "0"), [{ path: "app.ts", base64: btoa(`${org} source 1`) }]])
+      const theirSource = try value<AppBundle>(cells, strangerOwner, "hosting_downloadSource", { org: stranger, project, version: 2 })
+      try same(atob(theirSource.source?.[0]?.base64 ?? ""), `${stranger} source 2`)
+      for (const denied of [memberOf(org, "Viewer"), strangerOwner, staff()]) {
+        try check(!(try call(cells, denied, "hosting_downloadSource", { ...at, version: 1 })).ok, "only builders of this project may export source")
+      }
+      try value(cells, owner, "hosting_republish", at)
+      try value(cells, owner, "hosting_publish", at)
+      const rollback = { ...at, version: 1, expected: 5 }
+      try check(!(try call(cells, memberOf(org, "Viewer"), "hosting_restoreRelease", rollback)).ok, "a viewer cannot restore releases")
+      try check(!(try call(cells, owner, "hosting_restoreRelease", { ...rollback, version: 4 })).ok, "an unpublished preview cannot be restored")
+      try value(cells, memberOf(org, "Editor"), "hosting_restoreRelease", rollback)
+      try check(!(try call(cells, owner, "hosting_restoreRelease", { ...rollback, version: 2 })).ok, "a stale restore cannot undo another editor's choice")
+      try same([try servedPage(endpoints, config, scripts.published), try servedPage(endpoints, config, scripts.preview)], [`<h1>${org} version 1</h1>`, `<h1>${org} version 5</h1>`])
+      try value(cells, owner, "hosting_restoreRelease", { ...at, version: 2, expected: 1 })
+      try same((try value<Read>(cells, owner, "hosting_readHosting", at)).app.released, [1, 2, 5])
       try Effect.tryPromise(() => dropBundle({ bucket: `${endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache`, token: "", namespace: cells.namespace }, versionBundle(ref, 5)))
       try value(cells, owner, "hosting_publish", at)
       try cells.settle()

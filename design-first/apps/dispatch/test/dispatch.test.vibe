@@ -254,6 +254,7 @@ const checkedApp: App = {
   live: 2,
   published: 1,
   previous: 0,
+  released: [1],
   online: true,
   audience: "Invited",
   epoch: 0,
@@ -383,7 +384,7 @@ it.live(`Open the preview: a preview for the people invited shows a private page
   const store = memoryRouteStore()
   const secret = try named(store, "secret", "prj_secret", checkedApp)
   const open = try named(store, "open", "prj_open", { ...checkedApp, audience: "Anyone" })
-  try named(store, "fresh", "prj_fresh", { ...checkedApp, preview: 0, published: 0, online: false })
+  try named(store, "fresh", "prj_fresh", { ...checkedApp, preview: 0, live: 0, published: 0, released: [], online: false })
   try named(store, "banned", "prj_banned", { ...checkedApp, audience: "Anyone", previewDown: "It copies a shop" })
   const dispatcher = makeEchoDispatcher()
   const env = envOf(store, dispatcher)

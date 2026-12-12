@@ -39,3 +39,11 @@ export const parseJson = (text: string): unknown => {
     return undefined
   }
 }
+
+export const installerFrom = async (response: Response, checksum: string) => {
+  const bytes = await response.arrayBuffer()
+  const digest = await crypto.subtle.digest("SHA-256", bytes)
+  const actual = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("")
+  if (actual !== checksum || bytes.byteLength !== Number(response.headers.get("x-installer-size"))) return undefined
+  return new Blob([bytes], { type: "application/octet-stream" })
+}

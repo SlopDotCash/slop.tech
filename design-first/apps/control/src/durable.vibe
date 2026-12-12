@@ -80,6 +80,8 @@ const controlSecretNames: ReadonlyArray<string> = [
   "TURNSTILE_SECRET",
   ...repoStoreSecrets,
   "PUSH_BODY_LIMIT",
+  "RUNNERS_API_TOKEN",
+  "RUNNERS_URL",
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
   "APPLE_CLIENT_ID",

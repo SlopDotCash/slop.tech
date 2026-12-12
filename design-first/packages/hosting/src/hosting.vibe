@@ -234,8 +234,15 @@ export function appOfName(raw: unknown, name: string): string | undefined {
   return Option.isSome(names) ? names.value.claims.find((claim) => claim.name === name)?.project : undefined
 }
 
+function withReleases(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || "released" in raw || !("previous" in raw) || !("published" in raw)) return raw
+  return { ...raw, released: [raw.previous, raw.published].filter((version) => typeof version === "number" && version > 0) }
+}
+
+const decodeApp = (raw: unknown) => Hosting.decodeState(withReleases(raw))
+
 export function previewOf(raw: unknown): { readonly answers: boolean; readonly anyone: boolean; readonly epoch: number } | undefined {
-  const app = Schema.decodeUnknownOption(Hosting.Schemas.App)(raw)
+  const app = Schema.decodeUnknownOption(Hosting.Schemas.App)(withReleases(raw))
   return Option.isSome(app) ? { answers: Hosting.previewAnswers(app.value), anyone: Hosting.mayOpenPreview(app.value, false), epoch: app.value.epoch } : undefined
 }
 
@@ -265,12 +272,14 @@ const hostingMachine: GenMachine<App, HostingEvent, HostingSender, App> = {
       |> Effect.map(%, (next) => next as App)
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent: Hosting.decodeEvent,
-  decodeState: Hosting.decodeState,
+  decodeState: decodeApp,
 }
 
-const appNow = stateOf("hosting", Hosting.decodeState, Hosting.initial, "")
+const appNow = stateOf("hosting", decodeApp, Hosting.initial, "")
 
 interface Passed { readonly run: string }
+
+const retained = (app: App) => [...new Set([app.preview, app.live, ...app.released])].filter((version) => version > 0)
 
 effect function runOfVersion(version: number) {
   const store = try CellStore
@@ -279,7 +288,7 @@ effect function runOfVersion(version: number) {
 }
 
 const hostingLens: Lens<App, App, Passed | undefined> = {
-  load: (key) => effect { return try stateOf("hosting", Hosting.decodeState, Hosting.initial, key) },
+  load: (key) => effect { return try stateOf("hosting", decodeApp, Hosting.initial, key) },
   write: (key, app, passed) => effect {
     const store = try CellStore
     store.run(
@@ -287,7 +296,7 @@ const hostingLens: Lens<App, App, Passed | undefined> = {
       key, JSON.stringify(app),
     )
     if (passed !== undefined) store.run("insert into row (area, kind, id, body) values ('hosting', 'version', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", String(app.preview), passed.run)
-    store.run("delete from row where area = 'hosting' and kind = 'version' and id not in (?, ?, ?, ?)", String(app.preview), String(app.live), String(app.published), String(app.previous))
+    store.run("delete from row where area = 'hosting' and kind = 'version' and id not in (select value from json_each(?))", JSON.stringify(retained(app).map(String)))
   },
 }
 
@@ -306,7 +315,7 @@ effect function builtVersion(app: AppAt, version: number) {
 effect function tidied(cell: CellRef) {
   if (cell.kind !== "project") return
   const app = try appNow
-  try (try HostingProvider).keepOnlyVersions(cell, [app.preview, app.live, app.published, app.previous].filter((version) => version > 0))
+  try (try HostingProvider).keepOnlyVersions(cell, retained(app))
 }
 
 effect function uploaded(cell: CellRef, part: keyof AppScripts, version: (app: App) => number) {
@@ -353,7 +362,7 @@ function recordingJobs<Proof, Ev extends { readonly type: string }>(
 }
 
 const hostingJobs = [
-  ...recordingJobs<App, HostingEvent>(["publish", "goBack", "stopPublishing", "republish"], (_app, cell) =>
+  ...recordingJobs<App, HostingEvent>(["publish", "goBack", "restoreRelease", "stopPublishing", "republish"], (_app, cell) =>
     cell.kind === "project" ? appKey(cell.org, cell.project) : undefined),
   {
     name: "hosting_preview",
@@ -368,7 +377,7 @@ const hostingJobs = [
   },
   {
     name: "hosting_publish",
-    when: (_accepted: App, event: HostingEvent) => event.type === "publish" || event.type === "goBack" || event.type === "republish",
+    when: (_accepted: App, event: HostingEvent) => event.type === "publish" || event.type === "goBack" || event.type === "restoreRelease" || event.type === "republish",
     perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
         try uploaded(cell, "published", (app) => app.published)
@@ -381,7 +390,7 @@ const hostingJobs = [
   {
     name: "hosting_route",
     when: (_accepted: App, event: HostingEvent) =>
-      event.type !== "passMainChecks" && event.type !== "goLive" && event.type !== "publish" && event.type !== "goBack" && event.type !== "republish" && event.type !== "forget",
+      event.type !== "passMainChecks" && event.type !== "goLive" && event.type !== "publish" && event.type !== "goBack" && event.type !== "restoreRelease" && event.type !== "republish" && event.type !== "forget",
     perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
         try routed(cell)
@@ -750,6 +759,9 @@ const domainsHost = host<Domain, DomainEvent, DomainSender, Domain, void, Hostin
 })
 
 schema ProjectInput { org: string; project: string }
+const VersionInput = Schema.Struct({ org: Schema.String, project: Schema.String, version: Schema.Int, archive: Schema.optionalKey(Schema.Literals(["source", "project"])) })
+schema PreviousInput { org: string; project: string; expected?: number; version?: number }
+schema ReleaseInput { org: string; project: string; version: number; expected: number }
 const PartInput = Schema.Struct({ org: Schema.String, project: Schema.String, part: Hosting.Schemas.Part })
 const TakeDownInput = Schema.Struct({ ...PartInput.fields, why: Reason })
 schema NameInput { org: string; project: string; name?: string }
@@ -866,11 +878,19 @@ function shownOffers(offers: ReadonlyArray<Offer>): ReadonlyArray<Offer> {
   return offers.filter((offer) => offer.available)
 }
 
+effect function projectBuilder(acting: Acting, org: string) {
+  const role = builderOf(acting)
+  if (acting.org !== org || acting.principal.kind !== "person" || role === undefined) throw { kind: "NotPermitted" as const, needs: "Build" }
+  return role
+}
+
 const hostingTools = bindTools(
   {
     readHosting: Hosting.toolReadHosting.instance,
     publish: Hosting.toolPublish.instance,
     goBack: Hosting.toolGoBack.instance,
+    restoreRelease: Hosting.toolRestoreRelease.instance,
+    downloadSource: Hosting.toolDownloadSource.instance,
     stopPublishing: Hosting.toolStopPublishing.instance,
     republish: Hosting.toolRepublish.instance,
     takeDown: Hosting.toolTakeDown.instance,
@@ -894,7 +914,9 @@ const hostingTools = bindTools(
   {
     readHosting: ProjectInput,
     publish: ProjectInput,
-    goBack: ProjectInput,
+    goBack: PreviousInput,
+    restoreRelease: ReleaseInput,
+    downloadSource: VersionInput,
     stopPublishing: ProjectInput,
     republish: ProjectInput,
     takeDown: TakeDownInput,
@@ -932,7 +954,39 @@ const hostingTools = bindTools(
         },
     },
     publish: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "publish" }, hostingSenderOf(acting)) },
-    goBack: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "goBack" }, hostingSenderOf(acting)) },
+    goBack: {
+      at: projectAt,
+      run: (acting, input, send) => effect {
+        const app = try appNow
+        if ((input.expected !== undefined && input.expected !== app.published) || (input.version !== undefined && input.version !== app.previous)) throw { kind: "Rejected" as const, event: "goBack" }
+        return try send("" as InstanceKey, { type: "goBack" }, hostingSenderOf(acting))
+      },
+    },
+    restoreRelease: {
+      at: projectAt,
+      run: (acting, input, send) => effect {
+        const by = try projectBuilder(acting, input.org)
+        return try send("" as InstanceKey, { type: "restoreRelease", version: input.version, expected: input.expected }, by)
+      },
+    },
+    downloadSource: {
+      at: projectAt,
+      run: (acting, input) => effect {
+        const app = try appNow
+        const by = try projectBuilder(acting, input.org)
+        if (input.archive === "project" && by !== "Owner") throw { kind: "NotPermitted" as const, needs: "Owner" }
+        if (!Hosting.mayExportVersion(app, input.version, by)) throw { kind: "Rejected" as const, event: "downloadSource" }
+        return input
+      },
+      outside: (decided) => effect {
+        const request = Schema.decodeUnknownEffect(VersionInput)(decided) catch effect (error) => { throw { kind: "NotAnInput" as const, issues: String(error) } }
+        const { secrets, endpoints } = try ProviderInputs
+        const provider = makeHostingProvider(secrets, endpoints)
+        const bundle = provider.builtApp(versionBundle(projectAt(request).cell, request.version)) catch () => undefined
+        if (bundle?.source === undefined || bundle.commit === undefined) throw { kind: "Rejected" as const, event: "downloadSource" }
+        return { ...bundle, files: request.archive === "project" ? bundle.files : [], customerData: { status: "not-provisioned", hosting: "static-assets" } }
+      },
+    },
     stopPublishing: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "stopPublishing" }, hostingSenderOf(acting)) },
     republish: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "republish" }, hostingSenderOf(acting)) },
     takeDown: {

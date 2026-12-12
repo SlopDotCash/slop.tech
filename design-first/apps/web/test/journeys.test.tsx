@@ -1,6 +1,7 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Undo, redo and restore"; spec/design/index.md, "Story: Comment on an element"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
+import { strFromU8, unzipSync } from "fflate"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, vi } from "vitest"
@@ -34,6 +35,18 @@ afterEach(async () => {
   window.localStorage.clear()
   assert.deepStrictEqual(errors, [])
 })
+
+const downloads = () => {
+  const saved: Array<Blob> = []
+  vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+    if (blob instanceof Blob) saved.push(blob)
+    return "blob:copy"
+  })
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    if (!this.download) HTMLElement.prototype.click.call(this)
+  })
+  return saved
+}
 
 const wait = { timeout: 4000 }
 
@@ -370,12 +383,7 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   twin.signInElsewhere("mara@example.com", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1")
   twin.staffRead("mara@example.com", "openSupportView", "per_staff")
   twin.published("mara@example.com", 60)
-  const saved: Array<Blob> = []
-  vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
-    if (blob instanceof Blob) saved.push(blob)
-    return "blob:copy"
-  })
-  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined)
+  const saved = downloads()
   const settings = open(twin, "/settings")
   await shows("slop.tech support looked at your account")
   await click("button", "Download")
@@ -766,6 +774,11 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   const older = await vi.waitFor(() => [...document.querySelectorAll<HTMLElement>('ol[aria-label="Versions, newest first"] button')].find((b) => b.textContent?.startsWith("Made the shop")) ?? assert.fail("no older version"), wait)
   act(() => older.click())
   await vi.waitFor(() => assert.include(document.querySelector('[aria-label="The version picked"]')?.textContent ?? "", "Join · 2 steps"), wait)
+  const saved = downloads()
+  await click("button", "Download design and stories")
+  await vi.waitFor(() => assert.lengthOf(saved, 1), wait)
+  const copy = JSON.parse(await (saved[0] ?? new Blob()).text()) as { readonly version: number; readonly doc: { readonly stories: ReadonlyArray<{ readonly title: string }> } }
+  assert.deepStrictEqual([copy.version, copy.doc.stories.map((story) => story.title)], [1, ["Join"]])
   await click("button", "Restore this version")
   await shows('Restored "made the shop"')
   await vi.waitFor(() => assert.deepStrictEqual(versions(), ['You restored "made the shop"', 'You deleted the story "Join"', "Made the shop", "Started the design"]), wait)
@@ -816,9 +829,14 @@ it('Run out of free calls and choose a plan (spec/web/index.md, "Story: Send fro
   const { twin, at } = await startShop("noor@example.com", ({ turn, design }) => changed(`Added the ${turn.text} screen`, design, { screens: [...design.screens, screenFor(turn.text)] }), (url) => left.push(url))
   await showsInCanvas("Plant shop")
   await shows("9 calls left")
+  const sendPage = async (label: string, page: string) => {
+    await type("#chat-input", page)
+    const button = await find<HTMLButtonElement>("button", label)
+    await vi.waitFor(() => assert.isFalse(button.disabled), wait)
+    act(() => button.click())
+  }
   for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
-    await type("#chat-input", `Page ${n}`)
-    await click("button", "Send")
+    await sendPage("Send", `Page ${n}`)
     await shows(`Added the Page ${n} screen`)
   }
   await shows("You have used your 10 free calls this month")
@@ -840,8 +858,7 @@ it('Run out of free calls and choose a plan (spec/web/index.md, "Story: Send fro
   assert.deepStrictEqual(sizes, [["Tiny", false], ["Small", false], ["Medium", false], ["Large", false]])
   const large = await vi.waitFor(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((item) => item.textContent?.startsWith("Large")) ?? assert.fail("no Large size"), wait)
   act(() => large.click())
-  await type("#chat-input", "Checkout")
-  await click("button", "Send · 3 calls")
+  await sendPage("Send · 3 calls", "Checkout")
   await shows("Added the Checkout screen")
   await shows("297 calls left")
   assert.deepStrictEqual(twin.tools().filter((tool) => !tool.startsWith("chat_")), ["projects_create", "billing_startCheckout"])
@@ -1066,6 +1083,27 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await click("button", "Go back to the previous version")
   await shows("Back to version 1")
   await hides("Go back to the previous version")
+  await click("button", "Published versions")
+  await click("button", "Restore version 2")
+  await shows("Restored app version 2")
+  await click("button", "Restore version 1")
+  await shows("Restored app version 1")
+  const saved = downloads()
+  await click("button", "Export project")
+  await click("button", "Download source ZIP")
+  await vi.waitFor(() => assert.lengthOf(saved, 1), wait)
+  const source = unzipSync(new Uint8Array(await (saved[0] ?? new Blob()).arrayBuffer()))
+  assert.include(strFromU8(source["source/index.html"] ?? new Uint8Array()), "Hello, plant lover")
+  assert.isUndefined(source["design.json"])
+  await click("button", "Download project ZIP")
+  await vi.waitFor(() => assert.lengthOf(saved, 2), wait)
+  const archive = unzipSync(new Uint8Array(await (saved[1] ?? new Blob()).arrayBuffer()))
+  const manifest = JSON.parse(strFromU8(archive["manifest.json"] ?? new Uint8Array())) as { readonly appVersion: number; readonly designRevision: number; readonly customerData: unknown }
+  assert.deepStrictEqual([manifest.appVersion, manifest.designRevision, manifest.customerData], [2, 2, { status: "not-provisioned", hosting: "static-assets" }])
+  assert.deepStrictEqual(archive["source/index.html"], source["source/index.html"])
+  assert.include(strFromU8(archive["site/index.html"] ?? new Uint8Array()), "Hello, plant lover")
+  assert.include(strFromU8(archive["stories.json"] ?? new Uint8Array()), "Join")
+  await click('[role="dialog"] button', "Close")
   await click('ol[aria-label="Your app"] button', "Stop publishing")
   await shows("Not published")
   await find('ol[aria-label="Your app"] button', "Publish")

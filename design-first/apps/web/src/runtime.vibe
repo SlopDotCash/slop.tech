@@ -6,6 +6,7 @@ import { awayLayer } from "./account.vibe"
 import { chatViews } from "./chat.vibe"
 import { designViews } from "./design.vibe"
 import { makeHttpLists } from "./lists.vibe"
+import { nativeTransport } from "./native.vibe"
 import { type HttpSessionOptions, makeHttpSession } from "./session.vibe"
 import { Transport } from "@vc/kit"
 import { linkVisited, supportHere } from "./location.ts"
@@ -58,6 +59,7 @@ export function appLayer(options: AppOptions) {
   const machine = Layer.provide(workspaceMachine, KeyValueStore.layerStorage(options.storage))
   return Layer.mergeAll(
     makeHttpSession(options),
+    nativeTransport(options),
     awayLayer(options.redirect),
     makeHttpLists({ ...options, supporting: sync(supportHere) }),
     designViews,

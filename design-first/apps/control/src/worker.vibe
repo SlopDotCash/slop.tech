@@ -8,6 +8,7 @@ import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSuppor
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
+import { nativeDelivery } from "./native.vibe"
 import { previewTicket } from "./preview.auth.vibe"
 import { ListsService, authorizeListRead, handleGetList, holdDeletion, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
 
@@ -375,6 +376,12 @@ effect function gitDirectPushedRoute(edge: Edge) {
 }
 
 export const routes: ReadonlyArray<Route> = [
+  { method: "POST", under: "api", path: /^\/v1\/native$/, answer: (edge) => effect {
+    const evidence = try signedIn(edge)
+    if (evidence?.kind !== "session") return unauthorized()
+    if (!edge.request.headers["content-type"]?.startsWith("application/json") || !edge.request.headers["idempotency-key"]) return json({ error: "Invalid native request" }, 400)
+    return try nativeDelivery(evidence, try body(edge), edge.request.headers["idempotency-key"])
+  } },
   { method: "GET", under: "api", path: /^\/v1\/health$/, answer: () => health() },
   { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
   { method: "POST", under: "api", path: /^\/v1\/tools\/([^/]+)$/, answer: (edge, matched) => runTool(edge, matched) },

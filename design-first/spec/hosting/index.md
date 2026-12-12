@@ -21,7 +21,7 @@ long-running service or a secret to set.
 
 ### An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down
 
-The app also knows the run whose checks made its newest preview, and the
+The app keeps a list of published versions. It also knows the run whose checks made its newest preview, and the
 newest version uploaded to answer at the preview address. What staff took
 down is kept as the reason they gave, and nothing while it is up.
 
@@ -40,13 +40,13 @@ type Sender = Owner | Editor | Viewer | Outsider | Staff | Review | Billing | Pr
 type Audience = Invited | Anyone
 type Part = ThePreview | ThePublished
 type App = {
-  preview: int, passed: str, live: int, published: int, previous: int, online: bool,
+  preview: int, passed: str, live: int, published: int, previous: int, released: List[int], online: bool,
   audience: Audience, epoch: int,
   paused: bool, previewDown: str, publishedDown: str, withdrawn: bool, gone: bool
 }
 
 pure val initial: App = {
-  preview: 0, passed: "", live: 0, published: 0, previous: 0, online: false,
+  preview: 0, passed: "", live: 0, published: 0, previous: 0, released: List(), online: false,
   audience: Invited, epoch: 0,
   paused: false, previewDown: "", publishedDown: "", withdrawn: false, gone: false
 }
@@ -179,6 +179,7 @@ pure def canPublish(a: App, by: Sender): bool =
   mayBuild(by) and a.preview > 0 and a.publishedDown == "" and a.previewDown == "" and (a.preview != a.published or not(a.online))
 pure def publish(a: App, by: Sender): App = {
   ...a, published: a.preview, online: true,
+  released: if (a.released.includes(a.preview)) a.released else a.released.append(a.preview),
   previous: if (a.published > 0 and a.published != a.preview) a.published else a.previous
 }
 ```
@@ -211,8 +212,8 @@ pure def alwaysOnlyCheckedVersionsArePublished(a: App): bool =
 ### Go back makes the version published before live again, in one press
 
 It changes the app, not what the app's users have saved: their data stays
-as it is. There is one version to go back to, so going back again needs a
-newer publish first. It is not offered for a published app staff took down.
+as it is. Go back is a one-step shortcut. The published versions list
+can also restore a different release, including the one just left. It is not offered for a published app staff took down.
 
 ```quint
 pure def mayGoBack(a: App): bool = a.previous > 0 and a.publishedDown == ""
@@ -222,6 +223,46 @@ pure def goBack(a: App, by: Sender): App = { ...a, published: a.previous, previo
 
 pure def stepGoingBackRestoresThePreviousVersion(before: App, via: str, after: App): bool =
   via == "goBack" implies (after.published == before.previous and after.online and after.previous == 0)
+```
+
+### A builder can restore any published release while the site is up and the version they saw is still current
+
+The site switches to that release's saved files. A restore leaves the design,
+stories, source, preview and customer data alone. A takedown still applies.
+A builder can export the checked source of a retained release or the
+uploaded preview. Only the owner can request the project archive with
+built files. The current static host provisions no customer database,
+which it reports to the owner. Exports never include data held in browsers
+or external services, platform credentials or signing keys. Purge deletes
+the saved files.
+
+```quint
+pure def availableVersion(a: App, version: int): bool =
+  not(a.withdrawn) and version > 0 and
+  (a.live == version or a.released.includes(version)) and
+  (a.previewDown == "" or version != a.preview) and
+  (a.publishedDown == "" or version != a.published)
+
+pure def mayExportVersion(a: App, version: int, by: Sender): bool =
+  mayBuild(by) and availableVersion(a, version)
+
+pure def canRestoreRelease(a: App, version: int, expected: int, by: Sender): bool =
+  mayBuild(by) and publishedAnswers(a) and a.published == expected and a.published != version and
+  a.released.includes(version) and version <= a.preview and availableVersion(a, version)
+
+pure def restoreRelease(a: App, version: int, expected: int, by: Sender): App =
+  { ...a, published: version, previous: if (version > a.published) a.published else 0 }
+
+pure val versionValues = Set(0, 1, 2, 3)
+pure val expectedValues = Set(0, 1, 2, 3)
+
+pure def stepOnlyPublishAddsARelease(before: App, via: str, after: App): bool =
+  if (via == "publish") after.released == (if (before.released.includes(before.preview)) before.released else before.released.append(before.preview))
+  else after.released == before.released
+
+pure def stepRestoreOnlySelectsARelease(before: App, via: str, after: App): bool =
+  via == "restoreRelease" implies (before.released.includes(after.published) and
+    after.preview == before.preview and after.live == before.live and publishedAnswers(after))
 ```
 
 ### Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back
@@ -256,7 +297,7 @@ version or whether it is online.
 ```quint
 pure def stepOnlyABuilderPublishes(before: App, via: str, after: App): bool =
   (after.published != before.published or after.online != before.online or after.previous != before.previous) implies
-    (via == "publish" or via == "goBack" or via == "stopPublishing" or via == "republish")
+    (via == "publish" or via == "goBack" or via == "restoreRelease" or via == "stopPublishing" or via == "republish")
 ```
 
 ### A version is published, a newer one replaces it, and the person goes back
@@ -458,6 +499,15 @@ pure val toolGoBack: T::Tool = {
   name: "goBack", fullName: "hosting_goBack", does: T::Sends("goBack"),
   as: Set("Owner", "Editor"), needs: "Build",
   surfaces: Set(T::Web), machine: reflected
+}
+pure val toolRestoreRelease: T::Tool = {
+  name: "restoreRelease", fullName: "hosting_restoreRelease", does: T::Sends("restoreRelease"),
+  as: Set("Owner", "Editor"), needs: "Build",
+  surfaces: Set(T::Web), machine: reflected
+}
+pure val toolDownloadSource: T::Tool = {
+  name: "downloadSource", fullName: "hosting_downloadSource", does: T::Reads,
+  as: Set(), needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolStopPublishing: T::Tool = {
   name: "stopPublishing", fullName: "hosting_stopPublishing", does: T::Sends("stopPublishing"),

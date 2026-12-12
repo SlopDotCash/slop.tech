@@ -538,7 +538,9 @@ Undo is the project's, shared by its editors: it takes back the version
 shown whoever made it, and Version history names who that was. Undo, Redo and
 Restore never call a model and never cost a call. Each is given the document
 kept for the version it brings back, and shows it only when its links have
-both ends and its ids came from the counter.
+both ends and its ids came from the counter. The workspace sends the
+revision and count it showed. If another editor has changed either since,
+the server refuses the stale action before moving the cursor.
 
 ### Undo shows the version the shown one was made from, and Redo brings back the one undone last
 
@@ -639,7 +641,9 @@ Reading the document shown and its screens needs only access to the
 project, and a comment needs Comment, which everyone who can see the
 project holds, a visitor with the link included; a visitor sees only visitors' comments and no one's account.
 Version history, an earlier version's screens and a download of the design
-need Build, as every change to the document does. A chat turn's change
+need Build, as every change to the document does. A download can name a
+specific revision. It includes that document and its rendered screens
+without moving the cursor. A chat turn's change
 comes from the chat as one change, or as the turn's refusal when that
 change was refused, and the design tells the chat the version it landed as.
 

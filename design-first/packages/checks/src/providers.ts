@@ -1,5 +1,24 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
+import { repoName, RepoRefused, type RepoAt, type RepoStore } from "@vc/kit";
+import { Schema } from "effect";
 import type { Stage, Trigger } from "../gen/checks.ts";
+
+const repositoryLog = Schema.Struct({
+  success: Schema.Literal(true),
+  result: Schema.Array(Schema.Struct({ sha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/)) })),
+});
+
+/** @throws {RepoRefused} */
+export async function branchCommit(store: RepoStore, repo: RepoAt, ref: string) {
+  const namespace = encodeURIComponent(store.namespace);
+  const project = encodeURIComponent(repoName(repo));
+  const path = `/client/v4/accounts/${encodeURIComponent(store.accountId)}/artifacts/namespaces/${namespace}/repos/${project}/log`;
+  const response = await fetch(store.apiUrl + path + "?" + new URLSearchParams({ ref, limit: "1" }).toString(), {
+    redirect: "error", headers: { authorization: `Bearer ${store.token}` },
+  });
+  if (!response.ok) throw new RepoRefused("Unable to resolve the checked revision", response.status === 429 || response.status >= 500);
+  return Schema.decodeUnknownSync(repositoryLog)(await response.json()).result[0]?.sha;
+}
 
 export interface ChecksProviderConfig {
   readonly r2Url: string;
@@ -99,14 +118,23 @@ const intoSite = [
   "fi",
 ].join("\n");
 
-const siteFiles = "find . -path ./.git -prune -o -path ./node_modules -prune -o -type f -print | LC_ALL=C sort";
+const siteFiles = [
+  "find . -name .git -prune -o -name node_modules -prune -o -type f",
+  ...[".env", ".env.*", ".npmrc", ".netrc", ".pypirc", ".git-credentials", "credentials.json", "*service-account*.json", "*.pem", "*.key", "*.p12", "*.p8", "*.pfx", "*.jks", "*.keystore", "*.mobileprovision", "id_rsa", "id_ed25519"].map((pattern) => `! -iname '${pattern}'`),
+  "-print | LC_ALL=C sort",
+].join(" ");
 
-export const listScript = [
-  intoSite,
-  `${siteFiles} | while IFS= read -r file; do`,
-  "  printf '%s\\t%s\\n' \"$(wc -c < \"$file\" | tr -d ' ')\" \"${file#./}\"",
-  "done",
-].join("\n");
+/** @throws {never} */
+export function listScript(source: boolean): string {
+  return [
+    source ? "cd app || exit 1" : intoSite,
+    `${siteFiles} | while IFS= read -r file; do`,
+    'case "$file" in ./*) ;; *) exit 4;; esac',
+    '[ -f "$file" ] && [ ! -L "$file" ] || exit 4',
+    "  printf '%s\\t%s\\n' \"$(wc -c < \"$file\" | tr -d ' ')\" \"${file#./}\"",
+    "done",
+  ].join("\n");
+}
 
 export interface SiteFile {
   readonly path: string;
@@ -123,7 +151,7 @@ export type Listed =
   | { readonly kind: "refused"; readonly why: string };
 
 function safePath(path: string): boolean {
-  return path !== "" && !path.startsWith("/") && !path.split("/").includes("..");
+  return !/[\\:\t\r\n]/.test(path) && path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
 /** @throws {never} */
@@ -160,10 +188,12 @@ export function batchesOf(files: ReadonlyArray<SiteFile>): ReadonlyArray<Batch> 
 }
 
 /** @throws {never} */
-export function packScript(batch: Batch): string {
+export function packScript(batch: Batch, source: boolean): string {
   return [
-    intoSite,
+    source ? "cd app || exit 1" : intoSite,
     `${siteFiles} | sed -n '${String(batch.from)},${String(batch.to)}p' | while IFS= read -r file; do`,
+    'case "$file" in ./*) ;; *) exit 4;; esac',
+    '[ -f "$file" ] && [ ! -L "$file" ] || exit 4',
     "  printf '%s\\t' \"${file#./}\"",
     "  base64 < \"$file\" | tr -d '\\n'",
     "  printf '\\n'",

@@ -14,6 +14,7 @@ import {
   type ChecksSummary,
 } from "../src/index.ts"
 import type { Run } from "../gen/checks.ts"
+import { branchCommit } from "../src/providers.ts"
 import { builderOf } from "./session.auth.vibe"
 import { driver } from "./drivers/checks.ts"
 
@@ -138,9 +139,15 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
       const proj2 = ids.make("ProjectId")
       const scope1 = `${org1}/${proj1}`
       const scope2 = `${org2}/${proj2}`
-      for (const scope of [scope1, scope2]) {
+      const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId: "0123456789abcdef0123456789abcdef", namespace: "vibecloud", token: "cf_twin_token" }
+      try makeRepo(repos, { org: org2, project: proj2 })
+      try pushBranch(repos, { org: org2, project: proj2 }, "main", { "index.html": "<h1>Kayaks</h1>" }, false)
+      const main = (project: ProjectId) => Effect.tryPromise(() => branchCommit(repos, { org: org2, project }, "refs/heads/main"))
+      const revision = try main(proj2)
+      if (!revision) return try Effect.die("No checkout for the merged branch")
+      for (const [scope, cacheKey] of [[scope1, "default"], [scope2, revision]] as const) {
         for (const stage of orderedStages) {
-          const stored = try Effect.tryPromise(() => storeStageCache(config, scope, "default", stage, "Push", "cached"))
+          const stored = try Effect.tryPromise(() => storeStageCache(config, scope, cacheKey, stage, "Push", "cached"))
           try check(stored, `seed cache ${stage}`)
         }
       }
@@ -173,9 +180,6 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
       try same(pushSummary.run.reusedUntrusted, true)
       try cellsPush.close()
 
-      const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId: "0123456789abcdef0123456789abcdef", namespace: "vibecloud", token: "cf_twin_token" }
-      try makeRepo(repos, { org: org2, project: proj2 })
-      try pushBranch(repos, { org: org2, project: proj2 }, "main", { "index.html": "<h1>Kayaks</h1>" }, false)
       const cellsMerge = try inCells([checks], {
         namespace,
         webhooks: false,
@@ -193,7 +197,7 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
         kind: "outside",
         type: "repo.pushed",
         id: "merge-main-1",
-        body: { id: "merge-main-1", org: org2, project: proj2, thread: "refs/heads/main", sha: "c".repeat(40), via: "edge" },
+        body: { id: "merge-main-1", org: org2, project: proj2, thread: "refs/heads/main", sha: revision, via: "edge" },
       })
       try cellsMerge.settle()
       const mergeSummary = try callReadChecks(cellsMerge, org2, proj2)
@@ -206,23 +210,27 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
       const built = try Effect.tryPromise(() => getBundle({ bucket: `${endpoints.r2.replace(/\/+$/, "")}/${bucket}`, token: "", namespace }, runBundle({ org: org2, project: proj2 }, "")))
       try same(built?.files.map((file) => [file.path, atob(file.base64)]), [["index.html", "<h1>Kayaks</h1>"]])
 
-      const trustedModel = try Effect.tryPromise(() => lookupStageCache(config, scope2, "default", "Model"))
-      const trustedProofs = try Effect.tryPromise(() => lookupStageCache(config, scope2, "default", "Proofs"))
+      const trustedModel = try Effect.tryPromise(() => lookupStageCache(config, scope2, revision, "Model"))
+      const trustedProofs = try Effect.tryPromise(() => lookupStageCache(config, scope2, revision, "Proofs"))
       try check(trustedModel.hit && trustedModel.trusted, "main run should promote Model cache to trusted")
       try check(trustedProofs.hit && trustedProofs.trusted, "main run should promote Proofs cache to trusted")
 
       const proj3 = ids.make("ProjectId")
       const ref3: CellRef = { kind: "project", org: org2, project: proj3 }
       const appRun = "build-1/main-0"
-      for (const stage of orderedStages.filter((each) => each !== "Preview")) {
-        try check(try Effect.tryPromise(() => storeStageCache(config, `${org2}/${proj3}`, appRun, stage, "Merge", "cached")), `seed trusted ${stage}`)
-      }
       try makeRepo(repos, { org: org2, project: proj3 })
       try pushBranch(repos, { org: org2, project: proj3 }, "main", {
-        "package.json": JSON.stringify({ name: "kayaks", private: true, scripts: { build: "mkdir -p site/out && cp index.html site/out/index.html" }, slop: { dist: "site/out" } }),
+        "package.json": JSON.stringify({ name: "kayaks", private: true, scripts: { build: 'test -z "$GIT_CONFIG_VALUE_0" && mkdir -p site/out && cp index.html site/out/index.html' }, slop: { dist: "site/out" } }),
         "pnpm-lock.yaml": "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n",
         "index.html": "<h1>Kayaks to go</h1>",
+        ".env.local": "API_KEY=never-export",
+        "test.p12": "never-export",
       }, false)
+      const checked = try main(proj3)
+      if (!checked) return try Effect.die("No checkout for the app")
+      for (const stage of orderedStages.filter((each) => each !== "Preview")) {
+        try check(try Effect.tryPromise(() => storeStageCache(config, `${org2}/${proj3}`, checked, stage, "Merge", "cached")), `seed trusted ${stage}`)
+      }
       const cellsApp = try inCells([checks], {
         namespace,
         webhooks: false,
@@ -235,25 +243,41 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
           ARTIFACTS_NAMESPACE: repos.namespace,
         },
       })
-      try (try cellsApp.at(ref3)).command({
+      const app = try cellsApp.at(ref3)
+      const startMain = (key: string, seq: number) => app.command({
         kind: "signal",
         signal: {
-          id: "sig-handin-app",
+          id: "sig-handin-app-" + seq,
           from: ref3,
           to: ref3,
-          key: appRun as InstanceKey,
-          body: { kind: "wire", wire: "swarmHandInChecks", msg: { runKey: appRun, trigger: "Merge" } },
-          cause: { cell: ref3, area: "swarm", key: "build-1" as InstanceKey, seq: 1 },
+          key: key as InstanceKey,
+          body: { kind: "wire", wire: "swarmHandInChecks", msg: { runKey: key, trigger: "Merge" } },
+          cause: { cell: ref3, area: "swarm", key: "build-1" as InstanceKey, seq },
         },
       })
+      try startMain(appRun, 1)
       try cellsApp.settle()
       const appSummary = try callReadChecks(cellsApp, org2, proj3, appRun)
-      try cellsApp.close()
-      const appBuilt = try Effect.tryPromise(() => getBundle({ bucket: `${endpoints.r2.replace(/\/+$/, "")}/${bucket}`, token: "", namespace }, runBundle({ org: org2, project: proj3 }, appRun)))
+      const bundleOf = (key: string) => Effect.tryPromise(() => getBundle({ bucket: `${endpoints.r2.replace(/\/+$/, "")}/${bucket}`, token: "", namespace }, runBundle({ org: org2, project: proj3 }, key)))
+      const appBuilt = try bundleOf(appRun)
+      try same(appBuilt?.commit, checked)
+      try same(appBuilt?.source?.map((file) => file.path), ["index.html", "package.json", "pnpm-lock.yaml"])
       try same(
         [appSummary.run.trigger, appSummary.run.result, appSummary.run.reused, appSummary.stages[9]?.status, appBuilt?.files.map((file) => [file.path, atob(file.base64)])],
         ["Merge", "Passed", 9, "passed", [["index.html", "<h1>Kayaks to go</h1>"]]],
       )
+      const moved = "build-1/main-1"
+      try startMain(moved, 2)
+      for (const stage of orderedStages) if (stage !== "Preview") try app.pump
+      try pushBranch(repos, ref3, "main", { "index.html": "<h1>Unchecked replacement</h1>" }, true)
+      try cellsApp.settle()
+      const changed = try callReadChecks(cellsApp, org2, proj3, moved)
+      try same([changed.run.result, changed.run.position, changed.run.reused, try bundleOf(moved)], ["Failed", 9, 9, undefined])
+      const replacement = try main(proj3)
+      if (!replacement) return try Effect.die("No checkout after the push")
+      const cache = try Effect.tryPromise(() => lookupStageCache(config, `${org2}/${proj3}`, replacement, "Proofs"))
+      try same(cache.hit, false)
+      try cellsApp.close()
     }
   },
 )

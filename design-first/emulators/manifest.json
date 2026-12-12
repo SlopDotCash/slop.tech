@@ -43,7 +43,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "1823d4852a59fa12acf80bfb08e4c6d501ecdc399b41756bdb4eb8518b5d8d80",
+      "contractHash": "aa9f4448f79c41ebfe78785ad99b572f0b2966fa0e6e5ae0e345e03115c556a2",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -155,6 +155,19 @@
       "status": "unverified",
       "contractHash": "5e241878ab3d7a2d7e727c0c7bbd0485d44f7ef79238cf5a864e73e77a7ae317",
       "notes": "Domain registrar emulator in the shape of the Name.com v4 API: availability and search with a yearly price, registration with a registrant contact whose phone is in the registry form +CC.NNNN, renewal (no idempotency key, as Name.com documents none), DNS records refusing a duplicate, unlock (refused in the 60 days after registration) and transfer codes, each domain's renewal price on its record and in availability, with controls to mark names taken, change purchase and renewal prices, make the registry refuse a name and transfer a domain out of the account (mounted at /registrar)."
+    },
+    {
+      "service": "runners",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "RUNNERS_API_BASE_URL",
+      "docsUrl": "https://github.com/lalalune/vibecloud/blob/slop-handoff/spec/product/prd.md#native-packaging-and-release-operations",
+      "files": [
+        "packages/twins/src/runners.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "21374fbf03ccd46863e4c21c3202ddd8f035056cf432242a92da758660c23311",
+      "notes": "Native packaging jobs, device sessions, release receipts and retained artifacts at /runners."
     }
   ],
   "ignoreHosts": [

@@ -1,0 +1,127 @@
+// spec/builds/index.md, "Story: Create the app"; spec/hosting/index.md, "Story: Publish and go back"
+import { NativeRequest, bundleStoreOf, getBundle, ids, nativeArtifact, nativeClient, nativeDestinations, ProviderInputs, versionBundle, type Evidence, type InstanceKey, type NativeJob } from "@vc/kit"
+import { Cells } from "./cells.vibe"
+import { acting, permits } from "./edge.auth.vibe"
+
+const live = Schema.Struct({
+  preview: Schema.Int, live: Schema.Int, previewDown: Schema.String, publishedDown: Schema.String,
+  withdrawn: Schema.Boolean, gone: Schema.Boolean, paused: Schema.Boolean,
+})
+schema Active { readonly phase: "Active" }
+const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff" }
+const fail = (error: string, status = 409) => HttpServerResponse.jsonUnsafe({ error }, { status, headers })
+const unavailable = () => fail("The signing host or checked preview is unavailable for this app.", 503)
+const stale = () => fail("Refresh the checked build before continuing.")
+const forbidden = () => fail("Only an active owner can use the current checked preview.", 403)
+
+export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "session" }>, raw: unknown, idem: string) {
+  const decoded = Schema.decodeUnknownOption(NativeRequest)(raw)
+  if (Option.isNone(decoded)) return fail("Choose a platform and valid application ID.", 400)
+  const input = decoded.value
+  const { target } = input
+  const org = ids.parse("OrgId", input.org)
+  const project = ids.parse("ProjectId", input.project)
+  if (!org || !project) return fail("Unknown project.", 400)
+  const cell = { kind: "project", org, project } as const
+  const cells = try Cells
+  const permitted = () => effect {
+    const owner = acting(evidence, cell, "write", "hosting") catch () => undefined
+    if (!owner || owner.role !== "Owner" || !permits(owner, "Build", "write")) return undefined
+    const space = try cells.read(cell, "projects", project as unknown as InstanceKey, owner)
+    if (!Schema.is(Active)(space?.state)) return undefined
+    const frame = try cells.read(cell, "hosting", "" as InstanceKey, owner)
+    const app = Schema.decodeUnknownOption(live)(frame?.state)
+    if (Option.isNone(app) || app.value.gone) return undefined
+    return !app.value.paused && !app.value.withdrawn && app.value.previewDown === "" && app.value.publishedDown === "" &&
+      app.value.preview === app.value.live ? app.value.live : 0
+  }
+  const current = try permitted()
+  const reading = input.action === "history" || input.action === "refresh" || input.action === "stop"
+  if (current === undefined || (!reading && input.version !== current)) return forbidden()
+  const dependencies = Option.getOrUndefined(try Effect.serviceOption(ProviderInputs))
+  if (!dependencies) return unavailable()
+  const { secrets, endpoints } = dependencies
+  const { host, device, tracks } = nativeDestinations[target]
+  const servers = secrets.RUNNERS_URL ?? ""
+  const map = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(servers)
+  const runners = Option.isSome(map) ? map.value[host] : servers
+  const token = secrets.RUNNERS_API_TOKEN
+  if (!token || !runners) return unavailable()
+  const client = Effect.try(() => nativeClient({ runners, devices: runners, token, namespace: secrets.TWIN_NAMESPACE })) catch () => undefined
+  if (!client) return unavailable()
+  const reference = (appId: string, version: number, ref: string) => JSON.stringify([org, project, target, appId, version, ref])
+  const belongs = (job: NativeJob) => job.org === org && job.project === project && job.target === target && job.platform === host &&
+    !job.unsigned && !job.secretReleased && job.clientReference === reference(job.appId, job.build, job.ref)
+  const visible = (job: NativeJob) => job.preview && job.build !== current ? { ...job, preview: { ...job.preview, streamUrl: "" } } : job
+  if (input.action === "history") {
+    const jobs = Effect.tryPromise(() => client.history(org, project, target)) catch () => undefined
+    if (!jobs || !(jobs.every(belongs))) return unavailable()
+    return HttpServerResponse.jsonUnsafe({ jobs: jobs.map(visible) }, { headers })
+  }
+  const { appId, version } = input
+  const releaseVersion = "1.0." + version
+  const start = (prior?: NativeJob) => effect {
+    const storage = bundleStoreOf(secrets, endpoints)
+    if (storage.kind !== "wired") return unavailable()
+    const bundle = Effect.tryPromise(() => getBundle(storage.store, versionBundle(cell, version))) catch () => undefined
+    const ref = bundle?.commit
+    if (!bundle || !ref || !/^[0-9a-f]{40}$/.test(ref)) return fail("Update the app to create a checked package.")
+    if ((prior && prior.ref !== ref) || (try permitted()) !== version) return stale()
+    const clientReference = reference(appId, version, ref)
+    const key = prior ? JSON.stringify([clientReference, prior.id]) : clientReference
+    const started = Effect.tryPromise(() => client.start({
+      org, project, target, platform: host, clientReference, files: bundle.files, ref, build: version, appId, version: releaseVersion, unsigned: false,
+    }, key)) catch () => undefined
+    return started && belongs(started) ? HttpServerResponse.jsonUnsafe({ job: started }, { headers }) : unavailable()
+  }
+  if (input.action === "build") return try start()
+  const job = Effect.tryPromise(() => client.job(input.jobId)) catch () => undefined
+  if (!job || !belongs(job) || job.appId !== appId || job.build !== version || job.ref !== input.ref) return stale()
+  if (input.action === "retry") return job.status === "cancelled" || job.status === "failed" ? try start(job) : stale()
+  if (input.action === "refresh") {
+    const receipts = Effect.tryPromise(() => client.receipts(job.id)) catch () => undefined
+    if (!receipts || !receipts.every((r) => tracks.some((item) => item === r.track))) return unavailable()
+    return HttpServerResponse.jsonUnsafe({ job: visible(job), receipts }, { headers })
+  }
+  if (input.action === "stop") {
+    if (job.preview && job.preview.id !== input.sessionId) return stale()
+    const ended = Effect.tryPromise(() => client.end(input.sessionId, job.id)) catch () => undefined
+    return ended ? HttpServerResponse.jsonUnsafe({ job: { ...job, preview: undefined } }, { headers }) : fail("Could not stop this preview. Check the build again.")
+  }
+  const file = nativeArtifact(job, input.action === "submit" ? "store" : "preview")
+  if (!file || file.sha256 !== input.checksum || (try permitted()) !== version) return stale()
+  if (input.action === "download" && device === "desktop") {
+    const bytes = Effect.tryPromise(() => client.artifact(job.id, file)) catch () => undefined
+    if (!bytes) return unavailable()
+    const stream = Stream.fromReadableStream({ evaluate: () => bytes, onError: (error) => error })
+    return HttpServerResponse.stream(stream, { contentType: "application/octet-stream", headers: {
+      "x-installer-size": String(file.size),
+      ...headers, "content-disposition": "attachment; filename=" + file.name,
+    } })
+  }
+  if (input.action === "preview") {
+    if (job.preview) return HttpServerResponse.jsonUnsafe({ job }, { headers })
+    const preview = Effect.tryPromise(() => client.open({
+      target, platform: device, clientReference: job.clientReference, jobId: job.id, artifactName: file.name,
+      artifactUrl: file.url, sha256: file.sha256, idleTimeoutSeconds: 600,
+    }, JSON.stringify([job.clientReference, idem]))) catch () => undefined
+    return preview ? HttpServerResponse.jsonUnsafe({ job: { ...job, preview } }, { headers }) : fail("This device is unavailable. Stop any other preview or try again later.")
+  }
+  if (input.action !== "submit" || !tracks.some((item) => item === input.track)) return fail("Select the matching store or test audience.")
+  const { track, rejected } = input
+  const key = [job.clientReference, track, file.sha256]
+  if (rejected) {
+    const history = Effect.tryPromise(() => client.receipts(job.id)) catch () => undefined
+    const previous = history?.find((item) => item.track === track)
+    if (!previous || previous.status !== "rejected" || previous.id !== rejected || (try permitted()) !== version) return stale()
+    key.push(rejected)
+  }
+  const receipt = Effect.tryPromise(() => client.release(job.id, {
+    clientReference: job.clientReference, name: file.name, sha256: file.sha256, track, appId, version: releaseVersion, signingSecrets: {},
+  }, JSON.stringify(key))) catch () => undefined
+  const receipts = Effect.tryPromise(() => client.receipts(job.id)) catch () => undefined
+  if (!receipts?.some((r) => r.track === track && (receipt ? r.id === receipt.id : r.status === "unconfirmed"))) {
+    return fail("Submission unconfirmed. Check build history and your publisher account before trying again.", 502)
+  }
+  return HttpServerResponse.jsonUnsafe({ job, receipts }, { headers })
+}

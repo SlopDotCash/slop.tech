@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"
 import { type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
-import { toolDownload } from "../gen/design.effect.vibe"
+import { Schemas as DesignSchemas, toolDownload } from "../gen/design.effect.vibe"
 import { type Access } from "../gen/web.effect.vibe"
 import { type Can, type Part, Schemas, toolChooseAudience, toolInvite, toolInviteViewer, toolReadSharing, toolReport, toolUninvite, toolUninviteViewer } from "../gen/review.effect.vibe"
 import type { Audience } from "../gen/review.effect.vibe"
@@ -100,4 +100,13 @@ export effect function report(org: OrgId, project: ProjectId, why: string) {
   try asked(toolReport.instance.fullName, { org, project, part: "Design", why })
 }
 
-export const downloadOf = (org: OrgId, project: ProjectId) => read(toolDownload.instance.fullName, { org, project }, Schema.Unknown)
+const Download = Schema.Struct({
+  version: Schema.Int,
+  doc: DesignSchemas.Doc,
+  next: Schema.Int,
+  pages: Schema.Record(Schema.String, Schema.String),
+  screens: Schema.Array(Schema.Struct({ id: Schema.Int, name: Schema.String, html: Schema.String })),
+})
+
+export const downloadOf = (org: OrgId, project: ProjectId, version?: number) =>
+  read(toolDownload.instance.fullName, { org, project, ...(version === undefined ? {} : { version }) }, Download)

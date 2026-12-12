@@ -5,9 +5,9 @@ import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { costOf, type Work } from "../../../gen/billing__prices.ts"
 import { type Build, type Builds, canStop, type Rule, running } from "../../../gen/builds.ts"
-import { behind, canPublish, canRepublish } from "../../../gen/hosting.ts"
+import { behind, canPublish, canRepublish, canRestoreRelease } from "../../../gen/hosting.ts"
 import { answersAt, bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
-import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
+import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, restoreRelease, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -19,6 +19,7 @@ import type { AppRuntime, AppServices } from "../../runtime.vibe"
 import { Refused } from "../../transport.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import type { Place } from "./acting.tsx"
+import { NativeReleases } from "./NativeReleases.tsx"
 import { domainWords, historySaid, leftSaid, usesSaid } from "./words.ts"
 
 export type AppDialog = "none" | "create" | "update" | "rename" | "stop"
@@ -295,7 +296,7 @@ function Details({ place, view, canEdit, onOpen }: { readonly place: Place; read
             <span>{`Version ${app.previous}`}</span>
             <span className="text-sm text-muted-foreground">Going back changes the app, not what its users have saved.</span>
           </span>
-          {canEdit ? <Button size="sm" variant="outline" onClick={() => void done(place, goBack(place.org, place.project), `Back to version ${app.previous}`)}>Go back to the previous version</Button> : null}
+          {canEdit ? <Button size="sm" variant="outline" onClick={() => void done(place, goBack(place.org, place.project, app.previous, app.published), `Back to version ${app.previous}`)}>Go back to the previous version</Button> : null}
         </li>
       ) : null}
     </ul>
@@ -320,7 +321,7 @@ function Facts({ facts }: { readonly facts: ReadonlyArray<readonly [string, stri
   )
 }
 
-function Technical({ builds }: { readonly builds: Builds }) {
+function Technical({ builds, onExport }: { readonly builds: Builds; readonly onExport: (() => void) | undefined }) {
   const build = builds.current
   const steps = Object.entries(build.steps).map(([task, step]) => [`Step ${task}`, `${step.title === "" ? "the app as a whole" : step.title}: ${step.state}, ${step.activity}`] as const)
   const stages: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string]>]> = [
@@ -333,6 +334,7 @@ function Technical({ builds }: { readonly builds: Builds }) {
     <section data-advanced aria-label="Technical detail">
       <Disclosure summary="Technical detail" className="rounded-xl border border-border p-3">
         <div className="flex flex-col gap-3">
+          {onExport === undefined || builds.built < 0 ? null : <Button size="sm" variant="outline" className="self-start" onClick={onExport}>Download app code</Button>}
           <Facts facts={[["Build", build.number === 0 ? "None yet" : `${build.number}, ${build.kind === "Create" ? "a first build" : "an update"}, ${build.stage}${build.why === "NoReason" ? "" : ` (${build.why})`}`]]} />
           {stages.map(([name, facts], at) => (
             <section key={name} aria-label={`${name} detail`} className="flex flex-col gap-1">
@@ -346,7 +348,43 @@ function Technical({ builds }: { readonly builds: Builds }) {
   )
 }
 
+function Releases({ place, view, onExport }: { readonly place: Place; readonly view: AppView; readonly onExport: () => void }) {
+  const { app } = view.hosting
+  const [switching, setSwitching] = useState<number>()
+  const restore = async (version: number) => {
+    setSwitching(version)
+    await done(place, restoreRelease(place.org, place.project, version, app.published), `Restored app version ${version}`)
+    setSwitching(undefined)
+  }
+  return (
+    <section aria-label="App versions" className="flex flex-col gap-3 rounded-xl border border-border p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="grow text-sm font-semibold">App versions</h3>
+        <Button size="sm" variant="outline" onClick={onExport}><Icon name="download" />Export project</Button>
+      </div>
+      {app.released.length === 0 ? <p className="text-sm text-muted-foreground">Versions you publish will appear here.</p> : (
+        <Disclosure summary="Published versions">
+          <p className="text-sm text-muted-foreground">Restoring a release changes the live website. Your design, preview, store releases and customer data stay as they are.</p>
+          <ol className="mt-2 divide-y divide-border">
+            {[...app.released].reverse().map((version) => (
+              <li key={version} className="flex items-center gap-2 py-2 text-sm">
+                <span className="grow">Version {version}</span>
+                {version === app.published ? <span>{app.online && !app.paused && app.publishedDown === "" ? "Live" : "Offline"}</span> : null}
+                {canRestoreRelease(app, version, app.published, "Editor") ? (
+                  <Button size="sm" variant="outline" disabled={switching !== undefined} loading={switching === version} onClick={() => void restore(version)}>Restore version {version}</Button>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        </Disclosure>
+      )}
+    </section>
+  )
+}
+
 interface PaneProps {
+  readonly owner: boolean
+  readonly onExport: () => void
   readonly place: Place
   readonly view: AppView | undefined
   readonly failed: ReactNode
@@ -357,13 +395,13 @@ interface PaneProps {
   readonly onOpen: (dialog: AppDialog) => void
 }
 
-export function AppPane({ place, view, failed, shown, account, canEdit, gate, onOpen }: PaneProps) {
+export function AppPane({ place, view, failed, shown, account, canEdit, gate, onOpen, owner, onExport }: PaneProps) {
   if (failed !== null) return <div className="flex-1 p-4">{failed}</div>
   if (view === undefined || shown === undefined) return <Skeleton className="m-4 flex-1 rounded-xl" />
   const { builds } = view.build
   const build = builds.current
   const primary = primaryNow(view)
-  const technical = buildDetailOn(gate, "AppPage") ? <Technical builds={builds} /> : null
+  const technical = buildDetailOn(gate, "AppPage") ? <Technical builds={builds} onExport={canEdit ? onExport : undefined} /> : null
   const retry = () => onOpen(build.kind === "Create" ? "create" : "update")
   const top = running(build) ? <Progress builds={builds} canEdit={canEdit} onStop={() => onOpen("stop")} />
     : toldOf(builds) === "BuildFailed" ? <Failure place={place} build={build} built={builds.built >= 0} canEdit={canEdit} onRetry={retry} />
@@ -386,6 +424,8 @@ export function AppPane({ place, view, failed, shown, account, canEdit, gate, on
             ) : null}
             <Track place={place} view={view} canEdit={canEdit} />
             <Details place={place} view={view} canEdit={canEdit} onOpen={onOpen} />
+            {canEdit ? <Releases place={place} view={view} onExport={onExport} /> : null}
+            {owner ? <NativeReleases place={place} view={view} /> : null}
           </>
         ) : running(build) ? null : screens === 0 ? (
           <EmptyState title="Nothing to build yet">

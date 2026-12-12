@@ -54,6 +54,7 @@ export interface HistoryEntry extends Version {
 }
 
 export interface Download {
+  readonly version: number
   readonly doc: Doc
   readonly next: number
   readonly pages: Readonly<Record<string, string>>
@@ -414,10 +415,16 @@ schema RewordInput {
   readonly text: string
 }
 
-schema RestoreInput {
-  readonly org: string
-  readonly project: string
-  readonly version: number
+schema DownloadInput { org: string; project: string; version?: number }
+schema HistoryInput { org: string; project: string; expected?: number; versions?: number }
+schema RestoreInput { org: string; project: string; version: number; expected?: number; versions?: number }
+
+effect function checkedHead(input: { readonly expected?: number; readonly versions?: number }) {
+  const current = try now()
+  if ((input.expected !== undefined && current.state.cursor !== input.expected) || (input.versions !== undefined && current.state.revisions.length !== input.versions)) {
+    return try fail({ kind: "NotAnInput", issues: "The design changed. Check the latest version before undoing or restoring." })
+  }
+  return current
 }
 
 function designAt(input: { readonly org: string; readonly project: string }) {
@@ -484,7 +491,7 @@ const designTools = bindTools(
     readScreen: ScreenAt,
     readVersion: VersionScreenAt,
     readHistory: ProjectAt,
-    download: ProjectAt,
+    download: DownloadInput,
     editText: EditTextInput,
     renameScreen: RenameScreenInput,
     moveScreen: MoveInput,
@@ -496,8 +503,8 @@ const designTools = bindTools(
     comment: CommentInput,
     rewordComment: RewordInput,
     dismissComment: CommentAt,
-    undo: ProjectAt,
-    redo: ProjectAt,
+    undo: HistoryInput,
+    redo: HistoryInput,
     restore: RestoreInput,
   },
   {
@@ -535,10 +542,14 @@ const designTools = bindTools(
     },
     download: {
       at: designAt,
-      run: () => effect {
+      run: (acting, input) => effect {
+        if (acting.org !== input.org || acting.principal.kind !== "person" || (acting.role !== "Owner" && acting.role !== "Editor")) return try fail({ kind: "NotPermitted", needs: "Build" })
         const { store, state } = try now()
-        const doc = state.doc
+        const version = input.version ?? state.cursor
+        const doc = version === state.cursor ? state.doc : store === undefined ? undefined : try docOfVersion(store, designKey, version)
+        if (doc === undefined) return try fail({ kind: "NotAnInput", issues: `no version ${version} in the design` })
         const download: Download = {
+          version,
           doc,
           next: state.nextId,
           pages: Object.fromEntries(doc.screens.map((s) => [s.page, (store === undefined ? undefined : pageBody(store, s.page)) ?? ""] as const)),
@@ -654,22 +665,22 @@ const designTools = bindTools(
     },
     undo: {
       at: designAt,
-      run: (acting, _input, send) => effect {
-        const { store, state } = try now()
+      run: (acting, input, send) => effect {
+        const { store, state } = try checkedHead(input)
         return try bringBack(send, acting, store, Design.parentOf(state), (doc) => ({ type: "undo", doc }), {})
       },
     },
     redo: {
       at: designAt,
-      run: (acting, _input, send) => effect {
-        const { store, state } = try now()
+      run: (acting, input, send) => effect {
+        const { store, state } = try checkedHead(input)
         return try bringBack(send, acting, store, Design.topOfRedo(state), (doc) => ({ type: "redo", doc }), {})
       },
     },
     restore: {
       at: designAt,
       run: (acting, input, send) => effect {
-        const { store, state } = try now()
+        const { store, state } = try checkedHead(input)
         const from = try versionOf(store, state, input.version)
         const said = from === undefined || from.note === "" ? `version ${input.version + 1}` : quoted(from.note)
         return try bringBack(send, acting, store, input.version, (doc) => ({ type: "restore", revision: input.version, doc }), { who: whoOf(acting), note: `restored ${said}` })

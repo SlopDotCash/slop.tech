@@ -2,7 +2,11 @@ import { Option, Schema } from "effect"
 import type { Endpoints, OrgId, ProjectId } from "./kit.ts"
 
 const AppFile = Schema.Struct({ path: Schema.String, base64: Schema.String })
-const AppBundle = Schema.Struct({ files: Schema.Array(AppFile) })
+export const AppBundle = Schema.Struct({
+  files: Schema.Array(AppFile),
+  commit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/))),
+  source: Schema.optionalKey(Schema.Array(AppFile)),
+})
 
 export type AppFile = typeof AppFile.Type
 export type AppBundle = typeof AppBundle.Type

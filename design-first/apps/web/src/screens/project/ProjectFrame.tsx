@@ -11,9 +11,8 @@ import { designOf } from "../../design.vibe"
 import { Icon, type IconName } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { mine, type ProjectCard } from "../../lists.vibe"
-import { attempt } from "../../run.ts"
-import { downloadOf, granteesOf, sharedWithMe } from "../../sharing.vibe"
-import { SavedCopy } from "../../shell/SavedCopy.tsx"
+import { granteesOf, sharedWithMe } from "../../sharing.vibe"
+import { ExportProject } from "./ExportProject.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { type Pane, paneTitle, tabs, to } from "../../routes.ts"
@@ -83,7 +82,7 @@ function OpenProject({ runtime, viewer, project, pane, sharing }: FrameProps & {
   )
 }
 
-type Open = "none" | "rename" | "delete"
+type Open = "none" | "rename" | "delete" | "export"
 
 function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, "project"> & { readonly opened: Opened }) {
   const { card, owner, toldOfPlans } = opened
@@ -109,12 +108,6 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
     ...(members.kind === "value" ? members.value : []),
     ...(grantees.kind === "value" ? grantees.value.map((g) => ({ key: g.grantee, name: g.name || g.address })) : []),
   ]
-  const [copy, setCopy] = useState<{ readonly value: unknown } | undefined>(undefined)
-  const download = async () => {
-    const outcome = await attempt(runtime, downloadOf(org, project))
-    if (outcome.kind === "failed") toast({ id: "design", title: "The copy did not download. Try again.", variant: "danger" })
-    else setCopy({ value: outcome.value })
-  }
   const unloaded = chat.kind === "failed" ? <LoadFailed why={chat.error} retry={chat.retry} subject="The conversation" />
     : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your calls left" />
     : null
@@ -126,18 +119,19 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
     if (side !== "Canvas") void send({ type: "switchSide", side: "Canvas" })
   }
 
+  const expected = shown?.view.version
   const keys = useCallback((node: HTMLDivElement | null) => {
-    if (node === null || !canEdit) return
+    if (node === null || !canEdit || expected === undefined) return
     const pressed = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return
       const target = event.target
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select") !== null)) return
       event.preventDefault()
-      void undoOrRedo({ runtime, toast, org, project }, event.shiftKey ? "redo" : "undo")
+      void undoOrRedo({ runtime, toast, org, project }, event.shiftKey ? "redo" : "undo", expected)
     }
     window.addEventListener("keydown", pressed)
     return () => window.removeEventListener("keydown", pressed)
-  }, [canEdit, runtime, toast, org, project])
+  }, [canEdit, runtime, toast, org, project, expected])
 
   const title = (
     <>
@@ -152,7 +146,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
             {actions.includes("Rename") ? <DropdownMenuItem onSelect={() => setOpen("rename")}>Rename</DropdownMenuItem> : null}
             {actions.includes("Duplicate") ? <DropdownMenuItem onSelect={() => void duplicate(card)}>Duplicate</DropdownMenuItem> : null}
             {canEdit ? <DropdownMenuItem onSelect={() => { toCanvas(); navigate(to.tab(project, "history")) }}><Icon name={paneIcons.history} />Version history</DropdownMenuItem> : null}
-            {downloads(card.access) ? <DropdownMenuItem onSelect={() => void download()}><Icon name="download" />Download a copy</DropdownMenuItem> : null}
+            {downloads(card.access) ? <DropdownMenuItem onSelect={() => setOpen("export")}><Icon name="download" />Download a copy</DropdownMenuItem> : null}
             {actions.includes("Delete") ? (
               <>
                 <DropdownMenuSeparator />
@@ -186,7 +180,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
         aria-label={undoTo === undefined ? "Undo" : `Undo: ${versionSaid(undoTo, viewer.id)}`}
         title={undoTo === undefined ? "Nothing to undo" : `Undo: ${versionSaid(undoTo, viewer.id)}`}
         disabled={undoTo === undefined || waiting}
-        onClick={() => void undoOrRedo(place, "undo")}
+        onClick={() => void undoOrRedo(place, "undo", expected)}
         className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
       >
         <Icon name="undo" />
@@ -196,7 +190,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
         aria-label={redoTo === undefined ? "Redo" : `Redo: ${versionSaid(redoTo, viewer.id)}`}
         title={redoTo === undefined ? "Nothing to redo" : `Redo: ${versionSaid(redoTo, viewer.id)}`}
         disabled={redoTo === undefined || waiting}
-        onClick={() => void undoOrRedo(place, "redo")}
+        onClick={() => void undoOrRedo(place, "redo", expected)}
         className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
       >
         <Icon name="redo" />
@@ -233,6 +227,8 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       shown={shown}
       account={account.kind === "value" ? account.value.account : undefined}
       canEdit={canEdit}
+      owner={card.access === "Owner"}
+      onExport={() => setOpen("export")}
       gate={state?.gate ?? "Unread"}
       onOpen={setAppDialog}
     />
@@ -281,7 +277,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       {open === "delete" ? <DeleteProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
       {sharing && shares ? <ShareDialog runtime={runtime} viewer={viewer} card={card} owner={owner} onClose={() => navigate(to.tab(project, pane), { replace: true })} /> : null}
       {view === undefined ? null : <AppDialogs place={place} view={view} shown={shown} account={account.kind === "value" ? account.value.account : undefined} viewer={viewer.id} name={card.name} open={appDialog} onClose={() => setAppDialog("none")} />}
-      {copy === undefined ? null : <SavedCopy copy={copy} name={card.name} />}
+      {open === "export" && downloads(card.access) ? <ExportProject place={place} owner={card.access === "Owner"} name={card.name} design={shown?.view.version} app={view?.hosting.app} onClose={() => setOpen("none")} /> : null}
     </Shell>
   )
 }

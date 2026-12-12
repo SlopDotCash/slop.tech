@@ -1192,7 +1192,15 @@ what others shared with the person, each with its owner and whether they
 can view or edit; a project opened from it shows what the person may do,
 and someone invited to edit without a paid plan sees one line saying what a
 plan adds. The project name's menu offers Download a copy of the design and
-its stories to the owner and to anyone who can edit. The link opens the
+its stories to the owner and to anyone who can edit. Version history lets
+them read a story and its steps and download any saved design without
+restoring it. After a build, the same menu and Export project on App
+offer the checked source ZIP. Only the owner can export the project ZIP,
+which adds the design, stories, rendered screens and built website. Its
+manifest names the app version, the source commit and the separate design
+revision. The static asset provider provisions no customer database. The
+dialog and manifest say so.
+They can pick a published release or the uploaded preview. The link opens the
 shared view without an account: the design to click through and comment
 on, beside its stories to read and the visitor's own comments, each sent to
 the owner until the change it asked for lands and then done, with no
@@ -1360,7 +1368,20 @@ they gave, and offers nothing that opens it: a preview taken down answers
 nobody, its owner included. The app's name can be changed, after a warning that its old
 addresses stop working. The build's own rules are in [Builds](../builds/),
 what is published in [Hosting](../hosting/) and names in
-[Names](../hosting/names.md).
+[Names](../hosting/names.md). Published versions lets an editor make a
+retained release live again, including a newer one after going back. This
+leaves the preview, design, store releases and customer data unchanged.
+
+An owner can open Publish to stores on App, choose iOS, Android, macOS,
+Windows or Linux, and enter the application ID from their publisher account.
+The signing host packages the checked preview. A failed or cancelled build
+offers Retry. The owner can open a device preview and stop it, or download
+a verified desktop installer. A separate confirmation shows the destination,
+app ID, build number, source revision and package checksum before submitting.
+Build history keeps each platform’s attempts and submission receipts,
+including earlier builds after the web preview changes. An unconfirmed
+submission asks the owner to check their publisher account. Publication
+is shown only when the store reports it.
 
 ### The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none
 

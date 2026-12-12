@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/names.md, "Story: Name my app"
-import { isAppName } from "@vc/kit"
+import { type AppBundle, isAppName } from "@vc/kit"
 import * as Builds from "../../gen/builds.ts"
 import * as Hosting from "../../gen/hosting.ts"
 import type { Doc } from "../../gen/design.ts"
@@ -38,6 +38,7 @@ export interface EndingKept {
 export interface AppKept {
   builds: Record<string, Builds.Builds>
   hosting: Record<string, Hosting.App>
+  bundles: Record<string, AppBundle>
   names: Record<string, string>
   calls: Array<CallKept>
   endings: Array<EndingKept>
@@ -156,7 +157,13 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
   const checked = (at: Where, b: Builds.Build) => {
     built(at, { type: "check", number: b.number, task: -1, result: "Proved" }, "Checks")
     hosted(at, { type: "passMainChecks", runKey: `build-${b.number}/main-1` }, "Owner")
-    hosted(at, { type: "goLive", upTo: appOf(at).preview }, "Owner")
+    const { preview } = appOf(at)
+    const files = shownIn(at).design.screens.map((screen, index) => ({
+      path: index === 0 ? "index.html" : `screen-${index}.html`,
+      base64: btoa(Array.from(new TextEncoder().encode(screen.html), (byte) => String.fromCharCode(byte)).join("")),
+    }))
+    kept.bundles[`${at.project}/${preview}`] = { files, source: files, commit: digest(JSON.stringify(files)).repeat(5) }
+    hosted(at, { type: "goLive", upTo: preview }, "Owner")
     built(at, { type: "ready", number: b.number }, "Hosting")
   }
 
@@ -235,7 +242,15 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     if (tool === "hosting_claimName") return named(at, name, false)
     if (tool === "hosting_renameApp") return named(at, name, true)
     const by = role === "Owner" ? "Owner" : "Editor"
-    const event = publishing[tool]
+    if (tool === "hosting_goBack" && ((input.expected !== undefined && input.expected !== appOf(at).published) || (input.version !== undefined && input.version !== appOf(at).previous))) return undefined
+    if (tool === "hosting_downloadSource" && typeof input.version === "number" && Hosting.mayExportVersion(appOf(at), input.version, by)) {
+      if (input.archive === "project" && role !== "Owner") return undefined
+      const bundle = kept.bundles[`${at.project}/${input.version}`]
+      return bundle === undefined ? undefined : { ...bundle, files: input.archive === "project" ? bundle.files : [], customerData: { status: "not-provisioned", hosting: "static-assets" } }
+    }
+    const event: Hosting.Event | undefined = tool === "hosting_restoreRelease" && typeof input.version === "number" && typeof input.expected === "number"
+      ? { type: "restoreRelease", version: input.version, expected: input.expected }
+      : publishing[tool]
     return event !== undefined && hosted(at, event, by) ? appOf(at) : undefined
   }
 

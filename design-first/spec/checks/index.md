@@ -20,7 +20,12 @@ main is shown as "main · " and the merged task's step, with the trigger
 ([Hosting](../hosting/index.md#every-version-that-passed-its-checks-becomes-the-preview)), is
 a merge whose run on main passed. A run on main deploys its preview by
 building the app from main as it checked it out, every time and never from
-the cache, and keeps what it built for hosting to put up.
+the cache, and keeps what it built for hosting to put up. Before running
+the build it saves the Git commit and a copy of the checked-out files with
+that version. It omits Git metadata, dependency directories, local
+environment files and common credential and signing files. The private
+source and public output are each limited to 25 MiB. A failed collection
+cannot produce a successful preview.
 
 ### A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled
 

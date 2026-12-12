@@ -8,6 +8,7 @@ import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { to } from "../../routes.ts"
 import { LoadFailed } from "../../shell/Notices.tsx"
+import { DownloadDesign } from "./ExportProject.tsx"
 import { acted, type Place } from "./acting.tsx"
 import { capital, historySaid, whenSaid } from "./words.ts"
 
@@ -37,6 +38,8 @@ export function HistoryPane({ place, viewer, canEdit }: HistoryProps) {
             key={chosen.version}
             place={place}
             entry={chosen}
+            expected={entries.find((entry) => entry.shown)?.version ?? -1}
+            versions={entries.length}
             viewer={viewer}
             canEdit={canEdit}
             onRestored={() => setPicked(undefined)}
@@ -69,12 +72,14 @@ export function HistoryPane({ place, viewer, canEdit }: HistoryProps) {
 interface LookProps {
   readonly place: Place
   readonly entry: HistoryEntry
+  readonly expected: number
+  readonly versions: number
   readonly viewer: string
   readonly canEdit: boolean
   readonly onRestored: () => void
 }
 
-function Look({ place, entry, viewer, canEdit, onRestored }: LookProps) {
+function Look({ place, entry, expected, versions, viewer, canEdit, onRestored }: LookProps) {
   const { runtime, org, project } = place
   const [screen, setScreen] = useState<number | undefined>(undefined)
   const [busy, setBusy] = useState(false)
@@ -82,7 +87,7 @@ function Look({ place, entry, viewer, canEdit, onRestored }: LookProps) {
   const look = version.kind === "value" ? version.value : undefined
   const bringBack = async () => {
     setBusy(true)
-    const done = await acted(place, restore(org, project, entry.version), (after) => capital(after.view.undo?.note ?? "Restored the version"))
+    const done = await acted(place, restore(org, project, entry.version, expected, versions), (after) => capital(after.view.undo?.note ?? "Restored the version"))
     setBusy(false)
     if (done !== undefined) onRestored()
   }
@@ -93,6 +98,7 @@ function Look({ place, entry, viewer, canEdit, onRestored }: LookProps) {
           <strong className="font-medium">{historySaid(entry, viewer)}</strong>
           <span className="text-xs text-muted-foreground">{whenSaid(entry.at)}</span>
         </p>
+        {canEdit ? <DownloadDesign place={place} version={entry.version} /> : null}
         {entry.shown ? (
           <span className="flex items-center gap-2 text-sm text-muted-foreground"><span aria-hidden className="size-2 rounded-full bg-ok" />Showing now</span>
         ) : !canEdit ? null : (
@@ -125,7 +131,13 @@ function Look({ place, entry, viewer, canEdit, onRestored }: LookProps) {
       {look === undefined || look.doc.stories.length === 0 ? null : (
         <ul aria-label="Stories in this version" className="flex flex-col gap-1 text-sm text-muted-foreground">
           {look.doc.stories.map((s) => (
-            <li key={s.id} className="flex items-center gap-2"><Icon name="story" />{`${s.title} · ${s.steps.length} ${s.steps.length === 1 ? "step" : "steps"}`}</li>
+            <li key={s.id}>
+              <details>
+                <summary className="cursor-pointer">{`${s.title} · ${s.steps.length} ${s.steps.length === 1 ? "step" : "steps"}`}</summary>
+                <p className="mt-1 text-foreground">{s.purpose}</p>
+                <ol className="list-decimal pl-5">{s.steps.map((step) => <li key={step.id}>{step.text}</li>)}</ol>
+              </details>
+            </li>
           ))}
         </ul>
       )}

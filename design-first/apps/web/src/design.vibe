@@ -170,7 +170,7 @@ export const rewordComment = (org: OrgId, project: ProjectId, id: number, text: 
 export const dismissComment = (org: OrgId, project: ProjectId, id: number) => change(org, project, toolDismissComment.instance.fullName, { comment: id })
 export const deleteStory = (org: OrgId, project: ProjectId, story: number) => change(org, project, toolDeleteStory.instance.fullName, { story })
 export const moveStory = (org: OrgId, project: ProjectId, at: number, to: number) => change(org, project, toolMoveStory.instance.fullName, { at, to })
-export const restore = (org: OrgId, project: ProjectId, version: number) => change(org, project, toolRestore.instance.fullName, { version })
+export const restore = (org: OrgId, project: ProjectId, version: number, expected: number, versions: number) => change(org, project, toolRestore.instance.fullName, { version, expected, versions })
 
 export const writtenStory = (doc: Doc, draft: Draft) => ({
   title: draft.title.trim(),
@@ -187,12 +187,13 @@ export effect function saveDraft(org: OrgId, project: ProjectId, doc: Doc, draft
   return shown
 }
 
-export effect function takeBack(org: OrgId, project: ProjectId, kind: "undo" | "redo") {
+export effect function takeBack(org: OrgId, project: ProjectId, kind: "undo" | "redo", expected: number) {
   const views = try DesignViews
   const before = views.latest.get(project)?.view
   const version = kind === "undo" ? before?.undo : before?.redo
+  if (before?.version !== expected) throw new Refused({ reason: "The design changed. Open version history to pick what to restore." })
   if (version === undefined) return undefined
-  const after = try change(org, project, kind === "undo" ? toolUndo.instance.fullName : toolRedo.instance.fullName, {})
+  const after = try change(org, project, kind === "undo" ? toolUndo.instance.fullName : toolRedo.instance.fullName, { expected: before.version, versions: before.versions })
   return { version, after }
 }
 
