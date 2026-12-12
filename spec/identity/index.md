@@ -309,8 +309,8 @@ agent, so only an Owner, an Admin or a Developer holds it. Comment is the share
 link's power: a Reviewer uses it, and no member's screen offers it. SeeUsage
 is the power to see what things cost: the Meter and every money figure need
 it, with two exceptions. A builder sees the monthly fee quoted before they
-accept it, and sees their own keys on [Agents](../agents/), where they see and
-set each key's spend and monthly limit, pay as you go included. Beside its
+accept it, and sees their own keys on [Agents](../agents/), where they see any usage
+their provider reports and manage limits with that provider. Beside its
 row, every member, Billing included, holds Clone, the power to clone a
 project's repository, as the PRD's Projects section says.
 
@@ -552,7 +552,7 @@ pure val eval_witness_canExpireInvite =
 Not in an organization that is not open or is suspended. A member moved to a role that does
 not build loses what was running for them and the logins in their cloud
 boxes, and [Agents](../agents/) deletes their keys there, their own API key
-and pay as you go.
+and provider-managed keys.
 
 ```quint
 pure def soleOwner(o: Org): bool = o.phase == Active and o.watched == Owner and o.owners == 1
@@ -751,7 +751,7 @@ becomes the person the thread waits on
 ([Chat](../chat/index.md#story-decide-what-waits-on-me)). The requests the
 member raised themselves, such as Ask for production, expire and are
 recorded as expired ([Approvals](../approvals/)). Removal also deletes their
-API key and pay as you go there ([Agents](../agents/)), and their git
+API key and provider-managed keys there ([Agents](../agents/)), and their git
 credential no longer clones this organization's repositories.
 
 ```quint
@@ -867,7 +867,7 @@ pure val eval_witness_sometimesPurged =
 
 In an organization where I hold a seat I leave it, as if I had left, so my
 sessions, containers and cloud boxes end, [Agents](../agents/) deletes my API
-key and pay as you go there, and my git credential no longer clones its
+key and provider-managed keys there, and my git credential no longer clones its
 repositories; a pending invite of mine lapses;
 where I hold neither there is nothing to leave. Every device I am signed in
 on is signed out, and an emailed link I asked for stops working. The vendor

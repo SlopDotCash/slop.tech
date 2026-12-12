@@ -118,9 +118,9 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
 
 schema CheckoutWallet { readonly made: boolean; readonly dormantClosed: boolean }
 
-effect function mayOpenDevice(cell: CellRef, viewer: Acting) {
+effect function mayOpenWork(cell: CellRef, viewer: Acting, operation: "infrastructure" | "generation") {
   if (cell.kind !== "project" || parseCellName(cellName(cell)) === undefined) return false
-  return try interactiveWork((try Cells).read, cell.org, cell.project, viewer)
+  return (try interactiveWork((try Cells).read, cell.org, cell.project, viewer, operation)) === "ready"
 }
 
 const checkoutApprovalMs = 15 * 60_000
@@ -302,7 +302,10 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   const needs = tool.instance.needs
   if (Option.isNone(who) || !permits(who.value, needs, mode)) return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
   if (tool.instance.stepUp === "Passkey" && !mayStepUp(who.value)) return { status: 403, reply: refused({ kind: "NotPermitted", needs: "Passkey" }) }
-  if (name === "builds_openDevice" && !(try mayOpenDevice(at.cell, who.value))) return { status: 409, reply: refused({ kind: "NoLease" }) }
+  if (name === "builds_openDevice" && !(try mayOpenWork(at.cell, who.value, "infrastructure"))) return { status: 409, reply: refused({ kind: "NoLease" }) }
+  if ((name === "prd_sendToAgent" || name === "swarm_retryTask") && !(try mayOpenWork(at.cell, who.value, "generation"))) {
+    return { status: 409, reply: refused({ kind: "NoLease" }) }
+  }
   const reply = try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })
   if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem, url)
   if ((name === "billing_quoteFee" || name === "billing_acceptFee") && reply.kind === "done") {

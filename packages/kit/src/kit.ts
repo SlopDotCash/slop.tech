@@ -33,6 +33,7 @@ export type CellRef =
   | { readonly kind: "cache"; readonly scope: OrgId | "public" }
   | { readonly kind: "platform" }
 export type CellKind = CellRef["kind"]
+export type GenerationAdmission = (cell: CellRef) => Effect.Effect<void, { readonly retryable: boolean }>
 
 /** @throws {never} */
 export const cellName: (ref: CellRef) => string = naming

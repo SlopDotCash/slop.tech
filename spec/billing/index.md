@@ -52,15 +52,14 @@ type Wallet = {
 
 ### A charge is never more than the provider's price plus its markup, and is taken from trial credit first, then included usage, then the balance
 
-Building and pay-as-you-go inference are charged only while builds are not paused,
+Building is charged only while builds are not paused,
 for the project too when the usage is its own; production only while it is
 up. What an empty wallet cannot pay is not owed later. A stage already
 running when its project pauses may finish
 ([containers](../containers/index.md#nothing-starts-for-a-stopped-project)):
 the seconds its container stays busy after the pause are counted on the
-container but charged nothing, here or later. Pay-as-you-go
-inference on VibeCloud's key skips the trial credit: it takes included usage, then the
-balance, and is cut short when those are empty. While a domain order
+container but charged nothing, here or later. Model calls have no usage charge.
+While a domain order
 is pending, a charge can use only the room left under the organization's
 cap after reserving the price. A charge to that project also respects its
 remaining project cap.
@@ -74,14 +73,14 @@ pure def budgetFor(w: Wallet, inProject: bool): int =
   val room = if (inProject) atMost(orgRoom, w.projectCap - projectCommitted(w)) else orgRoom
   if (room <= 0) 0 else room
 pure def heldFor(w: Wallet, meter: Meter, inProject: bool): int =
-  val available = if (meter == MeteredInference) w.balance + w.included else funds(w)
+  val available = if (modelCall(meter)) 0 else funds(w)
   if (w.domainHold > 0) atMost(available, budgetFor(w, inProject)) else available
 
 pure def canCharge(w: Wallet, cost: int, meter: Meter, inProject: bool): bool =
   w.made and cost > 0 and (if (meter == Production) w.productionUp
                 else if (inProject) not(w.projectPaused) else not(w.buildsPaused))
-pure def takeUsage(taken: int, extra: int, meter: Meter, inProject: bool, w: Wallet): Wallet =
-  val fromTrial = if (meter == MeteredInference) 0 else atMost(taken, w.trialCredit)
+pure def takeUsage(taken: int, extra: int, inProject: bool, w: Wallet): Wallet =
+  val fromTrial = atMost(taken, w.trialCredit)
   val fromPlan = atMost(taken - fromTrial, w.included)
   val fromBalance = taken - fromTrial - fromPlan
   val creditLeft = w.trialCredit - fromTrial
@@ -91,7 +90,7 @@ pure def takeUsage(taken: int, extra: int, meter: Meter, inProject: bool, w: Wal
     projectSpent: w.projectSpent + (if (inProject) taken else 0) })
 pure def charge(w: Wallet, cost: int, meter: Meter, inProject: bool): Wallet =
   val shown = billLine(cost, meter, heldFor(w, meter, inProject))
-  takeUsage(shown.provider + shown.markup, shown.markup, meter, inProject, w)
+  if (modelCall(meter)) w else takeUsage(shown.provider + shown.markup, shown.markup, inProject, w)
 
 pure val pauseGraceSeconds = 600
 
@@ -103,7 +102,7 @@ pure def lawAChargeIsNeverMoreThanItsPrice(w: Wallet, cost: int, meter: Meter, i
 pure def lawCreditAndIncludedUsageGoFirst(w: Wallet, cost: int, meter: Meter, inProject: bool): bool =
   val after = charge(w, cost, meter, inProject)
   (w.trialCredit >= 0 and w.included >= 0 and after.balance < w.balance) implies
-    (after.included == 0 and (meter != MeteredInference implies after.trialCredit == 0))
+    (after.included == 0 and after.trialCredit == 0)
 ```
 
 ### A machine pays its quoted hourly rate once, taking only the funds available
@@ -120,7 +119,7 @@ Provider cost includes every accepted second even when credit runs out.
 pure def machineBudget(w: Wallet): int = budgetFor(w, true)
 pure def payQuotedUsage(due: int, providerMilli: int, w: Wallet): Wallet =
   val paid = atMost(atMost(due, machineBudget(w)), funds(w))
-  val after = takeUsage(paid, 0, Building, true, w)
+  val after = takeUsage(paid, 0, true, w)
   { ...after, machinePaid: w.machinePaid + paid,
     machineProviderMilli: w.machineProviderMilli + providerMilli }
 pure def canChargeMachine(w: Wallet, carry: int, seconds: int): bool =
@@ -173,14 +172,16 @@ pure def lawDeviceChargeMatchesQuote(w: Wallet, browser: bool, carry: int, secon
 
 ### Inference on the user's own subscription or key is charged nothing
 
-It takes nothing from the wallet and adds nothing to the month's spend.
+Slop also includes Surplus generation in the subscription. A model call
+leaves the entire wallet unchanged, including trial credit, included usage,
+paid balance, domain reservations, caps and spend. This applies to every
+turn and retry regardless of what the provider charges Slop. Machine time
+and hosting remain separate.
 
 ```quint
 pure def lawOwnInferenceIsFree(w: Wallet, cost: int, inProject: bool): bool =
-  val after = charge(w, cost, OwnInference, inProject)
-  (w.trialCredit >= 0 and w.included >= 0) implies
-    (after.balance == w.balance and after.trialCredit == w.trialCredit and after.included == w.included and
-     after.spent == w.spent and after.markupSpent == w.markupSpent and after.projectSpent == w.projectSpent)
+  charge(w, cost, OwnInference, inProject) == w and
+  charge(w, cost, MeteredInference, inProject) == w
 ```
 
 ### The balance, the trial credit and the month's spend are never negative
@@ -252,27 +253,30 @@ pure def stepFeesAreAcceptedFirst(before: Wallet, via: str, after: Wallet): bool
 pure def sometimesPayingAnAcceptedFee(w: Wallet): bool = w.fee == Paid and w.projectSpent > 0
 ```
 
-### The plan is $15 a builder a month and includes $5 of usage for each, and Billing members and reviewers are free
+### Each paid builder includes generation and shared infrastructure credit
 
-The month's plan is charged to the card on file, in full or not at all, for
-the builders the organization has then, and is not paid without one;
-builders added later in the month are paid for from the next. It is charged
-at only three moments: on the first day of each month; when a card is first
-added to an organization that has not paid this month's plan, during the
-trial too, for the full $15 a builder then; and, after a declined plan
-charge, when a card replaces the declined one. Each moment allows one
-charge, which is paid or declined. It leaves the
-balance as it was: the wallet pays only usage past what the plan includes.
-Its included usage never exceeds what was paid for, and only runs down until
-the next plan is paid. A reviewer has no account, so holds no seat to price.
+The plan costs $25 per builder per month. Owners, Admins and Developers
+are builders. Billing members, reviewers and pending invitations are free.
+Each paid builder includes Surplus generation and adds $5 to the workspace's
+shared infrastructure credit. The workspace pays for the builders covered
+by its invoice. A membership change alone leaves the paid seats and
+remaining credit unchanged. Before an additional builder can generate,
+an Owner or Billing member must approve the prorated price and Stripe
+must confirm payment. Existing builders keep access while approval is
+pending. Removing a builder stops renewal for that seat. A workspace
+with no builders starts no plan.
+Payment comes from the card, separately from the wallet.
+Only a verified payment can activate
+a paid month. A wallet top-up, an unrelated invoice, a calendar change or
+a visit to a checkout return page never activates a subscription.
 
 ```quint
-pure val planPrice = 1500
-pure val includedPerBuilder = 500
+pure val planPrice = subscriptionCents
+pure val includedPerBuilder = infrastructureCredit
 pure val buildersValues = Set(0, 1, 3)
 pure val billersValues = Set(0, 2)
 
-pure def planFee(builders: int): int = planPrice * builders
+pure def planFee(builders: int): int = planPrice * planUnits(builders)
 pure def canChangeSeats(w: Wallet, builders: int, billers: int): bool =
   w.made and builders >= 0 and billers >= 0 and (builders != w.builders or billers != w.billers)
 pure def changeSeats(w: Wallet, builders: int, billers: int): Wallet =
@@ -285,9 +289,10 @@ pure def payPlan(w: Wallet): Wallet =
 pure def alwaysIncludedUsageWithinWhatWasPaidFor(w: Wallet): bool =
   w.builders >= 0 and w.billers >= 0 and w.paidFor >= 0 and
   0 <= w.included and w.included <= includedPerBuilder * w.paidFor
-pure def stepThePlanIsFifteenDollarsABuilder(before: Wallet, via: str, after: Wallet): bool =
+pure def stepThePlanIsPricedPerBuilder(before: Wallet, via: str, after: Wallet): bool =
   (via == "payPlan" implies (after.balance == before.balance and
-    after.planCharged == planPrice * before.builders and after.included == includedPerBuilder * before.builders)) and
+    after.planCharged == planPrice * before.builders and after.paidFor == before.builders and
+    after.included == includedPerBuilder * before.builders)) and
   (after.included > before.included implies via == "payPlan")
 pure def stepThePlanIsChargedOnlyAtThreeMoments(before: Wallet, via: str, after: Wallet): bool =
   ((after.planDue and not(before.planDue)) implies
@@ -787,6 +792,9 @@ pure def sometimesLastWarning(w: Wallet): bool = w.productionUp and warningsDue(
 It resumes builds paused at a cap if the wallet still holds something,
 no plan charge is declined and a pending domain hold leaves room under
 the cap. The hold is carried intact until the order is resolved.
+The wallet clock crosses the first of the month at midnight UTC. If it
+was asleep, it catches up before the next read or command. Crossing the
+boundary never buys a plan or gives a new trial.
 
 ```quint
 pure def canNewMonth(w: Wallet): bool = w.made
@@ -853,6 +861,13 @@ pure def stepAlertsNeverGoQuietWithinAMonth(before: Wallet, via: str, after: Wal
 
 ### A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made
 
+Visitors can draft a prompt locally. Sign-in is required before project
+creation or generation, including trial generation. A draft survives sign-in.
+The trial includes Surplus generation. Only separately priced infrastructure
+uses trial credit. Chat, product briefs and parallel agents check for a
+current trial or paid plan before generating, including on retries. Adding
+money to the wallet does not extend a trial or activate a plan.
+
 No card is asked for: none is on file, the balance is zero and automatic
 top-up is off. It has one builder, the person who made it, and no plan paid
 yet. Its maker always has a verified email, from the door that made their
@@ -864,6 +879,10 @@ stays exactly as it starts: nothing is charged, set or paid in.
 ```quint
 pure val trialGrant = 500
 pure val trialLength = 30
+pure def generationIncluded(w: Wallet): bool =
+  w.made and not(w.dormantClosed) and
+    ((w.trialGranted and w.trialDays > 0 and w.trialCredit > 0) or
+     (w.paidFor > 0 and not(w.planDeclined) and not(w.planDue)))
 pure val initial: Wallet = {
   balance: 0, domainHold: 0, made: false, trialGranted: false, trialCredit: 0, trialDays: 0, included: 0, builders: 1, billers: 0, paidFor: 0,
   planCharged: 0, planDue: false, planDeclined: false, spent: 0, cashSpent: 0, markupSpent: 0, machinePaid: 0, machineProviderMilli: 0, cap: startingCap, projectSpent: 0, projectCap: startingCap,

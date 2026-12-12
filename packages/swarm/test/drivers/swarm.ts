@@ -89,6 +89,7 @@ function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly t
     case "autoConflictWithMain":
     case "autoMergeTask":
     case "conflictWithMain":
+    case "deferDispatch":
     case "dispatch":
     case "failChecks":
     case "failTask":
