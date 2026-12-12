@@ -529,7 +529,9 @@ pure val eval_witness_sometimesReleasedAfterARejection = (
 The member releases the build on the test track from Ship. When their
 approval setting lists desktop releases, as it does by default, the release
 goes only after their own passkey, which is its approval; when it does not,
-the release goes at once with no approval. The operation pins the tracked
+the release goes at once with no approval. Ship currently requires a passkey
+for every desktop release. It cannot accept an opt-out from the request
+without a verified account setting. The operation pins the tracked
 build until storage confirms both the installer and its update feed. A
 failed upload leaves the previous download in place and permits a retry.
 The update feed offers `download`, so installed apps
