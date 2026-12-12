@@ -5,6 +5,7 @@ export type FlagKind = "boolean" | "string";
 export interface FlagSpec {
   readonly kind: FlagKind;
   readonly short?: string;
+  readonly once?: boolean;
   readonly description: string;
 }
 
@@ -74,7 +75,7 @@ function buildParseConfig(flags: FlagSpecs): ParseArgsOptionsConfig {
     help: { type: "boolean", short: "h" },
   };
   for (const [name, spec] of Object.entries(flags)) {
-    config[name] = spec.short ? { type: spec.kind, short: spec.short } : { type: spec.kind };
+    config[name] = { type: spec.kind, ...(spec.short ? { short: spec.short } : {}), multiple: spec.once === true };
   }
   return config;
 }
@@ -100,7 +101,9 @@ function extractFlags<F extends FlagSpecs>(
 ): FlagValues<F> {
   const parsed: Record<string, boolean | string | undefined> = {};
   for (const [name, spec] of Object.entries(specs)) {
-    const raw = values[name];
+    const value = values[name];
+    if (Array.isArray(value) && value.length > 1) throw new Error(`Flag "--${name}" may be supplied only once.`);
+    const raw = Array.isArray(value) ? value[0] : value;
     if (spec.kind === "boolean") {
       parsed[name] = raw === true;
     } else {

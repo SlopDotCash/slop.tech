@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react"
 import { Link } from "../../Link.tsx"
 import { dollars, usd } from "../../money.ts"
 import type { Viewer } from "../../session.vibe"
+import { to } from "../../shell/where.ts"
 import { builder, defaultMachine, groups, type Price, prices, trial } from "./catalog.ts"
 import { type Dial, dials, presets, quote, type Usage } from "./estimate.ts"
 
@@ -37,7 +38,7 @@ function Plans({ viewer }: { readonly viewer: Viewer | undefined }) {
         {start}
       </div>
       <div className={card}>
-        <strong>Builder · Preview</strong>
+        <strong>Builder</strong>
         <div className="flex flex-wrap items-baseline gap-2"><span className={big}>{usd(builder.cents, 0)}</span><span className="text-muted-foreground">per builder per month</span></div>
         <ul className="flex flex-col gap-2">
           <li>Slop app generation is included with no per-call fee.</li>
@@ -47,7 +48,18 @@ function Plans({ viewer }: { readonly viewer: Viewer | undefined }) {
           <li>Machine time, builds and hosting cost the provider rate +{markupPercent}%. Machine and browser rates round up to the next cent per hour.</li>
           <li>Slop charges nothing extra for your own agent subscription or API key.</li>
         </ul>
-        <p className="mt-auto text-sm text-muted-foreground">Paid enrollment isn’t open yet. A wallet top-up only pays for separate purchases and usage.</p>
+        <p className="mt-auto text-sm text-muted-foreground">An Owner or Billing member approves the quote in Billing. Wallet top-ups are separate.</p>
+        {!viewer ? (
+          <Button asChild className="self-start"><Link to="/signin?mode=in">Sign in for Builder</Link></Button>
+        ) : viewer.orgs.length === 0 ? (
+          <Button asChild className="self-start"><Link to={to.home(viewer)}>Continue setup</Link></Button>
+        ) : viewer.orgs.length === 1 ? (
+          <Button asChild className="self-start"><Link to={to.orgPlace(viewer.orgs[0].id, "billing")}>Open billing</Link></Button>
+        ) : (
+          <Disclosure summary="Choose a workspace for billing">
+            {viewer.orgs.map((org) => <Link key={org.id} to={to.orgPlace(org.id, "billing")} className="wrap-anywhere">{org.name}</Link>)}
+          </Disclosure>
+        )}
       </div>
     </div>
   )

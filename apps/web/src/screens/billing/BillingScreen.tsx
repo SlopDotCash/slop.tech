@@ -291,7 +291,7 @@ type PaymentAction =
   | ({ readonly tool: "billing_approvePlan"; readonly revision: number } & PlanQuote)
   | ({ readonly tool: "billing_stopRenewal" } & Renewal)
 
-function usePaymentApproval<Action extends PaymentAction>(where: Where, action: Action, confirm: (value: unknown, approved: Action) => boolean) {
+function usePaymentApproval<Action extends PaymentAction>(where: Where, action: Action, confirm: (value: unknown, approved: Action, sequence: number) => boolean) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
   const [payment, setPayment] = useState<PaymentAttempt<Action>>({ kind: "draft" })
@@ -319,7 +319,7 @@ function usePaymentApproval<Action extends PaymentAction>(where: Where, action: 
         return
       }
     }
-    if (reply?.kind === "done" && confirm(reply.value, request.action)) {
+    if (reply?.kind === "done" && confirm(reply.value, request.action, reply.seq)) {
       reset()
       return
     }
@@ -383,6 +383,7 @@ function WalletPayment({ where, refundCents }: {
     }
     return true
   })
+  const approving = payment.kind === "passkey" || payment.kind === "enroll"
 
   return (
     <Dialog open={open} onOpenChange={(next) => {
@@ -401,7 +402,13 @@ function WalletPayment({ where, refundCents }: {
           ) : (
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="topup-amount">Amount (USD)</Label>
-              <Input id="topup-amount" inputMode="decimal" required value={topUpDollars} aria-invalid={!validAmount} aria-describedby="topup-range" readOnly={payment.kind === "passkey" || payment.kind === "enroll"} onChange={(event) => setTopUpDollars(event.target.value)} />
+              <Input
+                id="topup-amount" inputMode="decimal" required
+                value={approving ? (payment.request.action.amount / 100).toFixed(2) : topUpDollars}
+                aria-invalid={!validAmount} aria-describedby="topup-range"
+                readOnly={busy || approving}
+                onChange={(event) => setTopUpDollars(event.target.value)}
+              />
               <p id="topup-range" className="text-sm text-muted-foreground">Enter {usd(minimumTopUp)} to $999,999.99. Unused funds stay in your wallet.</p>
             </div>
           )}
@@ -424,15 +431,15 @@ function ApprovePlan({ where, revision, quote, onApproved, onSubmitting, refresh
   readonly where: Where
   readonly revision: number
   readonly quote: PlanQuote
-  readonly onApproved: (matches: boolean) => void
+  readonly onApproved: (matches: boolean, sequence: number) => void
   readonly onSubmitting: (pending: boolean) => void
   readonly refresh: () => void
 }) {
   const expiry = useLive(where.runtime, `plan/${quote.quoteId}/${quote.expiresAt}`, () => quoteExpiredAt(quote.expiresAt))
-  const { busy, payment, submit } = usePaymentApproval(where, { tool: "billing_approvePlan", revision, ...quote }, (value) => {
+  const { busy, payment, submit } = usePaymentApproval(where, { tool: "billing_approvePlan", revision, ...quote }, (value, _action, sequence) => {
     const receipt = quoteReceipt(value)
     const matches = receipt._tag === "Some" && receipt.value.quoteId === quote.quoteId
-    onApproved(matches)
+    onApproved(matches, sequence)
     return matches
   })
   const approve = async (button: HTMLButtonElement) => {
@@ -513,29 +520,33 @@ const excludedAccess = {
   restored: "Active this term only · no renewal",
 }
 
-function BuilderPlan({ where, plan, canPay, declined }: {
+function BuilderPlan({ where, plan, canPay, declined, sequence }: {
   readonly where: Where
   readonly plan: Plan
+  readonly sequence: number | undefined
   readonly canPay: boolean
   readonly declined: boolean
 }) {
   const { toast } = useToast()
-  const [request, setRequest] = useState<"requesting" | "uncertain" | "stopping" | { readonly quoteId: string; readonly approved: boolean }>()
-  const [submitting, setSubmitting] = useState(false)
+  const [request, setRequest] = useState<"requesting" | "uncertain" | "stopping" | { readonly quoteId: string; readonly approved: boolean; readonly sequence: number }>()
+  const [submitting, setSubmitting] = useState<string>()
   const { phase, seats, revision, renewing, quote, paidThrough } = plan
   const eligible = seats.filter((seat) => !seat.exclusion).length
   const additional = eligible - renewing
   const settled = phase === "ready" || phase === "failed" || phase === "quoted"
-  const waiting = request === "stopping" ? settled : request === "requesting" || request === "uncertain" || (submitting && phase !== "quoted") ||
-    (request && additional > 0 && phase !== "failed" && phase !== "review" && phase !== "ending" &&
+  const replaced = typeof request === "object" && request.sequence > 0 && sequence !== undefined &&
+    sequence > request.sequence && (phase === "ready" || (quote !== undefined && quote.quoteId !== request.quoteId))
+  const waiting = request === "stopping" ? settled : request === "requesting" || request === "uncertain" || (submitting && (phase !== "quoted" || quote?.quoteId !== submitting)) ||
+    (request && !replaced && additional > 0 && phase !== "failed" && phase !== "review" && phase !== "ending" &&
     (request.quoteId !== quote?.quoteId || (request.approved && phase === "quoted")))
   const getQuote = async () => {
     if (!canPay || waiting) return
     setRequest("requesting")
     const outcome = await attempt(where.runtime, callTool("billing_quotePlan", { org: where.org, revision }))
-    const receipt = outcome.kind === "ok" && outcome.value.kind === "done" ? quoteReceipt(outcome.value.value) : undefined
-    if (receipt?._tag === "Some") {
-      setRequest({ quoteId: receipt.value.quoteId, approved: false })
+    const reply = outcome.kind === "ok" && outcome.value.kind === "done" ? outcome.value : undefined
+    const receipt = reply && quoteReceipt(reply.value)
+    if (reply && receipt?._tag === "Some") {
+      setRequest({ quoteId: receipt.value.quoteId, approved: false, sequence: reply.seq })
       return
     }
     setRequest(undefined)
@@ -608,8 +619,8 @@ function BuilderPlan({ where, plan, canPay, declined }: {
       {waiting ? null : canRequest ? (
         <Button className="self-start" onClick={() => void getQuote()}>{renewing > 0 ? "Review prorated price" : "Get Builder quote"}</Button>
       ) : canPay && phase === "quoted" && terms ? (
-        <ApprovePlan key={JSON.stringify(terms)} where={where} revision={revision} quote={terms} onSubmitting={setSubmitting}
-          onApproved={(matches) => setRequest(matches ? { quoteId: terms.quoteId, approved: true } : "uncertain")} refresh={() => void getQuote()} />
+        <ApprovePlan key={JSON.stringify(terms)} where={where} revision={revision} quote={terms} onSubmitting={(busy) => setSubmitting(busy ? terms.quoteId : undefined)}
+          onApproved={(matches, sequence) => setRequest(matches ? { quoteId: terms.quoteId, approved: true, sequence } : "uncertain")} refresh={() => void getQuote()} />
       ) : canPay && checkout ? (
         <Button className="self-start" onClick={() => browserRedirect(checkout)}>Open Stripe Checkout</Button>
       ) : canPay && payment ? (
@@ -729,7 +740,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           where.viewer.id, meter.builderPlan.revision, meter.builderPlan.paidThrough, meter.builderPlan.renewing, meter.planDeclined,
           meter.builderPlan.seats.map((seat) => seat.exclusion),
         ])}
-          where={where} plan={meter.builderPlan} canPay={canTopUp && !where.orgFrame?.suspended} declined={meter.planDeclined === true} />
+          where={where} plan={meter.builderPlan} sequence={meter.sequence} canPay={canTopUp && !where.orgFrame?.suspended} declined={meter.planDeclined === true} />
       ) : meter.builders !== undefined && meter.builders > 0 && active ? (
         <Card className="gap-3">
           <CardTitle>Builder plan</CardTitle>
@@ -741,8 +752,9 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             <dt>Monthly credit if all builders subscribe</dt><dd className="text-right">{usd(includedPerBuilder * meter.builders)}</dd>
           </dl>
           <p className="text-sm text-muted-foreground">
-            {meter.paidFor ? "An Owner or Billing member must approve the prorated price and credit for each new builder. Generation starts once payment clears." :
-              "This is an estimate. Paid enrollment is not open yet. Adding members or topping up the wallet won’t start a subscription."}
+            {canTopUp ? "Builder checkout is unavailable right now. Try again later. Wallet top-ups are separate." :
+              meter.paidFor ? "An Owner or Billing member must approve the prorated price and credit for each new builder. Generation starts once payment clears." :
+              "Ask an Owner or Billing member to review and approve a Builder quote. A wallet top-up won’t start a subscription."}
           </p>
         </Card>
       ) : null}

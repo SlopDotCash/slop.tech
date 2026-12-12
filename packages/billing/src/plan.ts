@@ -63,7 +63,10 @@ const AdjustedInvoice = {
 }
 export const PlanAdjustment = Schema.Union([
   Schema.Struct({ ...AdjustedInvoice, kind: Schema.Literal("refund"), status: Schema.Literals(["partial", "refunded"]) }),
-  Schema.Struct({ ...AdjustedInvoice, kind: Schema.Literal("dispute"), status: Schema.Literals(["paused", "won", "lost"]) }),
+  Schema.Struct({
+    ...AdjustedInvoice, kind: Schema.Literal("dispute"), status: Schema.Literals(["paused", "won", "lost"]),
+    reportedAmount: Schema.optional(positive),
+  }),
 ])
 export const PaidInvoice = Schema.Struct({
   ...Subscription, orgId: Schema.NonEmptyString, invoice: Schema.NonEmptyString, paymentIntent: Schema.NonEmptyString,

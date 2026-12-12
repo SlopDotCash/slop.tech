@@ -306,6 +306,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     RAILWAY_WORKSPACE_ID: "ws_twin_default",
     STRIPE_SECRET_KEY: "sk_test_twin",
     STRIPE_WEBHOOK_SECRET: "whsec_twin_e2e",
+    VC_ORIGIN: "http://localhost:14100",
     TELEGRAM_BOT_TOKEN: "tg_twin_token",
     TELEGRAM_WEBHOOK_SECRET: "vc-telegram-webhook-secret",
     EMAIL_WEBHOOK_SECRET: "whsec_email_twin",

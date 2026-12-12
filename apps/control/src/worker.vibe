@@ -1,7 +1,7 @@
 // spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
-import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer, stripeLivemode } from "@vc/billing"
+import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer, stripePlanMode } from "@vc/billing"
 import { type Acting, type AreaModule, type BoundTool, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, parseCellName, publicGitHubRepo } from "@vc/kit"
 import { marginOf, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
@@ -131,13 +131,12 @@ effect function mayOpenWork(cell: CellRef, operation: "infrastructure" | "genera
 
 effect function planCheckoutAvailable() {
   const config = try Effect.serviceOption(ProviderInputs)
-  return Option.isSome(config) && config.value.secrets.VC_ORIGIN === "https://staging.slop.tech" &&
-    stripeLivemode(config.value.secrets.STRIPE_SECRET_KEY) === false
+  return Option.isSome(config) && stripePlanMode(config.value.secrets, config.value.endpoints) !== undefined
 }
 
 const checkoutApprovalMs = 15 * 60_000
 
-effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown, idem: IdemKey, url: URL) {
+effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown, idem: IdemKey) {
   const approved = try Effect.option(Schema.decodeUnknownEffect(WalletCheckoutIntent)(value))
   const config = try Effect.serviceOption(ProviderInputs)
   if (Option.isNone(approved) || cell.kind !== "org" || approved.value.org !== cell.org) {
@@ -147,7 +146,7 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
   if (approvalAge < 0 || approvalAge >= checkoutApprovalMs) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout approval expired" }) }
   }
-  if (Option.isNone(config) || !config.value.secrets.STRIPE_SECRET_KEY || !config.value.endpoints.stripe) {
+  if (Option.isNone(config) || stripePlanMode(config.value.secrets, config.value.endpoints) === undefined) {
     return { status: 503, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout is unavailable" }) }
   }
   const frame = try (try Cells).read(cell, "billing", wholeOrg, viewer)
@@ -156,28 +155,19 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
   if (Option.isNone(wallet) || !wallet.value.made || wallet.value.dormantClosed || Option.isNone(status) || !status.value.organizationActive) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet is unavailable for Checkout" }) }
   }
-  const origin = config.value.secrets.VC_ORIGIN ?? originOf(url)
-  const billingUrl = `${origin}/${encodeURIComponent(cell.org)}/billing`
   const idempotencyKey = try promise(() => digest("stripe-wallet-top-up", `${cell.org}/${idem}`))
   const checkout = try Effect.option(Effect.provide(effect {
     const stripe = try StripeBilling
     return try stripe.createCheckoutSession({
       orgId: cell.org,
       amount: approved.value.amount,
-      successUrl: billingUrl,
-      cancelUrl: billingUrl,
       idempotencyKey,
     })
   }, stripeBillingLayer(config.value.secrets, config.value.endpoints)))
-  const checkoutUrl = Option.isSome(checkout) && typeof checkout.value.url === "string" ? absoluteUrl(checkout.value.url) : undefined
-  const stripeOrigin = absoluteUrl(config.value.endpoints.stripe)
-  const localCheckout = stripeOrigin !== undefined &&
-    (stripeOrigin.hostname === "127.0.0.1" || stripeOrigin.hostname === "localhost" || stripeOrigin.hostname === "[::1]") &&
-    stripeOrigin.origin === checkoutUrl?.origin
-  if (checkoutUrl === undefined || (checkoutUrl.origin !== "https://checkout.stripe.com" && !localCheckout)) {
+  if (Option.isNone(checkout)) {
     return { status: 502, reply: refused({ kind: "NotAnInput", issues: "Stripe Checkout did not start" }) }
   }
-  return { status: 200, reply: { kind: "done", value: { checkoutUrl: checkoutUrl.href }, seq: 0 } satisfies Reply }
+  return { status: 200, reply: { kind: "done", value: { checkoutUrl: checkout.value.url }, seq: 0 } satisfies Reply }
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -390,7 +380,7 @@ effect function verifyPublicImport(url: string) {
 
 const FeeReceipt = Schema.Struct({ fee: Schema.Literals(["Quoted", "Accepted"]), feeCost: Schema.Int })
 
-effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown, evidence: Evidence, idem: IdemKey, url: URL) {
+effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown, evidence: Evidence, idem: IdemKey) {
   const tool = tools.find((t) => t.instance.fullName === name)
   if (tool === undefined) return { status: 404, reply: refused({ kind: "NotAnInput", issues: `no tool named ${name}` }) }
   const input = try Effect.option(Schema.decodeUnknownEffect(tool.input as Schema.Codec<unknown>)(raw))
@@ -468,7 +458,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
       return { status: 200, reply: { kind: "done" as const, value: { suspended: name === "identity_suspend" }, seq: reply.seq } }
     }
   }
-  if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem, url)
+  if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem)
   if ((name === "billing_quoteFee" || name === "billing_acceptFee") && reply.kind === "done") {
     const { fee, feeCost } = try orDie(Schema.decodeUnknownEffect(FeeReceipt)(reply.value))
     return { status: 200, reply: { kind: "done" as const, value: { fee, feeCost }, seq: reply.seq } }
@@ -519,7 +509,7 @@ effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
     }
   }
   if (evidence === undefined) return unauthorized(edge.url)
-  const called = try call(offeredTo(edge.tools, evidence), name, raw, evidence, `api/${subjectOf(evidence)}/${header}` as IdemKey, edge.url)
+  const called = try call(offeredTo(edge.tools, evidence), name, raw, evidence, `api/${subjectOf(evidence)}/${header}` as IdemKey)
   return json(called.reply, called.status)
 }
 
@@ -554,7 +544,7 @@ effect function answerRpc(edge: Edge, evidence: Evidence, session: string, rpc: 
   }
   if (rpc.method === "tools/call") {
     const idem = `mcp/${subjectOf(evidence)}/${session}/${typeof rpc.id}:${String(rpc.id)}` as IdemKey
-    const called = try call(tools, rpc.params?.name ?? "", rpc.params?.arguments ?? {}, evidence, idem, edge.url)
+    const called = try call(tools, rpc.params?.name ?? "", rpc.params?.arguments ?? {}, evidence, idem)
     const text = try sure(() => JSON.stringify(called.reply))
     return answer({ content: [{ type: "text", text }], structuredContent: called.reply, isError: called.reply.kind === "refused" })
   }

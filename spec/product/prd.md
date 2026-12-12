@@ -747,13 +747,31 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   A builder added halfway through the term costs $12.50 and adds $2.50.
   Slop rounds fractional cents of credit down. Only a confirmed payment
   enables generation for the added builder. Removing a seat ends its
-  renewal. The workspace can close once any outstanding checkout is
+  renewal. After a reduction, the price of a new seat uses the current
+  renewing quantity and the part of the month that remains. For example,
+  going from four seats to two and then adding one with 20% of the term
+  left costs $5 and includes $1 of infrastructure credit.
+  Production uses live card Checkout on slop.tech. Staging uses Stripe's
+  sandbox. Checkout, invoices, payment records and their reversals must all
+  match that environment. A test payment can never grant production access.
+  Only successful refunds count toward a full reversal of a Builder payment.
+  Pending, failed or canceled refunds leave seats and credit intact. A partial
+  refund flags the invoice for review. A dispute holds access and unused credit
+  for the matched payment only. Slop records the amount Stripe reports even
+  when it exceeds that payment. A win releases the hold and a loss makes the
+  reversal final.
+  The workspace can close once any outstanding checkout is
   resolved and its subscription has ended. Closing invalidates quotes.
+  A replacement quote requires fresh approval. An earlier passkey request
+  cannot authorize the replacement.
 - **Wallet**: prepaid dollars that pay for usage past what the plan includes;
   the plan fee is charged to the card, which an Owner or a Billing member
   changes on Billing. Only an Owner or a Billing member moves money: tops
   up, turns on automatic top-up, replaces the card, asks for a refund, sets
-  caps and applies a deal key. Top up from $10; automatic top-up of $25
+  caps and applies a deal key. The top-up amount stays fixed from the
+  first request through passkey confirmation. If approval expires, the
+  payer can edit the amount and start a fresh approval. A top-up starts
+  at $10. Automatic top-up adds $25
   when the wallet, counting included usage and trial credit, holds under
   $5, if the user turns it on. A paid balance buys
   only VibeCloud services, cannot be transferred and does not expire; it is
@@ -934,6 +952,10 @@ parties through an outbound proxy that adds credentials outside the box.
 
 The page shows a signed-in trial ($5 of usage, 30 days, no card) and Builder
 ($25 per builder a month with $5 of shared credit for each paid builder).
+From pricing, visitors can sign in, finish setup or open their workspace’s
+Billing page. With several workspaces they choose which one. An Owner or
+Billing member reviews and approves the quote there. Opening Billing and
+adding funds to the wallet do not start a subscription.
 Model calls are included. The calculator applies a 20% markup to hosting
 and builds. Explain the hourly rounding for machines and browser tests beside
 the markup. The estimate and full price list follow the [billing rules](../billing/prices.md).
@@ -1070,8 +1092,8 @@ why store accounts stay the user's.
 | Proof results in a shared cache could be poisoned | A false pass | Signed manifests; only trusted runs write trusted results |
 | A Durable Object restores in place, not into a copy | The restore-into-a-copy-first promise | Restore a bookmark into a new object by replaying an export, or take the copy step out of the Hosting bullet; decide before release 2 |
 
-Open: the name and address of the product; whether Builder's included usage
-rolls over (assumed not); regions beyond the EU and US.
+Slop runs at slop.tech. Unused Builder credit expires at the end of the
+paid term. Regions beyond the EU and US are still under consideration.
 
 ## Release order
 

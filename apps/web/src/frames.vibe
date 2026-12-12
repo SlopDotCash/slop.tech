@@ -52,6 +52,7 @@ export function quoteExpiredAt(expiresAt: number) {
 }
 
 export schema MeterFrame {
+  readonly sequence?: number
   readonly spentCents: number
   readonly capCents: number
   readonly balanceCents?: number
@@ -431,7 +432,7 @@ function walletCosts(raw: Record<string, unknown>, spent: number) {
   return { cost: { providerCents, markupCents, machineAdjustmentCents }, lines }
 }
 
-export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: ReadonlyArray<unknown>): unknown {
+export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: ReadonlyArray<unknown>, sequence?: number): unknown {
   if ("list" in watch || !isRecord(raw)) return raw
   if (watch.area === "review") return rows?.find((row) => isRecord(row) && row.kind === "reviewBoard") ?? raw
   if (watch.area === "prd" && watch.key === "" && !Array.isArray(raw.sections)) {
@@ -449,7 +450,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
   if (watch.area === "billing" && watch.schema === (MeterFrame as unknown)) {
     const plans = rows?.filter((row) => isRecord(row) && row.kind === "builderPlan")
     const builderPlan = plans?.length === 1 ? Option.getOrUndefined(Schema.decodeUnknownOption(BuilderPlanSchema)(plans[0])) : undefined
-    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, builderPlan }
+    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, builderPlan, sequence }
     if (typeof raw.spent === "number" && typeof raw.cap === "number") {
       const capabilities = rows?.filter((row) => isRecord(row) && row.kind === "domainRegistrar")
       const registrar = capabilities?.length === 1 ? capabilities[0] : undefined
@@ -482,7 +483,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         ...(typeof raw.made === "boolean" ? { made: raw.made } : {}),
         ...(typeof raw.dormantClosed === "boolean" ? { dormantClosed: raw.dormantClosed } : {}),
         refunds: rows?.find((row) => isRecord(row) && row.kind === "walletRefunds"),
-        builderPlan,
+        builderPlan, sequence,
         ...(registration === undefined ? {} : { registration }),
         month: typeof raw.month === "string" ? raw.month : currentMonthName(),
         ...(trialDaysLeft !== undefined ? { trialDaysLeft } : {}),
@@ -683,7 +684,7 @@ export function watched<A>(watch: Watch<A>) {
   const decode = Schema.decodeUnknownEffect(watch.schema)
   return framesOf(watch)
     |> Stream.mapError(%, (error: unknown) => (forbidden(error) ? new Forbidden() : new WatchFailed({ cause: error })))
-    |> Stream.mapEffect(%, (frame) => decode(normalizeCellState(watch, frame.state, frame.rows)))
+    |> Stream.mapEffect(%, (frame) => decode(normalizeCellState(watch, frame.state, frame.rows, frame.seq)))
 }
 
 export function recoveryFrames(person: PersonId, orgs: ReadonlyArray<OrgId>) {
