@@ -1,186 +1,274 @@
 // spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"
-import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  CardTitle,
-  CopyButton,
-  FileUpload,
-  Input,
-  Label,
-} from "@repo/ui"
+import { Alert, Badge, Button, Card, CardTitle, CopyButton, FileUpload, Input, Label, useToast } from "@repo/ui"
 import { deviceCents, devicePeriod, minuteSeconds } from "@vc/billing"
+import { ids, type AskId, type IdemKey } from "@vc/kit"
 import { useState } from "react"
 import { useLive } from "../../live.ts"
 import { usd } from "../../money.ts"
-import type { AppRuntime } from "../../shell/watches.ts"
-import { watchDevice } from "./device.vibe"
-import {
-  type BuildRow,
-  deviceTargets,
-  type NeedRow,
-  secureUrl,
-  SESSION_IDLE_LIMIT,
-  type ShipAct,
-  stateVariant,
-  storeNames,
-  type TargetFrame,
-  type TargetId,
-  toBase64,
-} from "./frames.ts"
-import type { ReleaseProject } from "./release.vibe"
+import { attempt } from "../../run.ts"
+import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
+import type { Where } from "../../shell/where.ts"
+import { callTool } from "../../transport.vibe"
+import { watchDevice, type PackageFile, type Target, type Track } from "./device.vibe"
+import { deviceTargets, type NativeId, secureUrl, SESSION_IDLE_LIMIT, type ShipAct, type TargetId } from "./frames.ts"
+import { releaseAsk, type ReleaseProject } from "./release.vibe"
 
-function Need({ target, need, act, canBuild }: { readonly target: TargetFrame["id"]; readonly need: NeedRow; readonly act: ShipAct; readonly canBuild: boolean }) {
-  const upload = async (files: ReadonlyArray<File>) => {
-    const file = files[0]
+const channels: Record<Track, string> = {
+  AppStore: "App Store", TestFlightExternal: "TestFlight external testing",
+  GooglePlay: "Google Play", PlayClosedTesting: "Play closed testing",
+  MacAppStore: "Mac App Store", MicrosoftStore: "Microsoft Store",
+  SnapCandidate: "Snap candidate", SnapStore: "Snap Store",
+}
+
+const audiences: Record<Track, string> = {
+  TestFlightExternal: "External testers in the selected TestFlight group",
+  PlayClosedTesting: "Members of the closed testing track",
+  SnapCandidate: "Anyone who installs from the candidate channel",
+  AppStore: "Customers in the selected App Store regions",
+  MacAppStore: "Customers in the selected Mac App Store regions",
+  GooglePlay: "Customers in the selected Google Play countries",
+  MicrosoftStore: "Customers in the selected Microsoft Store markets",
+  SnapStore: "Anyone who installs from the stable channel",
+}
+
+const setup = {
+  ios: ["Apple Developer membership", "App Store Connect API access", "App record in App Store Connect", "App privacy answers"],
+  android: ["Play Console account", "Play API access", "App record in Play Console"],
+  macos: ["Developer ID certificate and App Store distribution profile on the Mac runner"],
+  windows: ["Azure signing profile and Partner Center account"],
+  linux: ["Snap registered with the Snap Store and update signing configured"],
+}
+
+function Credentials({ id, act, info }: { id: NativeId; act: ShipAct; info: Target }) {
+  const [first, setFirst] = useState("")
+  const [second, setSecond] = useState("")
+  const [secret, setSecret] = useState("")
+  const apple = id === "ios" || id === "macos"
+  const azure = id === "windows"
+  const fields = apple ? { kid: first.trim(), iss: second.trim() } : azure ? { azureTenantId: first.trim(), azureClientId: second.trim() } : {}
+  const locked = act.busy || ((apple || azure) && (!first.trim() || !second.trim()))
+  const { toast } = useToast()
+  const save = async (value: string) => {
+    if (!value.trim() || locked) return
+    if (await act.run("builds_addKey", { key: id, platform: info.platform, secret: value, ...fields }, "Signing identity saved")) setSecret("")
+  }
+  const upload = async (file?: File) => {
     if (!file) return
-    const contentBase64 = await toBase64(file)
-    await act.run("builds_addKey", { target, need: need.id, fileName: file.name, contentBase64 }, `${need.label} uploaded`)
-  }
-  return (
-    <li className="flex flex-col gap-2 border-t border-border px-4 py-3 first:border-t-0">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-2 text-sm">
-          <Badge variant={need.done ? "success" : "neutral"} dot>{need.done ? "done" : "to do"}</Badge>
-          {need.label}
-        </span>
-        {need.reused ? <Badge variant="info">Reused from your organization</Badge> : null}
-      </div>
-      {!need.done && canBuild && need.upload ? (
-        <FileUpload accept={need.upload} label={`Choose ${need.upload} file for ${need.label}`} hint="Stored encrypted. Never shown again." onFilesChange={(files) => void upload(files)} disabled={act.busy} />
-      ) : null}
-      {!need.done && canBuild && !need.upload ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {need.link ? <a href={`https://${need.link}`} target="_blank" rel="noopener noreferrer" className="text-sm">{need.link.split("/")[0]}</a> : null}
-          <Button size="sm" variant="ghost" disabled={act.busy} onClick={() => void act.run("builds_completeItem", { target, need: need.id }, `${need.label} marked done`)}>Mark done</Button>
-        </div>
-      ) : null}
-    </li>
-  )
-}
-
-const buildWord = (b: BuildRow, target: TargetFrame["id"]) => {
-  if (b.rejected) return `Rejected · ${b.rejected}`
-  if (b.review && (target === "ios" || target === "android")) return `In ${storeNames[target].review}`
-  if (b.live) return `Live on ${b.live}`
-  if (b.released) return "Public download"
-  if (b.track) return `In ${b.track}`
-  return b.step
-}
-
-function Builds({ frame }: { readonly frame: TargetFrame }) {
-  if (frame.builds.length === 0) return null
-  return (
-    <section aria-label="Builds" className="flex flex-col gap-2">
-      <CardTitle>Builds</CardTitle>
-      <Card className="gap-0 p-0">
-        {frame.builds.map((b) => (
-          <div key={b.n} className="flex items-center gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
-            <Badge variant={b.rejected ? "danger" : stateVariant[b.state]} dot>Build {b.n}</Badge>
-            <span className="min-w-0 flex-1 truncate">{buildWord(b, frame.id)}</span>
-          </div>
-        ))}
-      </Card>
-    </section>
-  )
-}
-
-function Testers({ frame, act, canBuild }: { readonly frame: TargetFrame; readonly act: ShipAct; readonly canBuild: boolean }) {
-  const [email, setEmail] = useState("")
-  if (frame.id !== "ios" && frame.id !== "android") return null
-  return (
-    <section aria-label="Testers" className="flex flex-col gap-2">
-      <CardTitle>{storeNames[frame.id].track} testers</CardTitle>
-      {frame.testers.length === 0 ? <p className="text-sm text-muted-foreground">No testers yet.</p> : (
-        <ul className="flex flex-wrap gap-2">{frame.testers.map((t) => <li key={t}><Badge variant="neutral">{t}</Badge></li>)}</ul>
-      )}
-      {canBuild ? (
-        <form
-          className="flex flex-wrap items-end gap-2"
-          onSubmit={(e) => {
-            e.preventDefault()
-            const typed = email.trim()
-            if (typed) void act.run("builds_inviteTester", { target: frame.id, email: typed }, `Invited ${typed}`).then((ok) => { if (ok) setEmail("") })
-          }}
-        >
-          <div className="flex min-w-48 flex-1 flex-col gap-1.5">
-            <Label htmlFor={`tester-${frame.id}`}>Invite a tester</Label>
-            <Input id={`tester-${frame.id}`} type="email" placeholder="tester@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
-          </div>
-          <Button type="submit" variant="outline" disabled={act.busy || !email.trim()}>Invite</Button>
-        </form>
-      ) : null}
-    </section>
-  )
-}
-
-function Primary({ frame, act, canBuild, canApprove }: { readonly frame: TargetFrame; readonly act: ShipAct; readonly canBuild: boolean; readonly canApprove: boolean }) {
-  if (!canBuild) return null
-  const todo = frame.needs.find((n) => !n.done)
-  if (todo) return <Badge variant="warning" dot>Your part: {todo.label}</Badge>
-  if (frame.builds.some((b) => b.state === "run")) return <Badge variant="info" dot>Building</Badge>
-  const newest = frame.builds.find((b) => b.state === "ok")
-  const build = <Button variant={newest ? "outline" : "primary"} disabled={act.busy} onClick={() => void act.run("builds_startBuild", { target: frame.id }, "Build started")}>Build</Button>
-  const id = frame.id
-  if (id === "macos" || id === "windows") {
-    if (newest && !newest.released && canApprove) {
-      return <div className="flex gap-2">{build}<Button disabled={act.busy} onClick={() => void act.run("builds_publishDownload", { target: id, build: newest.n }, `Build ${newest.n} released`)}>Release download</Button></div>
+    try {
+      await save(await file.text())
+    } catch {
+      toast({ title: "Could not read the signing key", variant: "danger" })
     }
-    return build
   }
-  const store = storeNames[id].store
-  if (newest && !newest.live && !newest.review) {
-    return (
-      <div className="flex gap-2">
-        {build}
-        <Button disabled={act.busy} onClick={() => void act.run("builds_submitForReview", { target: id, build: newest.n }, `Build ${newest.n} submitted to ${store}`)}>
-          {newest.rejected ? "Submit again" : `Submit to ${store}`}
-        </Button>
-      </div>
-    )
-  }
-  return build
+  return (
+    <Card className="gap-3">
+      <CardTitle>Signing identity</CardTitle>
+      <p className="text-sm text-muted-foreground">Encrypted for your organization. Signing profiles stay on the trusted runner.</p>
+      {apple || azure ? <div className="grid gap-3 sm:grid-cols-2">
+        <Label className="grid gap-2">{apple ? "Key ID" : "Tenant ID"}<Input value={first} onChange={(e) => setFirst(e.target.value)} /></Label>
+        <Label className="grid gap-2">{apple ? "Issuer ID" : "Client ID"}<Input value={second} onChange={(e) => setSecond(e.target.value)} /></Label>
+      </div> : null}
+      {apple || id === "android"
+        ? <FileUpload accept={apple ? ".p8" : ".json"} label={apple ? "Choose App Store Connect private key" : "Choose Play service account JSON"} onFilesChange={(files) => void upload(files[0])} disabled={locked} />
+        : <div className="flex flex-wrap items-end gap-2">
+          <Label className="grid flex-1 gap-2">{azure ? "Client secret" : "Snapcraft store credentials"}<Input type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} /></Label>
+          <Button disabled={locked || !secret.trim()} onClick={() => void save(secret)}>Save credential</Button>
+        </div>}
+      {azure && info.state.todo > 0 ? <div className="flex flex-col items-start gap-2">
+        <p className="text-sm text-muted-foreground">An unsigned installer triggers an unknown publisher warning and cannot go to the Microsoft Store.</p>
+        <Button variant="outline" disabled={act.busy} onClick={() => void act.run("builds_shipUnsigned", { key: id }, "Unsigned downloads enabled")}>Use unsigned downloads</Button>
+      </div> : null}
+    </Card>
+  )
 }
 
-export function NativeTarget({ frame, name, act, canBuild, canApprove }: { readonly frame: TargetFrame; readonly name: string; readonly act: ShipAct; readonly canBuild: boolean; readonly canApprove: boolean }) {
-  const rejected = frame.builds.find((b) => b.rejected)
-  const done = frame.needs.filter((n) => n.done).length
+type Prompt = { ask: AskId; idem: IdemKey; enroll: boolean; track?: Track; file: PackageFile }
+
+function Distribution({ info, where, id, project }: { info: Target; where: Where; id: NativeId; project: ReleaseProject }) {
+  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<Prompt>()
+  const { toast } = useToast()
+  const store = info.storeFile
+  const preview = info.previewFile
+  const current = pending?.track ? store : preview
+  const active = pending && pending.file.sha256 === current?.sha256 && pending.file.build === current.build ? pending : undefined
+
+  const request = async (file: PackageFile, track?: Track, prior?: Prompt) => {
+    setBusy(true)
+    const idem = prior?.idem ?? ids.make("IdemKey")
+    if (prior?.enroll) {
+      const enrolled = await attempt(where.runtime, registerPasskey())
+      if (enrolled.kind === "ok") setPending({ ...prior, enroll: false })
+      else toast({ title: "Could not register a passkey", variant: "danger" })
+      setBusy(false)
+      return
+    }
+    if (prior) {
+      const verified = await attempt(where.runtime, verifyStepUp({ ask: prior.ask, person: where.viewer.id }))
+      if (verified.kind !== "ok") {
+        toast({ title: "Passkey verification failed", variant: "danger" })
+        setBusy(false)
+        return
+      }
+    }
+    const body = { ...project, key: id, ...file, ...(track ? { track } : { listed: true }) }
+    const response = await attempt(where.runtime, callTool(track ? "builds_submitForReview" : "builds_publishDownload", body,
+      idem, prior ? { kind: "approved", ask: prior.ask } : { kind: "inline" }))
+    setPending(undefined)
+    if (response.kind === "ok" && response.value.kind === "done") {
+      toast({ title: track ? "Store submission requested" : "Publishing download", variant: "success" })
+    } else if (response.kind === "ok" && response.value.kind === "refused" && response.value.why.kind === "NeedsBrowser") {
+      const ask = releaseAsk(response.value.why.url)
+      const held = await attempt(where.runtime, hasPasskey())
+      if (ask && held.kind === "ok") setPending({ file, track, ask, idem, enroll: !held.value })
+      else toast({ title: "Could not start passkey approval", variant: "danger" })
+    } else toast({ title: "Release unavailable. Refresh to review the latest build.", variant: "danger" })
+    setBusy(false)
+  }
+
+  if (!preview) return null
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-xl font-semibold tracking-tight">{name}</h2>
-        <Primary frame={frame} act={act} canBuild={canBuild} canApprove={canApprove} />
-      </div>
-      {rejected && !frame.builds.some((b) => b.review) ? <Alert variant="destructive">Build {rejected.n} was rejected: {rejected.rejected}</Alert> : null}
-      {frame.needs.length > 0 ? (
-        <section aria-label="Your part" className="flex flex-col gap-2">
-          <CardTitle>Your part · {done} of {frame.needs.length} done</CardTitle>
-          <Card className="p-0">
-            <ul>{frame.needs.map((n) => <Need key={n.id} target={frame.id} need={n} act={act} canBuild={canBuild} />)}</ul>
-          </Card>
-        </section>
-      ) : null}
-      {frame.feedUrl ? (
-        <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-2">
-          <span className="text-xs text-muted-foreground">Auto-update feed</span>
-          <span className="min-w-0 flex-1 truncate font-mono text-xs">{frame.feedUrl}</span>
-          <CopyButton value={frame.feedUrl} label="Copy feed URL" />
+    <Card className="gap-3">
+      <CardTitle>Build {preview.build} · v{preview.version}</CardTitle>
+      <p className="break-all font-mono text-xs text-muted-foreground">{preview.appId} · {preview.revision}</p>
+      {active ? (
+        <div className="flex flex-col items-start gap-3">
+          <p className="text-sm">Approve build {active.file.build} of {where.project?.name ?? project.project} for {active.track ? channels[active.track] : "public download"}.</p>
+          <p className="text-sm">Publisher · {where.orgFrame?.name ?? project.org}</p>
+          <p className="text-sm">Audience · {active.track ? audiences[active.track] : "Anyone with the public download link"}</p>
+          <p className="break-all font-mono text-xs">SHA-256 {active.file.sha256}</p>
+          <div className="flex gap-2">
+            <Button disabled={busy} onClick={() => void request(active.file, active.track, active)}>{active.enroll ? "Add a passkey" : "Approve with passkey"}</Button>
+            <Button variant="outline" disabled={busy} onClick={() => setPending(undefined)}>Cancel</Button>
+          </div>
         </div>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {store ? info.eligibleTracks.map((track) =>
+            <Button key={track} variant="outline" disabled={busy} onClick={() => void request(store, track)}>Submit to {channels[track]}</Button>) : null}
+          {info.canPublish ? <Button disabled={busy} onClick={() => void request(preview)}>Release download</Button> : null}
+          {info.state.publishing ? <span role="status">Publishing installer and update feed…</span> : null}
+        </div>
+      )}
+    </Card>
+  )
+}
+
+function StoreHistory({ info }: { info: Target }) {
+  const { state, metadata } = info
+  return (
+    <>
+      {state.sending ? <p role="status">Waiting for {channels[state.requestedTrack]} to confirm the submission.</p> : null}
+      {state.sent > 0 ? <p role="status">Build {state.sent} · {channels[state.track]} · {state.submission}</p> : null}
+      {metadata.receipts.map((receipt) => {
+        const link = secureUrl(receipt.url)
+        const uncertain = receipt.status === "unconfirmed"
+        const identity = { job: { id: receipt.jobId, clientReference: receipt.clientReference }, release: { id: receipt.id, sha256: receipt.sha256 } }
+        return (
+          <details key={receipt.id} open={uncertain} className="rounded-md border p-3 text-sm">
+            <summary className="cursor-pointer">Build {receipt.build} · {channels[receipt.track]} · {receipt.status.replace("_", " ")}</summary>
+            {uncertain ? <p className="mt-2">Ask your runner operator to verify the store submission with these IDs. We’ll keep checking without resending the package.</p> : null}
+            <p className="mt-2 break-all font-mono text-xs">Receipt {receipt.id}</p>
+            <p className="break-all font-mono text-xs">Job {receipt.jobId}</p>
+            <p className="break-all font-mono text-xs">SHA-256 {receipt.sha256}</p>
+            <div className="mt-2 flex items-center gap-2">
+              <CopyButton value={JSON.stringify(identity)} label="Copy receipt details" />
+              {link ? <a href={link.href} target="_blank" rel="noopener noreferrer" className="underline">Open submission</a> : null}
+            </div>
+          </details>
+        )
+      })}
+    </>
+  )
+}
+
+function NativeTarget({ info, name, id, act, where, project }: {
+  info: Target; name: string; id: NativeId; act: ShipAct; where: Where; project: ReleaseProject
+}) {
+  const [appId, setAppId] = useState("")
+  const [version, setVersion] = useState("1.0.0")
+  const { metadata, state, revision } = info
+  const item = setup[id][info.checklistTotal - state.todo]
+  const running = state.build === "Building" || state.build === "Signing"
+  const feed = secureUrl(metadata.publishedFeedUrl)
+  const installer = secureUrl(metadata.publishedDownloadUrl)
+  const testers = [...metadata.invitedTesterEmails, ...metadata.activeTesterEmails]
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-xl font-semibold tracking-tight">{name}</h2>
+        {info.hasOrgKey && !state.unsigned ? <Badge variant="info">Reused from your organization</Badge> : null}
+      </div>
+      {!state.added ? (
+        <Card className="gap-4">
+          <CardTitle>Set up {name}</CardTitle>
+          <p className="text-sm text-muted-foreground">Use the identifier registered with the store and the signing profile on your runner.</p>
+          <div className="flex flex-wrap items-end gap-3">
+            <Label className="grid flex-1 gap-2">{id === "linux" ? "Snap name" : id === "android" ? "Package name" : id === "windows" ? "Package identity" : "Bundle ID"}
+              <Input value={appId} onChange={(e) => setAppId(e.target.value)} />
+            </Label>
+            <Button disabled={act.busy || !appId.trim()} onClick={() => void act.run("builds_addTarget", { key: id, target: info.platform, [id === "android" || id === "linux" ? "packageName" : "bundleId"]: appId.trim() }, name + " added")}>Add {name}</Button>
+          </div>
+        </Card>
+      ) : !state.hasKey && !state.unsigned ? <Credentials id={id} info={info} act={act} /> : item && state.todo > 0 ? (
+        <Card className="gap-3">
+          <CardTitle>Your part · {info.checklistTotal - state.todo} of {info.checklistTotal} done</CardTitle>
+          <div className="flex items-center justify-between gap-2">
+            <span>{item}</span>
+            <Button disabled={act.busy} onClick={() => void act.run("builds_completeItem", { key: id }, "Setup item confirmed")}>Mark done</Button>
+          </div>
+        </Card>
+      ) : (
+        <Card className="gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle>{metadata.bundleId ?? metadata.packageName}</CardTitle>
+            {state.started ? <Badge variant={state.build === "Failed" ? "danger" : "neutral"}>Build {state.started} · {state.build}</Badge> : null}
+          </div>
+          {running ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="break-all font-mono text-xs">{metadata.activeRef}</span>
+              <Button variant="outline" disabled={act.busy} onClick={() => void act.run("builds_stopBuild", { key: id }, "Stop requested")}>Stop build</Button>
+            </div>
+          ) : state.waiting ? <p>Build paused until billing resumes.</p> : !revision ? (
+            <p className="text-sm">A checked main revision and a configured {name} runner are required before building.</p>
+          ) : (
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="min-w-32 flex-1"><span className="text-sm">Checked main</span><p className="break-all font-mono text-xs text-muted-foreground">{revision}</p></div>
+              <Label className="grid w-36 gap-2">Version<Input value={version} onChange={(e) => setVersion(e.target.value)} /></Label>
+              <Button disabled={act.busy || !version || state.publishing || state.sending} onClick={() => void act.run(state.paused ? "builds_askToBuild" : "builds_startBuild", { key: id, revision, version }, "Build requested")}>{state.paused ? "Queue build" : "Build"}</Button>
+            </div>
+          )}
+        </Card>
+      )}
+      {metadata.failure ? <Alert variant="destructive">{metadata.failure}</Alert> : null}
+      {state.unsigned && !running && !state.waiting ? (
+        <details>
+          <summary className="cursor-pointer text-sm">Sign future Windows builds</summary>
+          <Credentials id={id} info={info} act={act} />
+        </details>
       ) : null}
-      <Testers frame={frame} act={act} canBuild={canBuild} />
-      <Builds frame={frame} />
+      <StoreHistory info={info} />
+      {metadata.lastRejectionReason ? <Alert variant="destructive">{metadata.lastRejectionReason}</Alert> : null}
+      <Distribution info={info} id={id} where={where} project={project} />
+      {installer ? <a href={installer.href} className="text-sm underline">Download build {state.download}</a> : null}
+      {feed ? <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-2">
+        <span className="text-xs text-muted-foreground">Auto-update feed</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-xs">{feed.href}</span>
+        <CopyButton value={feed.href} label="Copy feed URL" />
+      </div> : null}
+      {testers.length ? <p className="text-sm">Testers · {testers.join(", ")}</p> : null}
     </div>
   )
 }
 
-export function DeviceSessions({ runtime, project, target: key, act }: {
-  readonly runtime: AppRuntime
+export function DeviceSessions({ where, project, target: key, act, name }: {
+  readonly where: Where
+  readonly name: string
   readonly project: ReleaseProject
   readonly target: TargetId
   readonly act: ShipAct
 }) {
-  const live = useLive(runtime, `device/${project.org}/${project.project}/${key}`, () => watchDevice(project, key))
+  const live = useLive(where.runtime, `device/${project.org}/${project.project}/${key}`, () => watchDevice(project, key))
   if (live.kind === "waiting") return <p role="status">Checking device availability…</p>
   if (live.kind !== "value" || !live.value) return <Alert variant="destructive">Could not verify this device session. Refresh to try again.</Alert>
   const { state, metadata, deviceAvailable } = live.value
@@ -188,10 +276,16 @@ export function DeviceSessions({ runtime, project, target: key, act }: {
   const browser = device === "browser"
   const rate = `${usd(deviceCents(browser, devicePeriod(browser)))} per ${browser ? "hour" : "minute"}`
   const session = metadata.activeDeviceSessionId
+  const stream = secureUrl(metadata.streamUrl)
+  const web = secureUrl(live.value.browserUrl)
   const recording = state.keptRecordings > 0 ? secureUrl(metadata.lastRecordingUrl) : undefined
   const idleMinutes = Math.floor(state.idle / minuteSeconds)
   const ready = state.device === "NoDevice" || state.device === "Ended" || state.device === "Unavailable"
   return (
+    <>
+    {key !== "web" && key !== "pwa" ? live.value.native
+      ? <NativeTarget key={`${project.org}/${project.project}/${key}`} where={where} project={project} info={live.value.native} name={name} id={key} act={act} />
+      : <Alert variant="destructive">Could not verify this build. Refresh to try again.</Alert> : null}
     <section aria-label="Try it" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <CardTitle>Device test</CardTitle>
@@ -213,7 +307,10 @@ export function DeviceSessions({ runtime, project, target: key, act }: {
         {state.device === "Ended" ? <span>Session ended.{metadata.lastDeviceSeconds !== undefined ? ` Confirmed usage · ${metadata.lastDeviceSeconds.toLocaleString("en-US")} seconds` : ""}</span> : null}
         {state.device === "Unavailable" ? "Session unavailable. You were not charged." : null}
       </div>
+      {web ? <a href={web.href} target="_blank" rel="noopener noreferrer" className="text-sm underline">Open in this browser</a> : null}
+      {stream && session && state.device === "Live" ? <a href={stream.href} target="_blank" rel="noopener noreferrer" className="text-sm underline">Open device preview</a> : null}
       {recording ? <a href={recording.href} target="_blank" rel="noopener noreferrer" className="text-sm underline">Watch latest recording</a> : null}
     </section>
+    </>
   )
 }

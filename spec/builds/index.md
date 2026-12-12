@@ -26,13 +26,13 @@ builds and stores](../product/prd.md#app-builds-and-stores).
 > machines I do not own, so that I ship everywhere without a Mac, a Windows
 > PC or a build pipeline.
 
-### An app is built for the web, as an installable web app, and for iOS, Android, macOS and Windows
+### An app is built for the web, as an installable web app, and for iOS, Android, macOS, Windows and Linux
 
 VibeCloud operates the runner each one is built on: a Mac for the Apple
 targets, Windows for Windows, a Linux container for the rest.
 
 ```quint
-type Platform = Web | WebApp | Ios | Android | MacOs | Windows
+type Platform = Web | WebApp | Ios | Android | MacOs | Windows | Linux
 type Runner = LinuxContainer | MacRunner | WindowsRunner
 
 pure def builtOn(target: Platform): Runner =
@@ -48,7 +48,8 @@ Connect API key, the app's first record in App Store Connect, and the
 privacy answers. Android needs three: the user's Play Console account, Play
 API access, and the app's first record in the Play Console. macOS needs a
 Developer ID certificate, and Windows the user's choice of a signing
-identity or of shipping unsigned. The organization holds the Apple Developer
+identity or of shipping unsigned. Linux uses a Snap Store credential and a
+runner that signs its direct downloads. The organization holds the Apple Developer
 membership, the App Store Connect API key, the Play Console account, Play API
 access, the Developer ID certificate and the Windows signing identity, and
 every project reuses them; only the app record and the privacy answers are
@@ -65,7 +66,7 @@ pure def itemsFor(target: Platform): int =
 
 pure def orgItemsFor(target: Platform): int =
   if (target == Ios or target == Android) 2
-  else if (target == MacOs or target == Windows) 1
+  else if (target == MacOs or target == Windows or target == Linux) 1
   else 0
 
 pure def lawTheOrganizationsItemsAreAmongATargetsItems(target: Platform): bool =
@@ -89,13 +90,15 @@ chosen at submission, "App Store" or "Google Play" before any submission.
 ```quint
 type Actor = Person | Agent | Staff
 type Build = NotBuilt | Building | Signing | Built | Failed | Stopped
+type ReleaseTrack = AppStore | TestFlightExternal | GooglePlay | PlayClosedTesting | MacAppStore | MicrosoftStore | SnapCandidate | SnapStore
 type Submission = NotSubmitted | Submitted | InReview | Rejected | Released
 type Device = NoDevice | Starting | Unavailable | Live | Closing | Ended
 type StoreTarget = {
   platform: Platform, added: bool,
   todo: int, hasKey: bool, unsigned: bool, build: Build, keyOut: bool, started: int, tracked: int,
-  submission: Submission, submissions: int, sent: int, released: int,
-  rejections: int, download: int, releases: int, listed: bool, approvals: int, recorded: int,
+  trackedSigned: bool, sending: bool, requestedTrack: ReleaseTrack, track: ReleaseTrack, submission: Submission, submissions: int, sent: int, released: int,
+  rejections: int, download: int, publishing: bool, requestedListed: bool,
+  releases: int, listed: bool, approvals: int, recorded: int,
   device: Device, idle: int, billed: int, opened: int, recordings: int,
   keptRecordings: int, recordingAgeDays: int, unreleasedKept: bool, unreleasedAgeDays: int, expiredArtifacts: int,
   testers: int, invitedTesters: int,
@@ -105,8 +108,9 @@ type StoreTarget = {
 pure val initial: StoreTarget = {
   platform: Ios, added: false,
   todo: 0, hasKey: false, unsigned: false, build: NotBuilt, keyOut: false, started: 0, tracked: 0,
-  submission: NotSubmitted, submissions: 0, sent: 0, released: 0,
-  rejections: 0, download: 0, releases: 0, listed: false, approvals: 0, recorded: 0,
+  trackedSigned: false, sending: false, requestedTrack: AppStore, track: AppStore, submission: NotSubmitted, submissions: 0, sent: 0, released: 0,
+  rejections: 0, download: 0, publishing: false, requestedListed: false,
+  releases: 0, listed: false, approvals: 0, recorded: 0,
   device: NoDevice, idle: 0, billed: 0, opened: 0, recordings: 0,
   keptRecordings: 0, recordingAgeDays: 0, unreleasedKept: false, unreleasedAgeDays: 0, expiredArtifacts: 0,
   testers: 0, invitedTesters: 0,
@@ -137,14 +141,17 @@ pure val eval_witness_sometimesALaterAppStartsWithWhatTheOrganizationHolds = ("a
 
 ### Only a person, never the agent, ticks off a checklist item or adds the signing key
 
-The person is a member who may build. On screen the checklist is "Your
-part", and the key has no step of its own: for iOS and Android the person
-adds it by uploading the store's API key in Your part (the App Store
-Connect API key, Play API access), from which VibeCloud generates the
-signing key once; for macOS and Windows it is the certificate or signing
-identity the person uploads in Your part. Either way it is kept encrypted
-for the organization, and no key is added while a build is underway. Once
-the target is added its checklist only counts down, and never below zero.
+The person is a member who may build. In Ship they add the organization's
+App Store Connect key for iOS or macOS, Play service account for Android,
+Azure signing identity for Windows or Snap Store credential for Linux.
+VibeCloud encrypts each credential for that organization and platform.
+The publisher's trusted runner holds the signing profile for each app,
+including the Apple certificates or Android keystore. A store upload uses
+its own credential only when the person submits the package.
+
+The "Your part" checklist records the person's setup confirmations.
+No key is added while a build is underway. Once the target is added its
+checklist only counts down, and never below zero.
 
 ```quint
 pure def canCompleteItem(t: StoreTarget, by: Actor): bool = by == Person and t.todo > 0
@@ -194,7 +201,7 @@ pure def underway(t: StoreTarget): bool = t.build == Building or t.build == Sign
 pure def hasWhatABuildNeeds(t: StoreTarget): bool = t.added and t.todo == 0 and (t.hasKey or t.unsigned)
 
 pure def canStartBuild(t: StoreTarget, by: Actor): bool =
-  by == Person and hasWhatABuildNeeds(t) and not(underway(t)) and not(t.paused)
+  by == Person and hasWhatABuildNeeds(t) and not(underway(t)) and not(t.paused) and not(t.publishing) and not(t.sending)
 pure def startBuild(t: StoreTarget, by: Actor): StoreTarget =
   { ...t, build: Building, started: t.started + 1, waiting: false }
 
@@ -206,6 +213,8 @@ pure def alwaysBuildHadWhatItNeeds(t: StoreTarget): bool =
 
 ```quint
 pure def sometimesBuildStarted(t: StoreTarget): bool = t.build == Building
+
+pure val eval_witness_sometimesBuildStarted = (("addTarget", Linux, true, Person), ("startBuild", Person))
 ```
 
 ### While builds are paused no store build, desktop build or device session starts
@@ -256,7 +265,7 @@ them starts it.
 
 ```quint
 pure def canAskToBuild(t: StoreTarget, by: Actor): bool =
-  by == Person and t.paused and not(t.waiting) and hasWhatABuildNeeds(t) and not(underway(t))
+  by == Person and t.paused and not(t.waiting) and hasWhatABuildNeeds(t) and not(underway(t)) and not(t.publishing) and not(t.sending)
 pure def askToBuild(t: StoreTarget, by: Actor): StoreTarget = { ...t, waiting: true }
 
 pure def alwaysABuildWaitsOnlyWhilePaused(t: StoreTarget): bool =
@@ -329,7 +338,8 @@ on the track. A build already sent stays with the store.
 ```quint
 pure def canFinishBuild(t: StoreTarget): bool = t.build == Signing or (t.build == Building and t.unsigned)
 pure def finishBuild(t: StoreTarget): StoreTarget =
-  { ...t, build: Built, keyOut: false, tracked: t.started, unreleasedKept: true, unreleasedAgeDays: 0 }
+  { ...t, build: Built, keyOut: false, tracked: t.started, trackedSigned: t.build == Signing,
+    unreleasedKept: true, unreleasedAgeDays: 0 }
 
 pure def alwaysTheTrackHoldsTheLastBuildThatFinished(t: StoreTarget): bool =
   0 <= t.tracked and t.tracked <= t.started and ((t.build == NotBuilt) iff (t.started == 0)) and
@@ -350,7 +360,7 @@ pure def sometimesFailedWithTheLastBuildStillThere(t: StoreTarget): bool =
 
 pure val eval_witness_sometimesFailedWithTheLastBuildStillThere = (
   ("addTarget", Ios, true, Person), ("completeItem", Person), ("completeItem", Person),
-  ("startBuild", Person), ("beginSigning", Person), ("finishBuild", Person), ("submitForReview", Person),
+  ("startBuild", Person), ("beginSigning", Person), ("finishBuild", Person), ("requestSubmission", AppStore, 1, Person), ("submitForReview", AppStore, 1, Person),
   ("startBuild", Person), ("failBuild", Person))
 ```
 
@@ -365,26 +375,73 @@ pure def leadsToKeyTakenBack(t: StoreTarget, later: StoreTarget): bool = t.keyOu
 pure val fair_finishBuild = "weak"
 ```
 
+### Each native platform offers its own store channels
+
+Choose a signed build of the checked revision. A preview uses the simulator
+app, APK or desktop installer from that build. A store receives the IPA,
+AAB, Mac App Store package, MSIX or snap with its own recorded digest.
+The first release to testers and promotion to the public each need a
+separate approval, even when the files are identical.
+
+```quint
+pure def releaseTracks(target: Platform): Set[ReleaseTrack] =
+  if (target == Ios) Set(AppStore, TestFlightExternal)
+  else if (target == Android) Set(GooglePlay, PlayClosedTesting)
+  else if (target == MacOs) Set(MacAppStore)
+  else if (target == Windows) Set(MicrosoftStore)
+  else if (target == Linux) Set(SnapCandidate, SnapStore)
+  else Set()
+
+pure def promotes(previous: ReleaseTrack, track: ReleaseTrack): bool =
+  (previous == TestFlightExternal and track == AppStore) or
+  (previous == PlayClosedTesting and track == GooglePlay) or
+  (previous == SnapCandidate and track == SnapStore)
+```
+
 ### Submitting for review waits for a person's approval
 
 A member who may build submits the build on the test track from Ship while
-no build is with the store; a build already released is not submitted
-again. Their own passkey is the approval: the request and its approval are
+no build is with the store. A build already released may only be promoted
+from testing to public distribution. The passkey names the project, platform,
+build, source revision, file digest, version and destination. The request and its approval are
 one step, always taken in a session, and approvals records it as approved by
 self. Cancelling the passkey sends nothing. No setting lets a submission go
 without that approval, and no agent submits a build.
 
+During handoff the chosen package stays pinned. A confirmed receipt counts
+the submission. If the runner reports no handoff after a failed request,
+the member can try again with a new approval. An uncertain receipt stays
+visible until the runner reconciles it against the store. Checking a
+receipt never sends another copy.
+
 ```quint
 pure def isStore(target: Platform): bool = target == Ios or target == Android
-pure def isDesktop(target: Platform): bool = target == MacOs or target == Windows
+pure def isDesktop(target: Platform): bool = target == MacOs or target == Windows or target == Linux
+pure def retained(t: StoreTarget): bool =
+  t.tracked > 0 and (t.unreleasedKept or t.tracked == t.released or t.tracked == t.download)
 
-pure def canSubmitForReview(t: StoreTarget, by: Actor): bool =
-  by == Person and isStore(t.platform) and t.tracked > 0 and
+pure def maySubmit(t: StoreTarget, track: ReleaseTrack, number: int): bool =
+  retained(t) and t.trackedSigned and number == t.tracked and releaseTracks(t.platform).contains(track) and
   (t.submission == NotSubmitted or t.submission == Rejected or
-    (t.submission == Released and t.tracked > t.sent))
-pure def submitForReview(t: StoreTarget, by: Actor): StoreTarget =
-  { ...t, submission: Submitted, submissions: t.submissions + 1, approvals: t.approvals + 1,
-    sent: t.tracked, recorded: t.recorded + 1 }
+    (t.submission == Released and (t.tracked > t.sent or promotes(t.track, track))))
+pure def canRequestSubmission(t: StoreTarget, track: ReleaseTrack, number: int, by: Actor): bool =
+  by == Person and not(t.sending) and not(underway(t)) and not(t.waiting) and maySubmit(t, track, number)
+pure def requestSubmission(t: StoreTarget, track: ReleaseTrack, number: int, by: Actor): StoreTarget =
+  { ...t, sending: true, requestedTrack: track }
+
+pure def canFailSubmission(t: StoreTarget, by: Actor): bool = by == Staff and t.sending
+pure def failSubmission(t: StoreTarget, by: Actor): StoreTarget = { ...t, sending: false }
+
+pure def canSubmitForReview(t: StoreTarget, track: ReleaseTrack, number: int, by: Actor): bool =
+  by == Person and t.sending and track == t.requestedTrack and maySubmit(t, track, number)
+pure def submitForReview(t: StoreTarget, track: ReleaseTrack, number: int, by: Actor): StoreTarget =
+  { ...t, sending: false, submission: Submitted, submissions: t.submissions + 1, approvals: t.approvals + 1,
+    track: track, sent: number, recorded: t.recorded + 1 }
+
+pure def stepOnlyTheChosenSignedBuildIsSent(before: StoreTarget, via: str, after: StoreTarget): bool =
+  via == "submitForReview" implies
+    (before.sending and before.requestedTrack == after.track and before.trackedSigned and retained(before) and after.sent == before.tracked and
+      releaseTracks(before.platform).contains(after.track))
 ```
 
 ### A build sent for store review stays with the store until the store answers
@@ -400,26 +457,8 @@ pure def beginStoreReview(t: StoreTarget): StoreTarget = { ...t, submission: InR
 
 pure def stepASubmissionStaysWithTheStoreUntilItAnswers(before: StoreTarget, after: StoreTarget): bool =
   withTheStore(before.submission) implies
-    (after.sent == before.sent and
+    (after.sent == before.sent and after.track == before.track and
       (withTheStore(after.submission) or after.submission == Released or after.submission == Rejected))
-```
-
-### A submission names one release track: App Store or TestFlight external testers for iOS, Google Play or Closed testing for Android
-
-The person chooses the track when the build is sent, and only these are
-offered. Each is reached through Apple's or Google's review, as the rules
-below say. The test track every build that signs is uploaded to
-(TestFlight internal testing, Play internal testing, shown simply as
-TestFlight and Play testing) is not a release track, and no other target
-has one.
-
-```quint
-type ReleaseTrack = AppStore | TestFlightExternal | GooglePlay | PlayClosedTesting
-
-pure def releaseTracks(target: Platform): Set[ReleaseTrack] =
-  if (target == Ios) Set(AppStore, TestFlightExternal)
-  else if (target == Android) Set(GooglePlay, PlayClosedTesting)
-  else Set()
 ```
 
 ### The store's approval puts the build live with no second approval
@@ -445,6 +484,12 @@ pure def stepOnlyTheStoresApprovalReleases(before: StoreTarget, after: StoreTarg
     (before.submission == InReview and after.submission == Released and after.released == before.sent)
 
 pure def sometimesReleased(t: StoreTarget): bool = t.released > 0 and t.submission == Released
+
+pure val eval_witness_sometimesReleased = (
+  ("addTarget", Linux, true, Person), ("startBuild", Person), ("beginSigning", Person),
+  ("finishBuild", Person), ("requestSubmission", SnapCandidate, 1, Person), ("submitForReview", SnapCandidate, 1, Person), ("beginStoreReview", Person),
+  ("releaseInStore", Person), ("requestSubmission", SnapStore, 1, Person), ("submitForReview", SnapStore, 1, Person), ("beginStoreReview", Person),
+  ("releaseInStore", Person))
 ```
 
 ### The store's rejection shows on the target and in the thread that submitted it, and waits on the person
@@ -474,8 +519,8 @@ pure def sometimesReleasedAfterARejection(t: StoreTarget): bool = t.submission =
 
 pure val eval_witness_sometimesReleasedAfterARejection = (
   ("addTarget", Ios, true, Person), ("completeItem", Person), ("completeItem", Person),
-  ("startBuild", Person), ("beginSigning", Person), ("finishBuild", Person), ("submitForReview", Person),
-  ("beginStoreReview", Person), ("rejectInStore", Person), ("submitForReview", Person),
+  ("startBuild", Person), ("beginSigning", Person), ("finishBuild", Person), ("requestSubmission", AppStore, 1, Person), ("submitForReview", AppStore, 1, Person),
+  ("beginStoreReview", Person), ("rejectInStore", Person), ("requestSubmission", AppStore, 1, Person), ("submitForReview", AppStore, 1, Person),
   ("beginStoreReview", Person), ("releaseInStore", Person))
 ```
 
@@ -484,17 +529,28 @@ pure val eval_witness_sometimesReleasedAfterARejection = (
 The member releases the build on the test track from Ship. When their
 approval setting lists desktop releases, as it does by default, the release
 goes only after their own passkey, which is its approval; when it does not,
-the release goes at once with no approval. No store reviews it: it becomes
-the download at once. The update feed offers `download`, so installed apps
+the release goes at once with no approval. The operation pins the tracked
+build until storage confirms both the installer and its update feed. A
+failed upload leaves the previous download in place and permits a retry.
+The update feed offers `download`, so installed apps
 update to the released build and to no other. The download is always a
 build that has been on the track, newer than the one before it. A Windows
 target that ships unsigned offers an installer and a feed with no signature.
 
 ```quint
-pure def canPublishDownload(t: StoreTarget, listed: bool, by: Actor): bool =
-  by == Person and isDesktop(t.platform) and t.tracked > t.download
-pure def publishDownload(t: StoreTarget, listed: bool, by: Actor): StoreTarget =
-  { ...t, download: t.tracked, releases: t.releases + 1, listed: listed,
+pure def canSendDownload(t: StoreTarget, listed: bool, number: int, by: Actor): bool =
+  by == Person and isDesktop(t.platform) and retained(t) and number == t.tracked and t.tracked > t.download and
+  not(t.publishing) and not(underway(t)) and not(t.waiting)
+pure def sendDownload(t: StoreTarget, listed: bool, number: int, by: Actor): StoreTarget =
+  { ...t, publishing: true, requestedListed: listed }
+
+pure def canFailDownload(t: StoreTarget, by: Actor): bool = by == Staff and t.publishing
+pure def failDownload(t: StoreTarget, by: Actor): StoreTarget = { ...t, publishing: false }
+
+pure def canPublishDownload(t: StoreTarget, listed: bool, number: int, by: Actor): bool =
+  by == Person and t.publishing and t.requestedListed == listed and number == t.tracked and t.tracked > t.download
+pure def publishDownload(t: StoreTarget, listed: bool, number: int, by: Actor): StoreTarget =
+  { ...t, publishing: false, download: t.tracked, releases: t.releases + 1, listed: listed,
     approvals: if (listed) t.approvals + 1 else t.approvals, recorded: t.recorded + 1,
     unreleasedKept: false, unreleasedAgeDays: 0 }
 
@@ -509,14 +565,14 @@ pure def sometimesDownloadPublished(t: StoreTarget): bool = t.download > 0 and t
 
 pure val eval_witness_sometimesDownloadPublished = (
   ("addTarget", MacOs, true, Person), ("startBuild", Person), ("beginSigning", Person),
-  ("finishBuild", Person), ("publishDownload", true, Person))
+  ("finishBuild", Person), ("sendDownload", true, 1, Person), ("publishDownload", true, 1, Person))
 
 pure def sometimesReleasedWithNoApproval(t: StoreTarget): bool =
   t.download > 0 and not(t.listed) and t.approvals == 0
 
 pure val eval_witness_sometimesReleasedWithNoApproval = (
   ("addTarget", Windows, false, Person), ("shipUnsigned", Person), ("startBuild", Person),
-  ("finishBuild", Person), ("publishDownload", false, Person))
+  ("finishBuild", Person), ("sendDownload", false, 1, Person), ("publishDownload", false, 1, Person))
 ```
 
 ### Every submission uses up one approval
@@ -548,9 +604,9 @@ pure def sometimesSubmittedAgain(t: StoreTarget): bool =
 
 pure val eval_witness_sometimesSubmittedAgain = (
   ("addTarget", Ios, true, Person), ("completeItem", Person), ("completeItem", Person),
-  ("startBuild", Person), ("beginSigning", Person), ("finishBuild", Person), ("submitForReview", Person),
+  ("startBuild", Person), ("beginSigning", Person), ("finishBuild", Person), ("requestSubmission", AppStore, 1, Person), ("submitForReview", AppStore, 1, Person),
   ("beginStoreReview", Person), ("releaseInStore", Person), ("startBuild", Person),
-  ("beginSigning", Person), ("finishBuild", Person), ("submitForReview", Person))
+  ("beginSigning", Person), ("finishBuild", Person), ("requestSubmission", AppStore, 2, Person), ("submitForReview", AppStore, 2, Person))
 ```
 
 ### Every store submission, store answer and desktop release is recorded once
@@ -592,7 +648,7 @@ opens a session.
 ### Each target is tried on its own kind of device
 
 The iOS Simulator needs a Mac, the Android emulator and the browser run on
-Linux, and a Windows build is tried on a desktop.
+Linux, and desktop builds are tried on their matching desktop operating system.
 
 ```quint
 type DeviceKind = Simulator | Emulator | Browser | Desktop
@@ -790,7 +846,7 @@ pure def expireRecording(t: StoreTarget): StoreTarget =
 
 pure def canExpireUnreleasedBuild(t: StoreTarget): bool =
   t.unreleasedKept and t.unreleasedAgeDays >= artifactRetentionDays and
-  t.tracked > t.released and t.tracked > t.download and not(withTheStore(t.submission))
+  t.tracked > t.released and t.tracked > t.download and not(withTheStore(t.submission)) and not(t.publishing) and not(t.sending)
 pure def expireUnreleasedBuild(t: StoreTarget): StoreTarget =
   { ...t, unreleasedKept: false, unreleasedAgeDays: 0, expiredArtifacts: t.expiredArtifacts + 1 }
 
@@ -935,11 +991,11 @@ pure val toolStopBuild: T::Tool = {
   as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolSubmitForReview: T::Tool = {
-  name: "submitForReview", fullName: "builds_submitForReview", does: T::Sends("submitForReview"),
+  name: "submitForReview", fullName: "builds_submitForReview", does: T::Sends("requestSubmission"),
   as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::Passkey, machine: reflected
 }
 pure val toolPublishDownload: T::Tool = {
-  name: "publishDownload", fullName: "builds_publishDownload", does: T::Sends("publishDownload"),
+  name: "publishDownload", fullName: "builds_publishDownload", does: T::Sends("sendDownload"),
   as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::Passkey, machine: reflected
 }
 pure val toolOpenDevice: T::Tool = {

@@ -216,6 +216,15 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       return jsonResponse({ invitation: { ...invitation, status: "accepted" }, member: membership })
     }
 
+    if (path === "/api/v1/git/history") {
+      const request: unknown = JSON.parse(typeof init?.body === "string" ? init.body : "{}")
+      if (request && typeof request === "object" && "kind" in request && request.kind === "compare") {
+        return jsonResponse({ kind: "compare", tree: "c".repeat(40), diff: "-later", stats: "1 deletion", truncated: false })
+      }
+      return jsonResponse({ kind: "history", head: "a".repeat(40), branch: "main", branches: ["main"], commits: [
+        { sha: "b".repeat(40), author: "Aria", date: "2026-01-01", message: "Before the edit" },
+      ] })
+    }
     if (path.startsWith("/api/v1/tools/")) {
       const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
       const bodyText = typeof init?.body === "string" ? init.body : "{}"
@@ -224,6 +233,10 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       toolCalls.push({ tool, input: parsed, idem: headers.get("idempotency-key") })
       if (options.stepUpTools?.has(tool)) {
         return jsonResponse({ kind: "refused", why: { kind: "NeedsBrowser", url: "/approve/ask-1" } }, 403)
+      }
+      if (tool === "projects_exportProject") {
+        const value = { sha: "a".repeat(40), digest: "b".repeat(64), size: 2048, expires: Date.now() + 600_000, filename: "harbor-export.tar.gz", href: "/api/v1/git/archive?grant=one" }
+        return jsonResponse({ kind: "done", seq: toolCalls.length, value })
       }
       if (tool === "keys_redeem") {
         const sub = "org:tidewater/keys/"
@@ -609,9 +622,22 @@ it(`Settings screen manages General, write-only Secrets, Machines, Code, and Del
 
   clickByText("Code")
   await page.shows("git clone https://slop.example/tidewater/harbor.git")
-  clickByText("Export")
+  clickByText("Export source")
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "projects_exportProject")))
   await page.shows("harbor-export.tar.gz")
+  assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "projects_exportProject")?.input, { scope: "source" })
+  assert.equal(document.querySelector("a[download]")?.getAttribute("href"), "/api/v1/git/archive?grant=one")
+  clickByText("Export complete project")
+  await vi.waitFor(() => assert.deepInclude(page.server.toolCalls.filter((c) => c.tool === "projects_exportProject").at(-1)?.input, { scope: "complete" }))
+  clickByText("View history")
+  await page.shows("Before the edit")
+  clickByText("Compare")
+  await page.shows("Restore as a new change")
+  assert.isFalse(page.server.toolCalls.some((c) => c.tool === "chat_startThread"))
+  clickByText("Restore as a new change")
+  await vi.waitFor(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "chat_startThread")?.input, {
+    recovery: { branch: "main", action: "restore", head: "a".repeat(40), selected: "b".repeat(40), tree: "c".repeat(40) },
+  }))
   await page.close()
 
   const devPage = mountApp("/tidewater/harbor/settings/secrets", { role: "Developer" })

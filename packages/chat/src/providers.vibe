@@ -1,6 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, SourceRevisionSchema, artifactsRepoName, readSurplusMessage, surplusModel } from "@vc/kit"
-import type { Endpoints, IdemKey, OrgId, ProjectId } from "@vc/kit"
+import { repositoryCommand } from "./repository.vibe"
+import type { Endpoints, IdemKey, OrgId, ProjectId, SourceRecovery } from "@vc/kit"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
 import { entryWithListing, viewPath, type GeneratedAppFile } from "./scaffold.ts"
 import starter from "./starter.json" with { type: "json" }
@@ -55,7 +56,7 @@ export interface WorkspaceExecInput extends Workspace {
 }
 
 export type WorkspaceExecResult =
-  | { readonly pushed: true; readonly sandboxId: string; readonly sha: string }
+  | { readonly pushed: true; readonly sandboxId: string; readonly sha: string; readonly diff?: string; readonly stats?: string }
   | { readonly pushed: false; readonly message: string; readonly conflict?: boolean }
 
 export interface WorkspaceMergeInput extends Workspace {
@@ -73,6 +74,7 @@ export service ChatProviders {
   dispatchHarness(vendor: "codex" | "grok", prompt: string, threadKey: string): HarnessDispatch!{ readonly retryable: boolean }
   readWorkspace(input: WorkspaceRead): WorkspaceSeed!{ readonly retryable: boolean }
   executeWorkspace(input: WorkspaceExecInput & EditorOperation): WorkspaceExecResult!{ readonly retryable: boolean }
+  recoverBranch(input: Workspace & EditorOperation & { readonly recovery: SourceRecovery }): WorkspaceExecResult!{ readonly retryable: boolean }
   rebaseBranch(input: WorkspaceMergeInput & EditorOperation): WorkspaceExecResult!{ readonly retryable: boolean }
   mergeBranch(input: WorkspaceMergeInput & EditorOperation): WorkspaceMergeResult!{ readonly retryable: boolean }
 }
@@ -98,7 +100,11 @@ schema BoatSandboxReply {
   sandbox: Sandbox
 }
 type Editor = { readonly sandbox: typeof Sandbox.Type; readonly created: boolean }
-type Publication = EditorOperation & (WorkspaceExecInput | (WorkspaceMergeInput & { readonly operation: "merge" | "rebase" }))
+type Publication = EditorOperation & (WorkspaceExecInput | (Workspace & { readonly recovery: SourceRecovery }) | (WorkspaceMergeInput & { readonly operation: "merge" | "rebase" }))
+
+const Recovered = Schema.fromJsonString(Schema.Struct({
+  sha: SourceRevisionSchema.fields.sha, diff: Schema.String, stats: Schema.String, truncated: Schema.Boolean,
+}))
 
 schema BoatCommandReply {
   ok: boolean
@@ -545,9 +551,10 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (!token) return missingRepo
     if (!(try input.canPublish)) return { pushed: false, message: "Work stopped before publishing. Check the project and billing status before retrying." }
     const writing = "files" in input
-    const rebasing = !writing && input.operation === "rebase"
+    const recovering = "recovery" in input
+    const rebasing = !writing && !recovering && input.operation === "rebase"
     const execRaw = Effect.timeout(postJson(endpoint, boatHeaders, {
-      command: writing ? writeFilesScript : rebasing ? rebaseScript : mergeScript,
+      command: recovering ? [editorPath, repositoryCommand].join("\n") : writing ? writeFilesScript : rebasing ? rebaseScript : mergeScript,
       timeoutSeconds: 120,
       ...(writing ? { stdin: JSON.stringify({ files: input.files, starter, previousEntry: input.previousEntry, baseSha: input.baseSha, context: input.context }) } : rebasing ? { stdin: JSON.stringify({ starter }) } : {}),
       env: {
@@ -555,12 +562,20 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
         SLOP_REPO_AUTH: token,
         SLOP_BRANCH: input.branch,
         GIT_TERMINAL_PROMPT: "0",
-        ...(writing ? { SLOP_MESSAGE: input.commitMessage } : { SLOP_SHA: input.sha }),
+        ...(recovering ? { SLOP_TASK: JSON.stringify({ ...input.recovery, kind: "recover" }) } : writing ? { SLOP_MESSAGE: input.commitMessage } : { SLOP_SHA: input.sha }),
       },
     }), "130 seconds") catch () => undefined
     const command = finishedCommand(execRaw)
     if (command) {
       const { stdout, stderr, success, exitCode } = command
+      if (recovering) {
+        const recovered = Schema.decodeUnknownOption(Recovered)(stdout)
+        if (!success || exitCode !== 0 || Option.isNone(recovered)) {
+          return { pushed: false, message: "Git could not confirm recovery. Check the current branch for changes or conflicts and compare again." }
+        }
+        const { sha, diff, stats, truncated } = recovered.value
+        return { pushed: true, sha, sandboxId: sandbox, stats, diff: truncated ? diff + "\n… Continued in Git" : diff }
+      }
       const sha = stdout?.trim().split("\n").at(-1)?.trim()
       if (success && exitCode === 0 && Schema.is(SourceRevisionSchema.fields.sha)(sha)) {
         return { pushed: true, sha, sandboxId: sandbox }
@@ -578,6 +593,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
           : "Merge conflict detected. Rebase the thread on main and retry." }
       }
     }
+    if (recovering) return { pushed: false, message: "Could not confirm the recovery commit. Check the thread branch before retrying." }
     if (rebasing) return { pushed: false, message: "Could not confirm the rebase. Check the latest thread branch and main before retrying." }
     return {
       pushed: false,
@@ -636,6 +652,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     }, FetchHttpClient.layer),
     readWorkspace: (input) => Effect.provide(readWorkspace(input), FetchHttpClient.layer),
     executeWorkspace: (input) => Effect.provide(publish(input), FetchHttpClient.layer),
+    recoverBranch: (input) => Effect.provide(publish(input), FetchHttpClient.layer),
     rebaseBranch: (input) => Effect.provide(publish({ ...input, operation: "rebase" }), FetchHttpClient.layer),
     mergeBranch: (input) => Effect.provide(effect {
       const result = try publish({ ...input, operation: "merge" })

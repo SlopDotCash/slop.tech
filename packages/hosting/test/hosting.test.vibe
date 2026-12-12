@@ -18,6 +18,7 @@ import {
   queryCloudflareObservability,
   quoteMonthlyFee,
   uploadRevision,
+  verifyDispatchWorker,
   type HostingDetailRow,
 } from "../src/index.ts"
 import type { App } from "../gen/hosting.ts"
@@ -209,6 +210,9 @@ it.live(`${storyShip} — upload distinct built content as immutable revision Wo
       const repeated = try uploadRevision(config, build)
       const next = try uploadRevision(config, { ...build, revision: { ...revision, sha: "2".repeat(40) } })
       try same(first.scriptName, repeated.scriptName)
+      try same(try promise(() => verifyDispatchWorker(config, repeated)), true)
+      try same(try promise(() => verifyDispatchWorker(config, { ...repeated, etag: "different" })), false)
+      try same(try promise(() => verifyDispatchWorker(config, { ...repeated, scriptName: "missing-worker" })), false)
       try check(first.scriptName !== next.scriptName, "an older checked revision must retain its Worker")
       const assetUrl = `${endpoints.cloudflare}/__control/serve/${config.accountId}/${config.dispatchNamespace}/${first.scriptName}`
       const served = try promise(() => sendHttp("GET", `${assetUrl}/`, { namespace }))
@@ -545,7 +549,7 @@ it.live(`${storyWires} — box.buildPreview, billing wires, and conformance driv
   },
 )
 
-it.live(`${storyPreview} and ${storyShip} — deploy an isolated preview, then ship approved main while a newer revision passes checks`, () =>
+it.live(`${storyPreview}, ${storyTakeBack} and ${storyShip} — deploy an isolated preview, then ship approved main while a newer revision passes checks`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
@@ -556,8 +560,12 @@ it.live(`${storyPreview} and ${storyShip} — deploy an isolated preview, then s
       try setupCloudflareZone(endpoints.cloudflare, namespace, accountId, zoneId)
 
       const registeredRoutes: Array<{ readonly scriptName: string; readonly thread: number; readonly threadId?: string }> = []
+      let available = false
       const hostingArea = hostingWithPublication({
-        activate: () => Effect.succeed("https://prod.slop.tech"),
+        activate: (candidate, _generation, rollback) => effect {
+          if (rollback && !available) throw { retryable: false }
+          return `https://prod.slop.tech/${candidate.source.sha}`
+        },
         registerPreview: (target) => {
           registeredRoutes.push({ scriptName: target.scriptName, thread: target.thread, threadId: target.threadId })
           return Effect.succeed(`https://${target.orgSlug}--${target.projectSlug}--t${target.thread}.${target.previewDomain ?? "preview.slop.tech"}`)
@@ -667,6 +675,35 @@ it.live(`${storyPreview} and ${storyShip} — deploy an isolated preview, then s
       try runWithPasskey(cells, "hosting_approve", org, "Owner", newer)
       try check((try callTool(cells, owner, "hosting_promote", newer)).ok, "promote the newly approved main")
       try same((try readApp(cells, org, project)).production, live.checked[0])
+      const switchTo = (current: number, version: number) => callTool(cells, owner, "hosting_rollBack", { org, project, current, version })
+      try check(!(try switchTo(approved, approved)).ok, "stale switch must be refused")
+      const latest = live.checked[0] ?? -1
+      try check((try switchTo(latest, approved)).ok, "request a missing artifact")
+      try same((try readApp(cells, org, project)).production, latest)
+      available = true
+      try check((try switchTo(latest, approved)).ok, "retry the retained artifact")
+      const back = try readApp(cells, org, project)
+      try same([back.production, back.checked, back.database], [approved, live.checked, live.database])
+      try check((try switchTo(approved, latest)).ok, "undo rollback")
+      try same((try readApp(cells, org, project)).production, latest)
+      const bill = (wire: string, seq: number) => runtime.command({
+        kind: "signal", signal: {
+          id: wire, from: { kind: "org", org }, to: ref, key: "" as InstanceKey,
+          body: { kind: "wire", wire, msg: {} },
+          cause: { cell: { kind: "org", org }, area: "billing", key: "" as InstanceKey, seq },
+        },
+      })
+      const moving = try runtime.command({ kind: "tool", tool: "hosting_rollBack", acting: owner,
+        input: { org, project, current: latest, version: approved }, idem: ids.make("IdemKey") })
+      try same(moving.kind, "done")
+      try bill("billingStopHostingProd", 31)
+      try cells.settle()
+      const stopped = try readApp(cells, org, project)
+      try same([stopped.stopped, stopped.production], [true, latest])
+      try bill("billingRestartHostingProd", 32)
+      try cells.settle()
+      const resumed = try readApp(cells, org, project)
+      try same([resumed.stopped, resumed.production, resumed.rollbacks], [false, approved, stopped.rollbacks + 1])
       try cells.close()
     }
   },

@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
 import { assert, it } from "@effect/vitest"
-import { artifactsRepoName, builderPerson, ids } from "@vc/kit"
+import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, ids } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -14,10 +14,21 @@ import {
   chatWithAdmission,
   classifyAttachment,
   makeChatProviders,
+  repositoryCommand,
   validateAttachmentBatch,
 } from "../src/index.ts"
 import type { PromptAttachmentInput, ThreadBuildState, ThreadSnapshot, ThreadTurn } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
+
+module git {
+  import { execFile } from "node:child_process"
+  import { promisify } from "node:util"
+
+  export async function compare(command: string, env: Readonly<Record<string, string>>) {
+    return (await promisify(execFile)("sh", ["-c", command], { env: { PATH: process.env.PATH, ...env } })).stdout
+  }
+}
+import { compare } from git
 
 const storyChat = `spec/chat/index.md, "Story: Talk to one chat per project"`
 const storyRunning = `spec/chat/index.md, "Story: See what is running"`
@@ -508,11 +519,11 @@ export default function App({ state }: AppProps) {
     try check((initialRow?.turns.length ?? 0) >= 2, "first SSE frame carries immediate user turn and ack")
     try same(initialRow?.buildState.steps.length, 5)
 
-    const waitForSubmission = transport.watch(threadCell, "chat", key)
+    const waitForSubmission = (address: typeof base) => transport.watch({ kind: "thread", ...address }, "chat", address.thread as unknown as InstanceKey)
       |> Stream.filter(%, (frame) => (frame.state as ThreadSnapshot["state"]).stage !== "Working")
       |> Stream.runHead(%)
     try cells.settle()
-    try waitForSubmission
+    try waitForSubmission(base)
     try cells.deliverAll()
 
     const built = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "readThread after build")
@@ -542,7 +553,7 @@ export default function App({ state }: AppProps) {
     })
     try threadRt.command({ kind: "signal", signal: fail(20) })
     try cells.settle()
-    try waitForSubmission
+    try waitForSubmission(base)
     try cells.deliverAll()
     const repaired = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read automatic repair")
     try same(repaired.state.failures, 1)
@@ -560,7 +571,7 @@ export default function App({ state }: AppProps) {
       note: "add due dates to every task",
     }, ids.make("IdemKey")), "steer todo app")
     try same(steered.state.steers, 1)
-    try waitForSubmission
+    try waitForSubmission(base)
     try cells.deliverAll()
 
     const afterSteer = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "readThread after steer")
@@ -609,6 +620,31 @@ export default function App({ state }: AppProps) {
     try same(merged.buildState.phase, "done")
     try check(merged.messages.some((m) => m.text.includes("Merged to main")), "merge appends merged summary turn")
 
+    const repository = try Schema.decodeUnknownEffect(ArtifactsRepoReply)((try Effect.tryPromise(() => sendHttp("GET", repo, { headers: repoHeaders }))).json)
+    const access = try Effect.tryPromise(() => sendHttp("POST", repo.slice(0, repo.lastIndexOf("/repos/")) + "/tokens", {
+      headers: repoHeaders, body: { repo: repository.result.name, scope: "read", ttl: 300 },
+    }))
+    const minted = try Schema.decodeUnknownEffect(ArtifactsTokenReply)(access.json)
+    const selection = { branch: "main", head: updatedHead, selected: updatedHead, action: "undo" }
+    const comparison = try Effect.tryPromise(() => compare(repositoryCommand, {
+      SLOP_REPO_URL: repository.result.remote, SLOP_REPO_AUTH: minted.result.plaintext, SLOP_TASK: JSON.stringify({ ...selection, kind: "compare" }),
+    }))
+    const { tree } = try Schema.decodeUnknownEffect(Schema.fromJsonString(SourceComparison))(comparison)
+    const recovery = { org, project, thread: ids.make("ThreadId") }
+    try done<ThreadSnapshot>(try transport.tool("chat_startThread", {
+      ...recovery, prompt: "Undo the due date", mode: "Build", recovery: { ...selection, tree },
+    }, ids.make("IdemKey")), "start a recovery thread")
+    try cells.settle()
+    try waitForSubmission(recovery)
+    try cells.deliverAll()
+    const recovered = try done<ThreadSnapshot>(try transport.tool("chat_readThread", recovery, ids.make("IdemKey")), "check recovery")
+    try same([recovered.state.stage, recovered.buildState.phase], ["Review", "checking"])
+    try same(recovered.buildState.sha, try head(repo, "thread/" + recovery.thread))
+    try same(recovered.buildState.listing, repaired.buildState.listing)
+    try same(recovered.buildState.requirements, repaired.buildState.requirements)
+    try same(try head(repo, "main"), updatedHead)
+    try check(recovered.buildState.diff?.includes("-  const dueDate") === true, "the review contains the inverse diff")
+
     const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
     try check(recorded.length >= 2, "LLM twin received both initial build and follow-up steer requests")
@@ -635,6 +671,18 @@ export default function App({ state }: AppProps) {
     const history = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const last = JSON.stringify(Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(history.json).messages.at(-1))
     try check(last.includes("Each task shows its deadline.") && last.includes("Buy bread"), "a new thread sees the merged requirements and application")
+
+    try scriptReplies(endpoints.llm, appReply("Groceries"))
+    try done<ThreadSnapshot>(try transport.tool("chat_steer", {
+      ...recovery, note: "Rename the list to Groceries",
+    }, ids.make("IdemKey")), "steer from the recovered revision")
+    try cells.settle()
+    try waitForSubmission(recovery)
+    try cells.deliverAll()
+    const followUp = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const { messages } = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(followUp.json)
+    const recoveredPrompt = JSON.stringify(messages.at(-1))
+    try check(recoveredPrompt.includes("Buy bread") && !recoveredPrompt.includes("const dueDate"), "follow-up edits receive the restored files")
   }
 })
 
@@ -945,6 +993,7 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     try submit("chat_startThread", initial)
     const first = try submit("chat_mergeThread", initial)
     try same(first.state.merged, true)
+    try same(try head(repo, "main"), first.buildState.sha)
     try approveOutdated(beforeMain)
     const afterMain = try draft(first.buildState.sha ?? "")
     try submit("chat_startThread", competing)

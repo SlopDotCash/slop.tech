@@ -5,28 +5,19 @@ import {
   type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type OrgId, type ProjectId, type WireInstance,
 } from "@vc/kit"
 import { inCells, sendHttp, toWebHeaders } from "@vc/harness"
-import { startTwins } from "@vc/twins"
+import { makeP8Key, playServiceAccount, startTwins } from "@vc/twins"
 import * as oracle from "../gen/builds.ts"
 import type { Event, StoreTarget } from "../gen/builds.ts"
-import { builds, buildsVault, clearBuildsWebhookSecrets, hmacSha256Hex, makeBuildsProviders } from "../src/index.ts"
+import { buildsWithSource, buildsVault, nativeArtifact, clearBuildsWebhookSecrets, hmacSha256Hex, makeBuildsProviders } from "../src/index.ts"
 import { personActing } from "./builds.auth.ts"
 import { driver } from "./drivers/builds.ts"
 
-module node {
-  import { generateKeyPairSync } from "node:crypto"
+module platform {
+  import { createCipheriv, createDecipheriv, createPrivateKey } from "node:crypto"
 
-  /** @throws {never} */
-  export function makeP8Key(kid: string, iss: string): { readonly kid: string; readonly iss: string; readonly privateKey: string; readonly publicKey: string } {
-    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
-    return {
-      kid,
-      iss,
-      privateKey: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
-      publicKey: publicKey.export({ format: "pem", type: "spki" }).toString(),
-    }
-  }
+  export const vault = { master: "23".repeat(32), createCipheriv, createDecipheriv, createPrivateKey }
 }
-import { makeP8Key } from node
+import { vault } from platform
 
 schema BillingState { charged: number; paused: boolean }
 const BillingEv = Schema.Union([
@@ -210,10 +201,12 @@ it.live(`Build for every screen: builds conformance driver matches spec oracle o
     [{ type: "startBuild" }, "Person", "accepted"],
     [{ type: "beginSigning" }, "Staff", "accepted"],
     [{ type: "finishBuild" }, "Staff", "accepted"],
-    [{ type: "submitForReview" }, "Person", "accepted"],
+    [{ type: "requestSubmission", track: "AppStore", number: 1 }, "Person", "accepted"],
+    [{ type: "submitForReview", track: "AppStore", number: 1 }, "Person", "accepted"],
     [{ type: "beginStoreReview" }, "Staff", "accepted"],
     [{ type: "rejectInStore" }, "Staff", "accepted"],
-    [{ type: "submitForReview" }, "Person", "accepted"],
+    [{ type: "requestSubmission", track: "AppStore", number: 1 }, "Person", "accepted"],
+    [{ type: "submitForReview", track: "AppStore", number: 1 }, "Person", "accepted"],
     [{ type: "beginStoreReview" }, "Staff", "accepted"],
     [{ type: "releaseInStore" }, "Staff", "accepted"],
     [{ type: "inviteTester" }, "Person", "accepted"],
@@ -234,7 +227,23 @@ it.live(`Build for every screen: builds conformance driver matches spec oracle o
   try same(malformed, "refused")
 })
 
+const source = { revision: "a".repeat(40), version: "1.0.0" }
+const builds = buildsWithSource({
+  checked: (org, project) => Effect.succeed({ id: "checked-main", org, project, ref: "refs/heads/main", sha: source.revision, scriptName: "app" }),
+  checkedFiles: async () => [{ path: "index.html", base64: "PGgxPkFwcDwvaDE+" }],
+  vault,
+})
+
+function fileFor(org: OrgId, project: ProjectId, purpose: "preview" | "store", key = "") {
+  const meta = buildsVault.view(org, project, key)
+  const job = meta.candidate
+  const file = job && nativeArtifact(job, purpose)
+  return { org, project, key, platform: meta.platform, appId: meta.packageName ?? meta.bundleId, sha256: file?.sha256,
+    revision: job?.ref, build: job?.build, version: meta.latestBuildVersion }
+}
+
 const twinWebhookSecrets = {
+  RUNNERS_API_TOKEN: "local-runner-token",
   APPSTORE_WEBHOOK_SECRET: "whsec_appstore_twin",
   PLAY_WEBHOOK_SECRET: "whsec_play_twin",
   RUNNERS_WEBHOOK_SECRET: "whsec_runners_twin",
@@ -258,7 +267,7 @@ it.live(`Reach the store: iOS App Store Connect, Mac runner webhooks, passkey su
     const seededApp = try promise(() => sendHttp("POST", `${twinOrigin}/__control/appstore/apps`, { body: { bundleId: "com.acme.recipes", name: "Recipe Box" } }))
     const appStoreAppId = String((seededApp.json as { app: { id: string } }).app.id)
 
-    try transport.tool("builds_addTarget", { org, project, target: "Ios", bundleId: "com.acme.recipes", appStoreAppId, repo: "acme/recipes", ref: "main" }, ids.make("IdemKey"))
+    try transport.tool("builds_addTarget", { org, project, target: "Ios", bundleId: "com.acme.recipes", appStoreAppId }, ids.make("IdemKey"))
     try transport.tool("builds_addKey", { org, project, platform: "Ios", secret: p8.privateKey, kid: p8.kid, iss: p8.iss }, ids.make("IdemKey"))
     for (let i = 0; i < 4; i += 1) {
       try transport.tool("builds_completeItem", { org, project }, ids.make("IdemKey"))
@@ -266,7 +275,7 @@ it.live(`Reach the store: iOS App Store Connect, Mac runner webhooks, passkey su
     const readBeforeBuild = try transport.tool("builds_readTarget", { org, project }, ids.make("IdemKey"))
     try same(JSON.stringify(readBeforeBuild).includes(p8.privateKey), false)
 
-    try transport.tool("builds_startBuild", { org, project }, ids.make("IdemKey"))
+    try transport.tool("builds_startBuild", { ...source, org, project }, ids.make("IdemKey"))
     const meta = buildsVault.view(org, project, "")
     const jobId = meta.activeJobId ?? ""
     try same(jobId.startsWith("job_"), true)
@@ -281,33 +290,37 @@ it.live(`Reach the store: iOS App Store Connect, Mac runner webhooks, passkey su
     try same([afterBuilt.build, afterBuilt.keyOut, afterBuilt.tracked], ["Built", false, 1])
 
     const submitIdem = ids.make("IdemKey")
-    const needsPasskey = (transport.tool("builds_submitForReview", { org, project, track: "AppStore", versionString: "1.0.0" }, submitIdem) |> Effect.map(%, () => "ok")) catch (err) => err
+    const needsPasskey = (transport.tool("builds_submitForReview", { ...fileFor(org, project, "store"), track: "AppStore" }, submitIdem) |> Effect.map(%, () => "ok")) catch (err) => err
     const askId = extractAskId(needsPasskey)
     try same(askId.startsWith("ask_"), true)
 
+    const changed = try Effect.result(cells.transport(personActing(org, person, { ask: askId, at: cells.clockNow() })).tool(
+      "builds_submitForReview", { ...fileFor(org, project, "store"), track: "TestFlightExternal" }, submitIdem))
+    try same(Result.isFailure(changed), true)
     const steppedActing = personActing(org, person, { ask: askId, at: cells.clockNow() })
-    try cells.transport(steppedActing).tool("builds_submitForReview", { org, project, track: "AppStore", versionString: "1.0.0" }, submitIdem)
+    try cells.transport(steppedActing).tool("builds_submitForReview", { ...fileFor(org, project, "store"), track: "AppStore" }, submitIdem)
     const subId = buildsVault.view(org, project, "").activeSubmissionId ?? ""
     try same(subId.startsWith("sub_"), true)
 
-    try promise(() => sendHttp("POST", `${twinOrigin}/__control/appstore/review`, { body: { submissionId: subId, state: "IN_REVIEW" } }))
-    try promise(() => sendHttp("POST", `${twinOrigin}/__control/appstore/review`, { body: { submissionId: subId, state: "REJECTED", guideline: "4.2", reason: "Guideline 4.2" } }))
+    try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/review`, { body: { id: subId, status: "in_review" } }))
+    try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/review`, { body: { id: subId, status: "rejected", guideline: "4.2", reason: "Guideline 4.2" } }))
     const afterReject = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
     try same([afterReject.submission, afterReject.rejections, buildsVault.view(org, project, "").lastRejectionReason], ["Rejected", 1, "Guideline 4.2"])
 
     const resubIdem = ids.make("IdemKey")
-    const needsPasskey2 = (transport.tool("builds_submitForReview", { org, project, track: "AppStore", versionString: "1.0.1" }, resubIdem) |> Effect.map(%, () => "ok")) catch (err) => err
+    const needsPasskey2 = (transport.tool("builds_submitForReview", { ...fileFor(org, project, "store"), track: "AppStore" }, resubIdem) |> Effect.map(%, () => "ok")) catch (err) => err
     const askId2 = extractAskId(needsPasskey2)
-    try cells.transport(personActing(org, person, { ask: askId2, at: cells.clockNow() })).tool("builds_submitForReview", { org, project, track: "AppStore", versionString: "1.0.1" }, resubIdem)
+    try cells.transport(personActing(org, person, { ask: askId2, at: cells.clockNow() })).tool("builds_submitForReview", { ...fileFor(org, project, "store"), track: "AppStore" }, resubIdem)
     const subId2 = buildsVault.view(org, project, "").activeSubmissionId ?? ""
-    try promise(() => sendHttp("POST", `${twinOrigin}/__control/appstore/review`, { body: { submissionId: subId2, state: "IN_REVIEW" } }))
-    try promise(() => sendHttp("POST", `${twinOrigin}/__control/appstore/review`, { body: { submissionId: subId2, state: "READY_FOR_SALE" } }))
+    try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/review`, { body: { id: subId2, status: "in_review" } }))
+    try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/review`, { body: { id: subId2, status: "released" } }))
+    try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/review`, { body: { id: subId, status: "rejected", reason: "Stale rejection" } }))
     const afterRelease = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
 
     try transport.tool("builds_inviteTester", { org, project, email: "qa@acme.test" }, ids.make("IdemKey"))
     try transport.tool("builds_cancelTesterInvite", { org, project, email: "qa@acme.test" }, ids.make("IdemKey"))
     const secondProject = ids.make("ProjectId")
-    try transport.tool("builds_addTarget", { org, project: secondProject, target: "Ios" }, ids.make("IdemKey"))
+    try transport.tool("builds_addTarget", { org, project: secondProject, target: "Ios", bundleId: "com.acme.more" }, ids.make("IdemKey"))
     const secondTarget = try readCellState<StoreTarget>(cells, { kind: "project", org, project: secondProject }, "builds", "", acting)
 
     try same(
@@ -336,14 +349,16 @@ it.live(`Reach the store: Android Google Play release, billing pause wire, and i
     const twinOrigin = cells.endpoints.clock.replace(/\/clock$/, "")
 
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/play/apps`, { body: { packageName: "com.acme.android", title: "Acme Android" } }))
-    try transport.tool("builds_addTarget", { org, project, target: "Android", packageName: "com.acme.android", repo: "acme/android" }, ids.make("IdemKey"))
-    try transport.tool("builds_addKey", { org, project, platform: "Android", secret: "ya29.play_twin_service_account" }, ids.make("IdemKey"))
+    try transport.tool("builds_addTarget", { org, project, target: "Android", packageName: "com.acme.android" }, ids.make("IdemKey"))
+    const invalid = try Effect.result(transport.tool("builds_addKey", { org, project, platform: "Android", secret: "not-json" }, ids.make("IdemKey")))
+    try same(Result.isFailure(invalid), true)
+    try transport.tool("builds_addKey", { org, project, platform: "Android", secret: playServiceAccount() }, ids.make("IdemKey"))
     for (let i = 0; i < 3; i += 1) {
       try transport.tool("builds_completeItem", { org, project }, ids.make("IdemKey"))
     }
 
     try transport.tool("billing_setPause", { org, project, paused: true }, ids.make("IdemKey"))
-    try transport.tool("builds_askToBuild", { org, project }, ids.make("IdemKey"))
+    try transport.tool("builds_askToBuild", { ...source, org, project }, ids.make("IdemKey"))
     const whilePaused = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
     try same([whilePaused.paused, whilePaused.waiting, whilePaused.build], [true, true, "NotBuilt"])
 
@@ -360,15 +375,15 @@ it.live(`Reach the store: Android Google Play release, billing pause wire, and i
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/advance`, { body: { id: jobId, to: "succeeded" } }))
 
     const submitIdem = ids.make("IdemKey")
-    const needsPasskey = (transport.tool("builds_submitForReview", { org, project, track: "PlayClosedTesting", versionString: "1.0.0" }, submitIdem) |> Effect.map(%, () => "ok")) catch (err) => err
+    const needsPasskey = (transport.tool("builds_submitForReview", { ...fileFor(org, project, "store"), track: "PlayClosedTesting" }, submitIdem) |> Effect.map(%, () => "ok")) catch (err) => err
     const askId = extractAskId(needsPasskey)
-    try cells.transport(personActing(org, person, { ask: askId, at: cells.clockNow() })).tool("builds_submitForReview", { org, project, track: "PlayClosedTesting", versionString: "1.0.0" }, submitIdem)
+    try cells.transport(personActing(org, person, { ask: askId, at: cells.clockNow() })).tool("builds_submitForReview", { ...fileFor(org, project, "store"), track: "PlayClosedTesting" }, submitIdem)
 
-    try promise(() => sendHttp("POST", `${twinOrigin}/__control/play/review`, { body: { packageName: "com.acme.android", track: "alpha", status: "inReview" } }))
-    try promise(() => sendHttp("POST", `${twinOrigin}/__control/play/review`, { body: { packageName: "com.acme.android", track: "alpha", status: "released" } }))
+    try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/review`, { body: { id: buildsVault.view(org, project, "").activeSubmissionId, status: "in_review" } }))
+    try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/review`, { body: { id: buildsVault.view(org, project, "").activeSubmissionId, status: "released" } }))
     const released = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
 
-    try transport.tool("builds_startBuild", { org, project }, ids.make("IdemKey"))
+    try transport.tool("builds_startBuild", { ...source, org, project }, ids.make("IdemKey"))
     try transport.tool("identity_suspend", { org, project }, ids.make("IdemKey"))
     const stoppedByIdentity = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
     try same(
@@ -397,24 +412,27 @@ it.live(`Build for every screen: Windows unsigned desktop passkey release publis
     const twinOrigin = cells.endpoints.clock.replace(/\/clock$/, "")
 
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/r2/buckets`, { body: { name: "vc-releases" } }))
-    try transport.tool("builds_addTarget", { org, project, target: "Windows", repo: "acme/desktop", r2Bucket: "vc-releases" }, ids.make("IdemKey"))
+    try transport.tool("builds_addTarget", { org, project, target: "Windows", bundleId: "com.acme.windows" }, ids.make("IdemKey"))
     try transport.tool("builds_shipUnsigned", { org, project }, ids.make("IdemKey"))
-    try transport.tool("builds_startBuild", { org, project }, ids.make("IdemKey"))
+    try transport.tool("builds_startBuild", { ...source, org, project }, ids.make("IdemKey"))
 
     const jobId = buildsVault.view(org, project, "").activeJobId ?? ""
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/advance`, { body: { id: jobId, to: "running" } }))
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/advance`, { body: { id: jobId, to: "succeeded" } }))
 
     const pubIdem = ids.make("IdemKey")
-    const needsPasskey = (transport.tool("builds_publishDownload", { org, project, listed: true, version: "1.0.0" }, pubIdem) |> Effect.map(%, () => "ok")) catch (err) => err
+    const needsPasskey = (transport.tool("builds_publishDownload", { ...fileFor(org, project, "preview"), listed: true }, pubIdem) |> Effect.map(%, () => "ok")) catch (err) => err
     const askId = extractAskId(needsPasskey)
-    try cells.transport(personActing(org, person, { ask: askId, at: cells.clockNow() })).tool("builds_publishDownload", { org, project, listed: true, version: "1.0.0" }, pubIdem)
+    try cells.transport(personActing(org, person, { ask: askId, at: cells.clockNow() })).tool("builds_publishDownload", { ...fileFor(org, project, "preview"), listed: true }, pubIdem)
 
     const published = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
     const feedUrl = buildsVault.view(org, project, "").publishedFeedUrl ?? ""
     const feedRes = try promise(() => sendHttp("GET", feedUrl))
     const feedJson = feedRes.json as { unsigned: boolean; platforms: { "windows-x86_64": { signature: string | null } } }
 
+    const file = buildsVault.view(org, project, "").candidate?.artifacts[0]
+    const bytes = try promise(() => sendHttp("GET", buildsVault.view(org, project, "").publishedDownloadUrl ?? ""))
+    try same([bytes.status, file?.name, bytes.text.includes("job=" + jobId)], [200, "app.msi", true])
     const p8 = makeP8Key("ASCKEY_MAC", "issuer-mac")
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/appstore/keys`, { body: { kid: p8.kid, iss: p8.iss, publicKey: p8.publicKey } }))
     const providers = makeBuildsProviders(cells.endpoints)
@@ -446,9 +464,9 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     const transport = cells.transport(acting)
     const org = acting.org as OrgId
     const coord = { org, project, key }
-    try transport.tool("builds_addTarget", { ...coord, target: "Windows", repo: "acme/device" }, ids.make("IdemKey"))
+    try transport.tool("builds_addTarget", { ...coord, target: "Windows", bundleId: "com.acme.windows" }, ids.make("IdemKey"))
     try transport.tool("builds_shipUnsigned", coord, ids.make("IdemKey"))
-    try transport.tool("builds_startBuild", coord, ids.make("IdemKey"))
+    try transport.tool("builds_startBuild", { ...coord, ...source }, ids.make("IdemKey"))
     const job = buildsVault.view(org, project, key).activeJobId
     const origin = cells.endpoints.clock.replace(/\/clock$/, "")
     for (const to of ["running", "succeeded"]) {
@@ -515,7 +533,7 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     const live = try Schema.decodeUnknownEffect(Schema.Struct({
       artifactUrl: Schema.String, clientReference: Schema.String, platform: Schema.String,
     }))(started.json)
-    try same([live.platform, live.artifactUrl.endsWith("/artifacts/app.exe")], ["desktop", true])
+    try same([live.platform, live.artifactUrl.endsWith("/artifacts/app.msi")], ["desktop", true])
     const report = (id: string) => effect {
       const ts = Math.floor(cells.clockNow() / 1000)
       const payload = JSON.stringify({ id, type: "session.ended", session: {
@@ -599,13 +617,13 @@ it.live(`Build for every screen: multi-tenant key isolation prevents cross-tenan
     const txA = cells.transport(personActing(orgA))
     const txB = cells.transport(personActing(orgB))
 
-    try txA.tool("builds_addTarget", { org: orgA, project: projA, target: "Windows", repo: "org-a/app" }, ids.make("IdemKey"))
+    try txA.tool("builds_addTarget", { org: orgA, project: projA, target: "Windows", bundleId: "com.acme.windows" }, ids.make("IdemKey"))
     try txA.tool("builds_shipUnsigned", { org: orgA, project: projA }, ids.make("IdemKey"))
-    try txB.tool("builds_addTarget", { org: orgB, project: projB, target: "Windows", repo: "org-b/app" }, ids.make("IdemKey"))
+    try txB.tool("builds_addTarget", { org: orgB, project: projB, target: "Windows", bundleId: "com.acme.windows" }, ids.make("IdemKey"))
     try txB.tool("builds_shipUnsigned", { org: orgB, project: projB }, ids.make("IdemKey"))
 
-    try txA.tool("builds_startBuild", { org: orgA, project: projA }, ids.make("IdemKey"))
-    try txB.tool("builds_startBuild", { org: orgB, project: projB }, ids.make("IdemKey"))
+    try txA.tool("builds_startBuild", { ...source, org: orgA, project: projA }, ids.make("IdemKey"))
+    try txB.tool("builds_startBuild", { ...source, org: orgB, project: projB }, ids.make("IdemKey"))
 
     const jobA = buildsVault.view(orgA, projA, "").activeJobId ?? ""
     const jobB = buildsVault.view(orgB, projB, "").activeJobId ?? ""
@@ -622,5 +640,89 @@ it.live(`Build for every screen: multi-tenant key isolation prevents cross-tenan
       stalePayload,
     )
     try same(staleRes.status, 401)
+  }
+})
+
+it.live(`Signed desktop builds pin verified packages through preview, store approval and direct download (spec/builds/index.md, "Each native platform offers its own store channels")`, () => effect {
+  buildsVault.reset()
+  provide startTwins(["runners", "devices", "r2", "clock"]) {
+    const cells = try inCells([builds], { secrets: twinWebhookSecrets })
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const person = ids.make("PersonId")
+    const acting = personActing(org, person)
+    const transport = cells.transport(acting)
+    const ref: CellRef = { kind: "project", org, project }
+    const root = cells.endpoints.clock.replace(/\/clock$/, "")
+    try promise(() => sendHttp("POST", root + "/__control/r2/buckets", { body: { name: "vc-releases" } }))
+    for (const [platform, track, ext] of [["Linux", "SnapCandidate", ".snap"], ["Windows", "MicrosoftStore", ".msix"], ["MacOs", "MacAppStore", ".pkg"]] as const) {
+      const key = platform.toLowerCase()
+      const coord = { org, project, key }
+      const bundleId = "harbor-" + key
+      try transport.tool("builds_addTarget", { ...coord, target: platform, bundleId }, ids.make("IdemKey"))
+      const secret = platform === "MacOs" ? makeP8Key("key", "issuer").privateKey : "credential-" + key
+      try transport.tool("builds_addKey", { ...coord, platform, secret, azureTenantId: "tenant", azureClientId: "client", kid: "key", iss: "issuer" }, ids.make("IdemKey"))
+      try transport.tool("builds_completeItem", coord, ids.make("IdemKey"))
+      const stale = try Effect.result(transport.tool("builds_startBuild", { ...coord, ...source, revision: "f".repeat(40) }, ids.make("IdemKey")))
+      try same(Result.isFailure(stale), true)
+      try transport.tool("builds_startBuild", { ...coord, ...source }, ids.make("IdemKey"))
+      const job = buildsVault.view(org, project, key).activeJobId
+      for (const to of ["running", "signing", "succeeded"]) {
+        const advanced = try promise(() => sendHttp("POST", root + "/__control/runners/advance", { body: { id: job, to } }))
+        try same(advanced.status, 200)
+      }
+      const storeFile = fileFor(org, project, "store", key)
+      const installer = fileFor(org, project, "preview", key)
+      const read = try transport.tool("builds_readTarget", coord, ids.make("IdemKey"))
+      const status = buildsVault.view(org, project, key)
+      try same([status.latestArtifactName?.endsWith(ext), storeFile.revision, storeFile.sha256 !== installer.sha256, JSON.stringify(read).includes(secret)], [true, source.revision, true, false])
+      try transport.tool("builds_openDevice", { ...coord, device: "desktop", target: platform }, ids.make("IdemKey"))
+      const device = buildsVault.view(org, project, key)
+      try same([Boolean(device.streamUrl), Boolean(device.activeDeviceSessionId)], [true, true])
+      try transport.tool("builds_endRun", { ...coord, session: device.activeDeviceSessionId }, ids.make("IdemKey"))
+      effect function release(tool: string, body: unknown) {
+        const idem = ids.make("IdemKey")
+        const ask = transport.tool(tool, body, idem) catch (err) => err
+        const approved = cells.transport(personActing(org, person, { ask: extractAskId(ask), at: cells.clockNow() }))
+        return try Effect.result(approved.tool(tool, body, idem))
+      }
+      const replaced = try release("builds_submitForReview", { ...storeFile, track, sha256: installer.sha256 })
+      try same(Result.isFailure(replaced), true)
+      const wrongChannel = try release("builds_submitForReview", { ...storeFile, track: "AppStore" })
+      try same(Result.isFailure(wrongChannel), true)
+      if (platform === "Windows") {
+        try promise(() => sendHttp("POST", root + "/__control/runners/handoff", { body: { status: "blocked" } }))
+        try release("builds_submitForReview", { ...storeFile, track })
+        const refused = try readCellState<StoreTarget>(cells, ref, "builds", key, acting)
+        try same([refused.sending, refused.submission, refused.approvals, buildsVault.view(org, project, key).receipts], [false, "NotSubmitted", 0, []])
+        try promise(() => sendHttp("POST", root + "/__control/runners/handoff", { body: { status: "unconfirmed" } }))
+      }
+      const sent = try release("builds_submitForReview", { ...storeFile, track })
+      try same(Result.isSuccess(sent), true)
+      const receipt = buildsVault.view(org, project, key).activeSubmissionId
+      if (platform === "Windows") {
+        const pending = try readCellState<StoreTarget>(cells, ref, "builds", key, acting)
+        const row = buildsVault.view(org, project, key).receipts[0]
+        try same([pending.sending, pending.submissions, row?.id, row?.jobId, row?.sha256, row?.status], [true, 0, receipt, job, storeFile.sha256, "unconfirmed"])
+        const duplicate = try release("builds_submitForReview", { ...storeFile, track })
+        try same(Result.isFailure(duplicate), true)
+      }
+      try promise(() => sendHttp("POST", root + "/__control/runners/review", { body: { id: receipt, status: "released" } }))
+      if (platform === "Windows") try cells.advance(60_000)
+      const released = try readCellState<StoreTarget>(cells, ref, "builds", key, acting)
+      try same([released.released, released.track, released.approvals], [1, track, 1])
+      const history = buildsVault.view(org, project, key).receipts
+      try same(history.map((row) => [row.id, row.status]), [[receipt, "released"]])
+      const publicRelease = try release("builds_publishDownload", { ...installer, listed: true })
+      try same(Result.isSuccess(publicRelease), true)
+      const latest = buildsVault.view(org, project, key)
+      try same(latest.publishedDownloadUrl?.includes("/" + installer.sha256 + "/"), true)
+      if (platform === "Linux") {
+        const stable = try release("builds_submitForReview", { ...storeFile, track: "SnapStore" })
+        try same(Result.isSuccess(stable), true)
+        const promoted = try readCellState<StoreTarget>(cells, ref, "builds", key, acting)
+        try same([promoted.sent, promoted.track, promoted.download, promoted.approvals], [1, "SnapStore", 1, 3])
+      }
+    }
   }
 })

@@ -276,6 +276,16 @@ export async function deleteDispatchWorker(config: CloudflareConfig, scriptName:
   return true;
 }
 
+export async function verifyDispatchWorker(config: DispatchConfig, artifact: { readonly scriptName: string; readonly etag: string }): Promise<boolean> {
+  const response = await fetch(scriptBaseUrl(config, artifact.scriptName), { headers: cfHeaders(config) });
+  if (response.status === 404) return false;
+  const result = await parseEnvelope<unknown>(response, "inspect worker");
+  const metadata = Schema.decodeUnknownSync(Schema.Struct({
+    script: Schema.Struct({ etag: Schema.NonEmptyString }),
+  }))(result);
+  return metadata.script.etag === artifact.etag;
+}
+
 export async function rollbackDispatchWorker(
   config: CloudflareConfig,
   scriptName: string,
@@ -289,7 +299,7 @@ export async function rollbackDispatchWorker(
     versionsRes,
     "list versions",
   );
-  const chosen = versions.items.find((v) => v.number === targetVersionNumber) ?? versions.items[versions.items.length - 1];
+  const chosen = versions.items.find((v) => v.number === targetVersionNumber);
   if (chosen === undefined) {
     throw new Error(`cloudflare rollback: no version found for ${scriptName}`);
   }

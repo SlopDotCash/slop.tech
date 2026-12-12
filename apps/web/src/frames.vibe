@@ -138,6 +138,7 @@ export schema ProjectCellFrame {
   readonly running: number
   readonly waiting: number
   readonly mirrored: boolean
+  readonly githubRepo?: string
   readonly prompt?: string
   readonly importRepo?: string
   readonly importError?: string
@@ -483,6 +484,10 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       }
     }
   }
+  if (watch.area === "projects" && watch.schema !== (ProjectCellFrame as unknown)) {
+    const meta = rows?.find((row) => isRecord(row) && row.kind === "project_meta")
+    return isRecord(meta) && typeof meta.githubRepo === "string" ? { ...raw, githubRepo: meta.githubRepo } : raw
+  }
   if (watch.area === "projects" && watch.schema === (ProjectCellFrame as unknown)) {
     const meta = rows?.find((row) => isRecord(row) && row.kind === "project_meta")
     const metaRec = isRecord(meta) ? meta : undefined
@@ -502,6 +507,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       ...(typeof metaRec?.importError === "string" ? { importError: metaRec.importError } : {}),
       ...(isRecord(metaRec?.importRevision) && typeof metaRec.importRevision.sha === "string" && typeof metaRec.importRevision.ref === "string"
         ? { importRevision: { ref: metaRec.importRevision.ref, sha: metaRec.importRevision.sha } } : {}),
+      ...(typeof metaRec?.githubRepo === "string" ? { githubRepo: metaRec.githubRepo } : {}),
       ...(typeof metaRec?.prompt === "string" ? { prompt: metaRec.prompt } : {}),
       ...(typeof metaRec?.createdAt === "number" ? { createdAt: metaRec.createdAt } : {}),
     }

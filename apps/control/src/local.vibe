@@ -5,6 +5,8 @@ import { Cells, firstFrame } from "./cells.vibe"
 import { Credentials, ReviewLinks, StaffAudit } from "./edge.auth.vibe"
 import { GitEdge, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, type ListsStore } from "./lists.vibe"
+import { MergeQueue, type MergeQueueBinding } from "./source.vibe"
+import { dispatchQueue, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
 
 export interface Local {
@@ -15,9 +17,11 @@ export interface Local {
   readonly auth?: AuthService.Shape
   readonly lists?: ListsStore
   readonly git?: GitEdgeConfig
+  readonly mergeQueue?: MergeQueueBinding
   readonly reviewLinks?: ReviewLinks.Shape
   readonly staffAudit?: StaffAudit.Shape
   readonly providerInputs?: ProviderInputsShape
+  readonly fetch?: typeof globalThis.fetch
   readonly membershipCeiling?: Cells.Shape["membershipCeiling"]
 }
 
@@ -36,8 +40,7 @@ function localCells(local: Local): Cells.Shape {
   }
 }
 
-export effect function serveLocal(areas: ReadonlyArray<AreaModule<string>>, local: Local) {
-  const app = try edge(areas)
+function localContext(local: Local) {
   let context = Context.make(Cells, localCells(local))
     .pipe(Context.add(Credentials, local.credentials), Context.add(Clock, local.clock))
   if (local.auth !== undefined) context = Context.add(context, AuthService, local.auth)
@@ -45,6 +48,18 @@ export effect function serveLocal(areas: ReadonlyArray<AreaModule<string>>, loca
   if (local.git !== undefined) context = Context.add(context, GitEdge, { config: local.git })
   if (local.reviewLinks !== undefined) context = Context.add(context, ReviewLinks, local.reviewLinks)
   if (local.staffAudit !== undefined) context = Context.add(context, StaffAudit, local.staffAudit)
+  if (local.fetch !== undefined) context = Context.add(context, FetchHttpClient.Fetch, local.fetch)
   if (local.providerInputs !== undefined) context = Context.add(context, ProviderInputs, local.providerInputs)
+  if (local.mergeQueue !== undefined) context = Context.add(context, MergeQueue, { queue: local.mergeQueue })
+  return context
+}
+
+export function dispatchLocalQueue(local: Local, messages: ReadonlyArray<QueueMessageLike>) {
+  return Effect.provide(dispatchQueue(messages), localContext(local))
+}
+
+export effect function serveLocal(areas: ReadonlyArray<AreaModule<string>>, local: Local) {
+  const app = try edge(areas)
+  const context = localContext(local)
   return HttpEffect.toWebHandlerWith<Cells | Credentials | Clock, Cells | Credentials | Clock | HttpServerRequest.HttpServerRequest>(context)(app)
 }

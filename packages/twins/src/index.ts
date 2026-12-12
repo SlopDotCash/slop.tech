@@ -32,6 +32,7 @@ export const twinNames: ReadonlyArray<TwinName> = [
   "email", "llm", "turnstile", "r2",
 ];
 export const startTwins = (which: ReadonlyArray<TwinName> = twinNames, port?: number) => serveTwins(which.map((name) => twins[name]), port);
+export { makeP8Key, playServiceAccount } from "./runners.vibe";
 export { DEFAULT_NAMESPACE, NAMESPACE_COOKIE, NAMESPACE_HEADER, Twins } from "./server.vibe";
 export type { Call, FaultRule, FaultRuleInput, RecordedRequest, RequestLogFilter } from "./server.vibe";
 export type { Controls, Running, Twin } from "./twin.vibe";

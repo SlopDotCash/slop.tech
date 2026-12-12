@@ -32,18 +32,34 @@ import { DomainRegistration } from "./DomainRegistration.tsx"
 import { callTool } from "../../transport.vibe"
 import { type ShipAct, stateVariant, type WebFrame } from "./frames.ts"
 import { ProductionRelease } from "./ProductionRelease.tsx"
-import { type DomainInfo, refreshHosting, type ReleaseProject, watchHosting } from "./release.vibe"
+import { type DomainInfo, type HostingRelease, refreshHosting, releasePending, type ReleaseProject, watchHosting } from "./release.vibe"
 
 const serviceNames = { postgres: "Railway Postgres", redis: "Railway Redis", service: "Long-running service" } as const
 
-function ReleaseHistory({ web, act, canApprove }: { readonly web: WebFrame; readonly act: ShipAct; readonly canApprove: boolean }) {
-  const earlier = web.deploys.filter((d) => !d.live)
+function ReleaseHistory({ web, release, act, canApprove }: {
+  readonly web?: WebFrame
+  readonly release?: HostingRelease
+  readonly act: ShipAct
+  readonly canApprove: boolean
+}) {
+  const earlier = release?.history?.map(({ sha, version }) => ({
+    version, what: sha.slice(0, 12), minutesAgo: undefined,
+  })) ?? web?.deploys.filter((d) => !d.live && /^v?[1-9]\d*$/.test(d.v)).map((d) => ({
+    ...d, version: Number(d.v.replace(/^v/, "")),
+  })) ?? []
+  const current = release?.production?.version ?? Number(web?.production?.version.replace(/^v/, ""))
+  const rollback = release?.rollback
+  const switching = releasePending(release)
+  if (!web && earlier.length === 0) return null
   return (
     <section aria-label="Release history" className="flex flex-col gap-4">
       <Card className="gap-0 p-0">
-        <div className="px-4 pt-4 pb-2 text-sm font-medium text-muted-foreground">Previews</div>
-        {web.previews.length === 0 ? <p className="px-4 pb-4 text-sm text-muted-foreground">Checked thread previews appear here.</p> : null}
-        {web.previews.map((p) => {
+        {rollback ? <Alert variant={rollback.status === "failed" ? "destructive" : undefined}>
+          {rollback.status === "failed" ? "Could not confirm the switch to" : "Switching traffic to"} v{rollback.release.version} · {rollback.release.sha.slice(0, 12)}
+        </Alert> : null}
+        {web ? <div className="px-4 pt-4 pb-2 text-sm font-medium text-muted-foreground">Previews</div> : null}
+        {web?.previews.length === 0 ? <p className="px-4 pb-4 text-sm text-muted-foreground">Checked thread previews appear here.</p> : null}
+        {web?.previews.map((p) => {
           const previewHref = p.state === "ok" ? normalizePreviewUrl(p.url, undefined, window.location.hostname) : undefined
           return (
             <div key={p.version} className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-sm">
@@ -55,12 +71,13 @@ function ReleaseHistory({ web, act, canApprove }: { readonly web: WebFrame; read
         })}
         {earlier.length > 0 ? <div className="border-t border-border px-4 pt-3 pb-2 text-sm font-medium text-muted-foreground">Earlier</div> : null}
         {earlier.map((d) => (
-          <div key={d.v} className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-sm">
-            <span className="font-mono text-xs">{d.v}</span>
+          <div key={d.version} className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-sm">
+            <span className="font-mono text-xs">v{d.version}</span>
             <span className="min-w-0 flex-1 truncate">{d.what}</span>
-            <span className="text-xs text-muted-foreground">{agoText(d.minutesAgo)} ago</span>
+            {d.minutesAgo !== undefined ? <span className="text-xs text-muted-foreground">{agoText(d.minutesAgo)} ago</span> : null}
             {canApprove ? (
-              <Button size="sm" variant="ghost" aria-label={`Roll back to ${d.v}`} disabled={act.busy} onClick={() => void act.run("hosting_rollBack", { version: d.v }, `Rolled back to ${d.v}`)}>
+              <Button size="sm" variant="ghost" aria-label={`Roll back to v${d.version}`} disabled={act.busy || switching || !Number.isSafeInteger(current) || release?.production?.status === "stopped" || web?.production?.state === "stopped"}
+                onClick={() => void act.run("hosting_rollBack", { version: d.version, current }, `Requested v${d.version}. Customer data stays unchanged.`)}>
                 Roll back
               </Button>
             ) : null}
@@ -199,7 +216,7 @@ function Data({ web, act, canApprove, canBuild }: { readonly web: WebFrame; read
           <div key={r.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
             <span>{r.label}</span>
             <span className="text-xs text-muted-foreground">{agoText(r.minutesAgo)} ago</span>
-            {canApprove ? <Button size="sm" variant="ghost" disabled={act.busy} onClick={() => void act.run("hosting_restoreToCopy", { point: r.id }, `Restoring ${r.label} to a copy`)}>Restore to a copy</Button> : null}
+            {canApprove ? <Button size="sm" variant="ghost" disabled={act.busy} onClick={() => void act.run("hosting_restoreToCopy", { point: Number(r.id.replace(/^rp/, "")) }, `Restoring ${r.label} to a copy`)}>Restore to a copy</Button> : null}
           </div>
         ))}
       </Card>
@@ -294,8 +311,8 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
       {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
       <Domains key={`domain/${scope}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} loading={live.kind === "waiting"}
         needsRelease={hosting?.publication === "platformAndCustom" && !hosting.release?.production} />
+      {canBuild ? <ReleaseHistory web={web} release={hosting?.release} act={act} canApprove={canApprove} /> : null}
       {web ? <>
-        {canBuild ? <ReleaseHistory web={web} act={act} canApprove={canApprove} /> : null}
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
           <div className="flex flex-col gap-8">
             <Health web={web} />

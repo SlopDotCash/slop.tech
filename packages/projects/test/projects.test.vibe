@@ -87,16 +87,14 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
       const minted = try (ProjectsProvider.use((p) => p.mintRepoToken(demo, "read")) |> Effect.provide(%, providerLayer))
       try Effect.try(() => assert.isAbove(minted.plaintext.length, 0))
 
-      const bundle = try (ProjectsProvider.use((p) => p.uploadExportArchive("demo-app", ["DATABASE_URL", "OPENAI_API_KEY"], ["postgres"])) |> Effect.provide(%, providerLayer))
+      const files = try Effect.try(() => buildProjectExportFiles(demo.project, ["DATABASE_URL", "OPENAI_API_KEY"], ["postgres"]))
       try Effect.try(() => {
-        assert.isDefined(bundle.files["README.md"])
-        assert.isDefined(bundle.files[".env.example"])
-        assert.isDefined(bundle.files["alchemy.run.ts"])
-        assert.isDefined(bundle.files["data/sqlite.sql"])
-        assert.isDefined(bundle.files["data/r2-manifest.json"])
-        assert.isDefined(bundle.files["repo/refs.json"])
-        assert.isTrue(bundle.files[".env.example"]!.includes("DATABASE_URL="))
-        assert.isTrue(bundle.files["alchemy.run.ts"]!.includes("alchemy/cloudflare"))
+        assert.isDefined(files["README.md"])
+        assert.strictEqual(files[".env.example"], "DATABASE_URL=\nOPENAI_API_KEY=\n")
+        assert.isTrue(files["alchemy.run.ts"]!.includes("@alchemy.run/cloudflare"))
+        assert.isTrue(files["alchemy.run.ts"]!.includes("Cloudflare.state()"))
+        assert.isUndefined(files["data/sqlite.sql"])
+        assert.isUndefined(files["data/r2-manifest.json"])
       })
 
       const org: OrgId = ids.make("OrgId")

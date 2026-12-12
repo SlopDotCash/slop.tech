@@ -1,10 +1,17 @@
 // spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Clean up after me"
+import { createHmac } from "node:crypto";
+import { snapshotHost } from "../src/commands/snapshots.ts";
+import { nativeHost, reconcile } from "../src/commands/native.ts";
+import { devices } from "../src/native-device.ts";
+import { Option, Schema } from "effect";
+import { Socket } from "node:net";
+import { checkSettings, digest, host, stageClient, type Build } from "../src/native-host.ts";
 import fs from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { commands, runCli } from "../src/index.ts";
 
 interface CapturedCall {
@@ -575,3 +582,296 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(unknown).toEqual([]);
   });
 });
+
+it('Run an authenticated packaging host and replay one immutable job (spec/builds/index.md, "Each native platform offers its own store channels")', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "runner-"));
+  tempDirs.push(dir);
+  const configFile = path.join(dir, "host.json");
+  const template = path.join(dir, "template");
+  fs.mkdirSync(template);
+  const token = "runner-authentication-key-for-testing";
+  const signing = { ASC_PRIVATE_KEY: "secret-never-in-logs-or-job" };
+  const identity = { org: "org_a", project: "prj_a", appId: "com.example.checked",
+    target: host === "macos" ? "ios" : host === "windows" ? "windows" : "android" };
+  const config = checkSettings({
+    origin: "http://127.0.0.1:8197", directory: path.join(dir, "results"),
+    profiles: [{ ...identity, template, signing }],
+  });
+  fs.writeFileSync(configFile, JSON.stringify(config));
+  const report = await execCli(["native", "--config", configFile, "--json"]);
+  expect(report.code).toBe(0);
+  expect(report.out).not.toContain(signing.ASC_PRIVATE_KEY);
+  const checked = await execCli(["native", "--config", configFile, "--verify", "--json"]);
+  expect(checked.code).toBe(1);
+  expect(checked.out + checked.err).toContain("preview device");
+  expect(checked.out + checked.err).not.toContain(signing.ASC_PRIVATE_KEY);
+  const files = [
+    { path: "/index.html", base64: Buffer.from("<main>Current version</main>").toString("base64") },
+    { path: "/.well-known/agent-skills/index.json", base64: Buffer.from("[]").toString("base64") },
+  ];
+  const verifyClient = await stageClient(files, path.join(dir, "dist"));
+  const index = path.join(dir, "dist/index.html");
+  expect(fs.readFileSync(index, "utf8")).toBe("<main>Current version</main>");
+  await verifyClient();
+  fs.writeFileSync(index, "Old shell build");
+  await expect(verifyClient()).rejects.toThrow();
+  fs.rmSync(index);
+  await expect(verifyClient()).rejects.toThrow();
+  const invalid = [{ ...files[0], path: "../escaped" }];
+  await expect(stageClient(invalid, path.join(dir, "invalid"))).rejects.toThrow();
+  expect(fs.existsSync(path.join(dir, "escaped"))).toBe(false);
+  const input = { ...identity, platform: host, ref: "a".repeat(40), version: "1.0.2", build: 2,
+    unsigned: true, clientReference: "review-2", files: invalid, signingSecrets: signing };
+  const id = digest("/v1/jobs\nbuild-2");
+  const callbackKey = "a-different-verified-webhook-key-for-testing";
+  const open = async () => {
+    const server = await nativeHost(config, token, callbackKey);
+    await new Promise<void>((accept, reject) => server.once("error", reject).listen(0, "127.0.0.1", accept));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing runner address");
+    const url = "http://127.0.0.1:" + address.port;
+    const call = (resource: string, data?: unknown) => fetch(url + "/v1/" + resource, {
+      method: data === undefined ? "GET" : "POST",
+      headers: { authorization: "Bearer " + token, "idempotency-key": "build-2" },
+      body: JSON.stringify(data),
+    });
+    const close = () => new Promise<void>((accept, reject) => server.close((err) => err ? reject(err) : accept()));
+    return { url, call, close };
+  };
+  const runner = await open();
+  try {
+    expect((await fetch(runner.url + "/v1/jobs/" + id)).status).toBe(401);
+    expect((await runner.call("jobs", { ...input, project: "another" })).status).toBe(400);
+    const created = await runner.call("jobs", input);
+    expect(created.status).toBe(202);
+    expect(await created.json()).toEqual({ ...identity, id, platform: host, clientReference: input.clientReference,
+      ref: input.ref, build: 2, unsigned: true, version: input.version, billedSeconds: 0, secretReleased: false,
+      artifacts: [], status: "running" });
+    expect((await runner.call("jobs", { ...input, files })).status).toBe(409);
+    expect((await runner.call("release-status", {})).status).toBe(401);
+    await vi.waitFor(async () => expect(await (await runner.call("jobs/" + id)).json()).toMatchObject({ id, status: "failed", artifacts: [] }), { timeout: 15000 });
+    expect((await runner.call("jobs/" + id + "/releases", {})).status).toBe(409);
+    expect((await runner.call("jobs/" + id + "/expire", {})).status).toBe(200);
+    expect(fs.existsSync(path.join(config.directory, id))).toBe(false);
+  } finally {
+    await runner.close();
+  }
+  const releasedJob = digest("previously packaged");
+  const receipt = digest("submission that was being reviewed at restart");
+  const checksum = digest("previously signed binary");
+  const snapJob = digest("archived Linux job");
+  const snapReceipt = digest("candidate whose upload timed out");
+  const saved = new DatabaseSync(path.join(config.directory, "runner.sqlite"));
+  try {
+    const archived = { ...identity, id: releasedJob, platform: host, clientReference: input.clientReference,
+      ref: input.ref, build: 2, unsigned: false, version: input.version, billedSeconds: 1, secretReleased: false,
+      artifacts: [], status: "cancelled" };
+    const insert = saved.prepare("INSERT INTO request (id, fingerprint, result) VALUES (?, ?, ?)");
+    insert.run(releasedJob, digest("package"), JSON.stringify(archived));
+    insert.run(receipt, releasedJob, null);
+    const track = host === "macos" ? "AppStore" : host === "windows" ? "MicrosoftStore" : "GooglePlay";
+    const submission = saved.prepare("INSERT INTO submission(id,jobId,track,sha256,idempotencyKey) VALUES (?,?,?,?,?)");
+    submission.run(receipt, releasedJob, track, checksum, "approved-second-build");
+    insert.run(snapJob, digest("snap"), JSON.stringify({ ...archived, id: snapJob, target: "linux", platform: "linux" }));
+    insert.run(snapReceipt, snapJob, null);
+    submission.run(snapReceipt, snapJob, "SnapCandidate", checksum, "approved-candidate");
+  } finally {
+    saved.close();
+  }
+  const restarted = await open();
+  try {
+    const report = async (status: string, sha256 = checksum, age = 0) => {
+      const body = JSON.stringify({ type: "release.updated", job: { id: releasedJob, clientReference: input.clientReference },
+        release: { status, id: receipt, sha256 } });
+      const t = Math.floor(Date.now() / 1000) - age;
+      const signature = createHmac("sha256", callbackKey).update(t + "." + body).digest("hex");
+      return fetch(restarted.url + "/v1/release-status", {
+        method: "POST", headers: { authorization: "Bearer " + token, "x-runners-signature": "t=" + t + ",v1=" + signature }, body,
+      });
+    };
+    const list = "jobs/" + releasedJob + "/releases";
+    expect(await (await restarted.call(list)).json()).toMatchObject({ receipts: [{ id: receipt, status: "unconfirmed" }] });
+    expect((await report("released", checksum, 301)).status).toBe(401);
+    expect((await report("released", digest("other build"))).status).toBe(409);
+    expect((await report("in_review")).status).toBe(200);
+    const released = await reconcile(Number(new URL(restarted.url).port), JSON.stringify({
+      type: "release.updated", job: { id: releasedJob, clientReference: input.clientReference },
+      release: { status: "released", id: receipt, sha256: checksum },
+    }), token, callbackKey);
+    expect(released).toMatchObject({ id: receipt, status: "released" });
+    expect((await report("rejected")).status).toBe(409);
+    expect(await (await restarted.call(list + "/" + receipt)).json()).toMatchObject({ id: receipt, status: "released" });
+    expect(await (await restarted.call("jobs?org=org_b&project=prj_a&target=" + identity.target)).json()).toEqual({ jobs: [] });
+    const candidate = (revision?: string) => reconcile(Number(new URL(restarted.url).port), JSON.stringify({
+      type: "release.updated", job: { id: snapJob, clientReference: input.clientReference },
+      release: { status: "released", id: snapReceipt, sha256: checksum, revision },
+    }), token, callbackKey);
+    await expect(candidate()).rejects.toThrow();
+    await expect(candidate("latest")).rejects.toThrow();
+    expect(await candidate("42")).toMatchObject({ id: snapReceipt, status: "released", revision: "42" });
+    await expect(candidate("43")).rejects.toThrow();
+    expect(await candidate()).toMatchObject({ revision: "42" });
+    const replay = await restarted.call("jobs", input);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ id, status: "cancelled", artifacts: [] });
+  } finally {
+    await restarted.close();
+  }
+
+  if (host === "linux" || host === "macos") {
+    const profile = { ...identity, template, target: host, device: "adapter:vc-preview-ci" };
+    const sessions = devices(checkSettings({ ...config, profiles: [profile] }));
+    fs.writeFileSync(path.join(template, "preview"), [
+      "#!/bin/sh",
+      "set -eu",
+      'test "$4" = vc-preview-ci',
+      'case "$1" in',
+      'launch) cp "$5" "$5.active" ;;',
+      'capture) cat "$5.active" ;;',
+      'close) rm "$5.active" ;;',
+      '*) exit 1 ;;',
+      "esac",
+    ].join("\n"), { mode: 0o700 });
+    const name = host === "macos" ? "macos-2.dmg" : "linux-2.AppImage";
+    const file = path.join(config.directory, id, name);
+    fs.mkdirSync(path.dirname(file));
+    const frame = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAwUBAScY42YAAAAASUVORK5CYII=", "base64");
+    fs.writeFileSync(file, frame);
+    const sha256 = digest(frame);
+    const job: Build = { ...input, target: host, platform: host };
+    const lookup = () => Option.some({ ...job, status: "succeeded", artifacts: [{ name, sha256, url: config.origin + "/" + name }] });
+    const preview = { target: host, platform: "desktop", clientReference: input.clientReference, jobId: id, artifactName: name, sha256, idleTimeoutSeconds: 60 };
+    await expect(sessions.open("invalid", { ...preview, sha256: "invalid" }, lookup)).rejects.toThrow();
+    const session = await sessions.open("first", preview, lookup);
+    expect((await sessions.open("first", preview, lookup)).streamUrl).toBe(session.streamUrl);
+    expect(sessions.current(id)?.id).toBe("first");
+    await expect(sessions.open("other", preview, lookup)).rejects.toThrow();
+    const view = async () => {
+      const socket = new Socket();
+      try {
+        const response = new ServerResponse(new IncomingMessage(socket));
+        await sessions.view(new URL(session.streamUrl).pathname, response);
+        return response.statusCode;
+      } finally {
+        socket.destroy();
+      }
+    };
+    expect(await view()).toBe(200);
+    await expect(sessions.end("first", "other")).rejects.toThrow();
+    await Promise.all([sessions.end("first", id), sessions.end("first", id)]);
+    expect(await view()).toBe(410);
+    expect(sessions.active(id)).toBe(false);
+    expect(fs.existsSync(file + ".active")).toBe(false);
+    await sessions.open("second", preview, lookup);
+    fs.rmSync(file + ".active");
+    await expect(sessions.end("second", id)).rejects.toThrow();
+    expect(sessions.active(id)).toBe(false);
+    expect(sessions.current(id)).toBeUndefined();
+  }
+}, 30_000);
+
+it('Export a signed, project-bound snapshot and restore its rows and files (spec/projects/index.md, "Story: Keep my work mine")', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "snapshots-")));
+  tempDirs.push(dir);
+  const sqlite = path.join(dir, "production.sqlite");
+  const service = path.join(dir, "Dockerfile");
+  const files = path.join(dir, "objects");
+  const config = path.join(dir, "snapshot.json");
+  const secret = "private-snapshot-signing-key-for-testing";
+  const owner = { org: "org_a", project: "prj_a" };
+  const primary = { key: "", id: "db-291" };
+  const other = { key: "worker", id: "svc-871" };
+  const value = "buyer\nCOMMIT;\nPRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\n'東京'";
+  const image = Buffer.from([0, 17, 211, 255]);
+  const recipe = "FROM scratch\nCOPY app /app\n";
+  fs.mkdirSync(path.join(files, "items"), { recursive: true });
+  fs.writeFileSync(path.join(files, "items", "sample.bin"), image);
+  fs.writeFileSync(service, recipe);
+  const database = new DatabaseSync(sqlite);
+  try {
+    database.exec("CREATE TABLE orders(name TEXT NOT NULL)");
+    database.prepare("INSERT INTO orders(rowid,name) VALUES (?,?)").run(19, value);
+  } finally {
+    database.close();
+  }
+  const privateConfig = { ...owner, resources: [{ ...primary, sqlite, files }, { ...other, service }] };
+  fs.writeFileSync(config, JSON.stringify(privateConfig), { mode: 0o600 });
+  const check = await execCli(["snapshots", "--config", config, "--json"]);
+  expect(check.code).toBe(0);
+  expect(check.out + check.err).not.toContain(dir);
+  const inventory = [
+    { ...primary, sqlite: true, postgres: false, files: true, service: false },
+    { ...other, sqlite: false, postgres: false, files: false, service: true },
+  ];
+  const request = { ...owner, resources: inventory, at: Date.now(), nonce: "attempt-1" };
+  const launch = async () => {
+    const server = await snapshotHost(config, secret);
+    await new Promise<void>((accept, reject) => server.once("error", reject).listen(0, "127.0.0.1", accept));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("No snapshot listener");
+    const call = (message: unknown, key = secret) => {
+      const body = JSON.stringify(message);
+      return fetch("http://127.0.0.1:" + address.port + "/v1/snapshot", {
+        method: "POST", body, headers: { "x-snapshot-signature": createHmac("sha256", key).update(body).digest("hex") },
+      });
+    };
+    const close = () => new Promise<void>((accept, reject) => server.close((err) => err ? reject(err) : accept()));
+    return { call, close };
+  };
+  const runner = await launch();
+  try {
+    expect((await runner.call(request, "wrong-secret")).status).toBe(401);
+    expect((await runner.call({ ...request, at: request.at - 121_000 })).status).toBe(401);
+    expect((await runner.call({ ...request, project: "prj_b" })).status).toBe(403);
+    expect((await runner.call({ ...request, resources: [inventory[0]] })).status).toBe(403);
+    expect((await runner.call({ ...request, resources: [inventory[0], inventory[0]] })).status).toBe(403);
+    expect((await runner.call({ ...request, resources: [inventory[0], { ...inventory[1], id: "other" }] })).status).toBe(403);
+    expect((await runner.call({ ...request, resources: [inventory[0], { ...inventory[1], service: false }] })).status).toBe(403);
+    expect((await runner.call({ ...request, resources: [inventory[0], { ...inventory[1], path: config }] })).status).toBe(400);
+    const response = await runner.call(request);
+    expect(response.status).toBe(200);
+    const result = Schema.decodeUnknownSync(Schema.Struct({ nonce: Schema.String, resources: Schema.Array(Schema.Struct({
+      id: Schema.String, key: Schema.String, capturedAt: Schema.String, entries: Schema.Array(Schema.Struct({
+        kind: Schema.String, name: Schema.String, sha256: Schema.String, base64: Schema.String,
+      })),
+    })) }))(await response.json());
+    expect(result.nonce).toBe(request.nonce);
+    expect(result.resources.map(({ key, id }) => ({ key, id }))).toEqual([primary, other]);
+    const restored = new DatabaseSync(":memory:");
+    try {
+      const recovered = result.resources.flatMap((resource) => resource.entries.map((entry) => {
+        const data = Buffer.from(entry.base64, "base64");
+        expect(digest(data)).toBe(entry.sha256);
+        if (entry.kind === "sqlite") {
+          restored.exec("BEGIN;\n" + data.toString() + "\nCOMMIT;");
+          return [entry.name, restored.prepare("SELECT rowid,name FROM orders").all()];
+        }
+        return [entry.name, data];
+      }));
+      expect(recovered).toEqual([
+        ["sqlite.sql", [{ rowid: 19, name: value }]], ["items/sample.bin", image], ["Dockerfile", Buffer.from(recipe)],
+      ]);
+    } finally {
+      restored.close();
+    }
+  } finally {
+    await runner.close();
+  }
+  const restarted = await launch();
+  try {
+    expect((await restarted.call(request)).status).toBe(409);
+    fs.symlinkSync(config, path.join(files, "private"));
+    const refused = await restarted.call({ ...request, nonce: "attempt-2" });
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual({});
+    fs.unlinkSync(path.join(files, "private"));
+    fs.truncateSync(path.join(files, "items", "sample.bin"), 20 * 1024 * 1024);
+    expect((await restarted.call({ ...request, nonce: "attempt-3" })).status).toBe(503);
+    fs.rmSync(path.join(files, "items"), { recursive: true });
+    expect((await restarted.call({ ...request, nonce: "attempt-4" })).status).toBe(200);
+    fs.writeFileSync(sqlite, "broken database");
+    expect((await restarted.call({ ...request, nonce: "attempt-5" })).status).toBe(503);
+  } finally {
+    await restarted.close();
+  }
+}, 30_000);

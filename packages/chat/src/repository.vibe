@@ -1,0 +1,201 @@
+// spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"
+
+export const archivePath = "/tmp/slop-project.tar.gz"
+export const repositoryCommand = `set -eu
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+node --input-type=module <<'SLOP_GIT'
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import fs from "node:fs"
+const q = JSON.parse(process.env.SLOP_TASK)
+const url = process.env.SLOP_REPO_URL
+const options = { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }
+const run = (...args) => execFileSync("git", args, options)
+const git = (...args) => run(...args).trim()
+const upstream = (...args) => git("-c", "http.followRedirects=false", "-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Bearer " + process.env.SLOP_REPO_AUTH, ...args)
+const fail = error => { process.stdout.write(JSON.stringify({error})); process.exit(1) }
+const lines = text => text ? text.split("\\n") : []
+const digest = bytes => createHash("sha256").update(bytes).digest("hex")
+const output = result => process.stdout.write(JSON.stringify(result))
+const ref = name => "refs/heads/" + name
+const remote = name => upstream("ls-remote", "--refs", url, name).split("\\t")[0]
+git("init", "-q")
+git("config", "core.hooksPath", "/dev/null")
+git("config", "user.name", "VibeCloud")
+git("config", "user.email", "coordinator@slop.tech")
+git("symbolic-ref", "HEAD", "refs/unborn/base")
+upstream("fetch", "-q", "--no-recurse-submodules", url, "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*")
+const branches = lines(git("for-each-ref", "--format=%(refname:strip=2)", "refs/heads"))
+const branch = q.branch ?? (branches.includes("main") ? "main" : branches[0])
+if (!branch) fail("This repository has no pushed commits yet.")
+if (!branches.includes(branch)) fail("This branch moved or was deleted. Reload history.")
+const source = ref(branch)
+const head = git("rev-parse", "--verify", source)
+if (q.head && head !== q.head) fail("The branch changed. Compare again before continuing.")
+const selected = q.selected || head
+if (!/^[0-9a-f]{40}$/.test(selected)) fail("Choose a valid revision.")
+if (!["export", "sync"].includes(q.kind)) {
+  try { git("merge-base", "--is-ancestor", selected, head) } catch { fail("The selected commit is no longer on this branch.") }
+}
+if (q.kind === "history") {
+  const start = q.start ?? 0
+  const rows = lines(git("log", "-51", "--skip=" + start, "--format=%H%x09%aI%x09%an%x09%s", head))
+  const commits = rows.slice(0, 50).map(row => {
+    const [sha, date, author, ...rest] = row.split("\\t")
+    return { sha, author: author.slice(0, 100), date, message: rest.join(" ").slice(0, 250) }
+  })
+  output({ kind: "history", branch, branches, head, next: rows.length > 50 ? start + 50 : undefined, commits })
+} else if (q.kind === "plan") {
+  if (branch !== "main") fail("Merge the first thread to main before enabling the mirror.")
+  const refs = lines(git("for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads", "refs/tags"))
+  output({ kind: "plan", snapshot: digest(JSON.stringify(refs.sort())) })
+} else if (q.kind === "sync" || q.kind === "reconcile") {
+  const github = (...args) => git("-c", "http.followRedirects=false", "-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Basic " + process.env.SLOP_MIRROR_AUTH, ...args)
+  const target = "https://github.com/" + q.repo + ".git"
+  if (q.kind === "reconcile") {
+    const main = ref("main")
+    if (branch !== "main" || !branches.includes(q.thread) || git("rev-parse", ref(q.thread)) !== q.expected) fail("The merged thread changed. Check the pull request.")
+    github("fetch", "-q", "--no-tags", "--no-recurse-submodules", target, main)
+    const next = git("rev-parse", "FETCH_HEAD")
+    if (next !== q.after) fail("GitHub main changed. Deliver the latest merge.")
+    try { git("merge-base", "--is-ancestor", head, next) } catch { fail("The main branches diverged. Resolve the difference before syncing.") }
+    if (head !== next) {
+      if (remote(main) !== head) fail("The local main branch changed. Redeliver the merge.")
+      upstream("push", url, next + ":" + main)
+    }
+    if (remote(main) !== next) fail("Could not confirm the local main branch.")
+    output({ kind: "reconcile", head: next })
+  } else {
+    if (branch !== "main") fail("Merge the first thread to main before enabling the mirror.")
+    const all = lines(git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags"))
+    const refs = q.empty ? all : all.filter(name => name === q.only)
+    if (!q.empty && (!refs.length || git("rev-parse", refs[0]) !== q.expected)) fail("The revision moved. Sync the latest commit.")
+    const remoteRefs = () => lines(github("ls-remote", "--refs", target))
+    const fingerprint = rows => digest(JSON.stringify(rows.sort()))
+    const existing = q.empty ? remoteRefs() : []
+    if (existing.length) {
+      if (!q.resumed || fingerprint(existing) !== q.snapshot) fail("The GitHub repository already has different history. No branches were changed.")
+    } else {
+      if (q.empty && fingerprint(lines(git("for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads", "refs/tags"))) !== q.snapshot) fail("The source branches moved. Review the latest history before connecting.")
+      const leases = q.empty ? refs.map(name => "--force-with-lease=" + name + ":") : []
+      github("push", "--atomic", ...leases, target, ...refs.map(name => name + ":" + name))
+    }
+    const published = remoteRefs()
+    if (q.empty) {
+      if (fingerprint(published) !== q.snapshot) fail("GitHub did not confirm every branch. Sync again.")
+    } else if (!published.includes(q.expected + "\\t" + q.only)) fail("GitHub did not confirm this revision. Sync again.")
+    const reviews = lines(git("for-each-ref", "--no-merged=" + head, "--format=%(refname:strip=2)", "refs/heads/thread/"))
+      .filter(name => refs.includes(ref(name)))
+    output({ kind: "sync", head, reviews })
+  }
+} else if (q.kind === "export") {
+  if (!git("for-each-ref", "--contains", selected, "--format=%(refname)", "refs/heads", "refs/tags")) fail("The selected revision is unavailable. Reload history.")
+  const refs = lines(git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"))
+  git("symbolic-ref", "HEAD", source)
+  fs.mkdirSync("archive/repo", {recursive: true})
+  fs.mkdirSync("archive/source")
+  git("bundle", "create", "archive/repo/history.bundle", "--all")
+  git("bundle", "verify", "archive/repo/history.bundle")
+  const bundle = lines(git("bundle", "list-heads", "archive/repo/history.bundle"))
+  if (!refs.every(entry => bundle.includes(entry))) fail("The archive is missing a branch or tag.")
+  fs.writeFileSync("archive/repo/refs.json", JSON.stringify({branch, selected, refs}, null, 2))
+  if (/^(120000|160000) /m.test(git("ls-tree", "-r", selected))) fail("Resolve symbolic links or submodules before exporting a standalone copy.")
+  git("read-tree", selected)
+  git("checkout-index", "-a", "--prefix=archive/source/")
+  for (const [path, body] of Object.entries(q.files)) fs.writeFileSync("archive/" + path, body)
+  if (q.snapshot) {
+    const { url, body, signature } = q.snapshot
+    const expected = JSON.parse(body)
+    const response = await fetch(url, {
+      method: "POST", body, redirect: "error", signal: AbortSignal.timeout(60000),
+      headers: { "content-type": "application/json", "x-snapshot-signature": signature },
+    }).catch(() => undefined)
+    if (!response?.ok) fail("The registered snapshot host could not capture production. Export source or retry.")
+    const chunks = []
+    let size = 0
+    for await (const chunk of response.body) {
+      size += chunk.length
+      if (size > 32 * 1024 * 1024) fail("The production snapshot exceeds the archive limit.")
+      chunks.push(chunk)
+    }
+    const captured = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+    const invalid = () => fail("The production snapshot is incomplete or failed verification. Export source instead.")
+    if (captured.nonce !== expected.nonce || captured.resources.length !== expected.resources.length) invalid()
+    const names = { postgres: "postgres.dump", sqlite: "sqlite.sql", service: "Dockerfile" }
+    const paths = new Set()
+    q.resources.snapshots = expected.resources.map((item, index) => {
+      const result = captured.resources.find(row => row.key === item.key && row.id === item.id)
+      const at = Date.parse(result?.capturedAt)
+      if (!Number.isFinite(at) || at < expected.at - 120000 || at > Date.now() + 120000) invalid()
+      const directory = "data/" + index + "/"
+      for (const entry of result.entries) {
+        const { kind, name, sha256, base64 } = entry
+        if (item[kind] !== true || (kind !== "files" && (!Object.hasOwn(names, kind) || name !== names[kind]))) invalid()
+        if (/[\\\\:\\x00-\\x1f\\x7f]/.test(name) || name.split("/").some(part => !part || part === "." || part === ".." || /[. ]$/.test(part))) invalid()
+        const path = directory + (kind === "files" ? "files/" : "") + name
+        const bytes = Buffer.from(base64, "base64")
+        if (paths.has(path.toLowerCase()) || bytes.toString("base64") !== base64 || digest(bytes) !== sha256 || (kind !== "files" && !bytes.length)) invalid()
+        paths.add(path.toLowerCase())
+        fs.mkdirSync("archive/" + path.slice(0, path.lastIndexOf("/")), { recursive: true })
+        fs.writeFileSync("archive/" + path, bytes, { flag: "wx", mode: 0o600 })
+      }
+      for (const [kind, name] of Object.entries(names)) {
+        if (item[kind] && !fs.existsSync("archive/" + directory + name)) invalid()
+      }
+      return { key: item.key, id: item.id, directory, capturedAt: result.capturedAt }
+    })
+  }
+  const files = []
+  for (const path of fs.readdirSync("archive", {recursive: true}).sort()) {
+    const target = "archive/" + path
+    if (fs.lstatSync(target).isDirectory()) continue
+    const bytes = fs.readFileSync(target)
+    files.push({path, size: bytes.length, sha256: digest(bytes)})
+  }
+  fs.writeFileSync("archive/manifest.json", JSON.stringify({commit: selected, capturedAt: new Date().toISOString(), resources: q.resources, files}, null, 2))
+  const target = "`.concat(archivePath, `"
+  execFileSync("tar", ["-czf", target, "-C", "archive", "."], options)
+  execFileSync("tar", ["-tzf", target], options)
+  const bytes = fs.readFileSync(target)
+  output({kind: "export", sha: selected, digest: digest(bytes), size: bytes.length})
+} else {
+  const treeOf = sha => git("rev-parse", sha + "^{tree}")
+  let tree = treeOf(selected)
+  if (q.action === "undo") {
+    git("checkout", "-q", "--detach", head)
+    const merge = git("rev-list", "--parents", "-1", selected).split(" ").length > 2
+    try { git("revert", "--no-commit", ...(merge ? ["-m", "1"] : []), selected) }
+    catch { fail("Later edits conflict with this undo. Resolve the conflict in a clone before continuing.") }
+    tree = git("write-tree")
+  }
+  if (tree === treeOf(head)) fail("The requested change would leave these files unchanged.")
+  const changes = (...flags) => run("diff", "--no-ext-diff", "--no-textconv", ...flags, head, tree)
+  const patch = changes("--patch")
+  const diff = patch.slice(0, 24000)
+  const stats = changes("--stat", "--stat-count=60")
+  const truncated = diff.length !== patch.length
+  if (q.kind === "compare") output({kind: "compare", tree, diff, stats, truncated})
+  else {
+    if (q.kind !== "recover" || tree !== q.tree) fail("The comparison changed. Review the new diff.")
+    const target = ref(process.env.SLOP_BRANCH)
+    git("check-ref-format", target)
+    const previous = remote(target)
+    if (previous) {
+      const date = git("show", "--format=%cI", "-s", previous)
+      process.env.GIT_AUTHOR_DATE = date
+      process.env.GIT_COMMITTER_DATE = date
+    }
+    const message = (q.action === "undo" ? "Undo " : "Restore ") + selected + " on " + branch
+    const sha = git("commit-tree", tree, "-p", head, "-m", message)
+    if (previous !== sha) {
+      if (previous || remote(source) !== head) fail("The branch changed. Review the latest changes first.")
+      upstream("push", "--force-with-lease=" + target + ":", url, sha + ":" + target)
+    }
+    if (remote(target) !== sha) fail("Git did not confirm this recovery commit.")
+    output({sha, diff, stats, truncated})
+  }
+}
+SLOP_GIT`)

@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
 import { d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
-import { checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, type CloudflareConfig, type DomainService, type PublicationWork } from "@vc/hosting"
+import { checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork } from "@vc/hosting"
 import { ids } from "@vc/kit"
 import type { SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -114,6 +114,7 @@ function smokeRevision(target: SmokeTargetConfig, source: SourceRevision): boole
 export function tenantPublication(
   database: D1DatabaseLike,
   target: "production" | { readonly stage: "staging"; readonly smoke?: SmokeTargetConfig } | undefined,
+  dispatch?: DispatchConfig,
 ): PublicationWork {
   const ingress = target === "production" ? "tenant.slop.tech" : "tenant-stage.slop.tech"
   return {
@@ -125,7 +126,7 @@ export function tenantPublication(
       try: () => issuePrivatePreview(database, ingress, preview, Date.now()),
       catch: () => ({ retryable: true }),
     }),
-    activate: (candidate) => effect {
+    activate: (candidate, generation, rollback) => effect {
       const source = candidate.source
       if (!target || !verifiedArtifact(source.sha, candidate.artifact.scriptName)) throw { retryable: false }
       const org = ids.parse("OrgId", source.org)
@@ -137,11 +138,19 @@ export function tenantPublication(
       const route = smoke && smokeRevision(smoke, source)
         ? { kind: "custom" as const, hostname: smoke.hostname }
         : { kind: "production" as const, orgSlug, projectSlug }
+      if (rollback) {
+        if (!dispatch) throw { retryable: false }
+        const exists = try Effect.tryPromise({
+          try: () => verifyDispatchWorker(dispatch, candidate.artifact),
+          catch: () => ({ retryable: true }),
+        })
+        if (!exists) throw { retryable: false }
+      }
       const active = try Effect.tryPromise({
         try: async () => {
           const routes = await d1ReleaseRouteStore(database)
           const intent = {
-            id: source.id, sha: source.sha, generation: candidate.version, route,
+            id: generation === candidate.version && !rollback ? source.id : JSON.stringify([source.id, generation]), sha: source.sha, generation, route,
           }
           await routes.reserve(intent)
           return await routes.activate(intent, {

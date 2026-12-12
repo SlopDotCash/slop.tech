@@ -42,6 +42,7 @@ import { threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { outline } from "../../headings.ts"
 import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
+import { SourceHistoryPanel } from "../settings/SourceHistoryPanel.tsx"
 import {
   type BuildStep,
   buildSendInput,
@@ -200,6 +201,7 @@ interface ChatMessagesCardProps {
   readonly autoMerge: boolean
   readonly canBuild: boolean
   readonly canMerge: boolean
+  readonly mirror?: { readonly githubRepo?: string }
   readonly busy: boolean
   readonly queued: boolean
   readonly showConflict: boolean
@@ -210,6 +212,12 @@ interface ChatMessagesCardProps {
   readonly onStopAgent: () => void
   readonly onRetry: () => void
   readonly onOpenPanel: (tab: InspectionTab) => void
+}
+
+function GitHubReview({ repo }: { repo?: string }) {
+  return repo && /^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(repo)
+    ? <Button size="sm" asChild><a href={`https://github.com/${repo}/pulls`} target="_blank" rel="noreferrer">Review and merge on GitHub</a></Button>
+    : <span>Review and merge on GitHub</span>
 }
 
 function ChatMessagesCard({
@@ -224,6 +232,7 @@ function ChatMessagesCard({
   autoMerge,
   canBuild,
   canMerge,
+  mirror,
   busy,
   queued,
   showConflict,
@@ -238,7 +247,7 @@ function ChatMessagesCard({
   const hasAssistantAck = messages.some((msg) => msg.from === "agent")
   const hasBuildError = active.checksFailed === true || checks.result === "Failed" || Boolean(active.error) || (active.buildState?.phase === "failed" && !active.buildState.mergeError)
   const reviewing = active.state === "review" && !hasBuildError && !showConflict && !active.paused
-  const reviewStatus = active.merging ? "Merging to main…" : !reviewing || canMerge ? undefined
+  const reviewStatus = mirror ? undefined : active.merging ? "Merging to main…" : !reviewing || canMerge ? undefined
     : checks.result === "Running" ? "Checks running…"
     : checks.result === "Cancelled" ? "Checks cancelled"
     : checks.result !== "Passed" || !active.checksPassed ? "Waiting for checks on this commit"
@@ -369,8 +378,8 @@ function ChatMessagesCard({
         <div className="flex items-center gap-2">
           <Switch
             id="chat-auto-merge"
-            checked={autoMerge}
-            disabled={!canBuild || busy}
+            checked={!mirror && autoMerge}
+            disabled={!canBuild || !!mirror || busy}
             onCheckedChange={onToggleAutoMerge}
           />
           <Label htmlFor="chat-auto-merge" className="text-xs text-muted-foreground">Auto-merge when checks pass</Label>
@@ -378,7 +387,9 @@ function ChatMessagesCard({
         {canBuild ? (
           <div className="flex flex-wrap items-center gap-2">
             {reviewStatus && !showProgress ? <span role="status" className="text-xs text-muted-foreground">{reviewStatus}</span> : null}
-            {canMerge ? (
+            {mirror && active.state === "review" ? (
+              <GitHubReview repo={mirror.githubRepo} />
+            ) : canMerge ? (
               <Button size="sm" disabled={busy} onClick={queued ? onMergeReady : onMergeThread}>
                 {active.buildState?.mergeError ? "Retry merge" : queued ? "Merge this ready thread" : "Merge"}
               </Button>
@@ -1014,9 +1025,7 @@ function useThreadWorkspace(where: Where) {
 
   const chatLive = useFrame(where.runtime, projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing")
   const live = valueOf(chatLive)
-  const watchProjectCell = Boolean(projectId) && (build || !project || project.settingUp !== undefined || !live ||
-    live.threads.some((thread) => thread.state === "unstarted" || thread.state === "working" || thread.state === "waiting"))
-  const projectLive = valueOf(useFrame(where.runtime, watchProjectCell ? projectStateOf(where.org, projectId) : undefined, "missing"))
+  const projectLive = valueOf(useFrame(where.runtime, projectId && canBuild ? projectStateOf(where.org, projectId) : undefined, "missing"))
   const listedThreads = valueOf(useFrame(where.runtime, projectId ? threadsOf(where.org, projectId) : undefined, "missing"))?.threads
 
   const [panelTabState, setPanelTabState] = useState<{ readonly threadId: string; readonly tab?: InspectionTab } | undefined>(undefined)
@@ -1133,6 +1142,15 @@ export function ChatScreen({ where }: { readonly where: Where }) {
       />
   )
   const reviewingPlan = mode === "plan" && planReady(active)
+  const recovery = canBuild && active.buildState?.sha && (active.state === "review" || active.state === "done") ? (
+    <SourceHistoryPanel
+      key={projectId + "/" + active.id + "/" + active.buildState.sha + "/" + active.state}
+      where={where}
+      project={projectId}
+      canBuild={canBuild}
+      thread={{ branch: active.merged ? "main" : active.buildState.branch ?? "thread/" + active.id, sha: active.buildState.sha }}
+    />
+  ) : null
   const selection = focus.section && active.buildState?.requirements
     ? outline(active.buildState.requirements).find((part) => part.id === focus.section)
     : undefined
@@ -1201,13 +1219,15 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           ) : null}
           {checks.failedStage ? <p>{checks.stages.find((step) => step.state === "fail")?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
           <div className="flex flex-wrap gap-2">
-            {canMerge && canBuild ? <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id }, "Merge requested")}>Merge for release</Button> : null}
+            {canMerge && canBuild ? projectLive?.mirrored ? <GitHubReview repo={projectLive.githubRepo} />
+              : <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id }, "Merge requested")}>Merge for release</Button> : null}
             {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
             {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
             {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}
             {active.state === "working" && canBuild ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
             <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>
           </div>
+          {recovery}
         </div>
         {inspector}
       </section>
@@ -1278,6 +1298,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             autoMerge={autoMerge}
             canBuild={canBuild}
             canMerge={canMerge}
+            mirror={projectLive?.mirrored ? projectLive : undefined}
             busy={busy}
             queued={threads.some((thread) => thread.id !== active.id && thread.state === "review")}
             showConflict={showConflict}
@@ -1298,6 +1319,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           {active.buildState?.sha || active.error ? <Button asChild variant="ghost" size="sm"><Link to={go("build")}>Build status</Link></Button> : null}
           {!design && (diffFiles.length > 0 || active.state === "review" || showInspector) ? <Button variant="ghost" size="sm" onClick={() => setActiveTab(showInspector ? undefined : "changes")}>{showInspector ? "Close inspector" : "Inspect changes"}</Button> : null}
         </div>
+        {recovery}
         <WaitingBanner
           active={active}
           mode={mode}

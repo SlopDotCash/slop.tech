@@ -101,6 +101,7 @@ export function TopBar(props: TopBarProps) {
         <Menu label={`${project.name}, switch project`} side="left" buttonClassName="max-w-full px-1.5 py-1 font-semibold" button={<><span className="truncate">{project.name}</span><Icon name="down" className="size-3.5" /></>}>
           {others.map((p) => <MenuLink key={p.id} to={to.chat(org, p.id)}>{p.name}</MenuLink>)}
           {others.length ? <MenuSeparator /> : null}
+          {may(where.orgFrame?.role, "build") ? <MenuLink to={to.settings(org, project.id, "code")}>History and export</MenuLink> : null}
           <MenuLink to={to.settings(org, project.id)}>Project settings</MenuLink>
           <MenuLink to={to.org(org)}>New project</MenuLink>
         </Menu>

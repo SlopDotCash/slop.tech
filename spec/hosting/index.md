@@ -851,13 +851,19 @@ However many releases ago, and whether its number is lower or higher: a
 rollback can itself be undone. Not while production is stopped for an empty
 wallet. Every checked version stays as it is, and main too. A request
 for a version no newer than the one restored closes, because production
-would not move forward by it.
+would not move forward by it. For a managed release the request queues
+the switch without changing production. Retain the checked artifact for
+each published version. Only a confirmed switch to that exact artifact
+applies the rollback. A missing release leaves the current site live.
 
 ```quint
 pure val versionValues = Set(1, 2, 3)
 
 pure def canRollBack(a: App, version: int, by: Role): bool =
   mayApprove(by) and a.shipped.includes(version) and version != a.production and not(a.stopped)
+pure def canQueueRollBack(a: App, version: int, by: Role): bool =
+  canRollBack(a, version, by)
+pure def queueRollBack(a: App, version: int, by: Role): App = a
 pure def rollBack(a: App, version: int, by: Role): App =
   val back = { ...a, production: version, rollbacks: a.rollbacks + 1, recorded: a.recorded + 1 }
   { ...back, requests: openRequests(back) }
@@ -875,7 +881,7 @@ pure def sometimesRollbackUndone(a: App): bool =
 pure val eval_witness_sometimesRollbackUndone = (
   ("push", 1, Developer), ("passChecks", 1, Developer), ("setReady", 1, true, Developer), ("requestApproval", 1, Developer), ("approve", 1, Owner), ("promote", 1, Owner),
   ("push", 2, Developer), ("passChecks", 2, Developer), ("setReady", 2, true, Developer), ("requestApproval", 2, Developer), ("approve", 2, Admin), ("promote", 2, Admin),
-  ("rollBack", 1, Owner), ("rollBack", 2, Admin)
+  ("queueRollBack", 1, Owner), ("rollBack", 1, Owner), ("rollBack", 2, Admin)
 )
 ```
 
