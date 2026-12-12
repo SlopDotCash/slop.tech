@@ -1,11 +1,10 @@
-import { accept, bindTools, defineArea, host } from "@vc/kit"
+import { accept, bindTools, bundleStoreSecrets, defineArea, host } from "@vc/kit"
 import type { Acting, CellRef, GenMachine, InstanceKey, Instant, Job, OrgId, ToolError } from "@vc/kit"
 import * as gen from "../gen/cache.effect.vibe"
 import type { Actor, Entry, Event, Kind } from "../gen/cache.effect.vibe"
 import { CacheR2, makeCacheR2Layer } from "./providers.ts"
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const HOUR_MS = 60 * 60 * 1000
 
 export function cacheMachine(): GenMachine<Entry, Event, Actor, Entry> {
   return {
@@ -101,14 +100,13 @@ const ChecksStoreCacheMsg = Schema.Struct({
   gb: Schema.Int,
 })
 
-schema CacheSweepOutside {
-  sweep: string
-  now: number
-  bucket: number
-  target: string
-  days?: number
-  evictIncoming?: number
-  oldestOther?: number
+schema ChecksHitCacheMsg { entry: string }
+
+function storedFromChecks(msg: typeof ChecksStoreCacheMsg.Type) {
+  return {
+    event: { type: "store" as const, kind: msg.kind as Kind, recorded: msg.recorded, digest: msg.digest, gb: msg.gb } satisfies Event,
+    detail: undefined,
+  }
 }
 
 const cacheJobs: ReadonlyArray<Job<Event, Entry, CacheR2>> = [
@@ -198,67 +196,24 @@ export const cache = defineArea({
       clock: (state: Entry, last: Instant, now: Instant) => {
         if (state.phase !== "Cached") return { events: [] }
         const limit = gen.limitOf(state.kind)
-        const elapsedMs = Math.max(0, now - last)
-        const elapsedDays = Math.floor(elapsedMs / DAY_MS)
-        const events: Array<Event> = []
-        if (elapsedDays > 0) {
-          events.push({ type: "elapse", days: elapsedDays })
-        }
-        if (state.unused + elapsedDays >= limit) {
-          events.push({ type: "expire" })
-          return { events }
-        }
-        const nextWake = elapsedDays > 0 ? now + DAY_MS : Math.min(last + DAY_MS, now + HOUR_MS)
-        return { events, next: nextWake as Instant }
+        const elapsedDays = Math.floor(Math.max(0, now - last) / DAY_MS)
+        const upTo = (last + elapsedDays * DAY_MS) as Instant
+        const events: Array<Event> = elapsedDays > 0 ? [{ type: "elapse", days: elapsedDays }] : []
+        if (state.unused + elapsedDays >= limit) return { events: [...events, { type: "expire" } satisfies Event], upTo }
+        return { events, next: (upTo + DAY_MS) as Instant, upTo }
       },
     }),
   ],
   tools: cacheTools,
   emits: [],
   accepts: [
-    accept(
-      gen.acceptChecksStoreCache.instance,
-      ChecksStoreCacheMsg,
-      (msg) => ({
-        event: {
-          type: "store" as const,
-          kind: msg.kind as Kind,
-          recorded: msg.recorded,
-          digest: msg.digest,
-          gb: msg.gb,
-        } satisfies Event,
-        detail: undefined,
-      }),
-      () => succeed("TrustedRun" as Actor),
-    ),
+    accept(gen.acceptChecksStoreCache.instance, ChecksStoreCacheMsg, storedFromChecks, () => succeed("Run" as Actor)),
+    accept(gen.acceptChecksStoreTrustedCache.instance, ChecksStoreCacheMsg, storedFromChecks, () => succeed("TrustedRun" as Actor)),
+    accept(gen.acceptChecksHitCache.instance, ChecksHitCacheMsg, () => ({ event: { type: "hit" as const } satisfies Event, detail: undefined }), () => succeed("Run" as Actor)),
+    accept(gen.acceptChecksHitTrustedCache.instance, ChecksHitCacheMsg, () => ({ event: { type: "hitTrusted" as const } satisfies Event, detail: undefined }), () => succeed("TrustedRun" as Actor)),
   ],
-  listens: [
-    {
-      type: "cron.cache_sweep",
-      decode: CacheSweepOutside,
-      event: (outside) => {
-        const events: Array<{ readonly event: Event; readonly detail: undefined }> = []
-        if (outside.days !== undefined && outside.days > 0) {
-          events.push({ event: { type: "elapse", days: outside.days }, detail: undefined })
-        }
-        if (outside.evictIncoming !== undefined && outside.evictIncoming > 0) {
-          events.push({
-            event: {
-              type: "evict",
-              incoming: outside.evictIncoming,
-              oldestOther: outside.oldestOther ?? 0,
-            },
-            detail: undefined,
-          })
-        } else {
-          events.push({ event: { type: "expire" }, detail: undefined })
-        }
-        return events
-      },
-      sender: () => succeed("Sweeper" as Actor),
-    },
-  ],
+  listens: [],
   webhooks: [],
-  secrets: ["R2_API_TOKEN", "CACHE_SIGNING_SECRET", "CACHE_TRUSTED_PUBLIC_KEY", "CACHE_BUCKET"],
+  secrets: bundleStoreSecrets,
   providers: (secrets, endpoints) => makeCacheR2Layer(secrets, endpoints),
 })

@@ -1,10 +1,10 @@
-import { CellStore, Clock as CellClock, Permits, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
+import { CellStore, Clock as CellClock, PACKAGE_SOURCES, Permits, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event } from "../gen/containers.effect.vibe"
 import * as poolGen from "../gen/containers__pool.effect.vibe"
 import type { Event as PoolEvent, Held, Pool } from "../gen/containers__pool.effect.vibe"
-import { BoatProvider, PACKAGE_SOURCES, makeBoatProviderLayer, snapshotNameOf, verifyBoatWebhook } from "./providers.ts"
+import { BoatProvider, makeBoatProviderLayer, snapshotNameOf, verifyBoatWebhook } from "./providers.ts"
 import type { BoatSandboxInfo } from "./providers.ts"
 import { taskLaunchLimit, taskRunning } from "./box.ts"
 

@@ -102,6 +102,14 @@ export async function readRepoFile(store: RepoStore, repo: RepoAt, ref: string, 
 }
 
 /** @throws {RepoRefused} */
+export async function headOf(store: RepoStore, repo: RepoAt, ref: string): Promise<string | undefined> {
+  const query = new URLSearchParams({ ref, limit: "1" })
+  const commits = await asked<ReadonlyArray<{ readonly sha?: unknown }>>(store, `${repoUrl(store, repo)}/log?${query.toString()}`, `reading ${ref} of ${repoName(repo)}`)
+  const sha = commits[0]?.sha
+  return typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha) ? sha : undefined
+}
+
+/** @throws {RepoRefused} */
 export async function makeRepo(store: RepoStore, repo: RepoAt): Promise<void> {
   const space = await sent(store, namespacesUrl(store), { method: "POST", body: JSON.stringify({ namespace: store.namespace }) })
   await space.body?.cancel()

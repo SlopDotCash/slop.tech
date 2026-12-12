@@ -2,8 +2,9 @@
 
 One run of the checks on one hand-in of a task's branch or one merge to
 main: ten stages in a fixed order, each paid for by the second when it
-really runs. Times are whole seconds.
-Why: [PRD, Checks](../product/prd.md#checks).
+really runs. A stage runs what the app declares for it, and a stage the app
+declares nothing for is skipped. Times are whole seconds.
+Why: [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
 
 ## Story: Check every change
 
@@ -16,7 +17,8 @@ named Set up, Generate, Model, Simulate, Replay, Types, Proofs, Tests,
 Click-through and Deploy preview: restore is shown as Set up, page
 exploration as Click-through and preview deploy as Deploy preview. A run on
 main is shown as "main · " and the merged task's step, with the trigger
-"merge". Main's checked version, which becomes the app's preview
+"merge". A stage the app declares nothing for is shown as skipped. Main's
+checked version, which becomes the app's preview
 ([Hosting](../hosting/index.md#every-version-that-passed-its-checks-becomes-the-preview)), is
 a merge whose run on main passed. A run on main deploys its preview by
 building the app from main as it checked it out, every time and never from
@@ -25,12 +27,19 @@ the cache, and keeps what it built for hosting to put up.
 ### A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled
 
 The stages are restore, generate, model, simulate, replay, types, proofs,
-tests, page exploration and preview deploy. A run arrives once, from a push
+tests, page exploration and preview deploy. Each runs the script the app's
+`package.json` declares for it: restore installs its packages, then
+`generate`, `model`, `simulate`, `replay`, `typecheck`, `proofs`, `test`,
+`explore` and, for the preview deploy, `build`; an app with no
+`package.json` is served as its files are. A run checks the one commit its
+first stage found on its branch, in one machine that installs the app's
+packages once. A run arrives once, from a push
 to a task's branch or from a merge to main, and every merge is checked as
 a push to a task's branch is. It then starts running, before the first
 stage. A run knows what started it, its position (how many stages have
 passed), how many of those were reused from the cache, how many seconds
-were billed, whether a cancel cut a stage off part way, whether it reused a
+were billed, which stages were skipped, whether a cancel cut a stage off
+part way, whether it reused a
 model or proof result that an ordinary run wrote, and whether, where and
 with what it was opened. Nothing happens to a run before it arrives.
 
@@ -41,14 +50,14 @@ type Trigger = NotArrived | Push | Merge
 type Evidence = NoEvidence | ErrorOutput | TraceAndBrokenRule | UnprovedRule | FailingTest
 type Place = NotOpened | ItsTask | Main
 type Run = {
-  trigger: Trigger, position: int, result: Outcome, reused: int, billed: int, cutOff: bool,
-  reusedUntrusted: bool, opened: bool, shows: Evidence, openedIn: Place
+  trigger: Trigger, position: int, result: Outcome, reused: int, skipped: List[Stage], billed: int,
+  cutOff: bool, reusedUntrusted: bool, opened: bool, shows: Evidence, openedIn: Place
 }
 
 pure val stageCount = 10
 pure val initial: Run = {
-  trigger: NotArrived, position: 0, result: Running, reused: 0, billed: 0, cutOff: false,
-  reusedUntrusted: false, opened: false, shows: NoEvidence, openedIn: NotOpened
+  trigger: NotArrived, position: 0, result: Running, reused: 0, skipped: List(), billed: 0,
+  cutOff: false, reusedUntrusted: false, opened: false, shows: NoEvidence, openedIn: NotOpened
 }
 pure val secondsValues = Set(1, 30, 600)
 pure val triggerValues = Set(Push, Merge)
@@ -95,6 +104,39 @@ Its seconds are billed, and no later stage runs.
 ```quint
 pure def canFailStage(r: Run, seconds: int): bool = arrived(r) and r.result == Running and seconds > 0
 pure def failStage(r: Run, seconds: int): Run = { ...r, result: Failed, billed: r.billed + seconds }
+```
+
+### A stage the app declares nothing for is skipped: it passes without running, bills nothing and checks no rule
+
+An app with no `package.json` declares nothing but its files, and one
+with a `package.json` declares the scripts it has. The preview deploy is
+never skipped: it builds the app, or, with no `package.json`, takes its
+files as they are.
+
+```quint
+pure def canSkipStage(r: Run): bool = arrived(r) and r.result == Running and upNext(r) != Preview
+pure def skipStage(r: Run): Run =
+  { ...r, position: r.position + 1, result: resultAt(r.position + 1), skipped: r.skipped.append(upNext(r)) }
+
+pure def alwaysSkippedStagesArePassedAndNotThePreview(r: Run): bool =
+  r.skipped.every(s => s != Preview and r.position >= placeOf(s))
+
+pure def placeOf(s: Stage): int =
+  if (s == Restore) 1 else if (s == Generate) 2 else if (s == Model) 3 else if (s == Simulate) 4
+  else if (s == Replay) 5 else if (s == Types) 6 else if (s == Proofs) 7 else if (s == Tests) 8
+  else if (s == Exploration) 9 else 10
+```
+
+### A run can skip what its app does not declare and still pass
+
+```quint
+pure def sometimesPassedWithSkips(r: Run): bool = r.result == Passed and r.skipped.length() == stageCount - 1
+
+pure val eval_witness_sometimesPassedWithSkips = (
+  ("arrive", Merge),
+  "skipStage", "skipStage", "skipStage", "skipStage", "skipStage",
+  "skipStage", "skipStage", "skipStage", "skipStage", ("runStage", 1)
+)
 ```
 
 ### A run passes only when all ten stages passed
@@ -225,23 +267,11 @@ pure val eval_witness_sometimesMainFailureOpened = (
 > replaces it, and unchanged stages reused instead of run again, so that I
 > pay only for checks that still matter.
 
-No person cancels or re-runs a run by hand; a newer push, a newer merge to
-main, ending its task, deleting its project or suspending the organization
-cancels it.
-
-### A newer push to the same branch, or a newer merge to main, cancels a run that is still running
-
-The stage the cancel cuts off is billed for the seconds it had run, as its
-container was awake for them, and nothing after it is. A cancel that lands
-before a stage has run for a second bills nothing.
-
-```quint
-pure def canSupersede(r: Run, spent: int): bool = arrived(r) and r.result == Running and spent >= 0
-pure def supersede(r: Run, spent: int): Run =
-  { ...r, result: Cancelled, cutOff: spent > 0, billed: r.billed + spent }
-
-pure val spentValues = Set(0, 1, 30)
-```
+No person cancels or re-runs a run by hand; ending its task, deleting its
+project or suspending the organization cancels it. A newer push or merge
+never finds a stale run still running: a task is handed in again only after
+its run failed or its task was put back, which ends that run, and main is
+merged again only after its run failed.
 
 ### Ending its task, deleting its project or suspending its organization cancels a run that is still running
 
@@ -254,8 +284,7 @@ closing the organization deletes each of its projects, and suspending it
 stops its containers
 ([Identity](../identity/index.md#suspending-an-account-stops-its-work-and-nothing-new-starts-until-it-is-reinstated)).
 A run on main that checks a goal's result is cancelled when that goal
-stops. The run ends cancelled and is billed
-as a run a newer push cancelled: the stage cut off is billed for the
+stops. The run ends cancelled: the stage cut off is billed for the
 seconds it had run, nothing after it is, and a cancel that lands before a
 stage has run for a second bills nothing. A stage result that arrives after
 the cancel is not recorded.
@@ -264,6 +293,8 @@ the cancel is not recorded.
 pure def canStopWithItsWork(r: Run, spent: int): bool = arrived(r) and r.result == Running and spent >= 0
 pure def stopWithItsWork(r: Run, spent: int): Run =
   { ...r, result: Cancelled, cutOff: spent > 0, billed: r.billed + spent }
+
+pure val spentValues = Set(0, 1, 30)
 ```
 
 ### Only a cancelled run has a stage cut off
@@ -313,18 +344,18 @@ pure def alwaysMainReliesOnlyOnTrustedResults(r: Run): bool =
 
 ### Seconds are billed only for stages that really ran
 
-The stages that ran are the passed ones that were not reused, the one that
-failed and the one a cancel cut off. Each of them billed at least a second,
+The stages that ran are the passed ones that were neither reused nor
+skipped, the one that failed and the one a cancel cut off. Each of them billed at least a second,
 and nothing else billed anything: a step either runs no stage and bills
 nothing, or runs one stage and bills its seconds, and nothing billed is
 taken back.
 
 ```quint
 pure def stagesRun(r: Run): int =
-  r.position - r.reused + (if (r.result == Failed) 1 else 0) + (if (r.cutOff) 1 else 0)
+  r.position - r.reused - r.skipped.length() + (if (r.result == Failed) 1 else 0) + (if (r.cutOff) 1 else 0)
 
 pure def alwaysBilledOnlyForWork(r: Run): bool =
-  0 <= r.reused and r.reused <= r.position and r.billed >= 0 and
+  0 <= r.reused and r.reused + r.skipped.length() <= r.position and r.billed >= 0 and
   r.billed >= stagesRun(r) and (r.billed > 0 implies stagesRun(r) > 0)
 
 pure def stepBilledExactlyWhenAStageRan(before: Run, after: Run): bool =
@@ -334,8 +365,8 @@ pure def stepBilledExactlyWhenAStageRan(before: Run, after: Run): bool =
 
 ### A finished run never changes, except that a failed one is opened
 
-A passed, failed or cancelled run bills nothing more, and no later push,
-merge, ended task, deleted project or suspension touches it. Opening a
+A passed, failed or cancelled run bills nothing more, and no later ended
+task, deleted project or suspension touches it. Opening a
 failed run changes nothing about it but that it is opened, where and with
 what.
 
@@ -349,8 +380,8 @@ pure def stepFinishedOnlyOpens(before: Run, after: Run): bool =
 
 ### Nothing happens to a passed or cancelled run
 
-No stage runs, fails or is reused in it, it does not arrive again, no push,
-merge, ended task, deleted project or suspension cancels it and it is
+No stage runs, fails, is skipped or is reused in it, it does not arrive
+again, no ended task, deleted project or suspension cancels it and it is
 not opened, whatever state it is in, so a stage result that arrives late is
 not recorded.
 
@@ -360,7 +391,7 @@ pure def lawPassedOrCancelledTakesNoEvent(
 ): bool =
   (r.result == Passed or r.result == Cancelled) implies
     not(canArrive(r, trigger) or canRunStage(r, seconds) or canFailStage(r, seconds) or
-      canSupersede(r, spent) or canStopWithItsWork(r, spent) or
+      canSkipStage(r) or canStopWithItsWork(r, spent) or
       canReuseStage(r, trustedResult) or canOpenFailure(r))
 ```
 
@@ -442,12 +473,12 @@ pure val emitChecksPassSwarm: W::Wire = {
 }
 pure val emitChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Emit, from: "checks",
-  after: Set("openFailure", "supersede", "stopWithItsWork"), to: "swarm",
+  after: Set("openFailure", "stopWithItsWork"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Emit, from: "checks",
-  after: Set("runStage", "reuseStage", "failStage", "supersede", "stopWithItsWork"), to: "swarm",
+  after: Set("runStage", "reuseStage", "failStage", "stopWithItsWork"), to: "swarm",
   does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksRulesBuilds: W::Wire = {
@@ -458,7 +489,22 @@ pure val emitChecksRulesBuilds: W::Wire = {
 pure val emitChecksStoreCache: W::Wire = {
   name: "checksStoreCache", side: W::Emit, from: "checks",
   after: Set("runStage"), to: "cache",
+  does: "store", as: "Run", onRefused: W::Drop, machine: reflected
+}
+pure val emitChecksStoreTrustedCache: W::Wire = {
+  name: "checksStoreTrustedCache", side: W::Emit, from: "checks",
+  after: Set("runStage"), to: "cache",
   does: "store", as: "TrustedRun", onRefused: W::Drop, machine: reflected
+}
+pure val emitChecksHitCache: W::Wire = {
+  name: "checksHitCache", side: W::Emit, from: "checks",
+  after: Set("reuseStage"), to: "cache",
+  does: "hit", as: "Run", onRefused: W::Drop, machine: reflected
+}
+pure val emitChecksHitTrustedCache: W::Wire = {
+  name: "checksHitTrustedCache", side: W::Emit, from: "checks",
+  after: Set("reuseStage"), to: "cache",
+  does: "hitTrusted", as: "TrustedRun", onRefused: W::Drop, machine: reflected
 }
 
 pure val acceptIdentityStopChecks: W::Wire = {

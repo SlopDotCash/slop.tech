@@ -1,19 +1,26 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
+import type { BundleStore, RepoAt } from "@vc/kit";
 import type { Stage, Trigger } from "../gen/checks.ts";
 
-export interface ChecksProviderConfig {
-  readonly r2Url: string;
-  readonly r2Token: string;
-  readonly r2AccountId: string;
-  readonly r2Bucket: string;
-  readonly namespace?: string;
-  readonly stageCommands?: Partial<Readonly<Record<Stage, string>>>;
+export type App =
+  | { readonly kind: "files" }
+  | { readonly kind: "package"; readonly scripts: ReadonlyArray<string> };
+
+export interface Pin {
+  readonly ref: string;
+  readonly sha: string;
+  readonly app: App;
+  readonly sandbox?: string;
 }
 
 export interface CacheProbe {
   readonly hit: boolean;
   readonly trusted: boolean;
-  readonly digest?: string;
+}
+
+export interface KeptStage {
+  readonly digest: number;
+  readonly bytes: number;
 }
 
 export interface StageExecution {
@@ -21,7 +28,6 @@ export interface StageExecution {
   readonly exitCode?: number;
   readonly seconds: number;
   readonly output: string;
-  readonly sandboxId?: string;
 }
 
 export const orderedStages: readonly Stage[] = [
@@ -50,34 +56,66 @@ export const stageDisplayNames: Readonly<Record<Stage, string>> = {
   Preview: "Deploy preview",
 };
 
-const restored = "pnpm install --frozen-lockfile --prefer-offline";
-
-function inApp(name: string, command: string): string {
-  return `if [ -f package.json ]; then ${command}; else printf '${name}:ready\\n'; fi`;
-}
-
-const stageCommands: Readonly<Record<Stage, string>> = {
-  Restore: inApp("restore", restored),
-  Generate: inApp("generate", `${restored} && pnpm exec vibestack gen`),
-  Model: inApp("model", `${restored} && pnpm exec vibestack check --skip-tests`),
-  Simulate: inApp("simulate", `${restored} && pnpm exec vibestack check --skip-tests`),
-  Replay: inApp("replay", `${restored} && pnpm exec vibestack conformance`),
-  Types: inApp("types", `${restored} && pnpm typecheck`),
-  Proofs: inApp("proofs", `${restored} && pnpm exec vibestack check --skip-tests`),
-  Tests: inApp("tests", `${restored} && pnpm test`),
-  Exploration: inApp("exploration", `${restored} && pnpm exec vibestack explore`),
-  Preview: inApp("preview", `${restored} && pnpm build`),
+export const stageScripts: Readonly<Record<Exclude<Stage, "Restore">, string>> = {
+  Generate: "generate",
+  Model: "model",
+  Simulate: "simulate",
+  Replay: "replay",
+  Types: "typecheck",
+  Proofs: "proofs",
+  Tests: "test",
+  Exploration: "explore",
+  Preview: "build",
 };
 
+export const installScript = "if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile --prefer-offline; else pnpm install --prefer-offline; fi";
+
+const installedFirst = `{ [ -d node_modules ] || { ${installScript}; }; }`;
+
 /** @throws {never} */
-export function commandForStage(stage: Stage, overrides?: Partial<Readonly<Record<Stage, string>>>): string {
-  return overrides?.[stage] ?? stageCommands[stage];
+export function appOf(packageJson: string | undefined): App {
+  if (packageJson === undefined) return { kind: "files" };
+  const parsed: unknown = (() => {
+    try {
+      return JSON.parse(packageJson) as unknown;
+    } catch {
+      return undefined;
+    }
+  })();
+  const scripts = typeof parsed === "object" && parsed !== null && "scripts" in parsed ? parsed.scripts : undefined;
+  const declared = typeof scripts === "object" && scripts !== null
+    ? Object.entries(scripts).flatMap(([name, body]) => (typeof body === "string" && body.trim() !== "" ? [name] : []))
+    : [];
+  return { kind: "package", scripts: declared };
 }
 
 /** @throws {never} */
-export function cacheObjectKey(scope: string, runKey: string, stage: Stage): string {
-  const safe = (part: string) => part.replace(/[^A-Za-z0-9._-]/g, "_") || "default";
-  return `checks/${safe(scope)}/${safe(runKey)}/${stage.toLowerCase()}.json`;
+export function stageCommand(stage: Stage, app: App): string | undefined {
+  if (app.kind === "files") return stage === "Preview" ? "true" : undefined;
+  if (stage === "Restore") return installScript;
+  const script = stageScripts[stage];
+  if (!app.scripts.includes(script)) return stage === "Preview" ? installedFirst : undefined;
+  return `${installedFirst} && pnpm run ${script}`;
+}
+
+export const appCheckScript = [
+  "[ -f package.json ] || { echo 'No package.json: the files are served as they are, and nothing else is checked.'; exit 0; }",
+  `{ ${installScript}; } || exit $?`,
+  ...orderedStages.flatMap((stage) => {
+    if (stage === "Restore") return [];
+    const script = stageScripts[stage];
+    return [`if node -e 'process.exit(((require("./package.json").scripts || {})[process.argv[1]] || "").trim() ? 0 : 1)' ${script}; then pnpm run ${script} || exit $?; else echo 'not declared, skipped: ${script}'; fi`];
+  }),
+].join("\n");
+
+async function sha256(text: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+}
+
+/** @throws {never} */
+export async function stageEntry(repo: RepoAt, sha: string, stage: Stage, command: string): Promise<string> {
+  const ran = [...(await sha256(command)).slice(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `checks/${encodeURIComponent(repo.org)}/${encodeURIComponent(repo.project)}/${sha}/${stage.toLowerCase()}-${ran}.json`;
 }
 
 /** @throws {never} */
@@ -185,66 +223,30 @@ export function unpacked(packed: string, batch: ReadonlyArray<SiteFile>): Readon
   return files.length === batch.length && files.every((file, index) => file.path === batch[index]?.path) ? files : undefined;
 }
 
-/** @throws {never} */
-export function isMainBranchRef(ref: string): boolean {
-  return ref === "main" || ref === "refs/heads/main";
-}
-
-function baseHeaders(config: ChecksProviderConfig, extra: Readonly<Record<string, string>> = {}): Record<string, string> {
+function headersOf(store: BundleStore, extra: Readonly<Record<string, string>> = {}): Record<string, string> {
   return {
-    ...(config.namespace !== undefined && config.namespace !== "" ? { "x-vibestack-namespace": config.namespace } : {}),
+    ...(store.token === "" ? {} : { authorization: `Bearer ${store.token}` }),
+    ...(store.namespace === undefined ? {} : { "x-vibestack-namespace": store.namespace }),
     ...extra,
   };
 }
 
-function trimSlash(url: string): string {
-  return url.replace(/\/+$/, "");
+/** @throws {Error} */
+export async function lookupStage(store: BundleStore, entry: string): Promise<CacheProbe> {
+  const response = await fetch(`${store.bucket}/${entry}`, { method: "HEAD", headers: headersOf(store) });
+  if (response.status === 404) return { hit: false, trusted: false };
+  if (!response.ok) throw new Error(`the stage cache refused a lookup (${response.status})`);
+  return { hit: response.headers.get("x-amz-meta-passed") === "true", trusted: response.headers.get("x-amz-meta-trusted") === "true" };
 }
 
-export async function lookupStageCache(
-  config: ChecksProviderConfig,
-  scope: string,
-  runKey: string,
-  stage: Stage,
-): Promise<CacheProbe> {
-  if (config.r2Url === "" || config.r2Bucket === "") {
-    return { hit: false, trusted: false };
-  }
-  const objectKey = cacheObjectKey(scope, runKey, stage);
-  const url = `${trimSlash(config.r2Url)}/${encodeURIComponent(config.r2Bucket)}/${objectKey}`;
-  const response = await fetch(url, {
-    method: "HEAD",
-    headers: baseHeaders(config),
-  });
-  if (response.status !== 200) {
-    return { hit: false, trusted: false };
-  }
-  const trusted = response.headers.get("x-amz-meta-trusted") === "true";
-  const passed = response.headers.get("x-amz-meta-passed") !== "false";
-  const etag = response.headers.get("etag") ?? undefined;
-  return { hit: passed, trusted, ...(etag !== undefined ? { digest: etag } : {}) };
-}
-
-export async function storeStageCache(
-  config: ChecksProviderConfig,
-  scope: string,
-  runKey: string,
-  stage: Stage,
-  trigger: Trigger,
-  output: string,
-): Promise<boolean> {
-  if (config.r2Url === "" || config.r2Bucket === "") return false;
-  const objectKey = cacheObjectKey(scope, runKey, stage);
-  const url = `${trimSlash(config.r2Url)}/${encodeURIComponent(config.r2Bucket)}/${objectKey}`;
-  const body = JSON.stringify({ runKey, stage, trigger, passed: true, output });
-  const response = await fetch(url, {
+/** @throws {Error} */
+export async function keepStage(store: BundleStore, entry: string, trusted: boolean, body: string): Promise<KeptStage> {
+  const response = await fetch(`${store.bucket}/${entry}`, {
     method: "PUT",
-    headers: baseHeaders(config, {
-      "content-type": "application/json",
-      "x-amz-meta-trusted": trigger === "Merge" ? "true" : "false",
-      "x-amz-meta-passed": "true",
-    }),
+    headers: headersOf(store, { "content-type": "application/json", "x-amz-meta-trusted": String(trusted), "x-amz-meta-passed": "true" }),
     body,
   });
-  return response.ok;
+  if (!response.ok) throw new Error(`the stage cache refused a write (${response.status})`);
+  const hashed = await sha256(body);
+  return { digest: hashed.slice(0, 6).reduce((sum, byte) => sum * 256 + byte, 0), bytes: new TextEncoder().encode(body).byteLength };
 }

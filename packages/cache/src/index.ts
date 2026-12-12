@@ -10,4 +10,4 @@ export {
   verifyTrustedManifest,
   type TrustedManifestPayload,
 } from "./crypto.ts";
-export { CacheR2, makeCacheR2Layer, type CacheR2Shape, type PutCacheObjectInput, type StoredCacheObject } from "./providers.ts";
+export { CacheR2, makeCacheR2Layer, type CacheR2Shape } from "./providers.ts";

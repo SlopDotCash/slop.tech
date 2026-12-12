@@ -9,7 +9,6 @@ import { ListsService, carryOutHeldDeletions, eraseLogsOfPurged, type ListProjec
 export type SweepKind =
   | "daily_orphan_sweep"
   | "thirty_day_purge"
-  | "cache_ttl_lru_sweep"
 
 export interface CronScheduleSpec {
   readonly cron: string
@@ -21,7 +20,6 @@ export interface CronScheduleSpec {
 export const controlSchedules: ReadonlyArray<CronScheduleSpec> = [
   { cron: "0 3 * * *", sweep: "daily_orphan_sweep", eventType: "cron.orphan_sweep", bucketMs: 24 * 60 * 60 * 1000 },
   { cron: "15 3 * * *", sweep: "thirty_day_purge", eventType: "cron.purge_30d", bucketMs: 24 * 60 * 60 * 1000 },
-  { cron: "30 * * * *", sweep: "cache_ttl_lru_sweep", eventType: "cron.cache_sweep", bucketMs: 60 * 60 * 1000 },
 ]
 
 export const controlCrons: ReadonlyArray<string> = controlSchedules.map((spec) => spec.cron)
@@ -61,12 +59,7 @@ effect function spacesToSweep(sweep: SweepKind, now: number): ReadonlyArray<OrgI
 }
 
 function targetsForSweep(sweep: SweepKind, orgs: ReadonlyArray<OrgId>): ReadonlyArray<CellRef> {
-  if (sweep === "daily_orphan_sweep") return [{ kind: "platform" }]
-  if (sweep === "thirty_day_purge") return [{ kind: "platform" }, ...orgs.map((org): CellRef => ({ kind: "org", org }))]
-  if (sweep === "cache_ttl_lru_sweep") {
-    return [{ kind: "cache", scope: "public" }, ...orgs.map((org): CellRef => ({ kind: "cache", scope: org }))]
-  }
-  return [{ kind: "platform" }, ...orgs.map((org): CellRef => ({ kind: "org", org }))]
+  return sweep === "daily_orphan_sweep" ? [{ kind: "platform" }] : [{ kind: "platform" }, ...orgs.map((org): CellRef => ({ kind: "org", org }))]
 }
 
 export effect function dispatchSweep(

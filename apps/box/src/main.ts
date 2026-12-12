@@ -21,7 +21,7 @@ export function configFromEnv(env: Readonly<Record<string, string | undefined>>)
     org,
     project,
     container,
-    runTokenSecret: env.VC_BOX_SIGNING_MATERIAL ?? env.VC_RUN_SIGNING_MATERIAL ?? "dev-box-signing-material",
+    runTokenSecret: env.VC_BOX_SIGNING_MATERIAL ?? env.VC_RUN_SIGNING_MATERIAL ?? "",
     workspaceDir: env.VC_WORKSPACE_DIR ?? defaultWorkspaceDir(container),
     controlUrl: env.VC_CONTROL_URL,
     cacheUrl: env.VC_CACHE_URL,

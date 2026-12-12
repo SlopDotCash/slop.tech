@@ -1,5 +1,6 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "A task's helper says what it is doing in words of a fixed list, and only while the task works"; spec/models/index.md, "Story: Record every model call"; spec/containers/index.md, "Story: Clean up after me"; spec/swarm/index.md, "A helper that cannot work at all gives its task up, and the goal fails at once"
 import { ids } from "@vc/kit"
+import { appCheckScript } from "@vc/checks"
 import { createEgressGuard, type EgressGuard } from "./egress.ts"
 import { resolveWorkspaceCwd, runStreamingExec, type ExecNdjsonFrame } from "./exec.ts"
 
@@ -84,7 +85,7 @@ export const helperSize = "Medium"
 
 export const helperTurns = 40
 
-export const checkCommand: ReadonlyArray<string> = ["pnpm", "check"]
+export const checkCommand: ReadonlyArray<string> = ["sh", "-c", appCheckScript]
 
 const resultLimit = 8000
 
@@ -143,6 +144,8 @@ const offered = [
 const instructions = [
   "You are a build helper of slop.tech. The repository of the app is the current directory.",
   "Do the task below with the tools: read and write files, run commands and run the checks.",
+  "The checks install the app's packages and run, in order, the package.json scripts it declares among generate, model, simulate, replay, typecheck, proofs, test, explore and build; an app without a package.json is served as its files are.",
+  "Each rule of the task that a proof checks is proved by the proofs script, and each one a test checks needs a test in the test script, named after the rule.",
   "When the task is done and the checks pass, reply with one sentence and call no tool.",
 ].join(" ")
 

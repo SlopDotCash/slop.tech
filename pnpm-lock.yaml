@@ -712,6 +712,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@vc/cache':
+        specifier: workspace:*
+        version: link:../cache
       '@vc/harness':
         specifier: workspace:*
         version: link:../harness

@@ -7,7 +7,7 @@ import { Cells, sure } from "./cells.vibe"
 import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSupport, supportOpens, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
-import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
+import { handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
 import { previewTicket } from "./preview.auth.vibe"
 import { ListsService, authorizeListRead, handleGetList, holdDeletion, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
 
@@ -368,12 +368,6 @@ effect function gitRepoTokenRoute(edge: Edge) {
   return try handleGitRepoToken(edge.request, evidence, subjectOf(evidence))
 }
 
-effect function gitDirectPushedRoute(edge: Edge) {
-  const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized()
-  return try handleGitDirectPushed(edge.request, evidence, subjectOf(evidence))
-}
-
 export const routes: ReadonlyArray<Route> = [
   { method: "GET", under: "api", path: /^\/v1\/health$/, answer: () => health() },
   { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
@@ -384,7 +378,6 @@ export const routes: ReadonlyArray<Route> = [
   { method: "GET", under: "api", path: /^\/v1\/calls\/([^/]+)$/, answer: (edge, matched) => readCall(edge.request, matched[1] ?? "") },
   { method: "POST", under: "api", path: /^\/v1\/support\/openings$/, answer: (edge) => openSupportRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/repo-token$/, answer: (edge) => gitRepoTokenRoute(edge) },
-  { method: "POST", under: "api", path: /^\/v1\/git\/pushed$/, answer: (edge) => gitDirectPushedRoute(edge) },
   { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },
   { method: "GET", under: "api", path: /^\/v1\/preview-ticket$/, answer: (edge) => previewTicket(edge.request, edge.url) },
   { method: "*", under: "auth", path: /^(?:\/.*)?$/, answer: (edge) => forwardAuth(edge) },

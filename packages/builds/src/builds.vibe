@@ -158,7 +158,8 @@ const instructions = [
   "needs lists the steps, by their place in your list counted from 0, that must be done before a step starts; a step needs only steps before it, and steps that need nothing run at the same time.",
   "brief tells the helper who builds the step what to build, in a few plain sentences, for a repository it can read.",
   "The app is served as the files it builds: with a package.json, pnpm build writes them to dist, or to the folder package.json names in slop.dist; without one, the repository's own files are served. A brief that sets up how the app is built says so.",
-  "rules are what the step's story must keep: each a short sentence and a Quint definition saying the same thing, with proves true when a proof checks it and false when a test does.",
+  "The checks install the app's packages and run, in order, the package.json scripts it declares among generate, model, simulate, replay, typecheck, proofs, test, explore and build, and skip the rest; an app without a package.json is checked by nothing but serving its files.",
+  "rules are what the step's story must keep: each a short sentence and a Quint definition saying the same thing, with proves true when the app's proofs script checks it and false when a test in its test script does; a rule counts as proved or tested only when that script ran and passed.",
   "Every story you are asked to build has at least one rule; a step with story 0 has none.",
 ].join("\n")
 

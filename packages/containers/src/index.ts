@@ -2,7 +2,6 @@ export { containers, containersMachine, heldTask, poolMachine, sweepOrphanProvid
 export { box, createBoxRunner, mintRunToken, verifyRunToken, type BoxRunnerConfig, type RunTokenCheck, type RunTokenClaims } from "./box.ts";
 export {
   BoatProvider,
-  PACKAGE_SOURCES,
   gatewayHostOf,
   machineNetwork,
   hmacSha256Hex,

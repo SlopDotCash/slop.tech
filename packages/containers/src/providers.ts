@@ -1,18 +1,10 @@
 import { Context, Effect, Layer, Option } from "effect";
-import { Clock, ProviderInputs } from "@vc/kit";
+import { Clock, PACKAGE_SOURCES, ProviderInputs } from "@vc/kit";
 import type { CellRef, ContainerId, Endpoints, OrgId, ProjectId } from "@vc/kit";
 import { taskLaunch, type TaskStart } from "./box.ts";
 
 const encoder = new TextEncoder();
 
-export const PACKAGE_SOURCES: ReadonlyArray<string> = [
-  "registry.npmjs.org",
-  "registry.yarnpkg.com",
-  "pypi.org",
-  "files.pythonhosted.org",
-  "crates.io",
-  "static.crates.io",
-];
 
 export interface BoatNetworkPolicy {
   readonly mode: "allowlist" | "denylist" | "open";

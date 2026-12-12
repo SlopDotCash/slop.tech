@@ -3,7 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { ids } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp } from "@vc/harness"
-import { box, cache, CacheR2, createBoxCache, makeCacheR2Layer } from "../src/index.ts"
+import { box, cache, createBoxCache } from "../src/index.ts"
 import type { Entry } from "../gen/cache.effect.vibe"
 import { driver as cacheDriver } from "./drivers/cache.ts"
 import { memberActing, platformActing, runActing, staffActing } from "./helpers.auth.ts"
@@ -121,57 +121,67 @@ it.live(`Never install twice & Keep my cache mine: stores org-private and public
   } |> Effect.provide(%, fullTwinLayer(["r2", "clock"])),
 )
 
-it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, accepts checksStoreCache wire, and removes blobs from R2 twin (${forgetUnused}; ${wireAndTool})`, () =>
+it.live(`Forget what nobody uses: expires entries at 14d/30d TTL counted across half-day wakes, accepts the checks store and restore wires with the sender each names, and removes blobs from R2 twin (${forgetUnused}; ${wireAndTool})`, () =>
   effect {
     const namespace = `cache-ttl-${ids.make("IdemKey")}`
-    const cells = try inCells([cache], { schedule: "manual", namespace, secrets: { CACHE_BUCKET: "vc-cache" } })
+    const cells = try inCells([cache], { schedule: "manual", namespace, secrets: { R2_CACHE_BUCKET: "vc-cache", TWIN_NAMESPACE: namespace } })
     try ensuring(effect {
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
-      const container = ids.make("ContainerId")
       const orgRef: CellRef = { kind: "cache", scope: org }
-      const run = runActing(org, project, container, false)
 
       const createBucketRes = try Effect.tryPromise(() =>
         sendHttp("POST", `${cells.endpoints.r2}/__control/buckets`, {
+          namespace,
           body: { name: "vc-cache", account: "acc_cache" },
         }),
       )
       try Effect.try(() => assert.strictEqual(createBucketRes.status, 200))
 
-      const r2Layer = try Effect.try(() => makeCacheR2Layer({ CACHE_BUCKET: "vc-cache" }, cells.endpoints))
-      const payload = try Effect.try(() => new TextEncoder().encode("compiled-artifact-bytes"))
-      const uploaded = try (CacheR2.use((r2) => r2.put({
-        namespace: org,
-        kind: "BuildOutput",
-        hash: "build-ttl",
-        bytes: payload,
-        writer: "TrustedRun",
-      })) |> Effect.provide(%, r2Layer))
-      try Effect.try(() => assert.strictEqual(uploaded.sizeBytes, payload.byteLength))
+      const blob = `checks/${org}/${project}/${"a".repeat(40)}/tests-0011223344556677.json`
+      const blobUrl = `${cells.endpoints.r2.replace(/\/+$/, "")}/vc-cache/${blob}`
+      const put = try Effect.tryPromise(() => sendHttp("PUT", blobUrl, { namespace, body: { output: "tests passed" } }))
+      try Effect.try(() => assert.strictEqual(put.status, 200))
 
-      const fetched = try (CacheR2.use((r2) => r2.get(org, "BuildOutput", "build-ttl", uploaded.sha256)) |> Effect.provide(%, r2Layer))
-      try Effect.try(() => {
-        assert.isDefined(fetched)
-        assert.strictEqual(fetched!.sha256, uploaded.sha256)
-        assert.strictEqual(fetched!.trusted, true)
+      const runtime = try cells.at(orgRef)
+      const fromChecks = (wire: string, key: string, msg: unknown) => runtime.command({
+        kind: "signal",
+        signal: {
+          id: `checks:wire:${ids.make("IdemKey")}`,
+          from: { kind: "project", org, project },
+          to: orgRef,
+          key: key as InstanceKey,
+          body: { kind: "wire", wire, msg },
+          cause: { cell: { kind: "project", org, project }, area: "checks", key: "build-1/task-0-0" as InstanceKey, seq: 1 },
+        },
       })
+      try fromChecks("checksStoreCache", blob, { entry: blob, kind: "BuildOutput", recorded: 7, digest: 7, gb: 1 })
+      const proof = `checks/${org}/${project}/${"b".repeat(40)}/proofs-8899aabbccddeeff.json`
+      try fromChecks("checksStoreTrustedCache", proof, { entry: proof, kind: "ProofResults", recorded: 9, digest: 9, gb: 1 })
+      try fromChecks("checksHitTrustedCache", proof, { entry: proof })
+      const stored = try readEntry(cells, orgRef, blob)
+      const trustedProof = try readEntry(cells, orgRef, proof)
+      try Effect.try(() => assert.deepStrictEqual(
+        [stored.phase, stored.writer, stored.kind, trustedProof.writer, trustedProof.kind, trustedProof.relied],
+        ["Cached", "Run", "BuildOutput", "TrustedRun", "ProofResults", 1],
+      ))
 
-      try cells.transport(run).tool(
-        "cache_store",
-        { scope: org, key: uploaded.key, kind: "BuildOutput", recorded: 1, digest: 1, gb: 4 },
-        ids.make("IdemKey"),
-      )
-
-      try cells.advance(14 * DAY_MS)
+      for (let half = 0; half < 27; half++) {
+        try cells.advance(DAY_MS / 2)
+      }
       try cells.settle()
-      const expired = try readEntry(cells, orgRef, uploaded.key)
+      const nearly = try readEntry(cells, orgRef, blob)
+      try Effect.try(() => assert.deepStrictEqual([nearly.phase, nearly.unused], ["Cached", 13]))
+      try cells.advance(DAY_MS / 2)
+      try cells.settle()
+      const expired = try readEntry(cells, orgRef, blob)
+      const gone = try Effect.tryPromise(() => sendHttp("GET", blobUrl, { namespace }))
       try Effect.try(() => {
         assert.strictEqual(expired.phase, "Expired")
         assert.strictEqual(expired.unused, 14)
+        assert.strictEqual(gone.status, 404)
       })
 
-      const runtime = try cells.at(orgRef)
       const wireReply = try runtime.command({
         kind: "signal",
         signal: {
@@ -182,17 +192,17 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, accepts checks
           body: {
             kind: "wire",
             wire: "checksStoreCache",
-            msg: { kind: "ProofResults", recorded: 1, digest: 1, gb: 2 },
+            msg: { entry: "proof-from-checks", kind: "ProofResults", recorded: 1, digest: 1, gb: 2 },
           },
           cause: { cell: { kind: "project", org, project }, area: "checks", key: "" as InstanceKey, seq: 1 },
         },
       })
       try Effect.try(() => assert.strictEqual(wireReply.kind, "ack"))
-      const fromChecks = try readEntry(cells, orgRef, "proof-from-checks")
+      const fromPush = try readEntry(cells, orgRef, "proof-from-checks")
       try Effect.try(() => {
-        assert.strictEqual(fromChecks.phase, "Cached")
-        assert.strictEqual(fromChecks.writer, "TrustedRun")
-        assert.strictEqual(fromChecks.kind, "ProofResults")
+        assert.strictEqual(fromPush.phase, "Cached")
+        assert.strictEqual(fromPush.writer, "Run")
+        assert.strictEqual(fromPush.kind, "ProofResults")
       })
 
       try cells.advance(15 * DAY_MS)

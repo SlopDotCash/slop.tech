@@ -481,11 +481,14 @@ effect function elapse(r: Run, host: AnyHost, key: InstanceKey, to: number) {
   const state = try inArea(host.module, host.lens.load(key))
   const by = try host.self
   const cause = position(r.cell, "~clock", key, to)
+  const ticked = clock(state, row.last as Instant, to as Instant)
+  const upTo = Math.min(to, Math.max(row.last, ticked.upTo ?? to))
   try run("update clock set last = ? where area = ? and key = ?", to, host.module, key)
-  for (const event of clock(state, row.last as Instant, to as Instant).events) {
+  for (const event of ticked.events) {
     (step(at, host, key, event, by, "service:clock", cause, undefined, true) |> Effect.map(%, () => undefined)) catch () => undefined
   }
-  const next = clock(try inArea(host.module, host.lens.load(key)), to as Instant, to as Instant).next
+  try run("update clock set last = ? where area = ? and key = ?", upTo, host.module, key)
+  const next = clock(try inArea(host.module, host.lens.load(key)), upTo as Instant, to as Instant).next
   wake(r, host.module, key, next)
 }
 
@@ -591,6 +594,11 @@ effect function onAlarm(r: Run) {
   return ack
 }
 
+function stepOf(each: unknown): { readonly raw: unknown; readonly detail: unknown } {
+  const record = typeof each === "object" && each !== null && !("type" in each) && "event" in each ? (each as { readonly event: unknown; readonly detail?: unknown }) : undefined
+  return record === undefined ? { raw: each, detail: undefined } : { raw: record.event, detail: record.detail }
+}
+
 effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" | "jobProgress" }>) {
   const [row] = try rows<OutboxRow>("select id, kind, target, body, due, attempts from outbox where id = ?", c.job)
   if (row === undefined) return ack
@@ -599,11 +607,12 @@ effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" | "jobPr
   if (host !== undefined) {
     const by = try host.self
     const cause = position(r.cell, "~job", row.id, 0)
-    for (const [i, raw] of c.events.entries()) {
+    for (const [i, each] of c.events.entries()) {
+      const { raw, detail } = stepOf(each)
       const event = (host.decodeEvent(raw) |> Effect.map(%, (value) => value as { readonly type: string })) catch () => undefined
       const why = event === undefined
         ? "not an event"
-        : (step(r, host, target.key, event, by, target.who ?? `service:${target.module}`, cause, undefined, false) |> Effect.map(%, () => undefined)) catch (error) => error
+        : (step(r, host, target.key, event, by, target.who ?? `service:${target.module}`, cause, detail, false) |> Effect.map(%, () => undefined)) catch (error) => error
       if (why !== undefined) try note("refused", `${row.id}:${i}`, { job: target.job, event: typeOf(raw), why })
     }
   }

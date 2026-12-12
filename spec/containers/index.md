@@ -3,9 +3,9 @@
 One cloud container's life: the box an agent, a check or a build works in.
 No member ever provisions one; a project gets them when work arrives and
 loses them when it stops. The spare a project keeps warm for its next thread
-is in [Pool](./pool.md). Times are whole seconds. On screen a container is
-a machine, listed in Project settings › Machines.
-Why: [PRD, Containers](../product/prd.md#containers).
+is in [Pool](./pool.md). Times are whole seconds. The person never sees a
+container.
+Why: [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
 
 ## Story: Start working in seconds
 
@@ -407,7 +407,7 @@ pure def alwaysSleptBySweeperIsAsleepOrGone(c: Container): bool =
 
 ### Each day a sweep stops what no record has owned for 24 hours at a provider and lists it for staff with its cost so far
 
-A provider resource that no VibeCloud record owns, such as a machine left
+A provider resource that no slop.tech record owns, such as a machine left
 running at a provider after its project was deleted, is stopped by the daily
 sweep once it has gone unowned 24 hours, and listed in Staff console ›
 Cleanup with its provider, its age in hours and what it has cost so far, for

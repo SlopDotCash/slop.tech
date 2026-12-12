@@ -489,7 +489,7 @@ it.live(`Answer a support question: HMAC runTokens enforce scope and clock expir
   }
 })
 
-it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rules, body limits, permit throttling, direct repo tokens, and delivers repo.pushed to ProjectCell (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else")`, () => effect {
+it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rules, body limits, permit throttling and direct repo tokens (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else")`, () => effect {
   provide startTwins(["clock", "artifacts"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -508,17 +508,7 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
       { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ name: repoSlug }) },
     ))
 
-    const pushedEvents: Array<Command> = []
-    const wrappedAt = (ref: CellRef) => effect {
-      const rt = try cells.at(ref)
-      return {
-        ...rt,
-        command: (cmd: Command) => effect {
-          if (cmd.kind === "outside" && cmd.type === "repo.pushed") pushedEvents.push(cmd)
-          return try rt.command(cmd)
-        },
-      }
-    }
+    const wrappedAt = (ref: CellRef) => cells.at(ref)
 
     const handler = try serveLocal(stubAreas, {
       at: wrappedAt,
@@ -567,11 +557,6 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
       headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
       body: JSON.stringify({ org, project }),
     }))
-    const directConfirm = try promise(() => httpCall(handler, `${base}/api/v1/git/pushed`, {
-      method: "POST",
-      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
-      body: JSON.stringify({ org, project, thread: "main", sha: gitResult.sha }),
-    }))
 
     const throttledHandler = try serveLocal(stubAreas, {
       at: wrappedAt,
@@ -613,12 +598,8 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
       assert.strictEqual(missingReport.status, 400)
       assert.strictEqual(oversized.status, 413)
       assert.strictEqual(gitResult.clonedContent, "from production git edge\n")
-      assert.ok(pushedEvents.length >= 1)
-      assert.strictEqual((pushedEvents[0] as { readonly type?: string }).type, "repo.pushed")
       assert.strictEqual(directTok.status, 200)
       assert.ok(typeof (directTok.body as { readonly token?: string })?.token === "string")
-      assert.strictEqual(directConfirm.status, 200)
-      assert.strictEqual((directConfirm.body as { readonly confirmed?: boolean })?.confirmed, true)
       assert.strictEqual(firstPermit.status, 503)
       assert.strictEqual(secondPermit.status, 503)
       assert.ok(Number(secondPermit.headers["retry-after"]) >= 1)
@@ -792,10 +773,10 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
     const rows = try promise(() => lists.query({ kind: "projects", orgId: org, limit: 10, offset: 0 }))
     try Effect.try(() => mem.close())
     try Effect.try(() => {
-      assert.strictEqual(results.length, 3)
+      assert.strictEqual(results.length, 2)
       assert.ok(results.every((r) => r !== undefined && r.delivered.length >= 1))
       const types = new Set(sent.map((e) => e.type))
-      for (const expected of ["cron.orphan_sweep", "cron.purge_30d", "cron.cache_sweep", "billing.sync"]) {
+      for (const expected of ["cron.orphan_sweep", "cron.purge_30d", "billing.sync"]) {
         assert.ok(types.has(expected), `missing dispatched event ${expected}`)
       }
       assert.deepStrictEqual(summary, { acked: 3, retried: 0 })

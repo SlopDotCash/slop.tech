@@ -1,4 +1,4 @@
-import { PACKAGE_SOURCES } from "@vc/containers";
+import { PACKAGE_SOURCES } from "@vc/kit";
 
 export { PACKAGE_SOURCES };
 

@@ -19,6 +19,7 @@
   "devDependencies": {
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
+    "@vc/cache": "workspace:*",
     "@vc/harness": "workspace:*",
     "@vc/twins": "workspace:*",
     "vibelang": "catalog:",

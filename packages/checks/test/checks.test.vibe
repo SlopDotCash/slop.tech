@@ -1,27 +1,45 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { getBundle, ids, runBundle } from "@vc/kit"
+import { bundleStoreOf, getBundle, headOf, ids, runBundle, taskBranch } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
+import { cache } from "@vc/cache"
 import { inCells, makeRepo, pushBranch, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import {
+  appOf,
   box,
   checks,
-  commandForStage,
-  lookupStageCache,
+  lookupStage,
   orderedStages,
-  storeStageCache,
+  stageCommand,
+  stageEntry,
   type ChecksSummary,
 } from "../src/index.ts"
+import { keepStage } from "../src/providers.ts"
 import type { Run } from "../gen/checks.ts"
 import { builderOf } from "./session.auth.vibe"
 import { driver } from "./drivers/checks.ts"
+
+error StageCacheUnwired { missing: ReadonlyArray<string> }
+
+interface CachedEntry {
+  readonly phase: string
+  readonly writer: string
+  readonly kind: string
+  readonly gb: number
+  readonly recorded: number
+  readonly digest: number
+  readonly hits: number
+}
 
 const storyCheck = `spec/checks/index.md, "Story: Check every change"`
 const storyStale = `spec/checks/index.md, "Story: Stop paying for stale runs"`
 const storyWires = `spec/checks/index.md, "Story: Wire and tool bindings for checks"`
 
 const twinsLayer = startTwins(["boat", "r2", "artifacts", "clock"])
+const bucket = "vibecloud-cache"
+const accountId = "0123456789abcdef0123456789abcdef"
+const artifactsToken = "cf_twin_token"
 
 effect function check(condition: boolean, message: string) {
   try Effect.try(() => assert.isTrue(condition, message))
@@ -31,7 +49,7 @@ effect function same(actual: unknown, expected: unknown) {
   try Effect.try(() => assert.deepStrictEqual(actual, expected))
 }
 
-effect function ensureR2Bucket(r2Url: string, bucket: string, namespace: string) {
+effect function ensureR2Bucket(r2Url: string, namespace: string) {
   const res = try Effect.tryPromise(() =>
     sendHttp("POST", `${r2Url}/__control/buckets`, {
       namespace,
@@ -39,6 +57,17 @@ effect function ensureR2Bucket(r2Url: string, bucket: string, namespace: string)
     }),
   )
   try check(res.status === 200, `r2 bucket setup returned ${res.status}`)
+}
+
+function secretsFor(namespace: string) {
+  return {
+    BOAT_API_KEY: "boat_twin_checks_key",
+    R2_CACHE_BUCKET: bucket,
+    TWIN_NAMESPACE: namespace,
+    ARTIFACTS_API_TOKEN: artifactsToken,
+    CLOUDFLARE_ACCOUNT_ID: accountId,
+    ARTIFACTS_NAMESPACE: "vibecloud",
+  }
 }
 
 effect function callReadChecks(
@@ -58,207 +87,146 @@ effect function callReadChecks(
   return (reply as Extract<Reply, { kind: "done" }>).value as ChecksSummary
 }
 
-it.live(`${storyCheck} — push runs all 10 stages in Boat and stores cache, and a run whose stage no machine can be had for ends cancelled and billed nothing`, () =>
+effect function handIn(cells: Effect.Success<ReturnType<typeof inCells>>, ref: Extract<CellRef, { readonly kind: "project" }>, runKey: string, trigger: "Push" | "Merge") {
+  try (try cells.at(ref)).command({
+    kind: "signal",
+    signal: {
+      id: `sig-handin-${runKey}`,
+      from: ref,
+      to: ref,
+      key: runKey as InstanceKey,
+      body: { kind: "wire", wire: "swarmHandInChecks", msg: { runKey, trigger } },
+      cause: { cell: ref, area: "swarm", key: runKey.slice(0, runKey.lastIndexOf("/")) as InstanceKey, seq: 1 },
+    },
+  })
+  try cells.settle()
+}
+
+effect function cachedEntry(cells: Effect.Success<ReturnType<typeof inCells>>, org: OrgId, key: string) {
+  const runtime = try cells.at({ kind: "cache", scope: org })
+  const frames = try (runtime.watch("cache", key as InstanceKey, builderOf(org, "Editor")) |> Stream.take(%, 1) |> Stream.runCollect(%))
+  return frames[0]!.state as CachedEntry
+}
+
+effect function checkMachines(boatUrl: string, namespace: string) {
+  const listed = try Effect.tryPromise(() => sendHttp("GET", `${boatUrl}/sandboxes?label=role=check`, { namespace, headers: { authorization: "Bearer boat_twin_checks_key" } }))
+  const sandboxes = (listed.json as { readonly sandboxes?: ReadonlyArray<{ readonly state?: string }> } | undefined)?.sandboxes ?? []
+  return sandboxes.filter((sandbox) => sandbox.state !== "deleted").length
+}
+
+it.live(`${storyCheck} — a hand-in of an app with no package.json skips every stage but its preview deploy in one machine and lets it go; a branch that is not in the repository fails at Set up; a run whose machine cannot be had ends cancelled and billed nothing`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
-      const namespace = `checks-10stages-${ids.make("RunId")}`
-      const bucket = "vibecloud-cache"
-      try ensureR2Bucket(endpoints.r2, bucket, namespace)
-
-      const cells = try inCells([checks], {
-        namespace,
-        webhooks: false,
-        secrets: {
-          BOAT_API_KEY: "boat_twin_checks_key",
-          R2_CACHE_BUCKET: bucket,
-          TWIN_NAMESPACE: namespace,
-        },
-      })
+      const namespace = `checks-files-${ids.make("RunId")}`
+      try ensureR2Bucket(endpoints.r2, namespace)
+      const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: artifactsToken }
+      const cells = try inCells([checks], { namespace, webhooks: false, secrets: secretsFor(namespace) })
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
-      const ref: CellRef = { kind: "project", org, project }
-      const runtime = try cells.at(ref)
+      const ref = { kind: "project" as const, org, project }
+      try makeRepo(repos, { org, project })
+      try pushBranch(repos, { org, project }, taskBranch("build-1", 0), { "index.html": "<h1>Kayaks</h1>" }, false)
+
+      try handIn(cells, ref, "build-1/task-0-0", "Push")
+      const summary = try callReadChecks(cells, org, project, "build-1/task-0-0")
+      try same(
+        [summary.run.result, summary.run.position, summary.run.reused, summary.run.skipped, summary.stages.map((s) => s.status), summary.stages.map((s) => s.displayName)],
+        ["Passed", 10, 0, orderedStages.slice(0, 9), [...Array(9).fill("skipped"), "passed"], ["Set up", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Click-through", "Deploy preview"]],
+      )
+      try check(summary.run.billed >= 1, `the preview deploy is billed, got ${summary.run.billed}`)
+      try same(try checkMachines(endpoints.boat, namespace), 0)
+
+      try handIn(cells, ref, "build-1/task-1-0", "Push")
+      const missing = try callReadChecks(cells, org, project, "build-1/task-1-0")
+      try same([missing.run.result, missing.run.position, missing.run.opened, missing.run.shows, missing.run.openedIn], ["Failed", 0, true, "ErrorOutput", "ItsTask"])
 
       const stranded = ids.make("ProjectId")
+      const strandedRef = { kind: "project" as const, org, project: stranded }
+      try makeRepo(repos, { org, project: stranded })
+      try pushBranch(repos, { org, project: stranded }, taskBranch("build-1", 0), { "index.html": "<h1>Stranded</h1>" }, false)
       const armed = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.boat}/__twin/fail`, { namespace, body: { route: "/sandboxes", status: 403, times: 1 } }))
       try same(armed.status, 200)
-      try (try cells.at({ kind: "project", org, project: stranded })).command({
-        kind: "outside",
-        type: "repo.pushed",
-        id: "push-stranded",
-        body: { id: "push-stranded", org, project: stranded, thread: "refs/heads/thread-1", sha: "d".repeat(40), via: "edge" },
-      })
-      try cells.settle()
-      const strandedRun = (try callReadChecks(cells, org, stranded)).run
-      try same([strandedRun.result, strandedRun.position, strandedRun.billed, strandedRun.cutOff], ["Cancelled", 0, 0, false])
-
-      try runtime.command({
-        kind: "outside",
-        type: "repo.pushed",
-        id: "push-1",
-        body: { id: "push-1", org, project, thread: "refs/heads/thread-1", sha: "a".repeat(40), via: "edge" },
-      })
-      try cells.settle()
-
-      const summary = try callReadChecks(cells, org, project)
-      try same(summary.run.trigger, "Push")
-      try same(summary.run.result, "Passed")
-      try same(summary.run.position, 10)
-      try same(summary.run.reused, 0)
-      try check(summary.run.billed >= 10, `expected >=10 billed seconds, got ${summary.run.billed}`)
-      try same(summary.stages.length, 10)
-      try same(summary.stages[0]?.displayName, "Set up")
-      try same(summary.stages[8]?.displayName, "Click-through")
-      try same(summary.stages[9]?.displayName, "Deploy preview")
-      try check(summary.stages.every((s) => s.status === "passed"), "all 10 stages must pass")
+      try handIn(cells, strandedRef, "build-1/task-0-0", "Push")
+      const strandedRun = (try callReadChecks(cells, org, stranded, "build-1/task-0-0")).run
+      try same([strandedRun.result, strandedRun.position, strandedRun.billed, strandedRun.cutOff], ["Cancelled", 9, 0, false])
       try cells.close()
     }
   },
 )
 
-it.live(`${storyStale} — push reuses its project's untrusted cache while main merge requires trusted Model and Proofs and always builds the app it keeps for its preview, an app with a package.json restoring its packages and building into the folder it names (${storyCheck})`, () =>
+it.live(`${storyStale} — an app with a package.json runs the scripts it declares in one machine that installs once, reaches only package sources and its repository, and never hands a stage the repository token; its unchanged stages are reused by the next hand-in and bill nothing, the cache records each stage it ran under the hash of its inputs as Run, and main reruns an untrusted proof, builds the app it keeps for its preview and records its stages as TrustedRun (${storyCheck})`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
-      const namespace = `checks-cache-${ids.make("RunId")}`
-      const bucket = "vibecloud-cache"
-      try ensureR2Bucket(endpoints.r2, bucket, namespace)
-
-      const config = {
-        r2Url: endpoints.r2,
-        r2Token: "",
-        r2AccountId: "acc_checks",
-        r2Bucket: bucket,
-        namespace,
-      }
-      const org1 = ids.make("OrgId")
-      const proj1 = ids.make("ProjectId")
-      const org2 = ids.make("OrgId")
-      const proj2 = ids.make("ProjectId")
-      const scope1 = `${org1}/${proj1}`
-      const scope2 = `${org2}/${proj2}`
-      for (const scope of [scope1, scope2]) {
-        for (const stage of orderedStages) {
-          const stored = try Effect.tryPromise(() => storeStageCache(config, scope, "default", stage, "Push", "cached"))
-          try check(stored, `seed cache ${stage}`)
-        }
-      }
-      const probe = try Effect.tryPromise(() => lookupStageCache(config, scope1, "default", "Model"))
-      try check(probe.hit && !probe.trusted, "seeded Model cache should be untrusted")
-      const elsewhere = try Effect.tryPromise(() => lookupStageCache(config, `${ids.make("OrgId")}/${ids.make("ProjectId")}`, "default", "Model"))
-      try check(!elsewhere.hit, "another project never sees this project's cache")
-
-      const cellsPush = try inCells([checks], {
-        namespace,
-        webhooks: false,
-        secrets: {
-          BOAT_API_KEY: "boat_twin_cache_key",
-          R2_CACHE_BUCKET: bucket,
-          TWIN_NAMESPACE: namespace,
+      const namespace = `checks-app-${ids.make("RunId")}`
+      try ensureR2Bucket(endpoints.r2, namespace)
+      const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: artifactsToken }
+      const store = bundleStoreOf(secretsFor(namespace), endpoints)
+      if (store.kind === "unwired") throw new StageCacheUnwired({ missing: store.missing })
+      const cells = try inCells([checks, cache], { namespace, webhooks: false, secrets: secretsFor(namespace) })
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const ref = { kind: "project" as const, org, project }
+      const packageJson = JSON.stringify({
+        name: "kayaks",
+        private: true,
+        scripts: {
+          typecheck: "node -e \"process.exit(Object.keys(process.env).some((name) => name.startsWith('GIT_CONFIG')) ? 1 : 0)\"",
+          proofs: "node -e 0",
+          test: "node -e \"require('fs').writeFileSync('tested', String(Date.now()))\"",
+          build: "mkdir -p site/out && cp index.html site/out/index.html",
         },
+        slop: { dist: "site/out" },
       })
-      const rt1 = try cellsPush.at({ kind: "project", org: org1, project: proj1 })
-      try rt1.command({
-        kind: "outside",
-        type: "repo.pushed",
-        id: "push-cached",
-        body: { id: "push-cached", org: org1, project: proj1, thread: "refs/heads/feat-1", sha: "b".repeat(40), via: "edge" },
-      })
-      try cellsPush.settle()
-      const pushSummary = try callReadChecks(cellsPush, org1, proj1)
-      try same(pushSummary.run.result, "Passed")
-      try same(pushSummary.run.reused, 10)
-      try same(pushSummary.run.billed, 0)
-      try same(pushSummary.run.reusedUntrusted, true)
-      try cellsPush.close()
+      const files = { "package.json": packageJson, "index.html": "<h1>Kayaks to go</h1>" }
+      try makeRepo(repos, { org, project })
+      try pushBranch(repos, { org, project }, taskBranch("build-1", 0), files, false)
 
-      const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId: "0123456789abcdef0123456789abcdef", namespace: "vibecloud", token: "cf_twin_token" }
-      try makeRepo(repos, { org: org2, project: proj2 })
-      try pushBranch(repos, { org: org2, project: proj2 }, "main", { "index.html": "<h1>Kayaks</h1>" }, false)
-      const cellsMerge = try inCells([checks], {
-        namespace,
-        webhooks: false,
-        secrets: {
-          BOAT_API_KEY: "boat_twin_cache_key",
-          R2_CACHE_BUCKET: bucket,
-          TWIN_NAMESPACE: namespace,
-          ARTIFACTS_API_TOKEN: repos.token,
-          CLOUDFLARE_ACCOUNT_ID: repos.accountId,
-          ARTIFACTS_NAMESPACE: repos.namespace,
-        },
-      })
-      const rt2 = try cellsMerge.at({ kind: "project", org: org2, project: proj2 })
-      try rt2.command({
-        kind: "outside",
-        type: "repo.pushed",
-        id: "merge-main-1",
-        body: { id: "merge-main-1", org: org2, project: proj2, thread: "refs/heads/main", sha: "c".repeat(40), via: "edge" },
-      })
-      try cellsMerge.settle()
-      const mergeSummary = try callReadChecks(cellsMerge, org2, proj2)
-      try same(mergeSummary.run.trigger, "Merge")
-      try same(mergeSummary.run.result, "Passed")
-      try same(mergeSummary.run.reused, 7)
-      try same(mergeSummary.run.reusedUntrusted, false)
-      try check(mergeSummary.run.billed >= 3, `Model, Proofs and the preview deploy must run fresh on main, billed=${mergeSummary.run.billed}`)
-      try cellsMerge.close()
-      const built = try Effect.tryPromise(() => getBundle({ bucket: `${endpoints.r2.replace(/\/+$/, "")}/${bucket}`, token: "", namespace }, runBundle({ org: org2, project: proj2 }, "")))
-      try same(built?.files.map((file) => [file.path, atob(file.base64)]), [["index.html", "<h1>Kayaks</h1>"]])
+      try handIn(cells, ref, "build-1/task-0-0", "Push")
+      const first = (try callReadChecks(cells, org, project, "build-1/task-0-0")).run
+      try same([first.result, first.reused, first.skipped, first.reusedUntrusted], ["Passed", 0, ["Generate", "Model", "Simulate", "Replay", "Exploration"], false])
+      try check(first.billed >= 5, `set up, types, proofs, tests and the preview deploy are billed, got ${first.billed}`)
+      try same(try checkMachines(endpoints.boat, namespace), 0)
+      const egress = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.boat}/__twin/egress-logs`, { namespace }))
+      const reached = (egress.json as { readonly logs: ReadonlyArray<{ readonly mode: string; readonly allowed: boolean }> }).logs
+      try check(reached.length > 0, "the checkout reaches the repository host")
+      try same([...new Set(reached.map((entry) => `${entry.mode}:${entry.allowed}`))], ["allowlist:true"])
 
-      const trustedModel = try Effect.tryPromise(() => lookupStageCache(config, scope2, "default", "Model"))
-      const trustedProofs = try Effect.tryPromise(() => lookupStageCache(config, scope2, "default", "Proofs"))
-      try check(trustedModel.hit && trustedModel.trusted, "main run should promote Model cache to trusted")
-      try check(trustedProofs.hit && trustedProofs.trusted, "main run should promote Proofs cache to trusted")
+      const branchSha = try Effect.tryPromise(() => headOf(repos, { org, project }, `refs/heads/${taskBranch("build-1", 0)}`))
+      const app = appOf(packageJson)
+      const proofsEntry = try Effect.promise(() => stageEntry({ org, project }, branchSha ?? "", "Proofs", stageCommand("Proofs", app) ?? ""))
+      const proofsProbe = try Effect.tryPromise(() => lookupStage(store.store, proofsEntry))
+      const proofsKept = try cachedEntry(cells, org, proofsEntry)
+      try same([proofsProbe, proofsKept.phase, proofsKept.writer, proofsKept.kind, proofsKept.gb], [{ hit: true, trusted: false }, "Cached", "Run", "ProofResults", 1])
+      try check(proofsKept.recorded === proofsKept.digest && proofsKept.digest > 0, "the entry records the hash of what was stored")
 
-      const proj3 = ids.make("ProjectId")
-      const ref3: CellRef = { kind: "project", org: org2, project: proj3 }
-      const appRun = "build-1/main-0"
-      for (const stage of orderedStages.filter((each) => each !== "Preview")) {
-        try check(try Effect.tryPromise(() => storeStageCache(config, `${org2}/${proj3}`, appRun, stage, "Merge", "cached")), `seed trusted ${stage}`)
-      }
-      try makeRepo(repos, { org: org2, project: proj3 })
-      try pushBranch(repos, { org: org2, project: proj3 }, "main", {
-        "package.json": JSON.stringify({ name: "kayaks", private: true, scripts: { build: "mkdir -p site/out && cp index.html site/out/index.html" }, slop: { dist: "site/out" } }),
-        "pnpm-lock.yaml": "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n",
-        "index.html": "<h1>Kayaks to go</h1>",
-      }, false)
-      const cellsApp = try inCells([checks], {
-        namespace,
-        webhooks: false,
-        secrets: {
-          BOAT_API_KEY: "boat_twin_cache_key",
-          R2_CACHE_BUCKET: bucket,
-          TWIN_NAMESPACE: namespace,
-          ARTIFACTS_API_TOKEN: repos.token,
-          CLOUDFLARE_ACCOUNT_ID: repos.accountId,
-          ARTIFACTS_NAMESPACE: repos.namespace,
-        },
-      })
-      try (try cellsApp.at(ref3)).command({
-        kind: "signal",
-        signal: {
-          id: "sig-handin-app",
-          from: ref3,
-          to: ref3,
-          key: appRun as InstanceKey,
-          body: { kind: "wire", wire: "swarmHandInChecks", msg: { runKey: appRun, trigger: "Merge" } },
-          cause: { cell: ref3, area: "swarm", key: "build-1" as InstanceKey, seq: 1 },
-        },
-      })
-      try cellsApp.settle()
-      const appSummary = try callReadChecks(cellsApp, org2, proj3, appRun)
-      try cellsApp.close()
-      const appBuilt = try Effect.tryPromise(() => getBundle({ bucket: `${endpoints.r2.replace(/\/+$/, "")}/${bucket}`, token: "", namespace }, runBundle({ org: org2, project: proj3 }, appRun)))
-      try same(
-        [appSummary.run.trigger, appSummary.run.result, appSummary.run.reused, appSummary.stages[9]?.status, appBuilt?.files.map((file) => [file.path, atob(file.base64)])],
-        ["Merge", "Passed", 9, "passed", [["index.html", "<h1>Kayaks to go</h1>"]]],
-      )
+      try handIn(cells, ref, "build-1/task-0-1", "Push")
+      const again = (try callReadChecks(cells, org, project, "build-1/task-0-1")).run
+      try same([again.result, again.reused, again.billed, again.reusedUntrusted], ["Passed", 5, 0, true])
+      try same((try cachedEntry(cells, org, proofsEntry)).hits, 1)
+
+      try pushBranch(repos, { org, project }, "main", files, false)
+      const mainSha = try Effect.tryPromise(() => headOf(repos, { org, project }, "refs/heads/main"))
+      const planted = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Proofs", stageCommand("Proofs", app) ?? ""))
+      const typesEntry = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Types", stageCommand("Types", app) ?? ""))
+      try Effect.tryPromise(() => keepStage(store.store, planted, false, "{}"))
+      try Effect.tryPromise(() => keepStage(store.store, typesEntry, false, "{}"))
+      try handIn(cells, ref, "build-1/main-0", "Merge")
+      const merged = (try callReadChecks(cells, org, project, "build-1/main-0")).run
+      try same([merged.trigger, merged.result, merged.reused, merged.reusedUntrusted], ["Merge", "Passed", 1, false])
+      const rerun = try Effect.tryPromise(() => lookupStage(store.store, planted))
+      try same(rerun, { hit: true, trusted: true })
+      const built = try Effect.tryPromise(() => getBundle(store.store, runBundle({ org, project }, "build-1/main-0")))
+      try same(built?.files.map((file) => [file.path, atob(file.base64)]), [["index.html", "<h1>Kayaks to go</h1>"]])
+      const restoreEntry = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Restore", stageCommand("Restore", app) ?? ""))
+      try same((try cachedEntry(cells, org, restoreEntry)).writer, "TrustedRun")
+      try cells.close()
     }
   },
 )
 
-it.live(`${storyStale} — stale push supersedes, and org stop cancels`, () =>
+it.live(`${storyStale} — suspending the organization cancels a running run and bills the stage it cut off`, () =>
   effect {
     provide twinsLayer {
       const namespace = `checks-lifecycle-${ids.make("RunId")}`
@@ -269,26 +237,6 @@ it.live(`${storyStale} — stale push supersedes, and org stop cancels`, () =>
         secrets: { BOAT_API_KEY: "boat_twin_life", TWIN_NAMESPACE: namespace },
       })
       const org = ids.make("OrgId")
-      const projA = ids.make("ProjectId")
-      const refA: CellRef = { kind: "project", org, project: projA }
-      const rtA = try cells.at(refA)
-
-      try rtA.command({
-        kind: "outside",
-        type: "repo.pushed",
-        id: "push-a1",
-        body: { id: "push-a1", org, project: projA, thread: "refs/heads/t1", sha: "1".repeat(40), via: "edge" },
-      })
-      try rtA.command({
-        kind: "outside",
-        type: "repo.pushed",
-        id: "push-a2",
-        body: { id: "push-a2", org, project: projA, thread: "refs/heads/t1", sha: "2".repeat(40), via: "edge" },
-      })
-      const superseded = try callReadChecks(cells, org, projA)
-      try same(superseded.run.result, "Cancelled")
-      try same(superseded.run.billed, 0)
-
       const projB = ids.make("ProjectId")
       const refB: CellRef = { kind: "project", org, project: projB }
       const rtB = try cells.at(refB)
@@ -315,9 +263,7 @@ it.live(`${storyStale} — stale push supersedes, and org stop cancels`, () =>
         },
       })
       const stopped = try callReadChecks(cells, org, projB, "run-stop")
-      try same(stopped.run.result, "Cancelled")
-      try same(stopped.run.cutOff, true)
-      try same(stopped.run.billed, 12)
+      try same([stopped.run.result, stopped.run.cutOff, stopped.run.billed], ["Cancelled", true, 12])
       try cells.close()
     }
   },
@@ -330,21 +276,16 @@ it.live(`${storyWires} — box.run executes full pipeline and conformance driver
     try same(try box.run(0), "failed")
     try same(try box.run(-3), "failed")
 
-    try same(checks.emits.length, 6)
-    try same(checks.accepts.length, 4)
-    try same(checks.tools.length, 1)
-
-    for (const stage of orderedStages) {
-      const cmd = commandForStage(stage)
-      try check(!cmd.startsWith("echo "), `stage ${stage} must not use placeholder echo command: ${cmd}`)
-      try check(cmd.includes("pnpm "), `stage ${stage} must invoke real pnpm/vibestack command: ${cmd}`)
-    }
+    try same([checks.emits.length, checks.accepts.length, checks.tools.length, checks.listens.length], [9, 4, 1, 0])
+    const declared = appOf(JSON.stringify({ scripts: { test: "vitest run", build: "vite build" } }))
+    try same(orderedStages.map((stage) => stageCommand(stage, { kind: "files" }) !== undefined), [false, false, false, false, false, false, false, false, false, true])
+    try same(orderedStages.map((stage) => stageCommand(stage, declared) !== undefined), [true, false, false, false, false, false, false, true, false, true])
 
     try Effect.tryPromise(async () => {
       await driver.reset()
       assert.strictEqual(await driver.dispatch("k1", { type: "arrive", trigger: "Merge" }), "accepted")
       assert.strictEqual(await driver.dispatch("k1", { type: "runStage", seconds: 10 }), "accepted")
-      assert.strictEqual(await driver.dispatch("k1", { type: "runStage", seconds: 10 }), "accepted")
+      assert.strictEqual(await driver.dispatch("k1", { type: "skipStage" }), "accepted")
       assert.strictEqual(await driver.dispatch("k1", { type: "failStage", seconds: 5 }), "accepted")
       assert.strictEqual(await driver.dispatch("k1", { type: "openFailure" }), "accepted")
       const obs = (await driver.observe("k1")) as Run

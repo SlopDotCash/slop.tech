@@ -1,6 +1,6 @@
 # Tool
 
-An external entry point into a VibeCloud area: an action or read offered to a
+An external entry point into a slop.tech area: an action or read offered to a
 person in the web app, or to the build that runs on their behalf. Every tool is
 declared beside the machine it drives and checked against that machine's
 steps, admitted senders and identity permissions before any code is generated

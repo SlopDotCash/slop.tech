@@ -516,12 +516,12 @@ pure val acceptChecksPassSwarm: W::Wire = {
 }
 pure val acceptChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Accept, from: "checks",
-  after: Set("openFailure", "supersede", "stopWithItsWork"), to: "swarm",
+  after: Set("openFailure", "stopWithItsWork"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Accept, from: "checks",
-  after: Set("runStage", "reuseStage", "failStage", "supersede", "stopWithItsWork"), to: "swarm",
+  after: Set("runStage", "reuseStage", "failStage", "stopWithItsWork"), to: "swarm",
   does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 

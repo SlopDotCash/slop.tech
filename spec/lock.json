@@ -119,7 +119,7 @@
     },
     "spec/kinds/tool.md": {
       "@document": [
-        "8ce7baef6f71"
+        "84ed4dd76e31"
       ],
       "## A tool on a machine": [
         "e3b0c44298fc"
@@ -438,13 +438,13 @@
     },
     "spec/cache/index.md": {
       "@document": [
-        "911c10ef9f5f"
+        "7feb9f49b3fb"
       ],
       "## Story: Never install twice": [
         "6e85f8344a48"
       ],
       "Story: Never install twice / An entry is absent, cached, expired or evicted": [
-        "fb2ef90591a7",
+        "cfed064e33d3",
         "3014a2106abb"
       ],
       "Story: Never install twice / A cached entry's content always matches the hash recorded when it was written": [
@@ -475,30 +475,30 @@
       "## Story: Keep my cache mine": [
         "dedee0eab09c"
       ],
-      "Story: Keep my cache mine / VibeCloud itself writes only public packages and toolchains, and the project's own runs write every kind": [
+      "Story: Keep my cache mine / slop.tech itself writes only public packages and toolchains, and the project's own runs write every kind": [
         "5bbc33ddf3c9",
         "52820c14aad8",
         "d72c8f096c2b"
       ],
       "Story: Keep my cache mine / A writer stores an entry that is not cached, when its content matches its hash and it fits in the quota": [
-        "3c39d5439a8a",
+        "8edc6991575e",
         "dc1708a8c906",
-        "ae0a7220eee3"
+        "1dddb6a46067"
       ],
       "Story: Keep my cache mine / The project restores its own entries, a check on a merged change only trusted ones, and any other project only shared ones": [
         "8d81fc4019b2",
         "447ddd3129de",
-        "857b14f62e75"
+        "de6bde07cb75"
       ],
-      "Story: Keep my cache mine / A shared entry is a public package or toolchain that VibeCloud fetched, and nothing else is shared": [
+      "Story: Keep my cache mine / A shared entry is a public package or toolchain that slop.tech fetched, and nothing else is shared": [
         "e3b0c44298fc",
         "33b6a4d31cce",
-        "3bf36cb160df"
+        "b1c1382aca84"
       ],
       "Story: Keep my cache mine / An entry another project restored is shared": [
         "e3b0c44298fc",
         "cde8ccd6b2b8",
-        "857b14f62e75"
+        "de6bde07cb75"
       ],
       "Story: Keep my cache mine / A trusted run's proof result is restored by a later check on a merged change": [
         "e3b0c44298fc",
@@ -510,7 +510,7 @@
         "3d3fa90a8b0b",
         "d72c8f096c2b"
       ],
-      "Story: Keep my cache mine / Another project restores a toolchain VibeCloud fetched": [
+      "Story: Keep my cache mine / Another project restores a toolchain slop.tech fetched": [
         "e3b0c44298fc",
         "f0701d81f14c",
         "d72c8f096c2b"
@@ -541,27 +541,27 @@
       "Story: Forget what nobody uses / An organization holds at most 20 GB: making room for an entry evicts just enough": [
         "85b9f356a08a",
         "b4255c47b765",
-        "857b14f62e75"
+        "de6bde07cb75"
       ],
       "Story: Forget what nobody uses / The organization is billed for the gigabytes its quota counts, and a shared entry for nothing": [
-        "c7f4ddde4929",
+        "219d4a9ae537",
         "4fd39895c6f4",
-        "ddefdb752078"
+        "9f9b974b0bfb"
       ],
       "Story: Forget what nobody uses / The sweeper evicts an entry only to make room, and only when no other entry has gone unused longer": [
         "c2f5827dfbb4",
         "fea8dc929093",
-        "ddefdb752078"
+        "9f9b974b0bfb"
       ],
       "Story: Forget what nobody uses / The organization's other entries are stored and expired within the same quota": [
         "bee26423da5c",
         "4d3a4605a6bf",
-        "ddefdb752078"
+        "9f9b974b0bfb"
       ],
       "Story: Forget what nobody uses / A cached entry ends only by expiry at its limit or by an eviction that frees room": [
         "e3b0c44298fc",
         "674189cf904b",
-        "e6c5ec98ee3f"
+        "b6fcf4423507"
       ],
       "Story: Forget what nobody uses / The sweeper can forget an entry nobody restored": [
         "e3b0c44298fc",
@@ -576,7 +576,7 @@
       "Story: Forget what nobody uses / An organization can hold exactly its quota, this entry and others together": [
         "e3b0c44298fc",
         "1b6664474221",
-        "ddefdb752078"
+        "9f9b974b0bfb"
       ],
       "Story: Forget what nobody uses / An expired entry can be produced and cached again": [
         "e3b0c44298fc",
@@ -587,8 +587,8 @@
         "57a224e1f9a8"
       ],
       "Story: Wire and tool bindings for cache / Cache declares its cross-area wires and external tools": [
-        "e3b0c44298fc",
-        "978b58535094",
+        "997edc507a6c",
+        "17550dd942e1",
         "e42744123992"
       ]
     },
@@ -701,160 +701,165 @@
     },
     "spec/checks/index.md": {
       "@document": [
-        "c5ae6d699028"
+        "7ec26b0d786f"
       ],
       "## Story: Check every change": [
-        "f8ae34c271c4"
+        "538585b391c9"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
-        "87b929ddd118",
-        "85a4f51631f3"
+        "87f1206060b5",
+        "df7e3111f616"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
         "4f7cf7f07589",
         "1726cac15e80",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A stage that fails ends the run where it stands": [
         "2dae5b4380e0",
         "6551c1b03125",
-        "cfedbbb1f671"
+        "4d7be904901a"
+      ],
+      "Story: Check every change / A stage the app declares nothing for is skipped: it passes without running, bills nothing and checks no rule": [
+        "c41c2319e6ae",
+        "517de6ee85c9",
+        "4d7be904901a"
+      ],
+      "Story: Check every change / A run can skip what its app does not declare and still pass": [
+        "e3b0c44298fc",
+        "f11c095e75fa",
+        "4d7be904901a"
       ],
       "Story: Check every change / A run passes only when all ten stages passed": [
         "e3b0c44298fc",
         "b90891f7bcc9",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / The position only advances, one stage at a time, and never past the last stage": [
         "e3b0c44298fc",
         "0b2d558ee760",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / Every run ends: it passes, fails or is cancelled": [
         "02994bcf0232",
         "faee84d0adfc",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A run can pass all ten stages": [
         "e3b0c44298fc",
         "8f653cf888ad",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A run can fail at its proofs, with the six stages before them passed": [
         "e3b0c44298fc",
         "d331e38d4600",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A failed run is opened once, at the stage that failed: a push's on its task, a merge's on main": [
         "5ec3e91af146",
         "bf84d4d2a842",
-        "3f7fbdcb38e5"
+        "4a2befba5d51"
       ],
       "Story: Check every change / A failure carries what its stage found": [
         "9989f6b477a3",
         "0a50ec56e0af",
-        "563c41b3b728"
+        "1fbbc28751d1"
       ],
       "Story: Check every change / Every failed run is opened": [
         "c1ccfb9aabd6",
         "106f29f411d8",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A run that failed at its proofs can be opened there": [
         "e3b0c44298fc",
         "7ab387e9a324",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A failed run on main can be opened on main": [
         "e3b0c44298fc",
         "9561b99df1c0",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "## Story: Stop paying for stale runs": [
-        "f966e40945a0"
-      ],
-      "Story: Stop paying for stale runs / A newer push to the same branch, or a newer merge to main, cancels a run that is still running": [
-        "2f559033ab4c",
-        "3de233f128dd",
-        "cfedbbb1f671"
+        "9a4809f82824"
       ],
       "Story: Stop paying for stale runs / Ending its task, deleting its project or suspending its organization cancels a run that is still running": [
-        "695f045937e2",
-        "3da91929cfee",
-        "cfedbbb1f671"
+        "46e21c7e81b3",
+        "1e089d217588",
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / Only a cancelled run has a stage cut off": [
         "e3b0c44298fc",
         "fd4694bddb05",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
         "b37e7b970183",
         "c1f7133c5edf",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A run on main reuses its model and proof results only when a trusted run wrote them": [
         "b1e5f8137f39",
         "bcd3efe1b04a",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / Seconds are billed only for stages that really ran": [
-        "bc1560c1e784",
-        "c2b31db09a48",
-        "cfedbbb1f671"
+        "a70c09631a37",
+        "6e8a090d95e4",
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A finished run never changes, except that a failed one is opened": [
-        "9fd95b6f78c2",
+        "b8d57c6aad07",
         "e2f946665576",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / Nothing happens to a passed or cancelled run": [
-        "9218cbfc1c28",
-        "21e6f96e6570",
-        "84f3e2a43d47"
+        "a80e4a8b5ab4",
+        "3e2f239137ed",
+        "c45e8ce2b4c4"
       ],
       "Story: Stop paying for stale runs / A run can be cancelled part way, with stages still to run": [
         "e3b0c44298fc",
         "ac61c2f863c2",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A cancel can cut a stage off, and can land before anything was billed": [
         "e3b0c44298fc",
         "7fa6fe5c8682",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A run whose inputs did not change passes and bills nothing": [
         "e3b0c44298fc",
         "75380b2c773f",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A push may reuse a model or proof result an ordinary run wrote": [
         "e3b0c44298fc",
         "d9b3826a37c4",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A run on main can reuse every stage but its preview deploy when trusted runs wrote their results": [
         "e3b0c44298fc",
         "1133b0337975",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A run on main always builds its preview": [
         "e3b0c44298fc",
         "f0e010240c45",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "## Story: Wire and tool bindings for checks": [
         "f4cf23a06a23"
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "9782935bf247",
+        "6c54ab92942f",
         "e42744123992"
       ]
     },
     "spec/containers/index.md": {
       "@document": [
-        "608f987b8ca8"
+        "8d195d730741"
       ],
       "## Story: Start working in seconds": [
         "36a9bffc79f3"
@@ -1016,7 +1021,7 @@
         "6a686bc7f6a0"
       ],
       "Story: Clean up after me / Each day a sweep stops what no record has owned for 24 hours at a provider and lists it for staff with its cost so far": [
-        "fed2833498e8",
+        "8e3a44796aae",
         "2bb5998d0f51"
       ],
       "Story: Clean up after me / The sweeper can delete a container nobody came back to": [
@@ -2144,7 +2149,7 @@
         "67cfd60c28f1"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever": [
-        "040b973360a3",
+        "0e411b055b58",
         "71fb6bf2ef6e",
         "ee95c02ad5c4"
       ],
@@ -2389,7 +2394,7 @@
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "eeae1d89dc45",
+        "1f30abc8aafd",
         "e42744123992"
       ]
     },

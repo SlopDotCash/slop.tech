@@ -425,24 +425,29 @@ it.live(`Journey 1: First app checked and previewed — project create, 10-stage
       const projRef: CellRef = { kind: "project", org, project }
       const projRt = try env.stack.cells.at(projRef)
       try pushBranch(env.repos, { org, project }, "main", { "index.html": "<h1>Yoga Studio</h1>" }, false)
+      const mainRun = "build-1/main-0"
       try projRt.command({
-        kind: "outside",
-        type: "repo.pushed",
-        id: "j1-push-1",
-        body: { id: "j1-push-1", org, project, thread: "refs/heads/main", sha: "a".repeat(40), via: "edge" },
+        kind: "signal",
+        signal: {
+          id: "j1-merge-1",
+          from: projRef,
+          to: projRef,
+          key: mainRun as InstanceKey,
+          body: { kind: "wire", wire: "swarmHandInChecks", msg: { runKey: mainRun, trigger: "Merge" } },
+          cause: { cell: projRef, area: "swarm", key: "build-1" as InstanceKey, seq: 1 },
+        },
       })
       for (let round = 0; round < 15; round++) {
         try env.stack.cells.settle()
-        const probe = try env.apiTool("checks_readChecks", `session:${owner}`, { org, project })
+        const probe = try env.apiTool("checks_readChecks", `session:${owner}`, { org, project, key: mainRun })
         const probeRun = (probe.json.value as { readonly run?: { readonly result?: string } })?.run
         if (probeRun?.result === "Passed" || probeRun?.result === "Failed") break
       }
 
-      const checked = try env.apiTool("checks_readChecks", `session:${owner}`, { org, project })
+      const checked = try env.apiTool("checks_readChecks", `session:${owner}`, { org, project, key: mainRun })
       try same(checked.status, 200)
-      const run = (checked.json.value as { readonly run: { readonly result: string; readonly position: number } }).run
-      try same(run.result, "Passed")
-      try same(run.position, 10)
+      const run = (checked.json.value as { readonly run: { readonly result: string; readonly position: number; readonly skipped: ReadonlyArray<string> } }).run
+      try same([run.result, run.position, run.skipped.length], ["Passed", 10, 9])
 
       const hosted = try env.apiTool("hosting_readHosting", `session:${owner}`, { org, project })
       const app = (hosted.json.value as { readonly app: { readonly preview: number; readonly published: number } }).app
@@ -619,7 +624,7 @@ const stopCite = `spec/builds/index.md, "Story: Stop a build"`
 
 interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
 
-it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds, whose account is suspended while it plans, which then sets nothing running, or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
+it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved by the app's proofs script and tested by its test script, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds, whose account is suspended while it plans, which then sets nothing running, or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -781,6 +786,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           ...helper("book.txt", "book a table\n", "Booking works now."),
           ...helper("cancel.txt", "cancel\n", "Cancelling works."),
         ])
+        try pushBranch(env.repos, at, "main", { "package.json": JSON.stringify({ name: "tables", private: true, scripts: { proofs: "node -e 0", test: "node -e 0", build: "mkdir -p dist && cp *.txt dist/" } }) }, false)
         beforeAsk.skip = 2
         beforeAsk.run = () => sendHttp("POST", `${env.endpoints.boat}/__twin/fail`, { namespace: env.namespace, body: { route: "/commands", status: 403, times: 1 } })
         try read<unknown>("builds_create", at)

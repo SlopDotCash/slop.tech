@@ -215,7 +215,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
   readonly decodeEvent: (raw: unknown) => Effect.Effect<Ev, unknown>
   readonly self: Effect.Effect<By>
   /** @throws {never} */ readonly reads: (key: InstanceKey, viewer: Acting) => string
-  /** @throws {never} */ readonly clock?: (state: S, last: Instant, now: Instant) => { readonly events: ReadonlyArray<Ev>; readonly next?: Instant }
+  /** @throws {never} */ readonly clock?: (state: S, last: Instant, now: Instant) => { readonly events: ReadonlyArray<Ev>; readonly next?: Instant; readonly upTo?: Instant }
   readonly jobs: ReadonlyArray<Job<Ev, Proof, R>>
   readonly lease?: {
     readonly gated: ReadonlyArray<Ev["type"]>
@@ -226,10 +226,15 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
   readonly view?: (key: InstanceKey) => Effect.Effect<object, never, CellStore>
 }
 
+export interface JobStep<Ev> {
+  readonly event: Ev
+  readonly detail: unknown
+}
+
 export interface Job<Ev, Proof, R = never> {
   readonly name: string
   /** @throws {never} */ readonly when: (accepted: Proof, event: Ev) => boolean
-  readonly perform: (key: InstanceKey, accepted: Proof, idem: IdemKey, cell: CellRef, who: string) => Effect.Effect<ReadonlyArray<Ev>, { readonly retryable: boolean }, R>
+  readonly perform: (key: InstanceKey, accepted: Proof, idem: IdemKey, cell: CellRef, who: string) => Effect.Effect<ReadonlyArray<Ev | JobStep<Ev>>, { readonly retryable: boolean }, R>
   /** @throws {never} */ readonly giveUp?: (key: InstanceKey, accepted: Proof) => ReadonlyArray<Ev>
 }
 

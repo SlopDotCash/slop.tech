@@ -4,7 +4,7 @@ One cache entry's life: something a container, a check or the builder's own
 machine produced once (installed packages, a build output, a proof result)
 and that every later run restores instead of producing again. Times are
 whole days and sizes whole gigabytes.
-Why: [PRD, Cache](../product/prd.md#cache).
+Why: [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
 
 ## Story: Never install twice
 
@@ -21,7 +21,7 @@ reach it: `Run`, a run of the owning project; `TrustedRun`, that project's
 check on a merged change, the run of the
 [checks](../checks/index.md#a-run-takes-a-push-or-a-merge-through-ten-stages-in-order-and-is-running-passed-failed-or-cancelled)
 on main that every merge starts; `Outsider`, a run of any other project, in this
-organization or another; `Platform`, VibeCloud itself; and the `Sweeper`.
+organization or another; `Platform`, slop.tech itself; and the `Sweeper`.
 
 ```quint
 type Phase = Absent | Cached | Expired | Evicted
@@ -86,7 +86,7 @@ pure def sometimesRestoredNotRebuilt(e: Entry): bool = e.writes == 1 and e.hits 
 > project's own runs, so that no other project's run sees its outputs or
 > plants results among them.
 
-### VibeCloud itself writes only public packages and toolchains, and the project's own runs write every kind
+### slop.tech itself writes only public packages and toolchains, and the project's own runs write every kind
 
 The package store holds public packages. Any run of the project caches
 what it produced, proof results too (the Quint and Dafny results of a
@@ -105,7 +105,7 @@ pure def alwaysWriterIsAllowed(e: Entry): bool = e.phase == Cached implies mayWr
 
 ### A writer stores an entry that is not cached, when its content matches its hash and it fits in the quota
 
-What VibeCloud stored is shared with every project, counts against no
+What slop.tech stored is shared with every project, counts against no
 quota and is billed to no organization; everything else is its project's alone and counts against its
 organization's quota, and storing it evicts just enough of that
 organization's other entries to make room. An entry larger than the whole
@@ -156,7 +156,7 @@ pure def hitShared(e: Entry, by: Actor): Entry =
 pure def alwaysReliedOnIsTrusted(e: Entry): bool = e.relied > 0 implies trusted(e.kind, e.writer)
 ```
 
-### A shared entry is a public package or toolchain that VibeCloud fetched, and nothing else is shared
+### A shared entry is a public package or toolchain that slop.tech fetched, and nothing else is shared
 
 ```quint
 pure def shared(e: Entry): bool = e.writer == Platform
@@ -182,7 +182,7 @@ pure def sometimesTrustedProofRestored(e: Entry): bool =
 pure def sometimesOwnProofReused(e: Entry): bool = e.kind == ProofResults and e.writer == Run and e.hits >= 1
 ```
 
-### Another project restores a toolchain VibeCloud fetched
+### Another project restores a toolchain slop.tech fetched
 
 ```quint
 pure def sometimesToolchainLent(e: Entry): bool = e.kind == Toolchains and e.lent >= 1
@@ -262,7 +262,7 @@ Once an hour each project's Cache meter reads the gigabytes of its own
 entries that count against its organization's quota, and accrues 1/720 of
 the GB-month price for each of them, in thousandths of a cent, as
 [prices](../billing/prices.md) says; its day lines close like any meter's.
-An entry VibeCloud fetched and shares counts against no quota and is billed
+An entry slop.tech fetched and shares counts against no quota and is billed
 to no organization, so the organization's readings together are never more
 than its 20 GB.
 
@@ -349,6 +349,11 @@ pure val eval_witness_sometimesCachedAgain =
 
 ### Cache declares its cross-area wires and external tools
 
+A stage a check ran is stored under the hash of its inputs, the commit it
+checked and what the stage ran: as `Run` from a push to a task's branch and
+as `TrustedRun` from a merge to main. A stage a check reused restores that
+entry the same way.
+
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
@@ -356,7 +361,22 @@ import tool as T from "../kinds/tool"
 pure val acceptChecksStoreCache: W::Wire = {
   name: "checksStoreCache", side: W::Accept, from: "checks",
   after: Set("runStage"), to: "cache",
+  does: "store", as: "Run", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChecksStoreTrustedCache: W::Wire = {
+  name: "checksStoreTrustedCache", side: W::Accept, from: "checks",
+  after: Set("runStage"), to: "cache",
   does: "store", as: "TrustedRun", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChecksHitCache: W::Wire = {
+  name: "checksHitCache", side: W::Accept, from: "checks",
+  after: Set("reuseStage"), to: "cache",
+  does: "hit", as: "Run", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChecksHitTrustedCache: W::Wire = {
+  name: "checksHitTrustedCache", side: W::Accept, from: "checks",
+  after: Set("reuseStage"), to: "cache",
+  does: "hitTrusted", as: "TrustedRun", onRefused: W::Drop, machine: reflected
 }
 
 pure val toolReadCache: T::Tool = {

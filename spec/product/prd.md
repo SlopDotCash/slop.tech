@@ -836,8 +836,8 @@ which parts are new.
 | Work that must not delay a reply: writing records, starting builds, email | The control Queue | Exists |
 | Model calls | One gateway client in a new `models` package, to surplusintelligence.ai's `/v1/chat/completions`, always streamed | New; replaces four placeholder adapters whose replies are discarded today |
 | A build | A build record in `builds`, over the existing `swarm` and `checks` machines | The machines exist and are proved; the planner and the helper launcher are stubs today |
-| Build machines | Sandboxes from Boat, driven by the daemon in `apps/box`; warm spares from `containers` | Exists; egress narrows to the gateway proxy and package sources |
-| Build cache | The cache-gateway Worker over R2 (`cache`) | Exists, unchanged, unseen |
+| Build machines | Sandboxes from Boat, each running the helper `vc-box task` from `apps/box`; warm spares from `containers`; one machine per check run | Exists; egress narrows to the gateway proxy and package sources, a check machine's to package sources and the repository |
+| Build cache | Stage results in R2 under the hash of their inputs, recorded by `cache`; the cache-gateway Worker is deployed and nothing calls it yet | Exists, unseen |
 | The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Exists; nothing writes route records yet, and dispatch has no check of who may see a preview |
 | An app's storage and its users' sign-in | SQLite Durable Objects belonging to the app | Storage exists; Postgres and long-running services on Railway are removed |
 | Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Partly there (connect only) |
