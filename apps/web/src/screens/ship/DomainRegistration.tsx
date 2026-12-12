@@ -121,7 +121,7 @@ function Quote({ where, offer, idem, blocked, onCancel }: {
       <dt>Current renewal quote per year</dt><dd>{usd(offer.renewalCents)}</dd>
     </dl>
     {!offer.sandbox ? <p className="font-medium">Successful registrations are nonrefundable.</p> : null}
-    <p>One year with no automatic renewal. Renewal requires separate approval. Hosting and DNS setup are separate. Quote expires {new Date(offer.expiresAt).toLocaleString()}.</p>
+    <p>One year. No automatic renewal. Renewal requires separate approval. Hosting and DNS setup are separate. Quote expires {new Date(offer.expiresAt).toLocaleString()}.</p>
     {waiting ? <p role="status">{step.kind === "submitted" ? "Order submitted. Waiting for the wallet update." : "Order status unknown. Refresh the wallet to check for a hold before trying again."}</p>
       : unavailable ? <p role="status">{unavailable}</p>
       : <div className="flex items-start gap-2">
