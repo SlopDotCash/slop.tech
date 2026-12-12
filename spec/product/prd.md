@@ -941,7 +941,11 @@ row) to answer a question; the visit is recorded in its Activity, where its Owne
 see it.
 
 The staff console currently supports the organization directory and
-audited support visits. The directory uses verified membership counts.
+audited support visits. The directory shows verified membership counts and
+current suspension status. It says “Status unavailable” when the state is
+unknown. Owners and Admins see one entry in Team › Activity for each
+suspension and reinstatement, including in the exported record. The
+entry identifies Slop staff without disclosing an individual staff login.
 Machine counts and spend by project still need a source. The console
 shows unavailable values until those measurements exist. Key changes,
 cleanup controls and suspension controls remain in the prototype

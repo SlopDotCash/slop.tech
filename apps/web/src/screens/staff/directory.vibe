@@ -18,7 +18,6 @@ const decodePage = Schema.decodeUnknownOption(Schema.Struct({
     slug: Schema.NonEmptyString,
     builders: count,
     suspended: Schema.optional(Schema.Boolean),
-    status: Schema.optional(Schema.NonEmptyString),
     revenueCents: Schema.optional(count),
     costCents: Schema.optional(count),
     marginCents: Schema.optional(Schema.Int),

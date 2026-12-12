@@ -741,7 +741,7 @@ const VC = (() => {
     if (r.name === "prd" && rec && !rec.prd.some((x) => x.id === r.seg)) return "PRD section";
     if (r.name === "ship" && !TARGETS.includes(r.seg)) return "Ship target";
     if (r.name === "settings" && !SETTINGS.some(([id]) => id === r.seg)) return "Setting";
-    if (r.name === "admin" && r.seg === "org") return state.tenants.some((t) => t.name === decodeURIComponent(r.segs[1] || "")) ? null : "Organization";
+    if (r.name === "admin" && r.seg === "org") return state.tenants.some((t) => t.slug === decodeURIComponent(r.segs[1] || "")) ? null : "Organization";
     if (SEGS[r.name] && !SEGS[r.name].includes(r.seg)) return "Page";
     return null;
   };

@@ -414,12 +414,19 @@ const JOURNEYS = [
     if (!(await has("#toasts .toast-undo"))) throw new Error("the rollback has no Undo");
     at("set a secret in Project settings"); await page.evaluate(() => { location.hash = "settings/secrets"; }); await tap('[data-act="settings-secret-add"]'); await fill("#settings-secret-name", "STRIPE_SECRET_KEY"); await fill('input[data-model="ui.secret.value"]', "sk_test_rotated"); await page.locator('form[data-submit="settings-secret-save"]').evaluate((f) => f.requestSubmit()); if (await dialog().count()) await passkey(); await toast("STRIPE_SECRET_KEY");
   }],
-  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page }) => {
-    at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev");
+  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav }) => {
+    at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev", "Not suspended", "Status unavailable");
     at("kite.dev loses money"); await expect('tr:has-text("kite.dev") .tone-fail, .admin-cards > div:has-text("kite.dev") .tone-fail', "kite.dev does not show a loss");
     at("open read-only"); await press("Open kite.dev read-only"); await see("Support view · read-only for kite.dev", "Recent activity"); await press("Close support view");
     at("preview planned suspension"); await tap('summary:has-text("Preview planned suspension")'); await see("Design preview");
-    at("suspend it"); await tap('[data-name="suspend-org"][data-arg="kite.dev"]'); await passkey(); await toast("Suspended kite.dev"); await see("Suspended");
+    at("suspend it"); await tap('[data-name="suspend-org"][data-arg="kite-dev"]'); await passkey(); await toast("Suspended kite.dev"); await see("Suspended");
+    at("reinstate it"); await tap('[data-act="restore-org"][data-slug="kite-dev"]'); await toast("Reinstated kite.dev");
+    at("check the other organization’s record"); await press("Open kite.dev read-only"); await see("Slop staff suspended the organization", "Slop staff reinstated the organization"); await press("Close support view");
+    at("suspend my organization"); await tap('[data-name="suspend-org"][data-arg="tidewater"]'); await passkey(); await toast("Suspended Tidewater Studio");
+    at("reinstate my organization"); await tap('[data-act="restore-org"][data-slug="tidewater"]'); await toast("Reinstated Tidewater Studio");
+    at("see both staff actions in the organization record"); await nav("team"); await press("Activity"); await see("Slop staff suspended the organization", "Slop staff reinstated the organization");
+    if (await page.locator(".team-entry").filter({ hasText: /Slop staff (suspended|reinstated) the organization/ }).count() !== 2) throw new Error("staff actions from another organization appeared here");
+    await avatar("Staff console");
     at("issue a deal key"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await see("Deal keys unavailable"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
     at("check cleanup availability"); await tap('[data-go="admin/cleanup"]'); await see("Provider inventory unavailable", "Preview planned cleanup");
   }],

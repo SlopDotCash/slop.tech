@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
+// spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Suspend an organization"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"
 import {
   Alert,
   Badge,
@@ -35,6 +35,7 @@ import { pageSize, type SupportSummary, type Visit } from "./directory.vibe"
 
 const sections = [["organizations", "Organizations"], ["keys", "Keys"], ["cleanup", "Cleanup"]] as const
 const amount = (cents?: number) => cents === undefined ? "Unavailable" : usd(cents)
+const suspensionStatus = (suspended?: boolean) => suspended === undefined ? "Status unavailable" : suspended ? "Suspended" : "Not suspended"
 
 function Summary({ summary }: { readonly summary: SupportSummary }) {
   return (
@@ -43,7 +44,7 @@ function Summary({ summary }: { readonly summary: SupportSummary }) {
       <p className="text-sm text-muted-foreground">This visit is recorded in the organization’s Activity.</p>
       <Card className="gap-3">
         <CardTitle>{summary.name}</CardTitle>
-        {summary.suspended ? <Badge variant="warning" className="w-fit">Suspended</Badge> : null}
+        <Badge variant={summary.suspended ? "warning" : "neutral"} className="w-fit">{suspensionStatus(summary.suspended)}</Badge>
         <dl className="grid grid-cols-2 gap-2 text-sm tabular-nums">
           <dt className="text-muted-foreground">Plan</dt><dd>{summary.plan ?? "Unavailable"}</dd>
           <dt className="text-muted-foreground">Builders</dt><dd>{summary.builders}</dd>
@@ -126,7 +127,7 @@ function Directory({ self, offset, page, open }: {
                   <TableRow key={row.id}>
                     <TableCell>
                       <div className="font-medium">{row.name}</div>
-                      <div className="text-xs text-muted-foreground">{row.slug}{row.suspended ? " · Suspended" : row.status ? ` · ${row.status}` : ""}</div>
+                      <div className="text-xs text-muted-foreground">{row.slug} · {suspensionStatus(row.suspended)}</div>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{row.builders}</TableCell>
                     <TableCell className="text-right tabular-nums">{amount(row.revenueCents)}</TableCell>

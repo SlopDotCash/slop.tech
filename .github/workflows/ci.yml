@@ -55,6 +55,12 @@ jobs:
       - run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y sqlite3)
       - run: pnpm verify --frozen
       - run: pnpm test:deploy
+      - name: Verify the Studio prototype and guest examples
+        run: |
+          git ls-files --error-unmatch prototype/index.html prototype/artifact.html
+          pnpm exec node prototype/build.mjs
+          git diff --exit-code --stat -- prototype/index.html prototype/artifact.html
+          pnpm exec node prototype/journeys.mjs
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.workspace.outputs.cache-hit != 'true'
         with:

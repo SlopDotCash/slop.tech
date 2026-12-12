@@ -1,13 +1,14 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"
 // spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"; spec/approvals/index.md, "An approval expires after 24 hours, and a question waits as long as it takes"
 import { approvalExpiryHours, approvalPermission, parseAsk } from "@vc/approvals"
-import type { AreaModule, AskId, CellRef, Evidence, Frame, Job, OrgId, PersonId, ProjectId, SqlDriver } from "@vc/kit"
-import { Clock, ids } from "@vc/kit"
+import type { AreaModule, AskId, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, SqlDriver } from "@vc/kit"
+import { Clock, ids, suspensionActivity } from "@vc/kit"
 import { canRestore, parseProject, retentionDays } from "@vc/projects"
-import type { Cells } from "./cells.vibe"
+import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
-import { acting, permits } from "./edge.auth.vibe"
+import { acting, edgeViewer, permits } from "./edge.auth.vibe"
 import { marginOf, orgMargin, parseState as parseWallet } from "../gen/billing.effect.vibe"
+import { parseState as parseOrganization } from "../gen/identity.effect.vibe"
 
 export const listKinds = [
   "projects",
@@ -238,6 +239,7 @@ export service ListsService {
   readonly store: ListsStore
 }
 
+const activityOrder = "occurred_at DESC, json_extract(data_json, '$.identityOrder') DESC, event_id"
 const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_threads (org_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL, stage TEXT NOT NULL, need TEXT NOT NULL, mode TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, thread_id))",
@@ -246,6 +248,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE INDEX IF NOT EXISTS lists_personal_questions ON lists_waiting (requested_by, updated_at DESC, org_id, ask_id) WHERE project_id <> ''",
   "CREATE TABLE IF NOT EXISTS lists_sections (org_id TEXT NOT NULL, project_id TEXT NOT NULL, section_id TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, section_id))",
   "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
+  `CREATE INDEX IF NOT EXISTS lists_recent_activity ON lists_activity (org_id, ${activityOrder})`,
   "CREATE INDEX IF NOT EXISTS lists_thread_starters ON lists_activity (org_id, project_id, json_extract(data_json, '$.thread'), occurred_at) WHERE event_kind = 'chat_startThread'",
   "CREATE TABLE IF NOT EXISTS lists_margins (org_id TEXT NOT NULL, period TEXT NOT NULL, revenue_cents INTEGER NOT NULL, cost_cents INTEGER NOT NULL, margin_cents INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, period))",
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
@@ -567,7 +570,7 @@ async function queryListRows(
   }
   const table = `lists_${kind}`
   const order = {
-    activity: "occurred_at DESC, event_id",
+    activity: activityOrder,
     running: "updated_at DESC, project_id, container_id",
     threads: "updated_at DESC, project_id, thread_id",
     sections: "updated_at DESC, project_id, section_id",
@@ -750,9 +753,37 @@ const reviewTitles = {
   Routine: "Review routine work",
 }
 
+// spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Story: Suspend an organization"
+const isSuspension = Schema.is(Schema.Struct({ type: Schema.Literals(["suspend", "reinstate"]) }))
+
 export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists: ListsStore) {
   const complete: NonNullable<Job<unknown, unknown>["complete"]> = (_key, input, pending) => effect {
     if (pending === true) return { kind: "accepted" as const, detail: undefined, next: { input, afterMs: 60_000 } }
+  }
+  const project = (update: ListProjectionUpdate, lastAttempt: boolean) => effect {
+    const failed = Effect.tryPromise(() => lists.project(update)) catch () => true
+    if (!failed) return []
+    if (!lastAttempt) throw { retryable: true }
+    return { events: [], result: true }
+  }
+  const suspension: Job<unknown, unknown> = {
+    name: "staff_suspension",
+    when: (_accepted, event) => isSuspension(event),
+    prepare: ({ key, now }) => effect {
+      if (key !== "") return { kind: "skip" as const }
+      return { kind: "run" as const, input: now }
+    },
+    perform: (_key, accepted, _idem, { cell, input, lastAttempt }) => effect {
+      const state = parseOrganization(accepted)
+      if (cell.kind !== "org" || !state || typeof input !== "number") throw { retryable: false }
+      const eventKind = state.suspended ? "identity_suspend" : "identity_reinstate"
+      return try project({
+        kind: "activity", op: "upsert", orgId: cell.org, projectId: "", eventKind,
+        eventId: `${eventKind}:${cell.org}:${state.recorded}`, ...suspensionActivity[eventKind],
+        occurredAt: input, data: { identityOrder: state.recorded },
+      }, lastAttempt)
+    },
+    complete,
   }
   const waiting: Job<unknown, unknown> = {
     name: "approval_waiting",
@@ -773,12 +804,9 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
       const title = reviewTitles[ask.change]
       const permission = approvalPermission(ask.change)
       const pending = ask.status === "Pending" && parseAsk(try currentState)?.status === "Pending"
-      const failed = Effect.tryPromise(() => lists.project({
+      return try project({
         kind: "waiting", op: "approval", orgId: cell.org, askId, permission, title, pending, seq, updatedAt: input,
-      })) catch () => true
-      if (!failed) return []
-      if (!lastAttempt) throw { retryable: true }
-      return { events: [], result: true }
+      }, lastAttempt)
     },
     complete,
   }
@@ -801,19 +829,17 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
       const seq = Number(idem.slice(idem.lastIndexOf(":") + 1))
       if (cell.kind !== "org" || !wallet || typeof input !== "number" || !Number.isSafeInteger(seq)) throw { retryable: false }
       const { revenue, providerCost } = orgMargin(wallet)
-      const pending = Effect.tryPromise(() => lists.project({
+      return try project({
         kind: "margins", op: "upsert", orgId: cell.org, period: currentMonth(input),
         revenueCents: revenue, costCents: providerCost, marginCents: marginOf(wallet), seq, updatedAt: input,
-      })) catch () => true
-      if (!pending) return []
-      if (!lastAttempt) throw { retryable: true }
-      return { events: [], result: true }
+      }, lastAttempt)
     },
     complete,
   }
+  const jobs = new Map([["identity", suspension], ["billing", projection], ["approvals", waiting]])
   return hosts.map((host) => {
     if (host.cell !== "org") return host
-    const job = host.module === "billing" ? projection : host.module === "approvals" ? waiting : undefined
+    const job = jobs.get(host.module)
     return job ? { ...host, jobs: [...host.jobs, job] } : host
   })
 }
@@ -1035,6 +1061,24 @@ effect function personalQuestions(store: ListsStore, evidence: Evidence, waiting
   }
 }
 
+const initializedIdentity = Schema.is(Schema.Struct({ kind: Schema.Literal("organizationClosure"), initialized: Schema.Literal(true) }))
+
+export effect function suspensionOf(cells: Cells.Shape, org: OrgId) {
+  const read = try Effect.exit(cells.read({ kind: "org", org }, "identity", "" as InstanceKey, edgeViewer))
+  const frame = Exit.isSuccess(read) ? read.value : undefined
+  if (!frame || (frame.seq === 0 && !initializedIdentity(frame.rows?.[0]))) return undefined
+  return parseOrganization(frame.state)?.suspended
+}
+
+effect function currentSuspensions(rows: ReadonlyArray<Record<string, unknown>>) {
+  const cells = try Cells
+  if (!cells.membershipCeiling) return rows
+  return try Effect.forEach(rows, (row) => effect {
+    const org = ids.parse("OrgId", row.id)
+    return { ...row, suspended: org ? try suspensionOf(cells, org) : undefined }
+  }, { concurrency: 4 })
+}
+
 export effect function handleGetList(
   url: URL,
   evidence: Evidence,
@@ -1082,7 +1126,7 @@ export effect function handleGetList(
     kind: rawKind,
     ...(org !== undefined ? { org } : {}),
     ...(person !== undefined ? { person } : {}),
-    items,
+    items: rawKind === "orgs" ? try currentSuspensions(items) : items,
     limit,
     offset,
   }, { headers: { "cache-control": "private, no-store" } })
