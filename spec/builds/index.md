@@ -402,14 +402,17 @@ pure def promotes(previous: ReleaseTrack, track: ReleaseTrack): bool =
 
 A member who may build submits the build on the test track from Ship while
 no build is with the store. A build already released may only be promoted
-from testing to public distribution. The passkey names the project, platform,
-build, source revision, file digest, version and destination. The request and its approval are
-one step, always taken in a session, and approvals records it as approved by
-self. Cancelling the passkey sends nothing. No setting lets a submission go
-without that approval, and no agent submits a build.
+from testing to public distribution. If that promotion is rejected, the same
+build may retry only the rejected destination. The passkey names the project,
+platform, build, source revision, file digest, version and destination.
+The request and its approval are one step, always taken in a session, and
+Approvals records it as approved by self. Cancelling the passkey sends
+nothing. No setting lets a submission go without that approval, and no
+agent submits a build.
 
 During handoff the chosen package stays pinned. A confirmed receipt counts
-the submission. If the runner reports no handoff after a failed request,
+the submission only when its job, package digest, destination and request
+identity all match. If the runner reports no handoff after a failed request,
 the member can try again with a new approval. An uncertain receipt stays
 visible until the runner reconciles it against the store. Checking a
 receipt never sends another copy.
@@ -422,7 +425,8 @@ pure def retained(t: StoreTarget): bool =
 
 pure def maySubmit(t: StoreTarget, track: ReleaseTrack, number: int): bool =
   retained(t) and t.trackedSigned and number == t.tracked and releaseTracks(t.platform).contains(track) and
-  (t.submission == NotSubmitted or t.submission == Rejected or
+  (t.submission == NotSubmitted or
+    (t.submission == Rejected and (t.tracked > t.released or track == t.track)) or
     (t.submission == Released and (t.tracked > t.sent or promotes(t.track, track))))
 pure def canRequestSubmission(t: StoreTarget, track: ReleaseTrack, number: int, by: Actor): bool =
   by == Person and not(t.sending) and not(underway(t)) and not(t.waiting) and maySubmit(t, track, number)
@@ -441,7 +445,8 @@ pure def submitForReview(t: StoreTarget, track: ReleaseTrack, number: int, by: A
 pure def stepOnlyTheChosenSignedBuildIsSent(before: StoreTarget, via: str, after: StoreTarget): bool =
   via == "submitForReview" implies
     (before.sending and before.requestedTrack == after.track and before.trackedSigned and retained(before) and after.sent == before.tracked and
-      releaseTracks(before.platform).contains(after.track))
+      releaseTracks(before.platform).contains(after.track) and
+      ((before.submission == Rejected and before.tracked == before.released) implies after.track == before.track))
 ```
 
 ### A build sent for store review stays with the store until the store answers

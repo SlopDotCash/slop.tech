@@ -120,20 +120,35 @@ export function makeMerger(secrets: Readonly<Record<string, string>>, endpoints:
   }
 }
 
+const mergeLanes = new Map<string, { readonly lock: Semaphore.Semaphore; users: number }>()
+
+effect function inLane<A, E, R>(lane: string, work: A!E!R): A!E!R {
+  const held = mergeLanes.get(lane) ?? { lock: Semaphore.makeUnsafe(1), users: 0 }
+  mergeLanes.set(lane, held)
+  held.users += 1
+  return try ensuring(Semaphore.withPermit(held.lock, work), sync(() => {
+    held.users -= 1
+    if (held.users === 0) mergeLanes.delete(lane)
+  }))
+}
+
 effect function mergeTasks(goal: InstanceKey, cell: CellRef): ReadonlyArray<Event>!{ readonly retryable: boolean }!(Merger | CellStore | Progress) {
   if (cell.kind !== "project") return []
   const merger = try Merger
   const progress = try Progress
-  const tried = new Set<number>()
-  for (;;) {
-    const now = try readGoalState(goal)
-    const [task] = tasksWhere(now, (each) => Swarm.taskAt(now, each).stage === "Merging" && !tried.has(each))
-    if (task === undefined) return []
-    tried.add(task)
-    const outcome = try (merger.merge({ org: cell.org, project: cell.project }, goal, task) |> Effect.tapError(%, (failed) =>
-      Effect.logWarning("a passed task could not be merged into main") |> Effect.annotateLogs(%, { goal, task, reason: failed.message })) |> Effect.mapError(%, (failed) => ({ retryable: failed.retryable })))
-    try progress.report([outcome === "merged" ? { type: "merge" as const, task } : { type: "conflict" as const, task }])
-  }
+  return try inLane(`${cell.org}/${cell.project}/${goal}`, effect {
+    const tried = new Set<string>()
+    for (;;) {
+      const now = try readGoalState(goal)
+      const attemptOf = (each: number) => `${each}:${Swarm.taskAt(now, each).repairs}`
+      const [task] = tasksWhere(now, (each) => Swarm.canMerge(now, each, "Platform") && !tried.has(attemptOf(each)))
+      if (task === undefined) return [] as ReadonlyArray<Event>
+      tried.add(attemptOf(task))
+      const outcome = try (merger.merge({ org: cell.org, project: cell.project }, goal, task) |> Effect.tapError(%, (failed) =>
+        Effect.logWarning("a passed task could not be merged into main") |> Effect.annotateLogs(%, { goal, task, reason: failed.message })) |> Effect.mapError(%, (failed) => ({ retryable: failed.retryable })))
+      try progress.report([outcome === "merged" ? { type: "merge" as const, task } : { type: "conflict" as const, task }])
+    }
+  })
 }
 
 const swarmJobs: ReadonlyArray<Job<Event, Goal, Merger | CellStore | Progress>> = [
@@ -212,11 +227,13 @@ const swarmTools = bindTools(
     readGoal: Swarm.toolReadGoal.instance,
     report: Swarm.toolReport.instance,
     handIn: Swarm.toolHandIn.instance,
+    abandon: Swarm.toolAbandon.instance,
   },
   {
     readGoal: GoalAddress,
     report: ReportInput,
     handIn: HandInInput,
+    abandon: HandInInput,
   },
   {
     readGoal: {
@@ -236,6 +253,14 @@ const swarmTools = bindTools(
       run: (acting, input, send) => effect {
         const by = try runOfTask(acting, input.goal as InstanceKey, input.task)
         const stepped = try send(input.goal as InstanceKey, { type: "handIn", task: input.task } satisfies Event, by)
+        return stepped.after as Goal
+      },
+    },
+    abandon: {
+      at: goalAt,
+      run: (acting, input, send) => effect {
+        const by = try runOfTask(acting, input.goal as InstanceKey, input.task)
+        const stepped = try send(input.goal as InstanceKey, { type: "abandon", task: input.task } satisfies Event, by)
         return stepped.after as Goal
       },
     },
@@ -315,6 +340,8 @@ const swarmEmits = [
     Swarm.emitSwarmDiscardChecks.instance,
     (after, before, _detail, goal) => {
       if ((before as Goal).phase === "Running" && after.phase === "Stopped") return Swarm.allMerged(after) ? { runKey: mainRunKey(goal, after.fixes), spent: 0 } : undefined
+      const lost = changedTask(after, before as Goal, ["Checking"], "Waiting")
+      if (lost !== undefined) return { runKey: taskRunKey(goal, lost, Swarm.taskAt(before as Goal, lost).repairs), spent: 0 }
       const task = changedTask(after, before as Goal, ["Checking", "Merging"], "Ended")
       return task === undefined ? undefined : { runKey: taskRunKey(goal, task, Swarm.taskAt(after, task).repairs), spent: 0 }
     },

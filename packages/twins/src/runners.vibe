@@ -90,7 +90,7 @@ interface RunnersWorld {
   readonly controls: Controls
   readonly jobs: Map<string, RunnerJob>
   readonly releases: Map<string, { id: string; jobId: string; sha256: string; track: string; status: string; reason?: string; idempotencyKey: string }>
-  nextRelease?: "blocked" | "unconfirmed"
+  nextRelease?: "blocked" | "unconfirmed" | "stale"
   readonly idempotent: Map<string, RememberedJob>
   readonly tokens: Set<string>
   expectedAzure: ExpectedAzureCreds | undefined
@@ -284,7 +284,7 @@ effect function handleRunnerControl(world: RunnersWorld, request: HttpServerRequ
 
   if (head === "handoff" && method === "POST") {
     const body = try bodyJson(request)
-    if (body.status !== "blocked" && body.status !== "unconfirmed") return try reply({ error: "unknown handoff" }, 400)
+    if (body.status !== "blocked" && body.status !== "unconfirmed" && body.status !== "stale") return try reply({ error: "unknown handoff" }, 400)
     world.nextRelease = body.status
     return try reply({ status: body.status })
   }
@@ -429,6 +429,10 @@ effect function handleRunnerRequest(world: RunnersWorld, request: HttpServerRequ
         const handoff = world.nextRelease
         world.nextRelease = undefined
         if (handoff === "blocked") return try reply({ error: "profile not ready" }, 409)
+        if (handoff === "stale") {
+          const prior = [...world.releases.values()].find((row) => row.jobId === jobId && row.track === track)
+          return prior ? try reply(prior) : try reply({ error: "No previous submission" }, 409)
+        }
         const idempotencyKey = header(request, "idempotency-key") ?? ""
         const id = "sub_" + sha256Hex(idempotencyKey).slice(0, 16)
         const receipt = world.releases.get(id) ?? { id, jobId, sha256: file.sha256, track, status: handoff ?? "submitted", idempotencyKey }

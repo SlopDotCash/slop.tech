@@ -219,7 +219,7 @@
         "packages/twins/src/runners.vibe"
       ],
       "status": "unverified",
-      "contractHash": "6096bc73df98c4485c1d3746465b54a0c0b4b7b289e103cb22ace2760517b933",
+      "contractHash": "fee5921e31cb53c3ab825b78d056ef2d58751f4da31faf5d35fb1d6f6592ab39",
       "notes": "Native packaging jobs, release receipts, and retained artifacts at /runners."
     },
     {

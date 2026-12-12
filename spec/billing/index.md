@@ -593,9 +593,9 @@ balance, credit, spend, production and the card last charged stay as they
 were; production follows the wallet as always. Builds and previews pause as
 at the cap, for everyone and every project. Billing shows "The <month> plan
 charge was declined" with Use another card, and the alert goes to the Owners
-and Billing members on their channels. Paying the plan, on the first of the
-month or on a card that replaced the declined one, ends the pause, unless the cap or an empty wallet
-holds it; a new month does not, since the plan is still unpaid. Like a
+and Billing members on their channels. When Stripe confirms payment of the
+current renewal invoice, builds and previews resume unless a cap or an empty
+wallet still blocks them. Calendar rollover alone leaves the pause in place. Like a
 declined top-up, it adds no entry to Team › Activity.
 If another renewal fails during the pause, Billing replaces the old
 invoice with the current one. Paying the latest confirmed invoice

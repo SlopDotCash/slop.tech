@@ -893,7 +893,7 @@ pure def alwaysASuspensionSaysWhy(o: Org): bool = o.suspended iff o.pausedFor !=
 
 ### Suspending an account stops its work, and nothing new starts until it is reinstated
 
-Its builds and their machines stop ([Containers](../containers/),
+Its builds and their machines stop ([Builds](../builds/), [Containers](../containers/),
 [Swarm](../swarm/), [Checks](../checks/)); its published apps keep serving
 their users and its data is kept. Every signed-in page says the account is
 paused and why, with Contact support. Reinstating it restarts nothing; the
@@ -1010,6 +1010,11 @@ pure val emitIdentitySuspendSwarm: W::Wire = {
   name: "identitySuspendSwarm", side: W::Emit, from: "identity",
   after: Set("suspend", "reinstate"), to: "swarm",
   does: "setSuspended", as: "Platform", onRefused: W::Drop, machine: reflected
+}
+pure val emitIdentityStopBuilds: W::Wire = {
+  name: "identityStopBuilds", side: W::Emit, from: "identity",
+  after: Set("suspend"), to: "builds",
+  does: "withdraw", as: "Identity", onRefused: W::Drop, machine: reflected
 }
 pure val emitIdentityStopChecks: W::Wire = {
   name: "identityStopChecks", side: W::Emit, from: "identity",

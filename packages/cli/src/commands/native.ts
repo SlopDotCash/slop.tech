@@ -224,11 +224,17 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
             digest(await readFile(artifactPath(file.name))) !== file.sha256) return respond(409, { error: "Unapproved package or destination" });
         const reference = digest(JSON.stringify([jobId, file.sha256, input.track, key]));
         const previous = submissions.all(jobId);
-        const prior = previous.find((row) => row.id === reference) ?? previous.find((row) => row.track === input.track);
+        const prior = previous.find((row) => row.idempotencyKey === key);
         if (prior) {
-          const known = result(String(prior.id));
-          if (known._tag === "None") return respond(409, { id: prior.id, error: "Verify pending submission before retrying" });
-          if (prior.id === reference || known.value.status !== "rejected") return respond(200, known.value);
+          if (prior.id !== reference || prior.track !== input.track || prior.sha256 !== file.sha256) return respond(409, { error: "Submission conflict" });
+          const known = result(reference);
+          if (known._tag === "None") return respond(409, { id: reference, error: "Verify pending submission before retrying" });
+          return respond(200, { jobId, ...prior, ...known.value });
+        }
+        for (const row of previous) {
+          if (row.track !== input.track) continue;
+          const known = result(String(row.id));
+          if (known._tag === "None" || known.value.status !== "rejected") return respond(409, { error: "This package already has a submission for that destination" });
         }
         const testing = input.track === "AppStore" ? "TestFlightExternal" : input.track === "GooglePlay" ? "PlayClosedTesting" : input.track === "SnapStore" ? "SnapCandidate" : undefined;
         const attempt = previous.find((row) => row.track === testing);
@@ -258,7 +264,7 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
             profile, artifactPath(file.name), new AbortController().signal, !!beta && beta._tag === "Some" ? beta.value : undefined);
           const outcome = { id: reference, status: "submitted", revision };
           save.run(JSON.stringify(outcome), reference);
-          return respond(200, outcome);
+          return respond(200, { ...outcome, jobId, track: input.track, sha256: file.sha256, idempotencyKey: key });
         } catch {
           return respond(409, { id: reference, error: "Submission unconfirmed. Reconcile this receipt before retrying." });
         } finally {

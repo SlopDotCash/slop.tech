@@ -781,11 +781,11 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   const copy = JSON.parse(await (saved[0] ?? new Blob()).text()) as { readonly version: number; readonly doc: { readonly stories: ReadonlyArray<{ readonly title: string }> } }
   assert.deepStrictEqual([copy.version, copy.doc.stories.map((story) => story.title)], [1, ["Join"]])
   await click("button", "Restore this version")
-  await shows('Restored "made the shop"')
-  await vi.waitFor(() => assert.deepStrictEqual(versions(), ['You restored "made the shop"', 'You deleted the story "Join"', "Made the shop", "Started the design"]), wait)
+  await shows("Went back to version 2 (made the shop)")
+  await vi.waitFor(() => assert.deepStrictEqual(versions(), ["You went back to version 2 (made the shop)", 'You deleted the story "Join"', "Made the shop", "Started the design"]), wait)
 
-  await click("button", "Undo: You restored \"made the shop\"")
-  await shows('Took back: restored "made the shop"')
+  await click("button", "Undo: You went back to version 2 (made the shop)")
+  await shows("Took back: went back to version 2 (made the shop)")
   await vi.waitFor(() => assert.strictEqual(document.querySelector('ol[aria-label="Versions, newest first"] button[aria-pressed="true"]')?.textContent?.includes('You deleted the story "Join"'), true), wait)
   await click("a", "Stories")
   await shows("No stories yet")
@@ -811,14 +811,16 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await find("article", "Join")
   await otherTab(1)
   await otherTab()
-  await find("button", 'Redo: You restored "made the shop"')
+  const redoRestored = "Redo: You went back to version 2 (made the shop)"
+  await find("button", redoRestored)
   await click('[role="status"] button', "Undo")
   await vi.waitFor(() => assert.isNotNull(document.querySelector('[role="region"] [role="alert"]')), wait)
   await find("article", "Join")
   await shows("The design changed. Open version history to pick what to restore.")
   await find("button", 'Undo: You added the story "Join"')
-  await click("button", 'Redo: You restored "made the shop"')
-  await shows('Made again: restored "made the shop"')
+  await click("button", redoRestored)
+  await shows("Made again: went back to version 2 (made the shop)")
+  await shows("Join the shop")
 }, 30_000)
 
 it('First design from the home prompt (spec/web/index.md, "Story: Send from the workspace"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Design by chatting")', async () => {
