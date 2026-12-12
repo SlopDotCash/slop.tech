@@ -195,7 +195,7 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
     </div>
     {role === "Billing" ? <p className="break-all text-sm text-muted-foreground">Project <span className="font-mono">{project.project}</span></p> : null}
     {mode !== "disabled" ? <p className="text-sm text-muted-foreground">{mode === "sandbox"
-      ? "Cloudflare simulates registration with a fictitious contact. No real domain is acquired."
+      ? "Cloudflare simulates registration with a fictitious contact. Try a .com or .net name. The sandbox supports fewer extensions than live checkout."
       : `This pilot charges your paid wallet for one domain per organization, up to ${usd(liveRegistrationLimitCents)} for the first year. Eliza Labs Inc holds the registration and licenses the domain to you.`}</p> : null}
     {wallet.domainHold > 0 ? <p role="status">{usd(wallet.domainHold)} reserved in the organization wallet.</p>
       : holdPending ? <p role="status">Waiting for this order to settle before starting another.</p>
@@ -207,7 +207,7 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
           <Label htmlFor="domain-search">Find a domain</Label>
           <p className="text-sm text-muted-foreground">Enter the complete name, including its extension. Cloudflare checks availability and whether Slop can register it.</p>
           <div className="flex flex-wrap gap-2">
-            <Input id="domain-search" className="min-w-44 flex-1 font-mono" placeholder="example.app" disabled={busy} value={draft} onChange={(event) => { setDraft(event.target.value); setRequested(undefined); setError(undefined) }} />
+            <Input id="domain-search" className="min-w-44 flex-1 font-mono" placeholder={mode === "sandbox" ? "example.com" : "example.app"} disabled={busy} value={draft} onChange={(event) => { setDraft(event.target.value); setRequested(undefined); setError(undefined) }} />
             <Button type="submit" variant="outline" disabled={disabled}>Check price</Button>
           </div>
           {draft && Option.isNone(query) ? <p>Use a domain name without a protocol, path or spaces.</p> : null}
@@ -215,7 +215,9 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
           {error ? <Alert variant="destructive">{error}</Alert> : null}
           {searchOrder && !current ? <p role="status">Waiting for the registrar.</p> : null}
           {current?.status === "requested" ? <p role="status">{status.requested}</p> : null}
-          {current?.status === "unavailable" ? <p role="status">{current.reason ? unavailableReason[current.reason] : status.unavailable}</p> : null}
+          {current?.status === "unavailable" ? <p role="status">{current.sandbox && current.reason === "extension_not_supported_via_api"
+            ? "This extension is unavailable in the sandbox. Check live availability separately."
+            : current.reason ? unavailableReason[current.reason] : status.unavailable}</p> : null}
           {current?.status === "quoted" && !offer && !alreadyRegistered ? <p role="status">Incomplete quote. Check the price again.</p> : null}
         </form>}
     {ongoing.map((order) => <div key={order.orderId} className="grid gap-1 border-t border-border pt-3 text-sm">

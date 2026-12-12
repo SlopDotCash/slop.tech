@@ -1360,7 +1360,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.isTrue(search.form?.querySelector("button")?.disabled)
     for (const [hostname, reason, outcome] of [
       ["app.example.net", "domain_unavailable", "unavailable for registration"],
-      ["slop-test.new", "extension_not_supported_via_api", "only in its dashboard"],
+      ["slopstack.app", "extension_not_supported_via_api", "unavailable in the sandbox"],
       ["slop-test.co.uk", "requires_contact_details", "requires additional details"],
     ] as const) {
       setInput(search, hostname)
@@ -1451,6 +1451,15 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     act(() => checkout.srv.publish(`org:${org}/identity/mara`, { name: "Tidewater Studio", role: "Billing" }))
     await checkout.shows("Live purchase")
     const liveSearch = document.querySelector<HTMLInputElement>("#domain-search") ?? assert.fail("no pilot search")
+    setInput(liveSearch, "slop-test.new")
+    await clickButton("Check price")
+    await checkout.shows("Waiting for the registrar")
+    update(funded, pilot, {
+      kind: "domainOrder", org, project, hostname: "slop-test.new", orderId: checkout.srv.domainOrder(),
+      sandbox: false, status: "unavailable", reason: "extension_not_supported_via_api",
+    })
+    await checkout.shows("only in its dashboard")
+    assert.isNull(document.querySelector("#registration-terms"))
     setInput(liveSearch, "SlopStack.App")
     await clickButton("Check price")
     await checkout.shows("Waiting for the registrar")
