@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { BoatRefused, BundleRefused, CellStore, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, dropOneOff, emit, host, makeOneOff, openRepo, putBundle, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, taskBranch, wholeState } from "@vc/kit"
+import { BoatRefused, BundleRefused, CellStore, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, emit, host, openPaidMachine, closePaidMachine, openRepo, putBundle, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, taskBranch, wholeState } from "@vc/kit"
 import type { AppBundle, AreaModule, BoatAt, BoatRan, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, RepoAt, SqlDriver } from "@vc/kit"
 import {
   acceptIdentityStopChecks,
@@ -281,11 +281,9 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
         const checkout = try checkoutOf(runKey, trigger, repo, commit)
         const shipTo = checkout !== undefined && repo !== undefined && buildsTheApp(stage, trigger) ? { repo, runKey } : undefined
         const name = `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 18) || "run"}-${stage.toLowerCase()}`
-        const sandbox = try Effect.tryPromise({
-          try: () => makeOneOff(boat, { name, ttlSeconds: machineSeconds(shipTo !== undefined), labels: { role: "check" } }),
-          catch: runnerFailed,
-        })
-        return try ensuring(stageIn(boat, sandbox, stage, checkout, shipTo), Effect.promise(() => dropOneOff(boat, sandbox)))
+        const work = `check:${runKey}:${stage}:${commit ?? "unbound"}`
+        const { sandbox, operation } = try (openPaidMachine(boat, { name, ttlSeconds: machineSeconds(shipTo !== undefined), labels: { role: "check" } }, work) |> Effect.mapError(%, (failure) => new ChecksRunnerError({ retryable: failure.retryable, message: "Compute credits are unavailable or a receipt is pending" })))
+        return try ensuring(stageIn(boat, sandbox, stage, checkout, shipTo), Effect.orDie(closePaidMachine(boat, sandbox, operation)))
       },
     storeCache: (runKey, stage, trigger, output, repo) =>
       buildsTheApp(stage, trigger) ? Effect.succeed(false) : Effect.tryPromise({

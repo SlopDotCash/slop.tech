@@ -1,8 +1,71 @@
-// spec/chat/index.md, "Story: Talk to one chat per project"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/agents/index.md, "Story: Bring my own subscriptions"
-export const surplusModel: string = "claude-sonnet-4.6"
+// spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/agents/index.md, "Story: Bring my own subscriptions"
+import type { IdemKey, UsageReading, UsageSink } from "./kit.ts"
+import { fingerprint } from "./store.ts"
 
+export schema SurplusTier = "Normal" | "High"
+export const surplusModels = {
+  Normal: { model: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+  High: { model: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
+} as const satisfies Record<SurplusTier, { readonly model: Extract<UsageReading, { kind: "surplus" }>["model"]; readonly name: string }>
+
+export interface Generation {
+  readonly org: string
+  readonly project: string
+  readonly operation: IdemKey
+  readonly usage: UsageSink | undefined
+  readonly tier?: SurplusTier
+}
+
+const terminal = { retryable: false } as const
+const retryable = { retryable: true } as const
+const unresolvedCharge = { retryable: false, message: "Slop could not verify the provider charge. Check recent usage in Billing before sending a new request." } as const
+const nonnegative = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const Offer = Schema.Struct({
+  rank: nonnegative,
+  available: Schema.Boolean,
+  healthy: Schema.Boolean,
+  discount_pct: Schema.Number.check(Schema.isBetween({ minimum: 50, maximum: 100 })),
+  effective_input_per_1m: nonnegative,
+  effective_output_per_1m: nonnegative,
+})
+const Book = Schema.Struct({ model: Schema.String, offers: Schema.Array(Schema.Unknown) })
+
+export function surplusCredits(buyerCostMicro: number) {
+  return buyerCostMicro * 2.5 / 1_000_000
+}
+
+export function surplusQuote(tier: SurplusTier, base = "https://api.surplusintelligence.ai") {
+  return Effect.provide(effect {
+    const { model } = surplusModels[tier]
+    const response = Effect.timeout(HttpClient.get(`${base}/api/markets/${model}`), "8 seconds") catch effect () => { throw retryable }
+    if (response.status !== 200) throw retryable
+    const body = response.json catch effect () => { throw retryable }
+    if (!Schema.is(Book)(body) || body.model !== model) throw terminal
+    const offers = body.offers.filter(Schema.is(Offer)).filter((offer) => offer.available && offer.healthy)
+    const best = offers.sort((a, b) => a.rank - b.rank)[0]
+    if (!best) throw terminal
+    return {
+      minimumDiscount: Math.min(80, Math.floor(best.discount_pct)),
+      inputCredits: surplusCredits(best.effective_input_per_1m),
+      outputCredits: surplusCredits(best.effective_output_per_1m),
+    }
+  }, FetchHttpClient.layer)
+}
+
+const Receipt = Schema.Struct({
+  id: Schema.NonEmptyString,
+  usage: Schema.Struct({
+    input_tokens: nonnegative,
+    output_tokens: nonnegative,
+    cache_read_input_tokens: Schema.optional(nonnegative),
+    cache_creation_input_tokens: Schema.optional(nonnegative),
+    buyer_cost_micro: Schema.optional(nonnegative),
+  }),
+})
+const Charge = Schema.Struct({ buyer_cost_micro: nonnegative })
 const Message = Schema.Struct({
   type: Schema.Literal("message"),
+  model: Schema.String,
   role: Schema.Literal("assistant"),
   stop_reason: Schema.Literal("end_turn"),
   error: Schema.optional(Schema.Null),
@@ -10,22 +73,58 @@ const Message = Schema.Struct({
     Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
     Schema.Struct({ type: Schema.Literals(["thinking", "redacted_thinking"]) }),
   ])),
-  usage: Schema.Struct({
-    input_tokens: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-    output_tokens: Schema.Int.check(Schema.isGreaterThan(0)),
-  }),
 })
 
-export effect function readSurplusMessage(raw: unknown) {
-  const decoded = Schema.decodeUnknownOption(Message)(raw)
-  if (Option.isNone(decoded)) throw { retryable: false }
-  const { content, usage, stop_reason } = decoded.value
-  const text = content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").trim()
-  if (text === "") throw { retryable: false }
-  return {
-    text,
-    inputTokens: usage.input_tokens,
-    outputTokens: usage.output_tokens,
-    stopReason: stop_reason,
-  }
+export function generateSurplus(
+  generation: Generation,
+  request: { readonly base: string; readonly apiKey?: string; readonly content: unknown; readonly system?: string; readonly maxTokens: number },
+) {
+  return Effect.provide(effect {
+    const { org, project, operation, usage: settle, tier = "Normal" } = generation
+    const { base, apiKey, content, system, maxTokens } = request
+    if (!base || !apiKey || !settle || !org || !project || !operation || !Schema.is(SurplusTier)(tier)) throw terminal
+    const { model } = surplusModels[tier]
+    const quote = surplusQuote(tier, base) catch effect (failure) => {
+      throw { ...failure, message: `No eligible price is available for ${surplusModels[tier].name}. Try again later or choose another model.` }
+    }
+    const body = JSON.stringify({ model, max_tokens: maxTokens, system, messages: [{ role: "user", content }] })
+    const post = HttpClientRequest.bodyText(HttpClientRequest.post(`${base}/anthropic/v1/messages`), body, "application/json")
+    const headers = {
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+      "x-min-discount": String(quote.minimumDiscount),
+      "idempotency-key": fingerprint([org, project, operation, model]),
+    }
+    const response = Effect.timeout(HttpClient.execute(HttpClientRequest.setHeaders(post, headers)), "3 minutes") catch effect () => { throw unresolvedCharge }
+    const canRetry = response.status === 429 || response.headers["x-should-retry"] === "true"
+    const raw = response.json catch () => undefined
+    if (!Schema.is(Receipt)(raw)) {
+      if (response.status === 404) throw { ...terminal, message: "The selected model no longer has an eligible seller. Retry or choose another model." }
+      if (canRetry) throw retryable
+      if (!raw || response.status === 200 || response.status === 408 || response.status >= 500) throw unresolvedCharge
+      throw terminal
+    }
+    const { usage } = raw
+    const receipt = raw.id
+    const header = response.headers["x-si-buyer-cost-micro"]
+    let buyerCostMicro = usage.buyer_cost_micro ?? (header && /^\d+$/.test(header) ? Number(header) : undefined)
+    if (buyerCostMicro === undefined) {
+      const lookup = HttpClientRequest.get(`${base}/v1/requests/${encodeURIComponent(response.headers["x-request-id"] || receipt)}`)
+      const result = Effect.timeout(HttpClient.execute(HttpClientRequest.setHeader(lookup, "authorization", `Bearer ${apiKey}`)), "8 seconds") catch effect () => { throw unresolvedCharge }
+      const detail = result.json catch effect () => { throw unresolvedCharge }
+      if (result.status !== 200 || !Schema.is(Charge)(detail)) throw unresolvedCharge
+      buyerCostMicro = detail.buyer_cost_micro
+    }
+    const inputTokens = usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
+    const outputTokens = usage.output_tokens
+    if (!Number.isSafeInteger(buyerCostMicro) || !Number.isSafeInteger(inputTokens)) throw terminal
+    const postReceipt = settle({ org, project, kind: "surplus", receipt, model, buyerCostMicro, inputTokens, outputTokens })
+    Effect.retry(postReceipt, { times: 2, schedule: Schedule.exponential("250 millis"), while: (failure) => failure.retryable }) catch effect () => {
+      throw { ...terminal, message: "Slop could not confirm this charge with your wallet. Check recent usage in Billing before sending a new request." }
+    }
+    if (response.status !== 200 || !Schema.is(Message)(raw) || raw.model !== model || !outputTokens) throw terminal
+    const text = raw.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").trim()
+    if (text === "") throw terminal
+    return { text, model, inputTokens, outputTokens, stopReason: raw.stop_reason, credits: surplusCredits(buyerCostMicro) }
+  }, FetchHttpClient.layer)
 }

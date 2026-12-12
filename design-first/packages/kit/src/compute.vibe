@@ -1,0 +1,36 @@
+// spec/billing/index.md, "Story: Settle provider usage in credits"; spec/containers/index.md, "Story: Start working in seconds"
+import { boatReserveUnits } from "../gen/delivery.effect.vibe"
+import { Credits } from "./credits.vibe"
+import { BoatRefused, boatCostMicro, dropOneOff, makeOneOff, type BoatAt, type BoatOneOff } from "./boat.ts"
+
+type StartFailure = { readonly retryable: boolean; readonly refusalId?: string }
+type MeterLabels = { readonly billingOperation: string; readonly billingPerson: string }
+
+export effect function startPaidMachine<A>(work: string | { readonly allocation: string }, seconds: number, start: (labels: MeterLabels) => A!StartFailure) {
+  const wallet = Option.getOrUndefined(try Effect.serviceOption(Credits))
+  if (wallet === undefined || wallet.owner === "") throw { retryable: false }
+  const operation = typeof work !== "string" ? work.allocation : wallet.attempt ? `${work}/${wallet.attempt}` : work
+  const granted = try wallet.authorize({ person: wallet.owner, operation, kind: "Compute", reserveUnits: boatReserveUnits(seconds) })
+  const replay = typeof work !== "string" && !granted.final && !granted.pending && granted.reserved === boatReserveUnits(seconds)
+  if (!granted.granted && !replay) throw { retryable: false }
+  const sandbox = start({ billingOperation: operation, billingPerson: wallet.owner }) catch effect (reason) => {
+    const refused = Boolean(reason.refusalId)
+    try wallet.settle({ person: wallet.owner, operation, buyerMicro: refused ? 0 : -1, request: reason.refusalId ?? "", final: refused })
+    throw { retryable: refused && reason.retryable }
+  }
+  return { sandbox, operation }
+}
+
+export function openPaidMachine(boat: BoatAt, input: BoatOneOff, work: string) {
+  return startPaidMachine(work, input.ttlSeconds, (labels) => Effect.tryPromise({
+    try: () => makeOneOff(boat, { ...input, labels: { ...input.labels, ...labels } }),
+    catch: (reason) => reason instanceof BoatRefused ? reason : { retryable: false },
+  }))
+}
+
+export effect function closePaidMachine(boat: BoatAt, sandbox: string, operation: string) {
+  const wallet = Option.getOrUndefined(try Effect.serviceOption(Credits))
+  const cost = Effect.tryPromise(() => boatCostMicro(boat, sandbox)) catch () => undefined
+  if (wallet !== undefined) try wallet.settle({ person: wallet.owner, operation, buyerMicro: cost ?? -1, request: sandbox, final: cost !== undefined })
+  if (cost !== undefined) try Effect.promise(() => dropOneOff(boat, sandbox))
+}

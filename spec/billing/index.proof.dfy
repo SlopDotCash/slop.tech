@@ -247,7 +247,7 @@ lemma ChargeNeverAddsTrial(w: Wallet, cost: int, meter: billing__prices_Meter, i
   requires w.trialCredit >= 0 && w.trialDays >= 0
   ensures stepTrialOnlyRunsDown(w, "charge", charge(w, cost, meter, inProject))
 {
-  if billing__prices_modelCall(meter) {
+  if billing__prices_modelCall(meter) && billing__prices_price(1, meter) == 0 {
     assert charge(w, cost, meter, inProject) == w;
   } else {
     var held := heldFor(w, meter, inProject);

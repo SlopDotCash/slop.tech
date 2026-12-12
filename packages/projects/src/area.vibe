@@ -79,6 +79,22 @@ export const MirrorAuthority = Schema.Struct({
   person: Schema.NonEmptyString, epoch: Schema.NonEmptyString, proof: Schema.NonEmptyString,
 })
 
+const positiveId = Schema.Int.check(Schema.isGreaterThan(0))
+const RunnerSettings = {
+  githubCI: Schema.optional(Schema.Boolean),
+  installationId: Schema.optional(Schema.NonEmptyString),
+  repositoryId: Schema.optional(positiveId),
+  workflowId: Schema.optional(positiveId),
+  nativeWorkflowId: Schema.optional(positiveId),
+  environment: Schema.optional(Schema.NonEmptyString),
+  publisherKey: Schema.optional(Schema.NonEmptyString),
+}
+
+const ChooseRunnerInput = Schema.Struct({
+  ...RunnerSettings, org: Schema.String, project: Schema.String,
+  githubCI: Schema.Boolean, epoch: Schema.optional(Schema.NonEmptyString),
+})
+
 const StartMirrorInput = Schema.Struct({
   org: Schema.String,
   project: Schema.String,
@@ -119,6 +135,7 @@ schema PurgeCronPayload {
 }
 
 const StoredProjectMeta = Schema.Struct({
+  ...RunnerSettings,
   name: Schema.String,
   prompt: Schema.optional(Schema.String),
   createdAt: Schema.Number,
@@ -173,6 +190,11 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
       name: accepted.name !== "" ? accepted.name : (detail?.name ?? existing?.name ?? ""),
       createdAt: existing?.createdAt ?? detail?.createdAt ?? Date.now(),
       importOwner: accepted.phase === "Provisioning" ? detail?.importOwner ?? existing?.importOwner : undefined,
+      ...(!accepted.mirrored || detail?.githubCI !== undefined
+        ? { githubCI: accepted.mirrored && detail?.githubCI === true,
+            installationId: detail?.installationId, repositoryId: detail?.repositoryId, workflowId: detail?.workflowId,
+            nativeWorkflowId: detail?.nativeWorkflowId, environment: detail?.environment, publisherKey: detail?.publisherKey }
+        : {}),
       githubRepo: accepted.mirrored ? detail?.githubRepo ?? existing?.githubRepo : undefined,
       mirrorAuthority: accepted.mirrored ? detail?.mirrorAuthority ?? existing?.mirrorAuthority : undefined,
     }
@@ -292,6 +314,7 @@ const projectTools = bindTools(
     rename: gen.toolRenameProject.instance,
     cloneRepository: gen.toolCloneRepository.instance,
     startMirror: gen.toolStartMirror.instance,
+    chooseRunner: gen.toolChooseRunner.instance,
     stopMirror: gen.toolStopMirror.instance,
     exportProject: gen.toolExportProject.instance,
     remove: gen.toolRemoveProject.instance,
@@ -303,6 +326,7 @@ const projectTools = bindTools(
     rename: RenameProjectInput,
     cloneRepository: ProjectRefInput,
     startMirror: StartMirrorInput,
+    chooseRunner: ChooseRunnerInput,
     stopMirror: ProjectRefInput,
     exportProject: Schema.Struct({ org: Schema.String, project: Schema.String, selected: Schema.optional(SourceRevisionSchema.fields.sha), scope: Schema.optional(Schema.Literals(["source", "complete"])) }),
     remove: RemoveProjectInput,
@@ -406,11 +430,35 @@ const projectTools = bindTools(
         return stepped.after
       },
     },
-    stopMirror: {
+    chooseRunner: {
       at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
       run: (acting, input, send) => effect {
+        const key = input.project as InstanceKey
+        const storage = try Effect.serviceOption(CellStore)
+        if (Option.isNone(storage)) throw { kind: "Rejected", event: "chooseRunner" } satisfies ToolError
+        const current = try Effect.provideService(projectMeta(key), CellStore, storage.value)
+        const { githubCI, epoch, installationId, repositoryId, workflowId, nativeWorkflowId, environment, publisherKey } = input
+        if (!current?.mirrorAuthority || current.mirrorAuthority.epoch !== epoch ||
+            (githubCI && (!installationId || !repositoryId || !workflowId || (nativeWorkflowId && (!environment || !publisherKey))))) {
+          throw { kind: "Rejected", event: "chooseRunner" } satisfies ToolError
+        }
+        const detail = githubCI ? { githubCI, installationId, repositoryId, workflowId, nativeWorkflowId, environment, publisherKey } : { githubCI }
+        const stepped = try send(key, { type: "chooseRunner" } satisfies Event, actorFromActing(acting), detail)
+        return stepped.after
+      },
+    },
+    stopMirror: {
+      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
+      run: (acting, input, send, read) => effect {
         const actor = requireBuilder(acting)
         if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
+        const current = gen.parseState((try read).state)
+        if (current?.phase === "Active" && !current.mirrored) {
+          const storage = try Effect.serviceOption(CellStore)
+          if (Option.isNone(storage)) throw { kind: "Rejected", event: "stopMirror" } satisfies ToolError
+          storage.value.run("delete from row where area = 'projects' and kind = 'mirror_setup' and id = ?", input.project)
+          return current
+        }
         const stepped = try send(input.project as InstanceKey, { type: "stopMirror" } satisfies Event, actor)
         return stepped.after
       },
@@ -624,7 +672,8 @@ export const projects = defineArea({
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_ACCOUNT_ID",
     "CLOUDFLARE_DISPATCH_NAMESPACE",
-    "GITHUB_INSTALLATIONS",
+    "GITHUB_APP_CLIENT_ID",
+    "GITHUB_APP_CLIENT_SECRET",
     "GITHUB_APP_ID",
     "GITHUB_APP_PRIVATE_KEY",
     "GITHUB_WEBHOOK_SECRET",

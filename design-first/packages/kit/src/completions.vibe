@@ -1,10 +1,13 @@
 // spec/models/index.md, "Story: Record every model call"
+import { generationReserveUnits } from "../gen/delivery.effect.vibe"
+import { Credits, type CreditOperation } from "./credits.vibe"
 import type { Endpoints } from "./kit.ts"
 
 export interface Usage {
   readonly input: number
   readonly output: number
   readonly cached: number
+  readonly buyerCostMicro?: number
 }
 
 export interface ToolCall {
@@ -24,6 +27,7 @@ export interface Tally {
   readonly text: string
   readonly id: string
   readonly model: string
+  readonly requestId?: string
   readonly choices: ReadonlyArray<Choice>
   readonly usage: Usage
   readonly error: unknown
@@ -58,9 +62,9 @@ const forwarded: ReadonlyArray<string> = [
   "n", "user", "reasoning_effort",
 ]
 
-export function gatewayBody(model: string, body: Readonly<Record<string, unknown>>): Record<string, unknown> {
+export function gatewayBody(model: string, body: Readonly<Record<string, unknown>>, minimumDiscount: number): Record<string, unknown> {
   const asked = Object.fromEntries(forwarded.flatMap((field) => Object.hasOwn(body, field) ? [[field, body[field]]] : []))
-  return { ...asked, model, stream: true, stream_options: { include_usage: true }, allow_untrusted: false }
+  return { ...asked, model, stream: true, stream_options: { include_usage: true }, allow_untrusted: false, min_discount_pct: minimumDiscount }
 }
 
 export function gatewayRequest(base: string, key: string, attempt: string, body: Readonly<Record<string, unknown>>) {
@@ -70,6 +74,7 @@ export function gatewayRequest(base: string, key: string, attempt: string, body:
     |> HttpClientRequest.setHeader(%, "idempotency-key", attempt)
     |> HttpClientRequest.setHeader(%, "x-si-support-hint", "off")
     |> HttpClientRequest.setHeader(%, "accept", "text/event-stream")
+    |> HttpClientRequest.setHeader(%, "X-Min-Discount", String(body.min_discount_pct))
 }
 
 export function attemptOf(call: string, attempts: number): string {
@@ -84,7 +89,65 @@ function usageOf(raw: unknown): Usage | undefined {
   const usage = record(raw)
   if (Object.keys(usage).length === 0) return undefined
   const input = count(usage.prompt_tokens)
-  return { input, output: count(usage.completion_tokens), cached: Math.min(input, count(record(usage.prompt_tokens_details).cached_tokens)) }
+  return { input, output: count(usage.completion_tokens), cached: Math.min(input, count(record(usage.prompt_tokens_details).cached_tokens)), buyerCostMicro: buyerCost(usage.buyer_cost_micro) }
+}
+
+export function buyerCost(raw: unknown): number | undefined {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= Math.floor(Number.MAX_SAFE_INTEGER / 18) ? raw : undefined
+}
+
+export effect function settledCost(base: string, key: string, requestId: string): (number | undefined)!never {
+  if (requestId === "") return undefined
+  provide FetchHttpClient.layer {
+    const response = HttpClient.execute(HttpClientRequest.get(`${base}/v1/requests/${encodeURIComponent(requestId)}`)
+      |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${key}`)) catch () => undefined
+    if (response === undefined || response.status !== 200) return undefined
+    const body = response.json catch () => undefined
+    const data = record(body)
+    return buyerCost(data.buyer_cost_micro) ?? buyerCost(record(data.request).buyer_cost_micro) ?? buyerCost(record(data.usage).buyer_cost_micro)
+  }
+}
+
+schema CatalogModel {
+  id: string
+  pricing: { prompt: string; completion: string }
+}
+const Catalog = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
+
+const Market = Schema.Struct({ markets: Schema.Array(Schema.Unknown) })
+const Offer = Schema.Struct({ model: Schema.String, best_trusted_offer_discount_pct: Schema.Number.check(Schema.isBetween({ minimum: 50, maximum: 100 })) })
+
+export effect function generationQuote(base: string, key: string, model: string, body: Readonly<Record<string, unknown>>): { readonly reserved: number; readonly estimate: number; readonly minimumDiscount: number }!{ readonly retryable: boolean } {
+  provide FetchHttpClient.layer {
+    const catalog = HttpClient.execute(HttpClientRequest.get(`${base}/v1/models`) |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${key}`)) catch effect () => { throw { retryable: false } }
+    const raw = catalog.json catch () => undefined
+    const parsed = Schema.decodeUnknownOption(Catalog)(raw)
+    const entry = Option.isSome(parsed) ? parsed.value.data.flatMap((row) => { const decoded = Schema.decodeUnknownOption(CatalogModel)(row); return Option.isSome(decoded) ? [decoded.value] : [] }).find((row) => row.id === model) : undefined
+    if (catalog.status !== 200 || entry === undefined) throw { retryable: false }
+    const inputNano = Math.ceil(Number(entry.pricing.prompt) * 1000000000)
+    const outputNano = Math.ceil(Number(entry.pricing.completion) * 1000000000)
+    const output = body.max_completion_tokens ?? body.max_tokens
+    if (!Number.isSafeInteger(inputNano) || inputNano < 0 || !Number.isSafeInteger(outputNano) || outputNano < 0 || typeof output !== "number" || !Number.isSafeInteger(output) || output <= 0 || output > 32000) throw { retryable: false }
+    const reserved = generationReserveUnits(new TextEncoder().encode(JSON.stringify(body)).length, output, inputNano, outputNano)
+    if (!Number.isSafeInteger(reserved) || reserved <= 0) throw { retryable: false }
+    const market = HttpClient.execute(HttpClientRequest.get(`${base}/api/markets`)) catch () => undefined
+    const marketBody = market === undefined ? undefined : (market.json catch () => undefined)
+    if (market?.status !== 200 || !Schema.is(Market)(marketBody)) throw { retryable: true }
+    const offer = marketBody.markets.filter(Schema.is(Offer)).find((row) => row.model === model)
+    if (!offer) throw { retryable: false }
+    const discount = offer.best_trusted_offer_discount_pct
+    return { reserved, minimumDiscount: Math.min(80, Math.floor(discount)), estimate: reserved * (100 - discount) / 100 }
+  }
+}
+
+export function migrateSizes(raw: unknown): unknown {
+  if (Array.isArray(raw)) return raw.map(migrateSizes)
+  if (typeof raw !== "object" || raw === null) return raw
+  return Object.fromEntries(Object.entries(raw).map(([key, value]) => [key,
+    (key === "size" || key === "modelSize" || key === "asked") && typeof value === "string"
+      ? ["Tiny", "Small", "Medium"].includes(value) ? "Normal" : value === "Large" ? "High" : value
+      : migrateSizes(value),
+  ]))
 }
 
 function parsed(line: string): Readonly<Record<string, unknown>> {
@@ -129,7 +192,7 @@ function absorbed(tally: Tally, event: Readonly<Record<string, unknown>>): Tally
     id: tally.id === "" ? text(event.id) : tally.id,
     model: tally.model === "" ? text(event.model) : tally.model,
     choices: choices.reduce<ReadonlyArray<Choice>>(withChoice, tally.choices),
-    usage: usageOf(event.usage) ?? tally.usage,
+    usage: usageOf(event.usage) === undefined ? tally.usage : { ...usageOf(event.usage) as Usage, buyerCostMicro: usageOf(event.usage)?.buyerCostMicro ?? tally.usage.buyerCostMicro },
     error: event.error ?? tally.error,
     failed: tally.failed || event.error !== undefined,
   }
@@ -173,7 +236,7 @@ export function replyOf(tally: Tally): Readonly<Record<string, unknown>> {
       },
       finish_reason: choice.finish,
     })),
-    usage: { prompt_tokens: tally.usage.input, completion_tokens: tally.usage.output, prompt_tokens_details: { cached_tokens: tally.usage.cached } },
+    usage: { ...(tally.usage.buyerCostMicro === undefined ? {} : { buyer_cost_micro: tally.usage.buyerCostMicro }), prompt_tokens: tally.usage.input, completion_tokens: tally.usage.output, prompt_tokens_details: { cached_tokens: tally.usage.cached } },
     ...(tally.error === undefined ? {} : { error: tally.error }),
   }
 }
@@ -186,22 +249,44 @@ const unwatched = (_tally: Tally): void!{ readonly retryable: boolean } => Effec
 
 const answerWithin = "8 minutes"
 
-export effect function ask(base: string, key: string, attempt: string, model: string, body: Readonly<Record<string, unknown>>, seen: (tally: Tally) => void!{ readonly retryable: boolean } = unwatched): Asked!{ readonly retryable: boolean } {
-  const answered = try Effect.timeoutOption(streamed(base, key, attempt, model, body, seen), answerWithin)
-  if (Option.isNone(answered)) throw { retryable: true }
-  return answered.value
+export effect function ask(base: string, key: string, attempt: string, model: string, body: Readonly<Record<string, unknown>>, seen: (tally: Tally) => void!{ readonly retryable: boolean } = unwatched, charge?: CreditOperation): Asked!{ readonly retryable: boolean } {
+  const wallet = Option.getOrUndefined(try Effect.serviceOption(Credits))
+  const quote = charge === undefined ? undefined : try generationQuote(base, key, model, body)
+  if (charge !== undefined && quote) {
+    if (wallet === undefined || !(try wallet.authorize({ ...charge, reserveUnits: quote.reserved })).granted) throw { retryable: false }
+  }
+  let last = tallyStart
+  const watch = (tally: Tally) => effect { last = tally; try seen(tally) }
+  const perform = effect {
+    const answered = try Effect.timeoutOption(streamed(base, key, attempt, gatewayBody(model, body, quote?.minimumDiscount ?? 50), watch), answerWithin)
+    if (Option.isNone(answered)) throw { retryable: false }
+    last = answered.value.tally
+    return answered.value
+  }
+  const settle = effect {
+    if (charge === undefined || wallet === undefined) return
+    const cost = last.usage.buyerCostMicro ?? (try settledCost(base, key, last.requestId ?? last.id))
+    try wallet.settle({ person: charge.person, operation: charge.operation, buyerMicro: cost ?? -1, request: last.requestId ?? last.id, final: true })
+    if (cost !== undefined) last = { ...last, usage: { ...last.usage, buyerCostMicro: cost } }
+  }
+  const answered = try Effect.ensuring(perform, Effect.orDie(settle))
+  return { ...answered, tally: last }
 }
 
-effect function streamed(base: string, key: string, attempt: string, model: string, body: Readonly<Record<string, unknown>>, seen: (tally: Tally) => void!{ readonly retryable: boolean }): Asked!{ readonly retryable: boolean } {
+effect function streamed(base: string, key: string, attempt: string, body: Readonly<Record<string, unknown>>, seen: (tally: Tally) => void!{ readonly retryable: boolean }): Asked!{ readonly retryable: boolean } {
   provide FetchHttpClient.layer {
-    const response = HttpClient.execute(gatewayRequest(base, key, attempt, gatewayBody(model, body))) catch effect () => { throw { retryable: true } }
+    const response = HttpClient.execute(gatewayRequest(base, key, attempt, body)) catch effect () => { throw { retryable: true } }
+    const start: Tally = { ...tallyStart, requestId: response.headers["x-request-id"] }
+    try seen(start)
     const decoder = new TextDecoder()
-    const fed = Stream.runFoldEffect(response.stream, () => tallyStart, (tally, bytes) => effect {
+    const fed = Stream.runFoldEffect(response.stream, () => start, (tally, bytes) => effect {
       const next = tallyFeed(tally, decoder.decode(bytes, { stream: true }))
       try seen(next)
       return next
     }) catch effect () => { throw { retryable: true } }
-    return { status: response.status, tally: tallyEnd(tallyFeed(fed, decoder.decode())) }
+    const ended = tallyEnd(tallyFeed(fed, decoder.decode()))
+    try seen(ended)
+    return { status: response.status, tally: ended }
   }
 }
 

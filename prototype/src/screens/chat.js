@@ -783,7 +783,7 @@
       if (!mine(s).length) return ui.strip({ label: "No agent", lead: ui.dot("wait", "waiting"), text: "Connect your agent to start", meta: "Nothing runs until you do", actions: [ui.btn("Connect your agent", "chat-add-account", { kind: "primary", size: "sm" })] });
       const own = s.inbox.find((i) => !i.done && i.project === p.id && !i.thread);
       if (!own) return "";
-      const verb = own.kind === "spend" ? `Raise to ${ui.dollars(own.capCents)}` : "Approve";
+      const verb = own.kind === "spend" ? `Raise to ${ui.credits(own.capCents)}` : "Approve";
       return ui.strip({ label: "Waiting on you", tone: "warn", lead: ui.dot("wait", "waiting on you"), text: esc(own.title),
         actions: own.actions ? own.actions.map((x) => ui.btn(x.label, x.act, { kind: "primary", size: "sm", icon: x.icon, data: x.data })) : own.kind === "wallet" ? (s.billing.stop ? [] : [ui.topUp(s, "sm", "primary")]) : [ui.btn("Decline", "refuse", { kind: "ghost", size: "sm", data: { id: own.id } }), ui.btn(verb, "approve", { kind: "primary", size: "sm", icon: VC.risky(own.approve, own.cents) ? "shield" : "", data: { id: own.id } })] });
     }
@@ -1546,12 +1546,12 @@
     if (!item || item.done || !VC.settles(item)) return;
     const capped = item.kind === "spend" && s.projects.find((x) => x.id === item.project);
     const b = s.billing;
-    const what = capped && item.org ? { title: VC.capRaise(s.org.name, b.capCents, item.capCents), detail: `${ui.usd(b.spentCents)} spent`, cents: item.capCents - b.capCents }
-      : capped ? { title: VC.capRaise(capped.name, VC.capOf(capped), item.capCents), detail: `${ui.usd(capped.spentCents)} spent`, cents: item.capCents - VC.capOf(capped) } : item;
+    const what = capped && item.org ? { title: VC.capRaise(s.org.name, b.capCents, item.capCents), detail: `${ui.credits(b.spentCents)} spent`, cents: item.capCents - b.capCents }
+      : capped ? { title: VC.capRaise(capped.name, VC.capOf(capped), item.capCents), detail: `${ui.credits(capped.spentCents)} spent`, cents: item.capCents - VC.capOf(capped) } : item;
     if (item.kind === "deploy" && !item.v && !chatOf(s, item.project).threads.some((x) => x.id === item.thread)) { VC.toast("That version is no longer there to deploy"); return; }
     if (item.kind === "deploy" && stopRefused(s)) return;
     if (item.kind === "deploy" && chatOf(s, item.project).repo.mirror.on && (chatOf(s, item.project).threads.find((x) => x.id === item.thread) || {}).state === "review") { VC.toast("Merge its pull request on GitHub first"); return; }
-    if (VC.ask(item.approve, "approve", { id: item.id, confirmed: el.dataset.confirmed, channel: el.dataset.channel }, { ...what, verb: item.kind === "spend" ? `Raise to ${ui.dollars(item.capCents)}` : "Approve" }, item.by && item.by !== s.me.email ? VC.risky : VC.needs)) return;
+    if (VC.ask(item.approve, "approve", { id: item.id, confirmed: el.dataset.confirmed, channel: el.dataset.channel }, { ...what, verb: item.kind === "spend" ? `Raise to ${ui.credits(item.capCents)}` : "Approve" }, item.by && item.by !== s.me.email ? VC.risky : VC.needs)) return;
     const p = close(s, item, "Approved", el.dataset.channel, what.title);
     if (!p) { VC.toast(`Approved: ${item.title}`); return; }
     VC.focus(p.id);
@@ -1567,10 +1567,10 @@
     } else if (item.kind === "spend") {
       const name = item.org ? s.org.name : p.name;
       if (item.org) b.capCents = item.capCents; else p.capCents = item.capCents;
-      VC.recordMoney(s, `Set the ${name} cap to ${ui.dollars(item.capCents)}`, s.me.name, el.dataset.channel || "web");
-      const text = `${name} cap raised to ${ui.dollars(item.capCents)}`;
+      VC.recordMoney(s, `Set the ${name} cap to ${ui.credits(item.capCents)}`, s.me.name, el.dataset.channel || "web");
+      const text = `${name} cap raised to ${ui.credits(item.capCents)}`;
       say(c, "root", `${text}.`);
-      VC.toast(VC.reckon && VC.reckon(s) === "resumed" ? `${name} cap ${ui.dollars(item.capCents)}. Builds resumed` : text);
+      VC.toast(VC.reckon && VC.reckon(s) === "resumed" ? `${name} cap ${ui.credits(item.capCents)}. Builds resumed` : text);
     } else VC.toast(`Approved: ${item.title}`);
   });
 

@@ -3,7 +3,7 @@ import { useState } from "react"
 import links from "../../../links.json" with { type: "json" }
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import { dollars } from "../../money.ts"
+import { credits, dollars } from "../../money.ts"
 import { spine } from "../../routes.ts"
 import { builder, trial } from "./catalog.ts"
 
@@ -17,21 +17,6 @@ const sites = [
   ["elizaOS/eliza", links.eliza, "eliza"],
   ["AlphaPhone", links.alpha, "alpha"],
 ] as const
-
-export function Orbit() {
-  return (
-    <svg aria-hidden viewBox="-300 -300 600 600" className="pointer-events-none absolute top-0 -right-[4%] -z-10 hidden w-[49%] overflow-visible text-primary opacity-75 mask-l-from-70% mask-l-to-97% md:block">
-      <g className="origin-center motion-safe:animate-[orbit_32s_linear_infinite_alternate]" fill="none" stroke="currentColor" strokeWidth="1.12">
-        {Array.from({ length: 76 }, (_, i) => {
-          const angle = i / 76 * Math.PI * 2
-          const x = 118 * Math.cos(angle)
-          const y = 128 * Math.sin(angle)
-          return <ellipse key={i} cx={x} cy={y} rx={86 + 42 * Math.cos(3 * angle)} ry={172 + 42 * Math.sin(2 * angle)} transform={`rotate(${i * 360 / 76 + 32} ${x} ${y})`} />
-        })}
-      </g>
-    </svg>
-  )
-}
 
 function startWhenVisible(video: HTMLVideoElement | null) {
   if (!video) return
@@ -81,7 +66,7 @@ function Walkthrough() {
         poster={src + ".jpg"}
         playsInline
         muted
-        preload="metadata"
+        preload="none"
         disablePictureInPicture
         onEnded={() => { if (!reduced) setStep((step + 1) % spine.length) }}
         className="pointer-events-none aspect-[8/5] w-full rounded-xl border border-border bg-card object-cover shadow-lg"
@@ -91,8 +76,8 @@ function Walkthrough() {
 }
 
 const offers = [
-  ["Trial", dollars(trial.cents) + " infrastructure credit", "Generate apps for up to " + trial.days + " days while credit lasts. No card required."],
-  ["Builder", dollars(builder.cents) + " per builder / month", "App generation and " + dollars(builder.includedCents) + " monthly infrastructure credit included."],
+  ["Trial", credits(trial.cents, 0), "Generate apps for up to " + trial.days + " days while credit lasts. No card required."],
+  ["Builder", dollars(builder.cents) + " per builder / month", credits(builder.includedCents) + " each month for generation, compute and hosting."],
 ]
 
 export function Showcase() {

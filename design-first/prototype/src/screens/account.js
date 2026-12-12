@@ -1,6 +1,6 @@
 /*
   The account menu's pages and the pieces other screens borrow. PRD: Plans and payments, Plans, Sharing and teams 14 to 18, Identity, Advanced mode.
-    #billing    the plan, the calls left and when they return, a change that is waiting (cancelled, or moving to a smaller plan) with Keep my plan,
+    #billing    the plan, the credits left and when they return, a change that is waiting (cancelled, or moving to a smaller plan) with Keep my plan,
                 Change plan (to #pricing), receipts (date, what, amount, download), and Cancel plan: one press here and one in the dialog.
     #people     the person's teams and their members: make, rename, delete, add by email, remove, make owner, leave.
     #settings   theme, Advanced mode, the passkey, signed-in devices, who has opened the person's records, Download a copy, Sign out, Delete account.
@@ -10,9 +10,9 @@
     #portal     bare: the stand-in for Stripe's billing page: the card, receipts to download, and a move between paid plans (#portal?plan=<id>).
     part "planCards" (state, { current })   the four plans. It marks the signed-in person's plan; every other plan has the same plain button, Free's opening Cancel plan.
                 Signed out, a card's button goes to #signin and a paid choice is kept (state.ui.wantPlan) for the payment page after sign-in.
-    part "sizePicker" (state, { id })       Tiny, Small, Medium, Large as a small menu: the size and its hint first, then what one message at it uses
+    part "sizePicker" (state, { id })       Normal and High as a small menu: the size and its hint first, then what one message at it uses
                 in calls, and the model's name. Sets state.ui.size. On Free the other sizes read "On paid plans". Two pickers on one page get menus of their own.
-    part "outOfCalls" (state)               the one calm prompt for the composer: when the calls return, and See plans.
+    part "outOfCredits" (state)               the one calm prompt for the composer: when the calls return, and See plans.
   View state is state.ui.account. The card and a failed payment are the person's (person.plan); who on staff opened their records is VC.parts.staffReads.
 */
 (() => {
@@ -64,10 +64,10 @@
 
   /* The four plans. Their names are their prices. */
   const GIVES = {
-    free: ["Medium size", "Design, stories and version history", "Share with anyone"],
-    p20: ["All four sizes", "Create and publish your app", "Your own domain"],
-    p100: ["Everything in $20"],
-    p200: ["Everything in $20"],
+    free: ["Normal size", "Design, stories and version history", "Share with anyone"],
+    builder: ["Normal and High", "Create and publish your app", "Your own domain"],
+    p100: ["Everything in Builder"],
+    p200: ["Everything in Builder"],
   };
   VC.part("planCards", (s, opts = {}) => {
     const at = s.signedIn ? model.planOf() : null;
@@ -82,11 +82,11 @@
     };
     return `<div class="plans"><ul class="plans-grid">${PLANS.map((p) => `<li class="card plan${p.id === current ? " is-current" : ""}"${p.id === current ? ' aria-current="true"' : ""}>
         <h2 class="plan-price"><span class="big">${price(p)}</span>${p.price ? '<span class="small quiet">a month</span>' : ""}</h2>
-        <p><strong class="num">${count(p.calls)}</strong> calls a month</p>
+        <p><strong class="num">${count(p.credits)}</strong> credits a month</p>
         <ul class="plan-gives small">${GIVES[p.id].map((g) => `<li>${esc(g)}</li>`).join("")}</ul>
         <div class="plan-foot">${foot(p)}</div>
       </li>`).join("")}</ul>
-      <p class="small quiet">On every plan: as many projects, viewers and team members as you like. Editing text, Undo, sharing and publishing never use calls.</p></div>`;
+      <p class="small quiet">On every plan: as many projects, viewers and team members as you like. Editing text, Undo, sharing and publishing never use credits.</p></div>`;
   });
   VC.on("plan-want", (el) => {
     VC.state.ui.wantPlan = planBy(el.dataset.plan).price ? el.dataset.plan : null;
@@ -103,20 +103,19 @@
     const item = (z) => {
       const ok = model.sizeAllowed(z.id);
       return `<button type="button" role="menuitemradio" aria-checked="${z.id === now.id}" data-act="set" data-path="ui.size" data-value="${z.id}"${ok ? "" : " disabled"}>
-        <span class="stack tight grow"><span class="row between"><span class="row tight size-name">${z.name}${z.id === now.id ? ui.icon("check", 14) : ""}</span><span class="tiny quiet nowrap">${ok ? ui.cap(model.costWords(z.quarters)) : "On paid plans"}</span></span>
-          <span class="small">${esc(z.hint)}</span><span class="tiny quiet">${esc(z.model)}</span></span></button>`;
+        <span class="stack tight grow"><span class="row between"><span class="row tight size-name">${z.name}${z.id === now.id ? ui.icon("check", 14) : ""}</span><span class="tiny quiet nowrap">${ok ? ui.cap(model.costWords(z.units)) : "On paid plans"}</span></span>
+          <span class="normal">${esc(z.hint)}</span><span class="tiny quiet">${esc(z.model)}</span></span></button>`;
     };
     return `<div class="menu-wrap size-pick"><button type="button" class="btn ghost sm" data-act="menu" data-id="${id}" aria-haspopup="menu" aria-expanded="${open}" aria-label="Size: ${now.name}. ${esc(now.hint)}"><span>${now.name}</span>${ui.icon("down", 14)}</button>
       ${open ? `<div class="menu-pop left size-menu" role="menu" aria-label="Size">${SIZES.map(item).join("")}${model.paid() ? "" : `<hr><button type="button" role="menuitem" data-go="pricing">${ui.icon("arrow")}<span>See plans</span></button>`}</div>` : ""}</div>`;
   });
 
-  VC.part("outOfCalls", (s) => {
-    const plan = model.planOf();
+  VC.part("outOfCredits", (s) => {
     const now = model.sizeNow();
-    if (model.canAfford(now.quarters)) return "";
-    const smaller = SIZES.filter((z) => model.sizeAllowed(z.id) && z.quarters < now.quarters && model.canAfford(z.quarters)).map((z) => z.name);
-    const title = smaller.length ? `Not enough calls left for ${now.name}` : `You have used your ${count(plan.calls)} ${plan.price ? "" : "free "}calls this month`;
-    const more = smaller.length ? `${ui.list(smaller)} still ${smaller.length === 1 ? "works" : "work"}. Your calls come back on ${model.renewsOn()}.` : `They come back on ${model.renewsOn()}. Everything you made stays open and shareable, and editing text is still free.`;
+    if (model.canAfford(now.units)) return "";
+    const smaller = SIZES.filter((z) => model.sizeAllowed(z.id) && z.units < now.units && model.canAfford(z.units)).map((z) => z.name);
+    const title = model.creditsLeft() > 0 ? `Not enough credits left for ${now.name}` : `You have no credits left`;
+    const more = smaller.length ? `${ui.list(smaller)} still ${smaller.length === 1 ? "works" : "work"}. Your credits renew on ${model.renewsOn()}.` : `They come back on ${model.renewsOn()}. Everything you made stays open and shareable, and editing text is still free.`;
     return `<div class="out-of-calls" role="status"><div class="stack tight grow"><strong>${esc(title)}</strong><span class="small quiet">${esc(more)}</span></div>${ui.btn("See plans", null, { go: "pricing", size: "sm" })}</div>`;
   });
 
@@ -127,22 +126,22 @@
       const { plan: sub } = s.me;
       const plan = model.planOf();
       const next = sub.next && planBy(sub.next);
-      const left = model.callsLeft();
+      const left = model.creditsLeft();
       const on = model.renewsOn();
-      const low = left <= plan.calls / 10;
+      const low = left <= plan.credits / 10;
       const notices = [
         sub.payFailed && plan.price ? notice("fail", "Payment failed", `Your last payment of ${price(plan)} didn't go through. Your plan stays as it is while we try again over the next few days.`, ui.btn("Update card", null, { go: "portal", size: "sm" })) : "",
-        next ? notice("wait", "Changing", next.price ? `You move to ${called(next)} on ${on}. Until then nothing changes.` : `Your plan ends on ${on}. After that you're on Free, with ${count(planBy("free").calls)} calls a month.`, ui.btn("Keep my plan", "plan-keep", { size: "sm" })) : "",
+        next ? notice("wait", "Scheduled change", next.price ? `Changing to ${called(next)} on ${on}. Until then nothing changes.` : `Your plan ends on ${on}. After that you're on Free, with ${count(planBy("free").credits)} credits a month.`, ui.btn("Keep my plan", "plan-keep", { size: "sm" })) : "",
       ].join("");
       return `<div class="page narrow billing"><h1>Plan and billing</h1>
         <section class="card stack plan-now" aria-label="Your plan">
           <div class="stack tight"><span class="quiet">${esc(plan.name)}</span>
-            <p class="row base"><span class="huge">${count(left)}</span><span class="quiet">${left === 1 ? "call" : "calls"} left of ${count(plan.calls)}</span></p></div>
-          ${ui.meter(left, plan.calls, low ? "warn" : "", "Calls left", `${left} of ${plan.calls}`)}
-          ${next && !next.price ? "" : `<p class="small quiet">Back to ${count(plan.calls)} on ${on}.</p>`}
+            <p class="row base"><span class="huge">${count(left)}</span><span class="quiet">credits left</span></p></div>
+          ${ui.meter(left, plan.credits, low ? "warn" : "", "Credits left", `${left} of ${plan.credits}`)}
+          ${next && !next.price ? "" : `<p class="small quiet">Next renewal: ${count(plan.credits)} credits on ${on}.</p>`}
           ${notices}
         </section>
-        <div class="row wrap">${ui.btn("Change plan", null, { go: "pricing", icon: "card" })}</div>
+        <div class="row wrap">${ui.btn("Change plan", null, { go: "pricing", icon: "card" })}${ui.btn("Add credits", null, { go: "checkout?for=credits", icon: "plus" })}</div>
         ${sub.receipts.length ? `<section class="stack" aria-label="Receipts"><div class="row between"><h2>Receipts</h2>${plan.price ? ui.btn("Card and receipts", null, { go: "portal", size: "sm", icon: "card" }) : ""}</div>
           ${receipts(sub)}</section>` : ""}
         ${plan.price && sub.next !== "free" ? `<div class="row wrap">${ui.btn("Cancel plan", "open-dialog", { kind: "ghost", data: { name: "cancel-plan" } })}</div>` : ""}
@@ -154,7 +153,7 @@
     render: (s) => {
       const live = published(s);
       const facts = [
-        `You keep ${called(model.planOf())} until ${model.renewsOn()}. After that you're on Free, with ${count(planBy("free").calls)} calls a month.`,
+        `You keep ${called(model.planOf())} until ${model.renewsOn()}. After that you're on Free, with ${count(planBy("free").credits)} credits a month.`,
         "Your projects, designs, stories and versions all stay.",
         live.length ? `${ui.list(live.map((p) => p.name))} ${live.length === 1 ? "keeps" : "keep"} running until ${pausesOn()}, with reminders before. Then ${live.length === 1 ? "it is" : "they are"} paused, not deleted.` : "",
       ].filter(Boolean);
@@ -345,7 +344,7 @@
         <section class="stack" aria-label="Your work"><h2>Your work</h2>
           <ul class="card flush list">
             ${setting("Download a copy", "The design and stories of every project you own.", ui.btn("Download", "copy-download", { size: "sm", icon: "download", label: "Download a copy" }))}
-            ${setting("Who has opened your records", reads ? "Each time, with who, when and why." : "Nobody at slop.tech has.", `<a class="small" href="#privacy" data-go="privacy">What we keep</a>`)}
+            ${setting("Who has opened your records", reads ? "Each time, with who, when and why." : "Nobody at slop.tech has.", `<a class="normal" href="#privacy" data-go="privacy">What we keep</a>`)}
           </ul>${reads}</section>
         <div class="row wrap">${ui.btn("Sign out", "sign-out", { icon: "signout" })}${ui.btn("Delete account", "open-dialog", { kind: "ghost danger", data: { name: "delete-account" } })}</div>
       </div>`;
@@ -402,8 +401,8 @@
 
   /* Help. */
   const ANSWERS = [
-    ["call", "What is a call?", () => "Each message you send to change your design uses one call at Medium size. Large uses three, and Small and Tiny use less, so your calls go further. Editing text, deleting, Undo, sharing and publishing never use calls, and neither does a message that fails."],
-    ["out", "What happens when my calls run out?", () => `Sending stops until they come back on ${model.renewsOn()}. Everything you made stays open, shareable and downloadable, and published apps keep running. Unused calls don't carry over to the next month.`],
+    ["call", "What is a credit?", () => "$1 is one credit of face value. Paid subscriptions, proration and top-ups include 1.5 credits per dollar. Generation uses actual Surplus buyer cost × 2.5, including failed and stopped attempts. Compute uses provider cost × 1.80 on every operating system. External GitHub Actions and generation with your own key have no Slop charge. This prototype shows illustrative usage receipts."],
+    ["out", "What happens when my credits run out?", () => `Paid work stops until credits renew on ${model.renewsOn()}. Everything you made stays open, shareable and downloadable, and existing artifacts remain available. Purchased credits carry over.`],
     ["change", "How do I change one part of my design?", () => "On Design, switch to Comment, click the part and say what you want. Your comments wait in the chat until you press Send. To fix a word or remove something, choose Edit text or Delete: both are instant and free."],
     ["story", "What is a story?", () => "A story is one thing a person does in your app, written as steps. Change a story and the design follows. Delete something from the design and the step that needed it goes too."],
     ["undo", "Can I get back something I changed?", () => "Yes. Undo at the top of a project takes back the last change, to the design and its stories together. Version history, in the project's menu, lists every change and can bring any of them back."],
@@ -443,13 +442,14 @@
       <p class="tiny quiet pay-note">This page stands in for Stripe's. Nothing is charged in the prototype.</p></div></main>`;
   const nothing = (title, text, action) => `<div class="card stack"><h1>${esc(title)}</h1><p class="quiet">${esc(text)}</p><div class="row">${action}</div></div>`;
   const order = (s, r) => {
+    if (r.params.for === "credits") return { kind: "credits", back: "billing", name: "30 credits", cents: 2000, per: "one time", what: "30 credits for $20, including the 50% purchase bonus. Added to your existing balance.", after: "Purchased credits carry over. Your plan and renewal date stay the same.", data: { for: "credits" } };
     if (r.params.for === "domain") {
       const p = VC.project();
       const hit = model.searchDomains(r.params.name || "").find((x) => x.name === r.params.name && x.free);
       return p && hit ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "a year", what: `A domain for ${p.name}. It is yours, and you can move it to another company at any time.`, after: `Renews at cost price on this day each year. We remind you 30 days and 7 days before, and you can switch renewal off.`, data: { for: "domain", name: hit.name } } : null;
     }
     const plan = planBy(r.params.plan);
-    return plan && plan.price ? { kind: "plan", back: s.ui.back || "billing", plan, name: plan.name, cents: plan.price * 100, per: "a month", what: `${count(plan.calls)} calls each month, all four sizes, app builds, publishing and your own domain.`, after: `Next payment on ${inAMonth()}, then each month until you cancel. Cancelling takes two clicks in Plan and billing.`, data: { for: "plan", plan: plan.id } } : null;
+    return plan && plan.price ? { kind: "plan", back: s.ui.back || "billing", plan, name: plan.name, cents: plan.price * 100, per: "a month", what: `${count(plan.credits)} credits each month, Normal and High, app builds, publishing and your own domain.`, after: `Next payment on ${inAMonth()}, then each month until you cancel. Cancelling takes two clicks in Plan and billing.`, data: { for: "plan", plan: plan.id } } : null;
   };
   VC.screen("checkout", {
     shell: "bare", title: "Payment",
@@ -479,13 +479,16 @@
     if (!o) return;
     if (a.decline) { Object.assign(a, { decline: false, declined: true }); return; }
     a.declined = false;
-    if (o.kind === "domain") {
+    if (o.kind === "credits") {
+      model.topUp();
+      VC.toast("Added 30 credits");
+    } else if (o.kind === "domain") {
       model.buyDomain(VC.project().id, o.name);
       VC.toast(`${o.name} is yours. Setting it up now`);
     } else {
       model.choosePlan(o.plan.id);
-      if (!model.sizeAllowed(s.ui.size)) s.ui.size = "medium";
-      VC.toast(`You're on ${called(o.plan)}, with ${count(o.plan.calls)} calls`);
+      if (!model.sizeAllowed(s.ui.size)) s.ui.size = "normal";
+      VC.toast(`You're on ${called(o.plan)}, with ${model.creditsLeft()} credits`);
     }
     VC.go(o.back);
   });
@@ -503,14 +506,14 @@
       const move = to && to.price && to.id !== plan.id && to.id !== sub.next ? to : null;
       const up = move && move.price > plan.price;
       const moving = move ? `<section class="card stack" aria-label="Change plan"><h2>Move to ${esc(called(move))}?</h2>
-          <p>${up ? `It starts today: ${count(move.calls)} calls now, and ${ui.usd(move.price * 100)} charged to your ${esc(sub.card)} today.` : `It starts on ${on}, when the month you paid for ends. Until then you keep ${called(plan)} and its calls. From then it is ${ui.usd(move.price * 100)} and ${count(move.calls)} calls a month.`}</p>
+          <p>${up ? `It starts today: ${model.creditWords(model.planQuote(move.id).units)} added, and ${ui.usd(model.planQuote(move.id).cents)} charged to your ${esc(sub.card)} for the rest of this billing period. Your remaining credits stay available.` : `It starts on ${on}, when the month you paid for ends. Until then you keep ${called(plan)} and its credits. From then it is ${ui.usd(move.price * 100)} and ${count(move.credits)} credits a month.`}</p>
           <div class="row end">${ui.btn("Not now", null, { go: "portal", kind: "ghost" })}${ui.btn(`Move to ${price(move)}`, "portal-move", { kind: "primary", data: { plan: move.id } })}</div></section>`
         : "";
       const others = PLANS.filter((p) => p.price && p.id !== plan.id);
       return payPage("billing", "Back to slop.tech", `<h1>Card and receipts</h1>${moving}
         <section class="stack" aria-label="Plan"><h2>Plan</h2><ul class="card flush list">
           <li><span class="stack tight grow"><span>${esc(plan.name)}</span><span class="small quiet">${next ? (next.price ? `Moves to ${called(next)} on ${on}` : `Ends on ${on}`) : `Next payment ${ui.usd(plan.price * 100)} on ${on}`}</span></span>${mark("check", "Your plan")}</li>
-          ${move ? "" : others.map((p) => `<li><span class="stack tight grow"><span>${esc(p.name)}</span><span class="small quiet">${count(p.calls)} calls a month</span></span>${p.id === sub.next ? `<span class="small quiet nowrap">Starts ${on}</span>` : ui.btn(`Move to ${price(p)}`, null, { go: `portal?plan=${p.id}`, size: "sm" })}</li>`).join("")}
+          ${move ? "" : others.map((p) => `<li><span class="stack tight grow"><span>${esc(p.name)}</span><span class="small quiet">${count(p.credits)} credits a month</span></span>${p.id === sub.next ? `<span class="small quiet nowrap">Starts ${on}</span>` : ui.btn(`Move to ${price(p)}`, null, { go: `portal?plan=${p.id}`, size: "sm" })}</li>`).join("")}
         </ul></section>
         <section class="stack" aria-label="Card"><h2>Card</h2><ul class="card flush list">
           <li><span class="stack tight grow"><span>${esc(sub.card)}</span>${sub.payFailed ? `<span class="small tone-fail">The last payment didn't go through.</span>` : ""}</span>${ui.btn("Use another card", "portal-card", { size: "sm" })}</li>
@@ -524,7 +527,7 @@
     const to = planBy(el.dataset.plan);
     const up = to.price > model.planOf().price;
     model.choosePlan(to.id);
-    if (up) VC.toast(`You're on ${called(to)}, with ${count(to.calls)} calls`);
+    if (up) VC.toast(`You're on ${called(to)}, with ${model.creditsLeft()} credits left`);
     else VC.toast(`You move to ${called(to)} on ${model.renewsOn()}`, { act: "plan-keep", label: "Keep my plan" });
     VC.go("billing");
   });
@@ -536,7 +539,7 @@
 
   VC.afterRender(() => { drawn = 0; });
 
-  VC.demo("no-calls", () => "Use up all my calls", (s) => s.signedIn && model.callsLeft() > 0, (s) => { s.me.plan.quarters = 0; VC.toast("No calls left"); });
+  VC.demo("no-calls", () => "Use up all my credits", (s) => s.signedIn && model.creditsLeft() > 0, (s) => { s.me.plan.units = 0; VC.toast("No credits left"); });
   VC.demo("pay-decline", () => "The next payment is declined", (s, at) => at === "checkout" && !view().decline, () => { view().decline = true; VC.toast("The next payment will be declined"); });
   VC.demo("pay-fail", (s) => (s.me.plan.payFailed ? "The monthly payment goes through" : "The monthly payment fails"), (s, at) => s.signedIn && model.paid() && (at === "billing" || at === "portal"), (s) => { s.me.plan.payFailed = !s.me.plan.payFailed; });
 })();

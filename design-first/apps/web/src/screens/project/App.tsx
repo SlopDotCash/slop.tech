@@ -6,7 +6,7 @@ import type { Account } from "../../../gen/billing.effect.vibe"
 import { costOf, type Work } from "../../../gen/billing__prices.ts"
 import { type Build, type Builds, canStop, type Rule, running } from "../../../gen/builds.ts"
 import { behind, canPublish, canRepublish, canRestoreRelease } from "../../../gen/hosting.ts"
-import { answersAt, bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
+import { answersAt, bringsBackATakedown, buildDetailOn, creditsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
 import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, restoreRelease, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -37,7 +37,7 @@ const refusalSaid: Readonly<Record<Exclude<Refusal, "Free">, string>> = {
 
 const primarySaid: Readonly<Record<Exclude<Primary, "NoAction">, string>> = { CreateTheApp: "Create app", BuildingIt: "Building…", UpdateTheApp: "Update app", PublishIt: "Publish", OpenTheApp: "Open app" }
 
-const costSaid = (work: Work) => `${work === "CreateApp" ? "Create app" : "Update app"} · ${usesSaid(costOf(work, "Large"))}`
+const costSaid = (work: Work) => `${work === "CreateApp" ? "Create app" : "Update app"} · ${usesSaid(costOf(work, "High"))}`
 
 const minutesSaid = (minutes: number) => (minutes === 1 ? "about a minute" : `about ${minutes} minutes`)
 
@@ -59,7 +59,7 @@ function SeePlans({ size }: { readonly size: "sm" | "lg" }) {
 function Short({ work, account }: { readonly work: Work; readonly account: Account }) {
   return (
     <p className="text-sm text-muted-foreground">
-      {`Needs ${usesSaid(costOf(work, "Large"))}. You have ${leftSaid(callsLeft(account))}. `}
+      {`Needs ${usesSaid(costOf(work, "High"))}. You have ${leftSaid(creditsLeft(account))}. `}
       <Link to={to.place("pricing")}>See plans</Link>
     </p>
   )
@@ -105,7 +105,7 @@ export function BuildNotice({ place, view, onApp, onOpen }: { readonly place: Pl
   const created = view.build.builds.current.kind === "Create"
   return (
     <Alert variant="destructive" role="alert" className="m-2 flex items-center gap-2">
-      <span className="grow">{`The app could not be ${created ? "created" : "updated"}. No calls were used.`}</span>
+      <span className="grow">{`The app could not be ${created ? "created" : "updated"}. Actual usage is charged.`}</span>
       <Button size="sm" variant="outline" onClick={() => onOpen(created ? "create" : "update")}>Try again</Button>
       {dismiss}
     </Alert>
@@ -173,7 +173,7 @@ function Failure({ place, build, built, canEdit, onRetry }: { readonly place: Pl
       <Stages build={build} />
       <div className="flex flex-col gap-1">
         <h2 className="text-lg font-semibold tracking-tight">Something went wrong.</h2>
-        <p className="text-sm text-muted-foreground">{`No calls were used${built ? ", and your preview and published app are as they were" : ""}. Our team has been told.`}</p>
+        <p className="text-sm text-muted-foreground">{`Actual usage is charged${built ? ", and your preview and published app are as they were" : ""}. Our team has been told.`}</p>
       </div>
       {canEdit ? (
         <div className="flex gap-2">
@@ -186,7 +186,7 @@ function Failure({ place, build, built, canEdit, onRetry }: { readonly place: Pl
 }
 
 const refusedSaid: Readonly<Record<string, string>> = {
-  OutOfCalls: "The build did not start: there are not enough calls left.",
+  OutOfCalls: "The build did not start: there are not enough credits left.",
   NotOnPlan: "The build did not start: app builds come with the paid plans.",
   Closed: "The build did not start: this account is closed.",
 }
@@ -621,7 +621,7 @@ function StopBuild({ place, onClose }: { readonly place: Place; readonly onClose
   const [busy, setBusy] = useState(false)
   const stop = async () => {
     setBusy(true)
-    const ok = await done(place, stopBuild(place.org, place.project), "Stopped. No calls were used.")
+    const ok = await done(place, stopBuild(place.org, place.project), "Stopped. Actual usage is charged.")
     setBusy(false)
     if (ok) onClose()
   }
@@ -629,7 +629,7 @@ function StopBuild({ place, onClose }: { readonly place: Place; readonly onClose
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent>
         <DialogTitle>Stop building?</DialogTitle>
-        <p>No calls are used and nothing changes. You can start again whenever you like.</p>
+        <p>Actual usage is charged and the last working app stays unchanged. You can start again whenever you like.</p>
         <div className="flex justify-end gap-2">
           <DialogClose asChild><Button type="button" variant="ghost">Keep going</Button></DialogClose>
           <Button variant="destructive" loading={busy} disabled={busy} onClick={() => void stop()}>Stop</Button>

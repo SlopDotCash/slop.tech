@@ -16,7 +16,7 @@
       storyList(state, project, { readOnly })    workspace-stories.js  also drawn by #shared/design
       buildNotice(state, project)                workspace-app.js      drawn by the workspace above every canvas
       sizePicker(state, { id })                  account.js            drawn by the composer and by Stories
-      outOfCalls(state)                          account.js            drawn by the composer
+      outOfCredits(state)                          account.js            drawn by the composer
       planCards(state, { current })              account.js            drawn by #pricing and #billing
       staffReads(state)                          staff.js              drawn by #settings
   Routes: #name/segment/segment?key=value. VC.route() is { name, seg, segs, params, hash }. VC.go("project/app/domain").
@@ -129,7 +129,7 @@ const VC = (() => {
       a.download = name;
       a.click();
     },
-    calls: (n) => ui.plural(n, "call"),
+    credits: (n) => `${n.toLocaleString("en-US", { maximumFractionDigits: 7 })} ${n === 1 ? "credit" : "credits"}`,
     list: (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`),
     ago: (minutes) => (minutes < 1 ? "just now" : minutes < 60 ? `${ui.plural(Math.round(minutes), "minute")} ago` : minutes < 1440 ? `${ui.plural(Math.round(minutes / 60), "hour")} ago` : `${ui.plural(Math.round(minutes / 1440), "day")} ago`),
     dur: (seconds) => (seconds < 60 ? `${Math.round(seconds)}s` : `${Math.floor(seconds / 60)}m ${String(Math.round(seconds % 60)).padStart(2, "0")}s`),
@@ -182,12 +182,12 @@ const VC = (() => {
   const ICON_OF = { design: "design", stories: "story", app: "app" };
   const tab = () => { const r = route(); return r.name === "project" && panes[r.seg] && r.seg !== "chat" ? r.seg : "design"; };
 
-  /* The slim top bar of every signed-in page: the logo to Projects, the calls left, the account menu. */
+  /* The slim top bar of every signed-in page: the logo to Projects, the credits left, the account menu. */
   const reconnecting = () => (state.ui.offline ? `<span class="row tight small tone-warn nowrap" role="status">${ui.dot("wait", "Reconnecting")}<span>Reconnecting</span></span>` : "");
-  const callsLeft = () => {
-    const n = model().callsLeft();
-    const held = model().callsHeld();
-    return `<a class="calls" href="#billing" data-go="billing"${held ? ` title="${esc(`${ui.calls(held)} set aside for what is running now`)}"` : ""}><span class="num" data-tick="calls">${n.toLocaleString("en-US")}</span> ${n === 1 ? "call" : "calls"} left</a>`;
+  const creditsLeft = () => {
+    const n = model().creditsLeft();
+    const held = model().creditsHeld();
+    return `<a class="calls" href="#billing" data-go="billing"${held ? ` title="${esc(`${ui.credits(held)} set aside for what is running now`)}"` : ""}><span class="num" data-tick="calls">${n.toLocaleString("en-US")}</span> ${n === 1 ? "credit" : "credits"} left</a>`;
   };
   const accountMenu = () => {
     const me = state.me;
@@ -212,7 +212,7 @@ const VC = (() => {
     });
   };
   const brand = (go, label) => `<a class="brand" href="#${go}" data-go="${go}" aria-label="${label}">${ui.icon("cloud", 22)}<span class="wordmark">slop.tech</span></a>`;
-  const appBar = () => `<header class="topbar">${brand("projects", "slop.tech, your projects")}<div class="row right topbar-right">${reconnecting()}${callsLeft()}${accountMenu()}</div></header>`;
+  const appBar = () => `<header class="topbar">${brand("projects", "slop.tech, your projects")}<div class="row right topbar-right">${reconnecting()}${creditsLeft()}${accountMenu()}</div></header>`;
 
   /* Inside a project: back, the project's name and menu, Undo and Redo, the three tabs, who is here, Share and the one primary button. */
   const PRIMARY = { create: "app-create", update: "app-update", publish: "app-publish", open: "app-open" };
@@ -239,17 +239,17 @@ const VC = (() => {
       ],
     });
     const step = (act, r, word) => `<button type="button" class="btn ghost icon" data-act="${act}" aria-label="${word}" title="${esc(r ? `${word}: ${m.revText(r)}` : word)}"${r ? "" : " disabled"}>${ui.icon(act)}</button>`;
-    const short = st.calls && !m.canAfford(st.calls * 4);
+    const short = st.credits && !m.canAfford(st.credits * 2000000);
     const primary = !made || here === "app" ? ""
       : st.locked ? ui.btn("See plans", null, { go: "pricing", size: "sm", title: "Creating the app comes with the paid plans" })
       : st.key === "building" ? ui.btn(st.label, null, { go: "project/app", size: "sm", kind: "primary" })
-      : ui.btn(st.label, PRIMARY[st.key], { size: "sm", kind: short ? "" : "primary", dot: st.dot, title: st.calls ? `${st.label} · ${ui.calls(st.calls)}` : "" });
+      : ui.btn(st.label, PRIMARY[st.key], { size: "sm", kind: short ? "" : "primary", dot: st.dot, title: st.credits ? `${st.label} · ${ui.credits(st.credits)}` : "" });
     return `<header class="topbar pbar"><h1 class="sr">${esc(p.name)}</h1>
       <div class="pbar-left"><a class="btn ghost icon" href="#projects" data-go="projects" aria-label="Back to Projects">${ui.icon("back")}</a>${name}<span class="row tight">${step("undo", undo, "Undo")}${step("redo", redo, "Redo")}</span></div>
       <nav class="pbar-tabs" aria-label="Project">${TABS.map(([id, label]) => `<a href="#project/${id}" data-act="open-tab" data-tab="${id}"${lit === id ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>
       <div class="pbar-end">
         <div class="pbar-right"><span class="presence" aria-label="Here now">${p.present.filter((id) => id !== state.meId).slice(0, 3).map((id) => ui.avatar(m.person(id).name)).join("")}</span>${made ? ui.btn("Share", null, { go: `project/${lit}?dialog=share`, size: "sm" }) : ""}${primary}</div>
-        <div class="pbar-meta">${reconnecting()}${callsLeft()}${accountMenu()}</div>
+        <div class="pbar-meta">${reconnecting()}${creditsLeft()}${accountMenu()}</div>
       </div>
     </header>`;
   };

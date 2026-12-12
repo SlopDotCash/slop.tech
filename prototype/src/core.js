@@ -272,6 +272,8 @@ const VC = (() => {
       : `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONS[name] || ICONS.box}"/></svg>`),
     usd: (cents, digits = 2) => `${cents < 0 ? "−" : ""}$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`,
     money: (cents, opts = {}) => `<span class="money">${ui.usd(cents, opts.precise ? 4 : 2)}</span>`,
+    credits: (cents, digits = 2) => `${cents < 0 ? "−" : ""}${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })} credits`,
+    purchasedCredits: (cents) => Math.floor(cents * 1.5),
     dollars: (cents) => `$${Math.round(cents / 100).toLocaleString("en-US")}`,
     cents: (cents) => (cents > 0 && cents < 1 ? "<$0.01" : ui.usd(cents)),
     plural: (n, word) => `${n} ${word}${n === 1 ? "" : /(x|s|ch)$/.test(word) ? "es" : "s"}`,
@@ -458,7 +460,7 @@ const VC = (() => {
     const why = ratio >= 1 ? pausedWord(b) : VC.pausedAs(state, { id: null, spentCents: 0 });
     return {
       when: empty ? unfundedLine() : b.trial ? `Trial, ${b.trial.daysLeft}d left` : `${b.month} usage`,
-      label: empty ? `${ui.usd(b.spentCents)} spent. ${unfundedLine()}` : `${ui.usd(b.spentCents)} of ${ui.dollars(cap)} ${b.trial && !b.card ? `trial used, ${b.trial.daysLeft} days left` : `spent in ${b.month}`}${paused ? `, ${why}` : ""}`,
+      label: empty ? `${ui.credits(b.spentCents)} spent. ${unfundedLine()}` : `${ui.credits(b.spentCents)} of ${ui.credits(cap)} ${b.trial && !b.card ? `trial used, ${b.trial.daysLeft} days left` : `spent in ${b.month}`}${paused ? `, ${why}` : ""}`,
       bar: empty ? "" : ui.meter(b.spentCents, cap, paused ? "fail" : ratio >= 0.8 ? "warn" : "", b.trial && !b.card ? "Trial credit used" : "Spend against the cap"),
       paused,
       icon: b.stop ? `<span class="tone-fail" role="img" aria-label="${stopsIn(b)}" title="${stopsIn(b)}">${ui.icon("stop", 14)}</span>`
@@ -499,7 +501,7 @@ const VC = (() => {
       </div>
       ${name === "usage" || !may("usage") ? "" : `<button type="button" class="card pick rail-meter" data-go="usage" aria-label="${m.label}">
         <span class="row between small"><span class="quiet">${esc(m.when)}</span>${m.icon}</span>
-        <span class="big" data-tick="spend">${ui.money(state.billing.spentCents)}</span>
+        <span class="big" data-tick="spend">${ui.credits(state.billing.spentCents)}</span>
         ${m.bar}
       </button>`}
       <nav class="nav rail-foot" aria-label="Your account">${accountItems().map((x) => (x.go ? `<a href="#${x.go}" data-go="${x.go}">${esc(x.label)}</a>` : `<button type="button" data-act="${x.act}">${esc(x.label)}</button>`)).join("")}</nav>
@@ -514,7 +516,7 @@ const VC = (() => {
   const meterAmount = () => {
     const m = spend();
     const b = state.billing;
-    return `<a class="topbar-meter" href="#usage" data-go="usage" aria-label="${m.label}">${m.icon}<span data-tick="spend">${ui.money(b.spentCents)}</span></a>`;
+    return `<a class="topbar-meter" href="#usage" data-go="usage" aria-label="${m.label}">${m.icon}<span data-tick="spend">${ui.credits(b.spentCents)}</span></a>`;
   };
   const avatarMenu = () => `<div class="avatar-menu">${ui.menu("account", { kind: "plain avatar-btn", button: ui.avatar(state.me.name), label: `${state.me.name}, your account`, items: accountItems() })}</div>`;
   const railButton = `<button type="button" class="btn ghost icon rail-btn" data-act="toggle-rail" aria-label="Menu">${ui.icon("menu")}</button>`;
@@ -891,7 +893,7 @@ const VC = (() => {
     if (paused && (i.kind === "question" || i.kind === "retry")) return `${VC.raiseAction(s, s.projects.find((p) => p.id === i.project), { size: "sm" })}${ui.btn("Open thread", "inbox-answer", { kind: "ghost", size: "sm", data: { id: i.id } })}`;
     if (i.kind === "question" && left(i)) return `${ui.btn("Continue on my account", "thread-adopt", { size: "sm", data: { project: i.project, id: i.thread } })}${ui.btn("Open thread", "inbox-answer", { kind: "ghost", size: "sm", data: { id: i.id } })}`;
     if (i.kind === "question") return `${optionsOf(s, i).map((o) => ui.btn(o, "answer", { size: "sm", data: { project: i.project, thread: i.thread, text: o } })).join("")}${ui.btn("Open thread", "inbox-answer", { kind: "ghost", size: "sm", data: { id: i.id } })}`;
-    const verb = i.kind === "spend" ? `Raise to ${ui.dollars(i.capCents)}` : "Approve";
+    const verb = i.kind === "spend" ? `Raise to ${ui.credits(i.capCents)}` : "Approve";
     return `${ui.btn(verb, "approve", { size: "sm", icon: VC.risky(i.approve, i.cents) ? "shield" : "", data: { id: i.id } })}${ui.btn("Decline", "refuse", { kind: "ghost", size: "sm", data: { id: i.id } })}`;
   };
   const EXPIRY_MIN = 1440;
@@ -1151,8 +1153,8 @@ const VC = (() => {
   const eligible = (kind) => kind === "trial" || kind === "included";
   const canGenerate = (s) => eligible(generation(s));
   const generationCopy = {
-    trial: "Surplus generation is included in your trial.",
-    included: "Your paid seat includes Surplus generation.",
+    trial: "Surplus generation uses your trial credits.",
+    included: "Surplus generation uses your shared credits.",
     approvalRequired: "Ask an Owner or Billing member to approve your builder seat.",
     subscriptionRequired: "A Builder subscription is required to generate apps.",
     paused: "Generation is paused for this workspace.",
@@ -1195,7 +1197,7 @@ const VC = (() => {
     const { included } = subscription(b);
     const used = Math.min(included, Math.max(0, b.spentCents - credit - (b.term?.alreadyPaid || 0)));
     const past = b.spentCents - credit - used;
-    const rows = [...(past ? [{ cents: -past, what: `${b.month} past ${ui.usd(included)} included`, month: b.month, live: true, minutesAgo: 0 }] : []), ...b.ledger];
+    const rows = [...(past ? [{ cents: -past, what: `${b.month} past ${ui.credits(included)} included`, month: b.month, live: true, minutesAgo: 0 }] : []), ...b.ledger];
     const balance = rows.reduce((n, r) => n + r.cents, 0);
     return { balance, funds: balance + trial - credit + included - used, rows, trialLeft: trial - credit, credit, included, used, past };
   };
@@ -1221,7 +1223,8 @@ const VC = (() => {
     if (p.fraction < 1) return cents;
     const due = Math.floor(p.fraction);
     p.fraction -= due;
-    const whole = Math.min(due, Math.max(0, wallet(state).funds));
+    const room = Math.min(wallet(state).funds, state.billing.capCents - state.billing.spentCents, VC.capOf(p) - p.spentCents);
+    const whole = Math.min(due, Math.max(0, room));
     if (!whole) return cents;
     p.spentCents += whole;
     state.billing.spentCents += whole;

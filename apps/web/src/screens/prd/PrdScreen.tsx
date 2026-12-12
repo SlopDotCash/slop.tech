@@ -11,7 +11,8 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import { ids, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { ModelPicker } from "../../ModelPicker.tsx"
+import { ids, type SurplusTier, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import type { Watch } from "../../frames.vibe"
@@ -182,6 +183,7 @@ interface SectionProps {
   readonly openStory: string | null
   readonly canBuild: boolean
   readonly conversation?: Thread
+  readonly tier: SurplusTier
   readonly editing: boolean
   readonly setEditing: (next: boolean) => void
 }
@@ -207,7 +209,7 @@ function SectionCard(props: SectionProps) {
       const message = `Revise the “${section.title}” section of the PRD to read as follows. Keep the other sections and update affected stories and the design.\n\n${draft.trim()}`
       const answering = conversation.state === "waiting"
       const result = await attempt(where.runtime, callTool(answering ? "chat_answer" : "chat_steer", {
-        org: where.org, project: projectId, thread: conversation.id, expectedPlan: openedPlan, attachments: [],
+        org: where.org, project: projectId, thread: conversation.id, tier: props.tier, expectedPlan: openedPlan, attachments: [],
         ...(answering ? { answer: message } : { note: message, mode: conversation.mode ?? "build" }),
       }))
       setBusy(false)
@@ -315,6 +317,8 @@ export function PrdScreen({ where }: { readonly where: Where }) {
   const threadId = ids.parse("ThreadId", thread) ?? (ids.parse("ProjectId", projectId) ? rootThreadId(projectId) : "main" as ThreadId)
   const chat = useFrame(where.runtime, canBuild && projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing")
   const active = valueOf(chat)?.threads.find((item) => !thread || item.id === thread)
+  const [selection, setSelection] = useState<{ thread: string; tier: SurplusTier }>()
+  const tier = selection?.thread === threadId ? selection.tier : (active && messagesFromThread(active).findLast((msg) => msg.from === "user")?.tier) ?? "Normal"
   const [filter, setFilter] = useState("")
   const linked = valueOf(live)?.sections ?? []
   const document = active?.buildState?.requirements ?? (active && messagesFromThread(active).find((msg) => msg.from === "user")?.text)
@@ -346,7 +350,7 @@ export function PrdScreen({ where }: { readonly where: Where }) {
     }
     setStarting(true)
     const from = window.location.href
-    const failure = await approvePlan(where.runtime, { org: where.org, project: projectId, thread: active.id, expectedPlan: active.buildState?.requirements })
+    const failure = await approvePlan(where.runtime, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements })
     setStarting(false)
     if (failure) toast({ title: failure, variant: "danger" })
     else if (from === window.location.href) navigate(designUrl)
@@ -379,6 +383,7 @@ export function PrdScreen({ where }: { readonly where: Where }) {
           <h2 className="text-3xl font-bold tracking-tight">Product requirements</h2>
           <div className="flex flex-wrap items-center gap-2">
             {!openStory && canBuild ? <Button asChild variant="outline" size="sm"><Link to={chatUrl} kept={focused ? { prompt: `Update “${focused.title}” in the plan and prototype. ` } : undefined}>Ask for a change</Link></Button> : null}
+            {ready ? <ModelPicker runtime={where.runtime} tier={tier} side="bottom" disabled={starting || !!editing} onChange={(tier) => setSelection({ thread: threadId, tier })} /> : null}
             {ready ? <Button size="sm" disabled={starting || !!editing} onClick={() => void build()}>Approve plan & build</Button>
               : !openStory ? <Button asChild size="sm"><Link to={designUrl}>View design</Link></Button> : null}
           </div>
@@ -397,6 +402,7 @@ export function PrdScreen({ where }: { readonly where: Where }) {
               setEditing={(next) => setEditing(next ? section : undefined)}
               canBuild={canBuild && !removed && (!editing || editing?.id === section.id) && !starting && conversation?.state !== "done" && conversation?.state !== "working"}
               conversation={conversation}
+              tier={tier}
             />
           )
         })}

@@ -44,7 +44,7 @@ const firstLinked = (shown: Shown) => shown.view.doc.stories.flatMap((s) => s.st
 
 export function StoriesPane({ place, shown, talk, account, canEdit, builds }: StoriesProps) {
   const { state, send, can } = useMachine(place.runtime)
-  const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Medium")
+  const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Normal")
   const offer = account === undefined ? undefined : offerOf(account, size)
   const why = offer === undefined || account === undefined ? undefined : offerSaid(offer, account, size)
   const cost: Cost = { size, said: usesSaid(weightOf(size)), sendable: offer === "SendIt" && talk !== undefined && (state?.asking ?? "NotAsking") === "NotAsking", why }

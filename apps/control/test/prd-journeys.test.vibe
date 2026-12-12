@@ -3,26 +3,27 @@ import { assert, it } from "@effect/vitest"
 import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, signStripePayload, trialLength, type Registrar, type Wallet } from "@vc/billing"
 import { buildsWithSource, NativeJob, nativeArtifact } from "@vc/builds"
 import { archivePath, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
-import { checksRunKey, leasedChecks } from "@vc/checks"
+import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
-import { checkCustomHostname, ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
+import { checkCustomHostname, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
 import { identity } from "@vc/identity"
-import { hmacSha256Hex, projects } from "@vc/projects"
+import { hmacSha256Hex, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { review } from "@vc/review"
 import { swarmWithAdmission } from "@vc/swarm"
-import { BuildOwnerSchema, ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
-import type { CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, Signal } from "@vc/kit"
+import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
+import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
+import { initial as initialIdentity } from "../gen/identity.effect.vibe"
 import { areas as defaultAreas } from "../src/areas.vibe"
 import { d1ReviewLinks } from "../src/credentials.auth.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
 import { ensureAuthSchema, makeAuth } from "../src/auth.vibe"
 import { membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
 import { attachmentReader, stageAttachments } from "../src/attachments.vibe"
-import { nativeBuilds, publicDownload, signingVault } from "../src/native.vibe"
+import { nativeAuthority, nativeBuilds, publicDownload, signingVault } from "../src/native.vibe"
 import { sandboxRegistrar } from "../src/registration.vibe"
 import { d1ListsStore, projectListHosts } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
@@ -33,14 +34,16 @@ import { memoryPermitStore } from "../src/git.vibe"
 import { dispatchLocalQueue, serveLocal, type Local } from "../src/local.vibe"
 import { firstFrame, type Cells } from "../src/cells.vibe"
 import { generationAdmission, policiesFor, projectAdmission } from "../src/policies.vibe"
-import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
-import { mirrorForChecks } from "../src/source.vibe"
+import { checkedFiles, makeLeasedRevisionWork, packageKey } from "../src/revision-work.vibe"
+import { githubConnectionApi, mirrorForChecks } from "../src/source.vibe"
 import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
 import { customerDomains, tenantPublication } from "../src/revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy } from "../src/revision.policy.vibe"
 import { openEvents, sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
-import { gitWorkspace, githubApp, localFetch, packWorkspace, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
+import { githubActions } from "../src/github-actions.vibe"
+import { encodeManifest } from "../src/revision.platform.ts"
+import { checksInstallation, gitWorkspace, githubApp, localFetch, packWorkspace, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { stubCredentials } from "./stub.vibe"
 
 module node {
@@ -85,16 +88,17 @@ module node {
   }
 
   /** @throws {never} */
-  export function attachmentBucket(url: string) {
+  export function attachmentBucket(url: string, namespace?: string) {
+    const headers = namespace ? { "x-vibestack-namespace": namespace } : undefined
     return {
       put: async (key: string, body: Uint8Array | string | ReadableStream<Uint8Array>, checksum?: { readonly sha256?: string }) => {
         const bytes = body instanceof Uint8Array ? new Uint8Array(body) : new Uint8Array(await new Response(body).arrayBuffer())
         if (checksum?.sha256 && sha256Of(bytes) !== checksum.sha256) return undefined
-        const response = await fetch(`${url}/${key}`, { method: "PUT", body: bytes })
+        const response = await fetch(`${url}/${key}`, { method: "PUT", body: bytes, headers })
         return response.ok ? { size: bytes.byteLength } : undefined
       },
       get: async (key: string) => {
-        const response = await fetch(`${url}/${key}`)
+        const response = await fetch(`${url}/${key}`, { headers })
         if (!response.ok) return undefined
         const bytes = await response.arrayBuffer()
         return { size: bytes.byteLength, arrayBuffer: async () => bytes, text: async () => new TextDecoder().decode(bytes), body: new Response(bytes).body }
@@ -351,12 +355,8 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     reviewLinks,
     staffAudit,
     providerInputs: source ? {
-      secrets: { ...secrets, SNAPSHOT_BINDINGS: try Effect.try(() => snapshotBindings(source.org, source.project)), BOAT_API_KEY: "boat_fixture", GITHUB_APP_ID: "test", GITHUB_APP_PRIVATE_KEY: source.key, GITHUB_INSTALLATIONS: JSON.stringify({
-        [source.org + "/" + source.project + "/tidewater/exit-app"]: "1",
-        [source.org + "/" + source.project + "/tidewater/busy"]: "1",
-        [source.org + "/" + source.project + "/tidewater/another"]: "1",
-      }) },
-      endpoints: { ...endpoints, boat: "https://boat.example/api/v1" },
+      secrets: { ...secrets, SNAPSHOT_BINDINGS: try Effect.try(() => snapshotBindings(source.org, source.project)), BOAT_API_KEY: "boat_fixture", GITHUB_APP_ID: "123", GITHUB_APP_PRIVATE_KEY: source.key, GITHUB_APP_CLIENT_ID: "app-client", GITHUB_APP_CLIENT_SECRET: "app-secret", VC_ORIGIN: "https://slop.tech" },
+      endpoints: { ...endpoints, github: "https://api.github.com", boat: "https://boat.example/api/v1" },
     } : { secrets, endpoints },
     ...(exportStore ? { git: { apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture", permits: memoryPermitStore(), clock, exportDb: exportStore.db } } : {}),
   }
@@ -496,8 +496,21 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     })
   }
 
+  effect function authorizeGitHub(person: PersonId, org: OrgId, project: ProjectId, repo = "tidewater/exit-app") {
+    const headers = { authorization: "Bearer session:" + person }
+    const start = try stack.fetchControl("/api/v1/github/connect", { method: "POST", headers, body: { org, project, repo } })
+    try expectStatus(start, 200, "start GitHub install")
+    const link = try Schema.decodeUnknownEffect(Schema.Struct({ href: Schema.String }))(start.json)
+    const state = new URL(link.href).searchParams.get("state")
+    const callback = "/api/v1/github/callback?state=" + state
+    const setup = try stack.fetchControl(callback + "&installation_id=999", { headers })
+    try expectStatus(setup, 303, "installation callback requires OAuth")
+    const authorized = try stack.fetchControl(callback + "&code=one-use", { headers })
+    return { response: authorized, callback: callback + "&code=one-use", headers }
+  }
+
   const close = () => Effect.ensuring(stack.close(), Effect.sync(() => exportStore?.close()))
-  return { stack: { ...stack, close }, local, processMerge, merges, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, nativePackage, watchCell, watchRows, watchEvents, mcpCall }
+  return { stack: { ...stack, close }, local, authorizeGitHub, processMerge, merges, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, nativePackage, watchCell, watchRows, watchEvents, mcpCall }
 }
 
 const revisionTwinLayer = startTwins(["boat"])
@@ -557,6 +570,114 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
         },
         Effect.sync(() => restore()),
       )
+    }
+  },
+)
+
+it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit without spending Slop credits" — dispatch on main, resume after restart and accept only the requested source and artifact`, () =>
+  effect {
+    provide startTwins(["github", "clock", "cloudflare", "r2"]) {
+      const { endpoints } = try Twins
+      const installation = try Effect.tryPromise(() => checksInstallation(endpoints, checksWorkflow))
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const owner = releaseOwner(org, ids.make("PersonId"))
+      const ref = { kind: "project" as const, org, project }
+      const dispatch = { apiUrl: endpoints.cloudflare, accountId: "00000000000000000000000000000001", token: "cf_twin_token", dispatchNamespace: "actions-tenants" }
+      try Effect.promise(() => ensureDispatchNamespace(dispatch))
+      try Effect.promise(() => sendHttp("POST", endpoints.r2 + "/__control/buckets", { body: { account: dispatch.accountId, name: "checks" } }))
+      const bucket = attachmentBucket(endpoints.r2 + "/checks")
+      const runner = githubActions(dispatch, bucket, () => Effect.succeed({ apiUrl: installation.apiUrl, token: installation.token }))
+      const dir = scratchDir()
+      const deliveries: Array<{ wire: string; message: string }> = []
+      const cells = try inCells([checksForRevision(() => false, runner), hostingWithPublication()], {
+        dir, webhooks: false,
+        afterPump: (_cell, db) => Effect.sync(() => {
+          deliveries.push(...db.rows<{ wire: string; message: string }>(
+            "SELECT json_extract(body, '$.body.wire') AS wire, json_extract(body, '$.body.msg') AS message FROM outbox WHERE kind = 'signal'",
+          ))
+        }),
+      })
+      try ensuring(effect {
+        try cells.at(ref)
+        const connect = (epoch: string) => Effect.sync(() => {
+          const db = openDatabase(dbPathFor(dir, ref))
+          db.run("insert or replace into row(area,kind,id,body) values ('projects','meta',?,?)", project,
+            JSON.stringify({ ...installation.meta, mirrorAuthority: { epoch } }))
+          db.close()
+        })
+        try connect("one")
+        for (const branch of ["main", "thread/one", "thread/two", "thread/three"]) {
+          const sha = branch === "main" ? installation.main : installation.branch
+          const source = { org, project, ref: "refs/heads/" + branch, sha }
+          const id = pushId(source, source.ref, sha)
+          const key = checksRunKey(source.ref, sha)
+          const active = try cells.at(ref)
+          const push = { kind: "outside" as const, type: "repo.pushed", id, body: { ...source, id, thread: branch, via: "edge" } }
+          try active.command(push)
+          try cells.settle()
+          const prior = try Effect.promise(() => installation.runs())
+          const run = prior[0]
+          if (!run) return try Effect.die("Expected an Actions workflow dispatch")
+          try same(run.head_sha, installation.main)
+          const request = run.display_title.slice("Slop checks ".length)
+          const box = { kind: "container" as const, org, project, container: ids.make("ContainerId") }
+          try active.command({ kind: "signal", signal: {
+            id: "attempt-" + id, from: box, to: ref, key,
+            cause: { cell: box, area: "containers", key: "" as InstanceKey, seq: 1 },
+            body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
+              source: { ...source, id }, outcome: { kind: "failed", seconds: [], failedSeconds: 0 },
+            } },
+          } })
+          try cells.crash(ref)
+          const reopened = try cells.at(ref)
+          try reopened.command(push)
+          try cells.advance(15_000)
+          try same((try Effect.promise(() => installation.runs())).length, prior.length)
+          const read = () => effect {
+            const frame = try firstFrame(reopened.watch("checks", key, owner))
+            return try Schema.decodeUnknownEffect(Schema.Struct({
+              external: Schema.Boolean, position: Schema.Int, billed: Schema.Int, result: Schema.String,
+            }))(frame?.state)
+          }
+          try same(try read(), { external: true, position: 0, billed: 0, result: "Running" })
+          const fails = branch === "thread/two"
+          const receipt = { sha, request, branch, seconds: Array.from({ length: fails ? 5 : 10 }, () => 2), ...(fails ? { failedSeconds: 3 } : {}) }
+          const manifest = try Effect.try(() => encodeManifest(branch === "thread/one" ? installation.main : sha,
+            [{ path: "/index.html", content: new TextEncoder().encode("Ship") }]))
+          const archive = try Effect.try(() => installation.archive(receipt, fails ? undefined : manifest))
+          try Effect.tryPromise(() => installation.control("artifact", {
+            run_id: run.id, run_attempt: 1, name: "slop-checks-" + request, files: { "result.bin": { base64: archive } },
+          }))
+          try Effect.tryPromise(() => installation.control("workflow-run", {
+            id: run.id, run_attempt: 1, status: "completed", conclusion: fails ? "failure" : "success",
+          }))
+          if (branch === "thread/three") try connect("two")
+          try cells.advance(15_000)
+          try same(try read(), { external: true, position: branch === "main" ? 10 : fails ? 5 : 0,
+            billed: 0, result: branch === "main" ? "Passed" : "Failed" })
+          const result = try firstFrame(reopened.watch("checks", key, owner))
+          const detail = try Schema.decodeUnknownEffect(Schema.Struct({
+            github: Schema.Struct({ runId: Schema.Int, mainSha: Schema.String, evidence: Schema.optional(Schema.Struct({
+              artifactId: Schema.Int, digest: Schema.String.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/)),
+            })) }),
+          }))(result?.rows?.[0])
+          try same([detail.github.runId, detail.github.mainSha, !!detail.github.evidence],
+            [run.id, installation.main, branch === "main" || fails])
+        }
+        try same(cells.usageReadings(), [])
+        try same(deliveries.filter(({ wire }) => wire === "checksBuildRevision" || wire === "checksStoreCache"), [])
+        const db = openDatabase(dbPathFor(dir, ref))
+        const [candidate] = db.rows<{ readonly body: string }>("select body from row where area = 'hosting' and kind = 'checkedCandidate' and id = ''")
+        db.close()
+        const checked = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+          source: SourceRevisionSchema, artifact: Schema.Struct({ scriptName: Schema.NonEmptyString, etag: Schema.NonEmptyString }),
+        })))(candidate?.body)
+        try same(checked.source.sha, installation.main)
+        try same(try Effect.tryPromise(() => verifyDispatchWorker(dispatch, checked.artifact)), true)
+        const retained = try Effect.tryPromise(() => checkedFiles(bucket, { ...checked.source, ...checked.artifact }))
+        try same(retained, [{ path: "/index.html", base64: "U2hpcA==" }])
+      }, cells.close())
     }
   },
 )
@@ -654,7 +775,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
     const accountId = "00000000000000000000000000000001"
     const dispatch = { apiUrl: endpoints.cloudflare, accountId, namespace, token: "cf_twin_token", dispatchNamespace: "vibecloud-tenants-test" }
     const git = {
-      apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture",
+      apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture", exportDb: db,
       permits: memoryPermitStore(), clock: { now: Effect.sync(() => Date.now() as Instant) },
     }
     const secrets = {
@@ -1257,7 +1378,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             }))
             try same(script.status, 200)
             const quotedMonthlyCents = body.quotes.domain.quotedMonthlyCents
-            try same(quotedMonthlyCents, 12)
+            try same(quotedMonthlyCents, 18)
             const attach = { org, project, hostname: domain, quotedMonthlyCents }
             const bill = () => effect {
               const result = try session.tool("billing_readWallet", { org }, ids.make("IdemKey"))
@@ -1784,7 +1905,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       })
       const statement = () => read({ kind: "org", org }, "billing", "" as InstanceKey, acting)
       const before = try statement()
-      try Schema.decodeUnknownEffect(Schema.Struct({ made: Schema.Literal(true), balance: Schema.Literal(1000), trialCredit: Schema.Literal(500) }))(before?.state)
+      try Schema.decodeUnknownEffect(Schema.Struct({ made: Schema.Literal(true), balance: Schema.Literal(1500), trialCredit: Schema.Literal(500) }))(before?.state)
       const answer = "A seven-day view with available rental times"
       try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "text", text: answer }] } }))
       try cells.at(kept)
@@ -1908,7 +2029,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try send(expired, "chat_startThread", { prompt: "Design the next month", mode: "Plan" })
       try same((try status(expired)).phase, "failed")
       try same(try projectAdmission(workCells)(expired, "infrastructure", person), "ready")
-      try Schema.decodeUnknownEffect(Schema.Struct({ balance: Schema.Literal(1000), trialDays: Schema.Literal(0), trialCredit: Schema.Literal(0), paidFor: Schema.Literal(0) }))((try statement())?.state)
+      try Schema.decodeUnknownEffect(Schema.Struct({ balance: Schema.Literal(1500), trialDays: Schema.Literal(0), trialCredit: Schema.Literal(0), paidFor: Schema.Literal(0) }))((try statement())?.state)
       try same(try calls(), restoredCalls)
     }, cells.close())
   }
@@ -2161,7 +2282,7 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
         try env.stack.advanceClock(ms)
       }
       try advanceDevice(11 * minuteMs)
-      try same(try usage(), [120, 100000, 380])
+      try same(try usage(), [180, 100000, 320])
       try expectStatus(try env.apiTool("builds_inviteTester", `session:${owner}`, { org, project, key: "ios", email: "qa@vibe.test" }), 200, "j6 ios inviteTester")
       try env.apiPasskeyTool("builds_submitForReview", owner, { ...ios, track: "TestFlightExternal" })
 
@@ -2182,15 +2303,15 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       try same(iosRead.state.submission, "Submitted")
       try same(iosRead.state.device, "Ended")
       try same(androidRead.state.submission, "Submitted")
-      try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 120 }), 200, "j6 stop paid work")
+      try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 180 }), 200, "j6 stop paid work")
       try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, { ...iosDevice, key: "other" }), 409, "j6 cap applies to new keys")
       try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 500 }), 200, "j6 resume paid work")
-      try same(try usage(), [120, 100000, 380])
+      try same(try usage(), [180, 100000, 320])
       try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice), 200, "j6 second device")
       const liveTarget = try env.apiTool("builds_readTarget", `session:${developer}`, iosDevice)
       const live = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({ activeDeviceSessionId: Schema.String }) }))(liveTarget.json.value)
       try advanceDevice(10_000)
-      try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 120 }), 200, "j6 pause active device")
+      try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 180 }), 200, "j6 pause active device")
       try advanceDevice(10_000)
       try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 500 }), 200, "j6 resume active device")
       try advanceDevice(10_000)
@@ -2207,8 +2328,8 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       if (!resumed || !paused || resumed.at - paused.at < 10_000) return try Effect.die("Expected a recorded device pause")
       const seconds = ended.metadata.lastDeviceSeconds - Math.ceil((resumed.at - paused.at) / 1000)
       try check(ended.metadata.lastDeviceSeconds >= 30 && seconds >= 19, "device ran before and after the recorded pause")
-      const cents = Math.floor(seconds * 12 / 60)
-      const settled = [120 + cents, 100000 + Math.floor(seconds * 10000 / 60), 380 - cents]
+      const cents = Math.floor(seconds * 18 / 60)
+      const settled = [180 + cents, 100000 + Math.floor(seconds * 10000 / 60), 320 - cents]
       try same(try usage(), settled)
       const staff = ids.make("PersonId")
       try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { org, key: owner }), 200, "j6 suspend organization")
@@ -2581,9 +2702,9 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         signedNotice(JSON.stringify({ id, type: "checkout.session.completed", livemode: false, data: { object: checkout } }))
       try expectStatus(try webhook("evt_checkout_paid"), 200, "j11 Stripe wallet top-up")
       const credited = try wallet()
-      try same({ balance: credited.balance, card: credited.card }, { balance: 2500, card: 0 })
+      try same({ balance: credited.balance, card: credited.card }, { balance: 3750, card: 0 })
       try expectStatus(try webhook("evt_checkout_duplicate"), 200, "j11 Stripe wallet replay")
-      try same((try wallet()).balance, 2500)
+      try same((try wallet()).balance, 3750)
       try same((try readWallet(admin)).json.value, try wallet())
       try env.stack.advanceClock(15 * minuteMs)
       const expired = try env.apiTool("billing_topUp", `session:${biller}`, topUp, checkoutIdem)
@@ -2636,11 +2757,13 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
 
       const beforeGeneration = try wallet()
       try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "charge", meter: "MeteredInference", cost: 100, inProject: false }])
-      try same(try wallet(), beforeGeneration)
+      const generated = try wallet()
+      try same([beforeGeneration.balance - generated.balance, generated.spent - beforeGeneration.spent], [250, 250])
       try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "charge", meter: "Building", cost: 500, inProject: true }])
       const beforeRefund = try wallet()
-      try check(beforeRefund.balance > 0 && beforeRefund.balance < 2500, "a refund after real wallet spend must be partial")
-      const refundInput = { org, amount: beforeRefund.balance }
+      try check(beforeRefund.balance > 0 && beforeRefund.balance < 3750, "a refund after real wallet spend must be partial")
+      const refundable = Math.floor(beforeRefund.balance * 2500 / 3750)
+      const refundInput = { org, amount: refundable }
       const refundIdem = ids.make("IdemKey")
       try expectStatus(try env.apiTool("billing_refund", `session:${admin}`, refundInput), 403, "j11 administrator cannot request a wallet refund")
       const delivery = try env.stack.http.post(`${env.endpoints.stripe}/__twin/webhook`, { url: `${env.stack.urls.webhooks}/hooks/stripe` }, { namespace: "" })
@@ -2648,11 +2771,11 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       const unavailable = try env.stack.http.post(`${env.endpoints.stripe}/__twin/fail`, { route: "refunds", status: 503, times: 1 }, { namespace: "" })
       try expectStatus(unavailable, 200, "j11 interrupt first Stripe refund attempt")
       const requested = try env.apiPasskeyTool("billing_refund", biller, refundInput, refundIdem)
-      try same(requested.json.value, { kind: "refundRequested", amount: beforeRefund.balance })
+      try same(requested.json.value, { kind: "refundRequested", amount: refundable })
       try env.stack.cells.settle()
       const readRefund = () => env.watchRows(orgRef, "billing", `session:${biller}`)
       try same(try readRefund(), [
-        { kind: "walletRefunds", refundableCents: 0, organizationActive: true, latest: { amount: beforeRefund.balance, status: "pending" } },
+        { kind: "walletRefunds", cashBonusSpent: 383, refundableCents: 0, organizationActive: true, latest: { amount: refundable, status: "pending" } },
         registrar,
       ])
       const afterRefund = try wallet()
@@ -2664,7 +2787,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       try same(repeated.json.value, requested.json.value)
       try env.stack.advanceClock(2_000)
       try env.stack.cells.settle()
-      try same(try refundOf(stripe), { refunded: false, amount_refunded: beforeRefund.balance })
+      try same(try refundOf(stripe), { refunded: false, amount_refunded: refundable })
       const captured = env.stack.cells.webhookDeliveries().find((item) => item.vendor === "stripe" && item.body.includes('"type":"refund.created"'))
       if (captured === undefined) return try Effect.die(new Error("j11 Stripe emitted no refund receipt"))
       const refundNotice = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
@@ -2684,7 +2807,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       })
       try expectStatus(try signedNotice(failed), 200, "j11 out-of-order refund delivery")
       try same(try readRefund(), [
-        { kind: "walletRefunds", refundableCents: 0, organizationActive: true, latest: { amount: beforeRefund.balance, status: "succeeded" } },
+        { kind: "walletRefunds", cashBonusSpent: 383, refundableCents: 0, organizationActive: true, latest: { amount: refundable, status: "succeeded" } },
         registrar,
       ])
 
@@ -2721,7 +2844,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       try expectStatus(try webhook("evt_checkout_while_deleted", paidWhileDeleted), 200, "j11 deleted organization late payment receipt")
       try env.stack.cells.settle()
       try same(try env.watchRows(phaseRef, "billing", phaseToken), [
-        { kind: "walletRefunds", refundableCents: 0, organizationActive: false, latest: { amount: 1000, status: "pending" } },
+        { kind: "walletRefunds", cashBonusSpent: 0, refundableCents: 0, organizationActive: false, latest: { amount: 1000, status: "pending" } },
       ])
       try expectStatus(try env.apiTool("identity_restore", phaseToken, { org: phaseOrg, key: owner }), 200, "j11 restore before Stripe refund retries")
       try expectStatus(try webhook("evt_deleted_checkout_replayed_after_restore", paidWhileDeleted), 200, "j11 deleted Checkout replay after restore")
@@ -2730,14 +2853,14 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       try env.stack.cells.settle()
       try same(try refundOf(paidWhileDeleted), { refunded: true, amount_refunded: 1000 })
       try same(try env.watchRows(phaseRef, "billing", phaseToken), [
-        { kind: "walletRefunds", refundableCents: 0, organizationActive: true, latest: { amount: 1000, status: "succeeded" } },
+        { kind: "walletRefunds", cashBonusSpent: 0, refundableCents: 0, organizationActive: true, latest: { amount: 1000, status: "succeeded" } },
         registrar,
       ])
 
       const afterRestore = try openPhaseCheckout(ids.make("IdemKey"))
       const paidWhileActive = try completeCheckout(afterRestore)
       try expectStatus(try webhook("evt_checkout_after_restore", paidWhileActive), 200, "j11 new payment credits restored organization")
-      try same((try env.readMachineState<Wallet>(phaseRef, "billing", "" as InstanceKey))?.balance, 1000)
+      try same((try env.readMachineState<Wallet>(phaseRef, "billing", "" as InstanceKey))?.balance, 1500)
       try env.apiPasskeyTool("billing_refund", owner, phaseInput)
 
       const beforePurgeIdem = ids.make("IdemKey")
@@ -2788,17 +2911,17 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         const offer = try order()
         try same([offer.status, offer.registrationCents, offer.renewalCents, offer.sandbox], ["quoted", 1046, 1046, true])
         try same(quote.json.value, { orderId: offer.orderId })
-        try same(try env.watchRows(ref, "billing", `session:${admin}`), [{ kind: "walletRefunds", refundableCents: 2500, organizationActive: true }])
+        try same(try env.watchRows(ref, "billing", `session:${admin}`), [{ kind: "walletRefunds", cashBonusSpent: 0, refundableCents: 2500, organizationActive: true }])
         const approval = try Schema.decodeUnknownEffect(BuyDomainInput)({ ...offer, acceptedTerms: true })
         try expectStatus(try env.apiTool("billing_changeCap", phaseToken, { org: buyer, cap: 1046 }), 200, "set exact cap")
         const idem = ids.make("IdemKey")
         try env.apiPasskeyTool("billing_reserveDomain", owner, approval, idem)
         try env.stack.cells.settle()
         const held = try account()
-        try same([held?.balance, held?.domainHold, held?.spent, (try order()).status], [1454, 1046, 0, "checking"])
+        try same([held?.balance, held?.domainHold, held?.spent, (try order()).status], [2704, 1046, 0, "checking"])
         try expectStatus(try env.apiTool("billing_changeCap", phaseToken, { org: buyer, cap: 1045 }), 409, "cannot lower cap under hold")
         try expectStatus(try env.apiTool("billing_reserveDomain", phaseToken, approval, idem), 200, "replay approved order")
-        try same((try billingRows())[0], { kind: "walletRefunds", refundableCents: 0, organizationActive: true })
+        try same((try billingRows())[0], { kind: "walletRefunds", cashBonusSpent: 0, refundableCents: 0, organizationActive: true })
         try env.stepMachine(ref, "billing", "" as InstanceKey, [{ type: "newMonth" }])
         try same((try account())?.domainHold, 1046)
         if (outcome === "failed") {
@@ -2810,10 +2933,10 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         try env.stack.advanceClock(61_000)
         try env.stack.cells.settle()
         const final = try account()
-        try same([final?.balance, final?.domainHold, final?.spent], outcome === "success" ? [1454, 0, 1046] : [0, 0, 0])
+        try same([final?.balance, final?.domainHold, final?.spent], outcome === "success" ? [2704, 0, 1046] : [0, 0, 0])
         if (outcome === "success") {
           try same((try order()).status, "registered")
-          try same((try billingRows())[0], { kind: "walletRefunds", refundableCents: 1454, organizationActive: true })
+          try same((try billingRows())[0], { kind: "walletRefunds", cashBonusSpent: 348, refundableCents: 1802, organizationActive: true })
           try expectStatus(try env.apiTool("billing_quoteDomain", phaseToken, { ...request, hostname: "slop-test.com.co" }), 200, "sandbox allows a compound extension after registration")
           try env.stack.cells.settle()
           const compound = try order()
@@ -2876,7 +2999,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           try expectStatus(try pilot.apiTool("billing_reserveDomain", approved, second, attempt), 409, "reject a second live purchase on another project")
           try expectStatus(try pilot.apiTool("billing_quoteDomain", phaseToken, { org: pilotOrg, project: second.project, hostname: "another-pilot.net" }), 409, "refuse more live quotes")
           const final = try pilot.readMachineState<Wallet>(pilotRef, "billing", "" as InstanceKey)
-          try same([final?.balance, final?.domainHold, final?.spent], [1454, 0, 1046])
+          try same([final?.balance, final?.domainHold, final?.spent], [2704, 0, 1046])
         }, pilot.stack.close())
       }, effect {
         fixture.close()
@@ -2935,7 +3058,56 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
   },
 )
 
-it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal + empty sync, export retries, 30-day delete/restore, and org close/purge (${j13Cite}; spec/projects/index.md, "A builder can export an active project whenever they ask"; spec/identity/index.md, "Story: Answer a support question")`, () =>
+effect function exerciseNativeGitHub(env: Effect.Success<ReturnType<typeof openFullStack>>, org: OrgId, project: ProjectId, owner: PersonId, sha: string) {
+  const { git, providerInputs: inputs, at, membershipCeiling } = env.local
+  if (!git?.exportDb || !inputs) return try Effect.die("GitHub native release database missing")
+  const db = git.exportDb
+  const bucket = attachmentBucket(env.endpoints.r2 + "/vibecloud-cache", env.namespace)
+  const read: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
+    return try firstFrame((try at(ref)).watch(area, key, viewer))
+  }
+  const reopen = () => nativeAuthority(bucket, inputs, { read, membershipCeiling }, git, db, localFetch)
+  const runner = reopen()
+  const publisherKey = "egFDgBpG8I6PPWlhTNt9wXpBQnVQIlR5uWUxZwc6S1E="
+  const choose = (settings: object) => env.apiTool("projects_chooseRunner", "session:" + owner, { org, project, githubCI: true, ...settings })
+  try expectStatus(try choose({ environment: "unprotected", publisherKey }), 409, "GitHub signing requires reviewers")
+  try expectStatus(try choose({}), 200, "GitHub checks without native signing")
+  try same(Result.isFailure(try Effect.result(Effect.tryPromise(() => runner.authorize(org, project)))), true)
+  try expectStatus(try choose({ environment: "ship", publisherKey }), 200, "GitHub native runner")
+  const active = try Effect.tryPromise(() => runner.authorize(org, project))
+  if (!active) return try Effect.die("GitHub CI fell back to Slop")
+  try same([active.binding.nativeWorkflowId, active.binding.repositoryId, active.binding.installationId, active.binding.environment], [333, 42, "1", "ship"])
+  const source = { id: "checked", org, project, ref: "refs/heads/main", sha, scriptName: "exit-app" }
+  const manifest = try Effect.try(() => encodeManifest(sha, [{ path: "/index.html", content: new TextEncoder().encode("Ship") }]))
+  const saved = try Effect.tryPromise(() => bucket.put(packageKey(source, source.scriptName), manifest))
+  if (!saved) return try Effect.die("Could not store native client")
+  const grant = try Effect.tryPromise(() => runner.client(source))
+  effect function download(href: string) {
+    const response = try Effect.provideService(publicDownload(bucket, reopen()), HttpServerRequest.HttpServerRequest, HttpServerRequest.fromWeb(downloadRequest(href)))
+    if (!response) return try Effect.die("Native client escaped the download handler")
+    return HttpServerResponse.toWeb(response)
+  }
+  const client = try download(grant.url)
+  const payload = try Effect.tryPromise(() => client.text())
+  try same([client.status, sha256Of(payload), payload], [200, grant.sha256, JSON.stringify([{ path: "/index.html", base64: "U2hpcA==" }])])
+  const operation = {
+    id: "gha-" + "a".repeat(64), binding: active.binding, workflowSha: sha, client: grant, createdAt: Date.now(),
+    build: { org, project, ref: sha, platform: "linux" as const, target: "android" as const, clientReference: "checked", build: 1, appId: "app.exit", version: "1.0.0", unsigned: false },
+  }
+  const initial = { operation }
+  const accepted = { operation, runId: 3 }
+  try same(try Effect.tryPromise(() => runner.ledger.create(initial)), true)
+  try same(try Effect.tryPromise(() => reopen().ledger.create(initial)), false)
+  try same(try Effect.tryPromise(() => reopen().ledger.replace(initial, accepted)), true)
+  try same(try Effect.tryPromise(() => runner.ledger.replace(initial, { operation, runId: 4 })), false)
+  try same(try Effect.tryPromise(() => reopen().ledger.read(operation.id)), accepted)
+  try same((try download(grant.url + "00")).status, 403)
+  try expectStatus(try choose({ githubCI: false }), 200, "Slop runner")
+  try same((try download(grant.url)).status, 403)
+  try same(try Effect.tryPromise(() => runner.authorize(org, project)), undefined)
+}
+
+it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal + empty sync, export retries, 30-day delete/restore, and org close/purge (${j13Cite}; spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"; spec/projects/index.md, "A builder can export an active project whenever they ask"; spec/identity/index.md, "Story: Answer a support question")`, () =>
   effect {
     provide fullTwinLayer() {
       const org = ids.make("OrgId")
@@ -2969,8 +3141,25 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         const refusedMirror = try env.apiTool("projects_startMirror", `session:${owner}`, { org, project, target: "EmptyRepository", repo: "tidewater/busy" })
         try expectStatus(refusedMirror, 409, "j13 refusedMirror")
 
-        const okMirror = try env.apiTool("projects_startMirror", `session:${owner}`, { org, project, repo: "tidewater/exit-app" })
-        try expectStatus(okMirror, 200, "j13 okMirror")
+        observations.githubAdmin = false
+        try expectStatus((try env.authorizeGitHub(owner, org, project)).response, 409, "GitHub administration is required")
+        observations.githubAdmin = true
+        const gatewayToken = try env.stack.fetchControl("/api/v1/git/repo-token", { method: "POST", headers, body: { org, project } })
+        try expectStatus(gatewayToken, 200, "gateway write token before takeover")
+        const credential = try Schema.decodeUnknownEffect(Schema.Struct({ remote: Schema.String, token: Schema.String }))(gatewayToken.json)
+        try check(credential.remote.startsWith("https://slop.tech/git/") && credential.token.startsWith("slopgit."), "A public write token never targets Artifacts directly")
+        const connected = try env.authorizeGitHub(owner, org, project)
+        try expectStatus(connected.response, 303, "j13 self-service GitHub takeover")
+        try expectStatus(try env.stack.fetchControl(connected.callback, { headers: connected.headers }), 303, "duplicate OAuth callback")
+        try same(observations.oauthExchanges, 2)
+        try exerciseNativeGitHub(env, org, project, owner, workspace.head)
+        try expectStatus(try env.stack.fetchControl(connected.callback, { headers: { authorization: "Bearer session:" + ids.make("PersonId") } }), 409, "OAuth state belongs to the initiating person")
+        const oldWrite = try env.stack.fetchControl("/git/" + org + "/" + project + ".git/info/refs?service=git-receive-pack", { headers: { authorization: "Bearer " + credential.token } })
+        try expectStatus(oldWrite, 409, "takeover rejects a previously issued gateway credential")
+        const mainCommand = "0".repeat(40) + " " + workspace.head + " refs/heads/main\0report-status\n"
+        const pkt = (mainCommand.length + 4).toString(16).padStart(4, "0") + mainCommand + "0000"
+        const directWrite = try env.stack.fetchControl("/git/" + org + "/" + project + ".git/git-receive-pack", { method: "POST", headers, raw: pkt })
+        try expectStatus(directWrite, 400, "GitHub owns main at the gateway")
         try expectStatus(try env.apiTool("chat_setAutoMerge", "session:" + owner, { org, project, thread: ids.make("ThreadId"), allowed: true }), 409, "mirrored projects are reviewed on GitHub")
 
         const page = try Schema.decodeUnknownEffect(SourceHistory)((try history({ kind: "history" })).json)
@@ -3128,7 +3317,7 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try expectStatus(try env.apiTool("projects_startMirror", session, { org, project, repo, selected: "bad" }), 409, "invalid mirror input")
         try same(try Effect.try(workspace.mirrorExists), false)
         observations.moveDraft = true
-        try expectStatus(try connect(), 409, "source branch moved before first sync")
+        try expectStatus((try env.authorizeGitHub(owner, org, project)).response, 409, "source branch moved before first sync")
         try same(try Effect.try(workspace.mirrorExists), false)
         observations.dropMirrorConfirmation = true
         try expectStatus(try connect(), 409, "lost push confirmation")
@@ -3148,6 +3337,19 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         const { git, providerInputs } = env.local
         const seat = try ceiling(org, founder)
         if (!git || !providerInputs || seat.kind !== "member" || !seat.tenure) return try Effect.die("Missing managed build setup")
+        const sourceApi = githubConnectionApi(providerInputs, { read, membershipCeiling: ceiling }, git)
+        const sourceCell = { kind: "project" as const, org, project }
+        const connected = try Effect.provideService(sourceApi.resolve(sourceCell), FetchHttpClient.Fetch, localFetch)
+        if (!connected) return try Effect.die("Missing managed GitHub connection")
+        try env.stepMachine({ kind: "org", org }, "billing", "" as InstanceKey, [{ type: "charge", meter: "Building", cost: 1, inProject: false }])
+        const wallet = try env.readMachineState<{ readonly spent: number; readonly cap: number }>({ kind: "org", org }, "billing", "" as InstanceKey)
+        if (!wallet) return try Effect.die("Missing managed wallet")
+        try expectStatus(try env.apiTool("billing_changeCap", session, { org, cap: wallet.spent }), 200, "pause paid infrastructure")
+        try same(try admit({ org, project }, "infrastructure", owner, connected.owner), "paused")
+        provide FetchHttpClient.Fetch = localFetch {
+          for (const purpose of ["checks", "actions"] as const) try same((try sourceApi.token(sourceCell, connected.epoch, purpose)).repository, 42)
+        }
+        try expectStatus(try env.apiTool("billing_changeCap", session, { org, cap: wallet.cap }), 200, "resume paid infrastructure")
         const requester = { person: founder, tenure: seat.tenure }
         const { secrets, endpoints } = providerInputs
         const provider = try Effect.try(() => makeBoatProviderLayer(secrets, endpoints))
@@ -3158,7 +3360,7 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try Effect.tryPromise(() => ensureDispatchNamespace(dispatch))
         const work = makeLeasedRevisionWork(
           { apiKey: secrets.BOAT_API_KEY, endpoints }, git, dispatch, { builds: activeBuilds(db, provider), admit },
-          undefined, mirrorForChecks(providerInputs, { read, membershipCeiling: ceiling }),
+          undefined, mirrorForChecks(providerInputs, { read, membershipCeiling: ceiling }, git),
         )
         const main = "refs/heads/main"
         const revision = { org, project, ref: main, sha: workspace.head, id: pushId({ org, project }, main, workspace.head) }
@@ -3191,14 +3393,14 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         }
         const merge = (ref: string) => effect {
           const { change, merged } = try Effect.try(() => workspace.mergeThread(ref))
-          const deliver = (installation = 1, secret = "whsec_github_e2e") => effect {
-            const raw = JSON.stringify({
-              action: "closed", installation: { id: installation }, repository: { private: true, full_name: repo },
+          const deliver = (installation = 1, secret = "whsec_github_e2e", push = false) => effect {
+            const raw = JSON.stringify(push ? { installation: { id: installation }, repository: { id: 42, private: true, full_name: repo, default_branch: "main" }, ref: "refs/heads/main", after: merged, deleted: false } : {
+              action: "closed", installation: { id: installation }, repository: { id: 42, private: true, full_name: repo, default_branch: "main" },
               pull_request: { merged: true, base: { ref: "main" }, head: { ref, sha: change, repo: { full_name: repo } }, merge_commit_sha: merged },
             })
             const signature = try promise(() => hmacSha256Hex(secret, raw))
             return try env.stack.fetchControl("/hooks/github", {
-              method: "POST", raw, headers: { "content-type": "application/json", "x-github-event": "pull_request", "x-hub-signature-256": "sha256=" + signature },
+              method: "POST", raw, headers: { "content-type": "application/json", "x-github-event": push ? "push" : "pull_request", "x-hub-signature-256": "sha256=" + signature },
             })
           }
           return { deliver, merged }
@@ -3208,7 +3410,7 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try same((try first.deliver(2)).json, { accepted: 0 })
         try same(try Effect.try(workspace.currentMain), workspace.head)
         try same(env.merges.length, 0)
-        try same((try first.deliver()).json, { accepted: 1 })
+        try same((try first.deliver(1, "whsec_github_e2e", true)).json, { accepted: 1 })
         try same(env.merges.length, 1)
         const queued = env.merges[0]
         const ref = { kind: "project" as const, org, project }
@@ -3360,3 +3562,150 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
     }
   },
 )
+
+it.live(`Self-service GitHub source through Control and SQLite preserves real Git refs and fences old writers (spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there")`, () => effect {
+  const org = ids.make("OrgId")
+  const project = ids.make("ProjectId")
+  const owner = ids.make("PersonId")
+  const dir = try Effect.try(scratchDir)
+  const signing = try Effect.try(githubApp)
+  const workspace = try Effect.try(() => gitWorkspace(dir, archivePath, repositoryCommand, { org, project }))
+  const boundary = try Effect.try(() => stubBoatRevision(workspace.head, {
+    accountId: "00000000000000000000000000000001", name: artifactsRepoName({ org, project }), workspace, publicKey: signing.publicKey,
+  }))
+  const registry = try Effect.try(() => memoryD1())
+  const stores = new Map<string, ReturnType<typeof openDatabase>>()
+  const runtimes = new Map<string, CellRuntime>()
+  const areas = [identity, projects]
+  const definitions = try Effect.try(() => cellsOf(areas))
+  const endpoints: Endpoints = {
+    github: "http://127.0.0.1:19876/github", boat: "https://boat.example/api/v1", artifacts: "https://api.cloudflare.com",
+    stripe: "", cloudflare: "", railway: "", telegram: "", webpush: "", appstore: "", play: "", runners: "", devices: "",
+    harness: "", oauth: "", clock: "", email: "", llm: "", turnstile: "", r2: "",
+  }
+  const config = { endpoints, secrets: { GITHUB_APP_ID: "123", GITHUB_APP_PRIVATE_KEY: signing.privateKey, GITHUB_APP_CLIENT_ID: "app-client", GITHUB_APP_CLIENT_SECRET: "app-secret", VC_ORIGIN: "https://slop.tech", BOAT_API_KEY: "boat_fixture", GITHUB_WEBHOOK_SECRET: "whsec_github_e2e" } }
+  const clock = { now: Effect.sync(() => Date.now() as Instant) }
+  effect function at(ref: CellRef): CellRuntime!! {
+    const name = cellName(ref)
+    const held = runtimes.get(name)
+    if (held) return held
+    const db = openDatabase(dir + "/" + name.replaceAll("/", "-") + ".sqlite")
+    stores.set(name, db)
+    provide CellStore = db, Clock = clock, ProviderInputs = config, Courier = {
+      deliver: (signal) => effect { return try (try at(signal.to)).command({ kind: "signal", signal }) },
+    } {
+      const runtime = try serveCell(definitions[ref.kind], ref, policiesFor("20"))
+      runtimes.set(name, runtime)
+      return runtime
+    }
+  }
+  const settle = effect { for (const runtime of runtimes.values()) try runtime.pump }
+  const git = { apiUrl: endpoints.artifacts, accountId: "00000000000000000000000000000001", namespace: "source-boundary", token: "artifacts_fixture", permits: memoryPermitStore(), exportDb: registry.db, clock }
+  const merges: Parameters<NonNullable<Local["mergeQueue"]>["send"]>[0][] = []
+  const local: Local = { at, settle, clock, credentials: stubCredentials, git, providerInputs: config, fetch: localFetch, mergeQueue: { send: async body => { merges.push(body) } } }
+  try ensuring(effect {
+    try at({ kind: "org", org })
+    const projectRuntime = try at({ kind: "project", org, project })
+    const initialProject = parseProject((try firstFrame(projectRuntime.watch("projects", project as unknown as InstanceKey, releaseOwner(org, owner))))?.state)
+    if (!initialProject) return try Effect.die("Missing project initial state")
+    const seed = (ref: CellRef, area: string, key: string, state: unknown) => stores.get(cellName(ref))!.run("INSERT INTO machine (area, key, state, seq) VALUES (?, ?, ?, 1)", area, key, JSON.stringify(state))
+    try Effect.try(() => {
+      seed({ kind: "org", org }, "identity", owner, { ...initialIdentity, watched: "Owner", hasAccount: true, sessions: 1 })
+      seed({ kind: "project", org, project }, "projects", project, { ...initialProject, name: "Portable", phase: "Active", provisioned: 4 })
+    })
+    try Effect.try(() => workspace.renameDefault("development"))
+    const handler = try serveLocal(areas, local)
+    const headers = { authorization: "Bearer session:" + owner, "content-type": "application/json" }
+    const request = (path: string, body?: unknown, auth: Record<string, string> = headers, method = body === undefined ? "GET" : "POST") => Effect.tryPromise(() => sendTo(handler, "https://slop.tech" + path, { method, headers: auth, body: body === undefined ? undefined : JSON.stringify(body) }))
+    const decode = <A>(schema: Schema.Codec<A, unknown>, response: { readonly text: string }) => Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(response.text)
+    const tool = (name: string, input = {}) => request("/api/v1/tools/" + name, { org, project, ...input })
+    const oldToken = try request("/api/v1/git/repo-token", { org, project })
+    try same(oldToken.status, 200)
+    const old = try decode(Schema.Struct({ token: Schema.String, remote: Schema.String }), oldToken)
+    try check(old.remote.startsWith("https://slop.tech/git/") && old.token.startsWith("slopgit."), "Write credentials stay at Slop")
+    const start = try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" })
+    try same(start.status, 200)
+    const link = try decode(Schema.Struct({ href: Schema.String }), start)
+    try check(link.href.startsWith(endpoints.github + "/apps/"), "Only the trusted configured emulator origin is used")
+    const state = new URL(link.href).searchParams.get("state")
+    const callback = "/api/v1/github/callback?state=" + state
+    try same((try request(callback + "&installation_id=999")).status, 303)
+    const stolen = try request(callback + "&code=once", undefined, { ...headers, authorization: "Bearer session:" + ids.make("PersonId") })
+    try same(stolen.status, 409)
+    boundary.observations.githubAdmin = false
+    const refused = try request(callback + "&code=once")
+    try same(refused.status, 409)
+    try same((try request(callback + "&code=once")).status, 409)
+    try same(boundary.observations.oauthExchanges, 1)
+    boundary.observations.githubAdmin = true
+    const pending = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" }))
+    const staleCallback = "/api/v1/github/callback?code=stale&state=" + new URL(pending.href).searchParams.get("state")
+    const again = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" }))
+    const acceptedCallback = "/api/v1/github/callback?code=next&state=" + new URL(again.href).searchParams.get("state")
+    const accepted = try request(acceptedCallback)
+    try check(accepted.status === 303, accepted.text)
+    try same((try request(acceptedCallback)).status, 303)
+    try same(boundary.observations.oauthExchanges, 2)
+    try same(try Effect.try(workspace.mirrorMain), workspace.head)
+    try same(try Effect.try(workspace.sourceRefs), try Effect.try(workspace.mirrorRefs))
+    try same((try request("/git/" + org + "/" + project + ".git/info/refs?service=git-receive-pack", undefined, { ...headers, authorization: "Bearer " + old.token })).status, 409)
+    const command = "0".repeat(40) + " " + workspace.head + " refs/heads/main\0report-status\n"
+    const write = try Effect.tryPromise(() => sendTo(handler, "https://slop.tech/git/" + org + "/" + project + ".git/git-receive-pack", { method: "POST", headers, body: (command.length + 4).toString(16).padStart(4, "0") + command + "0000" }))
+    try same(write.status, 400)
+    const cells = { read: (ref: CellRef, area: string, key: InstanceKey, viewer: Parameters<Cells.Shape["read"]>[3]) => effect { return try firstFrame((try at(ref)).watch(area, key, viewer)) } }
+    const api = githubConnectionApi(config, cells, git)
+    const ref = { kind: "project" as const, org, project }
+    const connection = try Effect.provideService(api.resolve(ref), FetchHttpClient.Fetch, localFetch)
+    try check(!!connection && connection.repo === "tidewater/exit-app" && connection.installation === 1 && connection.repository === 42, "Resolve immutable active source")
+    if (!connection) return try Effect.die("Missing source connection")
+    provide FetchHttpClient.Fetch = localFetch {
+      const token = try api.token(ref, connection.epoch, "sync")
+      try same(token.repo, connection.repo)
+      for (const purpose of ["checks", "actions"] as const) try same((try api.token(ref, connection.epoch, purpose)).repository, 42)
+    }
+    try check(Result.isFailure(try Effect.result(Effect.provideService(api.token(ref, "stale-epoch", "sync"), FetchHttpClient.Fetch, localFetch))), "Stale source cannot issue a token")
+    const merge = try Effect.try(() => workspace.mergeThread("thread/" + ids.make("ThreadId")))
+    const payload = { repository: { id: 42, full_name: "tidewater/exit-app", private: true, default_branch: "main" }, installation: { id: 1 }, ref: "refs/heads/main", after: merge.merged, deleted: false }
+    const signature = try Effect.promise(() => hmacSha256Hex(config.secrets.GITHUB_WEBHOOK_SECRET, JSON.stringify(payload)))
+    const signed = { ...headers, "x-github-event": "push", "x-hub-signature-256": "sha256=" + signature }
+    try same((try request("/hooks/github", payload, { ...signed, "x-hub-signature-256": "sha256=bad" })).status, 401)
+    try same((try request("/hooks/github", payload, signed)).status, 200)
+    try same(merges.length, 1)
+    const deliver = () => dispatchLocalQueue(local, [{ id: "signed-push", body: merges[0], ack: () => undefined, retry: () => undefined }])
+    try same(try deliver(), { acked: 1, retried: 0 })
+    try same(try Effect.try(workspace.currentMain), merge.merged)
+    try same(try deliver(), { acked: 1, retried: 0 })
+    try Effect.try(workspace.addMirrorRefs)
+    try same((try tool("projects_stopMirror")).status, 200)
+    try same(try Effect.try(workspace.sourceRefs), try Effect.try(workspace.mirrorRefs))
+    try same(try Effect.provideService(api.resolve(ref), FetchHttpClient.Fetch, localFetch), undefined)
+    try check(Result.isFailure(try Effect.result(Effect.provideService(api.token(ref, connection.epoch, "sync"), FetchHttpClient.Fetch, localFetch))), "Disconnect invalidates token issuance")
+    try same(try deliver(), { acked: 1, retried: 0 })
+    try same((try request(staleCallback)).status, 409)
+    try same(boundary.observations.oauthExchanges, 2)
+    try Effect.try(workspace.resetMirror)
+    boundary.observations.githubExists = false
+    boundary.observations.githubRepositoryId = 43
+    boundary.observations.githubDefaultBranch = "master"
+    const create = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" }))
+    const createCallback = "/api/v1/github/callback?code=create&state=" + new URL(create.href).searchParams.get("state")
+    const created = try request(createCallback)
+    try check(created.status === 303, created.text)
+    try same([boundary.observations.githubCreates, boundary.observations.githubDefaultBranch], [1, "main"])
+    try same(try Effect.try(workspace.sourceRefs), try Effect.try(workspace.mirrorRefs))
+    const replacement = try Effect.provideService(api.resolve(ref), FetchHttpClient.Fetch, localFetch)
+    try check(replacement?.repository === 43 && replacement.epoch !== connection.epoch, "Explicit reconnect binds the new immutable repository and epoch")
+    const revoked = { action: "removed", installation: { id: 1 }, repositories_removed: [{ id: 43 }] }
+    const revocation = try Effect.promise(() => hmacSha256Hex(config.secrets.GITHUB_WEBHOOK_SECRET, JSON.stringify(revoked)))
+    try same((try request("/hooks/github", revoked, { ...headers, "x-github-event": "installation_repositories", "x-hub-signature-256": "sha256=" + revocation })).status, 200)
+    try same(try Effect.provideService(api.resolve(ref), FetchHttpClient.Fetch, localFetch), undefined)
+    try same((try tool("projects_startMirror", { repo: "tidewater/exit-app" })).status, 409)
+    try same(try deliver(), { acked: 1, retried: 0 })
+    try same((try tool("projects_stopMirror")).status, 200)
+
+  }, Effect.sync(() => {
+    boundary.restore()
+    registry.close()
+    for (const store of stores.values()) store.close()
+  }))
+}, 120_000)

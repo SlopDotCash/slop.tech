@@ -1,8 +1,8 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { BuildOwnerSchema, ids, threadNumberOf } from "@vc/kit"
+import { BuildOwnerSchema, cellName, ids, threadNumberOf } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, RevisionIssue } from "@vc/kit"
-import { inCells, sendHttp } from "@vc/harness"
+import { inCells, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import {
   box,
@@ -198,7 +198,8 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
 it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on that branch and a late result cannot replace it`, () =>
   effect {
     provide twinsLayer {
-      const cells = try inCells([leasedChecks], { webhooks: false, schedule: "manual" })
+      const dir = scratchDir()
+      const cells = try inCells([leasedChecks], { dir, webhooks: false, schedule: "manual" })
       try ensuring(effect {
         const org = ids.make("OrgId")
         const project = ids.make("ProjectId")
@@ -317,6 +318,17 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
           const matching = issued.filter(({ runKey }) => runKey === checksRunKey(source.ref, source.sha))
           try same(matching.map(({ owner }) => owner), [[first, other, next].includes(source) ? pusher : editor])
         }
+        const database = openDatabase(dir + "/" + cellName(ref).replace(/[^A-Za-z0-9]/g, "_") + ".db")
+        database.run("insert into row (area,kind,id,body) values ('projects','meta',?,?)", project, JSON.stringify({ githubCI: true }))
+        database.close()
+        const external = commit("7")
+        try handIn(external, 9, { githubCI: false })
+        try cells.settle()
+        try cells.settle()
+        const refused = try callReadChecks(cells, org, project, thread)
+        try same([refused.run.external, refused.run.result, refused.run.billed], [true, "Failed", 0])
+        const lease = cells.inFlight().filter(({ body }) => body.kind === "wire" && body.wire === "checksBuildRevision")
+        try same(lease.length, requests.length)
       }, cells.close())
     }
   },

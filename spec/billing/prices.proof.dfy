@@ -40,14 +40,14 @@ lemma WholeDevicePeriods(browser: bool, whole: int, tail: int)
   ensures deviceCarry(browser, 0, whole * devicePeriod(browser) + tail) == deviceCarry(browser, 0, tail)
 {
   if browser {
-    assert machineHourlyCents(smallHourlyMillicents) == 3;
+    assert machineHourlyCents(smallHourlyMillicents) == 4;
     assert (whole * 3600 + tail) / 3600 == whole + tail / 3600;
-    assert ((whole * 3600 + tail) * 3) / 3600 == whole * 3 + (tail * 3) / 3600;
+    assert ((whole * 3600 + tail) * 4) / 3600 == whole * 4 + (tail * 4) / 3600;
     assert ((whole * 3600 + tail) * 1800) / 3600 == whole * 1800 + (tail * 1800) / 3600;
   } else {
-    assert price(nativeMinuteCents, Building) == 12;
+    assert price(nativeMinuteCents, Building) == 18;
     assert (whole * 60 + tail) / 60 == whole + tail / 60;
-    assert ((whole * 60 + tail) * 12) / 60 == whole * 12 + (tail * 12) / 60;
+    assert ((whole * 60 + tail) * 18) / 60 == whole * 18 + (tail * 18) / 60;
     assert ((whole * 60 + tail) * 10000) / 60 == whole * 10000 + (tail * 10000) / 60;
   }
 }

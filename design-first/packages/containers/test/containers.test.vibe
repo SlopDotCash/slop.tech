@@ -1,6 +1,7 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/containers/pool.md, "Story: Start the next task on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"; spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, ids } from "@vc/kit"
+import { billing, decodeAccount } from "@vc/billing"
+import { Clock, ProviderInputs, ids, ownerOfSpace } from "@vc/kit"
 import type { CellRef, ContainerId, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { fullTwinLayer, inCells, toWebHeaders } from "@vc/harness"
 import {
@@ -135,7 +136,9 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
 
 it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool, a task container per started task that takes the spare and is deleted when let go, no container while the project is stopped, build gating, and 24h orphan sweep (${cleanUp}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
   effect {
-    const cells = try inCells([containers], { schedule: "eager", namespace: `cont-wires-${ids.make("IdemKey")}`, secrets: { BOAT_API_KEY: "boat_test_key" } })
+    const namespace = `cont-wires-${ids.make("IdemKey")}`
+    const secrets = { BOAT_API_KEY: "boat_test_key", TWIN_NAMESPACE: namespace }
+    const cells = try inCells([containers, billing], { schedule: "eager", namespace, secrets })
     try ensuring(effect {
       const org: OrgId = ids.make("OrgId")
       const project: ProjectId = ids.make("ProjectId")
@@ -143,7 +146,8 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       const containerRef: CellRef = { kind: "container", org, project, container: containerId }
       const projectRef: CellRef = { kind: "project", org, project }
       const dev = memberActing(org, "Editor")
-      const billing = memberActing(org, "Viewer")
+      const billingPerson = ownerOfSpace(org)
+      const viewer = memberActing(org, "Viewer")
 
       const readC = try cells.transport(dev).tool("containers_readContainer", { org, project, container: containerId }, ids.make("IdemKey"))
       const readP = try cells.transport(dev).tool("containers_readPool", { org, project }, ids.make("IdemKey"))
@@ -152,7 +156,7 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         assert.strictEqual(readP.kind, "done")
       })
 
-      const billingSnapshot = cells.transport(billing).tool(
+      const billingSnapshot = cells.transport(viewer).tool(
         "containers_saveSnapshot",
         { org, project, container: containerId },
         ids.make("IdemKey"),
@@ -194,7 +198,7 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         try Effect.try(() => assert.strictEqual(ack.kind, "ack"))
         try cells.settle()
       }
-      const boatLayer = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_test_key" }, cells.endpoints))
+      const boatLayer = try Effect.try(() => makeBoatProviderLayer(secrets, cells.endpoints))
       const sandboxesOf = (role: string) =>
         BoatProvider.use((boat) => boat.listSandboxes({ role, project }))
           |> Effect.provide(%, boatLayer)
@@ -210,17 +214,46 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       })
       try fromSwarm("swarmStartPool", { container: secondTask, goal: "g1", task: 1 })
       const tasks = try sandboxesOf("task")
+      const ledger = try cells.at({ kind: "person", person: billingPerson })
+      const accountNow = effect {
+        const frames = try (ledger.watch("billing", "" as InstanceKey, staffActing()) |> Stream.take(%, 1) |> Stream.runCollect(%))
+        return try decodeAccount(frames[0]?.state)
+      }
+      const outstanding = try accountNow
+      const spareUsage = outstanding.usages.find((usage) => usage.request === `${poolAfterTask.spare}|0`)
+      try Effect.try(() => assert.strictEqual(spareUsage?.final, true))
+      const operation = (id: string) => {
+        const matches = outstanding.usages.filter((line) => line.id.includes(`/task:${id}/`))
+        assert.strictEqual(matches.length, 1)
+        const entry = matches[0]
+        return entry?.id.slice(entry.source.length + 1) ?? assert.fail("Missing task reservation")
+      }
       try Effect.try(() => assert.deepStrictEqual(
         tasks.map((s) => s.labels).sort((a, b) => (a?.task ?? "").localeCompare(b?.task ?? "")),
         [
-          { org, project, role: "task", goal: "g1", task: "0", container: firstTask },
-          { org, project, role: "task", goal: "g1", task: "1", container: secondTask },
+          { org, project, role: "task", goal: "g1", task: "0", container: firstTask, billingOperation: operation(firstTask), billingPerson },
+          { org, project, role: "task", goal: "g1", task: "1", container: secondTask, billingOperation: operation(secondTask), billingPerson, billingBaseMicro: String(spareUsage?.buyerMicro) },
         ],
       ))
       try Effect.try(() => assert.strictEqual(tasks.find((s) => s.labels?.container === secondTask)?.id, poolAfterTask.spare))
+      const started = try cells.clock.now
+      try cells.advance(51_000)
+      const sandbox = tasks.find((task) => task.labels?.container === firstTask)?.id ?? assert.fail("Missing task sandbox")
+      const measured = try (BoatProvider.use((boat) => boat.getUsage(sandbox, new Date(started).toISOString(), new Date(started + 51_000).toISOString())) |> Effect.provide(%, boatLayer))
+      try Effect.try(() => assert.deepStrictEqual([measured.seconds, measured.buyerMicro], [51, 510]))
       try fromSwarm("swarmReleasePool", { container: firstTask })
+      const settled = try accountNow
       try fromSwarm("swarmReleasePool", { container: firstTask })
       const left = try sandboxesOf("task")
+      const account = try accountNow
+      const receipts = account.usages.filter((entry) => entry.id.includes(`/task:${firstTask}/`))
+      try Effect.try(() => {
+        assert.deepStrictEqual(receipts.map((entry) => [entry.kind, entry.final, entry.reserved]), [["Compute", true, 0]])
+        assert.isAtLeast(receipts[0]?.buyerMicro ?? 0, measured.buyerMicro)
+        assert.isAtLeast(receipts[0]?.debited ?? 0, 1836)
+        assert.strictEqual(account.used, settled.used)
+        assert.deepStrictEqual(receipts, settled.usages.filter((entry) => entry.id.includes(`/task:${firstTask}/`)))
+      })
       const poolAfterRelease = try readPool(cells, projectRef, project)
       try Effect.try(() => {
         assert.deepStrictEqual(left.map((s) => s.labels?.container), [secondTask])

@@ -5,7 +5,7 @@ import { nativeHost, reconcile } from "../src/commands/native.ts";
 import { devices } from "../src/native-device.ts";
 import { Option, Schema } from "effect";
 import { Socket } from "node:net";
-import { checkSettings, digest, host, stageClient, type Build } from "../src/native-host.ts";
+import { checkSettings, digest, host, spec, stageClient, type Build } from "../src/native-host.ts";
 import fs from "node:fs";
 import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
@@ -801,8 +801,8 @@ it('Run an authenticated packaging host and replay one immutable job (spec/build
     unsigned: true, clientReference: "review-2", files: invalid, signingSecrets: signing };
   const id = digest("/v1/jobs\nbuild-2");
   const callbackKey = "a-different-verified-webhook-key-for-testing";
-  const open = async () => {
-    const server = await nativeHost(config, token, callbackKey);
+  const open = async (settings = config) => {
+    const server = await nativeHost(settings, token, callbackKey);
     await new Promise<void>((accept, reject) => server.once("error", reject).listen(0, "127.0.0.1", accept));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Missing runner address");
@@ -957,6 +957,27 @@ it('Run an authenticated packaging host and replay one immutable job (spec/build
     await expect(sessions.end("second", id)).rejects.toThrow();
     expect(sessions.active(id)).toBe(false);
     expect(sessions.current(id)).toBeUndefined();
+
+    const external = await open(checkSettings({ ...config, profiles: [profile] }));
+    try {
+      const jobId = "gha-" + "e".repeat(64);
+      const artifact = { name, size: frame.length, sha256, url: "https://api.github.com/repos/publisher/app/actions/artifacts/12/zip" };
+      const build = Schema.decodeUnknownSync(spec)(job);
+      const upload = (bytes: Buffer) => fetch(external.url + "/v1/sessions", {
+        method: "POST", body: new Uint8Array(bytes),
+        headers: { authorization: "Bearer " + token, "idempotency-key": "preview",
+          "x-slop-preview": encodeURIComponent(JSON.stringify({ jobId, build, artifact, idleTimeoutSeconds: 60 })) },
+      });
+      expect((await upload(Buffer.alloc(frame.length))).status).toBe(400);
+      const accepted = await upload(frame);
+      expect(accepted.status).toBe(200);
+      const imported = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String, streamUrl: Schema.String }))(await accepted.json());
+      expect((await fetch(external.url + new URL(imported.streamUrl).pathname)).status).toBe(200);
+      expect((await external.call("sessions/" + imported.id + "/end", { jobId })).status).toBe(200);
+      expect(fs.readdirSync(config.directory).some((file) => file.startsWith("preview-"))).toBe(false);
+    } finally {
+      await external.close();
+    }
   }
 }, 30_000);
 
@@ -1065,3 +1086,30 @@ it('Export a signed, project-bound snapshot and restore its rows and files (spec
     await restarted.close();
   }
 }, 30_000);
+
+it('Install GitHub checks, verify the file and protect local edits (spec/checks/index.md, "GitHub Actions checks the selected commit without spending Slop credits")', async () => {
+  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "slop-workflow-")));
+  const cli = (...flags: string[]) => execCli(["github-actions", "--directory", project, "--json", ...flags]);
+  const file = path.join(project, ".github/workflows/slop-checks.yml");
+  try {
+    fs.writeFileSync(path.join(project, "package.json"), "{}");
+    expect((await cli("--check")).code).not.toBe(0);
+    expect(fs.existsSync(file)).toBe(false);
+    expect((await cli()).json).toMatchObject({ ok: true, data: [{ created: true, path: file }] });
+    expect((await cli("--check")).code).toBe(0);
+    expect((await cli("--native", "--check")).code).not.toBe(0);
+    const native = path.join(project, ".github/workflows/slop-native.yml");
+    expect((await cli("--native")).json).toMatchObject({ data: [{ created: false }, { created: true, path: native }] });
+    expect((await cli("--native", "--check")).code).toBe(0);
+    const previous = fs.readFileSync(file);
+    fs.appendFileSync(file, "\n");
+    expect((await cli()).code).not.toBe(0);
+    expect(fs.readFileSync(file)).toEqual(Buffer.concat([previous, Buffer.from("\n")]));
+    fs.rmSync(path.join(project, ".github"), { recursive: true });
+    fs.symlinkSync(project, path.join(project, ".github"), "dir");
+    expect((await cli()).code).not.toBe(0);
+    expect(fs.existsSync(path.join(project, "workflows"))).toBe(false);
+  } finally {
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});

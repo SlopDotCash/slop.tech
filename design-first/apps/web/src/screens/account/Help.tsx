@@ -5,8 +5,8 @@ import { to } from "../../routes.ts"
 import type { Viewer } from "../../session.vibe"
 
 const answers: ReadonlyArray<readonly [string, string]> = [
-  ["What is a call?", "Each message you send to change your design uses one call at Medium size. Large uses three, and Small and Tiny use a quarter, so your calls go further. Editing text, deleting, Undo, sharing and publishing never use calls, and neither does a message that fails."],
-  ["What happens when my calls run out?", "Sending stops until they come back, on the same day each month. Everything you made stays open, shareable and downloadable. Unused calls don't carry over."],
+  ["What are credits?", "One credit has $1 face value. Paid subscriptions and top-ups grant 1.5 credits per dollar. Surplus Normal and High charge 2.5 times actual provider cost; compute charges cost times 1.80. Failed and stopped attempts still pay for usage. Direct edits, Undo and sharing have no usage charge."],
+  ["What happens when credits run out?", "Paid work stops. Add credits from Billing. Purchased credits carry over. Everything you made stays readable, shareable and downloadable. A pending provider receipt must settle before more paid work."],
   ["How do I change one part of my design?", "On Design, switch to Comment, click the part and say what you want. Your comments wait in the chat until you press Send. To fix a word or remove something, choose Edit text or Delete: both are instant and free."],
   ["What is a story?", "A story is one thing a person does in your app, written as steps. Change a story and the design follows. Delete something from the design and the step that needed it goes too."],
   ["Can I get back something I changed?", "Yes. Undo at the top of a project takes back the last change. Version history, in the project's menu, lists every change and can bring any of them back."],

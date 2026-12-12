@@ -235,3 +235,65 @@ it(`Try it on a device I don't own: an old device-run link opens that device's s
     await page.close()
   }
 }, journey)
+
+it(`Know what everything costs: pricing separates credit usage, included credits, top-up needs and cash seats (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Try before paying")`, async () => {
+  const pub = open("/pricing")
+  await pub.shows("Builder")
+  await pub.shows("37.50 credits")
+  await pub.shows("2.5× actual provider cost")
+  await pub.shows("GitHub Actions costs 0 credits to Slop")
+  await pub.shows("1.5 credits per $1 paid")
+  const total = () => document.querySelector('output[aria-label="Monthly total"]')?.textContent
+  const example = (name: string) => {
+    const button = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Examples"] button')].find((b) => b.textContent?.startsWith(name))
+    if (!button) assert.fail(`no pricing example for ${name}`)
+    act(() => button.click())
+  }
+  const expand = (name: string) => {
+    const control = [...document.querySelectorAll("summary")].find((node) => node.textContent?.includes(name))
+    if (!control) assert.fail(`no pricing disclosure for ${name}`)
+    act(() => control.click())
+  }
+  assert.strictEqual(total(), "5.87 credits")
+  assert.strictEqual(document.querySelector('output[aria-label="Top-up credits needed"]')?.textContent, "0.00 credits")
+  example("Busy app")
+  assert.strictEqual(total(), "262.47 credits")
+  assert.strictEqual(document.querySelector('output[aria-label="Top-up credits needed"]')?.textContent, "224.97 credits")
+  example("First version")
+  assert.strictEqual(total(), "7.57 credits")
+  const receipt = document.querySelector('[aria-label="Receipt"]') ?? assert.fail("missing estimate")
+  assert.include(receipt.textContent ?? "", "0.35 credits")
+  expand("Every line")
+  assert.include(receipt.textContent ?? "", "0.37 credits")
+  expand("Adjust")
+  const adjust = (name: string, value: string) => {
+    const label = [...document.querySelectorAll('[aria-label="Estimate"] label')].find((l) => l.textContent?.startsWith(name))
+    const input = label?.querySelector("input") ?? assert.fail(`no control for ${name}`)
+    act(() => {
+      Reflect.set(HTMLInputElement.prototype, "value", value, input)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+  }
+  adjust("Visits", "1")
+  adjust("GB of database", "1")
+  adjust("GB of files", "10")
+  adjust("Custom domains", "1")
+  assert.strictEqual(total(), "13.44 credits")
+  adjust("Builders", "3")
+  assert.strictEqual(total(), "13.44 credits")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included credits applied"]')?.textContent, "−13.44 credits")
+  example("Busy app")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Monthly builder fee"]')?.textContent, "$75.00")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included credits applied"]')?.textContent, "−112.50 credits")
+  assert.strictEqual(total(), "262.47 credits")
+  adjust("Builders", "0")
+  assert.isUndefined(total())
+  adjust("Builders", "1")
+  assert.strictEqual(total(), "262.47 credits")
+  expand("Full price list")
+  const rates = [...document.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent))
+  assert.deepStrictEqual(rates.filter(([name]) => name?.includes("vCPU and") || name?.startsWith("Browser test")).map((row) => row.slice(1)), [
+    ["0.03600 credits", "0.07000 credits"], ["0.07200 credits", "0.13000 credits"], ["0.01800 credits", "0.04000 credits"],
+  ])
+  await pub.close()
+}, journey)

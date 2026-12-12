@@ -715,6 +715,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@vc/billing':
+        specifier: workspace:*
+        version: link:../billing
       '@vc/harness':
         specifier: workspace:*
         version: link:../harness
@@ -733,6 +736,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@repo/native':
+        specifier: workspace:*
+        version: link:../native
       effect:
         specifier: 'catalog:'
         version: 4.1.1
@@ -774,6 +780,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@vc/billing':
+        specifier: workspace:*
+        version: link:../billing
       '@vc/harness':
         specifier: workspace:*
         version: link:../harness
@@ -949,6 +958,9 @@ importers:
 
   packages/kit:
     dependencies:
+      '@repo/native':
+        specifier: workspace:*
+        version: link:../native
       effect:
         specifier: 'catalog:'
         version: 4.1.1
@@ -996,6 +1008,19 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-playwright@5.1.0)(@vitest/ui@5.1.0)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+
+  packages/native:
+    dependencies:
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.1
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.11
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
 
   packages/projects:
     dependencies:
@@ -1083,6 +1108,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@vc/billing':
+        specifier: workspace:*
+        version: link:../billing
       '@vc/harness':
         specifier: workspace:*
         version: link:../harness

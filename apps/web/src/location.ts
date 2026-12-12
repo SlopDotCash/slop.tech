@@ -1,13 +1,17 @@
+import { SurplusTier } from "@vc/kit"
+import { Schema } from "effect"
 import { useSyncExternalStore } from "react"
 import { draftOwner, isPromptAttachment, loadHomeDraft, type PromptAttachment } from "./attachments.ts"
 import { type AliasFacts, canonical, match, type Route } from "./routes.ts"
 
 export interface SentTurn {
+  readonly tier?: SurplusTier
   readonly text: string
   readonly attachments: ReadonlyArray<PromptAttachment>
 }
 
 export interface Kept {
+  readonly tier?: SurplusTier
   readonly person?: string
   readonly prompt?: string
   readonly attachments?: ReadonlyArray<PromptAttachment>
@@ -31,7 +35,7 @@ const sentTurnOf = (value: unknown): SentTurn | undefined => {
   if (typeof record.text !== "string") return undefined
   const attachments = Array.isArray(record.attachments) ? record.attachments.filter(isPromptAttachment) : []
   if (record.text.trim() === "" && attachments.length === 0) return undefined
-  return { text: record.text, attachments }
+  return { text: record.text, attachments, ...(Schema.is(SurplusTier)(record.tier) ? { tier: record.tier } : {}) }
 }
 
 const keptOf = (state: unknown): Kept => {
@@ -50,6 +54,7 @@ const keptOf = (state: unknown): Kept => {
   }
   return {
     person,
+    ...(Schema.is(SurplusTier)(record.tier) ? { tier: record.tier } : {}),
     ...(prompt === undefined ? {} : { prompt }),
     ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
     ...(sentTurn === undefined ? {} : { sentTurn }),
@@ -79,9 +84,9 @@ export function settle(facts: AliasFacts) {
 export function navigate(to: string, options: { readonly replace?: boolean; readonly kept?: Kept } = {}) {
   const kept: Kept = options.kept ? { ...options.kept, person: draftOwner() } : {}
   const state = kept.attachments?.length
-    ? { draftFileIds: kept.attachments.map((file) => file.id), threadError: kept.threadError, person: kept.person }
+    ? { draftFileIds: kept.attachments.map((file) => file.id), threadError: kept.threadError, tier: kept.tier, person: kept.person }
     : kept.sentTurn?.attachments.length ? {} : kept
-  const fallback = "prompt" in state && state.prompt !== undefined ? { prompt: state.prompt, person: kept.person } : {}
+  const fallback = "prompt" in state && state.prompt !== undefined ? { prompt: state.prompt, tier: kept.tier, person: kept.person } : {}
   try {
     if (options.replace) window.history.replaceState(state, "", to)
     else window.history.pushState(state, "", to)

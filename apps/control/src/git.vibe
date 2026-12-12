@@ -1,11 +1,15 @@
 // spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
-import type { Evidence } from "@vc/kit"
-import { ids } from "@vc/kit"
+import type { Evidence, InstanceKey } from "@vc/kit"
+import { ids, ProviderInputs } from "@vc/kit"
+import { makeWebRequest, makeJsonWebResponse, WebHeaders } from "./auth.platform.ts"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
-import { acting, permits } from "./edge.auth.vibe"
+import { acting, permits, Credentials, edgeViewer } from "./edge.auth.vibe"
 import { webHeaders } from "./edge.web.ts"
 import {
+  openGatewayGrant,
+  sealGatewayGrant,
+  type GatewayGrant,
   PushTooLarge,
   RepoMissing,
   RestDeferred,
@@ -18,6 +22,7 @@ import {
   executeReadProxy,
   gitRouteOf,
   isPushRoute,
+  mintBuildRepoRead,
   mintDirectRepoToken,
   pushId,
   repoName,
@@ -65,10 +70,11 @@ error GitUpstreamError { cause: unknown }
 error PushBodyLimitExceeded {}
 
 const maxDiscardBytes = 4 * 1024 * 1024
+const repositoryPushBodyLimit = 32 * 1024 * 1024
 
 const tooLargeResponse = (limit: number) =>
   HttpServerResponse.text(
-    `this push is larger than the ${limit} bytes the git edge accepts; push with a repository token from the repoToken tool instead\n`,
+    limit >= repositoryPushBodyLimit ? `this push exceeds ${limit} bytes; split it into smaller pushes\n` : `this push is larger than the ${limit} bytes the git edge accepts; push with a repository token from the repoToken tool instead\n`,
     { status: 413, headers: { connection: "close" } },
   )
 
@@ -210,6 +216,7 @@ export effect function handleGitSmartHttp(
   rawOrg: string,
   rawProject: string,
   rest: string,
+  grant?: GatewayGrant,
 ): HttpServerResponse.HttpServerResponse!!(Cells) {
   const gitSvc = try Effect.serviceOption(GitEdge)
   if (Option.isNone(gitSvc)) return HttpServerResponse.jsonUnsafe({ error: "git edge is not configured" }, { status: 503 })
@@ -227,26 +234,16 @@ export effect function handleGitSmartHttp(
     return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: needed }, { status: 403 })
   }
 
-  const config = gitSvc.value.config
+  const baseConfig = gitSvc.value.config
+  const config = grant ? { ...baseConfig, pushBodyLimit: Math.max(baseConfig.pushBodyLimit ?? defaultPushBodyLimit, repositoryPushBodyLimit) } : baseConfig
+  const db = config.exportDb
+  if (!db) return HttpServerResponse.jsonUnsafe({ error: "Source authority is unavailable" }, { status: 503 })
   const limit = config.pushBodyLimit ?? defaultPushBodyLimit
   const declaredLength = Number(request.headers["content-length"] ?? "0")
   if (pushing && !route.advertise && Number.isFinite(declaredLength) && declaredLength > limit) {
     try drainBounded(request, Math.min(declaredLength, maxDiscardBytes))
     return tooLargeResponse(limit)
   }
-
-  const headers = webHeaders(request.headers)
-  const cells = try Cells
-  const repo: RepoRef = { org, project }
-  const deliver = (pushed: PushedEvent) =>
-    Effect.runPromise(
-      cells.command({ kind: "project", org, project }, {
-        kind: "outside",
-        type: "repo.pushed",
-        body: { ...pushed, owner: who.value.owner },
-        id: pushed.id,
-      }),
-    )
 
   let bytes: Uint8Array | undefined = undefined
   if (request.method === "POST") {
@@ -259,11 +256,46 @@ export effect function handleGitSmartHttp(
     }
   }
 
+  const cells = try Cells
+  const frame = try cells.read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
+  const projectState = Schema.decodeUnknownOption(Schema.Struct({ phase: Schema.Literals(["Active", "Provisioning", "Deleted"]), mirrored: Schema.Boolean, provisioned: Schema.Number.check(Schema.isGreaterThan(0)) }))(frame?.state)
+  if (Option.isNone(projectState) || (pushing && projectState.value.phase !== "Active")) return HttpServerResponse.jsonUnsafe({ error: "Project source is not available for this operation" }, { status: 409 })
+  const state = try Effect.option(gitAuthority(config, org, project))
+  if (Option.isNone(state)) return HttpServerResponse.jsonUnsafe({ error: "Source authority is unavailable" }, { status: 503 })
+  if ((grant && (grant.org !== org || grant.project !== project || grant.epoch !== state.value.epoch || grant.tenure !== (who.value.owner?.tenure ?? ""))) || (pushing && state.value.status === "selected")) {
+    return HttpServerResponse.jsonUnsafe({ error: "Source authority changed. Request a new repository token." }, { status: 409 })
+  }
+  const protectMain = projectState.value.mirrored || state.value.status === "active" || state.value.status === "revoked"
+  const headers = webHeaders(request.headers)
+  const repo: RepoRef = { org, project }
+  const deliver = (pushed: PushedEvent) =>
+    Effect.runPromise(
+      cells.command({ kind: "project", org, project }, {
+        kind: "outside",
+        type: "repo.pushed",
+        body: { ...pushed, owner: who.value.owner },
+        id: pushed.id,
+      }),
+    )
+
   const outcome = try Effect.result(
     Effect.tryPromise({
-      try: () => pushing && !route.advertise
-        ? executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), deliver)
-        : executeReadProxy(config, repo, subject, route, request.method, headers, bytes),
+      try: async () => {
+        if (!pushing || route.advertise) return executeReadProxy(config, repo, subject, route, request.method, headers, bytes)
+        const lease = ids.make("IdemKey")
+        const held = await db.prepare("INSERT INTO github_write_leases (id, org, project, expires) SELECT ?, ?, ?, ? WHERE COALESCE((SELECT epoch FROM github_connections WHERE org = ? AND project = ?), '') = ? AND COALESCE((SELECT status FROM github_connections WHERE org = ? AND project = ?), '') <> 'selected' RETURNING id")
+          .bind(lease, org, project, Date.now() + 60_000, org, project, state.value.epoch, org, project).first<string>("id")
+        if (held !== lease) return makeJsonWebResponse({ error: "Source authority changed" }, 409)
+        try {
+          return await executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), deliver, protectMain, async () => {
+            const live = await db.prepare("SELECT id FROM github_write_leases WHERE id = ? AND expires > ? AND COALESCE((SELECT epoch FROM github_connections WHERE org = ? AND project = ?), '') = ? AND COALESCE((SELECT status FROM github_connections WHERE org = ? AND project = ?), '') <> 'selected'")
+              .bind(lease, Date.now() + 31_000, org, project, state.value.epoch, org, project).first<string>("id")
+            return live === lease
+          })
+        } finally {
+          await db.prepare("DELETE FROM github_write_leases WHERE id = ?").bind(lease).run()
+        }
+      },
       catch: (cause) => new GitUpstreamError({ cause }),
     }),
   )
@@ -286,12 +318,24 @@ export effect function handleGitRepoToken(
   if (Option.isNone(who) || !permits(who.value, "Build", "write")) {
     return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: "Build" }, { status: 403 })
   }
-  const outcome = try Effect.result(
-    Effect.tryPromise({
-      try: () => mintDirectRepoToken(gitSvc.value.config, { org, project }, subject),
-      catch: (cause) => new GitUpstreamError({ cause }),
-    }),
-  )
+  const config = gitSvc.value.config
+  const authority = try Effect.option(gitAuthority(config, org, project))
+  if (Option.isNone(authority) || authority.value.status === "selected") return HttpServerResponse.jsonUnsafe({ error: "Source authority is changing" }, { status: 409 })
+  const providers = Option.getOrUndefined(try Effect.serviceOption(ProviderInputs))
+  const origin = URL.parse(providers?.secrets.VC_ORIGIN ?? request.originalUrl)
+  if (!origin || origin.username || origin.password ||
+      (origin.protocol !== "https:" && !(origin.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname)))) {
+    return HttpServerResponse.jsonUnsafe({ error: "Set the HTTPS origin of the Git gateway" }, { status: 503 })
+  }
+  const expires = (try config.clock.now) + 600_000
+  const grant = { org, project, epoch: authority.value.epoch, tenure: who.value.owner?.tenure ?? "", authorization: request.headers.authorization ?? "", cookie: request.headers.cookie ?? "", expires }
+  const outcome = try Effect.result(Effect.tryPromise({
+    try: async () => {
+      await mintBuildRepoRead(config, { org, project }, subject)
+      return { remote: new URL("/git/" + org + "/" + project + ".git", origin).href, token: await sealGatewayGrant(config, grant), expiresAt: new Date(expires).toISOString() }
+    },
+    catch: (cause) => new GitUpstreamError({ cause }),
+  }))
   if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "failed to mint repo token")
   return HttpServerResponse.jsonUnsafe(outcome.success, { status: 200 })
 }
@@ -315,6 +359,10 @@ export effect function handleGitDirectPushed(
   if (Option.isNone(who) || !permits(who.value, "Build", "write")) {
     return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: "Build" }, { status: 403 })
   }
+  const authority = try Effect.option(gitAuthority(gitSvc.value.config, org, project))
+  if (Option.isNone(authority) || authority.value.status === "selected" || ((authority.value.status === "active" || authority.value.status === "revoked") && (thread === "main" || thread === "refs/heads/main"))) {
+    return HttpServerResponse.jsonUnsafe({ error: "Confirm GitHub main through its signed webhook." }, { status: 409 })
+  }
   const cells = try Cells
   const deliver = (pushed: PushedEvent) =>
     Effect.runPromise(
@@ -334,4 +382,30 @@ export effect function handleGitDirectPushed(
   if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "failed to confirm push")
   if (!outcome.success) return HttpServerResponse.jsonUnsafe({ confirmed: false, error: "upstream ref does not match sha" }, { status: 409 })
   return HttpServerResponse.jsonUnsafe({ confirmed: true, id: pushId({ org, project }, thread.startsWith("refs/") ? thread : `refs/heads/${thread}`, sha) }, { status: 200 })
+}
+
+export effect function gitAuthority(config: GitEdgeConfig, org: string, project: string) {
+  const db = config.exportDb
+  if (!db) throw "Source authority is unavailable"
+  return try Effect.tryPromise({ try: async () => {
+    await db.batch([
+      db.prepare("CREATE TABLE IF NOT EXISTS github_connections (org TEXT NOT NULL, project TEXT NOT NULL, repo TEXT NOT NULL, installation INTEGER NOT NULL, repository INTEGER NOT NULL, epoch TEXT NOT NULL, person TEXT NOT NULL, proof TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY (org, project))"),
+      db.prepare("CREATE TABLE IF NOT EXISTS github_write_leases (id TEXT PRIMARY KEY, org TEXT NOT NULL, project TEXT NOT NULL, expires INTEGER NOT NULL)"),
+    ])
+    const row = await db.prepare("SELECT epoch, status FROM github_connections WHERE org = ? AND project = ?").bind(org, project).first()
+    return row ? Schema.decodeUnknownSync(Schema.Struct({ epoch: Schema.String, status: Schema.String }))(row) : { epoch: "", status: "" }
+  }, catch: () => "Source authority is unavailable" })
+}
+
+export effect function gatewayCredentials(request: HttpServerRequest.HttpServerRequest) {
+  const config = try Effect.serviceOption(GitEdge)
+  if (Option.isNone(config)) return undefined
+  const header = request.headers.authorization ?? ""
+  const token = header.startsWith("Basic ") ? (Effect.try(() => atob(header.slice(6)).split(":").slice(1).join(":")) catch () => "") : header.replace(/^Bearer /, "")
+  if (!token.startsWith("slopgit.")) return undefined
+  const grant = try Effect.promise(() => openGatewayGrant(config.value.config, token))
+  if (!grant) return undefined
+  const original = HttpServerRequest.fromWeb(makeWebRequest(request.originalUrl, "GET", new WebHeaders({ authorization: grant.authorization, cookie: grant.cookie })))
+  const evidence = try (try Credentials).evidence(original)
+  return evidence ? { evidence, grant } : undefined
 }

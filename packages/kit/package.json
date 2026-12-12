@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@repo/native": "workspace:*",
     "@noble/hashes": "catalog:",
     "effect": "catalog:",
     "vibelang-runtime": "catalog:"

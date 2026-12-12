@@ -29,7 +29,30 @@ export interface OrderPayment {
   readonly idempotencyKey: string
 }
 
+schema CreditCharge {
+  id: string
+  amount: number
+  amount_refunded: number
+  currency: string
+  payment_intent: string
+  metadata: { person?: string; order?: string }
+}
+const RevenuePayments = Schema.Struct({
+  has_more: Schema.Boolean,
+  data: Schema.Array(Schema.Struct({ invoice: Schema.String, amount_paid: Schema.Int, payment: Schema.Struct({ payment_intent: Schema.String }) })),
+})
+const RevenueInvoice = Schema.Struct({
+  currency: Schema.String, amount_paid: Schema.Int, status: Schema.String,
+  parent: Schema.Struct({ subscription_details: Schema.Struct({ metadata: Schema.Struct({ person: Schema.String }) }) }),
+})
+const RevenueDisputes = Schema.Struct({
+  has_more: Schema.Boolean,
+  data: Schema.Array(Schema.Struct({ payment_intent: Schema.String, amount: Schema.Int, status: Schema.String })),
+})
+type Adjustment = { readonly person: string; readonly payment: string; readonly cents: number }
+
 export service BillingProviders {
+  creditAdjustment(chargeId: string, intent: string): (Adjustment | undefined)!BillingProviderError
   static readonly key = "@vc/billing/BillingProviders"
   planPrice(plan: PaidPlan): string!BillingProviderError
   closeCheckout(session: string): boolean!BillingProviderError
@@ -50,10 +73,10 @@ export function lookupKeyOf(plan: PaidPlan): string {
   return `slop_${plan.toLowerCase()}`
 }
 
-export const paidPlans: ReadonlyArray<PaidPlan> = plans.filter(isPaid)
+export const paidPlans: ReadonlyArray<PaidPlan> = [...plans.filter(isPaid), "P20"]
 const portalSettings = "slop-plans-1"
 
-const planNames: Readonly<Record<PaidPlan, string>> = { P20: "slop.tech $20 a month", P100: "slop.tech $100 a month", P200: "slop.tech $200 a month" }
+const planNames: Readonly<Record<PaidPlan, string>> = { Builder: "slop.tech Builder $25 a month", P20: "slop.tech $20 a month", P100: "slop.tech $100 a month", P200: "slop.tech $200 a month" }
 
 function trimmed(url: string): string {
   return url.replace(/\/+$/, "")
@@ -166,6 +189,31 @@ export function billingProvidersLayer(
 
       return {
         planPrice,
+        effect creditAdjustment(chargeId, intent) {
+          const invalid = new BillingProviderError({ message: "Could not verify a Stripe credit adjustment", retryable: true })
+          const raw = try stripe<unknown>("GET", `/v1/charges/${encodeURIComponent(chargeId)}`)
+          if (!Schema.is(CreditCharge)(raw) || raw.id !== chargeId || raw.payment_intent !== intent || raw.currency !== "usd" ||
+              !Number.isSafeInteger(raw.amount) || raw.amount < 1 || !Number.isSafeInteger(raw.amount_refunded) ||
+              raw.amount_refunded < 0 || raw.amount_refunded > raw.amount) throw invalid
+          const query = encodeURIComponent(intent)
+          const disputes = try stripe<unknown>("GET", `/v1/disputes?payment_intent=${query}&limit=100`)
+          if (!Schema.is(RevenueDisputes)(disputes) || disputes.has_more) throw invalid
+          let reversed = raw.amount_refunded
+          for (const dispute of disputes.data) {
+            if (dispute.payment_intent !== intent || dispute.amount < 0) throw invalid
+            if (dispute.status !== "won" && dispute.status !== "warning_closed" && dispute.status !== "prevented") reversed += dispute.amount
+          }
+          const cents = Math.min(raw.amount, reversed)
+          if (raw.metadata.person && raw.metadata.order) return { person: raw.metadata.person, payment: intent, cents }
+          const payments = try stripe<unknown>("GET", `/v1/invoice_payments?payment[type]=payment_intent&payment[payment_intent]=${query}&status=paid&limit=2`)
+          if (!Schema.is(RevenuePayments)(payments) || payments.has_more || payments.data.length > 1) throw invalid
+          const item = payments.data[0]
+          if (!item) return undefined
+          if (item.payment.payment_intent !== intent || item.amount_paid !== raw.amount) throw invalid
+          const invoice = try stripe<unknown>("GET", `/v1/invoices/${encodeURIComponent(item.invoice)}`)
+          if (!Schema.is(RevenueInvoice)(invoice) || invoice.status !== "paid" || invoice.amount_paid !== item.amount_paid || invoice.currency !== "usd") throw invalid
+          return { person: invoice.parent.subscription_details.metadata.person, payment: item.invoice, cents }
+        },
         effect closeCheckout(session) {
           const status = try checkoutStatus(session)
           if (status === "complete") return false

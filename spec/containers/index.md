@@ -16,6 +16,16 @@ its result all require the original membership. Cleanup remains possible
 without a lease. A retry may recover a sandbox only from its recorded
 provider ID or a matching reservation with the same private creation marker.
 
+An editor, a source operation (including an export), a standalone check, a
+personal cloud box and a spare each have a Boat sandbox ID. Before starting
+one, Slop verifies that the workspace and project may pay for it. Slop keeps
+the sandbox ID, paying project and lifetime across restarts. Each minute the
+scheduler checks pending meters. Closing the sandbox stops it, saves Boat's
+cumulative usage before deletion and retries any missing acknowledgement.
+The [wallet](../billing/index.md#internal-usage-receipts-debit-only-the-new-work-once)
+takes only the increase since the last reading. A leased revision uses its
+existing container meter throughout.
+
 ## Story: Start working in seconds
 
 > As a builder, I want the container my agent works in to be ready in
@@ -766,12 +776,12 @@ pure val acceptIdentityStopContainers: W::Wire = {
 }
 pure val acceptBillingStopContainers: W::Wire = {
   name: "billingStopContainers", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingTrialContainers: W::Wire = {
   name: "billingTrialContainers", side: W::Accept, from: "billing",
-  after: Set("makeOrganization", "passDays", "charge", "chargeMachine", "chargeDevice", "topUp", "creditCheckout", "payPlan", "adjustPlan", "expirePlan"),
+  after: Set("makeOrganization", "passDays", "charge", "chargeMachine", "chargeDevice", "settleUsage", "topUp", "creditCheckout", "payPlan", "adjustPlan", "adjustCheckout", "expirePlan"),
   to: "containers", does: "setTrial", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopContainers: W::Wire = {

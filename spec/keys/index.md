@@ -68,7 +68,7 @@ pure val initial: Deal = {
 
 ### Without a key the workspace pays the monthly price per builder and a markup on infrastructure
 
-The markup is rounded down to a whole cent, so $1.00 of usage costs $1.20.
+Infrastructure charges are rounded down to hundredths of a credit, so $1.00 of provider cost consumes 1.80 credits.
 Each builder costs $25 a month. A member who may manage members can change
 the builder count, which is never negative. Model calls never consume the allowance.
 
@@ -96,8 +96,8 @@ pure def usagePrice(cost: int, terms: Terms, percent: int, room: int): int =
 
 pure def lawListPriceIsCostPlusTwentyPercent(cost: int, percent: int, room: int): bool =
   val paid = usagePrice(cost, ListPrice, percent, room)
-  (cost > 0 implies (paid == cost + markupOn(cost) and paid * 100 <= cost * 120 and paid * 100 > cost * 120 - 100)) and
-  usagePrice(100, ListPrice, percent, room) == 120 and planFee(ListPrice, percent) == 2500
+  (cost > 0 implies (paid == cost + markupOn(cost) and paid * 100 <= cost * 180 and paid * 100 > cost * 180 - 100)) and
+  usagePrice(100, ListPrice, percent, room) == 180 and planFee(ListPrice, percent) == 2500
 pure def managesMembers(by: Role): bool = by == Owner or by == Admin
 pure def managesCards(by: Role): bool = by == Owner or by == Billing
 
@@ -145,9 +145,9 @@ pure def alwaysPaysOnlyPastTheAllowance(d: Deal): bool =
   d.pastAllowance >= 0 and (d.pastAllowance > 0 implies (d.used == d.allowance and d.allowance > 0))
 ```
 
-### Under a percent key each paid builder still includes $5 of shared usage, and under a free-usage key the allowance takes the place of included usage
+### Under a percent key each paid builder still includes 37.5 shared credits, and under a free-usage key the allowance takes the place of included usage
 
-With no key held, or a percent key, each paid builder adds $5 to the workspace's
+With no key held, or a percent key, each paid builder adds 37.5 credits to the workspace's
 shared infrastructure credit. Usage spends this credit before the balance
 ([Billing](../billing/index.md#each-paid-builder-includes-generation-and-shared-infrastructure-credit)).
 Under a free-usage key the plan brings no included usage: the key's monthly
@@ -158,7 +158,7 @@ pure val includedPerBuilder = P::infrastructureCredit
 pure def includedUsage(terms: Terms): int = if (terms == Waived) 0 else includedPerBuilder
 
 pure def lawTheAllowanceTakesThePlaceOfIncludedUsage(terms: Terms): bool =
-  includedUsage(ListPrice) == 500 and includedUsage(PercentOff) == includedUsage(ListPrice) and
+  includedUsage(ListPrice) == 3750 and includedUsage(PercentOff) == includedUsage(ListPrice) and
   includedUsage(Waived) == 0 and includedUsage(terms) >= 0
 ```
 

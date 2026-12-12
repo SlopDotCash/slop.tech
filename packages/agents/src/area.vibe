@@ -5,7 +5,8 @@ import {
   defineArea,
   emit,
   host,
-  parseCellName,
+  ids,
+  type ToolError,
   type CellRef,
   type GenMachine,
   type InstanceKey,
@@ -23,6 +24,7 @@ import {
   decodeState,
   emitAgentsSecondApprovals,
   initial,
+  hasBox,
   toolAddSecondAccount,
   toolAnswerSecondAccount,
   toolChooseAccount,
@@ -41,7 +43,7 @@ import {
   type Vendor,
   type Work,
 } from "../gen/agents.effect.vibe"
-import { AgentsProvider, activeCloudBoxOf, makeAgentsProviderLayer, wipePersonCredentials } from "./provider.vibe"
+import { AgentsProvider, activeCloudBoxOf, forgetCloudBox, makeAgentsProviderLayer, wipePersonCredentials } from "./provider.vibe"
 import { asMe, asVibeCloud, senderForActing, senderForDelivered } from "./sender.auth.vibe"
 
 const MINUTE_MS = 60_000
@@ -56,8 +58,8 @@ const agentsMachine: GenMachine<Work, Event, Sender<Actor>, Work> = {
 }
 
 schema PersonKeyInput { person: string; org?: string; key?: string }
-schema SignInInput { person: string; org?: string; key?: string; vendor: "VendorA" | "VendorB"; home: "SignedOut" | "OnDevice" | "InBoxVolume" }
-schema AddSecondInput { person: string; org?: string; key?: string; home: "SignedOut" | "OnDevice" | "InBoxVolume" }
+schema SignInInput { person: string; org?: string; project?: string; key?: string; vendor: "VendorA" | "VendorB"; home: "SignedOut" | "OnDevice" | "InBoxVolume" }
+schema AddSecondInput { person: string; org?: string; project?: string; key?: string; home: "SignedOut" | "OnDevice" | "InBoxVolume" }
 schema AccountInput { person: string; org?: string; key?: string; account: "FirstA" | "SecondA" | "OnlyB" }
 schema ChooseKeyInput { person: string; org?: string; key?: string; payAsYouGo: boolean }
 schema SetKeyCapInput { person: string; org?: string; key?: string; cents: number }
@@ -95,14 +97,8 @@ effect function readAgentsState(key: InstanceKey): Work!! {
   return decodeState(parsed) catch () => initial
 }
 
-function personKeyFromIdem(idem: string, key: InstanceKey): string {
-  const colon = idem.lastIndexOf(":")
-  const ref = colon > 0 ? parseCellName(idem.slice(0, colon)) : undefined
-  if (ref !== undefined && ref.kind === "person") {
-    return (key as string) === "" ? ref.person : `${ref.person}:${key as string}`
-  }
-  return (key as string) === "" ? "default" : (key as string)
-}
+schema BoxScope { org: string; project: string }
+const personalBoxSeconds = 600
 
 function agentsClock(state: Work, _last: Instant, _now: Instant, ticks: TimerTicks, event?: Event) {
   const events: Array<Event> = []
@@ -130,19 +126,47 @@ const agentsJobs: ReadonlyArray<Job<Event, Work, AgentsProvider>> = [{
   when: (_accepted, event) =>
     (event.type === "signIn" && event.home === "InBoxVolume") ||
     (event.type === "addSecondAccount" && event.home === "InBoxVolume") ||
-    event.type === "stopBuilding",
-  perform: (key, accepted, idem) => effect {
+    (event.type === "startTurn" && _accepted.way === "InMyCloudBox") ||
+    event.type === "stopBuilding" || event.type === "removeLogin" || event.type === "clearBoxLogin" || event.type === "offerBox",
+  prepare: ({ detail, accepted, event, before }) => effect {
+    if (!hasBox(accepted)) {
+      if (accepted.builds && !hasBox(try orDie(decodeState(before)))) return { kind: "skip" as const }
+      return { kind: "run" as const, input: null }
+    }
+    if (event.type === "startTurn") return { kind: "run" as const, input: "wake" }
+    if (event.type !== "signIn" && event.type !== "addSecondAccount") return { kind: "skip" as const }
+    const scope = Option.getOrUndefined(Schema.decodeUnknownOption(BoxScope)(detail))
+    if (!scope || !ids.parse("ProjectId", scope.project) || !ids.parse("OrgId", scope.org)) {
+      throw { kind: "NotAnInput", issues: "Choose a workspace and project to pay for this cloud box." } satisfies ToolError
+    }
+    return { kind: "run" as const, input: scope }
+  },
+  perform: (key, accepted, idem, { cell, input, boatMeter, admitUsage }) => effect {
+    if (cell.kind !== "person") throw { retryable: false }
     const provider = try AgentsProvider
-    const personKey = personKeyFromIdem(idem as string, key)
-    if (!accepted.builds) {
-      const boxId = activeCloudBoxOf(personKey)
-      wipePersonCredentials(personKey)
-      if (boxId !== undefined) try provider.destroyCloudBox(boxId)
+    const personKey = key ? `${cell.person}:${key}` : cell.person
+    const owner = "agent:" + personKey
+    const current = boatMeter ? try boatMeter.find(owner) : undefined
+    const boxId = boatMeter ? current?.sandbox : activeCloudBoxOf(personKey)
+    if (!hasBox(accepted)) {
+      if (boxId) {
+        if (boatMeter) try boatMeter.close(boxId)
+        else if (!(try provider.destroyCloudBox(boxId))) throw { retryable: true }
+      }
+      if (accepted.builds) forgetCloudBox(personKey)
+      else wipePersonCredentials(personKey)
       return []
     }
-    if (accepted.loginA === "InBoxVolume" || accepted.loginB === "InBoxVolume" || accepted.loginSecond === "InBoxVolume") {
-      if (activeCloudBoxOf(personKey) === undefined) {
-        try provider.provisionCloudBox(personKey, "default")
+    if (input === "wake" && !boatMeter) return []
+    const scope = input === "wake" ? current : Option.getOrUndefined(Schema.decodeUnknownOption(BoxScope)(input))
+    if (!scope || (current && (scope.org !== current.org || scope.project !== current.project))) throw { retryable: false }
+    if (admitUsage) try admitUsage(scope.org, scope.project, cell.person)
+    if (boxId && boatMeter) try boatMeter.wake(boxId, personalBoxSeconds)
+    if (!boxId) {
+      const box = try provider.provisionCloudBox(personKey, scope.org, scope.project, idem, personalBoxSeconds)
+      if (boatMeter) boatMeter.open({ org: scope.org, project: scope.project, owner, person: cell.person, sandbox: box.sandboxId, ttlSeconds: personalBoxSeconds }) catch effect (error) => {
+        try Effect.ignore(provider.destroyCloudBox(box.sandboxId))
+        throw error
       }
     }
     return []
@@ -185,11 +209,11 @@ const agentsTools = bindTools(
     },
     signIn: {
       at: personAt,
-      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "signIn", vendor: input.vendor as Vendor, home: input.home as Login }, senderForActing(acting, input.person)),
+      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "signIn", vendor: input.vendor as Vendor, home: input.home as Login }, senderForActing(acting, input.person), { org: acting.org, project: input.project }),
     },
     addSecondAccount: {
       at: personAt,
-      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "addSecondAccount", home: input.home as Login }, senderForActing(acting, input.person)),
+      run: (acting, input, send) => send((input.key ?? "") as InstanceKey, { type: "addSecondAccount", home: input.home as Login }, senderForActing(acting, input.person), { org: acting.org, project: input.project }),
     },
     removeLogin: {
       at: personAt,

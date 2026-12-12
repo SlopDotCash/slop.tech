@@ -215,7 +215,7 @@ it.live(`Keep my work mine: GitHub App RS256 auth, repo access, empty check, rea
 
     const unreachable = try promise(() => http("GET", `${endpoints.github}/repos/tidewater/private-ungranted`, { headers: auth }))
     const missing = try promise(() => http("GET", `${endpoints.github}/repos/tidewater/does-not-exist`, { headers: auth }))
-    try same([unreachable.status, missing.status], [403, 404])
+    try same([unreachable.status, missing.status], [404, 404])
 
     const created = try promise(() =>
       http("POST", `${endpoints.github}/orgs/tidewater/repos`, {
@@ -263,6 +263,13 @@ it.live(`Keep my work mine: GitHub App RS256 auth, repo access, empty check, rea
         sha: mainSha,
       },
     )
+
+    const segmentedMain = try promise(() => http("GET", `${endpoints.github}/repos/tidewater/mirror-app/git/ref/heads/main`, { headers: auth }))
+    try same([segmentedMain.status, segmentedMain.json.ref, segmentedMain.json.object.sha], [200, "refs/heads/main", mainSha])
+    try gitCmd(work, ["branch", "thread/topic"])
+    try gitCmd(work, ["push", authedRemote, "thread/topic"])
+    const segmentedTopic = try promise(() => http("GET", `${endpoints.github}/repos/tidewater/mirror-app/git/ref/heads/thread/topic`, { headers: auth }))
+    try same([segmentedTopic.status, segmentedTopic.json.ref, segmentedTopic.json.object.sha], [200, "refs/heads/thread/topic", mainSha])
 
     const pushHook = hook.deliveries.find((d) => d.headers["x-github-event"] === "push")
     try same(

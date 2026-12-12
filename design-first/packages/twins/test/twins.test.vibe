@@ -792,6 +792,18 @@ it.live(`Publish and go back: the cloudflare twin takes a Workers for Platforms 
   try same(afterClose, false)
 })
 
+it.live(`GitHub verification authenticates an App and lists only its installations (spec/projects/index.md, "Story: Use GitHub as the source of truth")`, () => effect {
+  provide startTwins(["github"]) {
+    const { endpoints } = try Twins
+    const contract = try walkTwin("github", endpoints.github)
+    try same(steps(contract), [
+      "reject an unsigned App request 401", "reject a forged App assertion 401",
+      "authenticate the GitHub App 200", "list its installations 200",
+    ])
+    try same(bodyOf(contract, "list its installations")[0]?.id, 9011)
+  }
+})
+
 it.live(`Work as a team: the oauth twin signs people in through Google and Apple with PKCE, signed ID tokens and refusals on cue (spec/identity/index.md, "Story: Work as a team")`, () => effect {
   provide startTwins(["oauth"]) {
     const { endpoints } = try Twins

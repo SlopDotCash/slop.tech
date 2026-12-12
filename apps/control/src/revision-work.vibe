@@ -10,7 +10,7 @@ import type { mirrorForChecks, MirrorUpdate } from "./source.vibe"
 import { checkRevisionInSandbox, elapsedSeconds } from "./revision.check.vibe"
 import { encodeManifest, nativeAssets } from "./revision.platform.ts"
 
-function packageKey(source: SourceRevision, scriptName: string) {
+export function packageKey(source: SourceRevision, scriptName: string) {
   return `native/v1/${encodeURIComponent(source.org)}/${encodeURIComponent(source.project)}/${source.sha}/${encodeURIComponent(scriptName)}.bin`
 }
 

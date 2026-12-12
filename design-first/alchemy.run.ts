@@ -4,6 +4,8 @@ import { providers } from "@alchemy.run/cloudflare/Providers";
 import * as Alchemy from "alchemy";
 import type { State } from "alchemy/State/State";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import {
   assertStageGuard,
   hashAssetDirectory,
@@ -16,6 +18,22 @@ import { control } from "./apps/control/deploy/control.ts";
 import { dispatch } from "./apps/dispatch/deploy/dispatch.ts";
 
 const webDist = path.resolve(import.meta.dirname, "apps/web/dist");
+
+const WorkerConfig = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
+
+function runtimeConfig(required: boolean) {
+  const raw = process.env.SLOP_CONTROL_CONFIG?.trim();
+  if (!required && !raw) return {};
+  const config = Schema.decodeUnknownSync(WorkerConfig)(raw ?? "{}");
+  if (!config.AUTH_SECRET?.trim() || !config.VC_ORIGIN?.trim()) {
+    throw new Error("SLOP_CONTROL_CONFIG requires AUTH_SECRET and VC_ORIGIN for the design-first worker.");
+  }
+  const endpoints = { ...Schema.decodeUnknownSync(WorkerConfig)(config.VC_ENDPOINTS ?? "{}") };
+  if (config.GATEWAY_CHAT_KEY || config.GATEWAY_BUILD_KEY) endpoints.llm = "https://api.surplusintelligence.ai";
+  if (config.BOAT_API_KEY) endpoints.boat = "https://boat.dev/api/v1";
+  return Object.fromEntries(Object.entries({ ...config, VC_ENDPOINTS: JSON.stringify(endpoints) })
+    .map(([key, value]) => [key, Redacted.make(value)]));
+}
 
 const VerifySlopTech = Alchemy.Action(
   "VerifySlopTech",
@@ -77,6 +95,7 @@ export default Alchemy.Stack(
     const controlWorker = yield* control(assets, {
       db: controlDb,
       env: {
+        ...runtimeConfig(!ctx.dev),
         STORAGE: controlStorage,
         CONTROL_QUEUE: controlQueue,
       },

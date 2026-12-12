@@ -1,0 +1,1520 @@
+// spec/projects/index.md, "Story: Use GitHub as the source of truth"
+import type { Controls, Twin } from "./twin.vibe"
+import { type Json, base64, bodyBytes, bodyJson, deliver, discard, fromBase64, header, hmacHex, iso, lifetimeOf, origin, parseJson, query, randomToken, reply, run, sameText, scratchDir, segments, sha256Hex, utf8 } from "./boat.vibe"
+
+module node {
+  import { createPublicKey, verify } from "node:crypto"
+  import { crc32 } from "node:zlib"
+
+  /** @throws {never} */
+  export function rsaPublicKey(pem: string): string | undefined {
+    try {
+      const key = createPublicKey(pem)
+      if (key.asymmetricKeyType !== "rsa") return undefined
+      return key.export({ format: "pem", type: "spki" }).toString()
+    } catch {
+      return undefined
+    }
+  }
+
+  export interface VerifiedJwt {
+    readonly header: Readonly<Record<string, unknown>>
+    readonly claims: Readonly<Record<string, unknown>>
+  }
+
+  /** @throws {never} */
+  export function decodeJwt(token: string): VerifiedJwt | undefined {
+    try {
+      const [head = "", body = "", signature = "", ...extra] = token.split(".")
+      if (extra.length > 0 || head === "" || body === "" || signature === "") return undefined
+      const parsedHeader = JSON.parse(Buffer.from(head, "base64url").toString("utf8")) as unknown
+      const parsedClaims = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as unknown
+      if (typeof parsedHeader !== "object" || parsedHeader === null || Array.isArray(parsedHeader)) return undefined
+      if (typeof parsedClaims !== "object" || parsedClaims === null || Array.isArray(parsedClaims)) return undefined
+      return { header: parsedHeader as Record<string, unknown>, claims: parsedClaims as Record<string, unknown> }
+    } catch {
+      return undefined
+    }
+  }
+
+  /** @throws {never} */
+  export function verifiedRs256(token: string, publicKey: string): VerifiedJwt | undefined {
+    try {
+      const [head = "", body = "", signature = "", ...extra] = token.split(".")
+      if (extra.length > 0 || head === "" || body === "" || signature === "") return undefined
+      const decoded = decodeJwt(token)
+      if (decoded === undefined || decoded.header.alg !== "RS256") return undefined
+      const ok = verify("RSA-SHA256", Buffer.from(`${head}.${body}`), publicKey, Buffer.from(signature, "base64url"))
+      return ok ? decoded : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** @throws {never} */
+  export function zipFiles(files: Readonly<Record<string, string | Uint8Array>>): Uint8Array {
+    const local: Array<Uint8Array> = []
+    const central: Array<Buffer> = []
+    let offset = 0
+    for (const [path, text] of Object.entries(files)) {
+      const name = Buffer.from(path)
+      const bytes = typeof text === "string" ? Buffer.from(text) : text
+      const crc = crc32(bytes)
+      const head = Buffer.alloc(30)
+      head.writeUInt32LE(0x04034b50, 0)
+      head.writeUInt16LE(20, 4)
+      head.writeUInt16LE(0x800, 6)
+      head.writeUInt32LE(crc, 14)
+      head.writeUInt32LE(bytes.length, 18)
+      head.writeUInt32LE(bytes.length, 22)
+      head.writeUInt16LE(name.length, 26)
+      const entry = Buffer.alloc(46)
+      entry.writeUInt32LE(0x02014b50, 0)
+      entry.writeUInt16LE(20, 4)
+      entry.writeUInt16LE(20, 6)
+      entry.writeUInt16LE(0x800, 8)
+      entry.writeUInt32LE(crc, 16)
+      entry.writeUInt32LE(bytes.length, 20)
+      entry.writeUInt32LE(bytes.length, 24)
+      entry.writeUInt16LE(name.length, 28)
+      entry.writeUInt32LE(offset, 42)
+      local.push(head, name, bytes)
+      central.push(entry, name)
+      offset += head.length + name.length + bytes.length
+    }
+    const directory = Buffer.concat(central)
+    const end = Buffer.alloc(22)
+    end.writeUInt32LE(0x06054b50, 0)
+    end.writeUInt16LE(Object.keys(files).length, 8)
+    end.writeUInt16LE(Object.keys(files).length, 10)
+    end.writeUInt32LE(directory.length, 12)
+    end.writeUInt32LE(offset, 16)
+    return new Uint8Array(Buffer.concat([...local, directory, end]))
+  }
+
+  export interface CgiResponse {
+    readonly status: number
+    readonly headers: Readonly<Record<string, string>>
+    readonly body: Uint8Array
+  }
+
+  /** @throws {never} */
+  export function parseCgi(output: Uint8Array): CgiResponse {
+    const buf = Buffer.from(output)
+    let split = buf.indexOf("\r\n\r\n")
+    let sepLen = 4
+    if (split < 0) {
+      split = buf.indexOf("\n\n")
+      sepLen = 2
+    }
+    if (split < 0) return { status: 200, headers: {}, body: output }
+    const head = buf.subarray(0, split).toString("utf8")
+    const headers: Record<string, string> = {}
+    let status = 200
+    for (const line of head.split(/\r?\n/)) {
+      const colon = line.indexOf(":")
+      if (colon < 0) continue
+      const name = line.slice(0, colon).trim().toLowerCase()
+      const value = line.slice(colon + 1).trim()
+      if (name === "status") status = Number(value.split(" ")[0]) || 200
+      else headers[name] = value
+    }
+    return { status, headers, body: new Uint8Array(buf.subarray(split + sepLen)) }
+  }
+}
+import { decodeJwt, parseCgi, rsaPublicKey, verifiedRs256, zipFiles } from node
+
+export const githubWebhookSecret = "whsec_github_twin"
+
+const DOCS_URL = "https://docs.github.com/rest"
+const ZERO_SHA = "0000000000000000000000000000000000000000"
+const repoNamePattern = /^[A-Za-z0-9._-]{1,100}$/
+
+type PermissionLevel = "read" | "write" | "admin"
+
+interface Account {
+  readonly id: number
+  readonly login: string
+  readonly type: "Organization" | "User"
+}
+
+interface GithubApp {
+  readonly id: number
+  slug: string
+  name: string
+  publicKey: string
+  webhookSecret: string
+  webhookUrl: string | undefined
+  readonly createdAt: number
+  updatedAt: number
+}
+
+interface Installation {
+  readonly id: number
+  readonly appId: number
+  readonly account: Account
+  repositorySelection: "all" | "selected"
+  repositories: Set<string>
+  permissions: Record<string, PermissionLevel>
+  suspended: boolean
+  readonly createdAt: number
+  updatedAt: number
+}
+
+interface AccessToken {
+  readonly token: string
+  readonly appId: number
+  readonly installationId: number
+  readonly permissions: Readonly<Record<string, PermissionLevel>>
+  readonly repositorySelection: "all" | "selected"
+  readonly repositories: ReadonlySet<string> | undefined
+  readonly createdAt: number
+  readonly expiresAt: number
+  revoked: boolean
+}
+
+interface Repo {
+  readonly id: number
+  readonly dirId: string
+  readonly owner: Account
+  readonly name: string
+  description: string | null
+  readonly isPrivate: boolean
+  defaultBranch: string
+  readonly createdAt: number
+  updatedAt: number
+  pushedAt: number | undefined
+}
+
+interface Workflow {
+  readonly id: number
+  readonly repoKey: string
+  readonly path: string
+  readonly name: string
+  readonly inputs: ReadonlyArray<string>
+  readonly required: ReadonlyArray<string>
+  state: "active" | "disabled_manually"
+  readonly createdAt: number
+}
+
+interface WorkflowRun {
+  readonly id: number
+  readonly repoKey: string
+  readonly workflowId: number
+  readonly displayTitle: string
+  readonly headSha: string
+  readonly headBranch: string
+  readonly inputs: Readonly<Record<string, Json>>
+  readonly actor: Account
+  readonly installationId: number
+  readonly number: number
+  readonly createdAt: number
+  updatedAt: number
+  status: "queued" | "in_progress" | "completed"
+  conclusion: string | null
+  attempt: number
+}
+
+interface Artifact {
+  readonly id: number
+  readonly repoKey: string
+  readonly runId: number
+  readonly name: string
+  readonly bytes: Uint8Array
+  readonly createdAt: number
+  readonly expiresAt: number
+}
+
+interface OAuthClient {
+  readonly id: string
+  readonly secret: string
+  readonly redirectUri: string
+  readonly user: Account
+  readonly installations: ReadonlyArray<number>
+}
+
+interface UserToken {
+  readonly client: OAuthClient
+  readonly expiresAt: number
+}
+
+interface RateBucket {
+  limit: number
+  used: number
+  resetAt: number
+  secondaryRemaining: number
+  secondaryStatus: 403 | 429
+  secondaryRetryAfter: number
+}
+
+interface WebhookRecord {
+  readonly appId: number | undefined
+  readonly deliveryId: string
+  readonly event: string
+  readonly signature: string
+  readonly delivered: boolean
+  readonly status: number
+  readonly at: number
+  readonly payload: unknown
+}
+
+interface InstallAuth {
+  readonly token: AccessToken
+  readonly installation: Installation
+}
+
+interface GithubState {
+  readonly controls: Controls
+  readonly root: string
+  readonly apps: Map<number, GithubApp>
+  readonly installations: Map<number, Installation>
+  readonly tokens: Map<string, AccessToken>
+  readonly repos: Map<string, Repo>
+  readonly webhookLog: Array<WebhookRecord>
+  readonly rateBuckets: Map<string, RateBucket>
+  readonly workflows: Map<number, Workflow>
+  readonly workflowRuns: Map<number, WorkflowRun>
+  readonly artifacts: Map<number, Artifact>
+  readonly downloads: Map<string, { readonly artifactId: number; readonly expiresAt: number }>
+  readonly oauthClients: Map<string, OAuthClient>
+  readonly oauthCodes: Map<string, { readonly client: OAuthClient; readonly expiresAt: number }>
+  readonly userTokens: Map<string, UserToken>
+  readonly counters: { app: number; installation: number; account: number; repo: number; workflow: number; run: number; artifact: number }
+  readonly globalRateOverride: {
+    limit: number | undefined
+    secondaryRemaining: number
+    secondaryStatus: 403 | 429
+    secondaryRetryAfter: number
+  }
+}
+
+const DEFAULT_PERMISSIONS: Readonly<Record<string, PermissionLevel>> = {
+  workflows: "write",
+  actions: "write",
+  contents: "write",
+  pull_requests: "write",
+  checks: "write",
+  metadata: "read",
+  administration: "write",
+}
+
+const LEVEL_RANK: Readonly<Record<PermissionLevel, number>> = {
+  read: 1,
+  write: 2,
+  admin: 3,
+}
+
+function asLevel(value: unknown): PermissionLevel | undefined {
+  return value === "read" || value === "write" || value === "admin" ? value : undefined
+}
+
+function parsePermissions(raw: unknown, fallback: Readonly<Record<string, PermissionLevel>>): Record<string, PermissionLevel> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ...fallback }
+  const out: Record<string, PermissionLevel> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const level = asLevel(v)
+    if (level !== undefined) out[k] = level
+  }
+  return out
+}
+
+function repoKeyOf(owner: string, name: string): string {
+  return `${owner.toLowerCase()}/${name.toLowerCase()}`
+}
+
+function extractAuthToken(request: HttpServerRequest.HttpServerRequest): string | undefined {
+  const raw = header(request, "authorization") ?? ""
+  const lower = raw.toLowerCase()
+  if (lower.startsWith("bearer ")) return raw.slice(7).trim()
+  if (lower.startsWith("token ")) return raw.slice(6).trim()
+  if (lower.startsWith("basic ")) {
+    const decoded = utf8(fromBase64(raw.slice(6).trim()))
+    const colon = decoded.indexOf(":")
+    if (colon < 0) return decoded || undefined
+    const user = decoded.slice(0, colon)
+    const pass = decoded.slice(colon + 1)
+    return pass !== "" ? pass : user !== "" ? user : undefined
+  }
+  return undefined
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function stringList(value: unknown): ReadonlyArray<string> {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+}
+
+function gitDir(state: GithubState, dirId: string): string {
+  return `${state.root}/${dirId}.git`
+}
+
+effect function git(args: ReadonlyArray<string>, options: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>>; readonly input?: Uint8Array } = {}) {
+  return try promise(() => run("git", args, options))
+}
+
+function bucketOf(state: GithubState, key: string, now: number): RateBucket {
+  const existing = state.rateBuckets.get(key)
+  if (existing !== undefined) {
+    if (now >= existing.resetAt) {
+      existing.used = 0
+      existing.resetAt = now + 3_600_000
+    }
+    return existing
+  }
+  const created: RateBucket = {
+    limit: state.globalRateOverride.limit ?? 5000,
+    used: 0,
+    resetAt: now + 3_600_000,
+    secondaryRemaining: 0,
+    secondaryStatus: 429,
+    secondaryRetryAfter: 60,
+  }
+  state.rateBuckets.set(key, created)
+  return created
+}
+
+function rateHeaders(bucket: RateBucket): Record<string, string> {
+  const remaining = Math.max(0, bucket.limit - bucket.used)
+  return {
+    "x-ratelimit-limit": String(bucket.limit),
+    "x-ratelimit-remaining": String(remaining),
+    "x-ratelimit-used": String(bucket.used),
+    "x-ratelimit-reset": String(Math.floor(bucket.resetAt / 1000)),
+    "x-ratelimit-resource": "core",
+  }
+}
+
+function ghReply(body: unknown, status = 200, bucket?: RateBucket, extra: Readonly<Record<string, string>> = {}) {
+  return reply(body, status, { ...(bucket === undefined ? {} : rateHeaders(bucket)), ...extra })
+}
+
+function ghError(status: number, message: string, bucket?: RateBucket, extra: Readonly<Record<string, string>> = {}, errors?: ReadonlyArray<Json>) {
+  return ghReply({ message, documentation_url: DOCS_URL, status: String(status), ...(errors === undefined ? {} : { errors }) }, status, bucket, extra)
+}
+
+effect function checkAndConsumeRate(state: GithubState, key: string, now: number) {
+  const bucket = bucketOf(state, key, now)
+  if (state.globalRateOverride.secondaryRemaining > 0) {
+    state.globalRateOverride.secondaryRemaining -= 1
+    return {
+      bucket,
+      blocked: try ghError(
+        state.globalRateOverride.secondaryStatus,
+        "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+        bucket,
+        { "retry-after": String(state.globalRateOverride.secondaryRetryAfter) },
+      ),
+    }
+  }
+  if (bucket.secondaryRemaining > 0) {
+    bucket.secondaryRemaining -= 1
+    return {
+      bucket,
+      blocked: try ghError(
+        bucket.secondaryStatus,
+        "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+        bucket,
+        { "retry-after": String(bucket.secondaryRetryAfter) },
+      ),
+    }
+  }
+  if (bucket.used >= bucket.limit) {
+    const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))
+    return {
+      bucket,
+      blocked: try ghError(403, `API rate limit exceeded for ${key}.`, bucket, { "retry-after": String(retryAfter) }),
+    }
+  }
+  bucket.used += 1
+  return { bucket, blocked: undefined }
+}
+
+function accountView(account: Account) {
+  return { id: account.id, login: account.login, node_id: `ACC_${account.id}`, type: account.type }
+}
+
+function appView(app: GithubApp) {
+  return {
+    id: app.id,
+    slug: app.slug,
+    node_id: `APP_${app.id}`,
+    name: app.name,
+    description: `${app.name} GitHub App`,
+    external_url: `https://github.com/apps/${app.slug}`,
+    html_url: `https://github.com/apps/${app.slug}`,
+    created_at: iso(app.createdAt),
+    updated_at: iso(app.updatedAt),
+    permissions: DEFAULT_PERMISSIONS,
+    events: ["push", "pull_request", "installation", "installation_repositories"],
+  }
+}
+
+function installationView(inst: Installation) {
+  return {
+    id: inst.id,
+    app_id: inst.appId,
+    account: accountView(inst.account),
+    repository_selection: inst.repositorySelection,
+    permissions: inst.permissions,
+    events: ["push", "pull_request"],
+    suspended_at: inst.suspended ? iso(inst.updatedAt) : null,
+    created_at: iso(inst.createdAt),
+    updated_at: iso(inst.updatedAt),
+  }
+}
+
+function repoView(base: string, repo: Repo) {
+  const fullName = `${repo.owner.login}/${repo.name}`
+  return {
+    id: repo.id,
+    node_id: `R_${repo.id}`,
+    name: repo.name,
+    full_name: fullName,
+    private: repo.isPrivate,
+    owner: accountView(repo.owner),
+    description: repo.description,
+    html_url: `${base}/github/${fullName}`,
+    url: `${base}/github/repos/${fullName}`,
+    clone_url: `${base}/github/git/${fullName}.git`,
+    default_branch: repo.defaultBranch,
+    created_at: iso(repo.createdAt),
+    updated_at: iso(repo.updatedAt),
+    pushed_at: repo.pushedAt === undefined ? null : iso(repo.pushedAt),
+  }
+}
+
+effect function readRefs(state: GithubState, repo: Repo) {
+  const ran = try git(["--git-dir", gitDir(state, repo.dirId), "for-each-ref", "--format=%(refname)%09%(objecttype)%09%(objectname)"])
+  const out = new Map<string, { readonly type: string; readonly sha: string }>()
+  if (ran.code !== 0) return out
+  for (const line of utf8(ran.stdout).split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed === "") continue
+    const [ref = "", type = "commit", sha = ""] = trimmed.split("\t")
+    if (ref !== "" && sha !== "") out.set(ref, { type, sha })
+  }
+  return out
+}
+
+effect function resolveRefSha(state: GithubState, repo: Repo, ref: string) {
+  const normalized = ref.startsWith("refs/") ? ref : `refs/heads/${ref}`
+  const refs = try readRefs(state, repo)
+  const direct = refs.get(normalized)
+  if (direct !== undefined) return direct.sha
+  const rev = try git(["--git-dir", gitDir(state, repo.dirId), "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`])
+  if (rev.code !== 0) return undefined
+  return utf8(rev.stdout).trim() || undefined
+}
+
+function webhookSecretFor(state: GithubState, appId: number | undefined): { readonly secret: string; readonly appUrl: string | undefined } {
+  if (appId !== undefined) {
+    const app = state.apps.get(appId)
+    if (app !== undefined) return { secret: app.webhookSecret, appUrl: app.webhookUrl }
+  }
+  const first = state.apps.values().next().value
+  if (first !== undefined) return { secret: first.webhookSecret, appUrl: first.webhookUrl }
+  return { secret: githubWebhookSecret, appUrl: undefined }
+}
+
+effect function emitWebhook(state: GithubState, event: string, payload: unknown, appId?: number, replayId?: string) {
+  const now = try state.controls.now
+  const { secret, appUrl } = webhookSecretFor(state, appId)
+  const target = appUrl ?? (try state.controls.webhookUrl("github"))
+  const deliveryId = replayId ?? `ghd_${randomToken(12)}`
+  const body = JSON.stringify(payload)
+  const signature = `sha256=${hmacHex(secret, body)}`
+  const delivered = try deliver(target, body, {
+    "x-github-event": event,
+    "x-github-delivery": deliveryId,
+    "x-hub-signature-256": signature,
+    "x-github-hook-installation-target-type": "integration",
+  })
+  const record: WebhookRecord = { appId, deliveryId, event, signature, delivered: delivered.delivered, status: delivered.status, at: now, payload }
+  state.webhookLog.push(record)
+  return record
+}
+
+effect function authenticateApp(state: GithubState, request: HttpServerRequest.HttpServerRequest) {
+  const token = extractAuthToken(request)
+  if (token === undefined) return undefined
+  const decoded = decodeJwt(token)
+  if (decoded === undefined) return undefined
+  const issRaw = decoded.claims.iss
+  const issId = typeof issRaw === "number" ? issRaw : typeof issRaw === "string" ? Number(issRaw) : NaN
+  if (!Number.isInteger(issId)) return undefined
+  const app = state.apps.get(issId)
+  if (app === undefined) return undefined
+  const verified = verifiedRs256(token, app.publicKey)
+  if (verified === undefined) return undefined
+  const nowSec = Math.floor((try state.controls.now) / 1000)
+  const exp = verified.claims.exp
+  const iat = verified.claims.iat
+  if (typeof exp !== "number" || !Number.isFinite(exp) || exp <= nowSec) return undefined
+  if (typeof iat !== "number" || !Number.isFinite(iat) || iat > nowSec + 60 || exp > nowSec + 600 || exp <= iat || exp - iat > 600) return undefined
+  return app
+}
+
+effect function authenticateInstallation(state: GithubState, request: HttpServerRequest.HttpServerRequest) {
+  const raw = extractAuthToken(request)
+  if (raw === undefined || !raw.startsWith("ghs_")) return undefined
+  const now = try state.controls.now
+  for (const tok of state.tokens.values()) {
+    if (sameText(tok.token, raw)) {
+      if (tok.revoked || tok.expiresAt <= now) return undefined
+      const inst = state.installations.get(tok.installationId)
+      if (inst === undefined || inst.suspended || inst.appId !== tok.appId) return undefined
+      const permissions: Record<string, PermissionLevel> = {}
+      for (const [scope, level] of Object.entries(tok.permissions)) {
+        const current = inst.permissions[scope]
+        if (current !== undefined) permissions[scope] = LEVEL_RANK[current] < LEVEL_RANK[level] ? current : level
+      }
+      return { token: { ...tok, permissions }, installation: inst }
+    }
+  }
+  return undefined
+}
+
+function hasPermission(token: AccessToken, scope: string, needed: PermissionLevel): boolean {
+  const granted = token.permissions[scope]
+  if (granted === undefined) return false
+  return LEVEL_RANK[granted] >= LEVEL_RANK[needed]
+}
+
+function canReachRepo(auth: InstallAuth, owner: string, name: string): boolean {
+  const key = repoKeyOf(owner, name)
+  if (auth.installation.account.login.toLowerCase() !== owner.toLowerCase()) return false
+  if (auth.installation.repositorySelection === "selected" && !auth.installation.repositories.has(key)) return false
+  if (auth.token.repositories !== undefined) return auth.token.repositories.has(key)
+  return true
+}
+
+function allowedRepoKeys(state: GithubState, auth: InstallAuth): ReadonlyArray<Repo> {
+  const out: Array<Repo> = []
+  for (const repo of state.repos.values()) {
+    if (canReachRepo(auth, repo.owner.login, repo.name)) out.push(repo)
+  }
+  return out
+}
+
+effect function createBareRepo(
+  state: GithubState,
+  owner: Account,
+  name: string,
+  options: { readonly description: string | null; readonly isPrivate: boolean; readonly defaultBranch: string; readonly autoInit: boolean },
+) {
+  const now = try state.controls.now
+  const dirId = `gh_${randomToken(8)}`
+  const dir = gitDir(state, dirId)
+  const init = try git(["init", "--bare", "--quiet", `--initial-branch=${options.defaultBranch}`, "--", dir])
+  if (init.code !== 0) return { ok: false as const, error: init.stderr }
+  try git(["--git-dir", dir, "config", "http.receivepack", "true"])
+  let pushedAt: number | undefined
+  if (options.autoInit) {
+    const blob = try git(["--git-dir", dir, "hash-object", "-w", "--stdin"], { input: new TextEncoder().encode(`# ${name}\n`) })
+    const blobSha = utf8(blob.stdout).trim()
+    const tree = try git(["--git-dir", dir, "mktree"], { input: new TextEncoder().encode(`100644 blob ${blobSha}\tREADME.md\n`) })
+    const treeSha = utf8(tree.stdout).trim()
+    const stamp = `${Math.floor(now / 1000)} +0000`
+    const commit = try git(["--git-dir", dir, "commit-tree", treeSha, "-m", "Initial commit"], {
+      env: {
+        GIT_AUTHOR_NAME: owner.login,
+        GIT_AUTHOR_EMAIL: `${owner.login}@users.noreply.github.com`,
+        GIT_COMMITTER_NAME: owner.login,
+        GIT_COMMITTER_EMAIL: `${owner.login}@users.noreply.github.com`,
+        GIT_AUTHOR_DATE: stamp,
+        GIT_COMMITTER_DATE: stamp,
+      },
+    })
+    const commitSha = utf8(commit.stdout).trim()
+    if (commitSha !== "") {
+      try git(["--git-dir", dir, "update-ref", `refs/heads/${options.defaultBranch}`, commitSha])
+      pushedAt = now
+    }
+  }
+  const repo: Repo = {
+    id: ++state.counters.repo,
+    dirId,
+    owner,
+    name,
+    description: options.description,
+    isPrivate: options.isPrivate,
+    defaultBranch: options.defaultBranch,
+    createdAt: now,
+    updatedAt: now,
+    pushedAt,
+  }
+  state.repos.set(repoKeyOf(owner.login, name), repo)
+  return { ok: true as const, repo }
+}
+
+effect function serveGit(state: GithubState, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>, base: string) {
+  const [, owner = "", file = "", ...more] = parts
+  const name = file.replace(/\.git$/, "")
+  const repo = state.repos.get(repoKeyOf(owner, name))
+  const challenge = { "www-authenticate": 'Basic realm="GitHub"' }
+  const auth = try authenticateInstallation(state, request)
+  const params = query(request)
+  const service = more[0] === "info" ? params.get("service") ?? "" : more[0] ?? ""
+  const writes = service === "git-receive-pack"
+  const publicClone = repo?.isPrivate === false && service === "git-upload-pack" &&
+    ((request.method === "GET" && more.join("/") === "info/refs") ||
+     (request.method === "POST" && more.join("/") === "git-upload-pack"))
+  if (!auth && !publicClone) return HttpServerResponse.text("Authentication required", { status: 401, headers: challenge })
+  if (repo === undefined) return HttpServerResponse.text("Repository not found", { status: 404 })
+  if (auth && !canReachRepo(auth, repo.owner.login, repo.name)) return HttpServerResponse.text("Repository not accessible by installation", { status: 403 })
+  if (auth && writes && !hasPermission(auth.token, "contents", "write")) return HttpServerResponse.text("Installation token lacks contents:write permission", { status: 403 })
+  if (auth && !writes && !hasPermission(auth.token, "contents", "read")) return HttpServerResponse.text("Installation token lacks contents:read permission", { status: 403 })
+
+  const beforeRefs = writes && request.method === "POST" ? try readRefs(state, repo) : undefined
+  const input = try bodyBytes(request)
+  const ran = try git(["http-backend"], {
+    env: {
+      GIT_PROJECT_ROOT: state.root,
+      GIT_HTTP_EXPORT_ALL: "1",
+      REQUEST_METHOD: request.method,
+      PATH_INFO: `/${repo.dirId}.git/${more.join("/")}`,
+      QUERY_STRING: params.toString(),
+      CONTENT_TYPE: header(request, "content-type") ?? "",
+      REMOTE_USER: auth ? `installation-${auth.installation.id}` : "",
+      REMOTE_ADDR: "127.0.0.1",
+      GIT_PROTOCOL: writes ? "" : header(request, "git-protocol") ?? "",
+      HTTP_CONTENT_ENCODING: header(request, "content-encoding") ?? "",
+    },
+    input,
+  })
+  const answered = parseCgi(ran.stdout)
+  if (auth && writes && request.method === "POST" && answered.status === 200) {
+    const now = try state.controls.now
+    repo.pushedAt = now
+    repo.updatedAt = now
+    const afterRefs = try readRefs(state, repo)
+    const allRefNames = new Set<string>([...(beforeRefs?.keys() ?? []), ...afterRefs.keys()])
+    for (const refName of allRefNames) {
+      const beforeSha = beforeRefs?.get(refName)?.sha ?? ZERO_SHA
+      const afterSha = afterRefs.get(refName)?.sha ?? ZERO_SHA
+      if (beforeSha === afterSha) continue
+      try emitWebhook(
+        state,
+        "push",
+        {
+          ref: refName,
+          before: beforeSha,
+          after: afterSha,
+          created: beforeSha === ZERO_SHA,
+          deleted: afterSha === ZERO_SHA,
+          forced: false,
+          repository: repoView(base, repo),
+          installation: { id: auth.installation.id },
+          pusher: { name: auth.installation.account.login, email: `${auth.installation.account.login}@users.noreply.github.com` },
+          head_commit: afterSha === ZERO_SHA ? null : { id: afterSha, timestamp: iso(now) },
+        },
+        auth.token.appId,
+      )
+    }
+  }
+  return HttpServerResponse.uint8Array(answered.body, { status: answered.status, headers: answered.headers })
+}
+
+effect function handleAppRoutes(state: GithubState, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>, base: string, method: string, now: number) {
+  const app = try authenticateApp(state, request)
+  if (app === undefined) return try ghError(401, "Bad credentials")
+  const rate = try checkAndConsumeRate(state, `app:${app.id}`, now)
+  if (rate.blocked !== undefined) return rate.blocked
+
+  if (parts.length === 1 && method === "GET") return try ghReply(appView(app), 200, rate.bucket)
+  if (parts[1] === "installations" && parts.length === 2 && method === "GET") {
+    const list = [...state.installations.values()].filter((inst) => inst.appId === app.id).map((inst) => installationView(inst))
+    return try ghReply(list, 200, rate.bucket)
+  }
+  if (parts[1] === "installations" && parts.length >= 3) {
+    const instId = Number(parts[2])
+    const inst = Number.isInteger(instId) ? state.installations.get(instId) : undefined
+    if (inst === undefined || inst.appId !== app.id) return try ghError(404, "Not Found", rate.bucket)
+    if (parts.length === 3 && method === "GET") return try ghReply(installationView(inst), 200, rate.bucket)
+    if (parts[3] === "access_tokens" && parts.length === 4 && method === "POST") {
+      if (inst.suspended) return try ghError(403, "This installation has been suspended", rate.bucket)
+      const input = try bodyJson(request)
+      let grantedPerms: Record<string, PermissionLevel> = { ...inst.permissions }
+      if (input.permissions !== undefined) {
+        if (!isObjectRecord(input.permissions)) return try ghError(422, "Invalid permissions object", rate.bucket)
+        const requested: Record<string, PermissionLevel> = {}
+        for (const [scope, rawLevel] of Object.entries(input.permissions)) {
+          const level = asLevel(rawLevel)
+          const instLevel = inst.permissions[scope]
+          if (level === undefined || instLevel === undefined || LEVEL_RANK[level] > LEVEL_RANK[instLevel]) {
+            return try ghError(422, `The permissions requested are not granted to this installation (${scope})`, rate.bucket)
+          }
+          requested[scope] = level
+        }
+        grantedPerms = requested
+      }
+      let scopedRepos: Set<string> | undefined
+      if (input.repositories !== undefined || input.repository_ids !== undefined) {
+        if ((input.repositories !== undefined && (!Array.isArray(input.repositories) || input.repositories.some((name) => typeof name !== "string"))) ||
+          (input.repository_ids !== undefined && (!Array.isArray(input.repository_ids) || input.repository_ids.some((id) => typeof id !== "number" || !Number.isInteger(id))))) return try ghError(422, "Invalid repositories", rate.bucket)
+        if (input.repositories !== undefined && input.repository_ids !== undefined) return try ghError(422, "Specify repositories or repository_ids", rate.bucket)
+        const names = [...stringList(input.repositories)]
+        if (Array.isArray(input.repository_ids)) {
+          for (const id of input.repository_ids) {
+            const repo = [...state.repos.values()].find((r) => r.id === id && r.owner.login.toLowerCase() === inst.account.login.toLowerCase())
+            if (repo === undefined) return try ghError(422, "Repository not accessible", rate.bucket)
+            names.push(repo.name)
+          }
+        }
+        if (names.length > 500) return try ghError(422, "Too many repositories", rate.bucket)
+        scopedRepos = new Set<string>()
+        for (const rawName of names) {
+          const key = rawName.includes("/") ? rawName.toLowerCase() : repoKeyOf(inst.account.login, rawName)
+          const repo = state.repos.get(key)
+          if (repo === undefined || repo.owner.login.toLowerCase() !== inst.account.login.toLowerCase() || (inst.repositorySelection === "selected" && !inst.repositories.has(key))) {
+            return try ghError(422, `There is at least one repository that does not exist or is not accessible (${rawName})`, rate.bucket)
+          }
+          scopedRepos.add(key)
+        }
+      }
+      const expiresAt = now + 3_600_000
+      const tok: AccessToken = {
+        token: `ghs_${randomToken(18)}`,
+        appId: app.id,
+        installationId: inst.id,
+        permissions: grantedPerms,
+        repositorySelection: scopedRepos !== undefined ? "selected" : inst.repositorySelection,
+        repositories: scopedRepos,
+        createdAt: now,
+        expiresAt,
+        revoked: false,
+      }
+      state.tokens.set(tok.token, tok)
+      const matchingRepos = allowedRepoKeys(state, { token: tok, installation: inst }).map((r) => repoView(base, r))
+      return try ghReply(
+        {
+          token: tok.token,
+          expires_at: iso(expiresAt),
+          permissions: tok.permissions,
+          repository_selection: tok.repositorySelection,
+          ...(tok.repositorySelection === "selected" ? { repositories: matchingRepos } : {}),
+        },
+        201,
+        rate.bucket,
+      )
+    }
+  }
+  return try ghError(404, "Not Found", rate.bucket)
+}
+
+function workflowView(base: string, repo: Repo, workflow: Workflow) {
+  const root = `${base}/github/repos/${repo.owner.login}/${repo.name}`
+  return { id: workflow.id, node_id: `W_${workflow.id}`, name: workflow.name, path: workflow.path, state: workflow.state, created_at: iso(workflow.createdAt), updated_at: iso(workflow.createdAt), url: `${root}/actions/workflows/${workflow.id}`, html_url: `${base}/github/${repo.owner.login}/${repo.name}/blob/${repo.defaultBranch}/${workflow.path}`, badge_url: `${root}/actions/workflows/${workflow.id}/badge.svg` }
+}
+
+function workflowRunView(state: GithubState, base: string, repo: Repo, item: WorkflowRun) {
+  const root = `${base}/github/repos/${repo.owner.login}/${repo.name}/actions/runs/${item.id}`
+  const workflow = state.workflows.get(item.workflowId)
+  return {
+    id: item.id, node_id: `WR_${item.id}`, workflow_id: item.workflowId, name: workflow?.name ?? "", path: workflow?.path ?? "",
+    display_title: item.displayTitle, head_sha: item.headSha, head_branch: item.headBranch, run_number: item.number, run_attempt: item.attempt,
+    event: "workflow_dispatch", status: item.status, conclusion: item.conclusion, actor: accountView(item.actor), triggering_actor: accountView(item.actor),
+    created_at: iso(item.createdAt), updated_at: iso(item.updatedAt), run_started_at: iso(item.createdAt),
+    url: root, html_url: `${base}/github/${repo.owner.login}/${repo.name}/actions/runs/${item.id}`, artifacts_url: `${root}/artifacts`,
+    jobs_url: `${root}/jobs`, logs_url: `${root}/logs`, repository: repoView(base, repo), head_repository: repoView(base, repo),
+  }
+}
+
+function artifactView(state: GithubState, base: string, repo: Repo, artifact: Artifact, now: number) {
+  const root = `${base}/github/repos/${repo.owner.login}/${repo.name}/actions/artifacts/${artifact.id}`
+  const item = state.workflowRuns.get(artifact.runId)
+  return {
+    id: artifact.id, node_id: `A_${artifact.id}`, name: artifact.name, size_in_bytes: artifact.bytes.byteLength,
+    url: root, archive_download_url: `${root}/zip`, digest: `sha256:${sha256Hex(artifact.bytes)}`,
+    expired: artifact.expiresAt <= now, created_at: iso(artifact.createdAt), updated_at: iso(artifact.createdAt), expires_at: iso(artifact.expiresAt),
+    workflow_run: { id: artifact.runId, repository_id: repo.id, head_repository_id: repo.id, head_sha: item?.headSha, head_branch: item?.headBranch },
+  }
+}
+
+function pageItems<T>(request: HttpServerRequest.HttpServerRequest, items: ReadonlyArray<T>): ReadonlyArray<T> {
+  const params = query(request)
+  const page = Math.max(1, Math.floor(Number(params.get("page")) || 1))
+  const size = Math.max(1, Math.min(100, Math.floor(Number(params.get("per_page")) || 30)))
+  return items.slice((page - 1) * size, page * size)
+}
+
+effect function handleActions(state: GithubState, request: HttpServerRequest.HttpServerRequest, auth: InstallAuth, bucket: RateBucket, repo: Repo, rest: ReadonlyArray<string>, base: string, now: number) {
+  const method = request.method
+  if (!hasPermission(auth.token, "actions", method === "GET" ? "read" : "write")) return try ghError(403, "Resource not accessible by integration", bucket)
+  const key = repoKeyOf(repo.owner.login, repo.name)
+  effect function listRuns(workflowId?: number) {
+    const params = query(request)
+    const runs = [...state.workflowRuns.values()].filter((r) => r.repoKey === key &&
+      (workflowId === undefined || r.workflowId === workflowId) &&
+      (params.get("head_sha") === null || params.get("head_sha") === r.headSha) &&
+      (params.get("branch") === null || params.get("branch") === r.headBranch) &&
+      (params.get("status") === null || params.get("status") === r.status || params.get("status") === r.conclusion) &&
+      (params.get("event") === null || params.get("event") === "workflow_dispatch")).reverse()
+    return try ghReply({ total_count: runs.length, workflow_runs: pageItems(request, runs).map((r) => workflowRunView(state, base, repo, r)) }, 200, bucket)
+  }
+  if (rest[0] === "workflows") {
+    const workflows = [...state.workflows.values()].filter((w) => w.repoKey === key)
+    if (rest.length === 1 && method === "GET") return try ghReply({ total_count: workflows.length, workflows: pageItems(request, workflows).map((w) => workflowView(base, repo, w)) }, 200, bucket)
+    const workflow = workflows.find((w) => String(w.id) === rest[1] || w.path.split("/").pop() === rest[1])
+    if (workflow === undefined) return try ghError(404, "Not Found", bucket)
+    if (rest.length === 3 && rest[2] === "runs" && method === "GET") return try listRuns(workflow.id)
+    if (rest.length === 2 && method === "GET") return try ghReply(workflowView(base, repo, workflow), 200, bucket)
+    if (rest.length === 3 && method === "PUT" && (rest[2] === "enable" || rest[2] === "disable")) {
+      workflow.state = rest[2] === "enable" ? "active" : "disabled_manually"
+      return HttpServerResponse.empty({ status: 204, headers: rateHeaders(bucket) })
+    }
+    if (rest.length === 3 && rest[2] === "dispatches" && method === "POST") {
+      const input = try bodyJson(request)
+      if (workflow.state !== "active") return try ghError(422, "Workflow is not active", bucket)
+      if (typeof input.ref !== "string" || input.ref === "") return try ghError(422, "Invalid ref", bucket)
+      const refs = try readRefs(state, repo)
+      const resolved = refs.get(`refs/heads/${input.ref}`) ?? refs.get(`refs/tags/${input.ref}`) ?? refs.get(input.ref)
+      if (resolved === undefined) return try ghError(422, `No ref found for: ${input.ref}`, bucket)
+      const defaultSha = try resolveRefSha(state, repo, repo.defaultBranch)
+      if (defaultSha === undefined) return try ghError(422, "Workflow does not exist on the default branch", bucket)
+      const definition = try git(["--git-dir", gitDir(state, repo.dirId), "cat-file", "-e", `${defaultSha}:${workflow.path}`])
+      const selected = try git(["--git-dir", gitDir(state, repo.dirId), "cat-file", "blob", `${resolved.sha}:${workflow.path}`])
+      if (definition.code !== 0 || selected.code !== 0) return try ghError(422, "Workflow does not exist at this ref", bucket)
+      if (input.inputs !== undefined && !isObjectRecord(input.inputs)) return try ghError(422, "Invalid inputs", bucket)
+      const inputs = isObjectRecord(input.inputs) ? input.inputs : {}
+      if (Object.keys(inputs).length > 25 || Object.keys(inputs).some((name) => !workflow.inputs.includes(name)) || workflow.required.some((name) => inputs[name] === undefined)) return try ghError(422, "Unexpected or missing workflow inputs", bucket)
+      if (Object.values(inputs).some((value) => typeof value !== "string" && typeof value !== "boolean" && typeof value !== "number")) return try ghError(422, "Invalid input value", bucket)
+      const headSha = try resolveRefSha(state, repo, input.ref)
+      if (headSha === undefined) return try ghError(422, "Invalid ref", bucket)
+      const runName = /^run-name:[ \t]+(.+)$/m.exec(utf8(selected.stdout))?.[1]?.trim()
+      const displayTitle = runName?.replace(/\$\{\{\s*(?:inputs\.([A-Za-z0-9_-]+)|fromJSON\(inputs\.([A-Za-z0-9_-]+)\)\.([A-Za-z0-9_-]+))\s*\}\}/g,
+        (_match, name: string, input: string, key: string) => {
+          if (name) return String(inputs[name] ?? "")
+          const value = parseJson(String(inputs[input]))
+          return isObjectRecord(value) ? String(value[key] ?? "") : ""
+        }) ?? workflow.name
+      const item: WorkflowRun = {
+        displayTitle,
+        id: ++state.counters.run, repoKey: key, workflowId: workflow.id, headSha, headBranch: input.ref.replace(/^refs\/(heads|tags)\//, ""),
+        inputs: inputs as Record<string, Json>, actor: auth.installation.account, installationId: auth.installation.id,
+        number: [...state.workflowRuns.values()].filter((r) => r.workflowId === workflow.id).length + 1,
+        status: "queued", conclusion: null, attempt: 1, createdAt: now, updatedAt: now,
+      }
+      state.workflowRuns.set(item.id, item)
+      const view = workflowRunView(state, base, repo, item)
+      try emitWebhook(state, "workflow_run", { action: "requested", workflow_run: view, repository: repoView(base, repo), installation: { id: auth.installation.id } }, auth.token.appId)
+      if (header(request, "x-github-api-version") === "2026-03-10" || input.return_run_details === true) return try ghReply({ workflow_run_id: item.id, run_url: view.url, html_url: view.html_url }, 200, bucket)
+      return HttpServerResponse.empty({ status: 204, headers: rateHeaders(bucket) })
+    }
+  }
+  if (rest[0] === "runs") {
+    if (rest.length === 1 && method === "GET") return try listRuns()
+    const item = state.workflowRuns.get(Number(rest[1]))
+    if (item === undefined || item.repoKey !== key) return try ghError(404, "Not Found", bucket)
+    if (rest.length === 2 && method === "GET") return try ghReply(workflowRunView(state, base, repo, item), 200, bucket)
+    if (rest.length === 3 && rest[2] === "artifacts" && method === "GET") {
+      const artifacts = [...state.artifacts.values()].filter((a) => a.runId === item.id && (query(request).get("name") === null || query(request).get("name") === a.name))
+      return try ghReply({ total_count: artifacts.length, artifacts: pageItems(request, artifacts).map((a) => artifactView(state, base, repo, a, now)) }, 200, bucket)
+    }
+    if (rest.length === 3 && rest[2] === "cancel" && method === "POST") {
+      if (item.status === "completed") return try ghError(409, "Cannot cancel a completed workflow run", bucket)
+      item.status = "completed"
+      item.conclusion = "cancelled"
+      item.updatedAt = now
+      return HttpServerResponse.empty({ status: 202, headers: rateHeaders(bucket) })
+    }
+    if (rest.length === 3 && rest[2] === "rerun" && method === "POST") {
+      if (item.status !== "completed") return try ghError(409, "Workflow run is not completed", bucket)
+      item.status = "queued"
+      item.conclusion = null
+      item.attempt += 1
+      item.updatedAt = now
+      return HttpServerResponse.empty({ status: 201, headers: rateHeaders(bucket) })
+    }
+  }
+  if (rest[0] === "artifacts") {
+    if (rest.length === 1 && method === "GET") {
+      const artifacts = [...state.artifacts.values()].filter((a) => a.repoKey === key && (query(request).get("name") === null || query(request).get("name") === a.name))
+      return try ghReply({ total_count: artifacts.length, artifacts: pageItems(request, artifacts).map((a) => artifactView(state, base, repo, a, now)) }, 200, bucket)
+    }
+    const artifact = state.artifacts.get(Number(rest[1]))
+    if (artifact === undefined || artifact.repoKey !== key) return try ghError(404, "Not Found", bucket)
+    if (rest.length === 2 && method === "GET") return try ghReply(artifactView(state, base, repo, artifact, now), 200, bucket)
+    if (rest.length === 2 && method === "DELETE") {
+      state.artifacts.delete(artifact.id)
+      return HttpServerResponse.empty({ status: 204, headers: rateHeaders(bucket) })
+    }
+    if (rest.length === 3 && rest[2] === "zip" && method === "GET") {
+      if (artifact.expiresAt <= now) return try ghError(410, "Artifact has expired", bucket)
+      const ticket = randomToken(24)
+      state.downloads.set(ticket, { artifactId: artifact.id, expiresAt: now + 60_000 })
+      return HttpServerResponse.empty({ status: 302, headers: { ...rateHeaders(bucket), location: `${base}/github/downloads/${ticket}`, "cache-control": "no-store" } })
+    }
+  }
+  return try ghError(404, "Not Found", bucket)
+}
+
+effect function handleRepoRoutes(
+  state: GithubState,
+  request: HttpServerRequest.HttpServerRequest,
+  auth: InstallAuth,
+  bucket: RateBucket,
+  parts: ReadonlyArray<string>,
+  base: string,
+  method: string,
+  now: number,
+) {
+  const owner = parts[1] ?? ""
+  const repoName = parts[2] ?? ""
+  const rest = parts.slice(3)
+  const key = repoKeyOf(owner, repoName)
+  const repo = state.repos.get(key)
+  if (repo === undefined) return try ghError(404, "Not Found", bucket)
+  if (!canReachRepo(auth, repo.owner.login, repo.name)) return try ghError(404, "Not Found", bucket)
+
+  if (rest.length === 0 && method === "GET") return try ghReply(repoView(base, repo), 200, bucket)
+
+  if (rest[0] === "compare" && rest.length === 2 && method === "GET") {
+    if (!hasPermission(auth.token, "contents", "read")) return try ghError(403, "Resource not accessible by integration", bucket)
+    const match = /^([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(rest[1] ?? "")
+    if (!match) return try ghError(404, "Not Found", bucket)
+    const result = try git(["--git-dir", gitDir(state, repo.dirId), "rev-list", "--left-right", "--count", match[0]])
+    if (result.code !== 0) return try ghError(404, "Not Found", bucket)
+    const [behind_by = 0, ahead_by = 0] = utf8(result.stdout).trim().split(/\s+/).map(Number)
+    const status = behind_by ? (ahead_by ? "diverged" : "behind") : ahead_by ? "ahead" : "identical"
+    return try ghReply({ status, ahead_by, behind_by, total_commits: ahead_by }, 200, bucket)
+  }
+
+  if (rest[0] === "git" && rest[1] === "refs" &&
+      ((method === "POST" && rest.length === 2) || (method === "PATCH" && rest[2] === "heads"))) {
+    if (!hasPermission(auth.token, "contents", "write")) return try ghError(403, "Resource not accessible by integration", bucket)
+    const body = try bodyJson(request)
+    const creating = method === "POST"
+    const ref = creating ? String(body.ref ?? "") : "refs/" + rest.slice(2).join("/")
+    const sha = String(body.sha ?? "")
+    if (!ref.startsWith("refs/heads/") || !/^[0-9a-f]{40}$/.test(sha) || ref.includes("\u0000") ||
+        (try git(["check-ref-format", ref])).code !== 0 || (body.force !== undefined && typeof body.force !== "boolean")) {
+      return try ghError(422, "Validation Failed", bucket)
+    }
+    const dir = gitDir(state, repo.dirId)
+    const previous = (try readRefs(state, repo)).get(ref)?.sha
+    if (creating && previous) return try ghError(422, "Reference already exists", bucket)
+    if (!creating && !previous) return try ghError(422, "Reference does not exist", bucket)
+    if ((try git(["--git-dir", dir, "cat-file", "-t", sha])).code !== 0) return try ghError(422, "Object does not exist", bucket)
+    if (previous && body.force !== true && (try git(["--git-dir", dir, "merge-base", "--is-ancestor", previous, sha])).code !== 0) {
+      return try ghError(422, "Update is not a fast forward", bucket)
+    }
+    const changed = try git(["--git-dir", dir, "update-ref", ref, sha, previous ?? ZERO_SHA])
+    if (changed.code !== 0) return try ghError(409, "Reference update failed", bucket)
+    repo.updatedAt = repo.pushedAt = now
+    try emitWebhook(state, "push", { ref, before: previous ?? ZERO_SHA, after: sha, created: creating, deleted: false,
+      forced: body.force === true, repository: repoView(base, repo), installation: { id: auth.installation.id } }, auth.token.appId)
+    const url = base + "/github/repos/" + repo.owner.login + "/" + repo.name + "/git/"
+    return try ghReply({ ref, node_id: "REF_" + ref, url: url + ref,
+      object: { type: "commit", sha, url: url + "commits/" + sha } }, creating ? 201 : 200, bucket)
+  }
+
+  if (rest[0] === "contents" && rest.length > 1) {
+    if (!hasPermission(auth.token, "contents", method === "GET" ? "read" : "write")) return try ghError(403, "Resource not accessible by integration", bucket)
+    const path = rest.slice(1).join("/")
+    if (path.split("/").some((part) => part === "" || part === ".." || part === "." || part === ".git") || path.includes("\\") || path.includes("\u0000")) return try ghError(422, "Invalid path", bucket)
+    if (method === "GET") {
+      const selected = try resolveRefSha(state, repo, query(request).get("ref") ?? repo.defaultBranch)
+      if (!selected) return try ghError(404, "Not Found", bucket)
+      const dir = gitDir(state, repo.dirId)
+      const file = try git(["--git-dir", dir, "cat-file", "blob", `${selected}:${path}`])
+      if (file.code !== 0) return try ghError(404, "Not Found", bucket)
+      const oid = try git(["--git-dir", dir, "rev-parse", "--verify", `${selected}:${path}`])
+      return try ghReply({
+        type: "file", path, name: rest[rest.length - 1], size: file.stdout.byteLength, sha: utf8(oid.stdout).trim(),
+        content: base64(file.stdout), encoding: "base64",
+      }, 200, bucket)
+    }
+    if (method === "PUT") {
+      if (path.startsWith(".github/workflows/") && !hasPermission(auth.token, "workflows", "write")) return try ghError(403, "Resource not accessible by integration", bucket)
+      const input = try bodyJson(request)
+      const branch = typeof input.branch === "string" ? input.branch : repo.defaultBranch
+      const parent = try resolveRefSha(state, repo, branch)
+      if (typeof input.content !== "string" || typeof input.message !== "string" || parent === undefined) return try ghError(422, "Invalid content, message or branch", bucket)
+      const current = try git(["--git-dir", gitDir(state, repo.dirId), "rev-parse", "--verify", `${parent}:${path}`])
+      if (current.code === 0 && input.sha !== utf8(current.stdout).trim()) return try ghError(input.sha === undefined ? 422 : 409, "Content SHA does not match", bucket)
+      if (current.code !== 0 && input.sha !== undefined) return try ghError(409, "Content SHA does not match", bucket)
+      const index = `${state.root}/index-${randomToken(8)}`
+      const env = { GIT_INDEX_FILE: index, GIT_AUTHOR_NAME: auth.installation.account.login, GIT_AUTHOR_EMAIL: "twin@localhost", GIT_COMMITTER_NAME: auth.installation.account.login, GIT_COMMITTER_EMAIL: "twin@localhost" }
+      const dir = gitDir(state, repo.dirId)
+      const blob = try git(["--git-dir", dir, "hash-object", "-w", "--stdin"], { input: fromBase64(input.content) })
+      const blobSha = utf8(blob.stdout).trim()
+      const read = try git(["--git-dir", dir, "read-tree", parent], { env })
+      const update = try git(["--git-dir", dir, "update-index", "--add", "--cacheinfo", "100644", blobSha, path], { env })
+      const tree = try git(["--git-dir", dir, "write-tree"], { env })
+      discard(index)
+      if ([blob, read, update, tree].some((r) => r.code !== 0)) return try ghError(500, "Could not write tree", bucket)
+      const commit = try git(["--git-dir", dir, "commit-tree", utf8(tree.stdout).trim(), "-p", parent, "-m", input.message], { env })
+      const sha = utf8(commit.stdout).trim()
+      const ref = try git(["--git-dir", dir, "update-ref", `refs/heads/${branch}`, sha, parent])
+      if (commit.code !== 0 || ref.code !== 0) return try ghError(409, "Branch changed", bucket)
+      repo.updatedAt = now
+      repo.pushedAt = now
+      try emitWebhook(state, "push", { ref: `refs/heads/${branch}`, before: parent, after: sha, created: false, deleted: false, forced: false, repository: repoView(base, repo), installation: { id: auth.installation.id }, head_commit: { id: sha, timestamp: iso(now) } }, auth.token.appId)
+      return try ghReply({ content: { name: rest[rest.length - 1], path, sha: blobSha, type: "file", size: fromBase64(input.content).byteLength }, commit: { sha, message: input.message } }, current.code === 0 ? 200 : 201, bucket)
+    }
+  }
+
+  if (rest[0] === "branches" && rest.length === 1 && method === "GET") {
+    if (!hasPermission(auth.token, "contents", "read")) return try ghError(403, "Resource not accessible by integration", bucket)
+    const refs = try readRefs(state, repo)
+    const branches = [...refs.entries()]
+      .filter(([r]) => r.startsWith("refs/heads/"))
+      .map(([r, info]) => ({
+        name: r.slice("refs/heads/".length),
+        commit: { sha: info.sha, url: `${base}/github/repos/${repo.owner.login}/${repo.name}/commits/${info.sha}` },
+        protected: false,
+      }))
+    return try ghReply(branches, 200, bucket)
+  }
+
+  if (rest[0] === "git" && (rest[1] === "refs" || rest[1] === "ref" || rest[1] === "matching-refs") && method === "GET") {
+    if (!hasPermission(auth.token, "contents", "read")) return try ghError(403, "Resource not accessible by integration", bucket)
+    const refs = try readRefs(state, repo)
+    if (refs.size === 0) return try ghError(409, "Git Repository is empty.", bucket)
+    const subRef = rest.slice(2).join("/")
+    const entries = [...refs.entries()].map(([refName, info]) => ({
+      ref: refName,
+      node_id: `REF_${refName}`,
+      url: `${base}/github/repos/${repo.owner.login}/${repo.name}/git/${refName}`,
+      object: { sha: info.sha, type: info.type, url: `${base}/github/repos/${repo.owner.login}/${repo.name}/git/${info.type}s/${info.sha}` },
+    }))
+    if (subRef === "") return try ghReply(entries, 200, bucket)
+    const target = subRef.startsWith("refs/") ? subRef : `refs/${subRef}`
+    if (rest[1] === "ref") {
+      const exact = entries.find((e) => e.ref === target)
+      return exact === undefined ? try ghError(404, "Not Found", bucket) : try ghReply(exact, 200, bucket)
+    }
+    return try ghReply(entries.filter((e) => e.ref === target || e.ref.startsWith(`${target}/`)), 200, bucket)
+  }
+
+  if (rest[0] === "actions") return try handleActions(state, request, auth, bucket, repo, rest.slice(1), base, now)
+  return try ghError(404, "Not Found", bucket)
+}
+
+effect function handleControl(state: GithubState, request: HttpServerRequest.HttpServerRequest, action: string) {
+  const parts = segments(action)
+  const head = parts[0] ?? ""
+  const now = try state.controls.now
+
+  if (head === "workflow" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const key = repoKeyOf(String(input.owner ?? ""), String(input.repo ?? ""))
+    if (!state.repos.has(key)) return try reply({ error: "Repository not found" }, 404)
+    if (typeof input.path !== "string" || !/^\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml$/.test(input.path)) return try reply({ error: "path must be a workflow file" }, 400)
+    const existing = [...state.workflows.values()].find((w) => w.repoKey === key && w.path === input.path)
+    const workflow: Workflow = { id: existing?.id ?? ++state.counters.workflow, repoKey: key, path: input.path, name: typeof input.name === "string" ? input.name : input.path, inputs: stringList(input.inputs), required: stringList(input.required), state: input.state === "disabled_manually" ? "disabled_manually" : "active", createdAt: existing?.createdAt ?? now }
+    state.workflows.set(workflow.id, workflow)
+    return try reply({ id: workflow.id }, existing === undefined ? 201 : 200)
+  }
+
+  if (head === "workflow-run" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const item = state.workflowRuns.get(Number(input.id))
+    if (item === undefined) return try reply({ error: "Workflow run not found" }, 404)
+    if (input.run_attempt !== item.attempt) return try reply({ error: "Stale run attempt" }, 409)
+    if (item.status === "completed") return try reply({ error: "Workflow run is already completed" }, 409)
+    if (input.status !== "in_progress" && input.status !== "completed") return try reply({ error: "Invalid status" }, 422)
+    const conclusion = typeof input.conclusion === "string" ? input.conclusion : null
+    if (input.status === "completed" && !["success", "failure", "cancelled", "timed_out", "action_required", "neutral", "skipped", "stale"].includes(conclusion ?? "")) return try reply({ error: "Invalid conclusion" }, 422)
+    item.status = input.status
+    item.conclusion = input.status === "completed" ? conclusion : null
+    item.updatedAt = now
+    const repo = state.repos.get(item.repoKey)
+    const installation = state.installations.get(item.installationId)
+    if (repo !== undefined) try emitWebhook(state, "workflow_run", { action: item.status === "completed" ? "completed" : "in_progress", workflow_run: workflowRunView(state, origin(request), repo, item), repository: repoView(origin(request), repo), installation: { id: item.installationId } }, installation?.appId)
+    return try reply({ ok: true })
+  }
+
+  if (head === "artifact" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const item = state.workflowRuns.get(Number(input.run_id))
+    if (item === undefined) return try reply({ error: "Workflow run not found" }, 404)
+    if (input.run_attempt !== item.attempt) return try reply({ error: "Stale run attempt" }, 409)
+    if (typeof input.name !== "string" || input.name === "" || !isObjectRecord(input.files)) return try reply({ error: "name and files are required" }, 422)
+    const files: Record<string, string | Uint8Array> = {}
+    for (const [name, content] of Object.entries(input.files)) {
+      if (name === "" || name.startsWith("/") || /[\\:]/.test(name) || name.includes("\u0000") || name.split("/").some((part) => part === ".." || part === "." || part === "") || name.length > 1024) return try reply({ error: "Invalid archive entry" }, 422)
+      if (typeof content === "string") files[name] = content
+      else if (isObjectRecord(content) && typeof content.base64 === "string" && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(content.base64)) files[name] = fromBase64(content.base64)
+      else return try reply({ error: "Archive entries must be text or base64 bytes" }, 422)
+    }
+    if (Object.keys(files).length === 0 || Object.keys(files).length > 1000) return try reply({ error: "Invalid file count" }, 422)
+    if ([...state.artifacts.values()].some((a) => a.runId === item.id && a.name === input.name)) return try reply({ error: "Artifact already exists" }, 409)
+    const retention = input.retention_days === undefined ? 90 : Number(input.retention_days)
+    if (!Number.isInteger(retention) || retention < 1 || retention > 90) return try reply({ error: "Invalid retention_days" }, 422)
+    const artifact: Artifact = { id: ++state.counters.artifact, repoKey: item.repoKey, runId: item.id, name: input.name, bytes: zipFiles(files), createdAt: now, expiresAt: now + retention * 86_400_000 }
+    state.artifacts.set(artifact.id, artifact)
+    const repo = state.repos.get(item.repoKey)
+    return try reply(repo === undefined ? { id: artifact.id } : artifactView(state, origin(request), repo, artifact, now), 201)
+  }
+
+  if (head === "oauth" && request.method === "POST") {
+    const input = try bodyJson(request)
+    if (typeof input.client_id !== "string" || typeof input.client_secret !== "string" || typeof input.redirect_uri !== "string" || typeof input.login !== "string") return try reply({ error: "client_id, client_secret, redirect_uri and login are required" }, 422)
+    const client: OAuthClient = { id: input.client_id, secret: input.client_secret, redirectUri: input.redirect_uri, user: { id: ++state.counters.account, login: input.login, type: "User" }, installations: Array.isArray(input.installations) ? input.installations.filter((id): id is number => typeof id === "number") : [] }
+    state.oauthClients.set(client.id, client)
+    return try reply({ ok: true }, 201)
+  }
+
+  if (head === "webhook-replay" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const previous = state.webhookLog.find((w) => w.deliveryId === input.delivery_id)
+    if (previous === undefined) return try reply({ error: "Delivery not found" }, 404)
+    return try reply(try emitWebhook(state, previous.event, previous.payload, previous.appId, previous.deliveryId))
+  }
+
+  if ((head === "app" || head === "apps") && request.method === "POST") {
+    const input = try bodyJson(request)
+    const pem = typeof input.public_key === "string" ? input.public_key : typeof input.publicKey === "string" ? input.publicKey : undefined
+    if (pem === undefined) return try reply({ ok: false, error: "public_key (RSA PEM) is required" }, 400)
+    const pub = rsaPublicKey(pem)
+    if (pub === undefined) return try reply({ ok: false, error: "invalid RSA public key PEM" }, 400)
+    const id = typeof input.id === "number" && Number.isInteger(input.id) ? input.id : ++state.counters.app
+    const slug = typeof input.slug === "string" && input.slug !== "" ? input.slug : `app-${id}`
+    const name = typeof input.name === "string" && input.name !== "" ? input.name : slug
+    const webhookSecret = typeof input.webhook_secret === "string" ? input.webhook_secret : typeof input.webhookSecret === "string" ? input.webhookSecret : githubWebhookSecret
+    const webhookUrl = typeof input.webhook_url === "string" ? input.webhook_url : typeof input.webhookUrl === "string" ? input.webhookUrl : undefined
+    const app: GithubApp = { id, slug, name, publicKey: pub, webhookSecret, webhookUrl, createdAt: now, updatedAt: now }
+    state.apps.set(id, app)
+
+    const seededInstallations: Array<unknown> = []
+    if (Array.isArray(input.installations)) {
+      for (const rawInst of input.installations) {
+        if (!isObjectRecord(rawInst)) continue
+        const instId = typeof rawInst.id === "number" && Number.isInteger(rawInst.id) ? rawInst.id : ++state.counters.installation
+        const rawAcct = rawInst.account
+        const login = typeof rawAcct === "string" ? rawAcct : isObjectRecord(rawAcct) && typeof rawAcct.login === "string" ? rawAcct.login : "tidewater"
+        const acctType = isObjectRecord(rawAcct) && rawAcct.type === "User" ? "User" : "Organization"
+        const acctId = isObjectRecord(rawAcct) && typeof rawAcct.id === "number" ? rawAcct.id : ++state.counters.account
+        const selection = rawInst.repository_selection === "selected" ? "selected" : "all"
+        const repoSet = new Set<string>(stringList(rawInst.repositories).map((r) => (r.includes("/") ? r.toLowerCase() : repoKeyOf(login, r))))
+        const inst: Installation = {
+          id: instId,
+          appId: id,
+          account: { id: acctId, login, type: acctType },
+          repositorySelection: selection,
+          repositories: repoSet,
+          permissions: parsePermissions(rawInst.permissions, DEFAULT_PERMISSIONS),
+          suspended: rawInst.suspended === true,
+          createdAt: now,
+          updatedAt: now,
+        }
+        state.installations.set(instId, inst)
+        seededInstallations.push(installationView(inst))
+      }
+    }
+    return try reply({ ok: true, app: appView(app), installations: seededInstallations }, 201)
+  }
+
+  if ((head === "installation" || head === "installations") && request.method === "POST") {
+    const input = try bodyJson(request)
+    const explicitAppId = typeof input.app_id === "number" ? input.app_id : typeof input.appId === "number" ? input.appId : undefined
+    const appId = explicitAppId ?? state.apps.keys().next().value
+    if (appId === undefined || !state.apps.has(appId)) return try reply({ ok: false, error: "register an app via /__control/github/app first" }, 400)
+    const instId = typeof input.id === "number" && Number.isInteger(input.id) ? input.id : ++state.counters.installation
+    const existing = state.installations.get(instId)
+    const rawAcct = input.account
+    const login = typeof rawAcct === "string" ? rawAcct : isObjectRecord(rawAcct) && typeof rawAcct.login === "string" ? rawAcct.login : existing?.account.login ?? "tidewater"
+    const acctType = isObjectRecord(rawAcct) && rawAcct.type === "User" ? "User" : "Organization"
+    const acctId = isObjectRecord(rawAcct) && typeof rawAcct.id === "number" ? rawAcct.id : ++state.counters.account
+    const selection = input.repository_selection === "selected" ? "selected" : "all"
+    const repoSet = new Set<string>(stringList(input.repositories).map((r) => (r.includes("/") ? r.toLowerCase() : repoKeyOf(login, r))))
+    const inst: Installation = {
+      id: instId,
+      appId,
+      account: existing?.account ?? { id: acctId, login, type: acctType },
+      repositorySelection: selection,
+      repositories: repoSet,
+      permissions: parsePermissions(input.permissions, existing?.permissions ?? DEFAULT_PERMISSIONS),
+      suspended: input.suspended === true,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    }
+    state.installations.set(instId, inst)
+    if (input.emit_webhook === true) {
+      if (existing !== undefined && existing.suspended === inst.suspended) {
+        const before = [...state.repos.values()].filter((r) => r.owner.login.toLowerCase() === existing.account.login.toLowerCase() && (existing.repositorySelection === "all" || existing.repositories.has(repoKeyOf(r.owner.login, r.name))))
+        const after = [...state.repos.values()].filter((r) => r.owner.login.toLowerCase() === inst.account.login.toLowerCase() && (inst.repositorySelection === "all" || inst.repositories.has(repoKeyOf(r.owner.login, r.name))))
+        const added = after.filter((r) => !before.includes(r))
+        const removed = before.filter((r) => !after.includes(r))
+        try emitWebhook(state, "installation_repositories", { action: added.length > 0 ? "added" : "removed", installation: installationView(inst), repository_selection: inst.repositorySelection, repositories_added: added.map((r) => repoView(origin(request), r)), repositories_removed: removed.map((r) => repoView(origin(request), r)), sender: accountView(inst.account) }, appId)
+      } else {
+        const actionName = existing === undefined ? "created" : inst.suspended ? "suspend" : "unsuspend"
+        try emitWebhook(state, "installation", { action: actionName, installation: installationView(inst), sender: accountView(inst.account) }, appId)
+      }
+    }
+    return try reply({ ok: true, installation: installationView(inst) }, existing === undefined ? 201 : 200)
+  }
+
+  if (head === "repo" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const ownerLogin = typeof input.owner === "string" && input.owner !== "" ? input.owner : "tidewater"
+    const name = typeof input.name === "string" ? input.name : ""
+    if (!repoNamePattern.test(name)) return try reply({ ok: false, error: "invalid repository name" }, 400)
+    const ownerType = input.owner_type === "User" ? "User" : "Organization"
+    const created = try createBareRepo(
+      state,
+      { id: ++state.counters.account, login: ownerLogin, type: ownerType },
+      name,
+      {
+        description: typeof input.description === "string" ? input.description : null,
+        isPrivate: input.private !== false,
+        defaultBranch: typeof input.default_branch === "string" && input.default_branch !== "" ? input.default_branch : "main",
+        autoInit: input.auto_init === true,
+      },
+    )
+    if (!created.ok) return try reply({ ok: false, error: created.error }, 500)
+    return try reply({ ok: true, repository: repoView(origin(request), created.repo) }, 201)
+  }
+
+  if (head === "webhook" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const event = typeof input.event === "string" && input.event !== "" ? input.event : "push"
+    const appId = typeof input.app_id === "number" ? input.app_id : undefined
+    const payload = input.payload !== undefined ? input.payload : { action: typeof input.action === "string" ? input.action : "created" }
+    const emitted = try emitWebhook(state, event, payload, appId)
+    return try reply({ ok: true, ...emitted })
+  }
+
+  if (head === "webhooks" && request.method === "GET") return try reply({ ok: true, deliveries: state.webhookLog })
+
+  if (head === "rate-limit" && request.method === "POST") {
+    const input = try bodyJson(request)
+    const key = typeof input.key === "string" && input.key !== "" ? input.key : undefined
+    if (typeof input.limit === "number" && Number.isInteger(input.limit) && input.limit >= 0) {
+      if (key === undefined) state.globalRateOverride.limit = input.limit
+      for (const bucket of state.rateBuckets.values()) if (key === undefined) bucket.limit = input.limit
+    }
+    if (key !== undefined) {
+      const bucket = bucketOf(state, key, now)
+      if (typeof input.limit === "number" && Number.isInteger(input.limit)) bucket.limit = input.limit
+      if (typeof input.remaining === "number" && Number.isInteger(input.remaining)) bucket.used = Math.max(0, bucket.limit - input.remaining)
+      if (typeof input.reset_in_seconds === "number") bucket.resetAt = now + input.reset_in_seconds * 1000
+      if (input.secondary_throttle === true) {
+        bucket.secondaryRemaining = typeof input.times === "number" ? input.times : 1
+        bucket.secondaryStatus = input.status === 403 ? 403 : 429
+        bucket.secondaryRetryAfter = typeof input.retry_after === "number" ? input.retry_after : 60
+      }
+    } else {
+      if (typeof input.remaining === "number" && Number.isInteger(input.remaining)) {
+        for (const bucket of state.rateBuckets.values()) bucket.used = Math.max(0, bucket.limit - input.remaining)
+      }
+      if (typeof input.reset_in_seconds === "number") {
+        for (const bucket of state.rateBuckets.values()) bucket.resetAt = now + input.reset_in_seconds * 1000
+      }
+      if (input.secondary_throttle === true) {
+        state.globalRateOverride.secondaryRemaining = typeof input.times === "number" ? input.times : 1
+        state.globalRateOverride.secondaryStatus = input.status === 403 ? 403 : 429
+        state.globalRateOverride.secondaryRetryAfter = typeof input.retry_after === "number" ? input.retry_after : 60
+      }
+    }
+    return try reply({ ok: true })
+  }
+
+  return try reply({ ok: false, error: `unknown github control ${request.method} /__control/github/${action}` }, 404)
+}
+
+effect function handleOAuth(state: GithubState, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>, now: number) {
+  if (parts.join("/") === "login/oauth/authorize" && request.method === "GET") {
+    const params = query(request)
+    const client = state.oauthClients.get(params.get("client_id") ?? "")
+    if (client === undefined || (params.has("redirect_uri") && params.get("redirect_uri") !== client.redirectUri)) return try ghError(400, "Invalid OAuth client or redirect_uri")
+    const code = randomToken(20)
+    state.oauthCodes.set(code, { client, expiresAt: now + 600_000 })
+    const redirect = new URL(client.redirectUri)
+    redirect.searchParams.set("code", code)
+    if (params.has("state")) redirect.searchParams.set("state", params.get("state") ?? "")
+    return HttpServerResponse.empty({ status: 302, headers: { location: redirect.href } })
+  }
+  if (parts.join("/") === "login/oauth/access_token" && request.method === "POST") {
+    const input = (header(request, "content-type") ?? "").includes("application/x-www-form-urlencoded") ? Object.fromEntries(new URLSearchParams(try request.text)) : try bodyJson(request)
+    const client = state.oauthClients.get(String(input.client_id ?? ""))
+    if (client === undefined || !sameText(client.secret, String(input.client_secret ?? ""))) return try ghReply({ error: "incorrect_client_credentials" })
+    const code = String(input.code ?? "")
+    const pending = state.oauthCodes.get(code)
+    if (pending === undefined || pending.client !== client || pending.expiresAt <= now) return try ghReply({ error: "bad_verification_code" })
+    if (input.redirect_uri !== undefined && input.redirect_uri !== client.redirectUri) return try ghReply({ error: "redirect_uri_mismatch" })
+    state.oauthCodes.delete(code)
+    const token = `ghu_${randomToken(24)}`
+    state.userTokens.set(token, { client, expiresAt: now + 28_800_000 })
+    return try ghReply({ access_token: token, token_type: "bearer", scope: "", expires_in: 28_800 })
+  }
+  return try ghError(404, "Not Found")
+}
+
+function includesRepository(installation: Installation, repo: Repo) {
+  return repo.owner.login.toLowerCase() === installation.account.login.toLowerCase() &&
+    (installation.repositorySelection === "all" || installation.repositories.has(repoKeyOf(repo.owner.login, repo.name)))
+}
+
+effect function handleUserInstallations(state: GithubState, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>, base: string, now: number) {
+  const token = state.userTokens.get(extractAuthToken(request) ?? "")
+  if (token === undefined || token.expiresAt <= now) return try ghError(401, "Bad credentials")
+  if (request.method !== "GET") return try ghError(404, "Not Found")
+  if (parts.length === 1) return try ghReply(accountView(token.client.user))
+  const installations = [...state.installations.values()].filter((i) => token.client.installations.includes(i.id) && !i.suspended)
+  if (parts.length === 2 && parts[1] === "installations") return try ghReply({ total_count: installations.length, installations: pageItems(request, installations).map(installationView) })
+  if (parts.length === 4 && parts[1] === "installations" && parts[3] === "repositories") {
+    const installation = installations.find((i) => String(i.id) === parts[2])
+    if (installation === undefined) return try ghError(404, "Not Found")
+    const repositories = [...state.repos.values()].filter((r) => includesRepository(installation, r))
+    return try ghReply({ total_count: repositories.length, repositories: pageItems(request, repositories).map((r) => repoView(base, r)) })
+  }
+  return try ghError(404, "Not Found")
+}
+
+effect function answerGithub(state: GithubState, request: HttpServerRequest.HttpServerRequest, path: string) {
+  const parts = segments(path)
+  const base = origin(request)
+  const method = request.method.toUpperCase()
+  const now = try state.controls.now
+
+  if (parts[0] === "login") return try handleOAuth(state, request, parts, now)
+  if (parts[0] === "user" && (parts.length === 1 || parts[1] === "installations")) return try handleUserInstallations(state, request, parts, base, now)
+  if (parts[0] === "downloads" && parts.length === 2 && method === "GET") {
+    const ticket = state.downloads.get(parts[1] ?? "")
+    const artifact = ticket === undefined ? undefined : state.artifacts.get(ticket.artifactId)
+    if (ticket === undefined || artifact === undefined) return try ghError(404, "Not Found")
+    if (ticket.expiresAt <= now || artifact.expiresAt <= now) return try ghError(410, "Download has expired")
+    return HttpServerResponse.uint8Array(artifact.bytes, { contentType: "application/zip", headers: { "cache-control": "no-store" } })
+  }
+  if (parts[0] === "git") return try serveGit(state, request, parts, base)
+  if (parts[0] === "app") return try handleAppRoutes(state, request, parts, base, method, now)
+
+  if (parts[0] === "repos" && method === "GET") {
+    const key = repoKeyOf(parts[1] ?? "", parts[2] ?? "")
+    const repo = state.repos.get(key)
+    if (parts.length === 4 && parts[3] === "installation") {
+      const app = try authenticateApp(state, request)
+      if (!app) return try ghError(401, "Bad credentials")
+      const selected = [...state.installations.values()].find((i) => i.appId === app.id && repo && includesRepository(i, repo))
+      return selected ? try ghReply(installationView(selected)) : try ghError(404, "Not Found")
+    }
+    const user = state.userTokens.get(extractAuthToken(request) ?? "")
+    if (parts.length === 3 && user) {
+      if (user.expiresAt <= now) return try ghError(401, "Bad credentials")
+      const installed = [...state.installations.values()].some((i) => user.client.installations.includes(i.id) && !i.suspended && repo && includesRepository(i, repo))
+      if (!repo || !installed) return try ghError(404, "Not Found")
+      const admin = repo.owner.login.toLowerCase() === user.client.user.login.toLowerCase()
+      return try ghReply({ ...repoView(base, repo), permissions: { admin, push: admin, pull: true } })
+    }
+  }
+
+  const auth = try authenticateInstallation(state, request)
+  if (auth === undefined) return try ghError(401, "Bad credentials")
+  const rate = try checkAndConsumeRate(state, `installation:${auth.installation.id}`, now)
+  if (rate.blocked !== undefined) return rate.blocked
+
+  if (parts[0] === "rate_limit" && parts.length === 1 && method === "GET") {
+    const remaining = Math.max(0, rate.bucket.limit - rate.bucket.used)
+    const core = { limit: rate.bucket.limit, used: rate.bucket.used, remaining, reset: Math.floor(rate.bucket.resetAt / 1000) }
+    return try ghReply({ resources: { core }, rate: core }, 200, rate.bucket)
+  }
+
+  if (parts[0] === "installation" && parts[1] === "repositories" && parts.length === 2 && method === "GET") {
+    const list = allowedRepoKeys(state, auth).map((r) => repoView(base, r))
+    return try ghReply({ total_count: list.length, repository_selection: auth.token.repositorySelection, repositories: list }, 200, rate.bucket)
+  }
+
+  if (
+    ((parts[0] === "orgs" && parts[2] === "repos" && parts.length === 3) ||
+      (parts[0] === "user" && parts[1] === "repos" && parts.length === 2)) &&
+    method === "POST"
+  ) {
+    if (!hasPermission(auth.token, "administration", "write")) return try ghError(403, "Resource not accessible by integration", rate.bucket)
+    const targetOrg = parts[0] === "orgs" ? parts[1] ?? "" : auth.installation.account.login
+    if (targetOrg.toLowerCase() !== auth.installation.account.login.toLowerCase()) return try ghError(403, "Resource not accessible by integration", rate.bucket)
+    const input = try bodyJson(request)
+    const name = typeof input.name === "string" ? input.name.trim() : ""
+    if (name === "" || !repoNamePattern.test(name) || name.endsWith(".git")) {
+      return try ghError(422, "Repository creation failed.", rate.bucket, {}, [{ resource: "Repository", code: "invalid", field: "name" }])
+    }
+    const key = repoKeyOf(auth.installation.account.login, name)
+    if (state.repos.has(key)) {
+      return try ghError(422, "Repository creation failed.", rate.bucket, {}, [{ resource: "Repository", code: "custom", field: "name", message: "name already exists on this account" }])
+    }
+    const created = try createBareRepo(state, auth.installation.account, name, {
+      description: typeof input.description === "string" ? input.description : null,
+      isPrivate: input.private !== false,
+      defaultBranch: typeof input.default_branch === "string" && input.default_branch !== "" ? input.default_branch : "main",
+      autoInit: input.auto_init === true,
+    })
+    if (!created.ok) return try ghError(500, created.error, rate.bucket)
+    if (auth.installation.repositorySelection === "selected") {
+      auth.installation.repositories.add(key)
+      try emitWebhook(
+        state,
+        "installation_repositories",
+        {
+          action: "added",
+          installation: installationView(auth.installation),
+          repository_selection: "selected",
+          repositories_added: [repoView(base, created.repo)],
+          repositories_removed: [],
+        },
+        auth.token.appId,
+      )
+    }
+    return try ghReply(repoView(base, created.repo), 201, rate.bucket)
+  }
+
+  if (parts[0] === "repos" && parts.length >= 3) {
+    return try handleRepoRoutes(state, request, auth, rate.bucket, parts, base, method, now)
+  }
+  return try ghError(404, `Not Found (${method} ${path})`, rate.bucket)
+}
+
+function snapshotGithub(state: GithubState) {
+  return succeed({
+    apps: [...state.apps.values()].map((a) => ({ id: a.id, slug: a.slug, name: a.name })),
+    installations: [...state.installations.values()].map((i) => ({
+      id: i.id,
+      appId: i.appId,
+      account: i.account.login,
+      repositorySelection: i.repositorySelection,
+      repositories: [...i.repositories],
+      suspended: i.suspended,
+    })),
+    repos: [...state.repos.values()].map((r) => `${r.owner.login}/${r.name}`),
+    webhookCount: state.webhookLog.length,
+  })
+}
+
+export const github: Twin = {
+  name: "github",
+  start: (controls: Controls) => effect {
+    const lifetime = try lifetimeOf(`github:${controls.namespace}`)
+    return try Scope.provide(githubRunning(controls), lifetime)
+  },
+}
+
+effect function githubRunning(controls: Controls) {
+  const state: GithubState = {
+    controls,
+    root: try scratchDir("github"),
+    apps: new Map(),
+    installations: new Map(),
+    tokens: new Map(),
+    repos: new Map(),
+    webhookLog: [],
+    rateBuckets: new Map(),
+    workflows: new Map(),
+    workflowRuns: new Map(),
+    artifacts: new Map(),
+    downloads: new Map(),
+    oauthClients: new Map(),
+    oauthCodes: new Map(),
+    userTokens: new Map(),
+    counters: { app: 1000, installation: 5000, account: 9000, repo: 10000, workflow: 50000, run: 60000, artifact: 70000 },
+    globalRateOverride: { limit: undefined, secondaryRemaining: 0, secondaryStatus: 429, secondaryRetryAfter: 60 },
+  }
+  return {
+    answer: (request: HttpServerRequest.HttpServerRequest, path: string) => answerGithub(state, request, path),
+    control: (request: HttpServerRequest.HttpServerRequest, action: string) => handleControl(state, request, action),
+    snapshot: () => snapshotGithub(state),
+  }
+}

@@ -2,8 +2,8 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
-import { BuilderPlanSchema, DomainOrderSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
-import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, Transport } from "@vc/kit"
+import { BuilderPlanSchema, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
+import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, SurplusTier, Transport } from "@vc/kit"
 
 export schema OrgFrame {
   readonly name: string
@@ -52,6 +52,7 @@ export function quoteExpiredAt(expiresAt: number) {
 }
 
 export schema MeterFrame {
+  readonly receipts?: ReadonlyArray<UsageReceiptSchema>
   readonly sequence?: number
   readonly spentCents: number
   readonly capCents: number
@@ -71,7 +72,7 @@ export schema MeterFrame {
   readonly dormantClosed?: boolean
   readonly lines?: ReadonlyArray<{ readonly line: string; readonly providerCents: number; readonly markupCents: number }>
   readonly projectCaps?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly spentCents: number; readonly capCents: number }>
-  readonly invoices?: ReadonlyArray<{ readonly month: string; readonly totalCents: number; readonly providerCents: number; readonly status: string }>
+  readonly invoices?: ReadonlyArray<InvoiceSummary>
   readonly refunds?: WalletRefund
   readonly builderPlan?: BuilderPlanSchema
   readonly registration?: DomainRegistration
@@ -344,6 +345,7 @@ const normalizeChatMessages = (turns: unknown): ReadonlyArray<Record<string, unk
       from,
       text,
       ...(typeof entry.clientId === "string" ? { clientId: entry.clientId } : {}),
+      ...(Schema.is(SurplusTier)(entry.tier) ? { tier: entry.tier } : {}),
       ...(kind !== undefined ? { kind } : {}),
       ...(mode !== undefined ? { mode } : {}),
       ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
@@ -436,7 +438,7 @@ function walletCosts(raw: Record<string, unknown>, spent: number) {
   const machineAdjustmentCents = machinePaid - machineProvider
   const lines = []
   if (spent > machinePaid) lines.push({ line: "Other usage", providerCents: providerCents - machineProvider, markupCents })
-  if (machinePaid || machineProvider) lines.push({ line: "Machines and devices", providerCents: machineProvider, markupCents: machineAdjustmentCents })
+  if (machinePaid || machineProvider) lines.push({ line: "Compute, models and devices", providerCents: machineProvider, markupCents: machineAdjustmentCents })
   return { cost: { providerCents, markupCents, machineAdjustmentCents }, lines }
 }
 
@@ -456,9 +458,11 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
     }
   }
   if (watch.area === "billing" && watch.schema === (MeterFrame as unknown)) {
+    const receipts = rows?.filter(Schema.is(UsageReceiptSchema))
+    const invoices = rows?.filter(Schema.is(InvoiceSummary))
     const plans = rows?.filter((row) => isRecord(row) && row.kind === "builderPlan")
     const builderPlan = plans?.length === 1 ? Option.getOrUndefined(Schema.decodeUnknownOption(BuilderPlanSchema)(plans[0])) : undefined
-    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, builderPlan, sequence }
+    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, receipts: receipts ?? raw.receipts, invoices: invoices ?? raw.invoices, builderPlan, sequence }
     if (typeof raw.spent === "number" && typeof raw.cap === "number") {
       const capabilities = rows?.filter((row) => isRecord(row) && row.kind === "domainRegistrar")
       const registrar = capabilities?.length === 1 ? capabilities[0] : undefined
@@ -490,6 +494,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         ...(typeof raw.planDeclined === "boolean" ? { planDeclined: raw.planDeclined } : {}),
         ...(typeof raw.made === "boolean" ? { made: raw.made } : {}),
         ...(typeof raw.dormantClosed === "boolean" ? { dormantClosed: raw.dormantClosed } : {}),
+        receipts, invoices,
         refunds: rows?.find((row) => isRecord(row) && row.kind === "walletRefunds"),
         builderPlan, sequence,
         ...(registration === undefined ? {} : { registration }),
@@ -501,7 +506,8 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
   }
   if (watch.area === "projects" && watch.schema !== (ProjectCellFrame as unknown)) {
     const meta = rows?.find((row) => isRecord(row) && row.kind === "project_meta")
-    return isRecord(meta) && typeof meta.githubRepo === "string" ? { ...raw, githubRepo: meta.githubRepo } : raw
+    return isRecord(meta) && typeof meta.githubRepo === "string" ? { ...raw, githubRepo: meta.githubRepo,
+      githubCI: meta.githubCI === true, nativeCI: typeof meta.nativeWorkflowId === "number", environment: meta.environment, publisherKey: meta.publisherKey } : raw
   }
   if (watch.area === "projects" && watch.schema === (ProjectCellFrame as unknown)) {
     const meta = rows?.find((row) => isRecord(row) && row.kind === "project_meta")

@@ -25,6 +25,8 @@ export interface Viewer {
   readonly orgs: ReadonlyArray<OrgLink>
 }
 
+type Identity = Omit<Viewer, "orgs"> & { readonly orgs?: never }
+
 export type Provider = "GitHub" | "Google"
 
 export type Door =
@@ -51,10 +53,11 @@ interface OrganizationDraft {
   readonly slug: string
 }
 
-export type SignInReturn = DeviceReturn | ConsentReturn | `/signin?invite=${string}` | ProjectReturn | { readonly org: OrgId; readonly key: AskId }
+export type SignInReturn = DeviceReturn | ConsentReturn | "/signin?mode=in" | `/signin?invite=${string}` | ProjectReturn | { readonly org: OrgId; readonly key: AskId }
 
 export service Session {
   readonly staff?: ReturnType<typeof staffDirectory>
+  readonly identity: Stream.Stream<PersonId | undefined, SignInRefused>
   readonly viewer: Stream.Stream<Viewer | undefined, SignInRefused>
   refreshViewer(): (Viewer | undefined)!SignInRefused
   signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn): Entry!SignInRefused
@@ -232,6 +235,7 @@ export effect function acceptInvite(review: InviteReview) {
 }
 
 export const viewer = Stream.unwrap(Session.use((session) => succeed(session.viewer)))
+export const identity = Stream.unwrap(Session.use((session) => succeed(session.identity)))
 
 export interface HttpSessionOptions {
   readonly baseUrl?: string
@@ -342,7 +346,8 @@ function authRequests(options: HttpSessionOptions) {
     if (sess.status === 401 || (sess.ok && sess.body === null)) return undefined
     const session = decodeSession(sess.body)
     if (!sess.ok || Option.isNone(session)) throw new SignInRefused({ reason: "Could not check your session." })
-    return session.value.user
+    const { id, name, email } = session.value.user
+    return { id: id as PersonId, name: name || email, email } satisfies Identity
   }
 
   const organizationRequest = (person: string, path: string, body?: object) => jsonReq(`/auth/organization/${path}`, {
@@ -350,9 +355,7 @@ function authRequests(options: HttpSessionOptions) {
     ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
   })
 
-  const fetchViewer = effect {
-    const user = try fetchUser
-    if (user === undefined) return undefined
+  const withOrganizations = effect (user: Identity) => {
     const response = try organizationRequest(user.id, "list")
     const list = decodeOrganizations(response.body)
     const unavailable = new SignInRefused({ reason: "Could not load your organizations." })
@@ -363,32 +366,39 @@ function authRequests(options: HttpSessionOptions) {
       if (id === undefined) throw unavailable
       orgs.push({ id: id as OrgId, slug: item.slug, name: item.name || id })
     }
-    return {
-      id: user.id as PersonId,
-      name: user.name || user.email,
-      email: user.email,
-      orgs,
-    } satisfies Viewer
+    return { ...user, orgs } satisfies Viewer
   }
 
-  return { origin, jsonReq, redirect, clientNameOf, fetchUser, fetchViewer, organizationRequest }
+  const fetchViewer = effect {
+    const user = try fetchUser
+    return user && (try withOrganizations(user))
+  }
+
+  return { origin, jsonReq, redirect, clientNameOf, fetchUser, fetchViewer, withOrganizations, organizationRequest }
 }
 
 export type AuthRequests = ReturnType<typeof authRequests>
 
-effect function viewerState({ fetchViewer }: AuthRequests) {
-  const ref = try SubscriptionRef.make<Viewer | undefined | null>(null)
-  const refreshViewer = effect {
-    return (try SubscriptionRef.updateAndGetEffect(ref, () => fetchViewer)) ?? undefined
-  }
+effect function viewerState({ fetchUser, fetchViewer, withOrganizations }: AuthRequests) {
+  const ref = try SubscriptionRef.make<Identity | Viewer | undefined | null>(null)
+  const refreshViewer = SubscriptionRef.modifyEffect(ref, () => Effect.map(fetchViewer, (next) => [next, next] as const))
   const changed = new SignInRefused({ reason: "Your account changed. Reload and try again." })
+  const people = Stream.tap(Stream.filter(SubscriptionRef.changes(ref), (current) => current !== null),
+    (current) => Effect.sync(() => scopeHomeDraft(current?.id)))
+  const identity = Stream.unwrap(effect {
+    try SubscriptionRef.updateSomeEffect(ref, (current) => current === null ? Effect.map(fetchUser, Option.some) : succeed(Option.none()))
+    return Stream.map(people, (current) => current?.id)
+  })
   const viewerStream = Stream.unwrap(effect {
-    try SubscriptionRef.updateSomeEffect(ref, (current) => current === null ? Effect.map(fetchViewer, Option.some) : succeed(Option.none()))
-    return Stream.tap(Stream.filter(SubscriptionRef.changes(ref), (current) => current !== null),
-      (current) => Effect.sync(() => scopeHomeDraft(current?.id)))
+    try SubscriptionRef.updateSomeEffect(ref, (current) => {
+      if (current === null) return Effect.map(fetchViewer, Option.some)
+      if (current && !current.orgs) return Effect.map(withOrganizations(current), Option.some)
+      return succeed(Option.none())
+    })
+    return Stream.filter(people, (current): current is Viewer | undefined => !current || !!current.orgs)
   })
 
-  return { ref, refreshViewer, changed, viewerStream }
+  return { ref, refreshViewer, changed, identity, viewerStream }
 }
 
 type ViewerState = Effect.Success<ReturnType<typeof viewerState>>
@@ -434,7 +444,7 @@ function organizationSession({ organizationRequest }: AuthRequests, { ref, refre
     effect roster(org: OrgId, role: Role, includeInvites: boolean) {
       const current = try SubscriptionRef.get(ref)
       const unavailable = new SignInRefused({ reason: "Could not verify the full team. Reload to try again." })
-      if (!current?.orgs.some((item) => item.id === org)) throw unavailable
+      if (!current?.orgs?.some((item) => item.id === org)) throw unavailable
       const query = `organizationId=${encodeURIComponent(org)}`
       const members: Array<TeamMember> = []
       const ids = new Set<string>()
@@ -479,10 +489,10 @@ function organizationSession({ organizationRequest }: AuthRequests, { ref, refre
     effect leaveOrganization(org: OrgId) {
       const before = try SubscriptionRef.get(ref)
       const unavailable = new SignInRefused({ reason: "Could not confirm you left. Reload your account to check your organizations." })
-      if (!before?.orgs.some((item) => item.id === org)) throw unavailable
+      if (!before?.orgs?.some((item) => item.id === org)) throw unavailable
       const result = try Effect.result(teamWrite("leave", { organizationId: org }))
       const after = try SubscriptionRef.get(ref)
-      if (!after || after.id !== before.id || after.orgs.some((item) => item.id === org)) {
+      if (!after?.orgs || after.id !== before.id || after.orgs.some((item) => item.id === org)) {
         if (Result.isFailure(result)) throw result.failure
         throw unavailable
       }
@@ -652,6 +662,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       ...organizationSession(requests, state),
       ...agentSession(requests, state),
       staff: staffDirectory(requests),
+      identity: state.identity,
       viewer: viewerStream,
       refreshViewer: () => refreshViewer,
       effect signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {

@@ -43,7 +43,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "a861e9457a656fae886fad66b0268d32e20a59b6259ae9ab02b85463562e929d",
+      "contractHash": "6cab1f3c9ba6c4007ae62204841caec7ae48cb2c0154fbfc39f2fb15f22577fa",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -73,6 +73,19 @@
       "notes": "Cloudflare Email Service outbound + Email Routing inbound (DMARC/SPF/DKIM, suppressions, rate limits, link/code extraction; mounted at /email)."
     },
     {
+      "service": "github",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "GITHUB_API_BASE_URL",
+      "docsUrl": "https://docs.github.com/en/rest",
+      "files": [
+        "packages/twins/src/github.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "143a93491689fc32735842a01d42ae74a6dd906e2188b68ddf5b5d775a5a80c9",
+      "notes": "GitHub App and OAuth installation access, smart Git HTTP backed by bare repositories, history comparisons, atomic Git refs, signed webhooks, Actions dispatch and ZIP artifact downloads at /github. Verified offline against the source service. No live GitHub capture."
+    },
+    {
       "service": "llm",
       "kind": "llm",
       "provider": "vibestack-custom",
@@ -82,7 +95,7 @@
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
-      "contractHash": "deff0979c926e8b357425816bc9194e4f39b3b65316ff60c6e528c749007c9f5",
+      "contractHash": "293f69c486d70009d242c9fd664e23f9183d80496b66da769ca81601726a7524",
       "notes": "Deterministic LLM emulator covering Anthropic Messages, OpenAI Responses/Chat, Gemini generateContent, the model gateway's OpenAI-compatible chat completions (an Idempotency-Key replays its first answer per key) and model list at its root (/v1), SSE streaming, token usage, and strict QA mode (mounted at /llm)."
     },
     {
@@ -166,7 +179,7 @@
         "packages/twins/src/runners.vibe"
       ],
       "status": "unverified",
-      "contractHash": "21374fbf03ccd46863e4c21c3202ddd8f035056cf432242a92da758660c23311",
+      "contractHash": "75233226801d2051050e5a94cfeaea890716ec5cf53017c3d10bfd02ca101c1c",
       "notes": "Native packaging jobs, device sessions, release receipts and retained artifacts at /runners."
     },
     {

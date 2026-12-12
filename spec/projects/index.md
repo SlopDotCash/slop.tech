@@ -17,7 +17,12 @@ motion, see the trial and Builder prices, and explore The Feed, slop.cash and
 Sloperator. The examples identify their source revision and separate captured
 screens, stories, requirements and check results from live services. Opening
 one never creates a project, calls a paid agent or publishes anything. The
-home header has just the brand and the sign-in or workspace action.
+home header has just the brand and the sign-in or workspace action. The
+brief is usable immediately, even while the session check is pending or
+unavailable. A confirmed session changes Sign in to Open workspace without
+moving focus or replacing work in progress. Only the confirmed owner sees
+a saved personal draft. Opening the workspace or submitting the brief
+resolves the first available organization, setup or recovery.
 
 On screen, a prompt typed on the home page before sign-up is kept through
 sign-up and never asked for again: once the person has connected their
@@ -372,6 +377,19 @@ pure def alwaysCloneWindow(p: Project): bool =
 
 ### A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there
 
+The default is Slop's private Git, checks, artifact hosting and releases.
+After connection, an Owner or Admin can select GitHub Actions in Code settings
+for subsequent revisions. The server verifies the installation, private
+repository, active workflow on main, and current connection before recording
+the runner selection against that connection. Native builds additionally
+require a protected GitHub environment and a publisher verification key.
+Missing native setup blocks those builds. Revocation, changed bindings and
+unavailable workflows stop external runs without silently starting paid work.
+Switching off synchronization clears the runner binding. A signed main push
+brings the exact accepted commit back. Thread checks publish their branch
+before dispatch. GitHub CI does not reserve a Slop runner or debit the wallet.
+Hosting, model calls and explicitly requested Slop machines remain metered.
+
 VibeCloud reports on the pull request there as a check; without a mirror a
 change is reviewed in VibeCloud. A mirror needs a repository to mirror.
 
@@ -383,18 +401,57 @@ GitHub App can't reach tidewater/x. Add it on GitHub.", and one that already
 has history, saying "tidewater/x already has history. Choose an empty or new
 repository.", and the mirror stays off.
 
-The edge looks up the GitHub App grant for the organization, project and
-destination. Configure the GitHub App ID (`GITHUB_APP_ID`), its PKCS#8
-signing key (`GITHUB_APP_PRIVATE_KEY`) and a `GITHUB_INSTALLATIONS` JSON map
-from `organizationId/projectId/lowercaseOwner/lowercaseRepository` to the
-installation ID as a string in the control worker's secrets. Grant the
-installation write access to contents, pull requests and commit statuses.
-The control worker signs a new access request for each operation and limits
-the push credential to the named repository. It verifies the private
-repository with GitHub independently of
-the target supplied by a client. The first push must create the branches
-and tags in an empty private repository. Merge a first thread into main
-before enabling a mirror. Validate the request and reserve the destination
+Code settings starts installation and repository selection through the GitHub
+App. Configure the app ID (`GITHUB_APP_ID`), its PKCS#8 signing key
+(`GITHUB_APP_PRIVATE_KEY`), separate App OAuth client credentials
+(`GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`) and canonical `VC_ORIGIN`.
+The App setup URL and OAuth callback are `/api/v1/github/callback` on that
+origin. Grant contents, workflows, pull requests, statuses, checks, Actions and repository
+administration write permissions; administration is requested only for setup.
+Self-service does not use a static per-project installation map.
+
+The ten-minute one-use OAuth state binds the signed-in builder, project,
+destination, connection epoch and uninterrupted membership. An earlier
+authorization cannot restore a disconnected or revoked mirror, even if
+an OAuth exchange finishes after the change. An installation callback alone does
+not authorize anything: exchange the OAuth code server-side and enumerate that
+user's installations of this App. Verify administration of the private repository
+and its installation with GitHub. Never trust an installation ID, owner, repository
+ID, access token or API endpoint supplied by a client. A new repository requires
+an installation covering all repositories of the verified account; create it
+private without generated history under the user's verified grant. Persist the
+immutable repository ID, installation, connection epoch and builder proof in D1.
+A repository cannot be active in two projects. Duplicate successful callbacks
+return to settings without exchanging the code or copying refs twice. A failed
+or concurrent callback cannot replay the OAuth code; retry an authorized copy
+from Code settings. Canceling a pending connection clears its setup reservation
+and rotates the gateway epoch, without deleting either repository. API and emulator origins come only from trusted provider
+configuration. Repository renames, deletion and recreation cannot substitute a
+repository under an existing binding.
+
+Public repository write credentials are encrypted, expire after ten minutes,
+and point to Slop's Git gateway, where repository-token pushes allow up to
+32 MiB (or the configured larger limit) and ordinary pushes retain the smaller
+edge limit. They carry the project, source epoch and
+membership tenure; the gateway reauthenticates the original credential and
+rechecks membership on every request. On takeover, reject previously issued
+credentials, stop admitting writes and wait for admitted writes to finish.
+Slop retains the internal repository. Initialize main from the existing default
+branch, or create an initial empty commit when no source exists, preserving all
+other branches and tags. After takeover GitHub owns main: ordinary gateway
+writes cannot change main. Only the verified inbound synchronization can update
+it, using a compare-and-swap fast-forward. Internal thread writes remain available.
+
+The control worker signs a fresh installation token request for each operation
+and targets the immutable repository ID and required permissions. The internal
+connection API resolves the active repo, installation and epoch, and issues
+repository-scoped read, synchronization, checks or Actions tokens with GitHub's
+expiry. Recheck the same epoch after token issuance; never return these tokens
+to public clients. Connection resolution and checks/Actions token issuance
+require active membership and source authority, without a Slop infrastructure
+budget gate; the caller selects paid Slop execution or free external execution.
+Boat synchronization checks infrastructure admission before starting its box.
+Validate the request and reserve the destination
 and a SHA-256 digest of all branch and tag names and object IDs in the
 project cell before creating the repository or copying code. A competing
 destination waits for the pending setup. If confirmation is lost, retry
@@ -410,13 +467,14 @@ before pushing or accepting changes. A missing grant, lost access, inaccessible
 repository or diverged history stops synchronization. Independent local checks
 still run.
 
-Subscribe the GitHub App to pull requests at `/hooks/github`, with
+Subscribe the GitHub App to pushes, pull requests, installation changes and
+repository access changes at `/hooks/github`, with
 `GITHUB_WEBHOOK_SECRET` shared by the App and the control worker. For a
-signed merge of a mirrored thread into main, verify the installation,
+signed push to main or merge of a mirrored thread into main, verify the immutable repository ID, installation,
 unique project mapping and active mirror before accepting it into the
 control queue. Record which connection accepted the merge. At delivery
-recheck that same connection and verify the private repository, thread
-head and current GitHub main using read access. Recheck access after
+recheck that same connection and verify the private repository, merged thread
+head when applicable and current GitHub main using read access. Recheck access after
 verification and after obtaining write access. Update local main only if
 it still points at the exact commit used for verification. Ignore disconnected
 projects and stale deliveries even if the mirror was reconnected or the
@@ -426,7 +484,14 @@ its requester and project after mirror lookup and before checkout.
 Close the corresponding chat review only if it
 still points to the merged thread commit. A retry confirms the same commit without duplicating
 work. Redeliver a failed webhook after restoring access or resolving a
-divergence. A merge alone does not publish the app.
+divergence. A merge alone does not publish the app. Removed repositories and
+suspended or deleted installations revoke the connection. Missing GitHub access
+fails closed; it never silently makes Slop authoritative. Moving back to Slop
+first reconciles all reachable GitHub branches and tags atomically, refusing
+divergent branches or changed tags and preserving additional Slop refs, then rotates the connection epoch and
+restores internal writes. If the original builder lost their membership or the
+installation was revoked, a currently authorized builder can explicitly choose
+the retained Slop copy; do not claim inaccessible GitHub changes were copied.
 
 ```quint
 type Surface = InVibeCloud | OnGitHub
@@ -437,6 +502,10 @@ pure def takesMirror(target: Target): bool = target == NewRepository or target =
 pure def canStartMirror(p: Project, target: Target, by: Actor): bool =
   builds(by) and p.phase == Active and not(p.mirrored) and takesMirror(target)
 pure def startMirror(p: Project, target: Target, by: Actor): Project = { ...p, mirrored: true }
+
+pure def canChooseRunner(p: Project, by: Actor): bool =
+  (by == Owner or by == Admin) and p.phase == Active and p.mirrored
+pure def chooseRunner(p: Project, by: Actor): Project = p
 
 pure def canStopMirror(p: Project, by: Actor): bool = builds(by) and p.phase == Active and p.mirrored
 pure def stopMirror(p: Project, by: Actor): Project = { ...p, mirrored: false }
@@ -775,12 +844,12 @@ pure val acceptIdentityOrgRestoredProjects: W::Wire = {
 }
 pure val acceptBillingEmptyWalletProjects: W::Wire = {
   name: "billingEmptyWalletProjects", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "expirePlan", "adjustPlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
   to: "projects", does: "emptyWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingFillWalletProjects: W::Wire = {
   name: "billingFillWalletProjects", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "makeOrganization"),
   to: "projects", does: "fillWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingStopProdProjects: W::Wire = {
@@ -821,6 +890,11 @@ pure val toolCloneRepository: T::Tool = {
 pure val toolStartMirror: T::Tool = {
   name: "startMirror", fullName: "projects_startMirror", does: T::Sends("startMirror"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
+  surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+}
+pure val toolChooseRunner: T::Tool = {
+  name: "chooseRunner", fullName: "projects_chooseRunner", does: T::Sends("chooseRunner"),
+  as: Set("Owner", "Admin"), needs: "Build",
   surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolStopMirror: T::Tool = {

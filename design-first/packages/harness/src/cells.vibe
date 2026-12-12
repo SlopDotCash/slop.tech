@@ -151,7 +151,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     if (arrived !== undefined) try Deferred.succeed(arrived, undefined)
     return try Deferred.await(reply)
   }
-  const courier = { deliver: options.relay?.(delivering) ?? delivering }
+  const courier = { command: (ref: CellRef, command: Command) => cell(ref) |> Effect.flatMap(%, (target) => target.runtime.command(command)), deliver: options.relay?.(delivering) ?? delivering }
 
   effect function open(ref: CellRef): Live!! {
     const db = openDatabase(fileOf(dir, ref))

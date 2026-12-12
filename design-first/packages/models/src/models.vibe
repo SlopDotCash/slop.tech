@@ -1,12 +1,12 @@
 // spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Tools for models"
-import { CellStore, Projector, accept, bindTools, defineArea, host, wholeState } from "@vc/kit"
+import { CellStore, Projector, migrateSizes, accept, bindTools, defineArea, host, wholeState } from "@vc/kit"
 import type { CellRef, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SqlDriver, ToolError } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import type { Call, Event, Party } from "../gen/models.effect.vibe"
 import { acceptBuildsAskModels, acceptBuildsSettleModels, acceptChatAskModels, acceptChatSettleModels, acceptProjectsPurgeModels, apply, decodeEvent, decodeState, initial, lostAfter, opaque, toolOpenModels, toolSettleModels } from "../gen/models.effect.vibe"
 import { Schemas as SizeSchemas } from "../gen/models__sizes.effect.vibe"
 import { kept, masked, whole } from "./gateway.vibe"
-import { CallRecords, makeCallRecords, parts, storedOf, type CallPlace, type Part } from "./records.vibe"
+import { CallRecords, costInResponse, makeCallRecords, parts, storedOf, type CallPlace, type Part } from "./records.vibe"
 import { asBox, asGateway, asParty, isProxy } from "./sender.auth.vibe"
 
 opaque.clean = masked
@@ -21,7 +21,7 @@ export const modelsMachine: GenMachine<Call, Event, Sender<Party>, Call> = {
   apply: (current, event, by) =>
     Effect.mapError(apply(current, event as never, by as never) as Call!unknown, () => ({ kind: "Rejected" as const })),
   decodeEvent,
-  decodeState,
+  decodeState: (raw) => decodeState(migrateSizes(raw)),
 }
 
 const OpenInput = Schema.Struct({
@@ -110,6 +110,7 @@ export schema CallIndexRow {
   readonly whose: string
   readonly origin: string
   readonly attempts: number
+  readonly buyerCostMicro?: number
   readonly input: number
   readonly output: number
   readonly cached: number
@@ -147,6 +148,7 @@ export function indexRow(place: CallPlace, state: Call): CallIndexRow {
     whose: forgotten ? "" : state.whose,
     origin: state.origin,
     attempts: state.attempts,
+    buyerCostMicro: costInResponse(state.response),
     input: state.input,
     output: state.output,
     cached: state.cached,
@@ -194,7 +196,7 @@ function isHeld(store: SqlDriver, prefix: string): boolean {
   return store.rows("select 1 from row where area = ? and kind = 'whole' and substr(id, 1, ?) = ? limit 1", area, prefix.length, prefix).length > 0
 }
 
-const keptState = wholeState<Call, Call>(decodeState, initial)
+const keptState = wholeState<Call, Call>((raw) => decodeState(migrateSizes(raw)), initial)
 
 const callLens: Lens<Call, Call, Held | undefined> = {
   load: keptState.load,

@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"
-import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, SourceRevisionSchema, artifactsRepoName, ids, readSurplusMessage, surplusModel } from "@vc/kit"
+import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, SourceRevisionSchema, artifactsRepoName, ids, generateSurplus, type Generation } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, SourceRecovery } from "@vc/kit"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
@@ -73,8 +73,7 @@ export type WorkspaceMergeResult =
   | { readonly merged: false; readonly conflict: boolean; readonly detail: string }
 
 export service ChatProviders {
-  complete(prompt: string, model?: string): LlmReply!{ readonly retryable: boolean }
-  coordinate(prompt: string, attachments?: ReadonlyArray<PromptAttachment>, model?: string, system?: string): LlmReply!{ readonly retryable: boolean }
+  coordinate(generation: Generation, prompt: string, attachments: ReadonlyArray<PromptAttachment>, system: string): LlmReply!{ readonly retryable: boolean; readonly message?: string }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
   dispatchHarness(vendor: "codex" | "grok", prompt: string, threadKey: string): HarnessDispatch!{ readonly retryable: boolean }
   readWorkspace(input: WorkspaceRead): WorkspaceSeed!{ readonly retryable: boolean }
@@ -435,7 +434,7 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
   effect function editorFor(input: Workspace & EditorOperation, reading = false): Editor!ProviderFailure!HttpClient.HttpClient {
     const ttlSeconds = 600
     const reservation = activeBuilds && input.owner ? try activeBuilds.reserve({
-      kind: "editor", org: input.org, owner: input.owner, ttlSeconds,
+      kind: "editor", org: input.org, project: input.project, owner: input.owner, ttlSeconds,
       operation: reading ? `snapshot:${ids.make("IdemKey")}` : input.operationId,
     }) : undefined
     const name = reservation?.name ?? `slop-${input.org}-${input.project}-${input.thread}`
@@ -521,21 +520,6 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   const boatKey = secrets.BOAT_API_KEY?.trim() ?? ""
   const cfAccountId = secrets.CF_ACCOUNT_ID ?? ""
   const artifactsNamespace = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud"
-
-  const runSurplus = (content: unknown, model: string, system?: string) => Effect.provide(effect {
-    if (llmBase === "" || llmKey === "") throw terminal
-    const raw = try postJson(
-      `${llmBase}/anthropic/v1/messages`,
-      { "x-api-key": llmKey, "anthropic-version": "2023-06-01" },
-      {
-        model,
-        max_tokens: 8192,
-        ...(system === undefined || system.trim() === "" ? {} : { system }),
-        messages: [{ role: "user", content }],
-      },
-    )
-    return try readSurplusMessage(raw)
-  }, FetchHttpClient.layer)
 
   const boatHeaders: Record<string, string> = {
     ...(boatKey === "" ? {} : { authorization: `Bearer ${boatKey}` }),
@@ -723,9 +707,10 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   }
 
   return Layer.succeed(ChatProviders, {
-    complete: (prompt, model = surplusModel) => runSurplus(prompt, model),
-    coordinate: (prompt, attachments = [], model = surplusModel, system) =>
-      runSurplus(attachments.length === 0 ? prompt : buildCoordinateBlocks(prompt, attachments), model, system),
+    coordinate: (generation, prompt, attachments, system) => generateSurplus(generation, {
+      base: llmBase, apiKey: llmKey, maxTokens: 8192, system,
+      content: attachments.length === 0 ? prompt : buildCoordinateBlocks(prompt, attachments),
+    }),
     repoRefs: (account, namespace, repo) => Effect.provide(effect {
       const raw = try getJson(
         `${artifactsBase}/client/v4/accounts/${encodeURIComponent(account)}/artifacts/namespaces/${encodeURIComponent(namespace)}/repos/${encodeURIComponent(repo)}/refs`,

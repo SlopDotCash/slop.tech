@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
-import { checksRunKey, ids, ListingSchema, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { checksRunKey, ids, ListingSchema, SurplusTier, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type PromptAttachment, toAttachmentInput } from "../../attachments.ts"
 import {
@@ -78,6 +78,7 @@ export const MessageSchema = Schema.Struct({
   id: Schema.String,
   clientId: Schema.optional(Schema.String),
   from: Schema.Literals(["user", "agent", "system"]),
+  tier: Schema.optional(SurplusTier),
   kind: Schema.optional(Schema.Literals(["message", "ack", "progress", "question", "summary", "error"])),
   text: Schema.String,
   mode: Schema.optional(Schema.Literals(["plan", "build"])),
@@ -91,6 +92,7 @@ export const TurnSchema = Schema.Struct({
   seq: Schema.Number,
   action: Schema.Literals(["startThread", "steer", "answer", "addToGoal"]),
   mode: Schema.Literals(["Plan", "Build", "plan", "build"]),
+  tier: Schema.optional(SurplusTier),
   text: Schema.optional(Schema.String),
   attachments: Schema.Array(AttachmentSchema),
 })
@@ -237,6 +239,7 @@ export const messagesFromThread = (thread: Thread): ReadonlyArray<ChatMessage> =
   return thread.turns.map((turn) => ({
     id: `turn-${turn.seq}`,
     from: "user" as const,
+    tier: turn.tier,
     text: turn.text ?? "",
     mode: turn.mode.toLowerCase() === "plan" ? ("plan" as const) : ("build" as const),
     attachments: turn.attachments,
@@ -255,7 +258,7 @@ export const reconcileMessages = (
 
   const keptList: ReadonlyArray<ChatMessage> =
     keptSentTurn && serverUserMessages.length === 0
-      ? [{ id: "kept-initial", from: "user", text: keptSentTurn.text, mode: "build", attachments: keptSentTurn.attachments }]
+      ? [{ id: "kept-initial", from: "user", text: keptSentTurn.text, tier: keptSentTurn.tier, mode: "build", attachments: keptSentTurn.attachments }]
       : []
 
   const pendingLocal: Array<ChatMessage> = []
@@ -291,12 +294,14 @@ export const buildSendInput = (
   text: string,
   attachments: ReadonlyArray<PromptAttachment>,
   clientId?: string,
+  tier: SurplusTier = "Normal",
 ): Record<string, unknown> => {
   const attachmentPayload = attachments.map(toAttachmentInput)
   const base: Record<string, unknown> = {
     org,
     project,
     thread,
+    tier,
     ...(clientId ? { clientId } : {}),
     attachments: attachmentPayload,
   }

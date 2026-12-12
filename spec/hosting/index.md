@@ -995,7 +995,7 @@ Not while the project's builds are paused. Nothing but the request
 provisions Postgres, and it is not undone. It
 starts at the smallest size, 0.025 vCPU, 0.5 GB memory, 1 GB disk and 1 GB
 egress a month, quoted as that size's provider price from the
-[PRD's price rows](../product/prd.md#pricing) plus 20%. VibeCloud runs
+[provider prices](../product/prd.md#pricing) times 1.80 in credits. VibeCloud runs
 Postgres on Railway, which Cloudflare cannot host, so an export carries it
 as a `pg_dump` file listed as needing a host of the person's own
 ([Projects](../projects/index.md#an-export-holds-the-repository-the-data-the-secrets-names-what-needs-another-host-and-a-deploy-file-and-leaves-none-of-them-out)).
@@ -1095,7 +1095,7 @@ pure def alwaysFixedFeesAcceptedFirst(a: App): bool =
 An Owner, an Admin or a Developer starts it, while the project's builds are
 not paused. Its size is what the agent
 declared for it, quoted the same way as Postgres: that size's provider price
-from the [PRD's price rows](../product/prd.md#pricing) plus 20%. VibeCloud
+from the [provider prices](../product/prd.md#pricing) times 1.80 in credits. VibeCloud
 runs it on Railway, so an export lists it, with its Dockerfile, as needing
 a host of the person's own
 ([Projects](../projects/index.md#an-export-holds-the-repository-the-data-the-secrets-names-what-needs-another-host-and-a-deploy-file-and-leaves-none-of-them-out)).
@@ -1430,12 +1430,12 @@ pure val emitHostingRequestApprovals: W::Wire = {
 
 pure val acceptBillingPauseHostingBuilds: W::Wire = {
   name: "billingPauseHostingBuilds", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
   to: "hosting", does: "pauseBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingResumeHostingBuilds: W::Wire = {
   name: "billingResumeHostingBuilds", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
   to: "hosting", does: "resumeBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingStopHostingProd: W::Wire = {
@@ -1445,7 +1445,7 @@ pure val acceptBillingStopHostingProd: W::Wire = {
 }
 pure val acceptBillingRestartHostingProd: W::Wire = {
   name: "billingRestartHostingProd", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "restoreProject"), to: "hosting",
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "restoreProject"), to: "hosting",
   does: "restartProduction", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsMirrorHosting: W::Wire = {

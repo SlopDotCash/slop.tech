@@ -3,7 +3,7 @@ export function nativeTarget(key: string, platform: string, state: unknown, meta
   const desktop = key === "macos" || key === "windows" || key === "linux"
   const file = { platform, build: 3, revision: "3".repeat(40), version: "1.0.3", appId: "com.tidewater.harbor" }
   return {
-    platform, revision: file.revision, checklistTotal: 1, hasOrgKey: true, canPublish: desktop,
+    platform, engine: typeof state === "object" && state !== null && "engine" in state ? state.engine : "InternalNative", revision: file.revision, checklistTotal: 1, hasOrgKey: true, canPublish: desktop,
     eligibleTracks: key === "android" ? ["GooglePlay", "PlayClosedTesting"] : key === "ios" ? ["AppStore", "TestFlightExternal"]
       : key === "macos" ? ["MacAppStore"] : key === "windows" ? ["MicrosoftStore"] : ["SnapCandidate", "SnapStore"],
     storeFile: { ...file, sha256: "c".repeat(64) },

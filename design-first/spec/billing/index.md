@@ -1,26 +1,25 @@
 # Billing
 
 One person's account: the plan their Stripe subscription names, the month
-it runs to, the calls used and held this month, and what happens to their
+it runs to, the credits granted, debited and reserved, and what happens to their
 published apps after a paid plan lapses. A plan belongs to a person, never
-to a team or a project, and nobody pays for another person's action. Calls
-are kept in quarters; the numbers are in [Plans](./prices.md). Times are
+to a team or a project, and nobody pays for another person's action. Credits
+are kept in half-microcredit units; the numbers are in [Plans](./prices.md). Times are
 milliseconds. Why: [PRD, Plans and payments](../product/prd.md#plans-and-payments).
 
 ## Story: Choose a plan
 
 > As a person, I want to start on Free, take a paid plan on Stripe's
-> Checkout, change or cancel it in Stripe's portal, and have my calls
+> Checkout, change or cancel it in Stripe's portal, and have my credits
 > follow what I pay for, so that I always know what I have.
 
-Plan and billing shows the plan, the calls left this month as a whole
-number, the day they return, and Change plan and Cancel, which open the
+Plan and billing shows the plan, available credits to two decimal places, the next renewal, and Change plan and Cancel, which open the
 portal. A paid plan's month follows its Stripe subscription; Free's month
 starts the day the person signs up. A subscription counts
 once Stripe says it is active or trialing: a Checkout whose payment is not
 done yet gives nothing.
 
-### An account holds its plan, its Stripe subscription, its month, and the calls used and held in it
+### An account holds its plan, Stripe subscription, credit ledger and reservations
 
 The month is known by its number and by when it began and ends. It also holds the plan that takes effect at the next month, whether the
 subscription ends at the end of the paid month or its payment is past due,
@@ -43,14 +42,17 @@ import prices.* from "./prices"
 import sizes.* from "../models/sizes"
 
 type Party = Person | Chat | Builds | Hosting | Stripe | Platform
-type Hold = { id: str, quarters: int, period: int, by: Party }
+type Hold = { id: str, units: int, period: int, by: Party }
 type OrderStage = Opening | Open | Paid | Refunding | Refunded | Ended
 type Order = {
   id: str, about: str, name: str, back: str, amount: int, renewal: bool, stage: OrderStage,
   session: str, checkout: str, payment: str
 }
 type Reminder = { about: str, amount: int, renews: bool, ends: int, failed: bool }
+type Usage = { id: str, source: str, kind: UsageKind, reserved: int, debited: int, buyerMicro: int, request: str, pending: bool, final: bool }
+type Receipt = { payment: str, paid: int, reversed: int }
 type Account = {
+  receipts: List[Receipt], version: int, granted: int, trialRemaining: int, usages: List[Usage], reconcileAt: int,
   plan: Plan, next: Plan, subscription: str, customer: str, ending: bool, pastDue: bool,
   period: int, periodStarts: int, periodEnds: int, used: int, held: int, holds: List[Hold],
   asked: Plan, session: str, checkout: str, portal: str,
@@ -58,12 +60,13 @@ type Account = {
   ended: Set[str], taken: Set[str], closed: bool, orders: List[Order], reminder: Reminder
 }
 
-pure val noHold: Hold = { id: "", quarters: 0, period: -1, by: Platform }
+pure val noHold: Hold = { id: "", units: 0, period: -1, by: Platform }
 pure val noOrder: Order = {
   id: "", about: "", name: "", back: "", amount: 0, renewal: false, stage: Ended, session: "", checkout: "", payment: ""
 }
 pure val noReminder: Reminder = { about: "", amount: 0, renews: false, ends: 0, failed: false }
 pure val initial: Account = {
+  receipts: List(), version: 2, granted: allowanceOf(Free), trialRemaining: allowanceOf(Free), usages: List(), reconcileAt: 0,
   plan: Free, next: Free, subscription: "", customer: "", ending: false, pastDue: false,
   period: 0, periodStarts: 0, periodEnds: 0, used: 0, held: 0, holds: List(),
   asked: Free, session: "", checkout: "", portal: "",
@@ -89,8 +92,9 @@ pure val nameValues = Set("shop.example")
 pure val backValues = Set("/p/prj_1/app/domain")
 pure val amountValues = Set(1200)
 pure val paymentValues = Set("pi_1")
+pure val rValues = Set({ payment: "pi_1", paid: 0, reversed: 1200 }, { payment: "pi_1", paid: 1200, reversed: 400 }, { payment: "pi_2", paid: 2500, reversed: 0 })
 
-pure def left(a: Account): int = allowanceOf(a.plan) - a.used - a.held
+pure def left(a: Account): int = a.granted - a.used - a.held
 pure def holding(a: Account, hold: str): bool = a.holds.some(h => h.id == hold)
 pure def holdAt(a: Account, hold: str): Hold = a.holds.select(h => h.id == hold).nthOr(0, noHold)
 ```
@@ -131,7 +135,7 @@ pure def portalOpened(a: Account, url: str, by: Party): Account = { ...a, portal
 Cancel plan and its one confirmation ask Stripe to end the subscription at
 the end of the paid month, with no visit to Stripe's page. Only a running
 subscription that is not already ending is cancelled, and asking changes neither the
-plan nor its calls: the plan ends when Stripe's event says so, as every
+plan nor its credits: the plan ends when Stripe's event says so, as every
 other change does.
 
 ```quint
@@ -148,7 +152,7 @@ pure def stepCancellingLeavesThePlanToStripe(before: Account, via: str, after: A
 ### A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is
 
 A new subscription is taken only while the account has none, never one
-that has ended, and starts a paid month with all its calls. Every later event must name the account's
+that has ended, and starts a paid month. Credits arrive only from the verified paid invoice. Every later event must name the account's
 subscription; an ending that names another is only remembered, so that
 subscription is never taken. The plan is read from the subscription Stripe sent, never
 from what the person asked for, and a person has a paid plan exactly while
@@ -159,7 +163,7 @@ pure def fresh(a: Account, eventId: str): bool = eventId != "" and not(a.taken.c
 pure def matches(a: Account, sub: str): bool = sub != "" and sub == a.subscription
 
 pure def newMonth(plan: Plan, starts: int, ends: int, a: Account): Account =
-  { ...a, plan: plan, next: plan, period: a.period + 1, periodStarts: starts, periodEnds: ends, used: 0, held: 0 }
+  { ...a, plan: plan, next: plan, period: a.period + 1, periodStarts: starts, periodEnds: ends, granted: a.granted + (if (plan == Free) allowanceOf(Free) - a.trialRemaining else 0), trialRemaining: if (plan == Free) allowanceOf(Free) else a.trialRemaining }
 
 pure def canSubscribed(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, by: Party): bool =
   by == Stripe and fresh(a, eventId) and sub != "" and a.subscription == "" and not(a.ended.contains(sub)) and
@@ -176,9 +180,9 @@ pure def lawAnUnmatchedEventLeavesThePlan(a: Account, eventId: str, sub: str, pl
         canPastDue(a, eventId, sub, Stripe) or canLapsed(a, eventId, sub, at, ends, Stripe))
 ```
 
-### A larger plan takes effect at once, and a smaller one at the end of the paid month
+### A larger plan changes access at once, and credits arrive only after payment
 
-Moving up gives the larger number of calls at once; moving down, or back to
+Moving up changes access but grants no credits until a paid proration invoice; moving down, or back to
 the same plan, sets what the next month will be. Stripe also says whether
 the subscription ends at the end of the paid month.
 
@@ -190,15 +194,14 @@ pure def changed(a: Account, eventId: str, sub: str, plan: Plan, ending: bool, b
   { ...planned, ending: ending, taken: a.taken.union(Set(eventId)) }
 ```
 
-### Calls return to the plan's full number each month, and unused calls do not carry over
+### Paid invoices add credits once and unused purchased credits carry over
 
 A paid month begins when Stripe says, with the plan Stripe charged for: a
 renewed month where the paid one ended. Free's first month begins the day
 the person signs up and keeps what was held before it began; after that,
 Free's month begins again on its own once the last one ended, and a lapsed
 plan's Free month when the subscription ended. A month begins before it
-ends. What a month began holding is left behind with it: work that held
-calls in an earlier month settles without counting in this one.
+ends. Unused trial credits expire when the monthly trial is refreshed; purchased credits do not expire. Usage consumes trial credits first. Outstanding reservations and purchased credits survive a period boundary; all provider receipts settle against their original operations.
 
 ```quint
 pure def canRenewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: Party): bool =
@@ -222,7 +225,7 @@ pure def sometimesFreesSecondMonth(a: Account): bool =
 
 pure val eval_witness_sometimesFreesSecondMonth = (
   ("newPeriod", 0, 2592000000, Platform),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("reserve", "call_1", Send, Normal, Chat), ("commit", "call_1", Chat),
   ("newPeriod", 2592000000, 5184000000, Platform)
 )
 ```
@@ -264,19 +267,20 @@ pure def lawAnEndedSubscriptionIsNeverTakenAgain(a: Account, eventId: str, sub: 
 ### A Stripe event is taken once
 
 Stripe delivers an event again until it is answered, and the same event
-taken again changes nothing.
+taken again changes nothing. Paid credit grants record the unique Stripe payment identifier as well.
 
 ```quint
 pure def isStripes(via: str): bool =
   via == "subscribed" or via == "changed" or via == "renewed" or via == "pastDue" or via == "lapsed" or via == "endedFirst" or
-  via == "orderPaid" or via == "orderEnded"
+  via == "orderPaid" or via == "orderEnded" or via == "grantCredits" or via == "adjustCredits"
 
 pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, at: int, order: str, payment: str): bool =
   a.taken.contains(eventId) implies
     not(canSubscribed(a, eventId, sub, customer, plan, starts, ends, Stripe) or canChanged(a, eventId, sub, plan, false, Stripe) or
         canRenewed(a, eventId, sub, plan, ends, Stripe) or canPastDue(a, eventId, sub, Stripe) or
         canLapsed(a, eventId, sub, at, ends, Stripe) or canEndedFirst(a, eventId, sub, Stripe) or
-        canOrderPaid(a, eventId, order, payment, Stripe) or canOrderEnded(a, eventId, order, Stripe))
+        canOrderPaid(a, eventId, order, payment, Stripe) or canOrderEnded(a, eventId, order, Stripe) or
+        canGrantCredits(a, eventId, 1, Stripe) or canAdjustCredits(a, eventId, payment, 1, Stripe))
 
 pure def stepEachStripeEventIsKept(before: Account, via: str, after: Account): bool =
   before.taken.subseteq(after.taken) and (isStripes(via) or after.taken.subseteq(before.taken))
@@ -297,11 +301,11 @@ pure def sometimesPastDue(a: Account): bool = a.pastDue and isPaid(a.plan)
 
 pure val eval_witness_sometimesOnAPaidPlan = (
   ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
-  ("reserve", "call_1", Send, Large, Chat), ("commit", "call_1", Chat)
+  ("authorizeUsage", "op_1", "project_1", SurplusChat, 2000000, Platform), ("settleUsage", "op_1", "project_1", 400000, "req_1", true, Platform)
 )
 pure val eval_witness_sometimesMovedUp = (
   ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, Stripe),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
+  ("authorizeUsage", "op_1", "project_1", SurplusChat, 2000000, Platform), ("settleUsage", "op_1", "project_1", 400000, "req_1", true, Platform),
   ("changed", "evt_2", "sub_1", P200, false, Stripe)
 )
 pure val eval_witness_sometimesADowngradeWaits = (
@@ -337,13 +341,12 @@ pure val eval_witness_sometimesClosedOnAPaidPlan = (
 )
 ```
 
-## Story: Use calls
+## Story: Use credits
 
-> As a person, I want each send and each build to use a known number of my
-> calls, and nothing at all when it fails, so that I can predict what I
-> have left.
+> As a person, I want each provider request reserved before it starts and
+> settled from actual cost, including failures, cancellations and repairs.
 
-### A send or a build holds its calls before it starts, only if the plan allows it and they are left
+### A send or a build checks access before its individual paid operations reserve credits
 
 The chat holds what a send uses at its size, and a build what Create app or
 Update app uses. A send at a size Free does not allow, a build on Free, or
@@ -353,44 +356,41 @@ told either way.
 
 ```quint
 pure def grants(a: Account, work: Work, modelSize: Size): bool =
-  not(a.closed) and allowed(a.plan, work, modelSize) and costOf(work, modelSize) <= left(a)
+  not(a.closed) and not(a.usages.some(u => u.pending)) and allowed(a.plan, work, modelSize) and weightOf(modelSize) <= left(a)
 
 pure def canReserve(a: Account, hold: str, work: Work, modelSize: Size, by: Party): bool =
   (by == Chat or by == Builds) and hold != "" and not(holding(a, hold))
 pure def reserve(a: Account, hold: str, work: Work, modelSize: Size, by: Party): Account =
   if (grants(a, work, modelSize))
-    { ...a, held: a.held + costOf(work, modelSize),
-      holds: a.holds.append({ id: hold, quarters: costOf(work, modelSize), period: a.period, by: by }) }
+    { ...a, held: a.held,
+      holds: a.holds.append({ id: hold, units: 0, period: a.period, by: by }) }
   else a
 
 pure def lawFreeSendsAtMediumOnlyAndBuildsNothing(a: Account, work: Work, modelSize: Size): bool =
-  (a.plan == Free and (work != Send or modelSize != Medium)) implies not(grants(a, work, modelSize))
+  (a.plan == Free and (work != Send or modelSize != Normal)) implies not(grants(a, work, modelSize))
 ```
 
-### Calls held and used this month never come to more than the plan gives
+### Reservations cannot exceed available credits; an unexpected actual cost is recorded as debt
 
 ```quint
 pure def alwaysNeverPastThePlan(a: Account): bool =
-  a.held >= 0 and a.used >= 0 and a.used + a.held <= allowanceOf(a.plan)
+  a.held >= 0 and a.used >= 0 and a.granted >= 0 and a.usages.every(u => u.reserved >= 0 and u.debited >= 0)
 ```
 
-### Finished work uses what it held, and failed or stopped work gives it back at no cost
+### Finishing work releases its entitlement hold but never refunds provider usage
 
-Only the party that holds calls settles them: another party's settling
-changes nothing. What it held this month moves
-to what was used, or back to what is left; what it held in an earlier month
-is only let go.
+Only the party that created an entitlement hold can release it. Finishing or cancelling never changes provider debits. Legacy holds release their converted reservation even after a period boundary.
 
 ```quint
 pure def settling(a: Account, hold: str): int =
   val h = holdAt(a, hold)
-  if (h.period != a.period or h.quarters <= 0) 0 else if (h.quarters < a.held) h.quarters else a.held
+  if (h.units <= 0) 0 else if (h.units < a.held) h.units else a.held
 pure def withoutHold(hold: str, a: Account): Account = { ...a, holds: a.holds.select(h => h.id != hold) }
 
 pure def canCommit(a: Account, hold: str, by: Party): bool = (by == Chat or by == Builds) and holding(a, hold)
 pure def commit(a: Account, hold: str, by: Party): Account =
   if (holdAt(a, hold).by != by) a
-  else { ...withoutHold(hold, a), held: a.held - settling(a, hold), used: a.used + settling(a, hold) }
+  else { ...withoutHold(hold, a), held: a.held - settling(a, hold), used: a.used }
 
 pure def canRelease(a: Account, hold: str, by: Party): bool = (by == Chat or by == Builds) and holding(a, hold)
 pure def release(a: Account, hold: str, by: Party): Account =
@@ -400,7 +400,7 @@ pure def release(a: Account, hold: str, by: Party): Account =
 pure def stepAReleaseCostsNothing(before: Account, via: str, after: Account): bool =
   via == "release" implies (after.used == before.used and after.held <= before.held)
 pure def stepOnlyFinishedWorkUsesCalls(before: Account, via: str, after: Account): bool =
-  after.used > before.used implies (via == "commit" and after.used + after.held == before.used + before.held)
+  after.used > before.used implies (via == "settleUsage")
 ```
 
 ### A build's end is told by email to the person who started it, at the address Stripe holds for them
@@ -415,7 +415,7 @@ pure def canTell(a: Account, ready: bool, by: Party): bool = by == Builds and a.
 pure def tell(a: Account, ready: bool, by: Party): Account = a
 ```
 
-### At zero calls sending stops, and nothing made is hidden
+### At zero credits sending stops, and nothing made is hidden
 
 Running out of calls changes nothing a person made, shared or published:
 only a lapsed plan's grace ending pauses published apps.
@@ -427,20 +427,11 @@ pure def lawNothingIsSentAtZero(a: Account, modelSize: Size): bool =
 pure def stepOnlyALapsedGracePausesApps(before: Account, via: str, after: Account): bool =
   (after.appsPaused and not(before.appsPaused)) implies via == "graceEnded"
 
-pure def sometimesOutOfCalls(a: Account): bool = a.plan == Free and left(a) == 0 and a.used == allowanceOf(Free)
+pure def sometimesOutOfCalls(a: Account): bool = a.plan == Free and left(a) <= 0 and a.used >= allowanceOf(Free)
 
 pure val eval_witness_sometimesOutOfCalls = (
-  ("reserve", "call_1", Send, Large, Chat),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat),
-  ("reserve", "call_1", Send, Medium, Chat), ("commit", "call_1", Chat)
+  ("authorizeUsage", "op_1", "project_1", SurplusChat, 20000000, Platform),
+  ("settleUsage", "op_1", "project_1", 4000000, "req_1", true, Platform)
 )
 ```
 
@@ -517,6 +508,106 @@ pure val eval_witness_sometimesResumedOnANewPlan = (
 )
 ```
 
+
+## Story: Settle provider usage in credits
+
+> As a wallet owner, I want each operation bound to its authenticated source,
+> charged once at actual cost and stopped when its budget runs out.
+
+### Only verified platform operations reserve and settle credits
+
+The existing billing account remains the single wallet for its personal
+organization. A caller cannot select another wallet or forge an operation:
+the runtime binds the source cell and operation id to a platform principal.
+The source includes the project and, for native work, the immutable build SHA.
+Run tokens do not carry billing authority. A replay cannot change its owner,
+kind or source. Operations keep their ledger entry after settlement.
+Entitlement holds for chat and builds have no fixed fee; each provider
+attempt independently reserves and settles. Releasing an entitlement cannot
+undo a usage debit. Actual spend beyond a quote is retained as debt, stopping
+new work, rather than silently discarded.
+
+```quint
+pure val operationValues = Set("op_1", "op_2")
+pure val sourceValues = Set("project_1", "project_2")
+pure val reserveUnitsValues = Set(1, 2000000, 20000000)
+pure val requestValues = Set("", "req_1")
+pure val noUsage: Usage = { id: "", source: "", kind: SurplusChat, reserved: 0, debited: 0, buyerMicro: 0, request: "", pending: false, final: true }
+pure def usageAt(a: Account, operation: str): Usage = a.usages.select(u => u.id == operation).nthOr(0, noUsage)
+pure def canAuthorizeUsage(a: Account, operation: str, source: str, kind: UsageKind, reserveUnits: int, by: Party): bool =
+  by == Platform and operation != "" and source != "" and reserveUnits > 0 and not(a.closed) and
+  usageAt(a, operation).id == "" and not(a.usages.some(u => u.pending)) and reserveUnits <= left(a)
+pure def authorizeUsage(a: Account, operation: str, source: str, kind: UsageKind, reserveUnits: int, by: Party): Account =
+  { ...a, held: a.held + reserveUnits, usages: a.usages.append({ ...noUsage, id: operation, source: source, kind: kind, reserved: reserveUnits, final: false }) }
+pure def canSettleUsage(a: Account, operation: str, source: str, buyerMicro: int, request: str, final: bool, by: Party): bool =
+  by == Platform and usageAt(a, operation).id != "" and usageAt(a, operation).source == source and not(usageAt(a, operation).final) and buyerMicro >= -1 and
+  (buyerMicro == -1 or buyerMicro >= usageAt(a, operation).buyerMicro) and (usageAt(a, operation).request == "" or request == usageAt(a, operation).request)
+pure def settleUsage(a: Account, operation: str, source: str, buyerMicro: int, request: str, final: bool, by: Party): Account =
+  val u = usageAt(a, operation)
+  val debit = if (buyerMicro < 0) u.debited else debitOf(u.kind, buyerMicro)
+  val delta = debit - u.debited
+  val remains = if (buyerMicro >= 0 and final) 0 else if (delta < u.reserved) u.reserved - delta else 0
+  val nextUsage = { ...u, reserved: remains, debited: debit, buyerMicro: if (buyerMicro < 0) u.buyerMicro else buyerMicro,
+    request: request, pending: buyerMicro < 0, final: final and buyerMicro >= 0 }
+  { ...a, held: a.held - u.reserved + remains, used: a.used + delta, trialRemaining: if (delta < a.trialRemaining) a.trialRemaining - delta else 0,
+    usages: a.usages.listMap(each => if (each.id == operation) nextUsage else each) }
+pure def canRetryUsage(a: Account, now: int, by: Party): bool =
+  by == Platform and a.usages.some(u => u.pending) and now >= a.reconcileAt
+pure def retryUsage(a: Account, now: int, by: Party): Account = { ...a, reconcileAt: now + 60000 }
+pure def alwaysUsageDebitsAreNonnegative(a: Account): bool = a.usages.every(u => u.debited >= 0 and u.reserved >= 0)
+pure def stepSettledUsageNeverReopens(before: Account, after: Account): bool =
+  before.usages.every(u => u.final implies after.usages.includes(u))
+pure def lawAnUnknownCostIsNotFree(a: Account, operation: str, source: str, request: str): bool =
+  canSettleUsage(a, operation, source, -1, request, true, Platform) implies
+    settleUsage(a, operation, source, -1, request, true, Platform).held == a.held
+```
+
+### A verified paid invoice grants its received dollars once, including proration and top-ups
+
+No grant comes from an unpaid invoice, checkout redirect or subscription
+update. The payment id is the deduplication key even if Stripe delivers
+multiple event types. Domain purchases do not grant usage credits.
+Stripe refunds and disputes are checked against the current payment.
+The most that can be removed is the original grant including its bonus,
+even if a refund overlaps a dispute. A won dispute restores only the
+amount no longer reversed. A reversal can arrive before the payment.
+It waits on that receipt without changing any other payment or usage.
+If previously spent credits leave a shortfall, new paid work waits.
+
+```quint
+pure val centsValues = Set(0, 1, 2500)
+pure def receiptFor(a: Account, payment: str): Receipt =
+  a.receipts.select(r => r.payment == payment).nthOr(0, { payment: payment, paid: 0, reversed: 0 })
+pure def availableGrant(r: Receipt): int = purchased(r.paid - r.reversed)
+pure def keepReceipt(a: Account, r: Receipt): Account =
+  { ...a, granted: a.granted - availableGrant(receiptFor(a, r.payment)) + availableGrant(r),
+    receipts: a.receipts.select(old => old.payment != r.payment).append(r) }
+pure def canAdjustCredits(a: Account, eventId: str, payment: str, cents: int, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and eventId != payment and payment != "" and cents >= 0
+pure def adjustCredits(a: Account, eventId: str, payment: str, cents: int, by: Party): Account =
+  { ...keepReceipt(a, { ...receiptFor(a, payment), reversed: cents }), taken: a.taken.union(Set(eventId)) }
+pure def alwaysReversalsAreBoundedByPayment(a: Account): bool =
+  a.receipts.every(r => r.reversed >= 0 and r.paid >= 0 and availableGrant(r) <= purchased(r.paid))
+pure def canGrantCredits(a: Account, payment: str, cents: int, by: Party): bool =
+  by == Stripe and fresh(a, payment) and payment != "" and cents > 0 and not(a.closed)
+pure def grantCredits(a: Account, payment: str, cents: int, by: Party): Account =
+  { ...keepReceipt(a, { ...receiptFor(a, payment), paid: cents }), taken: a.taken.union(Set(payment)) }
+```
+
+### Legacy balances migrate once at their remaining share of the old paid face value
+
+An old quarter-call balance is not a number of dollars. Paid accounts retain
+the unused fraction of their original monthly cash price, without a
+retroactive bonus. Trial accounts retain ten credits less the fraction used.
+Held legacy work retains the same proportional reservation. The version-two
+marker prevents a second conversion. All later grants use actual paid cents.
+
+```quint
+pure def legacyAllowance(p: Plan): int = if (p == P20) 1200 else if (p == P100) 8000 else if (p == P200) 20000 else 40
+pure def legacyFace(p: Plan): int = if (p == Free) 10 * creditUnits else priceOf(p) * 20000
+pure def legacyUnits(p: Plan, quarters: int): int = if (quarters <= 0) 0 else (quarters * legacyFace(p) + legacyAllowance(p) - 1) / legacyAllowance(p)
+```
+
 ## Story: Pay for a domain
 
 > As a person buying a domain, I want to pay for it once on Stripe's page,
@@ -550,6 +641,9 @@ pure def canOpenOrder(a: Account, order: str, about: str, name: str, back: str, 
 pure def openOrder(a: Account, order: str, about: str, name: str, back: str, amount: int, renewal: bool, by: Party): Account =
   { ...a, orders: a.orders.append({ id: order, about: about, name: name, back: back, amount: amount, renewal: renewal,
     stage: if (mayOrder(a, renewal)) Opening else Ended, session: "", checkout: "", payment: "" }) }
+
+pure def canTopUp(a: Account, order: str, by: Party): bool = by == Person and not(a.closed) and order != "" and not(ordered(a, order))
+pure def topUp(a: Account, order: str, by: Party): Account = { ...a, orders: a.orders.append({ ...noOrder, id: order, about: "credits", name: "37.5 usage credits", back: "/billing", amount: 2500, stage: Opening }) }
 
 pure def canOrderOpened(a: Account, order: str, session: str, url: str, by: Party): bool =
   by == Platform and session != "" and url != "" and orderAt(a, order).stage == Opening and not(orderAt(a, order).renewal)
@@ -585,8 +679,10 @@ pure def canOrderPaid(a: Account, eventId: str, order: str, payment: str, by: Pa
   by == Stripe and fresh(a, eventId) and payment != "" and ordered(a, order) and
   (waitsForPayment(a, order) or orderAt(a, order).stage == Ended)
 pure def orderPaid(a: Account, eventId: str, order: str, payment: str, by: Party): Account =
-  { ...withOrder(order, { ...orderAt(a, order), stage: if (waitsForPayment(a, order)) Paid else Refunding, payment: payment }, a),
-    taken: a.taken.union(Set(eventId)) }
+  val credited = if (orderAt(a, order).about == "credits" and waitsForPayment(a, order) and fresh(a, payment))
+    grantCredits(a, payment, orderAt(a, order).amount, by) else a
+  { ...withOrder(order, { ...orderAt(a, order), stage: if (waitsForPayment(a, order)) Paid else Refunding, payment: payment }, credited),
+    taken: a.taken.union(Set(eventId).union(Set(payment))) }
 
 pure def canOrderEnded(a: Account, eventId: str, order: str, by: Party): bool =
   by == Stripe and fresh(a, eventId) and waitsForPayment(a, order)
@@ -603,14 +699,14 @@ The whole payment goes back; Stripe's answer that the refund was made marks
 it refunded.
 
 ```quint
-pure def canRefund(a: Account, order: str, by: Party): bool = by == Hosting and orderAt(a, order).stage == Paid
+pure def canRefund(a: Account, order: str, by: Party): bool = by == Hosting and orderAt(a, order).stage == Paid and orderAt(a, order).about != "credits"
 pure def refund(a: Account, order: str, by: Party): Account = withOrder(order, { ...orderAt(a, order), stage: Refunding }, a)
 
 pure def canRefunded(a: Account, order: str, by: Party): bool = by == Platform and orderAt(a, order).stage == Refunding
 pure def refunded(a: Account, order: str, by: Party): Account = withOrder(order, { ...orderAt(a, order), stage: Refunded }, a)
 
 pure def lawOnlyAPaidOrderIsRefunded(a: Account, order: str, by: Party): bool =
-  canRefund(a, order, by) implies (by == Hosting and orderAt(a, order).stage == Paid)
+  canRefund(a, order, by) implies (by == Hosting and orderAt(a, order).stage == Paid and orderAt(a, order).about != "credits")
 
 pure def sometimesARefundedOrder(a: Account): bool = a.orders.some(o => o.stage == Refunded) and a.used == 0
 
@@ -656,7 +752,7 @@ pure val eval_witness_sometimesAPaidOrder = (
 Revenue is the price of the plan the person paid for that month. Cost is
 every call recorded for the person that month, from when the month began
 until the next one began or, for the latest, until it ends, priced by
-[Plans](./prices.md#a-call-costs-its-input-output-and-cached-tokens-at-its-sizes-rate-in-millionths-of-a-cent).
+[Plans](./prices.md#surplus-charges-25-times-actual-buyer-cost-and-infrastructure-180-times-actual-cost).
 Only staff read the list.
 
 ```quint
@@ -788,6 +884,31 @@ pure val toolOpenPortal: T::Tool = {
 }
 pure val toolCancelPlan: T::Tool = {
   name: "cancelPlan", fullName: "billing_cancelPlan", does: T::Sends("cancelPlan"),
+  as: Set("Person"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
+}
+```
+
+### Internal billing tools accept only authenticated runtime operations
+
+```quint
+pure val toolAuthorizeUsage: T::Tool = {
+  name: "authorizeUsage", fullName: "billing_authorizeUsage", does: T::Sends("authorizeUsage"),
+  as: Set("Platform"), needs: "Nothing", surfaces: Set(T::Run), machine: reflected
+}
+pure val toolSettleUsage: T::Tool = {
+  name: "settleUsage", fullName: "billing_settleUsage", does: T::Sends("settleUsage"),
+  as: Set("Platform"), needs: "Nothing", surfaces: Set(T::Run), machine: reflected
+}
+```
+
+### A top-up buys 37.5 credits for $25 through the existing Stripe checkout
+
+Only its verified paid payment grants credits; returning to the site does
+not. The top-up is separate from domain orders and never provisions a domain.
+
+```quint
+pure val toolTopUp: T::Tool = {
+  name: "topUp", fullName: "billing_topUp", does: T::Sends("topUp"),
   as: Set("Person"), needs: "Nothing", surfaces: Set(T::Web), machine: reflected
 }
 ```

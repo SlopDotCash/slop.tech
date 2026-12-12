@@ -7,7 +7,7 @@ import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
-import { artifactsRepoName, cellName, ids, type AskId, type CellRef, type Command, type CourierShape, type OrgId, type PersonId } from "@vc/kit"
+import { artifactsRepoName, cellName, ids, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir, sendHttp, type CellsOptions } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { pkce } from "../deploy/spikes/journey.ts"
@@ -43,8 +43,9 @@ import {
 } from "../src/index.ts"
 import { Cells, firstFrame } from "../src/cells.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
-import { builderRoster, membershipCeiling } from "../src/organization.auth.vibe"
-import { projectAdmission } from "../src/policies.vibe"
+import { builderRoster, membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
+import { projectAdmission, usageSink } from "../src/policies.vibe"
+import { usageCron } from "../src/scheduled.vibe"
 import { productionAreas, threadPolicyHosts } from "../src/revision.policy.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
 import { ListsService, organizationListHosts, projectAfterPump, projectListHosts, projectThreadState } from "../src/lists.vibe"
@@ -270,6 +271,66 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
     return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
   }
 }
+
+it.live(`Meter Boat usage through a restart and lost settlement acknowledgement (spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/system/index.md, "Story: Work runs only while the organization may pay for it")`, () => effect {
+  provide startTwins(["boat", "clock"]) {
+    const { endpoints } = try Twins
+    const clock = twinClock(endpoints.clock)
+    let interrupt = false
+    const mem = memoryD1(({ sql }) => {
+      if (!interrupt || !sql.startsWith("DELETE FROM control_boat_meter")) return false
+      interrupt = false
+      return true
+    })
+    const cells = try inCells([billing])
+    const runtime: Cells.Shape = {
+      read: readCells(cells),
+      watch: (ref, area, key, viewer) => Stream.unwrap(Effect.map(cells.at(ref), (cell) => cell.watch(area, key, viewer))),
+      command: (ref, command) => effect { return try (try cells.at(ref)).command(command) },
+    }
+    try ensuring(effect {
+      const auth = try makeAuth({ database: mem.db as never, origin: base, secret: authSecret, clock })
+      try Effect.tryPromise(() => ensureAuthSchema(auth, mem.db))
+      try Effect.tryPromise(() => organizationBootstrap(mem.db, runtime).initialize())
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const ref = { kind: "org" as const, org }
+      const viewer = releaseOwner(org, ids.make("PersonId"))
+      try runtime.command(ref, { kind: "outside", type: "billing.makeOrganization", body: { hadTrial: false }, id: "fund" })
+      const provider = makeBoatProviderLayer({ BOAT_API_KEY: "boat_twin_key" }, endpoints)
+      const reopen = () => activeBuilds(mem.db, provider, undefined, usageSink(runtime.command))
+      const meter = reopen().boatMeter
+      if (!meter) return try Effect.die("Missing usage meter")
+      provide provider, Cells = runtime {
+        const boat = try BoatProvider
+        const box = try boat.createSandbox({ name: "export", noEnv: true, ttlSeconds: 600 })
+        const register = { org, project, sandbox: box.id, ttlSeconds: 600 }
+        try meter.open(register)
+        try meter.open(register)
+        assert.isTrue(Result.isFailure(try Effect.result(meter.open({ ...register, project: ids.make("ProjectId") }))))
+        try cells.advance(601_000)
+        assert.strictEqual((try boat.getUsage(box.id)).seconds, 600)
+        try boat.resumeSandbox(box.id)
+        try cells.advance(601_000)
+        assert.strictEqual((try boat.getUsage(box.id)).seconds, 1200)
+        try dispatchScheduled(usageCron, try clock.now, {}, reopen())
+        try dispatchScheduled(usageCron, try clock.now, {}, reopen())
+        try boat.resumeSandbox(box.id)
+        try cells.advance(601_000)
+        assert.strictEqual((try boat.getUsage(box.id)).seconds, 1800)
+        interrupt = true
+        assert.isTrue(Result.isFailure(try Effect.result(meter.close(box.id))))
+        assert.isUndefined(try boat.getSandbox(box.id))
+        try dispatchScheduled(usageCron, try clock.now, {}, reopen())
+        const frame = try runtime.read(ref, "billing", "" as InstanceKey, viewer)
+        const line = Schema.Struct({ kind: Schema.Literal("usageReceipt"), meter: Schema.Literal("boat"), project: Schema.String, seconds: Schema.Int, charged: Schema.Int })
+        const lines = frame?.rows?.filter(Schema.is(line)) ?? []
+        assert.deepStrictEqual(lines.map((row) => [row.project, row.seconds]), [[project, 600], [project, 1200]])
+        assert.isAbove(lines.reduce((amount, row) => amount + row.charged, 0), 0)
+      }
+    }, Effect.ensuring(cells.close(), Effect.sync(() => mem.close())))
+  }
+})
 
 it.live(`Work as a team: resume interrupted setup, recover the roster, require a paid seat on rejoining and close only after the plan ends (spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky")`, () => effect {
   provide startTwins(["clock", "email", "llm", "stripe", "boat", "artifacts", "cloudflare", "r2"]) {
@@ -917,7 +978,7 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
             assert.strictEqual((await asMember("billing_quotePlan", { revision })).status, 200)
             const { quote } = await plan()
             if (!quote) throw new Error("The owner did not receive a plan quote")
-            assert.deepStrictEqual([quote.builders, quote.amount, quote.credit], [2, 5000, 1000])
+            assert.deepStrictEqual([quote.builders, quote.amount, quote.credit], [2, 5000, 7500])
             return askFor("billing_approvePlan", { revision, ...quote })
           }
           const formerApproval = await askForPlan()
@@ -945,7 +1006,7 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           if (!invoice || !signature || !cells.webhookUrl) throw new Error("No signed invoice arrived from the Stripe twin")
           const delivery = await sendHttp("POST", `${cells.webhookUrl}/hooks/stripe`, { headers: { "stripe-signature": signature }, raw: invoice.body })
           assert.strictEqual(delivery.status, 200)
-          const paidSeats = { paidFor: 2, included: 1000 }
+          const paidSeats = { paidFor: 2, included: 7500 }
           assert.deepStrictEqual(await seats(), { builders: 2, billers: 0, ...paidSeats })
           const included = { kind: "included", through: (await plan()).paidThrough }
           await expectAccess(developerAccess, included)
@@ -1688,6 +1749,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
         token: artifactsToken,
         pushBodyLimit: 16_384,
         permits: d1PermitStore(mem.db),
+        exportDb: mem.db,
         clock,
       },
     })
@@ -1758,6 +1820,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
         token: artifactsToken,
         shareWindows: [{ limit: 1, windowMs: 60_000 }],
         permits: d1PermitStore(mem.db),
+        exportDb: mem.db,
         clock,
       },
     })
@@ -2273,6 +2336,7 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
         token: "cf_twin_token",
         pushBodyLimit: 1024,
         permits: d1PermitStore(mem.db),
+        exportDb: mem.db,
         clock,
       },
     })

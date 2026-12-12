@@ -8,7 +8,8 @@ import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSuppor
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
-import { nativeDelivery } from "./native.vibe"
+import { sourceCallback, sourceRequest, sourceWebhook, syncSource } from "./source.vibe"
+import { nativeDelivery, nativeClientDownload, nativeStoreStatus } from "./native.vibe"
 import { previewTicket } from "./preview.auth.vibe"
 import { ListsService, authorizeListRead, handleGetList, holdDeletion, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
 
@@ -313,8 +314,11 @@ effect function watch(edge: Edge) {
   return HttpServerResponse.stream(events, { contentType: "text/event-stream", headers: { "cache-control": "no-cache" } })
 }
 
+schema ArtifactPush { readonly ref: string; readonly after: string }
+
 effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
   const vendor = matched[1] ?? ""
+  if (vendor === "github") return try sourceWebhook(edge.request)
   const owner = edge.hooks.get(vendor)
   if (owner === undefined) return json({ error: `no webhook for ${vendor}` }, 404)
   const bytes = new Uint8Array(edge.request.arrayBuffer catch () => new ArrayBuffer(0))
@@ -329,6 +333,13 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
       if (try holdDeletion({ person: waiting, cell: event.cell, type: event.type, body: event.body })) held += 1
       else unkept += 1
       continue
+    }
+    if (vendor === "artifacts" && event.cell.kind === "project") {
+      const pushed = Option.getOrUndefined(Schema.decodeUnknownOption(ArtifactPush)(event.body))
+      const expectedHead = pushed?.ref === "refs/heads/main" ? pushed.after : undefined
+      const synced = try Effect.result(syncSource(event.cell.org, event.cell.project, expectedHead))
+      if (Result.isFailure(synced)) return json({ error: "Push retained. Check GitHub sync and workflow access." }, 409)
+      if (synced.success && event.type === "repo.pushed") continue
     }
     try (try Cells).command(event.cell, { kind: "outside", type: event.type, body: event.body, id: `${delivery}/${index}` })
   }
@@ -388,6 +399,23 @@ effect function gitDirectPushedRoute(edge: Edge) {
 }
 
 export const routes: ReadonlyArray<Route> = [
+  { method: "POST", under: "api", path: /^\/v1\/source$/, answer: (edge) => effect {
+    const evidence = try signedIn(edge)
+    if (evidence?.kind !== "session") return unauthorized()
+    if (!edge.request.headers["content-type"]?.startsWith("application/json")) return json({ error: "Invalid source request" }, 400)
+    return try sourceRequest(evidence, try body(edge))
+  } },
+  { method: "GET", under: "api", path: /^\/v1\/source\/callback$/, answer: (edge) => effect {
+    const evidence = try signedIn(edge)
+    if (evidence?.kind !== "session") return unauthorized()
+    return try sourceCallback(evidence, edge.url)
+  } },
+  { method: "GET", under: "api", path: /^\/v1\/native\/client$/, answer: (edge) => nativeClientDownload(edge.url) },
+  { method: "POST", under: "api", path: /^\/v1\/native\/receipts\/(gha-[a-f0-9]{64})$/, answer: (edge, match) => effect {
+    const size = Number(edge.request.headers["content-length"])
+    if (!Number.isSafeInteger(size) || size < 1 || size > 65536) return json({ error: "Invalid receipt size" }, 400)
+    return try nativeStoreStatus(match[1], try body(edge))
+  } },
   { method: "POST", under: "api", path: /^\/v1\/native$/, answer: (edge) => effect {
     const evidence = try signedIn(edge)
     if (evidence?.kind !== "session") return unauthorized()

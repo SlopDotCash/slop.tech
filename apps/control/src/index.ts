@@ -140,3 +140,5 @@ export {
   type SweepKind,
 } from "./scheduled.vibe";
 export { AuthService, edge, routes } from "./worker.vibe";
+
+export { githubConnectionApi, type GitHubTokenPurpose } from "./source.vibe";

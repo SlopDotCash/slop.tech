@@ -3,7 +3,7 @@ import { cn } from "@repo/ui"
 import type { MeterFrame } from "../../frames.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import { untilText, usd } from "../../money.ts"
+import { credits, untilText } from "../../money.ts"
 
 interface MeterProps {
   readonly meter: MeterFrame
@@ -18,7 +18,7 @@ const facts = (meter: MeterFrame) => {
     ratio,
     paused,
     when: meter.trialDaysLeft === undefined ? meter.month : `Trial, ${meter.trialDaysLeft}d left`,
-    label: `${usd(meter.spentCents)} of ${usd(meter.capCents)} spent in ${meter.month}${meter.trialDaysLeft === undefined ? "" : `, ${meter.trialDaysLeft} trial days left`}${ratio >= 1 ? ", builds paused at the cap" : paused ? ", builds paused" : ""}${stopLabel ? `, ${stopLabel}` : ""}`,
+    label: `${credits(meter.spentCents)} of ${credits(meter.capCents)} spent in ${meter.month}${meter.trialDaysLeft === undefined ? "" : `, ${meter.trialDaysLeft} trial days left`}${ratio >= 1 ? ", builds paused at the cap" : paused ? ", builds paused" : ""}${stopLabel ? `, ${stopLabel}` : ""}`,
     mark: stopLabel ? "stop" : paused ? "pause" : undefined,
   } as const
 }
@@ -36,7 +36,7 @@ export function RailMeter({ meter, to }: MeterProps) {
         <span>{f.when}</span>
         <Mark meter={meter} />
       </span>
-      <span className="text-2xl font-medium tracking-tight tabular-nums">{usd(meter.spentCents)}</span>
+      <span className="text-2xl font-medium tracking-tight tabular-nums">{credits(meter.spentCents)}</span>
       <span className="h-1.5 overflow-hidden rounded-full bg-muted">
         <span
           className={cn("block h-full rounded-full", f.paused ? "bg-destructive" : f.ratio >= 0.8 ? "bg-warn" : "bg-foreground")}
@@ -51,7 +51,7 @@ export function MeterAmount({ meter, to, inRail }: MeterProps & { readonly inRai
   return (
     <Link to={to} aria-label={facts(meter).label} className={cn("flex items-center gap-1 rounded-md px-1.5 py-1 text-sm text-foreground tabular-nums hover:bg-muted", inRail && "lg:hidden")}>
       <Mark meter={meter} />
-      {usd(meter.spentCents)}
+      {credits(meter.spentCents)}
     </Link>
   )
 }

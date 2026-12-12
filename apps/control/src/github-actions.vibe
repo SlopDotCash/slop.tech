@@ -1,0 +1,194 @@
+// spec/checks/index.md, "GitHub Actions checks the selected commit without spending Slop credits"
+import { checksWorkflow, type ActionsBinding, type ExternalChecks } from "@vc/checks"
+import { uploadRevision, type DispatchConfig } from "@vc/hosting"
+import { SourceRevisionSchema, type BuildOwner, type SourceRevision } from "@vc/kit"
+import { isBucket } from "./attachments.vibe"
+import { fromBase64Url } from "./auth.platform.ts"
+import { digest } from "./edge.web.ts"
+import { fetchWithoutRedirect } from "./fetch.platform.ts"
+import { packageKey } from "./revision-work.vibe"
+import { assetLimits, readManifest } from "./revision.platform.ts"
+
+module platform {
+  export function manifestStream(bytes: Uint8Array<ArrayBuffer>) {
+    return new ReadableStream<Uint8Array<ArrayBuffer>>({ start(controller) {
+      controller.enqueue(bytes)
+      controller.close()
+    } })
+  }
+
+  export async function download(url: string, headers: Record<string, string>) {
+    const response = await fetch(url, { headers, redirect: "manual" })
+    if (response.status !== 302) return response
+    await response.body?.cancel()
+    const signed = new URL(response.headers.get("location") ?? "")
+    const sameOrigin = signed.origin === new URL(url).origin
+    if (signed.username || signed.password || (!sameOrigin && (signed.protocol !== "https:" ||
+        !/\.(?:blob\.core\.windows\.net|githubusercontent\.com|github\.com)$/.test(signed.hostname)))) {
+      throw new Error("Invalid artifact redirect")
+    }
+    return fetch(signed, { redirect: "error" })
+  }
+}
+import { download, manifestStream } from platform
+
+type Access = { readonly token: string; readonly apiUrl: string }
+type Retry = { readonly retryable: boolean }
+export type ActionsAccess = (source: SourceRevision, binding: ActionsBinding, owner: BuildOwner | undefined, dispatching: boolean) => Access!Retry
+const invalid = { retryable: false } as const
+const positive = Schema.Int.check(Schema.isGreaterThan(0))
+const commitSha = SourceRevisionSchema.fields.sha
+schema Commit { sha: commitSha }
+schema Ref { object: Commit }
+schema Dispatch { workflow_run_id: positive }
+schema WorkflowFile { type: "file"; encoding: "base64"; content: string }
+schema RunSummary { id: positive; workflow_id: positive; display_title: string }
+schema Recent { workflow_runs: RunSummary[] }
+const Run = Schema.Struct({
+  id: positive, workflow_id: positive, run_attempt: Schema.Literal(1),
+  head_branch: Schema.Literal("main"), head_sha: SourceRevisionSchema.fields.sha,
+  repository: Schema.Struct({ id: positive }), head_repository: Schema.Struct({ id: positive }), event: Schema.Literal("workflow_dispatch"),
+  path: Schema.Literal(".github/workflows/slop-checks.yml"), display_title: Schema.String,
+  status: Schema.String, conclusion: Schema.NullOr(Schema.String),
+})
+const Artifacts = Schema.Struct({
+  artifacts: Schema.Array(Schema.Struct({
+    id: positive, name: Schema.String, expired: Schema.Boolean, size_in_bytes: positive,
+    digest: Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/)),
+    workflow_run: Schema.Struct({
+      id: positive, repository_id: positive, head_repository_id: positive, head_sha: commitSha,
+    }),
+  })),
+})
+const elapsed = positive.check(Schema.isLessThanOrEqualTo(600))
+const CheckReceipt = Schema.fromJsonString(Schema.Struct({
+  request: Schema.NonEmptyString, sha: SourceRevisionSchema.fields.sha, branch: Schema.NonEmptyString,
+  seconds: Schema.Array(elapsed).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(elapsed),
+}))
+
+function apiFor({ token, apiUrl }: Access, { repo }: ActionsBinding) {
+  const headers = {
+    authorization: 'Bearer ' + token, 'user-agent': 'slop-tech',
+    'x-github-api-version': '2026-03-10', accept: 'application/vnd.github+json',
+  }
+  const base = apiUrl.replace(/\/+$/, "") + "/repos/" + repo
+  return {
+    json: <T>(path: string, schema: Schema.Decoder<T>, body?: unknown) => effect {
+      const response = try Effect.tryPromise({
+        try: () => fetchWithoutRedirect(base + path, body ? {
+          headers: { ...headers, "content-type": "application/json" }, method: "POST", body: JSON.stringify(body),
+        } : { headers }),
+        catch: () => ({ retryable: true }),
+      })
+      if (!response.ok) throw { retryable: response.status >= 500 || response.status === 429 }
+      const raw = try Effect.tryPromise({ try: () => response.json(), catch: () => invalid })
+      return try (Schema.decodeUnknownEffect(schema)(raw) |> Effect.mapError(%, () => invalid))
+    },
+    artifact: (id: number) => download(base + "/actions/artifacts/" + id + "/zip", headers),
+  }
+}
+
+async function archiveBytes(response: Response, size: number, checksum: string) {
+  if (!response.ok || !response.body || size > assetLimits.siteBytes + assetLimits.indexBytes + 8192) throw new Error("Invalid artifact")
+  const zip = new Uint8Array(size)
+  const reader = response.body.getReader()
+  let offset = 0
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      zip.set(chunk.value, offset)
+      offset += chunk.value.byteLength
+    }
+  } finally {
+    await reader.cancel()
+  }
+  if (offset !== size || await digest("sha256", zip) !== checksum) throw new Error("Invalid artifact digest")
+  const view = new DataView(zip.buffer)
+  const end = size - 22
+  const directory = view.getUint32(end + 16, true)
+  const length = view.getUint32(directory + 24, true)
+  const data = 30 + view.getUint16(26, true) + view.getUint16(28, true)
+  const decoder = new TextDecoder()
+  if (view.getUint32(0, true) !== 0x04034b50 || view.getUint16(8, true) !== 0 ||
+      view.getUint32(end, true) !== 0x06054b50 || view.getUint16(end + 10, true) !== 1 ||
+      view.getUint32(directory, true) !== 0x02014b50 || view.getUint16(directory + 10, true) !== 0 ||
+      view.getUint32(directory + 20, true) !== length || view.getUint32(directory + 42, true) !== 0 ||
+      data + length > directory || directory + 46 > end ||
+      decoder.decode(zip.subarray(30, 30 + view.getUint16(26, true))) !== "result.bin" ||
+      decoder.decode(zip.subarray(directory + 46, directory + 46 + view.getUint16(directory + 28, true))) !== "result.bin") {
+    throw new Error("Expected one stored checks receipt")
+  }
+  return zip.subarray(data, data + length)
+}
+
+export function githubActions(dispatch: DispatchConfig, storage: unknown, authorize: ActionsAccess): ExternalChecks {
+  return ({ source, binding, request, pending }) => effect {
+    const access = try authorize(source, binding, source.owner, !pending)
+    const api = apiFor(access, binding)
+    const branch = source.ref.slice("refs/heads/".length)
+    if (!branch.split("/").every((part) => part && part !== "." && part !== "..")) throw invalid
+    const ref = "/git/ref/heads/" + branch.split("/").map(encodeURIComponent).join("/")
+    if (!pending) {
+      const selected = try api.json(ref, Ref)
+      if (selected.object.sha !== source.sha) throw invalid
+      const mainSha = branch === "main" ? source.sha : (try api.json("/git/ref/heads/main", Ref)).object.sha
+      const workflow = try api.json("/contents/.github/workflows/slop-checks.yml?ref=" + mainSha, WorkflowFile)
+      const definition = fromBase64Url(workflow.content.replace(/\s/g, ""))
+      if (!definition || new TextDecoder().decode(definition) !== checksWorkflow) throw invalid
+      const endpoint = "/actions/workflows/" + binding.workflowId
+      const recent = try api.json(endpoint + "/runs?event=workflow_dispatch&branch=main&per_page=100&head_sha=" + mainSha, Recent)
+      const existing = recent.workflow_runs.filter((item) => item.workflow_id === binding.workflowId && item.display_title === "Slop checks " + request)
+      if (existing.length > 1) throw invalid
+      if (existing[0]) return { runId: existing[0].id, mainSha }
+      const run = try api.json(endpoint + "/dispatches", Dispatch, {
+        ref: "main", inputs: { request, sha: source.sha, branch },
+      })
+      return { runId: run.workflow_run_id, mainSha }
+    }
+    const path = "/actions/runs/" + pending.runId
+    const run = try api.json(path, Run)
+    if (run.id !== pending.runId || run.workflow_id !== binding.workflowId || run.repository.id !== binding.repositoryId ||
+        run.head_repository.id !== binding.repositoryId || run.head_sha !== pending.mainSha || run.display_title !== "Slop checks " + request) throw invalid
+    if (run.status !== "completed") return pending
+    if (run.conclusion !== "success" && run.conclusion !== "failure") throw invalid
+    if ((try api.json(ref, Ref)).object.sha !== source.sha) throw invalid
+    const artifacts = try api.json(path + "/artifacts", Artifacts)
+    const matches = artifacts.artifacts.filter((file) => file.name === "slop-checks-" + request)
+    const file = matches[0]
+    if (!file || matches.length !== 1 || file.expired || file.workflow_run.id !== pending.runId ||
+        file.workflow_run.repository_id !== binding.repositoryId || file.workflow_run.head_repository_id !== binding.repositoryId ||
+        file.workflow_run.head_sha !== pending.mainSha) throw invalid
+    const evidence = { artifactId: file.id, digest: file.digest }
+    const bytes = try Effect.tryPromise({
+      try: async () => archiveBytes(await api.artifact(file.id), file.size_in_bytes, file.digest),
+      catch: () => invalid,
+    })
+    const end = bytes.indexOf(10)
+    if (end < 1 || end > 4096) throw invalid
+    const receipt = Option.getOrUndefined(Schema.decodeUnknownOption(CheckReceipt)(new TextDecoder().decode(bytes.subarray(0, end))))
+    if (!receipt || receipt.request !== request || receipt.sha !== source.sha || receipt.branch !== branch) throw invalid
+    const { seconds, failedSeconds } = receipt
+    if (failedSeconds !== undefined) {
+      if (seconds.length > 9 || run.conclusion !== "failure" || bytes.length !== end + 1) throw invalid
+      return { source, evidence, outcome: { kind: "failed" as const, seconds, failedSeconds } }
+    }
+    if (seconds.length !== 10 || run.conclusion !== "success") throw invalid
+    const manifest = bytes.subarray(end + 1)
+    const assets = try Effect.tryPromise({
+      try: () => readManifest(manifestStream(manifest), source.sha),
+      catch: () => invalid,
+    })
+    try authorize(source, binding, source.owner, false)
+    const artifact = try uploadRevision(dispatch, { revision: source, assets })
+    if (branch === "main") {
+      if (!isBucket(storage)) throw invalid
+      const saved = try Effect.tryPromise({
+        try: () => storage.put(packageKey(source, artifact.scriptName), manifest),
+        catch: () => ({ retryable: true }),
+      })
+      if (!saved) throw { retryable: true }
+    }
+    return { source, evidence, outcome: { kind: "passed" as const, seconds, artifact } }
+  }
+}

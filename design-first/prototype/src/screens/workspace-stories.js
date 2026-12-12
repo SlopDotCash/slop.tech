@@ -11,7 +11,7 @@
     Editing is in place: the story's card becomes a form, and the screen beside the list follows the step being typed.
         When a step is new or not in the design, "Save and update design · 1 call" is the primary and runs as a send (the cost follows the
         size chosen in the composer, VC.parts.sizePicker), and "Save only" is the quiet choice, free and one version; otherwise the one button is Save. While the send runs the card shows what was saved and "Updating the design"; a send that
-        fails or is stopped opens the form again with what was typed. With no calls left only "Save only" is offered.
+        fails or is stopped opens the form again with what was typed. With no credits left only "Save only" is offered.
     With VC.model.advanced(): each story's rules, each rule's state and, on request, its formal model.
   View state: state.ui.stories = { draft: { pid, id, title, as, want, so, steps: [{ id?, key, text }], n }, peek: { story, step }, sent: [{ pid, send, draft }], bad }.
 */
@@ -22,9 +22,9 @@
   const aim = { mouse: null, keys: null };
 
   const view = (s) => (s.ui.stories ||= { draft: null, peek: null, sent: [], bad: false });
-  const cost = () => m.costWords(m.sizeNow().quarters);
-  const affordable = () => m.canAfford(m.sizeNow().quarters);
-  const short = () => `<span class="small quiet">Needs ${cost()}. You have ${m.callsLeft()}. <a href="#pricing" data-go="pricing">See plans</a></span>`;
+  const cost = () => m.costWords(m.sizeNow().units);
+  const affordable = () => m.canAfford(m.sizeNow().units);
+  const short = () => `<span class="small quiet">Needs ${cost()}. You have ${m.creditsLeft()}. <a href="#pricing" data-go="pricing">See plans</a></span>`;
   const linked = (p, sp) => sp.els.map((id) => m.element(p, id)).filter(Boolean);
   const screenOf = (p, id) => p.doc.screens.find((sc) => sc.id === id);
   const waiting = (p) => p.sends.filter((x) => x.kind === "story" && x.story);
@@ -280,7 +280,7 @@
     if (to === d.steps.length - 1) s.ui.focus = `st-up-${el.dataset.key}`;
   });
 
-  const refused = (out) => VC.toast(out && out.error === "calls" ? "You have no calls left. Saving the story alone is free." : out && out.error === "paused" ? m.blocked() : m.FAILED);
+  const refused = (out) => VC.toast(out && out.error === "credits" ? "You have no credits left. Saving the story alone is free." : out && out.error === "paused" ? m.blocked() : m.FAILED);
   VC.on("story-save", (el) => {
     const s = VC.state;
     const p = VC.project();

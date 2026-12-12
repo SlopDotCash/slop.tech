@@ -1,5 +1,13 @@
 // spec/billing/index.md, "Story: Know what everything costs"
 export {
+  creditGrant,
+  refundableCash,
+  reversedGrant,
+  inferenceMarkupPercent,
+  ticksPerHundredth,
+  meterMarkupPercent,
+  machineCarry,
+  migrateMachineCarry,
   dayLine,
   defaultHourlyMillicents,
   deviceCents,
@@ -16,6 +24,7 @@ export {
   price,
   smallHourlyMillicents,
 } from "../gen/billing__prices.ts";
+export { type UsageReceipt, UsageReceiptSchema } from "./usage.vibe";
 export { budgetFor, canQuoteDomain, canReserveDomain, includedPerBuilder, initial, minimumTopUp, planFee, planPrice, providerCostOf, trialGrant, trialLength, type Wallet } from "../gen/billing.ts";
 export {
   Schemas,
@@ -54,6 +63,6 @@ export {
   type Role,
 } from "./billing.vibe";
 export { stripeLivemode, stripePlanMode } from "./providers.vibe";
-export { BuilderPlanSchema, PlanQuoteSchema, StopRenewalInput, Grants as BuilderGrants } from "./plan.ts";
+export { BuilderPlanSchema, InvoiceSummary, PlanQuoteSchema, StopRenewalInput, Grants as BuilderGrants } from "./plan.ts";
 export { BuyDomainInput, DomainOrderSchema, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, type DomainRequest, type HeldRegistration } from "./domain-order.ts";
 export type { Registrar } from "./registration.vibe";

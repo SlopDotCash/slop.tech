@@ -31,7 +31,7 @@
     render: (s) => `<div class="page home">
         <section class="home-hero">
           <h1 class="display">What do you want to make?</h1>
-          ${ui.composer({ id: "home-prompt", model: "ui.prompt", label: "What do you want to make?", placeholder: "Describe it in a sentence or two", verb: "Start", submit: "home-start", left: s.signedIn ? "" : '<span class="small quiet">10 free calls a month. No card.</span>' })}
+          ${ui.composer({ id: "home-prompt", model: "ui.prompt", label: "What do you want to make?", placeholder: "Describe it in a sentence or two", verb: "Start", submit: "home-start", left: s.signedIn ? "" : '<span class="small quiet">10 free credits a month. No card.</span>' })}
         </section>
         <ul class="home-examples" aria-label="Examples to start from">
           ${EXAMPLES.map((x, i) => `<li><button type="button" class="plain home-example" data-act="home-example" data-n="${i}">${ui.thumb(null, null, x.doc)}<span>${esc(x.prompt)}</span></button></li>`).join("")}
@@ -49,24 +49,23 @@
   });
 
   /* Pricing: the plans, then what one message at each size and each build uses, then what never uses a call. */
-  const NEVER = ["Retyping or deleting something yourself", "Undo and Redo", "Looking and commenting", "Sharing", "Publishing", "A message that fails or that you stop", "A build that fails", "Repairs slop.tech makes to its own work", "A reply that only asks you a question"];
+  const NEVER = ["Editing by hand", "Undo and Redo", "Looking and commenting", "Sharing", "External GitHub Actions", "Generation with your own key"];
   const ANSWERS = [
-    ["What happens when my calls run out?", "Sending stops until they return, on the same day each month. Everything you made stays open, shareable and downloadable, and published apps keep running."],
-    ["Do I pay for the people I work with?", "No. There are no seats and no charge per person. Anyone you invite can look and comment for free, for as long as they like. Someone who wants to edit uses their own plan."],
-    ["Do unused calls carry over?", "No. Each month starts again at your plan's full number."],
-    ["How do I cancel?", "Two clicks in Plan and billing, with nobody to talk to. Your plan runs to the end of the month you paid for, and published apps keep running for 30 days after that. Then they are paused, not deleted."],
-    ["Can I take my work with me?", "Always. Your design and stories download on every plan, and a domain you buy is registered to you and can be moved away at any time."],
-    ["What do the sizes mean?", "A bigger size thinks harder and uses more calls. Tiny is the fastest and Small a little more careful; one call covers four messages at either. Medium suits most things, and it is the size the Free plan uses."],
+    ["How are credits priced?", "$1 is one credit of face value. Subscriptions, paid proration and top-ups grant 1.5 credits per dollar. Builder is $25 with 37.5 included credits. Free includes 10 credits a month."],
+    ["What does generation cost?", "Surplus Normal and High use actual buyer cost × 2.5. Market prices are estimates. Generation with your own key has no Slop charge. Failed, stopped and repair attempts still use credits."],
+    ["What does compute cost?", "Slop Boat and native compute use provider cost × 1.80, on every operating system. External GitHub Actions have no Slop charge."],
+    ["What if credits run out?", "Paid work stops. Existing designs and artifacts remain available."],
+    ["Do credits carry over?", "Purchased credits carry over. Missing provider costs stay pending until reconciled."],
   ];
   const uses = () => {
     const free = m.PLANS[0];
     const row = (name, hint, sub, right) => `<li><span class="stack tight grow"><strong>${esc(name)}</strong><span class="small quiet">${esc(hint)}</span><span class="tiny quiet">${esc(sub)}</span></span>${right}</li>`;
     const count = (n, word) => `<span class="price-n"><span class="big">${n.toLocaleString("en-US")}</span><span class="tiny quiet nowrap">${word}</span></span>`;
-    const per = (z) => (z.quarters >= 4 ? count(z.quarters / 4, z.quarters === 4 ? "call a message" : "calls a message") : count(4 / z.quarters, "messages a call"));
+    const per = (z) => count(z.units / 2000000, "estimated credits; actual usage billed");
     return `<ul class="list price-list">
         ${m.SIZES.map((z) => row(z.name, z.hint, free.sizes.includes(z.id) ? "On every plan" : "On paid plans", per(z))).join("")}
-        ${row("Create app", "Turns your design into a real app.", "On paid plans", count(m.BUILD_CALLS.create, "calls each time"))}
-        ${row("Update app", "Brings the app up to date with the design.", "On paid plans", count(m.BUILD_CALLS.update, "calls each time"))}
+        ${row("Create app", "Turns your design into a real app. Generation and compute are metered.", "On paid plans", '<span class="small quiet">Estimate before you start</span>')}
+        ${row("Update app", "Brings the app up to date with the design. Includes repair attempts.", "On paid plans", '<span class="small quiet">Estimate before you start</span>')}
       </ul>`;
   };
   const backTo = (s) => {
@@ -84,7 +83,7 @@
             ${uses()}
           </section>
           <section class="stack" aria-labelledby="price-free">
-            <h2 id="price-free">Never uses a call</h2>
+            <h2 id="price-free">Never uses credits</h2>
             <ul class="stack price-never">${NEVER.map((x) => `<li class="row top"><span class="tone-ok">${ui.icon("check", 16)}</span><span>${esc(x)}</span></li>`).join("")}</ul>
           </section>
         </div>

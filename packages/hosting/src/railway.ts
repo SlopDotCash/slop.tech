@@ -47,8 +47,8 @@ export function quoteMonthlyFee(
   resource: "PostgresFee" | "ServiceFee" | "DomainFee",
   providerMonthlyCents: number,
 ): MonthlyFeeQuote {
-  const markupPercent = 20;
-  const quotedMonthlyCents = Math.round(providerMonthlyCents * (1 + markupPercent / 100));
+  const markupPercent = 80;
+  const quotedMonthlyCents = Math.floor(providerMonthlyCents * (100 + markupPercent) / 100);
   return { resource, providerMonthlyCents, markupPercent, quotedMonthlyCents };
 }
 

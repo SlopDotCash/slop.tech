@@ -1,5 +1,5 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
-import { BoatRefused, CellStore, RepoRefused, accept, bindTools, boatOf, defineArea, dropOneOff, emit, host, ids, makeOneOff, openRepo, readied, repoStoreOf, repoStoreSecrets, runIn, taskBranch, wholeState } from "@vc/kit"
+import { BoatRefused, CellStore, RepoRefused, accept, bindTools, boatOf, defineArea, emit, host, ids, openPaidMachine, closePaidMachine, openRepo, readied, repoStoreOf, repoStoreSecrets, runIn, taskBranch, wholeState } from "@vc/kit"
 import type { Acting, BoatAt, CellRef, Endpoints, GenMachine, InstanceKey, Job, OpenedRepo, OrgId, ProjectId, RepoAt, ToolError } from "@vc/kit"
 import * as Swarm from "../gen/swarm.effect.vibe"
 import type { Activity, Actor, Event, Goal, ReportedActivity, Stage, Task } from "../gen/swarm.effect.vibe"
@@ -108,10 +108,8 @@ function boatFailed(cause: unknown): MergeFailed {
 effect function mergeInBox(boat: BoatAt, repo: RepoAt, goal: InstanceKey, target: CheckedTask, opened: OpenedRepo): MergeOutcome!MergeFailed {
   const { task, commit } = target
   const reaches = [new URL(opened.remote).hostname]
-  const sandbox = try Effect.tryPromise({
-    try: () => makeOneOff(boat, { name: `merge-${ids.make("IdemKey").slice(-12).toLowerCase()}`, ttlSeconds: 600, labels: { role: "merge", org: repo.org, project: repo.project, goal }, reaches }),
-    catch: boatFailed,
-  })
+  const work = `merge:${goal}:${task}:${commit}`
+  const { sandbox, operation } = try (openPaidMachine(boat, { name: `merge-${ids.make("IdemKey").slice(-12).toLowerCase()}`, ttlSeconds: 600, labels: { role: "merge", org: repo.org, project: repo.project, goal }, reaches }, work) |> Effect.mapError(%, (failure) => mergeFailed(failure.retryable, "Compute credits are unavailable or a receipt is pending")))
   const run = (command: string) => Effect.tryPromise({
     try: () => runIn(boat, sandbox, {
       command,
@@ -132,7 +130,7 @@ effect function mergeInBox(boat: BoatAt, repo: RepoAt, goal: InstanceKey, target
     }
     return "merged" as const
   }
-  return try ensuring(ran, Effect.promise(() => dropOneOff(boat, sandbox)))
+  return try ensuring(ran, Effect.orDie(closePaidMachine(boat, sandbox, operation)))
 }
 
 export function makeMerger(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): Merger.Shape {

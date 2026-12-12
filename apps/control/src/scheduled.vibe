@@ -1,5 +1,5 @@
 // spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Close the organization"
-import type { CellRef, OrgId, ProjectId } from "@vc/kit"
+import type { ActiveBuilds, CellRef, OrgId, ProjectId } from "@vc/kit"
 import { cellName } from "@vc/kit"
 import { Cells } from "./cells.vibe"
 import { reconcileGitHub } from "./source.vibe"
@@ -29,7 +29,8 @@ export const controlSchedules: ReadonlyArray<CronScheduleSpec> = [
   { cron: "*/15 * * * *", sweep: "prod_stop_grace_72h", eventType: "cron.prod_stop_grace_72h", bucketMs: 15 * 60 * 1000 },
 ]
 
-export const controlCrons: ReadonlyArray<string> = controlSchedules.map((spec) => spec.cron)
+export const usageCron = "* * * * *"
+export const controlCrons: ReadonlyArray<string> = [...controlSchedules.map((spec) => spec.cron), usageCron]
 
 export interface ScheduledTargets {
   readonly orgs?: ReadonlyArray<OrgId>
@@ -96,7 +97,11 @@ export effect function dispatchScheduled(
   cron: string,
   now: number,
   targets: ScheduledTargets = {},
+  builds?: ActiveBuilds,
 ): (DispatchedSweep | undefined)!!(Cells) {
+  if (cron === usageCron && builds) {
+    builds.drain() catch effect () => { try Effect.logWarning("Pending Boat usage or build cleanup will retry on the next sweep") }
+  }
   const spec = scheduleForCron(cron)
   if (spec === undefined) return undefined
   return try dispatchSweep(spec.sweep, now, targets)

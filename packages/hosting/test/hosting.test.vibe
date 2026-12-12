@@ -439,7 +439,7 @@ it.live(`${storyBackend} and ${storyObs} — Railway Postgres + Hyperdrive, serv
       const key = "app-rw" as InstanceKey
 
       const quote = quoteMonthlyFee("PostgresFee", 500)
-      try same(quote.quotedMonthlyCents, 600)
+      try same(quote.quotedMonthlyCents, 900)
 
       try callTool(cells, memberOf(org, "Developer"), "hosting_acceptBuilderFee", { org, project, key, fee: "PostgresFee" })
       try callTool(cells, memberOf(org, "Developer"), "hosting_askForPostgres", { org, project, key })

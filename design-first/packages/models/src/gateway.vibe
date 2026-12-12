@@ -144,7 +144,7 @@ const probeBody = {
 
 export effect function probe(base: string, key: string): Probe!{ readonly retryable: boolean } {
   const missing = missingModels(try listed(base, key))
-  const asked = try ask(base, key, `probe_${try Clock.currentTimeMillis}`, modelOf("Tiny"), probeBody)
+  const asked = try ask(base, key, `probe_${try Clock.currentTimeMillis}`, modelOf("Normal"), probeBody)
   const streamed = asked.status < 300 && asked.tally.streamed && !asked.tally.failed
   const toolUse = usedTools(asked.tally)
   return { base, missing, streamed, toolUse, usage: asked.tally.usage, ok: missing.length === 0 && streamed && toolUse }

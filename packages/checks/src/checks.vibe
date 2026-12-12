@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { BuildOwnerSchema, CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
-import type { AreaModule, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
+import type { AreaModule, BoatMeter, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
   acceptContainersReportRevisionChecks,
@@ -26,7 +26,7 @@ import {
   upNext,
 } from "../gen/checks.ts"
 import type { Event as ChecksEvent, Run, Stage, Trigger } from "../gen/checks.ts"
-import { apply as applyGen, decodeEvent, decodeState, initial } from "../gen/checks.effect.vibe"
+import { apply as applyGen, decodeEvent, decodeState as decodeRun, initial } from "../gen/checks.effect.vibe"
 import {
   createBoatSandbox,
   executeBoatCommand,
@@ -46,9 +46,16 @@ import {
 
 export error ChecksRunnerError { retryable: boolean; message: string }
 
+interface StageBox {
+  readonly org: string
+  readonly project: string
+  readonly idempotencyKey: string
+  readonly meter?: BoatMeter
+}
+
 export service ChecksRunner {
   checkCache(runKey: string, stage: Stage, trigger: Trigger): CacheProbe!ChecksRunnerError
-  executeStage(runKey: string, stage: Stage, trigger: Trigger): StageExecution!ChecksRunnerError
+  executeStage(runKey: string, stage: Stage, trigger: Trigger, box: StageBox): StageExecution!ChecksRunnerError
   storeCache(runKey: string, stage: Stage, trigger: Trigger, output: string): boolean!ChecksRunnerError
 }
 
@@ -80,6 +87,7 @@ export interface ChecksDetailRow {
   readonly thread: string
   readonly stages: ReadonlyArray<ChecksStageDetail>
   readonly checkLog: string
+  readonly github?: typeof GitHubRun.Type
   readonly previewUrl?: string
   readonly sha?: string
 }
@@ -101,6 +109,64 @@ const QueuedRevision = Schema.Struct({
   ...BuildRevision.fields,
   queuedAt: Schema.optional(Schema.Int),
 })
+const positiveId = Schema.Int.check(Schema.isGreaterThan(0))
+const Binding = Schema.Struct({
+  repo: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}$/)),
+  epoch: Schema.NonEmptyString,
+  installationId: Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/)),
+  repositoryId: positiveId,
+  workflowId: positiveId,
+})
+export type ActionsBinding = typeof Binding.Type
+const sameBinding = Schema.toEquivalence(Binding)
+const ActionsMeta = Schema.fromJsonString(Schema.Struct({
+  githubCI: Schema.Literal(true),
+  githubRepo: Binding.fields.repo,
+  mirrorAuthority: Schema.Struct({ epoch: Binding.fields.epoch }),
+  installationId: Binding.fields.installationId,
+  repositoryId: positiveId,
+  workflowId: positiveId,
+}))
+const Pending = Schema.Struct({
+  runId: positiveId,
+  mainSha: SourceRevisionSchema.fields.sha,
+})
+const GitHubEvidence = Schema.Struct({
+  artifactId: positiveId,
+  digest: Schema.String.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/)),
+})
+const VerifiedChecks = Schema.Struct({ ...RevisionChecksSchema.fields, evidence: GitHubEvidence })
+const GitHubRun = Schema.Struct({
+  ...Pending.fields,
+  repo: Binding.fields.repo,
+  repositoryId: positiveId,
+  workflowId: positiveId,
+  evidence: Schema.optional(GitHubEvidence),
+})
+const ActionsJob = Schema.Struct({
+  source: QueuedRevision,
+  binding: Schema.NullOr(Binding),
+  request: Schema.NonEmptyString,
+  started: Schema.Int,
+  pending: Schema.optional(Pending),
+})
+export type ExternalChecks = (
+  input: Omit<typeof ActionsJob.Type, "binding"> & { readonly binding: ActionsBinding },
+) => (typeof Pending.Type | typeof VerifiedChecks.Type)!{ readonly retryable: boolean }
+
+effect function actionsBinding(project: string) {
+  const [row] = (try CellStore).rows<{ readonly body: string }>(
+    "select body from row where area = 'projects' and kind = 'meta' and id = ? and case when json_valid(body) then coalesce(json_extract(body,'$.githubCI'),0) != 0 else 1 end",
+    project,
+  )
+  if (row === undefined) return undefined
+  const meta = Option.getOrUndefined(Schema.decodeUnknownOption(ActionsMeta)(row.body))
+  return meta ? {
+    repo: meta.githubRepo, epoch: meta.mirrorAuthority.epoch,
+    installationId: meta.installationId, repositoryId: meta.repositoryId, workflowId: meta.workflowId,
+  } : null
+}
+
 const ChatRevision = Schema.Struct({
   ...BuildRevision.fields,
   thread: Schema.String,
@@ -133,6 +199,7 @@ schema StoredChecksDetail {
   previewUrl?: string
   previewHtml?: string
   stages: Record<string, StoredStageMeta>
+  github?: GitHubRun
 }
 const StoredChecksDetailJson = Schema.fromJsonString(StoredChecksDetail)
 
@@ -205,6 +272,10 @@ export function summarizeRun(run: Run): ChecksSummary {
   return { run, nextStage: upNext(run), stages }
 }
 
+function decodeState(value: unknown) {
+  return decodeRun(typeof value === "object" && value !== null && !("external" in value) ? { ...value, external: false } : value)
+}
+
 const baseChecksLens = wholeState<Run, Run>(decodeState, initial)
 const StoredSource = Schema.fromJsonString(SourceRevisionSchema)
 const sameRevision = Schema.toEquivalence(SourceRevisionSchema)
@@ -272,7 +343,7 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   staleSpec: "The saved requirements changed. Review the revised rules and refresh the verified specification.",
 }
 
-function failureGuidance(stage: Stage, report?: RevisionChecks) {
+function failureGuidance(stage: Stage, report?: RevisionChecks, external = false) {
   const outcome = report?.outcome
   const issue = outcome?.kind === "failed" && "issue" in outcome ? outcome.issue : undefined
   const started = outcome?.kind === "failed" && outcome.failedSeconds > 0
@@ -280,6 +351,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks) {
   return {
     diagnostic: issue ? issueGuidance[issue] : started
       ? stageGuidance[stage]
+      : external ? "GitHub Actions could not verify this revision. Check the workflow on main and the App’s access, then push again."
       : "The build machine could not complete the checks. Retry the build before changing the app.",
     repairable: mayRepairSource(stage, started, sourceFailure),
   }
@@ -331,7 +403,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
         ...(stages[failedStage] ?? {}),
         cached: false,
         secs: outcome.failedSeconds,
-        log: failureGuidance(failedStage, report.value).diagnostic,
+        log: failureGuidance(failedStage, report.value, accepted.external).diagnostic,
       }
     }
   }
@@ -340,6 +412,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
     const nextDetail: StoredChecksDetail = {
       runKey: key as string,
       thread: resolvedThread,
+      ...(existing?.github ? { github: existing.github } : {}),
       ...(sha !== undefined ? { sha } : {}),
       ...(previewUrl !== undefined ? { previewUrl } : {}),
       ...(previewHtml !== undefined ? { previewHtml } : {}),
@@ -366,6 +439,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
 
 function buildDetailRow(runKey: InstanceKey, run: Run, stored: StoredChecksDetail | undefined): ChecksDetailRow {
   const logLines: Array<string> = []
+  if (stored?.github) logLines.push(`GitHub Actions https://github.com/${stored.github.repo}/actions/runs/${stored.github.runId}`)
   const stages: Array<ChecksStageDetail> = orderedStages.map((stage, idx) => {
     const place = idx + 1
     let status: ChecksStageDetail["status"] = "wait"
@@ -393,6 +467,7 @@ function buildDetailRow(runKey: InstanceKey, run: Run, stored: StoredChecksDetai
     thread: stored?.thread || threadFromRunKey(runKey as string),
     stages,
     checkLog: logLines.join("\n"),
+    ...(stored?.github ? { github: stored.github } : {}),
     ...(stored?.previewUrl !== undefined ? { previewUrl: stored.previewUrl } : {}),
     ...(stored?.sha !== undefined ? { sha: stored.sha } : {}),
   }
@@ -469,33 +544,39 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
         try: () => lookupStageCache(config, runKey, stage),
         catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
       }),
-    executeStage: (runKey, stage) =>
+    executeStage: (runKey, stage, _trigger, box) =>
       effect {
         if (config.boatUrl.trim() === "") {
           throw new ChecksRunnerError({ retryable: false, message: "boat endpoint is not configured" })
         }
         const safeName = `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 18) || "run"}-${stage.toLowerCase()}`
         const created = try Effect.tryPromise({
-          try: () => createBoatSandbox(config, safeName),
+          try: () => createBoatSandbox(config, safeName, box.idempotencyKey),
           catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
         })
-        let ready = created.ready
-        for (let attempt = 0; attempt < maxAttempts && !ready; attempt++) {
-          ready = try Effect.tryPromise({
-            try: () => isBoatSandboxReady(config, created.id),
-            catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
-          })
-          if (!ready) try sleep(pollDelay)
+        const meter = box.meter
+        if (meter) meter.open({ org: box.org, project: box.project, sandbox: created.id, ttlSeconds: 600 }) catch effect (error) => {
+          Effect.tryPromise(() => stopBoatSandbox(config, created.id)) catch () => undefined
+          throw new ChecksRunnerError({ retryable: error.retryable, message: "Unable to record this check's container." })
         }
-        return try ensuring(
-          Effect.tryPromise({
+        return try ensuring(effect {
+          let ready = created.ready
+          for (let attempt = 0; attempt < maxAttempts && !ready; attempt++) {
+            ready = try Effect.tryPromise({
+              try: () => isBoatSandboxReady(config, created.id),
+              catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
+            })
+            if (!ready) try sleep(pollDelay)
+          }
+          if (!ready) throw new ChecksRunnerError({ retryable: true, message: "Timed out waiting for the check container." })
+          return try Effect.tryPromise({
             try: () => executeBoatCommand(config, created.id, stage),
             catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
-          }),
-          effect {
-            Effect.tryPromise(() => stopBoatSandbox(config, created.id)) catch () => undefined
-          },
-        )
+          })
+        }, effect {
+          if (meter) try Effect.ignore(meter.close(created.id))
+          else Effect.tryPromise(() => stopBoatSandbox(config, created.id)) catch () => undefined
+        })
       },
     storeCache: (runKey, stage, trigger, output) =>
       Effect.tryPromise({
@@ -514,7 +595,7 @@ schema StageJobInput {
 const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
   name: "checks_run_stage",
   when: (accepted: Run, event: ChecksEvent) =>
-    accepted.trigger !== "NotArrived" &&
+    !accepted.external && accepted.trigger !== "NotArrived" &&
     accepted.result === "Running" &&
     (event.type === "arrive" || event.type === "runStage" || event.type === "reuseStage"),
   prepare: ({ key, detail }) => effect {
@@ -531,7 +612,7 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
       },
     }
   },
-  perform: (key: InstanceKey, accepted: Run, _idem, context) =>
+  perform: (key: InstanceKey, accepted: Run, idem, context) =>
     effect {
       const meta = Option.getOrUndefined(Schema.decodeUnknownOption(StageJobInput)(context.input))
       const runner = try ChecksRunner
@@ -552,7 +633,11 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
           },
         }
       }
-      const outcome = runner.executeStage(key, stage, accepted.trigger) catch effect (err) => {
+      const { cell, admitUsage, boatMeter } = context
+      if (cell.kind !== "project") throw { retryable: false }
+      const { org, project } = cell
+      if (admitUsage) try admitUsage(org, project)
+      const outcome = runner.executeStage(key, stage, accepted.trigger, { org, project, idempotencyKey: idem, meter: boatMeter }) catch effect (err) => {
         throw { retryable: err.retryable }
       }
       if (outcome.passed) {
@@ -628,9 +713,79 @@ const openFailureJob: Job<ChecksEvent, Run> = {
     : completeRevision(key, result),
 }
 
+function beginReport({ outcome }: RevisionChecks): ChecksEvent {
+  const restored = outcome.seconds[0]
+  const seconds = restored ?? (outcome.kind === "failed" ? outcome.failedSeconds : 0)
+  return { type: "reportRevisionChecks", seconds, restored: restored !== undefined }
+}
+
+function finishReport({ outcome }: RevisionChecks) {
+  const events: Array<ChecksEvent> = outcome.seconds.slice(1).map((seconds) => ({ type: "runStage", seconds }))
+  if (outcome.kind === "failed" && outcome.seconds.length > 0) {
+    events.push({ type: "failStage", seconds: outcome.failedSeconds })
+  }
+  return events
+}
+
+function runActionsChecks(actions?: ExternalChecks): Job<ChecksEvent, Run> {
+  return {
+    name: "checks_github_actions",
+    when: (accepted, event) => accepted.external && event.type === "arrive",
+    prepare: ({ detail, now }) => effect {
+      const source = Option.getOrUndefined(Schema.decodeUnknownOption(QueuedRevision)(detail))
+      if (!source) throw { kind: "NotAnInput" as const, issues: "Missing revision for GitHub Actions" }
+      const binding = try actionsBinding(source.project)
+      return {
+        kind: "run" as const,
+        input: { source, binding: binding ?? null, started: now, request: ids.make("RunId") },
+      }
+    },
+    perform: (_key, _accepted, _idem, context) => effect {
+      const job = try (Schema.decodeUnknownEffect(ActionsJob)(context.input) |> Effect.mapError(%, () => ({ retryable: false })))
+      const active = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Struct({ result: Schema.Literal("Running") }))(try context.currentState))
+      if (!active || !actions || !job.binding || context.now - job.started >= 60 * 60 * 1000) return { events: [], result: null }
+      const attempt = try Effect.result(actions({ ...job, binding: job.binding }))
+      if (Result.isFailure(attempt)) {
+        if (attempt.failure.retryable && !context.lastAttempt) throw attempt.failure
+        return { events: [], result: null }
+      }
+      return { events: [], result: attempt.success }
+    },
+    complete: (key, input, result) => effect {
+      const job = Option.getOrUndefined(Schema.decodeUnknownOption(ActionsJob)(input))
+      const current = try currentRevision(key)
+      const run = try baseChecksLens.load(key)
+      if (!job || Option.isNone(current) || !sameRevision(current.value, job.source) ||
+          !run.external || run.result !== "Running" || run.position !== 0) return { kind: "stale" as const }
+      const source = current.value
+      const binding = try actionsBinding(source.project)
+      const finish = (outcome: RevisionChecks["outcome"]) => {
+        const report = { source, outcome }
+        return { kind: "accepted" as const, events: [beginReport(report), ...finishReport(report)], detail: report }
+      }
+      const refused = () => finish({ kind: "failed", seconds: [], failedSeconds: 0 })
+      if (!binding || !job.binding || !sameBinding(job.binding, binding)) return refused()
+      const pending = Option.getOrUndefined(Schema.decodeUnknownOption(Pending)(result))
+      const receipt = pending ?? job.pending
+      if (!receipt || (job.pending && (receipt.runId !== job.pending.runId || receipt.mainSha !== job.pending.mainSha))) return refused()
+      const verified = Option.getOrUndefined(Schema.decodeUnknownOption(VerifiedChecks)(result))
+      if (!pending && (!verified || !sameRevision(source, verified.source))) return refused()
+      if (!job.pending || verified) {
+        const { repo, repositoryId, workflowId } = binding
+        const github = { ...receipt, repo, repositoryId, workflowId, evidence: verified?.evidence }
+        const store = try CellStore
+        store.run("update row set body = json_set(body,'$.github',json(?)) where area = 'checks' and kind = 'detail' and id = ?",
+          JSON.stringify(github), key)
+      }
+      if (verified) return finish(verified.outcome)
+      return { kind: "accepted" as const, detail: undefined, next: { afterMs: 15_000, input: { ...job, pending } } }
+    },
+  }
+}
+
 const collectLeasedChecks: Job<ChecksEvent, Run> = {
   name: "checks_collect_revision",
-  when: (_accepted, event) => event.type === "reportRevisionChecks",
+  when: (accepted, event) => !accepted.external && event.type === "reportRevisionChecks",
   prepare: ({ key, detail }) => effect {
     const current = try currentRevision(key)
     const report = Schema.decodeUnknownOption(RevisionChecksSchema)(detail)
@@ -641,11 +796,7 @@ const collectLeasedChecks: Job<ChecksEvent, Run> = {
   },
   perform: (_key, _accepted, _idem, { input }) => effect {
     const report = try (Schema.decodeUnknownEffect(RevisionChecksSchema)(input) |> Effect.mapError(%, () => ({ retryable: false })))
-    const events: Array<ChecksEvent> = report.outcome.seconds.slice(1).map((seconds) => ({ type: "runStage", seconds }))
-    if (report.outcome.kind === "failed" && report.outcome.seconds.length > 0) {
-      events.push({ type: "failStage", seconds: report.outcome.failedSeconds })
-    }
-    return { events, result: report }
+    return { events: finishReport(report), result: report }
   },
   complete: (key, _input, result) => completeRevision(key, result),
 }
@@ -731,7 +882,7 @@ const checksEmits = [
         stage: upNext(after),
         ...(after.result === "Failed" ? {
           failedStage: upNext(after),
-          ...failureGuidance(upNext(after), Option.getOrUndefined(Schema.decodeUnknownOption(RevisionChecksSchema)(detail))),
+          ...failureGuidance(upNext(after), Option.getOrUndefined(Schema.decodeUnknownOption(RevisionChecksSchema)(detail)), after.external),
         } : {}),
         shows: after.shows,
         openedIn: after.openedIn,
@@ -773,7 +924,7 @@ const checksEmits = [
     emitChecksStoreCache,
     (after, before, _detail, key) => {
       const prev = before as Run
-      if (after.position <= prev.position || after.reused !== prev.reused) return undefined
+      if (after.external || after.position <= prev.position || after.reused !== prev.reused) return undefined
       const stage = stageAt(after.position)
       const kind = stage === "Proofs" ? ("ProofResults" as const) : stage === "Restore" ? ("PackageStore" as const) : ("BuildOutput" as const)
       return {
@@ -828,10 +979,13 @@ const standaloneHandIn = accept<ChecksEvent, unknown, HandInPayload, HandInPaylo
 const supersede = { event: { type: "supersede" as const, spent: 0 }, detail: undefined }
 
 effect function arriveRevision(source: typeof QueuedRevision.Type, allowed?: (source: SourceRevision) => boolean) {
-  if (allowed && !allowed(source)) return []
   const key = checksRunKey(source.ref, source.sha)
   if ((try baseChecksLens.load(key)).trigger !== "NotArrived") return []
-  const trigger: Trigger = isMainBranchRef(source.ref) ? "Merge" : "Push"
+  const external = allowed !== undefined && (try actionsBinding(source.project)) !== undefined
+  if (!external && allowed && !allowed(source)) return []
+  const trigger: Trigger = isMainBranchRef(source.ref)
+    ? (external ? "GitHubMerge" : "Merge")
+    : (external ? "GitHubPush" : "Push")
   const arrive = { key, event: { type: "arrive" as const, trigger }, detail: source }
   const previous = try resolveLatestRunKey(source.ref as InstanceKey)
   if (previous !== source.ref && (try baseChecksLens.load(previous)).result === "Running") {
@@ -890,7 +1044,8 @@ const checksListeners = (allowed?: (source: SourceRevision) => boolean) => [
 
 const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, typeof QueuedRevision.Type & { readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly runKey?: string }>(
   emitChecksBuildRevision,
-  (_accepted, _before, detail, key) => {
+  (accepted, _before, detail, key) => {
+    if (accepted.external) return undefined
     const found = Schema.decodeUnknownOption(QueuedRevision)(detail)
     if (Option.isNone(found) || !allowed(found.value)) return undefined
     const revision = found.value
@@ -914,9 +1069,9 @@ const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => 
 
 const announceNativeMainPush = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, SourceRevision>(
   emitChecksReceiveMainPush,
-  (_accepted, _before, detail) => {
+  (accepted, _before, detail) => {
     const found = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
-    return Option.isSome(found) && allowed(found.value) && found.value.ref === "refs/heads/main" ? found.value : undefined
+    return Option.isSome(found) && (accepted.external || allowed(found.value)) && found.value.ref === "refs/heads/main" ? found.value : undefined
   },
   (_revision, from) => ({ cell: from, key: "" as InstanceKey }),
 )
@@ -937,11 +1092,11 @@ const announceThreadPush = emit<Run, unknown, { readonly thread: number; readonl
   (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
 )
 
-function checksArea(allowed?: (source: SourceRevision) => boolean): AreaModule<"checks"> {
+function checksArea(allowed?: (source: SourceRevision) => boolean, actions?: ExternalChecks): AreaModule<"checks"> {
   const accepts = [...checksAccepts, importedRevision(allowed)]
   const managedHost = {
     ...checksHost,
-    jobs: [collectLeasedChecks, openFailureJob],
+    jobs: [runActionsChecks(actions), collectLeasedChecks, openFailureJob],
   }
   return defineArea({
     name: "checks",
@@ -951,10 +1106,12 @@ function checksArea(allowed?: (source: SourceRevision) => boolean): AreaModule<"
     accepts: allowed === undefined ? [...accepts, standaloneHandIn] : [...accepts, revisionHandIn(allowed), accept<ChecksEvent, unknown, RevisionChecks, RevisionChecks>(
       acceptContainersReportRevisionChecks,
       RevisionChecksSchema,
-      (report) => {
-        const restored = report.outcome.seconds[0]
-        const seconds = restored ?? (report.outcome.kind === "failed" ? report.outcome.failedSeconds : 0)
-        return { event: { type: "reportRevisionChecks", seconds, restored: restored !== undefined }, detail: report }
+      (report, cause, key, target) => effect {
+        const from = cause.cell
+        if (from.kind !== "container" || cause.area !== "containers" || target.kind !== "project" ||
+            from.project !== target.project || from.org !== target.org ||
+            key !== checksRunKey(report.source.ref, report.source.sha) || (try baseChecksLens.load(key)).external) return []
+        return [{ event: beginReport(report), detail: report }]
       },
       () => checksSelf,
     )],
@@ -967,8 +1124,8 @@ function checksArea(allowed?: (source: SourceRevision) => boolean): AreaModule<"
 
 export const checks = checksArea()
 export const leasedChecks = checksArea(() => true)
-export function checksForRevision(allowed: (source: SourceRevision) => boolean): AreaModule<"checks"> {
-  return checksArea(allowed)
+export function checksForRevision(allowed: (source: SourceRevision) => boolean, actions?: ExternalChecks): AreaModule<"checks"> {
+  return checksArea(allowed, actions)
 }
 
 export const box = {

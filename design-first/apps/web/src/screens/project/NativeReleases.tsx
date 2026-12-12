@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Story: Create the app"; spec/web/index.md, "Story: Create the app, follow its build and publish it"
 import { Alert, Badge, Button, Dialog, DialogClose, DialogContent, DialogTitle, Disclosure, Input, Label, Select, SelectOption } from "@repo/ui"
-import { nativeArtifact, nativeDestinations, type NativeJob, type NativeRequest, type NativeResponse, type NativeTrack, validRunnerUrl } from "@vc/kit"
+import { ids, nativePrices, nativeArtifact, nativeDestinations, type IdemKey, type NativeJob, type NativeRequest, type NativeResponse, type NativeTrack, validRunnerUrl } from "@vc/kit"
 import { useState } from "react"
 import type { AppView } from "../../building.vibe"
 import { delivery } from "../../native.vibe"
@@ -20,7 +20,14 @@ const statuses = {
   in_review: "In review", released: "Released", rejected: "Rejected",
 }
 
-function Destination({ place, version, target }: { place: Place; version?: number; target: NativeJob["target"] }) {
+type Runner = "slop" | "github"
+function Destination({ place, version, target, runner, select }: {
+  place: Place
+  version?: number
+  target: NativeJob["target"]
+  runner: Runner
+  select: (runner: Runner) => void
+}) {
   const [appId, setAppId] = useState("")
   const [reply, setReply] = useState<Details>()
   const [history, setHistory] = useState<readonly NativeJob[]>()
@@ -28,8 +35,9 @@ function Destination({ place, version, target }: { place: Place; version?: numbe
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [file, setFile] = useState<Blob>()
+  const [pending, setPending] = useState<{ request: string; key: IdemKey }>()
   const platform = nativeDestinations[target]
-  const scope = { org: place.org, project: place.project, target }
+  const scope = { org: place.org, project: place.project, target, runner }
   const job = reply?.job
   const current = job && job.build === version ? job : undefined
   const installer = current && nativeArtifact(current, "preview")
@@ -40,19 +48,28 @@ function Destination({ place, version, target }: { place: Place; version?: numbe
     if (busy) return
     setBusy(true)
     setError(undefined)
-    const outcome = await attempt(place.runtime, delivery(request))
+    const serialized = JSON.stringify(request)
+    const key = pending?.request === serialized ? pending.key : ids.make("IdemKey")
+    setPending({ request: serialized, key })
+    const outcome = await attempt(place.runtime, delivery(request, key))
     setBusy(false)
     setTrack(undefined)
     if (outcome.kind === "failed") {
       setError(outcome.error?.reason ?? "Could not verify the build.")
       return
     }
+    setPending(undefined)
     if (outcome.value.file) {
       setFile(outcome.value.file)
       return
     }
     const value = outcome.value.value
     if ("jobs" in value) {
+      if (value.runner && value.runner !== runner) {
+        select(value.runner)
+        setReply(undefined)
+        setFile(undefined)
+      }
       setHistory(value.jobs)
       return
     }
@@ -62,6 +79,11 @@ function Destination({ place, version, target }: { place: Place; version?: numbe
     setHistory(undefined)
   }
   return <>
+    <Badge>{runner === "github" ? "GitHub Actions" : "Slop runners"}</Badge>
+    <p className="text-sm text-muted-foreground">{runner === "github"
+      ? "Use the connected GitHub workflow for builds and submissions. GitHub handles runner charges."
+      : `Slop builds and new retries cost ${nativePrices.build.reserveUnits / 2_000_000} credits for up to 30 minutes. Submissions cost ${nativePrices.submit.reserveUnits / 2_000_000} credits for up to 5 minutes.`}
+      {" "}Slop device previews cost {nativePrices.preview.reserveUnits / 2_000_000} credits for up to 10 minutes on either runner. Build history checks the current project runner.</p>
     {version ? <>
       <Label htmlFor="store-id">Application ID</Label>
       <div className="flex flex-wrap items-center gap-2">
@@ -113,6 +135,7 @@ function Destination({ place, version, target }: { place: Place; version?: numbe
         <DialogTitle>Submit to {titles[track]}?</DialogTitle>
         <p className="break-all text-sm">{appId} · Build {version} from {current.ref}</p>
         <p className="break-all font-mono text-xs">{store.name} · SHA-256 {store.sha256}</p>
+        <p className="text-sm">{runner === "github" ? "This submission runs in GitHub Actions and uses no Slop credits." : `Slop charges ${nativePrices.submit.reserveUnits / 2_000_000} credits when the host accepts this submission for up to 5 minutes.`}</p>
         <p className="text-sm">The publisher account linked to this project will submit this package. The store may make it available to this audience after review.</p>
         <div className="flex justify-end gap-2">
           <DialogClose asChild><Button disabled={busy} variant="outline">Cancel</Button></DialogClose>
@@ -125,10 +148,20 @@ function Destination({ place, version, target }: { place: Place; version?: numbe
 
 export function NativeReleases({ place, view }: { place: Place; view: AppView }) {
   const [target, setTarget] = useState<NativeJob["target"]>("ios")
+  const [runner, setRunner] = useState<Runner>()
+  const [failure, setFailure] = useState<string>()
+  const checkRunner = async () => {
+    setFailure(undefined)
+    setRunner(undefined)
+    const result = await attempt(place.runtime, delivery({ org: place.org, project: place.project, target, action: "runner" }))
+    if (result.kind === "failed") setFailure(result.error?.reason ?? "Could not verify the selected runner.")
+    else if (result.value.value && "jobs" in result.value.value && result.value.value.runner) setRunner(result.value.value.runner)
+    else setFailure("Could not verify the selected runner.")
+  }
   const app = view.hosting.app
   if (!app.live || app.gone) return null
   const version = app.withdrawn || app.paused || app.previewDown || app.publishedDown || app.live !== app.preview || view.build.outOfDate ? undefined : app.live
-  return <Disclosure summary="Publish to stores" className="rounded-xl border border-border p-3">
+  return <Disclosure summary="Publish to stores" onOpenChange={(open) => { if (open) void checkRunner() }} className="rounded-xl border border-border p-3">
     <div className="flex flex-col gap-3 pt-3">
       <p className="text-sm text-muted-foreground">{version ? `Package preview ${version} with your publisher account. Set up the app listing and signing profile first. This leaves your website unchanged.` :
         view.build.outOfDate ? "Update the app to include your design changes." : "New packages need a current, available preview."}</p>
@@ -138,7 +171,11 @@ export function NativeReleases({ place, view }: { place: Place; view: AppView })
       }}>
         {Object.entries(nativeDestinations).map(([key, item]) => <SelectOption key={key} value={key}>{item.name}</SelectOption>)}
       </Select>
-      <Destination key={[place.org, place.project, version, target].join("/")} place={place} version={version} target={target} />
+      {runner ? <Destination key={[place.org, place.project, version, target].join("/")} place={place} version={version} target={target}
+        runner={runner} select={setRunner} />
+        : failure ? <><Alert variant="destructive">{failure}</Alert>
+          <Button variant="outline" onClick={() => void checkRunner()}>Check runner</Button></>
+          : <p role="status" className="text-sm">Checking the project runner…</p>}
     </div>
   </Disclosure>
 }

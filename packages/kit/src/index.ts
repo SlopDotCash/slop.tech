@@ -1,8 +1,8 @@
 export * from "./kit.ts";
 export { ReviewComment } from "./review.ts";
 export { fingerprint, randomKey } from "./store.ts";
-export { NativeReceiptStatus, NativeTrack } from "./native.ts";
-export { readSurplusMessage, surplusModel } from "./surplus.vibe";
+export { NativeReceiptStatus, NativeTrack } from "@repo/native";
+export { generateSurplus, surplusCredits, surplusModels, surplusQuote, SurplusTier, type Generation } from "./surplus.vibe";
 export { checksRunKey, ListingSchema, pushId, ReleasePin, RevisionArtifactSchema, RevisionChecksSchema, SourceRevisionSchema, type RevisionChecks, type RevisionIssue, type SourceRevision } from "./source-revision.ts";
 export { ExportReceipt, SourceSelection, SourceRecovery, SourceRequest, SourceResult, SourceHistory, SourceComparison } from "./source-history.ts";
 export { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl } from "./email.vibe";

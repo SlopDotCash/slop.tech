@@ -3,65 +3,88 @@
 The arithmetic of a bill, used by the wallet in [billing](./index.md): how a
 meter turns what was used into a day's line, what a line costs, how it
 splits, and which alert a spend has reached.
-Money is whole cents. Why: [PRD, Pricing](../product/prd.md#pricing).
+Stripe money is whole USD cents. Wallet amounts are hundredths of a credit; one credit has a $1 face value. Why: [PRD, Pricing](../product/prd.md#pricing).
 
 ## Arithmetic of a bill
 
 ### Each builder adds one monthly seat and one share of infrastructure credit
 
-Each paid builder costs $25 a month and adds $5 to the workspace's
-shared infrastructure credit. Billing members and reviewers are free.
-Three builders cost $75 a month and share $15 in credit.
+Each paid builder costs $25 a month and grants 37.5 shared credits.
+Paid subscriptions, prorations and top-ups grant 1.5 credits per dollar;
+a $10 top-up grants 15 credits. Billing members and reviewers are free.
+Three builders cost $75 a month and share 112.5 credits. Existing balances
+retain their units and value; no migration multiplies them. Trial grants are unchanged.
 
 ```quint
 pure val subscriptionCents = 2500
-pure val infrastructureCredit = 500
+pure val infrastructureCredit = 3750
+pure def creditGrant(cents: int): int = if (cents <= 0) 0 else cents * 3 / 2
+pure def refundableCash(remaining: int, granted: int, paid: int): int =
+  if (remaining <= 0 or granted <= 0 or paid <= 0) 0 else atMost(paid, remaining * paid / granted)
+pure def reversedGrant(granted: int, paid: int, reversed: int): int =
+  if (granted <= 0 or paid <= 0 or reversed <= 0) 0
+  else if (reversed >= paid) granted
+  else (granted / paid) * reversed + ((granted - (granted / paid) * paid) * reversed + paid - 1) / paid
+pure def lawCreditBonusCannotBeCashedOut(cents: int): bool =
+  cents > 0 implies creditGrant(cents) >= cents and refundableCash(creditGrant(cents), creditGrant(cents), cents) == cents
+pure def lawReversalIsProportional(granted: int, paid: int, reversed: int): bool =
+  (granted >= 0 and paid > 0 and reversed >= 0 and reversed <= paid) implies
+    reversedGrant(granted, paid, reversed) <= granted and
+    reversedGrant(granted, paid, reversed) * paid >= granted * reversed
 pure def planUnits(builders: int): int = if (builders > 0) builders else 0
 
 pure def lawEveryBuilderAddsOneSeat(builders: int): bool =
   if (builders > 0) planUnits(builders) == builders else planUnits(builders) == 0
 ```
 
-### Usage costs what the provider charged plus 20%, rounded down to the cent
+### Usage charges infrastructure at 1.8 times cost and metered inference at 2.5 times cost
 
-Variable-price usage covers builds, previews and production. Slop includes
-app generation in the subscription. A provider reading for a model call
-(`MeteredInference`) and a call on the user's key or subscription
-(`OwnInference`) both cost the customer zero through Slop. Neither earns
-markup. A $20.00 Postgres line shows $20.00 and $4.00. Machines have a separate
-hourly quote that already includes this markup.
+Infrastructure debits 1.8 credits per dollar of provider cost. With 1.5 credits
+per paid dollar this retains the prior 20% equivalent markup on cash cost.
+Surplus generation (`MeteredInference`) debits its actual `buyer_cost_micro`
+with 150% markup, or cost times 5/2. The usage receiver accumulates fractional
+amounts before debiting hundredths of a credit. User-key or subscription
+inference (`OwnInference`) is free. GitHub Actions billed by GitHub incurs
+no Slop debit; internal runners on every OS use the infrastructure rate.
+A $20.00 infrastructure line debits 36 credits. Machines have a separate
+hourly quote that already includes this multiplier.
 
 ```quint
 type Meter = Building | Production | MeteredInference | OwnInference
-pure val markupPercent = 20
+pure val markupPercent = 80
+pure val inferenceMarkupPercent = 150
+pure def meterMarkupPercent(meter: Meter): int = if (meter == MeteredInference) inferenceMarkupPercent else markupPercent
 pure val costValues = Set(0, 3, 100, 480, 2000)
 
 pure def modelCall(meter: Meter): bool = meter == MeteredInference or meter == OwnInference
 pure def markup(cost: int, meter: Meter): int =
-  if (modelCall(meter) or cost <= 0) 0 else cost * markupPercent / 100
+  if (meter == OwnInference or cost <= 0) 0 else cost * meterMarkupPercent(meter) / 100
 pure def price(cost: int, meter: Meter): int =
-  if (modelCall(meter) or cost <= 0) 0 else cost + markup(cost, meter)
+  if (meter == OwnInference or cost <= 0) 0 else cost + markup(cost, meter)
 
 pure def lawPriceIsCostPlusTwentyPercent(cost: int, meter: Meter): bool =
   val paid = price(cost, meter)
-  if (modelCall(meter) or cost <= 0) paid == 0 and markup(cost, meter) == 0
+  if (meter == OwnInference or cost <= 0) paid == 0 and markup(cost, meter) == 0
   else
     (paid == cost + markup(cost, meter) and paid >= cost and
-     paid * 100 <= cost * (100 + markupPercent) and paid * 100 > cost * (100 + markupPercent) - 100)
+     paid * 100 <= cost * (100 + meterMarkupPercent(meter)) and paid * 100 > cost * (100 + meterMarkupPercent(meter)) - 100)
 ```
 
 ### A machine's hourly quote rounds up once and splitting a reading never changes the bill
 
 [Boat sandbox rates](https://docs.boat.dev/pricing) are $0.018, $0.036 and
-$0.072 per hour for small, default and large machines. Apply 20% to the
-exact hourly amount, then round up to the nearest whole cent. The resulting
-hourly quotes are $0.03, $0.05 and $0.09. This tariff covers sandbox time.
+$0.072 per hour for small, default and large machines. Multiply the
+exact hourly amount by 1.80, then round up to the nearest whole cent. The resulting
+hourly quotes are 0.04, 0.07 and 0.13 credits. This tariff covers sandbox time.
 CI runners, snapshots and extra starts have different provider prices.
 
-The container fleet requests the default size. Its $0.05 hourly quote
-includes $0.036 of provider cost, $0.0072 of markup and $0.0068 of rounding.
-Each project carries eligible seconds at this rate across readings, machines and days.
-Debit a cent for each completed 720 seconds. No minimum applies per report.
+The container fleet requests the default size. Its 0.07 credit hourly quote
+is $0.036 of provider cost times 1.80, or 0.0648 credits, rounded up once.
+Each project carries a numerator in 1/3600 of a hundredth of a credit
+across readings, machines and days. Add seven units per eligible second
+and debit each completed 3600 units. Legacy carry in seconds at the old
+0.05 credit hourly rate migrates by multiplying by five, preserving the
+accrued value without repricing past seconds. No minimum applies per report.
 Discard the last fraction when the project ends. A rejected reading adds
 no seconds. A retry never adds seconds twice.
 
@@ -72,17 +95,19 @@ pure val defaultHourlyMillicents = 3600
 pure val largeHourlyMillicents = 7200
 pure val hourSeconds = 3600
 pure val providerMillicentsValues = Set(0, 1800, 3600, 7200, 20000)
-pure val carryValues = Set(0, 719)
+pure val carryValues = Set(0, 3595, 3599)
 pure val secondsValues = Set(1, 720, 3600)
 pure val laterValues = Set(0, 1, 719, 3600)
 
 pure def machineHourlyCents(providerMillicents: int): int =
   if (providerMillicents <= 0) 0 else (providerMillicents * (100 + markupPercent) + 99999) / 100000
-pure val secondsPerCent = hourSeconds / machineHourlyCents(defaultHourlyMillicents)
+pure val secondsPerCent = hourSeconds
+pure def migrateMachineCarry(seconds: int): int = seconds * 5
 pure def machineDue(carry: int, seconds: int): int =
-  if (carry + seconds <= 0) 0 else (carry + seconds) / secondsPerCent
+  if (carry + seconds * machineHourlyCents(defaultHourlyMillicents) <= 0) 0
+  else (carry + seconds * machineHourlyCents(defaultHourlyMillicents)) / secondsPerCent
 pure def machineCarry(carry: int, seconds: int): int =
-  carry + seconds - machineDue(carry, seconds) * secondsPerCent
+  carry + seconds * machineHourlyCents(defaultHourlyMillicents) - machineDue(carry, seconds) * secondsPerCent
 
 pure def lawHourlyQuoteIsTheSmallestWholeCent(providerMillicents: int): bool =
   val quoted = machineHourlyCents(providerMillicents) * 100000
@@ -91,18 +116,55 @@ pure def lawHourlyQuoteIsTheSmallestWholeCent(providerMillicents: int): bool =
 pure def lawMachineReadingsAreAdditive(carry: int, seconds: int, later: int): bool =
   val rest = machineCarry(carry, seconds)
   (carry >= 0 and carry < secondsPerCent and seconds >= 0 and later >= 0) implies and {
-    secondsPerCent * machineHourlyCents(defaultHourlyMillicents) == hourSeconds,
+    secondsPerCent == hourSeconds,
     0 <= rest, rest < secondsPerCent,
     machineDue(carry, seconds) + machineDue(rest, later) == machineDue(carry, seconds + later),
     machineCarry(rest, later) == machineCarry(carry, seconds + later),
   }
 ```
 
+### Runtime and model charges keep fractions across receipts
+
+A credit is 180,000,000 ticks, so all quoted rates are exact integers.
+An Apple runner costs $0.08 per minute and a Windows runner $0.008.
+Linux and Android use the default sandbox quote. A model unit is one
+microdollar of actual Surplus buyer cost. Carry the remainder after each
+whole hundredth of a credit and each provider millicent. For signed inputs,
+round the whole amount down and keep a nonnegative remainder.
+
+```quint
+type UsageRate = SurplusCost | BoatRuntime | AppleRuntime | WindowsRuntime
+type UsageLine = { due: int, providerMilli: int, creditCarry: int, costCarry: int }
+pure val ticksPerHundredth = 1800000
+pure val ticksPerMillicent = 1800
+pure def providerTicks(rate: UsageRate): int =
+  if (rate == SurplusCost) 180 else if (rate == AppleRuntime) 240000
+  else if (rate == WindowsRuntime) 24000 else ticksPerMillicent * defaultHourlyMillicents / hourSeconds
+pure def retailTicks(rate: UsageRate): int =
+  if (rate == BoatRuntime) machineHourlyCents(defaultHourlyMillicents) * ticksPerHundredth / hourSeconds
+  else providerTicks(rate) * (100 + (if (rate == SurplusCost) inferenceMarkupPercent else markupPercent)) / 100
+pure def usageLine(rate: UsageRate, units: int, creditCarry: int, costCarry: int): UsageLine =
+  val retail = units * retailTicks(rate) + creditCarry
+  val cost = units * providerTicks(rate) + costCarry
+  val creditLeft = ((retail % ticksPerHundredth) + ticksPerHundredth) % ticksPerHundredth
+  val costLeft = ((cost % ticksPerMillicent) + ticksPerMillicent) % ticksPerMillicent
+  { due: (retail - creditLeft) / ticksPerHundredth, providerMilli: (cost - costLeft) / ticksPerMillicent,
+    creditCarry: creditLeft, costCarry: costLeft }
+pure def lawSettlementConservesFractions(rate: UsageRate, units: int, creditCarry: int, costCarry: int): bool =
+  val reading = usageLine(rate, units, creditCarry, costCarry)
+  and {
+    reading.due * ticksPerHundredth + reading.creditCarry == units * retailTicks(rate) + creditCarry,
+    reading.providerMilli * ticksPerMillicent + reading.costCarry == units * providerTicks(rate) + costCarry,
+    0 <= reading.creditCarry, reading.creditCarry < ticksPerHundredth,
+    0 <= reading.costCarry, reading.costCarry < ticksPerMillicent,
+  }
+```
+
 ### Device sessions pay by the second without rounding each reading
 
-Browser testing uses the small machine at $0.03 per hour, with a provider
-cost of $0.018. Other device tests cost $0.12 per minute, including the
-markup on $0.10. Each project carries browser seconds and other device
+Browser testing uses the small machine at 0.04 credits per hour, with a provider
+cost of $0.018. Other device tests on iOS, Android, macOS, Windows and Linux cost
+0.18 credits per minute, including the multiplier on $0.10. Each project carries browser seconds and other device
 seconds separately across sessions. Count the new whole cents and the new
 whole thousandths of a cent of provider cost since the last reading.
 One complete hour or minute leaves no fraction of either.
@@ -144,13 +206,12 @@ accrued, with the fraction of a cent it carried in from the day before,
 rounded down to whole cents, and the fraction left is carried into its next
 day. When the resource ends, the fraction left is never charged. So the
 lines of a meter add up to what it accrued, rounded down to the cent, and a
-line's markup is 20% of its own provider price, rounded down. Until the day
+line's markup follows its meter's rate on its own provider price, rounded down. Until the day
 closes, Billing shows the month's running total from what has accrued so
 far, to the cent.
 
-A default machine running all day costs $1.20 at the quoted rate. Over
-30 days its provider cost is $25.92 and the customer pays $36.00 before
-credits. It never passes through the variable-price calculation a second time.
+A default machine running all day costs 1.68 credits at the quoted rate. Over
+30 days its provider cost is $25.92 and the wallet pays 50.40 credits. It never passes through the variable-price calculation a second time.
 
 ```quint
 pure val accruedValues = Set(0, 999, 86400, 86800, 2592000)
@@ -175,7 +236,7 @@ pure def lawAMetersLinesAddUpToWhatItAccrued(carriedIn: int, accrued: int, nextD
 
 A line is one meter's day and what was taken for it. A charge cut short by
 an emptying wallet pays the provider's price first, so the markup is what is
-given up, and a line's markup is never more than 20% of its provider's price.
+given up, and a line's markup never exceeds its meter's rate.
 
 ```quint
 type Line = { provider: int, markup: int }
@@ -191,7 +252,7 @@ pure def lawALineIsTheProvidersPriceThenTheMarkup(cost: int, meter: Meter, held:
   val shown = billLine(cost, meter, held)
   0 <= shown.provider and (shown.provider > 0 implies shown.provider <= cost) and
   0 <= shown.markup and shown.markup <= markup(cost, meter) and
-  (shown.markup > 0 implies shown.provider == cost) and shown.markup * 100 <= shown.provider * markupPercent and
+  (shown.markup > 0 implies shown.provider == cost) and shown.markup * 100 <= shown.provider * meterMarkupPercent(meter) and
   (held >= 0 implies shown.provider + shown.markup == atMost(price(cost, meter), held))
 ```
 

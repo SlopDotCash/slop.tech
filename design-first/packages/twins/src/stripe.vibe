@@ -1222,6 +1222,13 @@ effect function routeCatalogAndBilling(w: StripeWorld, catalog: StripeCatalog, s
     const sub = w.find(id, "subscription")
     return sub === undefined ? try w.missing("subscription", id) : try subs.cancelSubscription(sub)
   }
+  if (route === "GET invoice_payments") {
+    const intent = metadata(input.payment).payment_intent
+    const matches = w.allOf("invoice").filter((invoice) => invoice.status === "paid" && invoice.payment_intent === intent)
+    return try reply(list(matches.map((invoice) => ({
+      invoice: invoice.id, amount_paid: invoice.amount_paid, status: "paid", payment: { type: "payment_intent", payment_intent: intent },
+    })), "/v1/invoice_payments"))
+  }
   if (route === "GET invoices") {
     const custFilter = text(input.customer)
     const subFilter = text(input.subscription)
@@ -1337,7 +1344,12 @@ effect function routeStripeV1(w: StripeWorld, catalog: StripeCatalog, subs: Stri
     return try w.idempotent(request, raw, () => payments.confirmed(intent, input, declineOnCue, base))
   }
   if (route === "POST refunds") return try w.idempotent(request, raw, () => payments.refund(input))
-  if (route === "GET disputes") return try reply(list(w.allOf("dispute"), "/v1/disputes"))
+  if (route === "GET charges/:id") {
+    const charge = w.find(id, "charge")
+    return charge === undefined ? try w.missing("charge", id) : try reply(charge)
+  }
+  if (route === "GET disputes") return try reply(list(w.allOf("dispute").filter((item) =>
+    input.payment_intent === undefined || input.payment_intent === item.payment_intent), "/v1/disputes"))
   if (route === "GET disputes/:id") {
     const dispute = w.find(id, "dispute")
     return dispute === undefined ? try w.missing("dispute", id) : try reply(dispute)

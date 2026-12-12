@@ -50,7 +50,7 @@
       <button type="button" class="plain name" data-act="open-project" data-id="${p.id}"><strong class="clip">${esc(p.name)}</strong></button>
       ${p.client && !s.org.name.startsWith(p.client) ? `<span class="small quiet clip">${esc(p.client)}</span>` : ""}
       <span class="row small${tone === "wait" ? " tone-warn" : tone === "fail" ? " tone-fail" : ""}">${ui.dot(tone, words)}<span class="clip">${esc(words)}</span></span>
-      <span class="small foot">${prod ? `<a class="clip mono" href="https://${esc(prod.url)}" target="_blank" rel="noopener">${esc(prod.url)}</a>` : ""}${VC.may("usage") ? `<span class="quiet nowrap"><span class="money">${ui.usd(p.spentCents)}</span> this month</span>` : ""}</span>
+      <span class="small foot">${prod ? `<a class="clip mono" href="https://${esc(prod.url)}" target="_blank" rel="noopener">${esc(prod.url)}</a>` : ""}${VC.may("usage") ? `<span class="quiet nowrap"><span class="money">${ui.credits(p.spentCents)}</span> this month</span>` : ""}</span>
     </article>`;
   };
 

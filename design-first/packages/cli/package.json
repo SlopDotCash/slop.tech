@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@repo/native": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

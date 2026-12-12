@@ -1,4 +1,5 @@
 import { defineLazyCommand, type RegisteredCommand } from "../runner.ts";
+import { githubActionsCommand } from "./github-actions.ts";
 import { nativeCommand } from "./native.ts";
 import { callsCommand } from "./calls.ts";
 import { cellsCommand } from "./cells.ts";
@@ -80,5 +81,5 @@ const deviceCommand = defineLazyCommand({
 });
 
 export const commands: readonly RegisteredCommand[] = [
-  deployCommand, nativeCommand, statusCommand, deviceCommand, twinCommand, seedCommand, cellsCommand, staffCommand, citationsCommand, ledgerCommand, callsCommand, gatewayCommand,
+  deployCommand, githubActionsCommand, nativeCommand, statusCommand, deviceCommand, twinCommand, seedCommand, cellsCommand, staffCommand, citationsCommand, ledgerCommand, callsCommand, gatewayCommand,
 ];

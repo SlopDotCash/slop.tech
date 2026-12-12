@@ -16,13 +16,13 @@ export const nativeTransport = (options: HttpOptions) => Layer.succeed(NativeTra
   fetch: options.fetch ?? defaultFetch,
 })
 
-export effect function delivery(input: NativeRequest) {
+export effect function delivery(input: NativeRequest, idem = ids.make("IdemKey")) {
   const server = try NativeTransport
   const unavailable = () => new DeliveryFailed({ reason: "No response from the signing host. Check its status before trying again." })
   const response = try Effect.tryPromise({
     try: () => server.fetch(server.url, {
       method: "POST", credentials: "include", redirect: "error",
-      headers: { "content-type": "application/json", "idempotency-key": ids.make("IdemKey"), "x-csrf-token": readCsrfCookie() ?? "" },
+      headers: { "content-type": "application/json", "idempotency-key": idem, "x-csrf-token": readCsrfCookie() ?? "" },
       body: JSON.stringify(input),
     }),
     catch: unavailable,

@@ -45,7 +45,9 @@ pure def active(p: Pool): bool = p.quiet < C::idleLimit
 
 Starting a task makes the project active from that second, and the task's
 container is the spare, when one waits, or a new one. A container is held
-by one task at a time. No task starts while the project is stopped.
+by one task at a time. Concurrent deliveries for a held container share
+one reservation and one provider request key. The same is true of a spare
+at a particular generation. No task starts while the project is stopped.
 
 ```quint
 pure val containerValues = Set("ctr_a", "ctr_b")

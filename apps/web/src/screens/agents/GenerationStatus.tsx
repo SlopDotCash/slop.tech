@@ -22,8 +22,8 @@ export function GenerationStatus({ where, compact }: { readonly where: Where; re
   const messages = {
     checking: "Checking generation access…",
     unavailable: "Could not verify generation access.",
-    trial: "Surplus generation is included in your trial.",
-    included: "Your paid seat includes Surplus generation.",
+    trial: "Surplus generation uses your trial credits.",
+    included: "Surplus generation uses your shared credits.",
     approvalRequired: owner ? "Review and approve your builder seat in Billing." : "Ask an Owner or Billing member to approve your builder seat.",
     subscriptionRequired: "A Builder subscription is required to generate apps.",
     paused: "Generation is paused for this workspace.",
@@ -32,7 +32,7 @@ export function GenerationStatus({ where, compact }: { readonly where: Where; re
   const review = !covered && status !== "checking"
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" role="status">
-      <span>{messages[status]}{!compact && covered ? " There’s no charge per model call." : ""}</span>
+      <span>{messages[status]}{!compact && covered ? " Choose Normal or High in Chat to see the current rates." : ""}</span>
       {review && owner && status !== "unavailable" ? <Link to={to.orgPlace(org, "billing")}>Open billing</Link> : null}
       {review ? <Button size="sm" variant="outline" onClick={() => setRetry((n) => n + 1)}>Check again</Button> : null}
     </div>

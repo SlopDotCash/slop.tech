@@ -1,6 +1,8 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"
 import { Alert, Button, cn, Input, Label, Textarea } from "@repo/ui"
 import { useRef, useState } from "react"
+import type { SurplusTier } from "@vc/kit"
+import { ModelPicker } from "../../ModelPicker.tsx"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -128,18 +130,19 @@ interface FirstProjectProps {
   readonly runtime: AppRuntime
   readonly org: OrgLink
   readonly initialPrompt: string
+  readonly initialTier: SurplusTier
   readonly initialAttachments: ReadonlyArray<PromptAttachment>
   readonly initialError: string | undefined
   readonly autoStarting: boolean
   readonly onSwitchToAgent: () => void
 }
 
-function FirstProject({ runtime, person, org, initialPrompt, initialAttachments, initialError, autoStarting, onSwitchToAgent }: FirstProjectProps) {
+function FirstProject({ runtime, person, org, initialPrompt, initialTier, initialAttachments, initialError, autoStarting, onSwitchToAgent }: FirstProjectProps) {
   const [starting, setStarting] = useState(false)
   const {
-    prompt, attachments, error, setError, busy, dragging, setDragging, fieldRef,
-    fileInputRef, updatePrompt, removeAttachment, handleFileChange, handleDrop, handlePaste,
-  } = useProjectDraft(runtime, { prompt: initialPrompt, attachments: initialAttachments }, starting || autoStarting)
+    prompt, tier = "Normal", attachments, error, setError, busy, dragging, setDragging, fieldRef,
+    fileInputRef, updatePrompt, updateTier, removeAttachment, handleFileChange, handleDrop, handlePaste,
+  } = useProjectDraft(runtime, { person, prompt: initialPrompt, tier: initialTier, attachments: initialAttachments }, starting || autoStarting)
   const displayError = error ?? initialError
 
   const start = async () => {
@@ -152,11 +155,12 @@ function FirstProject({ runtime, person, org, initialPrompt, initialAttachments,
     }
     setStarting(true)
     setError(undefined)
-    saveHomeDraft({ prompt: text, attachments })
+    saveHomeDraft({ person, prompt: text, tier, attachments })
     const outcome = await createProjectAndThread(runtime, {
       person,
       org: org.id,
       source: "prompt",
+      tier,
       prompt: text,
       attachments,
     })
@@ -167,12 +171,13 @@ function FirstProject({ runtime, person, org, initialPrompt, initialAttachments,
     }
     if (outcome.threadStarted) {
       clearSubmittedDraft({ prompt: text, attachments })
-      navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, attachments } } })
+      navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, tier, attachments } } })
       return
     }
     navigate(to.chat(org.id, outcome.id), {
       replace: true,
       kept: {
+        tier,
         prompt: text,
         attachments,
         ...(outcome.threadError ? { threadError: outcome.threadError } : {}),
@@ -242,8 +247,9 @@ function FirstProject({ runtime, person, org, initialPrompt, initialAttachments,
           className="min-h-28 resize-none border-0 bg-transparent px-1 py-1 text-base focus-visible:ring-0"
         />
         <AttachmentChips attachments={attachments} onRemove={removeAttachment} className="px-1 pt-0.5" />
-        <div className="flex items-center justify-between gap-2 pt-1">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <ModelPicker runtime={runtime} tier={tier} disabled={busy} onChange={updateTier} />
             <Button
               type="button"
               variant="ghost"
@@ -296,9 +302,11 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
   const [showAgent, setShowAgent] = useState(false)
   const [justCreated, setJustCreated] = useState(false)
   const stored = loadHomeDraft()
+  const [tier, setTier] = useState<SurplusTier>(kept.tier ?? stored.tier ?? "Normal")
   const promptText = kept.prompt ?? (stored.prompt || undefined)
   const attachments = kept.attachments && kept.attachments.length > 0 ? kept.attachments : stored.attachments
   const effectiveKept: Kept = {
+    tier,
     ...(promptText === undefined ? {} : { prompt: promptText }),
     ...(attachments.length > 0 ? { attachments } : {}),
   }
@@ -314,6 +322,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
       person: viewer.id,
       org: org.id,
       source: "prompt",
+      tier,
       prompt: text,
       attachments,
     })
@@ -324,7 +333,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
     }
     if (outcome.threadStarted) {
       clearSubmittedDraft({ prompt: text, attachments })
-      navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, attachments } } })
+      navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, tier, attachments } } })
       return
     }
     navigate(to.chat(org.id, outcome.id), {
@@ -355,6 +364,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
         <Said text={promptText} attachments={attachments} />
         {error ? <Alert variant="destructive">{error}</Alert> : null}
         <div className="flex flex-wrap gap-3">
+          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={setTier} side="bottom" />
           <Button disabled={starting} loading={starting} onClick={() => void launchFromPrompt(homeOrg)}>Start in browser</Button>
           <Button variant="ghost" disabled={starting} onClick={() => setShowAgent(true)}>Connect your agent</Button>
         </div>
@@ -369,6 +379,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
         person={viewer.id}
         org={homeOrg}
         initialPrompt={promptText ?? ""}
+        initialTier={tier}
         initialAttachments={attachments}
         initialError={error}
         autoStarting={starting}
@@ -387,6 +398,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
       {canStartInBrowser ? (
         <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
           <span className="text-sm text-muted-foreground">Or begin right in {homeOrg.name} with your prompt{attachments.length > 0 ? " and files" : ""}.</span>
+          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={setTier} />
           <Button variant="outline" size="sm" disabled={starting} loading={starting} onClick={() => void launchFromPrompt(homeOrg)}>
             Start in browser
           </Button>

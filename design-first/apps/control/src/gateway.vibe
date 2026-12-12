@@ -1,6 +1,6 @@
 // spec/models/index.md, "Story: Record every model call"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
 import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId, Tally } from "@vc/kit"
-import { Clock, ProviderInputs, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart } from "@vc/kit"
+import { generationQuote, Clock, ProviderInputs, creditsFor, settledCost, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart } from "@vc/kit"
 import type { Call, CallPlace, Size } from "@vc/models"
 import { CallRecords, makeCallRecords, mayReadRecord, modelOf, modelsMachine, parts, sizeNamed, whole } from "@vc/models"
 import { buildsKey, buildsMachine, goalOf } from "@vc/builds"
@@ -20,6 +20,10 @@ interface Proxied {
   readonly call: string
   readonly trace: string
   readonly whose: string
+  readonly wallet: ReturnType<typeof creditsFor>
+  readonly operation: string
+  readonly base: string
+  readonly key: string
 }
 
 interface Answering extends Proxied {
@@ -38,14 +42,14 @@ function bodyOf(raw: unknown): Readonly<Record<string, unknown>> | undefined {
   return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw as Readonly<Record<string, unknown>> : undefined
 }
 
-function proxiedFor(evidence: RunEvidence, call: string, trace: string, whose: string): Proxied {
+function proxiedFor(evidence: RunEvidence, call: string, trace: string, whose: string, wallet: ReturnType<typeof creditsFor>, operation: string, base: string, key: string): Proxied {
   const cell: CellRef = { kind: "project", org: evidence.org, project: evidence.project }
   return {
     evidence,
     cell,
     call,
     trace,
-    whose,
+    whose, wallet, operation, base, key,
     proxy: platformActing(cell, "models", call as InstanceKey, evidence.org),
   }
 }
@@ -67,7 +71,9 @@ effect function command(proxied: Proxied, tool: string, input: Record<string, un
 }
 
 effect function settle(proxied: Proxied, ending: Ending, tally: Tally) {
-  const settled = try command(proxied, "models_settle", { ending, response: replyOf(tally), ...tally.usage }, try (try Clock).now)
+  const cost = tally.usage.buyerCostMicro ?? (try settledCost(proxied.base, proxied.key, tally.requestId ?? tally.id))
+  try Effect.orDie(proxied.wallet.settle({ person: proxied.whose, operation: proxied.operation, buyerMicro: cost ?? -1, request: tally.requestId ?? tally.id, final: true }))
+  const settled = try command(proxied, "models_settle", { ending, response: replyOf({ ...tally, usage: { ...tally.usage, buyerCostMicro: cost } }), ...tally.usage }, try (try Clock).now)
   if (settled === undefined) try (Effect.logWarning("the proxy could not settle a call") |> Effect.annotateLogs(%, { call: proxied.call, ending }))
 }
 
@@ -116,7 +122,7 @@ export effect function proxyCompletion(request: Request) {
   const body = bodyOf(request.json catch () => undefined)
   if (body === undefined) return gatewayError(400, "invalid_request", "The body is a chat completion request.")
   const size = sizeNamed(body.model)
-  if (size === undefined) return gatewayError(400, "size_required", "Name a size as the model: Tiny, Small, Medium or Large.")
+  if (size === undefined) return gatewayError(400, "size_required", "Name a size as the model: Normal or High.")
   const asked = request.headers["x-slop-call"]
   const named = request.headers["x-slop-trace"] ?? evidence.lease
   const call = asked === undefined ? ids.make("Call") : ids.parse("Call", asked)
@@ -125,11 +131,28 @@ export effect function proxyCompletion(request: Request) {
   const inputs = try Effect.serviceOption(ProviderInputs)
   const key = Option.isNone(inputs) ? "" : inputs.value.secrets.GATEWAY_BUILD_KEY ?? ""
   if (Option.isNone(inputs) || key === "" || inputs.value.endpoints.r2 === "") return gatewayError(503, "gateway_unconfigured", "The gateway is not configured.")
-  const proxied = proxiedFor(evidence, call, trace, try whoseFor(evidence))
-  const sent = gatewayBody(modelOf(size), body)
+  const whose = try whoseFor(evidence)
+  if (ids.parse("PersonId", whose) === undefined) return gatewayError(403, "unbound_operation", "This helper has no active paid build.")
+  const source = { kind: "project", org: evidence.org, project: evidence.project } as const
+  const wallet = creditsFor((try Cells).command, source, whose)
+  const base = gatewayBase(inputs.value.endpoints)
+  const proxied = proxiedFor(evidence, call, trace, whose, wallet, call, base, key)
+  const previous = try current(proxied)
+  if (previous.phase !== "Unopened" &&
+      (previous.phase === "Open" || previous.phase === "Answered" || previous.phase === "Forgotten" ||
+       previous.size !== size || previous.whose !== whose || previous.trace !== trace)) return try refusal(proxied, size)
+  const operation = attemptOf(call, previous.attempts + 1)
+  const quote = generationQuote(base, key, modelOf(size), { ...body, max_tokens: Math.min(typeof body.max_tokens === "number" ? body.max_tokens : 32000, 32000) }) catch () => undefined
+  if (quote === undefined) return gatewayError(503, "pricing_unavailable", "The provider price could not be verified.")
+  const reserved = wallet.authorize({ person: whose, operation, kind: "SurplusBuild", reserveUnits: quote.reserved }) catch () => undefined
+  if (!reserved?.granted) return gatewayError(402, "credits_required", "Credits are exhausted, reserved or awaiting a provider receipt.")
+  const sent = gatewayBody(modelOf(size), { ...body, max_tokens: Math.min(typeof body.max_tokens === "number" ? body.max_tokens : 32000, 32000) }, quote.minimumDiscount)
   const opened = try command(proxied, "models_open", { size, whose: proxied.whose, trace, request: sent }, try (try Clock).now)
-  if (opened === undefined) return try refusal(proxied, size)
-  const answering: Answering = { ...proxied, tally: try Ref.make(tallyStart), settled: try Ref.make(false) }
+  if (opened === undefined) {
+    try Effect.orDie(wallet.settle({ person: whose, operation, buyerMicro: 0, request: "", final: true }))
+    return try refusal(proxied, size)
+  }
+  const answering: Answering = { ...proxied, operation, tally: try Ref.make(tallyStart), settled: try Ref.make(false) }
   try Effect.addFinalizer((exit) => effect {
     if (try Ref.get(answering.settled)) return
     const ended = tallyEnd(try Ref.get(answering.tally))
@@ -152,14 +175,15 @@ effect function forwarded(answering: Answering, asked: HttpClientRequest.HttpCli
     try settleNow(answering, "Failed", tallyStart)
     return gatewayError(502, "gateway_unreachable", "The gateway could not be reached.")
   }
+  try Ref.update(answering.tally, (tally) => ({ ...tally, requestId: upstream.headers["x-request-id"] }))
   if (upstream.status >= 300) {
     const text = upstream.text catch () => ""
-    try settleNow(answering, "Failed", tallyEnd(tallyFeed(tallyStart, text)))
+    try settleNow(answering, "Failed", tallyEnd(tallyFeed(try Ref.get(answering.tally), text)))
     return HttpServerResponse.text(text, { status: upstream.status, contentType: upstream.headers["content-type"] ?? "application/json", headers })
   }
   if (!streamed) {
     const text = upstream.text catch () => undefined
-    const whole = tallyEnd(tallyFeed(tallyStart, text ?? ""))
+    const whole = tallyEnd(tallyFeed(try Ref.get(answering.tally), text ?? ""))
     try settleNow(answering, text === undefined || whole.failed ? "Failed" : "Answered", whole)
     if (text === undefined) return gatewayError(502, "gateway_unreachable", "The gateway stopped answering.")
     return whole.failed ? json({ error: whole.error }, 502, headers) : json(replyOf(whole), 200, headers)

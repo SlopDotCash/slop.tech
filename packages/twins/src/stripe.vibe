@@ -1426,7 +1426,8 @@ effect function routeStripeV1(w: StripeWorld, catalog: StripeCatalog, subs: Stri
     if (limit < 1 || limit > 100 || upper < lower) return try w.invalid("Invalid Checkout Session list range")
     const sessions = w.allOf("checkout.session").filter((session) => {
       const at = integer(session.created)
-      return at !== undefined && at >= lower && at <= upper && (!input.subscription || session.subscription === input.subscription)
+      return at !== undefined && at >= lower && at <= upper && (!input.subscription || session.subscription === input.subscription) &&
+        (!input.payment_intent || session.payment_intent === input.payment_intent)
     })
     const offset = input.starting_after ? sessions.findIndex((session) => session.id === input.starting_after) + 1 : 0
     if (input.starting_after && !offset) return try w.invalid("Unknown Checkout Session cursor")

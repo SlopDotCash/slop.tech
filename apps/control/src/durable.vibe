@@ -13,7 +13,7 @@ import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, C
 import { type ActiveBuilds, CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
 import { activeBuilds } from "./active-builds.vibe"
 import { attachmentReader, stageAttachments } from "./attachments.vibe"
-import { loadSigningIdentity, nativeBuilds, publicDownload } from "./native.vibe"
+import { loadSigningIdentity, nativeAuthority, nativeBuilds, publicDownload } from "./native.vibe"
 import { Cells, firstFrame, sure } from "./cells.vibe"
 import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
 import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
@@ -22,12 +22,13 @@ import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, wat
 import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, persistentListsStore, organizationListHosts, projectAfterPump, projectListHosts, withProjectTimer, type ListsStore } from "./lists.vibe"
-import { boatPlans, generationAdmission, policiesFor, projectAdmission } from "./policies.vibe"
+import { boatPlans, generationAdmission, policiesFor, projectAdmission, usageAdmission, usageSink } from "./policies.vibe"
 import { membershipCeiling } from "./organization.auth.vibe"
 import { serverRegistrar } from "./registration.vibe"
 import { SmokeTarget, customerDomains, tenantPublication } from "./revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts } from "./revision.policy.vibe"
-import { isMergeQueue, MergeQueue, mirrorForChecks } from "./source.vibe"
+import { githubActions } from "./github-actions.vibe"
+import { actionsAccess, isMergeQueue, MergeQueue, mirrorForChecks } from "./source.vibe"
 import { makeLeasedRevisionWork } from "./revision-work.vibe"
 import { dispatchQueue, dispatchScheduled, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
@@ -118,6 +119,8 @@ const controlSecretNames: ReadonlyArray<string> = [
   "DEVICES_URL",
   "RUNNERS_API_TOKEN",
   "BUILDS_VAULT_KEY",
+  "GITHUB_APP_CLIENT_ID",
+  "GITHUB_APP_CLIENT_SECRET",
   "GITHUB_CLIENT_ID",
   "GITHUB_CLIENT_SECRET",
   "GOOGLE_CLIENT_ID",
@@ -152,18 +155,20 @@ effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
     if (Option.isSome(secret)) secrets[name] = secret.value
   }
   const surplus = secrets.LLM_API_KEY?.trim()
+  const overrides = Option.getOrUndefined(configured)
+  const supplied = overrides ? try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(overrides)) : undefined
   const endpoints: Endpoints = {
     ...unwired,
     runners: secrets.RUNNERS_URL?.trim() ?? "",
     devices: secrets.DEVICES_URL?.trim() ?? "",
     artifacts: secrets.ARTIFACTS_TOKEN?.trim() && secrets.ARTIFACTS_NAMESPACE?.trim() && secrets.CF_ACCOUNT_ID?.trim()
       ? "https://api.cloudflare.com" : unwired.artifacts,
-    boat: secrets.BOAT_API_KEY?.trim() ? "https://boat.dev/api/v1" : unwired.boat,
     cloudflare: (secrets.WFP_RUNTIME_TOKEN?.trim() || secrets.CLOUDFLARE_API_TOKEN?.trim())
       ? "https://api.cloudflare.com" : unwired.cloudflare,
     stripe: secrets.STRIPE_SECRET_KEY?.trim() ? "https://api.stripe.com" : unwired.stripe,
     email: secrets.CF_EMAIL_TOKEN?.trim() ? "https://api.cloudflare.com" : unwired.email,
-    ...(Option.isNone(configured) ? {} : (try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(configured.value)))),
+    ...supplied,
+    boat: supplied?.boat?.trim() || (secrets.BOAT_API_KEY?.trim() ? "https://boat.dev/api/v1" : unwired.boat),
     llm: surplus ? "https://api.surplusintelligence.ai" : unwired.llm,
   }
   const plan = try Effect.orDie(Config.option(Config.String("BOAT_PLAN")))
@@ -344,9 +349,6 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       : dispatchNamespace === "vibecloud-tenants-staging"
         ? { stage: "staging" as const, ...(Option.isSome(smoke) ? { smoke: smoke.value.target } : {}) }
         : undefined
-    const buildEndpoints = { ...endpoints, boat: endpoints.boat || "https://boat.dev/api/v1" }
-    const builds = boatKey && isD1Like(env?.DB) ? activeBuilds(env.DB, makeBoatProviderLayer({ BOAT_API_KEY: boatKey }, buildEndpoints), git) : undefined
-    const enabled = builds !== undefined && git !== undefined && isD1Like(routes) && Boolean(accountId) && Boolean(token) && Boolean(dispatchNamespace)
     const readCell: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
       if ((ref.kind !== "project" && ref.kind !== "org") || !reach.namespaces) return undefined
       const { name, stub } = try stubOf(reach.namespaces, ref)
@@ -360,12 +362,22 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
         return try Effect.promise(() => membershipCeiling(db, org, person))
       },
     }
+    const usage = usageSink((ref, command) => effect {
+      if (!reach.namespaces) return { kind: "refused" as const, why: { kind: "NoLease" as const } }
+      const { name, stub } = try stubOf(reach.namespaces, ref)
+      return try stub.command(name, command)
+    })
+    const admitUsage = usageAdmission(workCells)
+    const builds = boatKey && isD1Like(env?.DB) ? activeBuilds(env.DB, makeBoatProviderLayer({ BOAT_API_KEY: boatKey }, endpoints), git, usage, admitUsage) : undefined
+    const enabled = builds !== undefined && git !== undefined && isD1Like(routes) && Boolean(accountId) && Boolean(token) && Boolean(dispatchNamespace)
+    const inputs = { ...wired.inputs, usage, admitUsage, boatMeter: builds?.boatMeter }
+    const metered = { ...wired, inputs }
     const admit = projectAdmission(workCells)
     const coordinator = chatWithAdmission((cell, operation, person, owner, localMerge) =>
       enabled && publicationTarget && (operation === "infrastructure" || (endpoints.llm && secrets.LLM_API_KEY?.trim()))
         ? admit(cell, operation, person, owner, localMerge)
         : Effect.succeed("unavailable" as const), attachmentReader(env?.STORAGE), builds)
-    const native = nativeBuilds(env?.STORAGE, wired.inputs, workCells)
+    const native = nativeBuilds(env?.STORAGE, inputs, workCells, git && isD1Like(env?.DB) ? nativeAuthority(env?.STORAGE, inputs, workCells, git, env.DB) : undefined)
     const admitGeneration = generationAdmission(workCells)
     let active = areas.map((area) => {
       if (area.name === "swarm") return swarmWithAdmission(admitGeneration)
@@ -375,21 +387,22 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       if (area.name === "hosting") return hostingWithPublication()
       return area
     })
-    if (enabled && publicationTarget && accountId && token && dispatchNamespace) {
+    if (git && isD1Like(routes) && publicationTarget && accountId && token && dispatchNamespace) {
       const dispatch = { apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", accountId, dispatchNamespace, token }
-      const build = makeLeasedRevisionWork(
-        { apiKey: boatKey, endpoints: buildEndpoints },
+      const actions = githubActions(dispatch, env?.STORAGE, actionsAccess(inputs, workCells, git))
+      const build = builds ? makeLeasedRevisionWork(
+        { apiKey: boatKey, endpoints },
         git,
-        dispatch, { builds, admit }, env?.STORAGE, mirrorForChecks(wired.inputs, workCells),
-      )
+        dispatch, { builds, admit }, env?.STORAGE, mirrorForChecks(inputs, workCells, git),
+      ) : undefined
       const zoneId = secrets.CUSTOM_HOSTNAMES_ZONE_ID?.trim()
       const hostnameToken = secrets.CUSTOM_HOSTNAMES_TOKEN?.trim()
       const domains = publicationTarget === "production" && zoneId && hostnameToken
         ? customerDomains(routes, { apiUrl: "https://api.cloudflare.com", accountId, zoneId, token: hostnameToken, dispatchNamespace })
         : undefined
       active = active.map((area) => {
-        if (area.name === "checks") return checksForRevision(() => true)
-        if (area.name === "containers") return leasedContainers(build)
+        if (area.name === "checks") return checksForRevision(() => Boolean(build), actions)
+        if (area.name === "containers" && build) return leasedContainers(build)
         if (area.name === "hosting") return hostingWithPublication(tenantPublication(routes, publicationTarget, dispatch), domains)
         return area
       })
@@ -419,13 +432,13 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       }))
       : undefined
     return Layer.mergeAll(
-      OrgCell.make(lower(defs.org, wired, reach, lists, policies, { bindOrganization })),
-      ProjectCell.make(lower(defs.project, wired, reach, lists, policies, { storage: env?.STORAGE })),
-      ThreadCell.make(lower(defs.thread, wired, reach, lists, policies, { read: readCell })),
-      ContainerCell.make(lower(defs.container, wired, reach, lists)),
-      PersonCell.make(lower(defs.person, wired, reach, lists)),
-      CacheCell.make(lower(defs.cache, wired, reach, lists)),
-      PlatformCell.make(lower(defs.platform, wired, reach, lists) as never),
+      OrgCell.make(lower(defs.org, metered, reach, lists, policies, { bindOrganization })),
+      ProjectCell.make(lower(defs.project, metered, reach, lists, policies, { storage: env?.STORAGE })),
+      ThreadCell.make(lower(defs.thread, metered, reach, lists, policies, { read: readCell })),
+      ContainerCell.make(lower(defs.container, metered, reach, lists)),
+      PersonCell.make(lower(defs.person, metered, reach, lists)),
+      CacheCell.make(lower(defs.cache, metered, reach, lists)),
+      PlatformCell.make(lower(defs.platform, metered, reach, lists) as never),
     )
   })
 }
@@ -497,8 +510,11 @@ export function controlWorker(
         )
       }),
     }
+    const usage = usageSink(runtimeCells.command)
+    const admitUsage = usageAdmission({ ...runtimeCells, membershipCeiling: (org, person) => Effect.promise(() => membershipCeiling(db, org, person)) })
     const builds = wired.inputs.secrets.BOAT_API_KEY?.trim()
-      ? activeBuilds(db, makeBoatProviderLayer(wired.inputs.secrets, wired.inputs.endpoints)) : undefined
+      ? activeBuilds(db, makeBoatProviderLayer(wired.inputs.secrets, wired.inputs.endpoints), gitConfig, usage, admitUsage) : undefined
+    const inputs = { ...wired.inputs, usage, admitUsage, boatMeter: builds?.boatMeter }
     const authBundle = makeAuthBundle?.({ db, builds, cells: runtimeCells, clock: wired.clock, endpoints: wired.inputs.endpoints, secrets: wired.inputs.secrets })
     const cells = authBundle?.membershipCeiling === undefined ? runtimeCells : { ...runtimeCells, membershipCeiling: authBundle.membershipCeiling }
     const resolvedCredentials = authBundle?.credentials ?? credentials
@@ -511,10 +527,7 @@ export function controlWorker(
           const controller = event.input as { readonly cron: string; readonly scheduledTime: number }
           return Effect.provideService(
             Effect.provideService(
-              Effect.all([
-                dispatchScheduled(controller.cron, controller.scheduledTime),
-                builds?.drain().pipe(Effect.ignore) ?? Effect.void,
-              ], { concurrency: 2, discard: true }),
+              Effect.asVoid(dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds)),
               Cells,
               cells,
             ),
@@ -527,7 +540,7 @@ export function controlWorker(
           const dispatch = Effect.asVoid(dispatchQueue(batch.messages)).pipe(
             Effect.provideService(Cells, cells),
             Effect.provideService(ListsService, { store: listsStore }),
-            Effect.provideService(ProviderInputs, wired.inputs),
+            Effect.provideService(ProviderInputs, inputs),
           )
           return gitConfig ? Effect.provideService(dispatch, GitEdge, { config: gitConfig }) : dispatch
         }
@@ -550,7 +563,7 @@ export function controlWorker(
         { store: listsStore },
       ),
       ProviderInputs,
-      wired.inputs,
+      inputs,
     )
     if (authBundle !== undefined) {
       handler = Effect.provideService(
@@ -569,7 +582,7 @@ export function controlWorker(
     if (isMergeQueue(workerEnv?.CONTROL_QUEUE)) {
       handler = Effect.provideService(handler, MergeQueue, { queue: workerEnv.CONTROL_QUEUE })
     }
-    const fetch = Effect.flatMap(publicDownload(workerEnv?.STORAGE), (download) => download ? Effect.succeed(download) : handler)
+    const fetch = Effect.flatMap(publicDownload(workerEnv?.STORAGE, gitConfig ? nativeAuthority(workerEnv?.STORAGE, inputs, cells, gitConfig, db) : undefined), (download) => download ? Effect.succeed(download) : handler)
     return { fetch }
   }, cellLayers(areas, reach)))
 }

@@ -389,6 +389,8 @@ export async function executePushProxy(
   headers: Headers,
   bodyBytes: Uint8Array,
   deliver: (pushed: PushedEvent) => Promise<unknown>,
+  protectMain = false,
+  mayWrite?: () => Promise<boolean>,
 ): Promise<Response> {
   const limit = config.pushBodyLimit ?? defaultPushBodyLimit;
   if (bodyBytes.byteLength > limit) {
@@ -397,7 +399,8 @@ export async function executePushProxy(
   const headSlice = bodyBytes.subarray(0, Math.min(bodyBytes.byteLength, 65_536));
   const { lines, flushed } = parsePktLines(headSlice);
   const parsed = flushed ? parseCommands(lines) : undefined;
-  const refusal = refusalOf(parsed);
+  const refusal = protectMain && parsed?.commands.some(command => command.ref === "refs/heads/main")
+    ? "GitHub owns main. Push and merge on GitHub." : refusalOf(parsed);
   if (refusal !== undefined) {
     return new Response(`${refusal}\n`, { status: 400, headers: { "content-type": "text/plain" } });
   }
@@ -408,7 +411,8 @@ export async function executePushProxy(
     if (value !== null) upstreamHeaders.set(name, value);
   }
   const target = `${remote}/${route.service}`;
-  const upstream = await fetchWithoutRedirect(target, { method: "POST", headers: upstreamHeaders, body: new Uint8Array(bodyBytes) });
+  if (mayWrite && !await mayWrite()) return new Response("Source authority changed", { status: 409 });
+  const upstream = await fetchWithoutRedirect(target, { method: "POST", headers: upstreamHeaders, body: new Uint8Array(bodyBytes), signal: AbortSignal.timeout(30_000) });
   if (upstream.status === 401 || upstream.status === 403 || upstream.status === 404) forgetRepo(config, repo);
   if (!upstream.ok) return upstream;
   const reportBytes = new Uint8Array(await upstream.arrayBuffer());
@@ -463,4 +467,34 @@ export function cloneWebResponse(response: Response): Response {
     headers[key] = value;
   });
   return new Response(response.body, { status: response.status, headers });
+}
+
+const GatewayGrant = Schema.Struct({
+  org: Schema.String, project: Schema.String, epoch: Schema.String, tenure: Schema.String,
+  authorization: Schema.String, cookie: Schema.String, expires: Schema.Number,
+});
+
+export type GatewayGrant = typeof GatewayGrant.Type;
+
+async function gatewayKey(secret: string) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("slop-git-gateway-v1:" + secret));
+  return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+export async function sealGatewayGrant(config: GitEdgeConfig, grant: GatewayGrant) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await gatewayKey(config.token), new TextEncoder().encode(JSON.stringify(grant))));
+  return "slopgit." + btoa(String.fromCharCode(...iv, ...encrypted)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export async function openGatewayGrant(config: GitEdgeConfig, token: string) {
+  if (!token.startsWith("slopgit.")) return undefined;
+  try {
+    const raw = Uint8Array.from(atob(token.slice(8).replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12) }, await gatewayKey(config.token), raw.slice(12));
+    const grant = Schema.decodeUnknownSync(Schema.fromJsonString(GatewayGrant))(new TextDecoder().decode(plain));
+    return grant.expires > await Effect.runPromise(config.clock.now) ? grant : undefined;
+  } catch {
+    return undefined;
+  }
 }

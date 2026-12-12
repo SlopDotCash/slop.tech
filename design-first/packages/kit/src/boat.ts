@@ -1,3 +1,5 @@
+import { Schema } from "effect"
+
 export interface BoatAt {
   readonly url: string
   readonly apiKey: string
@@ -27,10 +29,18 @@ export interface BoatRan {
 }
 
 export class BoatRefused extends Error {
+  static fromReply(message: string, status: number, data: Record<string, unknown>) {
+    const refused = data.ok === false && data.type === "sandbox.error" && data.status === status &&
+      (status === 503 ? data.code === "service_unavailable" : [400, 401, 402, 403, 404, 422, 429].includes(status))
+    return new BoatRefused(message, status >= 500 || status === 408 || status === 429 || status === 409,
+      refused && typeof data.requestId === "string" ? data.requestId : undefined)
+  }
   readonly retryable: boolean
-  constructor(message: string, retryable: boolean) {
+  readonly refusalId?: string
+  constructor(message: string, retryable: boolean, refusalId?: string) {
     super(message)
     this.retryable = retryable
+    this.refusalId = refusalId
   }
 }
 
@@ -48,9 +58,12 @@ async function asked(boat: BoatAt, method: string, path: string, what: string, b
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
   const text = await response.text()
-  if (!response.ok && response.status !== 404) throw new BoatRefused(`Boat refused ${what} (${response.status})`, response.status >= 500 || response.status === 408 || response.status === 429)
   const parsed: unknown = text.trim() === "" ? {} : JSON.parse(text)
-  return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {}
+  const data = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {}
+  if (!response.ok && (response.status !== 404 || method === "POST" && path === "/sandboxes")) {
+    throw BoatRefused.fromReply(`Boat refused ${what} (${response.status})`, response.status, data)
+  }
+  return data
 }
 
 function sandboxOf(data: Record<string, unknown>): Record<string, unknown> {
@@ -65,7 +78,7 @@ export async function makeOneOff(boat: BoatAt, oneOff: BoatOneOff): Promise<stri
     ttlSeconds: oneOff.ttlSeconds,
     labels: oneOff.labels,
     ...(oneOff.reaches === undefined ? {} : { network: { mode: "allowlist", allow: [...oneOff.reaches] } }),
-  }))
+  }, { "idempotency-key": oneOff.labels.billingOperation ?? oneOff.name }))
   if (typeof made.id !== "string" || made.id === "") throw new BoatRefused("Boat made a machine with no id", true)
   return made.id
 }
@@ -96,4 +109,25 @@ export async function runIn(boat: BoatAt, sandbox: string, command: BoatCommand)
 /** @throws {never} */
 export async function dropOneOff(boat: BoatAt, sandbox: string): Promise<void> {
   await asked(boat, "DELETE", `/sandboxes/${encodeURIComponent(sandbox)}`, "deleting the machine", undefined, { "x-ascii-confirm-delete": sandbox }).catch(() => undefined)
+}
+
+const BoatUsage = Schema.Struct({
+  sandboxId: Schema.NonEmptyString,
+  seconds: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  dollars: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  running: Schema.Boolean,
+})
+
+export function boatUsage(sandboxId: string, data: unknown) {
+  if (!Schema.is(BoatUsage)(data) || data.sandboxId !== sandboxId) return undefined
+  const nearest = Math.round(data.dollars * 1_000_000)
+  const buyerMicro = nearest / 1_000_000 < data.dollars ? nearest + 1 : nearest
+  return Number.isSafeInteger(buyerMicro) ? { sandboxId, seconds: data.seconds, buyerMicro, running: data.running } : undefined
+}
+
+/** @throws {BoatRefused} */
+export async function boatCostMicro(boat: BoatAt, sandbox: string): Promise<number | undefined> {
+  await asked(boat, "POST", `/sandboxes/${encodeURIComponent(sandbox)}/stop`, "stopping the meter")
+  const usage = boatUsage(sandbox, await asked(boat, "GET", `/sandboxes/${encodeURIComponent(sandbox)}/usage`, "the usage receipt"))
+  return usage?.running === false ? usage.buyerMicro : undefined
 }

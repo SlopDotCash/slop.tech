@@ -58,6 +58,39 @@ process.stdout.write(JSON.stringify(verdict) + "\\n")
 process.exit(0)
 `;
 
+const PARITY = `
+import { githubParity } from "./test/github-parity.ts"
+try {
+  process.stdout.write(JSON.stringify(await githubParity()) + "\\n")
+} catch (error) {
+  process.stdout.write(JSON.stringify({ matchesContracts: false, agrees: false, oracle: "@emulators/github@0.15.0", steps: [], boundaries: [], error: String(error) }) + "\\n")
+}
+`;
+
+interface ParityVerdict {
+  readonly matchesContracts: boolean;
+  readonly agrees: boolean;
+  readonly oracle: string;
+  readonly steps: ReadonlyArray<{ readonly label: string; readonly twin: number; readonly oracle: number }>;
+  readonly boundaries: ReadonlyArray<string>;
+  readonly error?: string;
+}
+
+async function parity(ctx: CliContext, name: string | undefined): Promise<CommandResult> {
+  if (name !== "github") return { ok: false, message: "Use pnpm cli twin parity github.", exitCode: 2 };
+  const child = launch(ctx, PARITY, []);
+  const verdict = await firstLine<ParityVerdict>(child, ctx, "agrees");
+  child.kill();
+  if (verdict === undefined || "refused" in verdict) return { ok: false, message: "GitHub emulator parity did not complete; its output is above.", exitCode: 1 };
+  const lines = [
+    `github: ${verdict.matchesContracts ? "verified expected behavior against" : "failed comparison with"} ${verdict.oracle}`,
+    ...verdict.steps.map((step) => `  ${step.label}: twin ${String(step.twin)}, oracle ${String(step.oracle)}`),
+    ...verdict.boundaries,
+    ...(verdict.error === undefined ? [] : [verdict.error]),
+  ];
+  return verdict.matchesContracts ? { ok: true, data: verdict, lines } : { ok: false, message: lines.join("\n"), data: verdict, exitCode: 1 };
+}
+
 interface Step {
   readonly label: string;
   readonly twin: number;
@@ -159,8 +192,8 @@ async function verify(ctx: CliContext, name: string | undefined): Promise<Comman
 
 export const twinCommand = defineCommand({
   name: "twin",
-  summary: "Start the digital twins, or verify one against the real service",
-  usage: "pnpm cli twin up [--only stripe,boat] [--port 8787] [--json] | pnpm cli twin verify <name> [--json]",
+  summary: "Start twins, verify captures, or compare GitHub with the Vercel emulator",
+  usage: "pnpm cli twin up [--only stripe,boat] [--port 8787] [--json] | pnpm cli twin verify <name> [--json] | pnpm cli twin parity github [--json]",
   flags: {
     only: { kind: "string", description: "Comma-separated twins to start (the clock always starts); every twin by default" },
     port: { kind: "string", description: "Port to serve the twins on; any free port by default" },
@@ -169,6 +202,7 @@ export const twinCommand = defineCommand({
     const [action, name] = positionals;
     if (action === "up") return up(ctx, flags.only, flags.port);
     if (action === "verify") return verify(ctx, name);
-    return { ok: false, message: "Use pnpm cli twin up or pnpm cli twin verify <name>.", exitCode: 2 };
+    if (action === "parity") return parity(ctx, name);
+    return { ok: false, message: "Use pnpm cli twin up, pnpm cli twin verify <name>, or pnpm cli twin parity github.", exitCode: 2 };
   },
 });

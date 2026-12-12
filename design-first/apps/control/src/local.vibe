@@ -1,4 +1,6 @@
-// spec/identity/index.md, "Story: Work as a team"
+// spec/identity/index.md, "Story: Work as a team"; spec/projects/index.md, "Story: Use GitHub as the source of truth"
+import { SourceControl } from "./source.vibe"
+import type { GitHubSource } from "./github.platform.ts"
 import type { AreaModule, CellRef, CellRuntime, ClockShape, ProviderInputsShape } from "@vc/kit"
 import { Clock, ProviderInputs } from "@vc/kit"
 import { Cells, firstFrame } from "./cells.vibe"
@@ -14,6 +16,7 @@ export interface Local {
   readonly credentials: Credentials.Shape
   readonly auth?: AuthService.Shape
   readonly lists?: ListsStore
+  readonly source?: GitHubSource
   readonly git?: GitEdgeConfig
   readonly shares?: Shares.Shape
   readonly staffAudit?: StaffAudit.Shape
@@ -41,6 +44,7 @@ export effect function serveLocal(areas: ReadonlyArray<AreaModule<string>>, loca
     .pipe(Context.add(Credentials, local.credentials), Context.add(Clock, local.clock))
   if (local.auth !== undefined) context = Context.add(context, AuthService, local.auth)
   if (local.lists !== undefined) context = Context.add(context, ListsService, { store: local.lists })
+  if (local.source !== undefined) context = Context.add(context, SourceControl, { github: local.source })
   if (local.git !== undefined) context = Context.add(context, GitEdge, { config: local.git })
   if (local.shares !== undefined) context = Context.add(context, Shares, local.shares)
   if (local.staffAudit !== undefined) context = Context.add(context, StaffAudit, local.staffAudit)

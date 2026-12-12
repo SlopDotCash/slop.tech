@@ -1,7 +1,7 @@
 // spec/web/index.md, "Every signed-in page of a paused account says it is paused and why"; spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"
 import { Alert, Badge, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@repo/ui"
 import { type ReactNode, useSyncExternalStore } from "react"
-import { callsLeft, switcherOf, teamsOf } from "../../gen/web.effect.vibe"
+import { creditsLeft, switcherOf, teamsOf } from "../../gen/web.effect.vibe"
 import { accountOf, pausedFor, spacesOf } from "../account.vibe"
 import { Icon } from "../Icon.tsx"
 import { Link } from "../Link.tsx"
@@ -35,7 +35,7 @@ function CallsLeft({ runtime, viewer }: { readonly runtime: AppRuntime; readonly
   if (live.kind !== "value") return null
   return (
     <Link to={to.place("billing")} className="hidden rounded-md px-2 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline tabular-nums hover:bg-muted hover:text-foreground sm:block">
-      {leftSaid(callsLeft(live.value.account))}
+      {leftSaid(creditsLeft(live.value.account))}
     </Link>
   )
 }

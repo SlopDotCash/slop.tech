@@ -30,27 +30,30 @@ stage. A run knows what started it, its position (how many stages have
 passed), how many of those were reused from the cache, how many seconds
 were billed, whether a cancel cut a stage off part way, whether it reused a
 model or proof result that an ordinary run wrote, and whether, where and
-with what it was opened. Nothing happens to a run before it arrives.
+with what it was opened. The project chooses a runner at arrival. Internal
+runs use a Slop container by default. A project connected to GitHub and
+configured for Actions runs the workflow on GitHub instead, even when its
+Slop balance is exhausted. Nothing happens to a run before it arrives.
 
 ```quint
 type Stage = Restore | Generate | Model | Simulate | Replay | Types | Proofs | Tests | Exploration | Preview
 type Outcome = Running | Passed | Failed | Cancelled
-type Trigger = NotArrived | Push | Merge
+type Trigger = NotArrived | Push | Merge | GitHubPush | GitHubMerge
 type Evidence = NoEvidence | ErrorOutput | TraceAndBrokenRule | UnprovedRule | FailingTest
 type Place = NotOpened | ItsThread | ProjectChatAndMergedThread
 type Run = {
-  trigger: Trigger, position: int, result: Outcome, reused: int, billed: int, cutOff: bool,
+  trigger: Trigger, external: bool, position: int, result: Outcome, reused: int, billed: int, cutOff: bool,
   reusedUntrusted: bool, opened: bool, shows: Evidence, openedIn: Place, pausedGrace: bool
 }
 
 pure val stageCount = 10
 pure val pauseGrace = 600
 pure val initial: Run = {
-  trigger: NotArrived, position: 0, result: Running, reused: 0, billed: 0, cutOff: false,
+  trigger: NotArrived, external: false, position: 0, result: Running, reused: 0, billed: 0, cutOff: false,
   reusedUntrusted: false, opened: false, shows: NoEvidence, openedIn: NotOpened, pausedGrace: false
 }
 pure val secondsValues = Set(0, 1, 30, 600)
-pure val triggerValues = Set(Push, Merge)
+pure val triggerValues = Set(Push, Merge, GitHubPush, GitHubMerge)
 
 pure def stageAt(place: int): Stage =
   if (place <= 1) Restore
@@ -69,7 +72,10 @@ pure def resultAt(place: int): Outcome = if (place >= stageCount) Passed else Ru
 pure def arrived(r: Run): bool = r.trigger != NotArrived
 
 pure def canArrive(r: Run, trigger: Trigger): bool = r == initial and trigger != NotArrived
-pure def arrive(r: Run, trigger: Trigger): Run = { ...r, trigger: trigger }
+pure def arrive(r: Run, trigger: Trigger): Run = {
+  ...r, trigger: if (trigger == GitHubPush) Push else if (trigger == GitHubMerge) Merge else trigger,
+  external: trigger == GitHubPush or trigger == GitHubMerge
+}
 
 pure val fair_arrive = "weak"
 ```
@@ -96,24 +102,26 @@ pure def reportRevisionChecks(r: Run, seconds: int, restored: bool): Run =
 
 ### A stage runs only when every stage before it passed
 
-The stage at the run's position runs for some seconds, which are billed.
+The stage at the run's position runs for some seconds. Only an internal run counts those seconds toward billing.
 Passing it moves the run to the next stage, and the tenth pass ends the run.
 
 ```quint
+pure def accrued(r: Run, seconds: int): int = if (r.external) 0 else r.billed + seconds
+
 pure def canRunStage(r: Run, seconds: int): bool = arrived(r) and r.result == Running and seconds > 0
 pure def runStage(r: Run, seconds: int): Run =
-  { ...r, position: r.position + 1, result: resultAt(r.position + 1), billed: r.billed + seconds }
+  { ...r, position: r.position + 1, result: resultAt(r.position + 1), billed: accrued(r, seconds) }
 
 pure val weight_runStage = 3
 ```
 
 ### A stage that fails ends the run where it stands
 
-Its seconds are billed, and no later stage runs.
+Internal seconds are billed, and no later stage runs.
 
 ```quint
 pure def canFailStage(r: Run, seconds: int): bool = arrived(r) and r.result == Running and seconds > 0
-pure def failStage(r: Run, seconds: int): Run = { ...r, result: Failed, billed: r.billed + seconds }
+pure def failStage(r: Run, seconds: int): Run = { ...r, result: Failed, billed: accrued(r, seconds) }
 ```
 
 ### A run passes only when all ten stages passed
@@ -151,6 +159,31 @@ pure def sometimesPassed(r: Run): bool = r.result == Passed and r.billed > 0
 
 pure val eval_witness_sometimesPassed = (
   ("arrive", Push),
+  ("runStage", 30), ("runStage", 30), ("runStage", 30), ("runStage", 30), ("runStage", 30),
+  ("runStage", 30), ("runStage", 30), ("runStage", 30), ("runStage", 30), ("runStage", 30)
+)
+```
+
+### GitHub Actions checks the selected commit without spending Slop credits
+
+The installed App dispatches the configured workflow on main. The workflow
+checks out the exact source SHA. Accept only that repository's run for this
+request, runner configuration, workflow, main SHA and source revision.
+The artifact must match the digest reported by GitHub. Revocation, an
+invalid report or an unavailable runner never causes a paid fallback.
+GitHub runs neither restore nor populate Slop's stage cache.
+
+```quint
+pure def alwaysExternalRunsAreFree(r: Run): bool =
+  r.external implies (r.billed == 0 and r.reused == 0 and not(r.pausedGrace))
+
+pure def stepRunnerIsFixed(before: Run, after: Run): bool =
+  arrived(before) implies after.external == before.external
+
+pure def sometimesGitHubPassed(r: Run): bool = r.external and r.result == Passed and r.billed == 0
+
+pure val eval_witness_sometimesGitHubPassed = (
+  ("arrive", GitHubPush),
   ("runStage", 30), ("runStage", 30), ("runStage", 30), ("runStage", 30), ("runStage", 30),
   ("runStage", 30), ("runStage", 30), ("runStage", 30), ("runStage", 30), ("runStage", 30)
 )
@@ -339,14 +372,14 @@ stopping the agent that pushed leaves it running
 
 ### A newer push to the same branch, or a newer merge to main, cancels a run that is still running
 
-The stage the cancel cuts off is billed for the seconds it had run, as its
+An internal stage the cancel cuts off is billed for the seconds it had run, as its
 container was awake for them, and nothing after it is. A cancel that lands
 before a stage has run for a second bills nothing.
 
 ```quint
 pure def canSupersede(r: Run, spent: int): bool = arrived(r) and r.result == Running and spent >= 0
 pure def supersede(r: Run, spent: int): Run =
-  { ...r, result: Cancelled, cutOff: spent > 0, billed: r.billed + spent }
+  { ...r, result: Cancelled, cutOff: spent > 0, billed: accrued(r, spent) }
 
 pure val spentValues = Set(0, 1, 30)
 ```
@@ -370,12 +403,12 @@ the cancel is not recorded.
 ```quint
 pure def canStopWithItsWork(r: Run, spent: int): bool = arrived(r) and r.result == Running and spent >= 0
 pure def stopWithItsWork(r: Run, spent: int): Run =
-  { ...r, result: Cancelled, cutOff: spent > 0, billed: r.billed + spent }
+  { ...r, result: Cancelled, cutOff: spent > 0, billed: accrued(r, spent) }
 ```
 
 ### At a pause, a stage already running finishes within 10 minutes and nothing new starts
 
-When billing pauses builds while a check stage is already running, that stage
+Billing pauses apply only to Slop runners. When billing pauses builds while a check stage is already running, that stage
 has up to ten minutes (`pauseGrace`) to finish; its seconds are counted on the
 container and charged nothing by billing. If it finishes the final stage within
 ten minutes the run passes; if it finishes an earlier stage or reaches ten
@@ -386,14 +419,14 @@ the full ten minutes for an unfinished stage.
 
 ```quint
 pure def canPauseRun(r: Run, finished: bool, seconds: int): bool =
-  arrived(r) and r.result == Running and
+  not(r.external) and arrived(r) and r.result == Running and
   (if (finished) 0 < seconds and seconds <= pauseGrace else seconds == 0 or seconds == pauseGrace)
 pure def pauseRun(r: Run, finished: bool, seconds: int): Run =
   if (finished)
     { ...r, position: r.position + 1,
       result: if (r.position + 1 >= stageCount) Passed else Cancelled,
-      billed: r.billed + seconds, pausedGrace: true }
-  else { ...r, result: Cancelled, cutOff: seconds > 0, billed: r.billed + seconds, pausedGrace: true }
+      billed: accrued(r, seconds), pausedGrace: true }
+  else { ...r, result: Cancelled, cutOff: seconds > 0, billed: accrued(r, seconds), pausedGrace: true }
 
 pure def stepPauseGraceEndsWithinTenMinutes(before: Run, via: str, after: Run): bool =
   via == "pauseRun" implies
@@ -425,7 +458,7 @@ check on a merged change.
 pure def trustSensitive(s: Stage): bool = s == Model or s == Proofs
 
 pure def canReuseStage(r: Run, trustedResult: bool): bool =
-  arrived(r) and r.result == Running and
+  not(r.external) and arrived(r) and r.result == Running and
   ((r.trigger == Merge and trustSensitive(upNext(r))) implies trustedResult)
 pure def reuseStage(r: Run, trustedResult: bool): Run =
   { ...r, position: r.position + 1, result: resultAt(r.position + 1), reused: r.reused + 1,
@@ -455,7 +488,7 @@ pure def alwaysMainReliesOnlyOnTrustedResults(r: Run): bool =
 
 The stages that ran are the passed ones that were not reused, the one that
 failed and the one a cancel cut off. A provisioning failure at position
-zero with no billed seconds ran no stage. Each stage that ran billed at least a second,
+zero with no billed seconds ran no stage. Each internal stage that ran billed at least a second,
 and nothing else billed anything: a step either runs no stage and bills
 nothing, or runs one stage and bills its seconds, and nothing billed is
 taken back.
@@ -466,10 +499,11 @@ pure def stagesRun(r: Run): int =
 
 pure def alwaysBilledOnlyForWork(r: Run): bool =
   0 <= r.reused and r.reused <= r.position and r.billed >= 0 and
-  r.billed >= stagesRun(r) and (r.billed > 0 implies stagesRun(r) > 0)
+  (if (r.external) r.billed == 0 else r.billed >= stagesRun(r) and (r.billed > 0 implies stagesRun(r) > 0))
 
 pure def stepBilledExactlyWhenAStageRan(before: Run, after: Run): bool =
-  (stagesRun(after) == stagesRun(before) and after.billed == before.billed) or
+  if (after.external) after.billed == 0 and before.billed == 0
+  else (stagesRun(after) == stagesRun(before) and after.billed == before.billed) or
   (stagesRun(after) == stagesRun(before) + 1 and after.billed > before.billed)
 ```
 
@@ -561,7 +595,7 @@ pure val eval_witness_sometimesMainFreeRerun = (
 ### Checks declares its cross-area wires and read tool
 
 An authenticated push carries the same repository, branch and commit into
-the container that prepares that revision. The container needs its normal
+the selected runner. Only an internal run requests a container. The container needs its normal
 organization lease before it can provision the build. An accepted update to
 main tells Hosting which revision arrived before any checks finish.
 
@@ -627,7 +661,7 @@ pure val acceptIdentityStopChecks: W::Wire = {
 }
 pure val acceptBillingPauseChecks: W::Wire = {
   name: "billingPauseChecks", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
   to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsImportChecks: W::Wire = {

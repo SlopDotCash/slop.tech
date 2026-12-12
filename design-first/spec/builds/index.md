@@ -179,7 +179,7 @@ pure def stepAnUpdateAsksOnlyWhatChanged(before: Builds, via: str, after: Builds
      outOfDate(before, after.current.whole))
 ```
 
-### Create app holds 25 calls and Update app 5, which billing grants only on a plan that builds
+### Create app estimates 25 credits and Update app 5; every provider operation reserves separately
 
 The build asks billing to hold its calls as it starts. Billing answers yes,
 or no because the plan builds no app, too few calls are left or the account
@@ -191,7 +191,7 @@ it was stopped, changes nothing here, and the calls it held are given back.
 pure def workOf(k: Kind): Work = if (k == Create) CreateApp else UpdateApp
 
 pure def lawCreateHoldsTwentyFiveCallsAndUpdateFive(s: Size): bool =
-  costOf(workOf(Create), s) == 25 * quarters and costOf(workOf(Update), s) == 5 * quarters
+  costOf(workOf(Create), s) == 25 * creditUnits and costOf(workOf(Update), s) == 5 * creditUnits
 
 pure def lawFreeBuildsNothing(k: Kind, s: Size): bool = not(allowed(Free, workOf(k), s))
 
@@ -208,7 +208,7 @@ pure def decide(bs: Builds, number: int, granted: bool, refusal: Why, by: Sender
 pure val refusalValues = Set(OutOfCalls, NotOnPlan, Closed, NoReason)
 ```
 
-### Nothing is planned or built before the calls are held
+### Nothing is planned or built before billing grants access and the provider operation reserves credits
 
 ```quint
 pure def alwaysOnlyAHeldBuildIsPlanned(bs: Builds): bool =
@@ -291,7 +291,7 @@ pure val rulesValues = Set(
 pure val briefValues = Set("", "Build the booking screen")
 ```
 
-### A build whose planning fails ends failed and uses nothing
+### A build whose planning fails ends failed and settles actual provider usage
 
 When the model cannot be reached or its plan is not whole, the build ends
 failed before anything was built: a plan with one step the build may not
@@ -335,7 +335,7 @@ pure val activityValues = Set(Idle, Writing)
 pure val mergedValues = Set(false, true)
 ```
 
-### A step that fails is tidied up by the system, with no person and no extra calls
+### A step that fails is tidied up by the system, with every retry charged for actual usage
 
 A step whose checks failed, whose work no longer merged or whose machine was
 lost is shown as being tidied up, "Nothing for you to do", until its work is
@@ -604,7 +604,7 @@ pure val eval_witness_sometimesAFixStep = (
 )
 ```
 
-### A build can fail, be refused or be stopped, and uses nothing
+### A build can fail, be refused or be stopped; actual provider usage still settles
 
 ```quint
 pure def sometimesFailed(bs: Builds): bool = bs.current.stage == Failed and bs.current.why == Broken
@@ -645,7 +645,7 @@ pure val eval_witness_sometimesStoppedWhileBuilding = (
 > As a person building an app, I want to stop a build I no longer want, so
 > that it changes nothing and costs me nothing.
 
-### Stopping a build before it is finishing, or deleting its project, ends it and uses no calls
+### Stopping a build before it is finishing, or deleting its project, ends it and settles actual usage
 
 The work under it is stopped, and the preview and the published app stay
 as they were. Steps whose work was already merged into the app's code stay
@@ -809,3 +809,28 @@ pure val toolReadBrief: T::Tool = {
   needs: "Nothing", surfaces: Set(T::Run), machine: reflected
 }
 ```
+
+### Native work requires authoritative pricing and an enforceable credit budget on every operating system
+
+Slop reserves credits before dispatch and charges once when the authenticated
+host accepts the attempt. A build reserves 1.8 credits for up to 30 minutes,
+a device preview 0.45 for up to 10 minutes, and submission 0.45 for up to
+five minutes. Prices include the provider markup. The host enforces the
+deadline even if a preview remains active. A retry after a confirmed failure
+is a new attempt. Recovering an acknowledged job uses the same operation,
+including organization, project, platform, application and source commit.
+A refusal before work releases the hold. An uncertain outcome stays reserved
+until the same request receives confirmation. Reading status, history and
+artifacts costs no credits.
+
+### GitHub native execution keeps its authority and costs no Slop credits
+
+When an owner connects GitHub Actions, signing and submission run on the
+project's own workflow. The private repository, installation, main commit,
+workflow, protected environment and Ed25519 publisher key are verified before
+dispatch. Missing configuration, a suspended connection or conflicting
+evidence must stop work. Slop cannot silently replace the selected runner.
+The workflow receives a short-lived link to the checked client. Slop
+verifies the signed run receipt and exact package digest before a download,
+preview or store approval. GitHub builds and uploads use no Slop credits.
+Opening a Slop-hosted device still needs an explicit paid preview budget.

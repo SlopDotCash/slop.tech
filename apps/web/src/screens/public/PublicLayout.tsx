@@ -10,14 +10,15 @@ import { to } from "../../shell/where.ts"
 interface PublicLayoutProps {
   readonly place: Place
   readonly signinMode: string | null
-  readonly viewer: Viewer | undefined
+  readonly viewer: Viewer | Pick<Viewer, "id"> | undefined
   readonly children: ReactNode
 }
 
 export function PublicLayout({ place, signinMode, viewer, children }: PublicLayoutProps) {
-  const home = viewer === undefined ? undefined : to.home(viewer)
-  const onboarding = viewer !== undefined && viewer.orgs.length === 0
-  const hideNavAction = viewer !== undefined && (place === "start" || (onboarding && place === "home"))
+  const member = viewer && "orgs" in viewer ? viewer : undefined
+  const home = member ? to.home(member) : "/signin?mode=in"
+  const onboarding = member?.orgs.length === 0
+  const hideNavAction = viewer !== undefined && place === "start"
   return (
     <div className="flex min-h-dvh flex-col bg-background pt-safe-top">
       <header className="mx-auto flex w-full max-w-307 items-center gap-4 px-4 py-5 sm:px-6">
@@ -28,8 +29,8 @@ export function PublicLayout({ place, signinMode, viewer, children }: PublicLayo
         {hideNavAction ? null : (
           <nav aria-label="Site" className="ml-auto flex items-center gap-3 text-sm whitespace-nowrap sm:gap-5 sm:text-base">
             <Button asChild className="h-11 bg-foreground px-5 font-bold text-background hover:bg-primary hover:text-primary-foreground">
-              <Link to={home ?? "/signin?mode=in"} aria-current={home === undefined && place === "signin" && signinMode !== "join" ? "page" : undefined}>
-                {home === undefined ? "Sign in" : onboarding ? "Continue setup" : "Open workspace"}
+              <Link to={home} aria-current={!viewer && place === "signin" && signinMode !== "join" ? "page" : undefined}>
+                {!viewer ? "Sign in" : onboarding ? "Continue setup" : "Open workspace"}
               </Link>
             </Button>
           </nav>

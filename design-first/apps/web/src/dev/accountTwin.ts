@@ -1,7 +1,7 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids, type RecordRow, spaceOf } from "@vc/kit"
-import { type Account, type Party, canCancelPlan, canChanged, canCommit, canLapsed, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, lapsed, left, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
-import { allowanceOf, allowed, type PaidPlan, shownCalls, type Work } from "../../gen/billing__prices.ts"
+import { topUp, canTopUp, orderOpened, orderPaid, authorizeUsage, canAuthorizeUsage, settleUsage, canSettleUsage, grantCredits, type Account, type Party, canCancelPlan, canChanged, canCommit, canLapsed, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, lapsed, left, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
+import { priceOf, weightOf, allowed, type PaidPlan, creditCents, type Work } from "../../gen/billing__prices.ts"
 import type { Why } from "../../gen/chat.ts"
 import type { Size } from "../../gen/models__sizes.ts"
 import { initial as noOrg, type Phase, type Role } from "../../gen/identity.ts"
@@ -83,7 +83,7 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
 
   const billingSub = (id: string) => `person:${id}/billing/`
 
-  const viewOf = (a: Account) => ({ account: a, calls: shownCalls(left(a)), allowance: shownCalls(allowanceOf(a.plan)) })
+  const viewOf = (a: Account) => ({ account: a, credits: creditCents(left(a)) / 100, allowance: creditCents(a.granted) / 100 })
 
   const setAccount = (id: string, a: Account) => {
     kept.accounts[id] = a
@@ -95,13 +95,19 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     void Promise.resolve().then(job)
   }
 
-  const isPaidPlan = (plan: string): plan is PaidPlan => plan === "P20" || plan === "P100" || plan === "P200"
+  const isPaidPlan = (plan: string): plan is PaidPlan => plan === "Builder" || plan === "P20" || plan === "P100" || plan === "P200"
 
   const billingTool = (tool: string, input: Record<string, unknown>, who: Person): Done | undefined => {
     if (text(input.person) !== who.id) return undefined
     const a = accountOf(who.id)
     const plan = text(input.plan)
     if (tool === "billing_readAccount") return { value: viewOf(a), seq: 0 }
+    if (tool === "billing_topUp" && canTopUp(a, text(input.order), "Person")) {
+      const order = text(input.order)
+      setAccount(who.id, topUp(a, order, "Person"))
+      later(() => setAccount(who.id, orderOpened(accountOf(who.id), order, order, `http://slop.localhost/__stripe/credits/${order}`, "Platform")))
+      return { value: viewOf(accountOf(who.id)), seq: next() }
+    }
     if (tool === "billing_startCheckout" && isPaidPlan(plan) && canStartCheckout(a, plan, "Person")) {
       setAccount(who.id, startCheckout(a, plan, "Person"))
       const session = `cs_${ids.make("IdemKey").slice(-12)}`
@@ -125,13 +131,20 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
   }
 
   const stripe = (url: string): string => {
+    const payer = Object.keys(kept.accounts).find((id) => kept.accounts[id]?.orders.some((order) => order.about === "credits" && order.checkout === url && order.stage === "Open"))
+    if (payer !== undefined) {
+      const account = accountOf(payer)
+      const order = account.orders.find((order) => order.checkout === url)
+      if (order !== undefined) setAccount(payer, orderPaid(account, `evt_${order.id}`, order.id, `pi_${order.id}`, "Stripe"))
+      return "/billing"
+    }
     const id = Object.keys(kept.accounts).find((each) => kept.accounts[each]?.checkout === url)
     const a = id === undefined ? undefined : kept.accounts[id]
     if (id !== undefined && a !== undefined) {
       const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
       const sub = `sub_${ids.make("IdemKey").slice(-12)}`
       const customer = `cus_${id.slice(-12)}`
-      if (canSubscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe")) setAccount(id, subscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe"))
+      if (canSubscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe")) setAccount(id, grantCredits(subscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe"), `invoice_${eventId}`, priceOf(a.asked), "Stripe"))
       return "/plan?checkout=done"
     }
     return url.startsWith("http://slop.localhost/__stripe/portal/") ? "/plan" : url
@@ -144,12 +157,18 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     if (!canReserve(a, held, work, size, party)) return "NoReason"
     const after = reserve(a, held, work, size, party)
     if (after === a) return a.closed ? "Closed" : allowed(a.plan, work, size) ? "OutOfCalls" : "NotOnPlan"
-    setAccount(id, after)
+    if (!canAuthorizeUsage(after, held, "dev-provider", party === "Chat" ? "SurplusChat" : "SurplusBuild", weightOf(size), "Platform")) return "OutOfCalls"
+    setAccount(id, authorizeUsage(after, held, "dev-provider", party === "Chat" ? "SurplusChat" : "SurplusBuild", weightOf(size), "Platform"))
     return "NoReason"
   }
 
   const settle = (id: string, held: string, used: boolean, party: Spender = "Chat") => {
-    const a = accountOf(id)
+    let a = accountOf(id)
+    const usage = a.usages.find((u) => u.id === held)
+    if (usage && canSettleUsage(a, held, "dev-provider", usage.reserved / 5, held, true, "Platform")) {
+      a = settleUsage(a, held, "dev-provider", usage.reserved / 5, held, true, "Platform")
+      setAccount(id, a)
+    }
     if (used && canCommit(a, held, party)) setAccount(id, commit(a, held, party))
     else if (!used && canRelease(a, held, party)) setAccount(id, release(a, held, party))
   }

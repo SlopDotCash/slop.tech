@@ -1,4 +1,4 @@
-// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/billing/index.md, "Story: Use calls"
+// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: Every attempted generation settles its usage"; spec/billing/index.md, "Story: Use credits"
 import { type Conversation, enabled, type Event, initial, type Sender, step, type Turn, type Why } from "../../gen/chat.ts"
 import type { Comment, Doc } from "../../gen/design.ts"
 import { sendTrace } from "@vc/kit"
@@ -71,7 +71,7 @@ interface Designs {
 
 const unreachable: Helper = () => ({ kind: "fail", why: "Unreachable" })
 
-const sizes = new Set(["Tiny", "Small", "Medium", "Large"])
+const sizes = new Set(["Normal", "Normal", "Normal", "High"])
 const causes = new Set(["Message", "StoryEdit", "StoryUpdate"])
 
 const numbers = (value: unknown) => (Array.isArray(value) ? [...new Set(value.filter((n): n is number => typeof n === "number"))] : [])

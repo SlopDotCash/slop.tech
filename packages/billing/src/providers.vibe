@@ -1,6 +1,6 @@
 // spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Know what everything costs"
 import { ids, type Endpoints, type IdemKey, type OrgId } from "@vc/kit"
-import { planFee, planPrice } from "../gen/billing.effect.vibe"
+import { minimumTopUp, planFee, planPrice } from "../gen/billing.effect.vibe"
 import { planUnits } from "../gen/billing__prices.effect.vibe"
 import { encodeForm } from "./crypto.ts"
 import type { PlanAdjustment, PlanObservation, PlanProbe, PlanRelease } from "./plan.ts"
@@ -110,6 +110,27 @@ const ItemId = Schema.String.check(Schema.isPattern(/^si_[a-zA-Z0-9_]+$/))
 const ChargeId = Schema.String.check(Schema.isPattern(/^ch_[a-zA-Z0-9_]+$/))
 const DisputeId = Schema.String.check(Schema.isPattern(/^dp_[a-zA-Z0-9_]+$/))
 schema AttemptedInvoice { readonly attempt_count: Positive }
+export const TopUpAmount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minimumTopUp), Schema.isLessThanOrEqualTo(99_999_999))
+export const PaidCheckout = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^cs_(test|live)_[a-zA-Z0-9_]+$/)),
+  object: Schema.Literal("checkout.session"),
+  livemode: Schema.Boolean,
+  mode: Schema.Literal("payment"),
+  status: Schema.Literal("complete"),
+  payment_status: Schema.Literal("paid"),
+  currency: Schema.Literal("usd"),
+  amount_subtotal: TopUpAmount,
+  amount_total: TopUpAmount,
+  payment_intent: StripePaymentIntentId,
+  metadata: Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(walletCheckoutPurpose), amount: Schema.String }),
+})
+
+export const WalletAdjustment = Schema.Struct({
+  kind: Schema.Literal("checkout"), orgId: Schema.String, paymentIntent: StripePaymentIntentId,
+  amount: TopUpAmount, affectedAmount: Positive, reference: Schema.Union([ChargeId, DisputeId]),
+  status: Schema.Literals(["refunded", "paused", "lost", "won"]),
+})
+type VerifiedWalletAdjustment = typeof WalletAdjustment.Type & { readonly orgId: OrgId }
 const PlanReason = Schema.Literals(["subscription_create", "subscription_cycle", "subscription_update"])
 schema PlanDetails { readonly metadata: PlanMetadata; readonly subscription: SubscriptionId }
 schema PlanParent {
@@ -318,6 +339,17 @@ const PlanRefund = Schema.Struct({
   ...RefundReceipt.fields, object: Schema.Literal("refund"), charge: ChargeId, currency: Schema.Literal("usd"), amount: Positive,
   status: Schema.Literals(["pending", "requires_action", "succeeded", "failed", "canceled"]),
 })
+const WalletPaymentList = Schema.Struct({
+  object: Schema.Literal("list"), has_more: Schema.Literal(false), data: Schema.Array(Schema.Unknown),
+})
+const WalletRefundList = Schema.Struct({
+  object: Schema.Literal("list"), has_more: Schema.Boolean, data: Schema.Array(Schema.Struct({
+    ...PlanRefund.fields, metadata: Schema.optional(Schema.Struct({
+      walletRefund: Schema.optional(Schema.String), orgId: Schema.optional(Schema.String),
+    })),
+  })),
+})
+const ChargeNotice = Schema.Struct({ object: Schema.Literal("charge"), id: ChargeId, payment_intent: StripePaymentIntentId, amount: Positive })
 const RefundList = Schema.Struct({
   object: Schema.Literal("list"), has_more: Schema.Boolean, data: Schema.Array(PlanRefund),
 })
@@ -354,6 +386,7 @@ export service StripeBilling {
   retrievePlanInvoice(invoice: string, reconciliation?: "includeReversals"): PlanInvoice!StripeProviderError
   verifyUnpaidRenewal(object: unknown): (UnpaidRenewal | undefined)!StripeProviderError
   verifyPlanRelease(type: string, object: unknown): (VerifiedRelease | undefined)!StripeProviderError
+  verifyWalletAdjustment(type: string, object: unknown): (VerifiedWalletAdjustment | undefined)!StripeProviderError
   verifyPlanAdjustment(type: string, object: unknown): (VerifiedPlanAdjustment | undefined)!StripeProviderError
   previewPlanChange(input: PlanChange): number!StripeProviderError
   applyPlanChange(input: ApprovedChange): AppliedChange!StripeProviderError
@@ -478,13 +511,63 @@ function paymentReference(terms: PlanBill["terms"], charge: PlanCharge) {
   }
 }
 
+function disputeStatus(status: PlanContract["PlanDispute"]["Type"]["status"]) {
+  const won = status === "won" || status === "warning_closed" || status === "prevented"
+  return won ? "won" as const : status === "lost" ? "lost" as const : "paused" as const
+}
+
+effect function checkoutReversal(request: PlanRequest, contract: PlanContract, type: string, object: unknown): (VerifiedWalletAdjustment | undefined)!StripeProviderError {
+  const event = type === "charge.refunded" ? Option.getOrUndefined(Schema.decodeUnknownOption(ChargeNotice)(object)) :
+    type.startsWith("charge.dispute.") ? Option.getOrUndefined(Schema.decodeUnknownOption(contract.PlanDispute)(object)) :
+    type.startsWith("refund.") ? Option.getOrUndefined(Schema.decodeUnknownOption(PlanRefund)(object)) : undefined
+  if (!event) return undefined
+  const paymentIntent = event.payment_intent
+  const sessions = try request(`/v1/checkout/sessions?payment_intent=${paymentIntent}&limit=2`)
+  if (!Schema.is(WalletPaymentList)(sessions)) throw invalidCheckout
+  const paid = sessions.data[0]
+  if (!Schema.is(PaidCheckout)(paid)) return undefined
+  const orgId = ids.parse("OrgId", paid.metadata.orgId)
+  const amount = paid.amount_total
+  if (sessions.data.length !== 1 || !orgId || paid.payment_intent !== paymentIntent || paid.livemode !== contract.live ||
+      !paid.id.startsWith(contract.live ? "cs_live_" : "cs_test_") || paid.amount_subtotal !== amount ||
+      String(amount) !== paid.metadata.amount) throw invalidCheckout
+  const source = { kind: "checkout" as const, orgId, paymentIntent, amount }
+  if (event.object === "dispute") {
+    const dispute = try request(`/v1/disputes/${event.id}`)
+    if (!Schema.is(contract.PlanDispute)(dispute) || dispute.id !== event.id || dispute.charge !== event.charge ||
+        dispute.payment_intent !== paymentIntent || dispute.amount !== event.amount) throw invalidCheckout
+    return { ...source, reference: dispute.id, affectedAmount: Math.min(dispute.amount, amount), status: disputeStatus(dispute.status) }
+  }
+  if (event.object === "charge" && event.amount !== amount) throw invalidCheckout
+  const reference = event.object === "charge" ? event.id : event.charge
+  const seen = new Set<string>()
+  let affectedAmount = 0
+  let cursor = ""
+  for (let page = 0; page < 10; page++) {
+    const refunds = try request(`/v1/refunds?payment_intent=${paymentIntent}&limit=100${cursor}`)
+    if (!Schema.is(WalletRefundList)(refunds)) throw invalidCheckout
+    for (const refund of refunds.data) {
+      if (seen.has(refund.id) || refund.payment_intent !== paymentIntent || refund.charge !== reference) throw invalidCheckout
+      seen.add(refund.id)
+      if (refund.status !== "succeeded") continue
+      if (refund.metadata?.orgId === orgId && ids.parse("IdemKey", refund.metadata.walletRefund ?? "")) continue
+      affectedAmount += refund.amount
+    }
+    if (!refunds.has_more) break
+    const last = refunds.data.at(-1)
+    if (!last || page === 9) throw invalidCheckout
+    cursor = `&starting_after=${last.id}`
+  }
+  if (affectedAmount > amount || event.object === "refund" && !seen.has(event.id)) throw invalidCheckout
+  return affectedAmount > 0 ? { ...source, reference, affectedAmount, status: "refunded" as const } : undefined
+}
+
 effect function disputeOf(terms: PlanBill["terms"], charge: PlanCharge, dispute: PlanContract["PlanDispute"]["Type"]) {
   if (dispute.charge !== charge.id || dispute.payment_intent !== charge.payment_intent) throw invalidPlan
-  const won = dispute.status === "won" || dispute.status === "warning_closed" || dispute.status === "prevented"
   return {
     ...paymentReference(terms, charge), kind: "dispute" as const, reference: dispute.id,
     reportedAmount: dispute.amount, affectedAmount: Math.min(dispute.amount, terms.amount),
-    status: won ? "won" as const : dispute.status === "lost" ? "lost" as const : "paused" as const,
+    status: disputeStatus(dispute.status),
   }
 }
 
@@ -1127,6 +1210,7 @@ export function stripeBillingLayer(
           })
         },
         ...stripePlans(planRequest, origin, base, twin, contract),
+        verifyWalletAdjustment: (type, object) => checkoutReversal(planRequest, contract, type, object),
         effect createRefund(input) {
           const reply = try planRequest(
             "/v1/refunds",

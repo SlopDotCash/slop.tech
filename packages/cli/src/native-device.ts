@@ -1,8 +1,8 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import type { ServerResponse } from "node:http";
-import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Schema, type Option } from "effect";
@@ -29,13 +29,16 @@ type Session = {
   capturing?: Promise<Buffer>;
 };
 
-async function start(config: Settings, input: typeof preview.Type, job: DeviceJob) {
+interface PreviewUpload {
+  readonly bytes: AsyncIterable<unknown>;
+  readonly size: number;
+}
+
+async function start(config: Settings, input: typeof preview.Type, job: DeviceJob, upload?: PreviewUpload) {
   const { device, template } = selectProfile(config, job);
   if (!device || device.startsWith("-")) throw new Error("An isolated test device is required");
-  const directory = join(config.directory, input.jobId);
-  const file = join(directory, input.artifactName);
-  if (digest(await readFile(file)) !== input.sha256) throw new Error("Preview checksum mismatch");
   const work = await mkdtemp(join(config.directory, "preview-"));
+  const file = join(upload ? work : join(config.directory, input.jobId), input.artifactName);
   const vm = "vc-run-" + randomBytes(12).toString("hex");
   const cleanups: (() => Promise<unknown>)[] = [() => rm(work, { recursive: true, force: true })];
   const stop = async () => {
@@ -51,6 +54,19 @@ async function start(config: Settings, input: typeof preview.Type, job: DeviceJo
     env: { PATH: process.env.PATH, HOME: process.env.HOME, USER: process.env.USER, SystemRoot: process.env.SystemRoot },
   })).stdout;
   try {
+    if (upload) {
+      const hash = createHash("sha256");
+      let size = 0;
+      const handle = await open(file, "wx", 0o600);
+      try {
+        for await (const bytes of upload.bytes) {
+          if (!(bytes instanceof Uint8Array) || (size += bytes.length) > upload.size) throw new Error("Unexpected preview size");
+          hash.update(bytes);
+          await handle.writeFile(bytes);
+        }
+      } finally { await handle.close(); }
+      if (size !== upload.size || hash.digest("hex") !== input.sha256) throw new Error("Preview checksum mismatch");
+    } else if (digest(await readFile(file)) !== input.sha256) throw new Error("Preview checksum mismatch");
     if (job.target === "ios") {
       if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(device)) throw new Error("Use a simulator UDID");
       const simulator = async (...args: string[]) => (await run("xcrun", ["simctl", ...args])).stdout.trim();
@@ -213,7 +229,7 @@ export function devices(config: Settings) {
       const session = [...sessions.values()].find((s) => s.jobId === jobId && !s.ended && s.until > Date.now());
       return session && show(session);
     },
-    async open(id: string, raw: unknown, find: (id: string) => Option.Option<DeviceJob>) {
+    async open(id: string, raw: unknown, find: (id: string) => Option.Option<DeviceJob>, upload?: PreviewUpload) {
       const input = Schema.decodeUnknownSync(preview)(raw);
       const fingerprint = digest(JSON.stringify(input));
       const known = sessions.get(id);
@@ -225,7 +241,7 @@ export function devices(config: Settings) {
       if (!file || !file.name.endsWith(packages[input.target][0])) throw new Error("Unverified preview");
       reserved = input.jobId;
       try {
-        const installed = await start(config, input, stored.value);
+        const installed = await start(config, input, stored.value, upload);
         const started = Date.now();
         const ttl = Math.min(600, input.idleTimeoutSeconds) * 1000;
         const session: Session = { id, fingerprint, jobId: input.jobId, platform: input.platform, started, last: started, until: started + ttl,

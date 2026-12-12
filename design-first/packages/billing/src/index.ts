@@ -9,7 +9,7 @@ export {
   billingHost,
   billingMachine,
   billingProvidersLayer,
-  callRates,
+  decodeAccount,
   initial,
   left,
   lookupKeyOf,

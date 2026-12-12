@@ -750,7 +750,7 @@ it(`Agents screen verifies a disconnect, keeps other grants and offers setup wit
   const page = mountApp("/tidewater/agents", { role: "Developer", canonicalOrg: true })
   await page.shows("studio-a")
   const access = page.server.agents.generation
-  await page.shows("Surplus generation is included in your trial.")
+  await page.shows("Surplus generation uses your trial credits.")
   const refresh = () => act(() => { window.dispatchEvent(new Event("pageshow")) })
   access.reply.kind = "approvalRequired"
   refresh()
@@ -764,13 +764,13 @@ it(`Agents screen verifies a disconnect, keeps other grants and offers setup wit
   await page.shows("Could not verify generation access.")
   access.reply.org = org
   clickByText("Check again")
-  await page.shows("Your paid seat includes Surplus generation.")
+  await page.shows("Surplus generation uses your shared credits.")
   access.reply.through = Date.now() - 1
   refresh()
   await page.shows("Could not verify generation access.")
   access.reply.through = Date.now() + 60_000
   clickByText("Check again")
-  await page.shows("Your paid seat includes Surplus generation.")
+  await page.shows("Surplus generation uses your shared credits.")
   access.status = 503
   refresh()
   await page.shows("Could not verify generation access.")

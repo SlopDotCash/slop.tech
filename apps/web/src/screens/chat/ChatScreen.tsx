@@ -19,9 +19,10 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import { type IdemKey, ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { type IdemKey, ids, type OrgId, type ProjectId, type SurplusTier, type ThreadId, surplusModels } from "@vc/kit"
 import { Schema } from "effect"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, useRef, useState } from "react"
+import { ModelPicker } from "../../ModelPicker.tsx"
 import { DocumentText } from "../../DocumentText.tsx"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
@@ -302,6 +303,7 @@ function ChatMessagesCard({
                 {msg.text === active.buildState?.requirements && msg.mode === "plan" && msg.from === "agent"
                   ? <p>Your plan is ready. Review it in Plan or describe a change here.</p>
                   : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
+                {msg.tier && msg.from === "user" ? <p className="mt-1 text-xs opacity-80">{msg.tier} · {surplusModels[msg.tier].name}</p> : null}
                 {msg.diffSummary ? <p className="mt-1.5 font-mono text-xs text-muted-foreground">{msg.diffSummary}</p> : null}
                 {msg.attachments && msg.attachments.length > 0 ? (
                   <AttachmentChips
@@ -408,6 +410,7 @@ function ChatMessagesCard({
 }
 
 interface ChatComposerProps {
+  readonly modelPicker: ReactNode
   readonly mode: "plan" | "build"
   readonly threadState: Thread["state"]
   readonly draft: string
@@ -426,6 +429,7 @@ interface ChatComposerProps {
 }
 
 function ChatComposer({
+  modelPicker,
   mode,
   threadState,
   draft,
@@ -551,7 +555,8 @@ function ChatComposer({
           </p>
         ) : null}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {modelPicker}
             <Button
               type="button"
               variant="ghost"
@@ -832,6 +837,7 @@ function WaitingBanner({
 }
 
 interface ChatDraft {
+  readonly tier?: SurplusTier
   readonly text: string
   readonly attachments?: ReadonlyArray<PromptAttachment>
   readonly stagedIds?: ReadonlyArray<string>
@@ -839,6 +845,7 @@ interface ChatDraft {
   readonly busy?: boolean
   readonly dismissed?: boolean
   readonly retry?: {
+    readonly tier: SurplusTier
     readonly mode: "plan" | "build"
     readonly tool: ReturnType<typeof sendActionFor>["tool"]
     readonly thread: string
@@ -849,7 +856,7 @@ interface ChatDraft {
 function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild: boolean, kept: Kept) {
   const scope = `${where.viewer.id}/${where.org}/${project}/${active.id}`
   const [drafts, setDrafts] = useState<Readonly<Record<string, ChatDraft>>>({})
-  const draft = drafts[scope] ?? { text: kept.prompt ?? "", attachments: kept.attachments }
+  const draft = drafts[scope] ?? { text: kept.prompt ?? "", tier: kept.tier, attachments: kept.attachments }
   const update = (change: Partial<ChatDraft>) => setDrafts((all) => ({
     ...all, [scope]: { ...(all[scope] ?? draft), ...change },
   }))
@@ -911,6 +918,7 @@ function createChatActions(args: {
   readonly projectId: ProjectId
   readonly active: Thread
   readonly mode: "plan" | "build"
+  readonly tier: SurplusTier
   readonly canBuild: boolean
   readonly sendAction: ReturnType<typeof sendActionFor>
   readonly draftFiles: ReturnType<typeof useChatDraft>
@@ -918,7 +926,7 @@ function createChatActions(args: {
   readonly setLocalMessages: React.Dispatch<React.SetStateAction<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>>
   readonly toast: ReturnType<typeof useToast>["toast"]
 }) {
-  const { where, projectId, active, mode, canBuild, sendAction, draftFiles, setModeByThread, setLocalMessages, toast } = args
+  const { where, projectId, active, mode, tier, canBuild, sendAction, draftFiles, setModeByThread, setLocalMessages, toast } = args
   const { scope, setBusy } = draftFiles
 
   const followChanges = (from: string) => {
@@ -935,7 +943,7 @@ function createChatActions(args: {
     }
     setBusy(true)
     const from = window.location.href
-    const attachments = tool === "chat_answer" || tool === "chat_steer" ? { attachments: [] } : {}
+    const attachments = tool === "chat_answer" || tool === "chat_steer" ? { attachments: [], tier } : {}
     const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...attachments, ...input }))
     setBusy(false)
     const failure = replyFailureMessage(outcome, "Action could not be completed")
@@ -980,12 +988,13 @@ function createChatActions(args: {
     const command = draftFiles.retry ?? {
       tool: active.state === "done" ? "chat_startThread" : sendAction.tool,
       mode,
+      tier,
       thread: active.state === "done" ? ids.make("ThreadId") : active.id,
       clientId: ids.make("IdemKey"),
     }
     const { tool, thread, clientId } = command
     const attachments = loaded.value
-    const input = buildSendInput(tool, where.org, projectId, thread, command.mode, text, attachments, clientId)
+    const input = buildSendInput(tool, where.org, projectId, thread, command.mode, text, attachments, clientId, command.tier)
     const outcome = await attempt(where.runtime, callTool(tool, input, clientId))
     if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
       draftFiles.update({
@@ -998,7 +1007,7 @@ function createChatActions(args: {
     draftFiles.reset()
     if (thread !== active.id) {
       if (window.location.href === from) {
-        navigate(to.chat(where.org, projectId, thread), { kept: { sentTurn: { text, attachments } } })
+        navigate(to.chat(where.org, projectId, thread), { kept: { sentTurn: { text, tier: command.tier, attachments } } })
       }
       return
     }
@@ -1009,6 +1018,7 @@ function createChatActions(args: {
       from: "user",
       text,
       mode: tool === "chat_answer" ? undefined : command.mode,
+      tier: command.tier,
       ...(attachments.length > 0 ? { attachments } : {}),
     }
     setLocalMessages((prev) => ({ ...prev, [scope]: [...(prev[scope] ?? []), nextMsg] }))
@@ -1029,7 +1039,7 @@ function createChatActions(args: {
     }
     setBusy(true)
     const from = window.location.href
-    const failure = await approvePlan(where.runtime, { org: where.org, project: projectId, thread: active.id, expectedPlan: active.buildState?.requirements })
+    const failure = await approvePlan(where.runtime, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements })
     setBusy(false)
     if (failure) {
       toast({ title: failure, variant: "danger" })
@@ -1121,6 +1131,18 @@ function ThreadRecovery({ where, project, active }: { where: Where; project: Pro
   return <SourceHistoryPanel key={project + "/" + branch + "/" + sha} where={where} project={project} canBuild thread={{ branch, sha }} />
 }
 
+function ThreadPlanContext({ focus, requirements, back }: { focus: ReturnType<typeof studioFocus>; requirements?: string; back: string }) {
+  if (!focus.section) return null
+  const section = requirements ? outline(requirements).find((part) => part.id === focus.section) : undefined
+  const story = section?.proposals.find((proposal) => proposal.id === focus.story)
+  return (
+    <aside className="flex flex-col gap-1 border-l-2 border-primary pl-3 text-sm">
+      <Link to={back} className="font-medium">{story?.title ?? section?.title ?? "Back to Plan"}</Link>
+      {story ? <DocumentText body={story.body} /> : null}
+    </aside>
+  )
+}
+
 export function ChatScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
   const {
@@ -1144,13 +1166,14 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const mode: "plan" | "build" = modeByThread[scope] ?? active.mode ?? (here.kept.sentTurn ? "plan" : "build")
 
   const messages = reconcileMessages(active, here.kept.sentTurn, localMessages[scope] ?? [])
+  const tier = draftFiles.retry?.tier ?? draftFiles.tier ?? messages.findLast((message) => message.from === "user")?.tier ?? "Normal"
   const asleepDevice = active.asleepDevice ?? handoffLive?.asleepDevice
   const showConflict = active.conflict === true
   const goalActive = live?.goal?.running === true && !goalStopped
   const sendAction = sendActionFor(active, mode, goalActive)
   const startNewThread = () => navigate(to.chat(where.org, projectId, ids.make("ThreadId")))
   const { runAction, handleModeChange, sendMessage, retryBuild, approvePlanAndBuild } = createChatActions({
-    where, projectId, active, mode, canBuild, sendAction,
+    where, projectId, active, mode, tier, canBuild, sendAction,
     draftFiles, setModeByThread, setLocalMessages, toast,
   })
 
@@ -1169,16 +1192,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   )
   const reviewingPlan = mode === "plan" && planReady(active)
   const recovery = canBuild ? <ThreadRecovery where={where} project={projectId} active={active} /> : null
-  const selection = focus.section && active.buildState?.requirements
-    ? outline(active.buildState.requirements).find((part) => part.id === focus.section)
-    : undefined
-  const selectedStory = selection?.proposals.find((story) => story.id === focus.story)
-  const context = focus.section ? (
-    <aside className="flex flex-col gap-1 border-l-2 border-primary pl-3 text-sm">
-      <Link to={go("prd")} className="font-medium">{selectedStory?.title ?? selection?.title ?? "Back to Plan"}</Link>
-      {selectedStory ? <DocumentText body={selectedStory.body} /> : null}
-    </aside>
-  ) : null
+  const context = <ThreadPlanContext focus={focus} requirements={active.buildState?.requirements} back={go("prd")} />
   if (stale && !showLoadingSkeleton) {
     return (
       <EmptyState title="This build has changed">
@@ -1356,6 +1370,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           <>
             <GenerationStatus where={where} compact key={draftFiles.attachError ?? active.id} />
             <ChatComposer
+              modelPicker={<ModelPicker runtime={where.runtime} tier={tier} disabled={busy || !!draftFiles.retry} onChange={(tier) => draftFiles.update({ tier })} />}
               mode={mode}
               threadState={active.state}
               draft={draftFiles.text}

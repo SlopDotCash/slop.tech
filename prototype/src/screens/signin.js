@@ -45,7 +45,7 @@
       return `<div class="page signin device"><h1>Confirm sign-in</h1>
         <div class="card device-card"><p><strong>${esc(harness)} on ${esc(computer)}</strong> wants to sign in</p><div class="device-code">${esc(p.code)}</div></div>
         ${doors(s, "signin-device-join", "signin-back")}
-        <p class="small quiet">New here? Continuing creates your account · $5 of usage, 30 days, no card</p></div>`;
+        <p class="small quiet">New here? Continuing creates your account · 5 trial credits, 30 days, no card</p></div>`;
     }
     if (s.ui.deviceDone === p.code) return `<div class="page signin device"><h1>Confirm sign-in</h1><div class="row">${ui.dot("ok", "approved")}<span>You can go back to your terminal.</span></div></div>`;
     const asks = p.pair ? `<strong>${esc(p.pair)}</strong> wants to run ${esc(harness)} for <strong class="nowrap">${esc(s.me.name)}</strong>`
@@ -140,14 +140,14 @@
       const atts = s.ui.promptAttachments || [];
       return `<div class="page signin"><h1>${join ? "Start free" : "Sign in"}</h1>
         ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
-        ${join ? `<div class="signin-trial" role="img" aria-label="Trial: $5 of usage, 30 days, no card"><span>$5 of usage</span><span>30 days</span><span>No card</span></div>` : ""}
+        ${join ? `<div class="signin-trial" role="img" aria-label="Trial: 5 trial credits, 30 days, no card"><span>5 trial credits</span><span>30 days</span><span>No card</span></div>` : ""}
         ${doors(s, join ? "signin-join" : "signin-back", !join)}
         ${join ? ui.deal.field(s, "signin-key") : ""}
       </div>`;
     },
   });
 
-  /* A new organization on the trial: no projects yet, $5 of usage for 30 days and no card. */
+  /* A new organization on the trial: no projects yet, 5 trial credits for 30 days and no card. */
   const TRIAL = { cents: 500, days: 30 };
   const newOrg = (s, name, me, trial, k = null) => {
     const b = s.billing;

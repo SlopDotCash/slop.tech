@@ -4,7 +4,7 @@
   Money is integer cents unless a field name ends in Rate (cents per unit, fractional).
   Tones used everywhere: "ok" done or healthy, "run" working, "wait" needs a person, "fail" broken, "off" nothing yet.
 */
-const VC_MARKUP = 0.2;
+const VC_MARKUP = 0.8;
 const VC_PRICED = (provider) => provider + Math.floor((provider * VC_MARKUP * 100) / 100);
 
 const VC_VENDORS = {
@@ -44,7 +44,8 @@ const VC_PRICES = [
   { group: "Service or Postgres", item: "Disk", unit: "GB-month", provider: 0.15, via: "Railway" },
   { group: "Service or Postgres", item: "Egress", unit: "GB", provider: 0.05, via: "Railway" },
   { group: "Think", item: "Inference, your subscription or key", unit: "", provider: 0, via: "your vendor", own: true },
-  { group: "Think", item: "App generation", unit: "included", provider: 0, via: "Surplus Intelligence" },
+  { group: "Build", item: "GitHub Actions", unit: "", provider: 0, via: "GitHub", own: true },
+  { group: "Think", item: "App generation", unit: "actual cost", provider: null, via: "Surplus Intelligence" },
 ];
 const VC_HOURLY = (row) => Math.ceil((Math.round(row.provider * 100000) * (100 + VC_MARKUP * 100)) / 100000);
 const VC_RATE = (item, perHour) => {
@@ -405,9 +406,9 @@ const VC_SEED = {
   },
 
   billing: {
-    month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: true, belowCents: 500, amountCents: 2500 },
-    planCents: 2500, planIncludedCents: 500, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 },
-    term: { end: "January 2", receipts: [{ id: "december", seats: ["mara", "jonas", "priya"], amount: 7500, credit: 1500 }] },
+    month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: false, belowCents: 500, amountCents: 2500 },
+    planCents: 2500, planIncludedCents: 3750, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 },
+    term: { end: "January 2", receipts: [{ id: "december", seats: ["mara", "jonas", "priya"], amount: 7500, credit: 11250 }] },
     lines: [
       { cat: "Containers", what: "Agent and build boxes", unit: "hours", icon: "box" },
       { cat: "Mac runners", what: "iOS and macOS builds", unit: "minutes", icon: "desktop" },
@@ -434,16 +435,16 @@ const VC_SEED = {
     invoices: [["November", 9612, "paid", 5510, 4500, 1500], ["October", 3890, "paid", 2409, 1500, 500], ["September", 2204, "paid", 1004, 1500, 500]],
     /* The wallet's own history, newest first: top-ups in, and each closed month's usage past what the plan included out. November's bill was the plan on the card and this on the wallet. */
     ledger: [
-      { minutesAgo: 2021, cents: -5112, what: "November past $15.00 included", month: "November" },
-      { minutesAgo: 20000, cents: 2500, what: "Card ending 4242" },
-      { minutesAgo: 42000, cents: 5000, what: "Card ending 4242" },
+      { minutesAgo: 2021, cents: -5112, what: "November past 15.00 credits included", month: "November" },
+      { minutesAgo: 20000, cents: 3750, cashCents: 2500, what: "Card ending 4242" },
+      { minutesAgo: 42000, cents: 7500, cashCents: 5000, what: "Card ending 4242" },
     ],
     fixed: [],
   },
   prices: VC_PRICES,
   plans: [
-    { id: "trial", name: "Trial", price: 0, per: "30 days", gives: ["$5 of usage", "No card", "Stops at zero"] },
-    { id: "builder", name: "Builder", price: 25, includedCents: 500, per: "builder / month", gives: ["App generation included", "$5 of shared infrastructure credit each month", "Unlimited projects and client reviewers"] },
+    { id: "trial", name: "Trial", price: 0, per: "30 days", gives: ["5 trial credits", "No card", "Stops at zero"] },
+    { id: "builder", name: "Builder", price: 25, includedCents: 3750, per: "builder / month", gives: ["Generation uses credits", "37.50 shared credits each month", "Unlimited projects and client reviewers"] },
   ],
 
   team: [

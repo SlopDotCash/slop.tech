@@ -296,11 +296,11 @@ Spec areas: `chat`, `web` (new). Prototype: `#project/design`,
    no second button.
 9. A reply that changes nothing and only asks the person a question uses no
    call.
-10. Each reply shows what it used: "1 call", or "3 calls" at Large.
+10. Each reply shows what it used: "1 call", or "3 calls" at High.
 11. The size picker offers the sizes of the [Plans](#plans) table as plain
     sizes, each with its one-line hint. The model's name is secondary text,
     and no other vendor wording appears.
-12. On Free the picker shows Medium, with the other sizes marked "On paid
+12. On Free the picker shows Normal, with the other sizes marked "On paid
     plans".
 13. The top bar shows the calls left as a whole number, less the calls a
     running send or build has set aside. The product counts in calls only:
@@ -494,32 +494,19 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
 `#portal`. The numbers are in
 [Plans](#plans).
 
-1. A plan belongs to a person, not to a team or a project.
-2. Free gives 10 calls a month at Medium, with the whole of design, stories,
-   version history and sharing, and no app builds.
-3. The paid plans cost $20, $100 and $200 a month and give all four sizes, app
-   builds, publishing and domains, with 300, 2,000 and 5,000 calls a month.
-4. One send uses one call at Medium, three at Large and a quarter at Small or
-   Tiny. The count is kept in quarters and shown as whole calls, rounded
-   down.
-5. Create app and Update app use a fixed number of calls, shown on the button
-   before it is pressed: 25 and 5.
-6. A button that would use more calls than the person has is off, and says
-   how many it needs and how many they have.
-7. These are always free: direct edits, Undo and Redo, viewing, commenting,
-   sharing, publishing, a failed or stopped send, a failed build, and the
-   system's own repairs.
-8. Calls return to the plan's full number each month, on the day the plan
-   began, or for Free the day the person signed up. Unused calls do not carry
-   over.
-9. At zero calls sending stops, with one calm prompt that says when the calls
-   return and offers See plans. Everything made stays open, shareable and
-   downloadable, and published apps keep running.
+1. The existing personal organization billing wallet pays for its operations; project membership does not permit spending another person's wallet.
+2. Free retains its equivalent 10-credit trial allowance and Normal access.
+3. Builder costs $25 and grants 37.5 credits. The $100 and $200 subscriptions grant 150 and 300 credits. Paid plans include Normal and High, app builds, publishing and domains.
+4. A credit has $1 face value. Confirmed subscription, proration and top-up dollars grant 1.5 credits per dollar; unpaid status changes grant none.
+5. Surplus settles each attempted generation at 2.5 times actual `usage.buyer_cost_micro`. Half-microcredit precision carries sub-cent remainders. Market estimates never determine settlement.
+6. Reserve before work; refuse work on insufficient credits or unresolved receipts. Boat quotes cost times 1.80, with finite leases and cumulative receipts.
+7. Direct edits, Undo, Redo, viewing, commenting and external GitHub Actions have no Slop usage charge. A user-supplied provider key has no Slop generation charge. Failed, stopped and retried provider attempts still settle their actual cost.
+8. Purchased credits carry over, including reservations crossing period boundaries. Legacy balances migrate once at their remaining proportion of the old paid face value.
+9. At zero credits paid work stops; saved work remains readable, shareable and downloadable. Top-ups use confirmed Stripe payments.
 10. The first subscription is paid on Stripe's hosted Checkout. Changing the
     plan, the card and reading receipts happen in Stripe's Customer Portal,
     opened from Plan and billing.
-11. Moving to a larger plan takes effect at once and gives the larger number
-    of calls at once. Moving to a smaller plan takes effect at the end of the
+11. Moving to a larger plan changes access at once; the verified paid proration invoice grants credits. Moving to a smaller plan takes effect at the end of the
     paid month.
 12. Cancelling takes two clicks from Plan and billing and no conversation.
 13. After cancelling, the paid plan lasts to the end of the paid month.
@@ -536,8 +523,7 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
 17. A download of the design and the stories is always available. A download
     of the app's code is available in Advanced mode. Neither depends on the
     plan.
-18. The product never uses the word credits, never charges for another
-    person's action, and never shows a price for the first time after the
+18. The product shows credits and estimates before work, never charges another person's wallet, and never hides charges until after the
     button is pressed.
 
 ### Models and records
@@ -548,9 +534,9 @@ composer, and what is recorded is told on `#privacy`.
 1. Every model call goes through one gateway, surplusintelligence.ai, over
    its OpenAI-compatible interface, and only to providers the gateway marks
    trusted.
-2. One table maps each size to one model: Tiny is `deepseek-v4.1-flash`,
-   Small is `claude-haiku-5.5`, Medium is `claude-sonnet-5.5`, Large is
-   `claude-opus-5.5`. No other file names a model.
+2. One table maps each size to one model: Normal is `deepseek-v4.1-flash`,
+   Normal is `gpt-6.2-sol`, High is
+   `gpt-6.3-astra`. No other file names a model.
 3. A deploy stops when a model in the table is missing from the gateway's
    list.
 4. slop.tech itself records every call: the full input, the output, the usage
@@ -792,39 +778,39 @@ is outside the customer product and no customer menu leads to it.
 
 ## Plans
 
-One send at Medium is one call. The calls for each plan, the weight of each
-size and the cost of a build are defaults until real cost is measured
-([Risks and open questions](#risks-and-open-questions)).
+Prices and accounting are defined by `spec/billing/prices.md` and `spec/billing/index.md`.
 
-| | Free | $20 a month | $100 a month | $200 a month |
-|---|---|---|---|---|
-| Calls each month | 10 | 300 | 2,000 | 5,000 |
-| Sizes | Medium | Tiny, Small, Medium, Large | Tiny, Small, Medium, Large | Tiny, Small, Medium, Large |
-| Design, stories, direct edits, Undo, Version history | yes | yes | yes | yes |
-| Share the design; viewers comment | yes | yes | yes | yes |
-| Edit a project someone else shared | no | yes | yes | yes |
-| Create app (25 calls) and Update app (5 calls) | no | yes | yes | yes |
-| Preview, Publish, Go back | no | yes | yes | yes |
-| Connect or buy a domain | no | yes | yes | yes |
-| Projects, viewers, team members | no limit | no limit | no limit | no limit |
-| Download design and stories | yes | yes | yes | yes |
+| Plan | Monthly price | Included credits | Generation choices |
+|---|---|---|---|
+| Free | $0 | 10 trial equivalent | Normal |
+| Builder | $25 | 37.5 | Normal, High |
+| Pro | $100 | 150 | Normal, High |
+| Max | $200 | 300 | Normal, High |
 
-| Size | Hint shown | One send uses | Model, as secondary text | Gateway id |
-|---|---|---|---|---|
-| Tiny | "Fastest. Good for small fixes." | a quarter of a call | DeepSeek V4.1 Flash | `deepseek-v4.1-flash` |
-| Small | "Quick, for everyday changes." | a quarter of a call | Claude Haiku 5.5 | `claude-haiku-5.5` |
-| Medium | "Best for most things." | 1 call | Claude Sonnet 5.5 | `claude-sonnet-5.5` |
-| Large | "For big or tricky changes." | 3 calls | Claude Opus 5.5 | `claude-opus-5.5` |
+Legacy $20 subscriptions remain recognized and receive 30 credits per $20 paid. New purchases offer Builder. A $25 top-up grants 37.5 credits after payment.
 
-The interface counts in calls only and never shows a fraction: the calls
-left as a whole number, and what one message at each size uses ("1 call",
-"3 calls", "Less than 1 call"; on Pricing, "4 messages a call" at Small and
-Tiny). Tiny and Small weigh the same; they differ in speed and care.
+| Choice | Model | Gateway id |
+|---|---|---|
+| Surplus Normal | GPT-6.2 Sol | `gpt-6.2-sol` |
+| Surplus High | GPT-6.3 Astra | `gpt-6.3-astra` |
 
-Never charged, on any plan: a direct edit, Undo, Redo, viewing, commenting,
-sharing, publishing, a failed or stopped send, a failed or stopped build, a
-repair the system makes to its own work, and a reply that only asks a
-question.
+Both tiers use the trusted provider route and a minimum 50 percent discount. They never fall back to each other. Market prices are estimates; actual buyer microdollars determine the charge. Missing receipts are visibly pending and block more paid work until reconciliation. Failed work and system retries are paid attempts. Direct edits and external GitHub Actions are free of Slop usage charges.
+
+Slop native runners use the authenticated host's `native-fixed-v1` contract
+on every platform. Builds cost 1.8 credits for up to 30 minutes. A device
+preview costs 0.45 credits for up to ten minutes including startup. A store
+submission costs 0.45 credits for up to five minutes. These prices apply
+a 1.8 multiplier to host costs of $1, $0.25 and $0.25. Control reserves
+the price displayed before dispatch. It charges once when the host accepts
+the attempt, including attempts that later fail or stop early. A refusal
+before work releases the hold. If the response is lost, retry the same
+request to recover its outcome. The operation binds the checked SHA,
+application, project, platform and attempt. A deliberate retry after a
+confirmed failure starts a new paid operation. Charges stop at each
+operation's fixed price and the host enforces its deadline. Empty and fully
+reserved wallets prevent new paid work. GitHub Actions builds and store
+uploads remain available without Slop credits. A hosted device preview
+still costs credits on either runner.
 
 ## Privacy and records
 
@@ -965,9 +951,9 @@ proposes the tests that go with them.
 
 | Risk | Effect | What we do |
 |---|---|---|
-| The model gateway is a marketplace and does not guarantee that a request is served by the model named | A person on Large may not be getting Claude Opus 5.5 | Trusted providers only; say on Pricing that models are supplied through a marketplace; spot-check answers against a direct provider before launch |
+| The model gateway is a marketplace and does not guarantee that a request is served by the model named | A person on High may not be getting GPT-6.3 Astra | Trusted providers only; say on Pricing that models are supplied through a marketplace; spot-check answers against a direct provider before launch |
 | The gateway has no uptime promise, is prepaid, and may drop a model without notice | Sends and builds stop for everyone | Automatic top-up and a low-balance alarm; a failed send is free and says so calmly; decide on a direct-provider fallback |
-| Margins are unmeasured: trusted-route prices move daily and no real send or build has been costed | A plan may lose money, most of all $20 with Large | The plan numbers are defaults; measure real sends and builds before the pricing page is final; separate spending ceilings on the chat and build keys |
+| Margins are unmeasured: trusted-route prices move daily and no real send or build has been costed | A plan may lose money, most of all $20 with High | The plan numbers are defaults; measure real sends and builds before the pricing page is final; separate spending ceilings on the chat and build keys |
 | Streaming, tool use and prompt caching on the four models are documented by the gateway and untested by us, from Workers in particular | The chat or the build may need another interface | Authenticated test calls on all four ids before release 1 |
 | Whether a swarm can build a working app through this gateway is unproven; today's planner and helper launcher are stubs | The App tab has nothing real behind it | A spike that builds a one-story app end to end before release 3 is planned in detail |
 | Builds are slow and can fail in ways only a programmer can read | A person waits and then cannot act | Progress, the email, free automatic repair, "Try again" at no cost, and a staff alert on every failed build |
@@ -997,7 +983,7 @@ change.
 | Is Free 10 calls a month, or 10 once? | 10 a month. |
 | May Free build an app? | No. Free covers design, stories, sharing and the prototype. |
 | How many calls a month on the paid plans? | 300, 2,000 and 5,000, to be set from measured cost. |
-| What does each size weigh? | Medium 1, Large 3, Small and Tiny a quarter. |
+| What does each size weigh? | Normal 1, High 3, Normal and Normal a quarter. |
 | What do Create app and Update app use? | 25 and 5 calls, to be set after real builds are measured. |
 | What happens to published apps after a cancellation? | They run to the end of the paid month and then for 30 days with reminders, and are then paused, not deleted. |
 
@@ -1093,7 +1079,7 @@ Targets, to be confirmed against the first measured weeks.
 
 - From pressing Send on a first prompt to a first design on screen: under 60
   seconds at the median.
-- A send at Medium returns its change in under 45 seconds at the median.
+- A send at Normal returns its change in under 45 seconds at the median.
 - Undo, Redo and a direct edit show in under 200 milliseconds.
 - In a moderated test, 4 of 5 people from the audience complete journeys 1 to
   3 without help.
@@ -1106,6 +1092,17 @@ Targets, to be confirmed against the first measured weeks.
 - Charges for something the person did not press a priced button for: none.
 - Margin on each paid plan after model, hosting and card costs: above 30%,
   once costs are measured.
+
+## Design-first worker configuration
+
+For an independent deployment set the stage's `SLOP_CONTROL_CONFIG` to a JSON
+object of strings. Use this worker's own `AUTH_SECRET`, `VC_ORIGIN`, Artifacts
+namespace and repository credentials. Keep the main Studio's keys and
+databases separate. Add the GitHub App settings in the projects spec to
+enable GitHub. Configure `BOAT_API_KEY`, `GATEWAY_CHAT_KEY` and
+`GATEWAY_BUILD_KEY` for paid work. Use `VC_ENDPOINTS` as an encoded JSON
+object for the remaining services. The deploy step redacts the values and
+pins Boat and Surplus to their production endpoints when keys are provided.
 
 ## Native packaging and release operations
 
@@ -1131,6 +1128,14 @@ choose a build command or supply its own signing shell.
    Use a private `RUNNERS_API_TOKEN` of at least 32 characters on both
    sides. Put the loopback listener behind TLS. Route the authenticated
    `/v1/` API only to Control and the trusted publisher integration.
+   Control verifies `/v1/pricing` before authorizing paid work. Builds,
+   previews and submissions require the matching fixed-price budget;
+   the host rejects missing, mismatched and over-duration budgets. Each
+   request and its fixed-price metering record are committed to SQLite before
+   execution, with a whole-operation deadline.
+   Preview startup consumes the same ten-minute allowance as viewing.
+   A lost response is recovered using the same request identity; never
+   replace an uncertain submission with a new identity.
    Keep `/preview/` URLs private, short lived and out of access logs.
 3. Bind `RUNNERS_URL` in Control to a JSON object mapping `macos`,
    `windows` and `linux` to those HTTPS origins. A single origin also works
@@ -1155,6 +1160,64 @@ on a clean test machine before enrolling a shell. Android verifies the
 release manifest and JAR signature. Signed desktop downloads also require
 a separate update signature. Keep the account's store listing, privacy
 disclosures, pricing, countries and review details current.
+
+### GitHub Actions native publishing
+
+Connect a private repository with an enabled Actions workflow for project
+checks. In a checkout of the project, use
+`pnpm cli github-actions --directory <project> --json` from this Studio to
+install `.github/workflows/slop-native.yml`. Add `--check` to verify its
+contents. Commit it on main alongside `.slop/native/publisher.json`, a JSON
+object with `environment` (the protected environment name) and `publisherKey`
+(the public verification key). Enable required reviewers in that environment
+and set `SLOP_NATIVE_TOOLS_REPOSITORY` to the trusted tools repository and
+`SLOP_NATIVE_TOOLS_SHA` to a reviewed 40-character commit. Open
+**Publish to stores** and confirm that **GitHub Actions** is shown. An unavailable GitHub
+workflow cannot fall back to a paid build.
+
+The workflow token must be able to read the tools checkout.
+
+1. Keep an Ed25519 private key in PEM format in the protected environment's
+   `SLOP_NATIVE_RECEIPT_KEY` secret. The public key in `publisher.json` is the raw
+   32-byte Ed25519 public key in standard Base64. Keep the private key
+   separate from the Apple, Google, Microsoft and Snap credentials.
+2. Put the JSON array of [publisher profiles](#native-packaging-and-release-operations)
+   in `SLOP_NATIVE_CONFIG`, one per org, project, application ID and target.
+   Each `template` can be absolute or relative to the source checkout.
+   The workflow supplies a fresh host configuration and output directory.
+   Only paid Slop device hosts need the preview device setting.
+3. Commit `.slop/native/provision.sh` with the project. GitHub runs Bash
+   from the source root with one argument, the target. Have the script stop
+   on failures, load only the matching profile, fetch its trusted shell at
+   a pinned revision, restore locked dependencies and put its tools on
+   `GITHUB_PATH`. Use temporary files with private permissions for keys and
+   certificates. Keep credentials out of logs and artifacts. Review the
+   provisioner and project commit before granting environment approval.
+4. Follow the [target table](#native-packaging-and-release-operations) for
+   signing settings, shell files and store credentials. On Mac prepare the
+   Keychain, Xcode and Fastlane for `ios`, and the Tauri signing, notarization
+   and installer identities for `macos`. On Ubuntu install Android SDK,
+   Java and the upload keystore for `android`, or Tauri, AppImage tools,
+   Snapcraft and SquashFS for `linux`. On Windows provision Tauri, Windows
+   SDK signing tools and authenticated Partner Center CLI for `windows`.
+   The runner stages the verified client into the shell itself.
+5. Review promptly. The private checked-client link expires 15 minutes
+   after issuance. If approval, queuing or preparation takes too long,
+   start a fresh build. A rerun cannot sign an earlier approval.
+
+Approval covers the immutable artifact, source, app, version and store track.
+Revoking access, changing the connection or receiving contradictory evidence
+blocks submission. Review the run and reauthorize before retrying.
+
+A store upload remains submitted until confirmed by the publisher. From
+the signed GitHub receipt artifact, decode the `payload` JSON and preserve
+the operation, run and attempt. After checking the provider, increase
+`sequence`, use the current Unix time in milliseconds for `issuedAt`, and
+set `status` to `in_review`, `released` or `rejected`. Keep the numeric Snap
+revision for promotion. With the receipt key available on the matching
+publisher host, run `pnpm cli native --config host.json --reconcile status.json --json`
+within five minutes. The command signs the new receipt and posts it back
+to Slop. Verify the submission status in Publish to stores.
 
 ### Release confirmation and recovery
 

@@ -18,7 +18,11 @@
       ".",
       ".vibe/declarations",
       "../control/src",
-      "../control/.vibe/declarations/src"
+      "../control/.vibe/declarations/src",
+      "../../packages/kit/src",
+      "../../packages/kit/.vibe/declarations/src",
+      "../../packages/billing/src",
+      "../../packages/billing/.vibe/declarations/src"
     ]
   },
   "include": [

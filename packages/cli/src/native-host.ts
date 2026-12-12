@@ -1,4 +1,5 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"
+import { GitHubNativeBuild, NativeTrack } from "@repo/native";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -21,12 +22,7 @@ export const settings = Schema.Struct({
 });
 export type Settings = typeof settings.Type;
 export type Profile = typeof profile.Type;
-export const spec = Schema.Struct({
-  org: text, project: text, appId: text, target, platform: Schema.Literals(["macos", "windows", "linux"]),
-  clientReference: text, build: integer, ref: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/)),
-  version: Schema.String.check(Schema.isPattern(/^[0-9]+(\.[0-9]+){0,3}$/)),
-  unsigned: Schema.Boolean,
-});
+export const spec = GitHubNativeBuild;
 const credentials = Schema.Record(Schema.String, Schema.String);
 export const request = Schema.Struct({
   ...spec.fields,
@@ -35,7 +31,7 @@ export const request = Schema.Struct({
 });
 export const release = Schema.Struct({
   appId: text, clientReference: text, version: text, sha256: text, name: text,
-  track: Schema.Literals(["AppStore", "TestFlightExternal", "MacAppStore", "GooglePlay", "PlayClosedTesting", "MicrosoftStore", "SnapCandidate", "SnapStore"]),
+  track: NativeTrack,
   signingSecrets: credentials,
 });
 export const preview = Schema.Struct({

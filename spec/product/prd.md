@@ -32,15 +32,14 @@ on the web and Codex cloud run one vendor's agent and host nothing.
 | Every change specified and simulated, and proved where a proof exists, before it ships, as vibestack already does, with a PRD a client can read | [PRD and specs](#prd-and-specs), [Checks](#checks) |
 | Parallel by default: a goal becomes a swarm, each task in its own container, and the user can see every agent and command that is running | [Goals and swarm](#goals-and-swarm), [Chat](#chat) |
 | Web, installable web app, iOS, Android, macOS, Windows and Linux from one project | [App builds and stores](#app-builds-and-stores) |
-| One bill in dollars that shows what each provider charged and what VibeCloud added | Show provider price, markup and any hourly rounding separately in dollars. No credits. |
+| One wallet for generation, compute and hosting | Show the provider price in dollars, the credit charge and any hourly rounding. Separate purchased credits from refundable cash. |
 | Nothing left running: every resource has an owner, a last use and an end | [Cleanup](#cleanup) |
 | Leaving is one click | `git clone` always works, and an export deploys to the user's own Cloudflare account. |
 
 ## Not goals
 
-- Selling model calls. Slop includes Surplus app generation in the
-  subscription. Customers may also connect their own subscriptions or
-  keys. Slop charges no per-call or token fee in either case.
+- Reselling bare model API access. Slop meters generation inside the product.
+  Customers can also connect their own subscriptions or keys directly.
 - Proxying, pooling or sharing subscription accounts, as
   [elizaOS/pool](./research/claude-and-pool.md) does. Its own join page says it
   breaks the vendor's terms.
@@ -178,8 +177,14 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   section text, then approve the plan to begin building. Design changes
   carry the current requirements into the next revision. A draft never counts
   as proof. The Build view reads the results for the exact submitted revision.
-- Before sign-in, the homepage presents a single brief with file attachments,
+- The homepage opens immediately with a single brief, file attachments,
   a five-stage walkthrough, catalog prices and three read-only examples.
+  An orange wireframe assembles an app beside the brief and fades at the
+  edges. Reduced motion shows the assembled app. Sign in becomes Open
+  workspace when the session is confirmed. The homepage never waits for
+  sign-in or loads organizations in the background. A visitor can type
+  and attach files while the check runs. Starting a project or opening
+  the workspace loads the organizations and checks access.
   Each example identifies its source and separates the captured application
   from its build evidence. Links in a plan open the referenced story.
   Visitors can follow links and change scenarios inside a captured app.
@@ -525,7 +530,7 @@ Studio checks generation access for the signed-in builder in this workspace.
 Agents and Chat distinguish an active trial, a covered seat, a seat awaiting
 approval and a workspace that needs a subscription. A pause or an unavailable
 check cannot promise access. Refresh coverage on return to the page and
-once a minute while visible. There is no charge per Surplus model call.
+once a minute while visible. Show the selected model, current estimate and final credit charge.
 Drafts, history and personal connections stay available independently.
 The Agents page lists the signed-in person's
 approved OAuth clients across workspaces. A client name comes from its
@@ -545,7 +550,7 @@ vendor permits, recorded in [Vendor terms](#vendor-terms).
 | **Your computer** | The vendor's app or CLI on a computer the user paired | The user's subscription | 0% |
 | **Your cloud box** | The vendor's unmodified binary in a container that belongs to one user, who signed in there through the vendor's own flow | The user's subscription | 0% on inference; the box is a container |
 | **Your API key** | A cloud container | The user's own API key | 0% |
-| **Slop app generation** | Slop through Surplus | Slop | Included in the plan |
+| **Slop app generation** | Slop through Surplus | Workspace credits | 150% on actual cost |
 | **The vendor's cloud** | The vendor's own hosted agent, reached only by its handoff from the user's computer | The user's subscription | 0% |
 
 - An account belongs to exactly one person and is never used for another
@@ -607,7 +612,7 @@ organization is a preference. Control checks membership for each action.
 Disconnecting a client in Studio removes that person's consent and rejects
 the client's old access and refresh tokens, even after another approval.
 Other clients and other people retain their own grants. Local configuration,
-vendor logins and Slop's included generation stay in place.
+vendor logins and Slop's metered generation stay in place.
 
 - `vibecloud push`, run in a repository folder, pushes that repository as a
   new project named after the folder, then prints the project's address and
@@ -814,26 +819,40 @@ Stories: [Sign in and stay signed in](../identity/index.md#story-sign-in-and-sta
 
 Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
 
-- **Usage** starts at the provider's list price plus 20%. For Boat machines
-  and browser tests, round that hourly rate up to a whole cent once, then
-  bill by the second while awake. Show the provider price, markup and any
-  hourly rounding separately. Chat, PRD edits and swarm generation are
-  covered by the subscription. Provider model costs never debit trial,
-  included or paid funds. Personal keys and subscriptions are billed
-  directly by their providers.
+- **Credits** have a face value of $1 each. Stripe collects dollars. Each
+  successful subscription, seat adjustment and top-up grants 1.50 credits
+  per dollar paid. Trial grants and existing balances keep their value.
+  Spend trial, then included credits, then purchased credits. Hold unused
+  credits during disputes. Reversals remove the corresponding grant.
+  A refund returns only unused principal. Bonus credits have no cash value.
+- **Surplus** offers Normal (GPT-6.2 Sol) and High (GPT-6.3 Astra). Read
+  offers per model from [the market](https://api.surplusintelligence.ai/api/markets).
+  Decline offers below 50% off. Request an 80% minimum discount when available,
+  otherwise the best eligible whole percentage. Never switch tiers silently.
+  Estimates follow offers. Settle 2.5 credits per dollar of actual
+  `usage.buyer_cost_micro` including the 150% markup. A $0.004 receipt
+  consumes 0.01 credit. Carry smaller fractions across calls for the same
+  project. Show the model, token counts and charge, including paid partial
+  attempts. Personal keys and subscriptions remain provider billed.
+- **Infrastructure** costs 1.8 credits per provider dollar. With the purchase
+  bonus this recovers $1.20 per $1 of cost before hourly rounding. Round the
+  hourly Boat and browser quotes up once, then bill by awake time. Account
+  for standalone, pooled, source, chat, agent and internal CI sandboxes.
+  Provider-confirmed seconds include failed jobs. Replays and older readings
+  add nothing. GitHub Actions spends zero Slop credits on all platforms.
+  Slop services used outside those runs retain their own charges.
 - **Builder** costs $25 a month for each Owner, Admin and Developer.
-  Each paid builder adds $5 to the workspace’s shared monthly infrastructure
-  credit. Billing members, reviewers and pending invitations are free.
-  A team with three builders pays $75 and shares $15 in credit.
+  Each paid builder adds 37.50 monthly credits to the workspace. Billing members, reviewers and pending invitations are free.
+  A team with three builders pays $75 and shares 112.50 credits.
   Mid-month additions require approval by an Owner or Billing member
-  for the prorated amount and the corresponding share of the $5 credit.
-  A builder added halfway through the term costs $12.50 and adds $2.50.
+  for the prorated amount and the corresponding share of 37.50 credits.
+  A builder added halfway through the term costs $12.50 and adds 18.75 credits.
   Slop rounds fractional cents of credit down. Only a confirmed payment
   enables generation for the added builder. Removing a seat ends its
   renewal. After a reduction, the price of a new seat uses the current
   renewing quantity and the part of the month that remains. For example,
   going from four seats to two and then adding one with 20% of the term
-  left costs $5 and includes $1 of infrastructure credit.
+  left costs $5 and includes 7.50 credits.
   Production uses live card Checkout on slop.tech. Staging uses Stripe's
   sandbox. Checkout, invoices, payment records and their reversals must all
   match that environment. A test payment can never grant production access.
@@ -847,28 +866,28 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   resolved and its subscription has ended. Closing invalidates quotes.
   A replacement quote requires fresh approval. An earlier passkey request
   cannot authorize the replacement.
-- **Wallet**: prepaid dollars that pay for usage past what the plan includes;
+- **Wallet** holds prepaid credits that pay for usage past what the plan includes;
   the plan fee is charged to the card, which an Owner or a Billing member
   changes on Billing. Only an Owner or a Billing member moves money: tops
   up, turns on automatic top-up, replaces the card, asks for a refund, sets
   caps and reviews any recorded deal key. The top-up amount stays fixed from the
   first request through passkey confirmation. If approval expires, the
   payer can edit the amount and start a fresh approval. A top-up starts
-  at $10. Automatic top-up adds $25
+  at $10. Automatic top-up buys 37.50 credits for $25
   when the wallet, counting included usage and trial credit, holds under
-  $5, if the user turns it on. A paid balance buys
-  only VibeCloud services, cannot be transferred and does not expire; it is
-  refunded in full whenever an Owner or a Billing member asks, or
+  5 credits, if the user turns it on. A paid balance buys
+  only Slop services, cannot be transferred and does not expire. Its unused
+  principal is refunded when an Owner or a Billing member asks, or
   with the final invoice when an organization is purged.
   Trial and key credit has no cash value and ends on a stated date.
 - **A failed plan charge** pauses builds and previews as at the cap until the
   plan is paid, and alerts the Owners and Billing members on their channels;
   production follows the wallet rules.
-- **Trial**: $5 of usage for 30 days, no card, granted when the person's
+- **Trial** provides 5 credits for 30 days, no card, granted when the person's
   first organization is made (their email is verified at sign-up), once per
   person: a later organization the same person makes starts with no
   trial credit and needs a card before anything runs. It
-  covers machine time separately from generation. Its containers reach only package
+  covers machine time and generation together. Its containers reach only package
   registries, GitHub and the agent vendors. It stops at
   zero or at day 30.
 - **Monthly fees** that run whether or not anyone uses the app (a custom
@@ -877,9 +896,9 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   when accepted and again on the first day of each month, while production
   is up. Use does not change a fee; a new price
   is quoted and accepted again.
-- **Caps**: per organization and per project, monthly, each starting at $50.
-  Alerts at 50%, 80% and 100%. At the cap, or when the wallet is empty, builds
-  and previews pause: nothing new starts, and each waiting thread shows one
+- **Caps**: per organization and per project, monthly, each starting at 50 credits.
+  Alerts at 50%, 80% and 100%. At the cap, or when the wallet is empty, new paid
+  builds and previews pause, and each waiting thread shows one
   action, top up or raise the cap. A ready thread can still be merged by
   hand, since merging spends nothing; Merge when checks pass and Merge all
   ready wait until builds resume. How long a stage already running may finish is
@@ -1044,51 +1063,48 @@ parties through an outbound proxy that adds credentials outside the box.
 
 ## Pricing
 
-The page shows a signed-in trial ($5 of usage, 30 days, no card) and Builder
-($25 per builder a month with $5 of shared credit for each paid builder).
-From pricing, visitors can sign in, finish setup or open their workspace’s
-Billing page. With several workspaces they choose which one. An Owner or
-Billing member reviews and approves the quote there. Opening Billing and
-adding funds to the wallet do not start a subscription.
-Model calls are included. The calculator applies a 20% markup to hosting
-and builds. Explain the hourly rounding for machines and browser tests beside
-the markup. The estimate and full price list follow the [billing rules](../billing/prices.md).
+Show the trial (5 credits for 30 days without a card) and Builder ($25 per
+builder a month with 37.50 shared credits per seat). Open Billing for the
+selected workspace. Owners and Billing members approve quotes. A top-up
+does not start a subscription. Show variable model estimates separately
+from the infrastructure calculator. All charges follow [billing](../billing/prices.md).
 
-| What | Unit | Provider | You pay | Average app |
+| What | Unit | Provider USD | Credits | Average app |
 |---|---|---|---|---|
 | **Your agent** | | | | |
-| Your subscription or API key | | yours | $0 | all of it |
-| Slop app generation | subscription | Slop | Included | |
+| Your subscription or API key | | yours | 0 | all of it |
+| Slop app generation | provider dollar | $1 | 2.5 | |
+| GitHub Actions | run | GitHub account | 0 | |
 | **Building** | | | | |
-| Machine, 4 vCPU and 8 GB | hour | $0.036 | $0.05 | 60 across the swarm, plus 40 checks of 8 minutes |
-| Machine, 8 vCPU and 16 GB (when available) | hour | $0.072 | $0.09 | |
-| Apple build | minute | $0.08 | $0.096 | 20 |
-| Windows build | minute | $0.008 | $0.0096 | |
-| Device test | minute | $0.10 | $0.12 | |
-| Browser test | hour | $0.018 | $0.03 | |
-| Cache | GB-month | $0.015 | $0.018 | 5 |
-| Code storage | GB-month | $0.50 | $0.60 | |
-| Code operations | thousand | $0.15 | $0.18 | |
+| Machine, 4 vCPU and 8 GB | hour | $0.036 | 0.07 | 60 across the swarm, plus 40 checks of 8 minutes |
+| Machine, 8 vCPU and 16 GB (when available) | hour | $0.072 | 0.13 | |
+| Apple build | minute | $0.08 | 0.144 | 20 |
+| Windows build | minute | $0.008 | 0.0144 | |
+| Device test | minute | $0.10 | 0.18 | |
+| Browser test | hour | $0.018 | 0.04 | |
+| Cache | GB-month | $0.015 | 0.027 | 5 |
+| Code storage | GB-month | $0.50 | 0.9 | |
+| Code operations | thousand | $0.15 | 0.27 | |
 | **Your live app, a month** | | | | |
-| Requests | million | $0.30 | $0.36 | 1 |
-| Compute | million CPU ms | $0.02 | $0.024 | 5 |
-| Database requests | million | $0.15 | $0.18 | 1 |
-| Database active time | thousand GB-seconds | $0.0125 | $0.015 | 2.56 |
-| Database reads | million rows | $0.001 | $0.0012 | 20 |
-| Database writes | million rows | $1.00 | $1.20 | 1 |
-| Database storage | GB-month | $0.20 | $0.24 | 1 |
-| Files | GB-month | $0.015 | $0.018 | 10 |
-| File writes | million | $4.50 | $5.40 | 0.1 |
-| File reads | million | $0.36 | $0.432 | 1 |
-| Logs | GB ingested | $0.25 | $0.30 | 1.5 |
-| Log storage | GB-month | $0.10 | $0.12 | 0.35 |
-| App | month | $0.02 | $0.024 | 1 |
-| Custom domain | month | $0.10 | $0.12 | 1 |
+| Requests | million | $0.30 | 0.54 | 1 |
+| Compute | million CPU ms | $0.02 | 0.036 | 5 |
+| Database requests | million | $0.15 | 0.27 | 1 |
+| Database active time | thousand GB-seconds | $0.0125 | 0.0225 | 2.56 |
+| Database reads | million rows | $0.001 | 0.0018 | 20 |
+| Database writes | million rows | $1.00 | 1.8 | 1 |
+| Database storage | GB-month | $0.20 | 0.36 | 1 |
+| Files | GB-month | $0.015 | 0.027 | 10 |
+| File writes | million | $4.50 | 8.1 | 0.1 |
+| File reads | million | $0.36 | 0.648 | 1 |
+| Logs | GB ingested | $0.25 | 0.45 | 1.5 |
+| Log storage | GB-month | $0.10 | 0.18 | 0.35 |
+| App | month | $0.02 | 0.036 | 1 |
+| Custom domain | month | $0.10 | 0.18 | 1 |
 | **Servers and Postgres, once the fee is accepted** | | | | |
-| CPU | vCPU-month | $20.00 | $24.00 | |
-| Memory | GB-month | $10.00 | $12.00 | |
-| Disk | GB-month | $0.15 | $0.18 | |
-| Egress | GB | $0.05 | $0.06 | |
+| CPU | vCPU-month | $20.00 | 36 | |
+| Memory | GB-month | $10.00 | 18 | |
+| Disk | GB-month | $0.15 | 0.27 | |
+| Egress | GB | $0.05 | 0.09 | |
 
 An empty cell is a meter the average app does not use, or uses for under a
 cent. Checks use the default 4 vCPU machine. A custom domain, a service or
@@ -1099,36 +1115,14 @@ compute, one database call that reads 20 rows and writes 1, a tenth of a file
 write, one file read and 1.5 KB of logs: $2.82 per million at provider price,
 itemized in the [research](./research/cloudflare.md#41-small-app-1m-requests-per-month).
 
-| Scenario | Uses | Provider | You pay |
-|---|---|---|---|
-| First version, to build | the building rows | $4.02 | $5.26 |
-| Small app, a month | the running rows | $3.28 | $3.91 |
-| Busy app, a month | 50 million requests at the same use per request, an 8 GB database, 200 GB of files | $145.82 | $174.98 |
-
-The estimate prices each meter separately, dropping fractions of a cent
-after adding up its usage. The default hourly rate is $0.036 × 1.20,
-rounded up from $0.0432 to $0.05. Sixty hours cost $3.00, made up of $2.16
-for the provider, $0.43 of markup and $0.41 of hourly rounding. Forty
-eight-minute checks in one project use 320 minutes and cost $0.26.
-Whether the checks share or replace a sandbox, the project pays one cent
-per 12 minutes and carries eight minutes into its next run. Apple builds
-add $1.92 and cache adds $0.08. The first version therefore costs $4.02
-in provider charges, $0.79 in markup and $0.45 in hourly rounding.
-
-At 720 awake hours in a 30-day month, the default machine costs $36.00,
-the larger machine $64.80 when available, and browser testing $21.60.
-Sleeping machines cost nothing.
-
-A solo builder who builds the first version and runs the small app pays
-**$29.17 in the first month**. The $25 plan includes $5 of the $9.17 in
-usage. Their existing agent subscription stays separate. With the plan,
-the individual presets cost $25.26 to build the first version, $25.00 a
-month for the small app and $194.98 a month for the busy app.
-
-Why 20%: card fees take about 4.6% of a $25 top-up, and published markups run
-from 0% (Vercel AI Gateway) through 5.5% (OpenRouter, on inference it does
-not operate) to 10% (Zed). We operate the containers, the cache and the
-hosting. At a 20% markup, about 12% remains after fees, before hourly rounding.
+The calculator prices each preset from its meter quantities. At $0.036 per
+hour, a default machine costs 0.0648 credits before hourly rounding and
+0.07 credits after rounding. Sixty hours cost 4.20 credits. Forty eight-minute
+checks on that machine use 320 minutes and add 0.37 credits plus a fraction
+carried into the next reading. The same checks on GitHub Actions use zero
+Slop credits. At 720 awake hours a month, default, large and browser
+machines use 50.40, 93.60 and 28.80 credits respectively. Sleeping machines
+consume no runtime credits.
 
 ## Secrets
 
@@ -1319,21 +1313,95 @@ Secrets already committed by a project author remain part of Git history.
 
 For hosted Studio, the deployment workflow reads `SLOP_CONTROL_CONFIG`
 from the selected environment. It is a JSON object whose values are strings.
-Encode each map (`GITHUB_INSTALLATIONS`, `SNAPSHOT_BINDINGS` and multi-host
+Encode each map (`SNAPSHOT_BINDINGS` and multi-host
 `RUNNERS_URL`) as JSON text inside the matching string. Keep the existing
 authentication and service entries when adding these settings.
 
-For private GitHub mirrors, configure Control with `GITHUB_APP_ID`, a PKCS#8
-`GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET`. Set
-`GITHUB_INSTALLATIONS` to a JSON map from
-`<orgId>/<projectId>/<lowercaseOwner>/<lowercaseRepo>` to the authorized
-installation ID as a string. Configure the GitHub App to deliver pull
-request events to `/hooks/github`. A merge must match that installation,
-the live project and the private repository. Pull a verified fast-forward
-into main and leave divergent work for review. If setup loses the response
-after copying files, retry the same repository. Control compares every
-branch and tag with the reserved copy before it accepts the mirror.
-Resolve unexpected differences before choosing a different destination.
+For self-service GitHub source connections, configure Control with
+`GITHUB_APP_ID`, a PKCS#8 `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`,
+`GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` and canonical `VC_ORIGIN`.
+These App OAuth credentials are distinct from the optional GitHub sign-in
+provider. Set both the App setup URL and OAuth callback to
+`<VC_ORIGIN>/api/v1/github/callback`; install and authorize from Code settings.
+Give the App contents, workflows, pull requests, statuses, checks, Actions and repository
+administration write permission. Subscribe pushes, pull requests, installations
+and installation repository changes to `<VC_ORIGIN>/hooks/github`.
+
+No per-project installation secret is required. The server verifies the user's
+repository administration and App installation with GitHub, then binds the
+immutable repository ID to one project and connection epoch in D1. Initial
+copying verifies every branch and tag before switching authority. New
+repositories are private with main as the default branch. A signed push to main
+must match that active binding and fast-forward the retained internal main;
+divergent history requires review. If confirmation is lost, retry authorized
+synchronization in Code settings. Disconnecting rotates write authority and
+reconciles all reachable GitHub branches and tags before returning to Slop. Removed installation
+access stops sync. Existing provider configuration supplies trusted emulator API
+endpoints; client requests never select a GitHub API host.
+
+#### Selecting the CI provider
+
+With no GitHub connection, the project uses its internal Git repository,
+checks, retained artifacts, previews and releases. A connected project can
+keep Slop CI. To switch, run
+`pnpm cli github-actions --directory <checkout> --json` from the Slop checkout.
+Add `--native` for the five native targets. Review the generated workflows,
+commit to the repository's main branch, and run the command with `--check`
+to verify the files. Under Settings → Code, an Owner or Admin selects
+GitHub Actions and verifies the active workflow against the connected
+repository. A missing or revoked workflow never falls back to a paid runner.
+
+Checks dispatch on trusted main with the requested branch and commit.
+Match the workflow, run attempt, repository, requested SHA, artifact digest
+and manifest before using a preview. A newer commit supersedes a pending run.
+For native distribution use a release environment with required reviewers.
+Keep provider credentials and the Ed25519 signing key in GitHub's protected
+environment. Enter only the environment name and public verification key
+in Slop. Pin the tools repository and full commit in
+`SLOP_NATIVE_TOOLS_REPOSITORY` and `SLOP_NATIVE_TOOLS_SHA`.
+The workflow token must be able to read the tools checkout.
+
+1. Keep an Ed25519 private key in PEM format in the protected environment's
+   `SLOP_NATIVE_RECEIPT_KEY` secret. The public key in Settings is the raw
+   32-byte Ed25519 public key in standard Base64. Keep the private key
+   separate from the Apple, Google, Microsoft and Snap credentials.
+2. Put the JSON array of [publisher profiles](#native-packaging-and-release-operations)
+   in `SLOP_NATIVE_CONFIG`, one per org, project, application ID and target.
+   Each `template` can be absolute or relative to the source checkout.
+   The workflow supplies a fresh host configuration and output directory.
+   Only paid Slop device hosts need the preview device setting.
+3. Commit `.slop/native/provision.sh` with the project. GitHub runs Bash
+   from the source root with one argument, the target. Have the script stop
+   on failures, load only the matching profile, fetch its trusted shell at
+   a pinned revision, restore locked dependencies and put its tools on
+   `GITHUB_PATH`. Use temporary files with private permissions for keys and
+   certificates. Keep credentials out of logs and artifacts. Review the
+   provisioner and project commit before granting environment approval.
+4. Follow the [target table](#native-packaging-and-release-operations) for
+   signing settings, shell files and store credentials. On Mac prepare the
+   Keychain, Xcode and Fastlane for `ios`, and the Tauri signing, notarization
+   and installer identities for `macos`. On Ubuntu install Android SDK,
+   Java and the upload keystore for `android`, or Tauri, AppImage tools,
+   Snapcraft and SquashFS for `linux`. On Windows provision Tauri, Windows
+   SDK signing tools and authenticated Partner Center CLI for `windows`.
+   The runner stages the verified client into the shell itself.
+5. Review promptly. The private checked-client link expires 15 minutes
+   after issuance. If approval, queuing or preparation takes too long,
+   start a fresh build. A rerun cannot sign an earlier approval.
+
+Approval covers the immutable artifact, source, app, version and store track.
+Revoking access, changing the connection or receiving contradictory evidence
+blocks submission. Review the run and reauthorize before retrying.
+
+A store upload remains submitted until confirmed by the publisher. From
+the signed GitHub receipt artifact, decode the `payload` JSON and preserve
+the operation, run and attempt. After checking the provider, increase
+`sequence`, use the current Unix time in milliseconds for `issuedAt`, and
+set `status` to `in_review`, `released` or `rejected`. Keep the numeric Snap
+revision for promotion. With the receipt key available on the matching
+publisher host, run `pnpm cli native --config host.json --reconcile status.json --json`
+within five minutes. The command signs the new receipt and posts it back
+to Slop. Verify the submission status in Ship.
 
 #### Production snapshot setup
 

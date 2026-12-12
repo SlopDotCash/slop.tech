@@ -6,6 +6,7 @@ import { awayLayer } from "./account.vibe"
 import { chatViews } from "./chat.vibe"
 import { designViews } from "./design.vibe"
 import { makeHttpLists } from "./lists.vibe"
+import { sourceTransport } from "./source.vibe"
 import { nativeTransport } from "./native.vibe"
 import { type HttpSessionOptions, makeHttpSession } from "./session.vibe"
 import { Transport } from "@vc/kit"
@@ -60,6 +61,7 @@ export function appLayer(options: AppOptions) {
   return Layer.mergeAll(
     makeHttpSession(options),
     nativeTransport(options),
+    sourceTransport(options),
     awayLayer(options.redirect),
     makeHttpLists({ ...options, supporting: sync(supportHere) }),
     designViews,

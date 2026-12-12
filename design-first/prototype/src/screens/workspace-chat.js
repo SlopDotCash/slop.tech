@@ -39,9 +39,9 @@
       ${msg.state === "waiting" ? `<span class="row tight tiny quiet">${ui.dot("wait", "Waiting")}<span>Runs after the current change</span><button type="button" class="plain link" data-act="chat-cancel" data-id="${esc(msg.id)}">Cancel</button></span>` : ""}
     </li>`;
   const replied = (s, p, msg, last, chain) => {
-    if (msg.state === "failed") return last ? `<li class="msg failed" role="alert"><p class="row top">${ui.dot("fail", "Failed")}<span>${esc(msg.text)} ${msg.kind === "story" ? "Your story is kept in Stories." : "Your message is back in the box below, ready to send again."}</span></p>${msg.kind === "story" ? ui.btn("Open Stories", "open-tab", { size: "sm", data: { tab: "stories" } }) : ""}</li>` : "";
+    if (msg.state === "failed") return last ? `<li class="msg failed" role="alert"><p class="row top">${ui.dot("fail", "Failed")}<span>${esc(msg.text)} ${msg.kind === "story" ? "Your story is kept in Stories." : "Your message is back in the box below, ready to send again."}</span></p>${msg.units ? `<span class="tiny quiet">${m.creditWords(msg.units)} used</span>` : ""}${msg.kind === "story" ? ui.btn("Open Stories", "open-tab", { size: "sm", data: { tab: "stories" } }) : ""}</li>` : "";
     if (msg.state === "streaming") return `<li class="msg" aria-busy="true"><p class="msg-text">${esc(m.streamed(p, msg))} ${ui.dot("run", "Writing")}</p></li>`;
-    const used = msg.state === "question" ? "No call used" : msg.quarters ? `${cap(m.costWords(msg.quarters))}${msg.rev && !chain.has(msg.rev) ? " · undone" : ""}` : "";
+    const used = msg.units ? `${m.creditWords(msg.units)} used${msg.rev && !chain.has(msg.rev) ? " · undone" : ""}` : "";
     return `<li class="msg"><p class="msg-text">${esc(msg.text)}</p>
       <div class="msg-foot">${touched(p, msg)}${used ? `<span class="tiny quiet msg-used">${used}</span>` : ""}</div>
       ${last && msg.suggest.length ? ideas(msg.suggest) : ""}</li>`;
@@ -72,18 +72,18 @@
   const composer = (s, p) => {
     const size = m.sizeNow();
     const busy = m.sending(p);
-    const can = m.canAfford(size.quarters);
-    const held = !can && s.me.plan.quarters >= size.quarters;
+    const can = m.canAfford(size.units);
+    const held = !can && s.me.plan.units >= size.units;
     const chips = m.queue(p).length;
-    return `<div class="chat-compose">${can || held ? "" : VC.parts.outOfCalls(s)}
+    return `<div class="chat-compose">${can || held ? "" : VC.parts.outOfCredits(s)}
       <div class="composer">${queued(s, p)}
         <form data-submit="chat-send">
           <label class="sr" for="chat-input">Message</label>
           <textarea id="chat-input" data-model="projects.${s.projects.indexOf(p)}.draft" placeholder="${!p.doc.screens.length && !busy ? "Say what your app is for" : chips ? "Add anything else, or just send" : "Say what to change"}">${esc(p.draft)}</textarea>
-          <div class="row between wrap">${VC.parts.sizePicker(s, { id: "chat" }) || "<span></span>"}<span class="row right">${busy ? ui.btn("Stop", "chat-stop", { kind: "ghost", icon: "stop" }) : ""}${ui.btn(size.quarters === 4 ? "Send" : `Send · ${m.costWords(size.quarters)}`, null, { submit: true, kind: "primary", icon: "arrow", disabled: !can })}</span></div>
+          <div class="row between wrap">${VC.parts.sizePicker(s, { id: "chat" }) || "<span></span>"}<span class="row right">${busy ? ui.btn("Stop", "chat-stop", { kind: "ghost", icon: "stop" }) : ""}${ui.btn(size.id === "normal" ? "Send" : `Send · ${m.costWords(size.units)}`, null, { submit: true, kind: "primary", icon: "arrow", disabled: !can })}</span></div>
         </form>
       </div>
-      ${held ? `<p class="tiny quiet chat-note">Your remaining calls are in use right now</p>` : ""}
+      ${held ? `<p class="tiny quiet chat-note">Your remaining credits are reserved for work in progress</p>` : ""}
     </div>`;
   };
 
@@ -94,10 +94,10 @@
     const s = VC.state;
     const out = m.send(VC.project().id, { size: m.sizeNow().id });
     if (out.error === "paused") VC.toast(m.blocked());
-    if (out.error !== "calls") s.ui.focus = "chat-input";
+    if (out.error !== "credits") s.ui.focus = "chat-input";
   });
-  VC.on("chat-stop", () => { if (m.stopSend(VC.project().id)) VC.toast("Stopped. Nothing was used."); });
-  VC.on("chat-cancel", (el) => { if (m.stopSend(VC.project().id, el.dataset.id)) VC.toast("Taken back. Nothing was used."); });
+  VC.on("chat-stop", () => { const item = m.stopSend(VC.project().id); if (item) VC.toast(`Stopped. ${m.creditWords(item.chargedUnits)} used; unused credits released.`); });
+  VC.on("chat-cancel", (el) => { const item = m.stopSend(VC.project().id, el.dataset.id); if (item) VC.toast(`Taken back. ${m.creditWords(item.chargedUnits)} used.`); });
   VC.on("chat-suggest", (el) => { VC.project().draft = el.dataset.text; VC.state.ui.focus = "chat-input"; });
   VC.on("chat-open-screen", (el) => {
     const s = VC.state;

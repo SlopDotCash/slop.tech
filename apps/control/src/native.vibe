@@ -1,12 +1,16 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Story: Build for every screen"
-import { buildsVault, buildsWithSource } from "@vc/builds"
+// spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"
+import { buildsVault, buildsWithSource, githubNativeArchive, githubNativeClient, githubNativeLedger, GitHubNativeBinding, hmacSha256Hex, sha256Hex, timingSafeEqualHex, type NativeGitHubAuthority } from "@vc/builds"
 import { checkedSource } from "@vc/hosting"
-import { ids, type CellRef, type Command, type InstanceKey, type OrgId, type ProviderInputsShape } from "@vc/kit"
+import { CellStore, ids, SourceRevisionSchema, type CellRef, type Command, type InstanceKey, type OrgId, type ProviderInputsShape } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
 import type { Cells } from "./cells.vibe"
 import { edgeViewer } from "./edge.auth.vibe"
 import { interactiveWork, WalletStatus, wholeOrg } from "./policies.vibe"
 import { checkedFiles } from "./revision-work.vibe"
+import type { D1DatabaseLike } from "./db.vibe"
+import type { GitEdgeConfig } from "./git.platform.ts"
+import { githubConnectionApi, projectOf } from "./source.vibe"
 
 module platform {
   import { createCipheriv, createDecipheriv, createPrivateKey } from "node:crypto"
@@ -41,7 +45,79 @@ export effect function loadSigningIdentity(storage: unknown, cell: CellRef, comm
   if (sealed) buildsVault.storeOrgKey(cell.org, requested.target, sealed)
 }
 
-export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cells: Pick<Cells.Shape, "read">) {
+const clientPath = "/api/v1/native/client"
+const lifetimeMs = 15 * 60 * 1000
+const checkedMain = Schema.Struct({
+  ...SourceRevisionSchema.fields, ref: Schema.Literal("refs/heads/main"), scriptName: Schema.NonEmptyString,
+})
+const hash = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
+const clientGrant = Schema.fromJsonString(Schema.Struct({
+  source: checkedMain, binding: hash, sha256: hash, expires: Schema.Int,
+}))
+schema RunnerSelection { kind: "project_meta"; githubCI?: boolean }
+schema NativeProject { phase: "Active"; mirrored: boolean }
+
+export function nativeAuthority(storage: unknown, inputs: ProviderInputsShape, cells: Pick<Cells.Shape, "read" | "membershipCeiling">, git: GitEdgeConfig, db: D1DatabaseLike, fetch?: typeof globalThis.fetch) {
+  const api = githubConnectionApi(inputs, cells, git)
+  const ledger = githubNativeLedger({
+    run: (sql) => db.prepare(sql).run(),
+    rows: async <R>(sql: string, ...binds: (string | number)[]) => (await db.prepare(sql).bind(...binds).all<R>()).results,
+  })
+  const origin = inputs.secrets.VC_ORIGIN?.replace(/\/+$/, "") ?? ""
+  const authorize: NativeGitHubAuthority["authorize"] = async (org, project) => {
+    const cell = projectOf({ org, project })
+    if (!cell) throw new Error("Unknown project")
+    const frame = await Effect.runPromise(cells.read(cell, "projects", cell.project as unknown as InstanceKey, edgeViewer))
+    const state = Schema.decodeUnknownSync(NativeProject)(frame?.state)
+    const meta = frame?.rows?.find(Schema.is(RunnerSelection))
+    if (!meta) throw new Error("Missing project execution settings")
+    if (!meta.githubCI) return undefined
+    const binding = Schema.decodeUnknownSync(GitHubNativeBinding)(meta)
+    const service = URL.parse(origin)
+    if (!state.mirrored || !git.token || !isBucket(storage) || !service || service.protocol !== "https:" || service.origin !== origin ||
+        !binding.environment.trim() || !/^[A-Za-z0-9+/]{43}=$/.test(binding.publisherKey)) {
+      throw new Error("Configure GitHub native signing for this project")
+    }
+    const issue = api.token(cell, binding.mirrorAuthority.epoch, "actions")
+    const token = await Effect.runPromise(fetch ? Effect.provideService(issue, FetchHttpClient.Fetch, fetch) : issue)
+    if (token.repo !== binding.githubRepo.toLowerCase() || token.repository !== binding.repositoryId ||
+        String(token.installation) !== binding.installationId || token.epoch !== binding.mirrorAuthority.epoch) {
+      throw new Error("The GitHub installation has changed")
+    }
+    return { binding, token: token.token, expiresAt: Date.parse(token.expiresAt) }
+  }
+  const fingerprint = async (org: string, project: string) => {
+    const access = await authorize(org, project)
+    if (!access) throw new Error("GitHub Actions no longer selected")
+    return sha256Hex(JSON.stringify(access.binding))
+  }
+  const signature = (grant: string) => hmacSha256Hex(git.token, JSON.stringify(["slop-native-client-v1", origin, grant]))
+  const client: NativeGitHubAuthority["client"] = async (input) => {
+    const source = Schema.decodeUnknownSync(checkedMain)(input)
+    const binding = await fingerprint(source.org, source.project)
+    const sha256 = await sha256Hex(JSON.stringify(await checkedFiles(storage, source)))
+    const grant = JSON.stringify({ source, binding, sha256, expires: await Effect.runPromise(git.clock.now) + lifetimeMs })
+    const params = new URLSearchParams({ grant, signature: await signature(grant) })
+    return { url: origin + clientPath + "?" + params.toString(), sha256 }
+  }
+  const download = async (url: URL) => {
+    const grant = url.searchParams.get("grant")
+    if (url.origin !== origin || url.pathname !== clientPath || !grant || grant.length > 4096 ||
+        !timingSafeEqualHex(await signature(grant), url.searchParams.get("signature") ?? "")) throw new Error("Invalid download grant")
+    const { source, binding, sha256, expires } = Schema.decodeUnknownSync(clientGrant)(grant)
+    const remaining = expires - await Effect.runPromise(git.clock.now)
+    if (remaining <= 0 || remaining > lifetimeMs || binding !== await fingerprint(source.org, source.project)) throw new Error("Expired download grant")
+    const payload = JSON.stringify(await checkedFiles(storage, source))
+    if (sha256 !== await sha256Hex(payload)) throw new Error("Client package changed")
+    return payload
+  }
+  const authority = { ledger, authorize, client }
+  const receive = (id: string, envelope: unknown) =>
+    githubNativeClient(authority, githubNativeArchive, inputs.endpoints.github.replace(/\/+$/, "") || undefined).acceptReceipt(id, envelope)
+  return { ...authority, download, receive }
+}
+
+export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cells: Pick<Cells.Shape, "read">, github?: NativeGitHubAuthority) {
   const origin = inputs.secrets.VC_ORIGIN?.replace(/\/$/, "") ?? ""
   const available = inputs.endpoints.runners && inputs.secrets.RUNNERS_API_TOKEN && isBucket(storage)
   const active = (org: OrgId) => effect {
@@ -49,15 +125,32 @@ export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cell
     const status = Option.getOrUndefined(Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0]))
     return !!status?.organizationActive && !status.organizationSuspended
   }
+  const externalSigning = (project: string) => effect {
+    const [external] = (try CellStore).rows<{ readonly body: string }>(
+      "select body from row where area = 'projects' and kind = 'meta' and id = ? and case when json_valid(body) then coalesce(json_extract(body,'$.githubCI'),0) != 0 else 1 end",
+      project,
+    )
+    if (!external) return false
+    if (!github || Option.isNone(Schema.decodeUnknownOption(Schema.fromJsonString(GitHubNativeBinding))(external.body))) return undefined
+    return true
+  }
   return buildsWithSource({
+    usage: inputs.usage,
+    github,
+    externalSigning,
     admit: (org, project, action) => effect {
       const access = try Effect.exit(effect {
-        if (action === "start") return (try interactiveWork(cells, org, project, "infrastructure")) === "ready"
-        return try active(org)
+        if (action !== "device" && github && (try Effect.tryPromise(() => github.authorize(org, project)))) return try active(org)
+        if (action === "continue" && !(try active(org))) return false
+        return (try interactiveWork(cells, org, project, "infrastructure")) === "ready"
       })
       return Exit.isSuccess(access) && access.value
     },
-    checked: () => available ? checkedSource("" as InstanceKey) : Effect.succeed(undefined),
+    checked: (_org, project) => effect {
+      const selected = try externalSigning(project)
+      if (selected === undefined || (!selected && !available)) return undefined
+      return try checkedSource("" as InstanceKey)
+    },
     checkedFiles: (source) => checkedFiles(storage, source),
     vault: signingVault(inputs.secrets.BUILDS_VAULT_KEY ?? ""),
     saveOrgKey: async (org, platform, sealed) => {
@@ -82,9 +175,24 @@ export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cell
 
 const publicPath = /^\/api\/v1\/downloads\/org_[A-Za-z0-9]+\/prj_[A-Za-z0-9]+\/(macos|windows|linux)\/(latest\.json|[a-f0-9]{64}\/[A-Za-z0-9][A-Za-z0-9._-]*\.(dmg|msi|AppImage))$/
 
-export effect function publicDownload(storage: unknown) {
+export effect function publicDownload(storage: unknown, authority?: ReturnType<typeof nativeAuthority>) {
   const request = try HttpServerRequest.HttpServerRequest
-  const url = Option.getOrUndefined(HttpServerRequest.toURL(request))
+  const url = URL.parse(request.originalUrl) ?? Option.getOrUndefined(HttpServerRequest.toURL(request))
+  const status = /^\/api\/v1\/native\/receipts\/(gha-[a-f0-9]{64})$/.exec(url?.pathname ?? "")
+  if (status) {
+    const size = Number(request.headers["content-length"])
+    if (!authority || request.method !== "POST" || !Number.isSafeInteger(size) || size < 1 || size > 65_536) return HttpServerResponse.empty({ status: 400 })
+    const envelope = request.json catch () => undefined
+    const accepted = Effect.tryPromise(() => authority.receive(status[1], envelope)) catch () => undefined
+    return HttpServerResponse.empty({ status: accepted ? 204 : 403 })
+  }
+  if (url?.pathname === clientPath) {
+    const headers = { "cache-control": "private, no-store", "x-content-type-options": "nosniff" }
+    if (request.method !== "GET" || !authority) return HttpServerResponse.empty({ status: 403, headers })
+    const payload = Effect.tryPromise(() => authority.download(url)) catch () => undefined
+    if (!payload) return HttpServerResponse.empty({ status: 403, headers })
+    return HttpServerResponse.text(payload, { headers: { ...headers, "content-type": "application/json" } })
+  }
   if (!url || !url.pathname.startsWith("/api/v1/downloads/")) return undefined
   if ((request.method !== "GET" && request.method !== "HEAD") || !publicPath.test(url.pathname) || !isBucket(storage)) {
     return HttpServerResponse.empty({ status: 404 })

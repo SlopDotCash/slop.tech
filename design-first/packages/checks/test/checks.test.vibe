@@ -1,6 +1,7 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { getBundle, ids, runBundle } from "@vc/kit"
+import { billing, decodeAccount } from "@vc/billing"
+import { getBundle, ids, ownerOfSpace, runBundle } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
 import { inCells, makeRepo, pushBranch, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -42,6 +43,13 @@ effect function ensureR2Bucket(r2Url: string, bucket: string, namespace: string)
   try check(res.status === 200, `r2 bucket setup returned ${res.status}`)
 }
 
+effect function creditsOf(cells: Effect.Success<ReturnType<typeof inCells>>, org: OrgId) {
+  const person = ownerOfSpace(org)
+  const runtime = try cells.at({ kind: "person", person })
+  const frames = try (runtime.watch("billing", "" as InstanceKey, builderOf(org, "Owner", person)) |> Stream.take(%, 1) |> Stream.runCollect(%))
+  return try decodeAccount(frames[0]?.state)
+}
+
 effect function callReadChecks(
   cells: Effect.Success<ReturnType<typeof inCells>>,
   org: OrgId,
@@ -67,7 +75,7 @@ it.live(`${storyCheck} — push runs all 10 stages in Boat and stores cache, and
       const bucket = "vibecloud-cache"
       try ensureR2Bucket(endpoints.r2, bucket, namespace)
 
-      const cells = try inCells([checks], {
+      const cells = try inCells([checks, billing], {
         namespace,
         webhooks: false,
         secrets: {
@@ -94,6 +102,9 @@ it.live(`${storyCheck} — push runs all 10 stages in Boat and stores cache, and
       const strandedRun = (try callReadChecks(cells, org, stranded)).run
       try same([strandedRun.result, strandedRun.position, strandedRun.billed, strandedRun.cutOff], ["Cancelled", 0, 0, false])
 
+      const refused = try creditsOf(cells, org)
+      try same([refused.used, refused.held, refused.usages.map((entry) => [entry.final, entry.pending])], [0, 0, [[true, false]]])
+
       try runtime.command({
         kind: "outside",
         type: "repo.pushed",
@@ -103,6 +114,9 @@ it.live(`${storyCheck} — push runs all 10 stages in Boat and stores cache, and
       try cells.settle()
 
       const summary = try callReadChecks(cells, org, project)
+      const account = try creditsOf(cells, org)
+      try same(account.usages.slice(refused.usages.length).map((line) => [line.kind, line.final, line.pending, line.reserved]), orderedStages.map(() => ["Compute", true, false, 0]))
+      try same(account.used, account.usages.reduce((sum, line) => sum + line.debited, 0))
       try same(summary.run.trigger, "Push")
       try same(summary.run.result, "Passed")
       try same(summary.run.position, 10)
@@ -156,7 +170,7 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
       const elsewhere = try Effect.tryPromise(() => lookupStageCache(config, `${ids.make("OrgId")}/${ids.make("ProjectId")}`, "default", "Model"))
       try check(!elsewhere.hit, "another project never sees this project's cache")
 
-      const cellsPush = try inCells([checks], {
+      const cellsPush = try inCells([checks, billing], {
         namespace,
         webhooks: false,
         secrets: {
@@ -177,10 +191,11 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
       try same(pushSummary.run.result, "Passed")
       try same(pushSummary.run.reused, 10)
       try same(pushSummary.run.billed, 0)
+      try same((try creditsOf(cellsPush, org1)).usages, [])
       try same(pushSummary.run.reusedUntrusted, true)
       try cellsPush.close()
 
-      const cellsMerge = try inCells([checks], {
+      const cellsMerge = try inCells([checks, billing], {
         namespace,
         webhooks: false,
         secrets: {
@@ -235,7 +250,7 @@ it.live(`${storyStale} — push reuses its project's untrusted cache while main 
         }
       }
       try cacheChecks(checked)
-      const cellsApp = try inCells([checks], {
+      const cellsApp = try inCells([checks, billing], {
         namespace,
         webhooks: false,
         secrets: {

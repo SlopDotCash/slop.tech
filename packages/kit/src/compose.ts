@@ -87,9 +87,11 @@ export function defineArea<Name extends string, R>(area: AreaDraft<Name, R>): Ar
       prepare: job.prepare,
       complete: job.complete,
       perform: (key: InstanceKey, accepted: unknown, idem: IdemKey, context: JobContext) =>
-        ProviderInputs.use(({ secrets, endpoints }) => {
+        ProviderInputs.use(({ secrets, endpoints, boatMeter, admitUsage, usage }) => {
           const layer = Layer.catch(area.providers(own(secrets), endpoints), () => Layer.effectDiscard(Effect.fail(unbuilt)))
-          const inArea = Effect.provide(job.perform(key, accepted, idem, context), layer) as Effect.Effect<JobOutcome<unknown>, { readonly retryable: boolean }, Permits>
+          const funded = area.name === "agents" || area.name === "checks" || area.name === "containers"
+            ? { ...context, boatMeter, admitUsage } : area.name === "chat" || area.name === "swarm" ? { ...context, usage } : context
+          const inArea = Effect.provide(job.perform(key, accepted, idem, funded), layer) as Effect.Effect<JobOutcome<unknown>, { readonly retryable: boolean }, Permits>
           return Effect.updateContext(inArea, (context: Context.Context<Permits | ProviderInputs>) => Context.omit(ProviderInputs)(context))
         }),
     }

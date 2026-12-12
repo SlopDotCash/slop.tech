@@ -3,7 +3,7 @@
 One conversation per project, kept for the project's life: every message,
 who sent it, what the reply said and what it used. A send is a turn: it
 holds its calls, asks the design helper once, and either lands as one
-version of the design or changes nothing and uses nothing.
+version of the design or changes nothing and retains actual provider charges.
 Why: [PRD, Workspace and chat](../product/prd.md#workspace-and-chat).
 
 ## Story: Design by chatting
@@ -56,7 +56,7 @@ type Conversation = { done: List[Turn], current: Turn, busy: bool, queue: List[T
 pure val noIds: List[int] = List()
 pure val noCalls: List[str] = List()
 pure val noTurn: Turn = {
-  id: 0, who: "", text: "", modelSize: Medium, cause: Message, story: 0, comments: noIds, scope: noIds,
+  id: 0, who: "", text: "", modelSize: Normal, cause: Message, story: 0, comments: noIds, scope: noIds,
   phase: Queued, revision: -1, repairs: 0, calls: noCalls, reply: "", screens: noIds, stories: noIds, why: NoReason
 }
 pure val initial: Conversation = { done: List(), current: noTurn, busy: false, queue: List(), next: 1, prompted: false, unrecorded: Set() }
@@ -71,7 +71,7 @@ pure def movedOn(finished: Turn, c: Conversation): Conversation =
 
 pure val whoValues = Set("person_1")
 pure val textValues = Set("", "Add a booking screen")
-pure val modelSizeValues = Set(Medium, Large)
+pure val modelSizeValues = Set(Normal, High)
 pure val storyValues = Set(0, 2)
 pure val commentsValues = Set(noIds, List(3, 4))
 pure val scopeValues = Set(noIds, List(1))
@@ -118,7 +118,7 @@ pure def send(c: Conversation, who: str, text: str, modelSize: Size, cause: Caus
 
 ### The prompt a project was made from is sent once, and waits behind any send made before it
 
-It is sent at Medium, by the person who made the project, as soon as the
+It is sent at Normal, by the person who made the project, as soon as the
 project is made, so it is usually the first message. It is sent only once; a
 send someone makes before the prompt arrives is not lost, and the prompt
 waits behind it like any other send.
@@ -222,14 +222,14 @@ pure def sometimesACallWasRecorded(c: Conversation): bool =
   c.current.calls.some(x => not(c.unrecorded.contains(x))) or c.done.some(t => t.calls.some(x => not(c.unrecorded.contains(x))))
 
 pure val eval_witness_sometimesACallWasRecorded = (
-  ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
+  ("send", "person_1", "Add a booking screen", Normal, Message, 0, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
   ("open", 1, "call_1", "{}", 0, Helper),
   ("record", 1, "call_1", "Answered", "{}", 120, 40, 0, 0, 1000, Helper)
 )
 ```
 
-### An answer the chat refuses is asked again once, for free, and a second refused answer fails the turn
+### An answer the chat refuses is asked again once with a new paid reservation, and a second refused answer fails the turn
 
 The chat checks each answer before it goes to the design, and names why it
 refused one. An answer with neither a change nor a question, or with a
@@ -242,7 +242,7 @@ send's scope is out of scope, and a story edit whose story is not saved as
 the person wrote it, or a story edit or update whose change still marks
 its story behind the design, is not as written. For a refused answer the helper asks
 once more, saying what was wrong, at no further cost; if that answer is
-refused too, the turn fails with why and uses nothing. A send is repaired
+refused too, the turn fails with why and retains actual provider charges. A send is repaired
 only once its first call was opened, and a waiting send has not been asked
 yet, so it has had no repair.
 
@@ -299,7 +299,7 @@ pure val screensValues = Set(noIds, List(1), List(1, 5), List(-1), List(6))
 pure val storiesValues = Set(noIds, List(2), List(-1), List(7))
 ```
 
-### An applied turn uses its calls and names exactly one version
+### An applied turn names exactly one version and its provider attempts settle independently
 
 The design answers with the version the change landed as and the ids it
 gave the screens and stories the change added, which the turn then names
@@ -307,7 +307,7 @@ in place of the numbers it held for them; or it answers that it refused the
 change, because the version shown is no longer the one the helper was shown
 (someone edited, undid, redid or restored the design meanwhile) or the change
 breaks a rule of the design's that the chat's check does not see; then the
-turn fails as overtaken and uses nothing, and the design keeps what was
+turn fails as overtaken and retains actual provider charges, and the design keeps what was
 done meanwhile. Only a turn that landed names a version: neither the running
 turn nor a waiting one names any.
 
@@ -341,8 +341,8 @@ pure def sometimesTwoSendsLanded(c: Conversation): bool =
   c.done.length() >= 2 and c.done.nthOr(0, noTurn).phase == Applied and c.done.nthOr(1, noTurn).phase == Applied
 
 pure val eval_witness_sometimesTwoSendsLanded = (
-  ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
-  ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
+  ("send", "person_1", "Add a booking screen", Normal, Message, 0, noIds, noIds, Person),
+  ("send", "person_1", "Add a booking screen", Normal, Message, 0, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
   ("answer", 1, "{}", 0, "Added a booking screen", List(1), noIds, noIds, Helper),
   ("land", 1, 1, noIds, noIds, Design),
@@ -366,7 +366,7 @@ pure def sometimesACommentOnlySendLanded(c: Conversation): bool =
   c.done.some(t => t.phase == Applied and commentOnly(t))
 
 pure val eval_witness_sometimesACommentOnlySendLanded = (
-  ("send", "person_1", "", Medium, Message, 0, List(3, 4), List(1), Person),
+  ("send", "person_1", "", Normal, Message, 0, List(3, 4), List(1), Person),
   ("decide", 1, true, NoReason, Billing),
   ("answer", 1, "{}", 0, "Added a booking screen", List(1), noIds, List(3, 4), Helper),
   ("land", 1, 1, noIds, noIds, Design)
@@ -376,7 +376,7 @@ pure def sometimesAStoryEditLanded(c: Conversation): bool =
   c.done.some(t => t.phase == Applied and t.cause == StoryEdit)
 
 pure val eval_witness_sometimesAStoryEditLanded = (
-  ("send", "person_1", "", Medium, StoryEdit, 2, noIds, noIds, Person),
+  ("send", "person_1", "", Normal, StoryEdit, 2, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
   ("answer", 1, "{}", 0, "Added a booking screen", List(1), List(2), noIds, Helper),
   ("land", 1, 1, noIds, noIds, Design)
@@ -386,7 +386,7 @@ pure def sometimesANewStoryLanded(c: Conversation): bool =
   c.done.some(t => t.phase == Applied and t.cause == StoryEdit and t.story == 0 and t.stories.length() > 0 and t.stories.every(s => s >= 1))
 
 pure val eval_witness_sometimesANewStoryLanded = (
-  ("send", "person_1", "", Medium, StoryEdit, 0, noIds, noIds, Person),
+  ("send", "person_1", "", Normal, StoryEdit, 0, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
   ("answer", 1, "{}", 0, "Added a booking screen", List(1), List(-1), noIds, Helper),
   ("land", 1, 1, noIds, List(7), Design)
@@ -395,7 +395,7 @@ pure val eval_witness_sometimesANewStoryLanded = (
 pure def sometimesRepairedThenLanded(c: Conversation): bool = c.done.some(t => t.phase == Applied and t.repairs == 1)
 
 pure val eval_witness_sometimesRepairedThenLanded = (
-  ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
+  ("send", "person_1", "Add a booking screen", Normal, Message, 0, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
   ("open", 1, "call_1", "{}", 0, Helper),
   ("repair", 1, Helper),
@@ -406,7 +406,7 @@ pure val eval_witness_sometimesRepairedThenLanded = (
 pure def sometimesOvertaken(c: Conversation): bool = c.done.some(t => t.phase == Failed and t.why == Overtaken)
 
 pure val eval_witness_sometimesOvertaken = (
-  ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
+  ("send", "person_1", "Add a booking screen", Normal, Message, 0, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
   ("answer", 1, "{}", 0, "Added a booking screen", List(1), noIds, noIds, Helper),
   ("land", 1, -1, noIds, noIds, Design)
@@ -431,13 +431,13 @@ pure def cancel(c: Conversation, turn: int, by: Sender): Conversation =
 pure def sometimesCancelled(c: Conversation): bool = c.done.some(t => t.phase == Cancelled)
 
 pure val eval_witness_sometimesCancelled = (
-  ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
-  ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
+  ("send", "person_1", "Add a booking screen", Normal, Message, 0, noIds, noIds, Person),
+  ("send", "person_1", "Add a booking screen", Normal, Message, 0, noIds, noIds, Person),
   ("cancel", 2, Person)
 )
 ```
 
-### Stopping a send before its change lands leaves the project as it was and uses no call
+### Stopping a send before its change lands leaves the project as it was and settles actual provider usage
 
 A send can be stopped while its calls are being held or while the helper
 writes; once the change has gone to the design it lands or fails on its own.
@@ -451,23 +451,22 @@ pure def sometimesStoppedWhileWriting(c: Conversation): bool =
   c.done.some(t => t.phase == Stopped and t.reply != "")
 
 pure val eval_witness_sometimesStoppedWhileWriting = (
-  ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
+  ("send", "person_1", "Add a booking screen", Normal, Message, 0, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
   ("progress", 1, "Added a booking screen", Helper),
   ("stop", 1, Person)
 )
 ```
 
-## Story: A send that changes nothing uses nothing
+## Story: Every attempted generation settles its usage
 
 > As a person designing an app, I want a send that fails, or whose reply only
-> asks me a question, to change nothing and use no call, so that I only pay
-> for changes that landed.
+> asks me a question, to change nothing and settle actual provider usage, so that all attempted work is accounted for even when no design change lands.
 
 A failure says why in plain words, and the message and its chips stay in
 the composer; the composer's own Send tries again.
 
-### A reply that only asks a question changes nothing and gives its calls back
+### A reply that only asks a question changes nothing and settles actual provider usage
 
 ```quint
 pure def canAskBack(c: Conversation, turn: int, reply: str, by: Sender): bool = by == Helper and runs(c, turn, Asked) and reply != ""
@@ -476,7 +475,7 @@ pure def askBack(c: Conversation, turn: int, reply: str, by: Sender): Conversati
 pure def sometimesAskedBack(c: Conversation): bool = c.done.some(t => t.phase == AskedBack)
 ```
 
-### A send fails when the helper cannot be reached or is busy, or its repaired answer is refused again, and then it gives its calls back
+### A failed send releases unused reservations and retains actual provider charges
 
 A refused answer says why: malformed, dropped ids, out of scope, or a story
 not saved as written. A helper that stops before it answers fails its send
@@ -496,7 +495,7 @@ pure val whyValues = Set(Unreachable, DroppedIds, OutOfScope, NoReason)
 pure def sometimesFailedAfterARepair(c: Conversation): bool = c.done.some(t => t.phase == Failed and t.why == DroppedIds)
 
 pure val eval_witness_sometimesFailedAfterARepair = (
-  ("send", "person_1", "Add a booking screen", Medium, Message, 0, noIds, noIds, Person),
+  ("send", "person_1", "Add a booking screen", Normal, Message, 0, noIds, noIds, Person),
   ("decide", 1, true, NoReason, Billing),
   ("open", 1, "call_1", "{}", 0, Helper),
   ("repair", 1, Helper),

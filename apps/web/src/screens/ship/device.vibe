@@ -45,6 +45,7 @@ export schema PackageFile {
   build: Count
 }
 export schema Target {
+  engine: "InternalNative" | "GitHubNative" | "UnconfiguredGitHub"
   platform: string
   revision?: string
   checklistTotal: Count

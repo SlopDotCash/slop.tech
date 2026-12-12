@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Approving a plan builds the reviewed wording in one answer"; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts"; spec/chat/index.md, "Failing checks send a thread back to work, and an agent starts on it"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 import {
-  BuildRequester, CellStore, SourceRecovery, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState,
+  BuildRequester, CellStore, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, SourceRevision, ThreadId,
@@ -181,6 +181,7 @@ effect function readTurns(key: InstanceKey): ReadonlyArray<ThreadTurn>!! {
     kind: (item.kind ?? "message") as ThreadTurnKind,
     ...(item.action === undefined ? {} : { action: item.action }),
     ...(item.mode === undefined ? {} : { mode: item.mode }),
+    ...(Schema.is(SurplusTier)(item.tier) ? { tier: item.tier } : {}),
     text: typeof item.text === "string" ? item.text : "",
     attachments: Array.isArray(item.attachments) ? item.attachments : [],
     createdAt: typeof item.createdAt === "number" ? item.createdAt : 0,
@@ -316,6 +317,7 @@ schema StartThreadInput {
   prompt?: string
   message?: string
   clientId?: string
+  tier?: SurplusTier
   mode?: "plan" | "build" | "Plan" | "Build"
   attachments?: ReadonlyArray<AttachmentInput>
   section?: string
@@ -332,6 +334,7 @@ schema SteerInput {
   note?: string
   message?: string
   clientId?: string
+  tier?: SurplusTier
   mode?: "plan" | "build" | "Plan" | "Build"
   attachments?: ReadonlyArray<AttachmentInput>
 }
@@ -345,6 +348,7 @@ schema AnswerInput {
   answer?: string
   message?: string
   clientId?: string
+  tier?: SurplusTier
   attachments?: ReadonlyArray<AttachmentInput>
 }
 
@@ -362,6 +366,7 @@ schema AddToGoalInput {
   note?: string
   message?: string
   clientId?: string
+  tier?: SurplusTier
   attachments?: ReadonlyArray<AttachmentInput>
 }
 
@@ -377,7 +382,7 @@ function threadAt(input: { readonly org: string; readonly project: string; reado
   }
 }
 
-const Submission = Schema.Struct({ ...BuildRequester.fields, runKey: Schema.String, queuedAt: Schema.optional(Schema.Int) })
+const Submission = Schema.Struct({ ...BuildRequester.fields, tier: Schema.optional(SurplusTier), runKey: Schema.String, queuedAt: Schema.optional(Schema.Int) })
 
 interface ThreadLink {
   readonly prdVersion?: number
@@ -387,6 +392,7 @@ interface ThreadLink {
 }
 
 interface ThreadDetail extends ThreadLink {
+  readonly tier?: SurplusTier
   readonly queuedAt?: number
   readonly prdPrompt?: string
   readonly reviewPrompt?: string
@@ -421,6 +427,7 @@ function baseDetail(acting: Acting, input: { readonly org: string; readonly proj
 type PreparedChanges = Extract<ParsedCodePlan, { readonly kind: "changes" }>
 
 interface CoordinateJobInput {
+  readonly tier?: SurplusTier
   readonly prepared?: PreparedChanges & { readonly baseSha: string | null }
   readonly queuedAt: number
   readonly waitMs?: number
@@ -526,7 +533,7 @@ function pendingContext(turns: ReadonlyArray<ThreadTurn>) {
 type ChatJob = Job<Event, Thread, ChatProviders>
 
 const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): ChatJob["perform"] =>
-  (key, _accepted, operationId, { input, cell, currentState, lastAttempt, now }) => effect {
+  (key, _accepted, operationId, { input, cell, currentState, lastAttempt, now, usage }) => effect {
     const providers = try ChatProviders
     const jobInput = input as CoordinateJobInput | undefined
     if (!jobInput || cell.kind !== "thread" || jobInput.org !== cell.org || jobInput.project !== cell.project ||
@@ -643,17 +650,14 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (afterRead === "superseded") return []
       if (afterRead !== "ready") return stopped(blockedWork[afterRead])
       const prompt = buildConversationPrompt({ ...jobInput, requirements, previousFiles })
-      const reply = providers.coordinate(prompt, attachments, undefined, chatSystemPrompt(jobInput.mode)) catch effect (failure) => {
+      const generation = { org: cell.org, project: cell.project, operation: operationId, tier: jobInput.tier, usage }
+      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, chatSystemPrompt(jobInput.mode)))
+      if (Result.isFailure(completed)) {
+        const failure = completed.failure
         if (failure.retryable && !lastAttempt) throw failure
-        return undefined
+        return stopped(failure.message ?? "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.")
       }
-      if (reply === undefined) {
-        const result: CoordinateJobResult = {
-          kind: "error",
-          message: "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.",
-        }
-        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
-      }
+      const reply = completed.success
       const afterGeneration = try admission
       if (afterGeneration === "superseded") return []
       if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
@@ -821,6 +825,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         ...(event.type === "rebase" ? { rebaseSha: buildState.sha ?? "" } : {}),
         planBase: buildState.planBase,
         threadSha: buildState.threadSha ?? buildState.sha,
+        tier: requester?.tier ?? latest?.tier ?? "Normal",
         mode: repairing ? "Build" : accepted.mode,
         steers: accepted.steers,
         repairs,
@@ -923,7 +928,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
       const ref = `refs/heads/${job.branch}`
       const source: SourceRevision = { org: job.org, project: job.project, ref, sha: result.sha, id: pushId(job, ref, result.sha) }
       const runKey = checksRunKey(source.ref, source.sha)
-      try writeRowJson("submission", key, { runKey, person: job.person, owner: job.owner, queuedAt: job.queuedAt } satisfies typeof Submission.Type)
+      try writeRowJson("submission", key, { runKey, person: job.person, owner: job.owner, queuedAt: job.queuedAt, tier: job.tier } satisfies typeof Submission.Type)
       try writeFiles(key, result.files)
       const steps = [
         { id: "provision" as const, label: "Provision workspace", status: "done" as const, startedAt: current.steps[0]?.startedAt ?? now, finishedAt: now },
@@ -1129,6 +1134,7 @@ effect function recordUserAndAck(
   text: string | undefined,
   attachments: ReadonlyArray<PromptAttachment>,
   clientId: string | undefined,
+  tier?: SurplusTier,
 ) {
   const now = Date.now()
   if (text !== undefined || attachments.length > 0) {
@@ -1136,6 +1142,7 @@ effect function recordUserAndAck(
       ...(clientId === undefined ? {} : { clientId }),
       role: "user",
       kind: "message",
+      tier: tier ?? "Normal",
       action,
       mode,
       text: text ?? "",
@@ -1252,7 +1259,7 @@ const chatTools = bindTools(
         }
         const effectiveMode = requestedMode ?? current.mode
         const text = input.prompt ?? input.message
-        try recordUserAndAck(key, "startThread", effectiveMode, text, turnAttachments, input.clientId)
+        try recordUserAndAck(key, "startThread", effectiveMode, text, turnAttachments, input.clientId, input.tier)
         const { after } = try send(key, { type: "startThread" }, actor, detail)
         return try snapshotFor(key, after as Thread)
       },
@@ -1272,7 +1279,7 @@ const chatTools = bindTools(
         }
         const effectiveMode = requestedMode ?? current.mode
         const text = input.note ?? input.message
-        try recordUserAndAck(key, "steer", effectiveMode, text, turnAttachments, input.clientId)
+        try recordUserAndAck(key, "steer", effectiveMode, text, turnAttachments, input.clientId, input.tier)
         const { after } = try send(key, { type: "steer" }, actor, detail)
         return try snapshotFor(key, after as Thread)
       },
@@ -1324,7 +1331,7 @@ const chatTools = bindTools(
         if (input.approvePlan) try send(key, { type: "setMode", m: "Build" }, actor, detail)
         const answer = input.answer ?? input.message
         const text = input.approvePlan && !answer?.trim() ? "Build the approved plan." : answer
-        try recordUserAndAck(key, "answer", input.approvePlan ? "Build" : current.mode, text, turnAttachments, input.clientId)
+        try recordUserAndAck(key, "answer", input.approvePlan ? "Build" : current.mode, text, turnAttachments, input.clientId, input.tier)
         const { after } = try send(key, { type: "answer" }, actor, detail)
         return try snapshotFor(key, after as Thread)
       },
@@ -1399,7 +1406,7 @@ const chatTools = bindTools(
         const turnAttachments = try stageInlineAttachments(key, input.attachments, actor, detail, send)
         const current = try readThreadState(key)
         const text = input.note ?? input.message
-        try recordUserAndAck(key, "addToGoal", current.mode, text, turnAttachments, input.clientId)
+        try recordUserAndAck(key, "addToGoal", current.mode, text, turnAttachments, input.clientId, input.tier)
         const { after } = try send(key, { type: "addToGoal" }, actor, detail)
         return try snapshotFor(key, after as Thread)
       },
@@ -1453,7 +1460,7 @@ schema EmptyMsg { thread?: string }
 schema PauseMsg { paused: boolean }
 schema MirrorMsg { on: boolean }
 schema ChecksMsg { passed: boolean; runKey: string; threadId: string; failedStage?: string; diagnostic?: string; repairable?: boolean }
-const TurnMsg = Schema.Struct({ ...EmptyMsg.fields, ...BuildRequester.fields })
+const TurnMsg = Schema.Struct({ ...EmptyMsg.fields, ...BuildRequester.fields, tier: Schema.optional(SurplusTier) })
 const PrdSendMsg = Schema.Struct({
   ...TurnMsg.fields, section: Schema.optional(Schema.String), storyId: Schema.optional(Schema.Number),
   version: Schema.optional(Schema.Number), prompt: Schema.optional(Schema.String),
@@ -1605,7 +1612,7 @@ const chatAccepts = [
   accept(
     Chat.acceptSwarmDispatchChat.instance,
     TurnMsg,
-    (msg, cause) => ({ event: { type: "chatStartThread" as const }, detail: { person: msg.person, owner: msg.owner, queuedAt: cause.at ?? 0 } }),
+    (msg, cause) => ({ event: { type: "chatStartThread" as const }, detail: { person: msg.person, owner: msg.owner, tier: msg.tier, queuedAt: cause.at ?? 0 } }),
     () => Effect.succeed("ProjectChat" as Actor),
   ),
   accept(

@@ -1,6 +1,8 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 import { Button, cn, Input, Textarea } from "@repo/ui"
+import type { PersonId } from "@vc/kit"
 import { useState } from "react"
+import { ModelPicker } from "../../ModelPicker.tsx"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -9,18 +11,18 @@ import {
   saveHomeDraft,
   restoreHomeDraft,
 } from "../../attachments.ts"
-import { resolveFiles, storageWarning } from "../../drafts.vibe"
+import { draftDestination, resolveFiles, storageWarning } from "../../drafts.vibe"
 import { Icon } from "../../Icon.tsx"
 import { type Kept, navigate } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
 import { attempt } from "../../run.ts"
-import type { Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
 import { agentLaunchers } from "./agentLinks.ts"
 import { AgentMark } from "./AgentMark.tsx"
 import { browserOrigin } from "./code.ts"
-import { Orbit, Showcase } from "./Showcase.tsx"
+import { Assembly } from "./Assembly.tsx"
+import { Showcase } from "./Showcase.tsx"
 import { useProjectDraft } from "./useProjectDraft.tsx"
 
 const copyPrompt = (text: string) => {
@@ -53,23 +55,34 @@ function AgentBar({ draft }: { readonly draft: string }) {
   )
 }
 
-export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly kept: Kept }) {
+export function Home({ runtime, person, kept }: { readonly runtime: AppRuntime; readonly person: PersonId | undefined; readonly kept: Kept }) {
   const [starting, setStarting] = useState(false)
-  const initial = loadHomeDraft()
+  const stored = loadHomeDraft()
+  const initial = !stored.person || stored.person === person ? stored : undefined
+  const history = !kept.person || kept.person === person ? kept : undefined
   const {
-    prompt, attachments, error: attachError, setError: setAttachError, busy, dragging, setDragging, fieldRef,
-    fileInputRef, updatePrompt, removeAttachment, handleFileChange, handleDrop, handlePaste,
-  } = useProjectDraft(runtime, { prompt: kept.prompt ?? initial.prompt, attachments: kept.attachments ?? initial.attachments }, starting)
+    prompt, tier = "Normal", attachments, error: attachError, setError: setAttachError, busy, dragging, setDragging, fieldRef,
+    fileInputRef, updatePrompt, updateTier, removeAttachment, handleFileChange, handleDrop, handlePaste,
+  } = useProjectDraft(runtime, { person, prompt: history?.prompt ?? initial?.prompt ?? "", tier: history?.tier ?? initial?.tier, attachments: history?.attachments ?? initial?.attachments ?? [] }, starting)
 
   const start = async () => {
     if (busy) return
     const text = prompt.trim()
     if (!text && attachments.length === 0) return fieldRef.current?.focus()
-    const saved = saveHomeDraft({ prompt: text, attachments })
-    const home = viewer?.orgs[0]
+    const saved = saveHomeDraft({ person, prompt: text, tier, attachments })
     setStarting(true)
-    if (!viewer || !home) {
+    setAttachError(undefined)
+    const destination = await attempt(runtime, draftDestination(person))
+    if (!fieldRef.current) return
+    if (destination.kind === "failed") {
+      setStarting(false)
+      setAttachError(destination.error?.reason ?? "Could not check your session. Try again.")
+      return
+    }
+    const home = destination.value
+    if (home.kind === "continue") {
       const verified = await attempt(runtime, resolveFiles(attachments, "saved"))
+      if (!fieldRef.current) return
       setStarting(false)
       if (verified.kind === "failed" || !saved) {
         setAttachError(attachments.length ? storageWarning : "Allow storage in this tab to keep your prompt through sign-in.")
@@ -80,17 +93,18 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
         setAttachError("This browser could not restore your draft. Keep this tab open.")
         return
       }
-      navigate(viewer ? "/start" : "/signin?mode=join")
+      navigate(home.to)
       return
     }
-    setAttachError(undefined)
     const outcome = await createProjectAndThread(runtime, {
-      person: viewer.id,
-      org: home.id,
+      person: home.person,
+      org: home.org,
       source: "prompt",
+      tier,
       prompt: text,
       attachments,
     })
+    if (!fieldRef.current) return
     setStarting(false)
     if (!outcome.ok) {
       setAttachError(outcome.message)
@@ -98,11 +112,12 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
     }
     if (outcome.threadStarted) {
       clearSubmittedDraft({ prompt: text, attachments })
-      navigate(to.chat(home.id, outcome.id), { kept: { sentTurn: { text, attachments } } })
+      navigate(to.chat(home.org, outcome.id), { kept: { sentTurn: { text, tier, attachments } } })
       return
     }
-    navigate(to.chat(home.id, outcome.id), {
+    navigate(to.chat(home.org, outcome.id), {
       kept: {
+        tier,
         prompt: text,
         attachments,
         ...(outcome.threadError ? { threadError: outcome.threadError } : {}),
@@ -113,8 +128,8 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
   return (
     <div className="mx-auto flex w-full max-w-295 flex-col gap-16 md:gap-24">
       <section className="relative isolate pt-5 md:pt-10">
-        <Orbit />
-        <h1 className="mb-9 text-[clamp(2.5rem,15vw,7rem)] leading-[0.88] font-extrabold tracking-[-0.053em] uppercase md:text-[clamp(4rem,8.78vw,7.875rem)]">
+        <Assembly />
+        <h1 className="mb-9 text-[11.35vw] leading-[0.88] font-extrabold tracking-[-0.053em] uppercase md:text-[clamp(4rem,8.78vw,7.875rem)]">
           What will<br />you <span className="text-primary">build?</span>
         </h1>
         <form
@@ -174,8 +189,9 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
               {attachError}
             </p>
           ) : null}
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <ModelPicker runtime={runtime} tier={tier} disabled={busy} onChange={updateTier} />
               <Button
                 type="button"
                 variant="ghost"
@@ -193,7 +209,7 @@ export function Home({ runtime, viewer, kept }: { readonly runtime: AppRuntime; 
               Start <Icon name="arrow" className="size-4" />
             </Button>
           </div>
-          {!viewer && (prompt.trim() || attachments.length > 0) ? <p className="px-1 text-xs text-muted-foreground">We’ll keep your draft in this tab while you sign in.</p> : null}
+          {!person && (prompt.trim() || attachments.length > 0) ? <p className="px-1 text-xs text-muted-foreground">We’ll keep your draft in this tab while you sign in.</p> : null}
         </form>
       </section>
       <Showcase />

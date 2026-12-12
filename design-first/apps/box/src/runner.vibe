@@ -80,7 +80,7 @@ type Merged =
   | { readonly kind: "conflicts"; readonly files: ReadonlyArray<string> }
   | { readonly kind: "refused"; readonly output: string }
 
-export const helperSize = "Medium"
+export const helperSize = "Normal"
 
 export const helperTurns = 40
 

@@ -45,6 +45,7 @@ export interface BuildIdentity {
   readonly owner: BuildOwner
 }
 export interface BuildRequest extends BuildIdentity {
+  readonly project?: string
   readonly kind: "editor" | "revision"
   readonly operation: string
   readonly ttlSeconds: number
@@ -65,7 +66,14 @@ interface EditorReceipt {
   readonly sandboxId: string
 }
 type BuildEffect<A> = Effect.Effect<A, { readonly retryable: boolean }>
+export interface BoatMeter {
+  readonly open: (box: { readonly org: string; readonly project: string; readonly sandbox: string; readonly ttlSeconds: number; readonly owner?: string; readonly person?: string }) => BuildEffect<void>
+  readonly wake: (sandbox: string, ttlSeconds: number) => BuildEffect<void>
+  readonly find: (owner: string) => BuildEffect<{ readonly org: string; readonly project: string; readonly sandbox: string } | undefined>
+  readonly close: (sandbox: string) => BuildEffect<void>
+}
 export interface ActiveBuilds {
+  readonly boatMeter?: BoatMeter
   readonly recoverPush: (publication: EditorPublication) => BuildEffect<EditorReceipt | undefined>
   readonly recordPush: (publication: EditorPublication, receipt: EditorReceipt) => BuildEffect<void>
   readonly reserve: (request: BuildRequest) => BuildEffect<BuildReservation>
@@ -279,7 +287,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
   /** @throws {never} */ readonly redact: (event: Ev) => Ev
 }
 
-export interface JobContext {
+export interface JobContext extends Pick<ProviderInputsShape, "boatMeter" | "admitUsage" | "usage"> {
   readonly cell: CellRef
   readonly currentState: Effect.Effect<unknown>
   readonly input?: unknown
@@ -351,7 +359,27 @@ export interface AreaDraft<Name extends string, R> extends Omit<AreaModule<Name>
 /** @throws {never} */
 export const defineArea: <Name extends string, R>(area: AreaDraft<Name, R>) => AreaModule<Name> = defining
 
+export type UsageReading = {
+  readonly org: string
+  readonly project: string
+  readonly receipt: string
+} & (
+  | { readonly kind: "boat" | "runner"; readonly seconds: number; readonly platform?: string }
+  | {
+    readonly kind: "surplus"
+    readonly model: "gpt-6.2-sol" | "gpt-6.3-astra"
+    readonly buyerCostMicro: number
+    readonly inputTokens: number
+    readonly outputTokens: number
+  }
+)
+
+export type UsageSink = (reading: UsageReading) => BuildEffect<void>
+
 export interface ProviderInputsShape {
+  readonly admitUsage?: (org: string, project: string, person?: string) => BuildEffect<void>
+  readonly boatMeter?: BoatMeter
+  readonly usage?: UsageSink
   readonly secrets: Readonly<Record<string, string>>
   readonly endpoints: Endpoints
 }

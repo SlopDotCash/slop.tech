@@ -7,7 +7,7 @@ import { loadHomeDraft } from "../../attachments.ts"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
 import type { Kept } from "../../location.ts"
-import { dollars } from "../../money.ts"
+import { credits } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { acceptInvite, type Door, type Provider, reviewInvite, signIn, type SignInReturn, signOut, type Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
@@ -108,7 +108,7 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
 export function TrialFacts() {
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-medium">
-      <span>{dollars(trial.cents)} of usage for infrastructure</span>
+      <span>{credits(trial.cents, 0)} for generation and infrastructure</span>
       <span>Up to {trial.days} days while credit lasts</span>
       <span>No card required</span>
     </div>

@@ -34,7 +34,7 @@ import { useReducer, useState } from "react"
 import type { Watch } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { dollars } from "../../money.ts"
+import { credits, dollars } from "../../money.ts"
 import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { changeTeam, roster } from "../../session.vibe"
@@ -309,7 +309,7 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
       <div className="flex flex-col gap-2">
         <h2 className="break-words text-lg font-semibold">{orgName}</h2>
         {may(role, "billing") ? <p className="max-w-prose text-sm text-muted-foreground">
-          Owners, Admins and Developers are builders. Each paid builder costs {dollars(builder.cents)} per month and adds {dollars(builder.includedCents)} in shared infrastructure credit. Billing members are free.
+          Owners, Admins and Developers are builders. Each paid builder costs {dollars(builder.cents)} per month and adds {credits(builder.includedCents)} to the shared balance. Billing members are free.
         </p> : null}
         <p className="max-w-prose text-sm text-muted-foreground">{builderApproval}</p>
       </div>

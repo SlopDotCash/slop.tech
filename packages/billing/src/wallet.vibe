@@ -1,7 +1,7 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/prices.md, "A machine's hourly quote rounds up once and splitting a reading never changes the bill"; spec/billing/prices.md, "Device sessions pay by the second without rounding each reading"
 import { CellStore, cellName, parseCellName, type CellRef, type InstanceKey, type LogPosition } from "@vc/kit"
 import { decodeState, type Event } from "../gen/billing.effect.vibe"
-import { defaultHourlyMillicents, deviceCarry, devicePeriod, machineCarry, milliPerCent, nativeMinuteCents, secondsPerCent } from "../gen/billing__prices.effect.vibe"
+import { defaultHourlyMillicents, deviceCarry, devicePeriod, machineCarry, migrateMachineCarry, milliPerCent, nativeMinuteCents, secondsPerCent } from "../gen/billing__prices.effect.vibe"
 
 export function decodeWallet(raw: unknown) {
   if (typeof raw !== "object" || raw === null) return decodeState(raw)
@@ -16,7 +16,7 @@ export const MachineReading = Schema.Struct({
 
 export const DeviceReading = Schema.Struct({
   seconds: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Math.floor(Number.MAX_SAFE_INTEGER / (nativeMinuteCents * milliPerCent)) - devicePeriod(true))),
-  platform: Schema.Literals(["Web", "WebApp", "Ios", "Android", "MacOs", "Windows"]),
+  platform: Schema.Literals(["Web", "WebApp", "Ios", "Android", "MacOs", "Windows", "Linux"]),
   periods: Schema.optional(Schema.Array(Schema.Struct({ at: Schema.Int, seconds: Schema.Int.check(Schema.isGreaterThan(0)) }))),
 })
 
@@ -51,7 +51,7 @@ type MeterEvent = Extract<Event, { type: "chargeMachine" | "chargeDevice" }>
 const MachineSource = Schema.Struct({ kind: Schema.Literal("machineReading"), source: Schema.String })
 
 function meterRow(browser?: boolean) {
-  if (browser === undefined) return "defaultMachineSeconds"
+  if (browser === undefined) return "defaultMachineCreditCarry"
   return browser ? "browserSeconds" : "nativeDeviceSeconds"
 }
 
@@ -60,7 +60,15 @@ effect function readCarry(project: string, browser?: boolean) {
   const [row] = store.rows<{ readonly body: string }>(
     "select body from row where area = 'billing' and kind = ? and id = ?", meterRow(browser), project,
   )
-  if (row === undefined) return 0
+  if (row === undefined) {
+    if (browser !== undefined) return 0
+    const [legacy] = store.rows<{ readonly body: string }>(
+      "select body from row where area = 'billing' and kind = 'defaultMachineSeconds' and id = ?", project,
+    )
+    if (legacy === undefined) return 0
+    const seconds = try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThan(720))))(legacy.body))
+    return migrateMachineCarry(seconds)
+  }
   const period = browser === undefined ? secondsPerCent : devicePeriod(browser)
   const stored = Schema.fromJsonString(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThan(period)))
   return try orDie(Schema.decodeUnknownEffect(stored)(row.body))
@@ -95,7 +103,7 @@ export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, even
   }
   const browser = event.type === "chargeDevice" ? event.browser : undefined
   const carry = browser === undefined ? machineCarry(event.carry, event.seconds) : deviceCarry(browser, event.carry, event.seconds)
-  if (carry === event.carry) return
+  if (carry === event.carry && browser !== undefined) return
   const store = try CellStore
   store.run(`insert into row (area, kind, id, body) values ('billing', ?, ?, ?)
     on conflict (area, kind, id) do update set body = excluded.body`,

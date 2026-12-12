@@ -149,7 +149,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     try same(snap1.group, "Working")
     try same(snap1.running.agents, 1)
 
-    const steered = try done<ThreadSnapshot>(try transport.tool("chat_steer", { ...base, note: "Keep cards compact" }, ids.make("IdemKey")), "steer")
+    const steered = try done<ThreadSnapshot>(try transport.tool("chat_steer", { ...base, tier: "High", note: "Keep cards compact" }, ids.make("IdemKey")), "steer")
     try same(steered.state.steers, 1)
 
     try cells.deliverAll()
@@ -157,6 +157,9 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
     try check(recorded.length >= 1, "coordinate job called real endpoints.llm")
+    const paid = cells.usageReadings().filter((r) => r.kind === "surplus")
+    try same(paid.map((r) => [r.org, r.project, r.model]), [[org, project, "gpt-6.2-sol"], [org, project, "gpt-6.3-astra"]])
+    try check(paid.every((r) => r.buyerCostMicro > 0), "each accepted completion has a provider receipt")
 
     const built = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read submission")
     const from = { kind: "project" as const, org, project }

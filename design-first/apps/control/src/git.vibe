@@ -1,4 +1,5 @@
-// spec/projects/index.md, "Story: Keep my work mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
+// spec/projects/index.md, "Story: Keep my work mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/projects/index.md, "Story: Use GitHub as the source of truth"
+import { syncSource } from "./source.vibe"
 import type { Evidence } from "@vc/kit"
 import { ids, taskBranch } from "@vc/kit"
 import { Cells } from "./cells.vibe"
@@ -241,17 +242,9 @@ export effect function handleGitSmartHttp(
   }
 
   const headers = webHeaders(request.headers)
-  const cells = try Cells
   const repo: RepoRef = { org, project }
-  const deliver = (pushed: PushedEvent) =>
-    Effect.runPromise(
-      cells.command({ kind: "project", org, project }, {
-        kind: "outside",
-        type: "repo.pushed",
-        body: pushed,
-        id: pushed.id,
-      }),
-    )
+  const accepted: PushedEvent[] = []
+  const deliver = async (pushed: PushedEvent) => { accepted.push(pushed) }
 
   let bytes: Uint8Array | undefined = undefined
   if (request.method === "POST") {
@@ -275,7 +268,25 @@ export effect function handleGitSmartHttp(
     }),
   )
   if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "git upstream error")
+  if (accepted.length > 0 && !(try routePushes(accepted))) return HttpServerResponse.jsonUnsafe({ error: "Push retained. Check GitHub sync and workflow access." }, { status: 409 })
   return HttpServerResponse.fromWeb(cloneWebResponse(outcome.success))
+}
+
+effect function routePushes(events: ReadonlyArray<PushedEvent>) {
+  const first = events[0]
+  if (!first) return false
+  const main = events.find((event) => event.thread === "main")
+  const synced = try Effect.result(syncSource(first.org, first.project, main?.sha))
+  if (Result.isFailure(synced)) return false
+  if (!synced.success) {
+    const cells = try Cells
+    for (const pushed of events) {
+      try cells.command({ kind: "project", org: pushed.org, project: pushed.project }, {
+        kind: "outside", type: "repo.pushed", body: pushed, id: pushed.id,
+      })
+    }
+  }
+  return true
 }
 
 export effect function handleGitRepoToken(
@@ -322,16 +333,8 @@ export effect function handleGitDirectPushed(
   if (Option.isNone(who) || !permits(who.value, "Build", "write")) {
     return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: "Build" }, { status: 403 })
   }
-  const cells = try Cells
-  const deliver = (pushed: PushedEvent) =>
-    Effect.runPromise(
-      cells.command({ kind: "project", org, project }, {
-        kind: "outside",
-        type: "repo.pushed",
-        body: pushed,
-        id: pushed.id,
-      }),
-    )
+  const accepted: PushedEvent[] = []
+  const deliver = async (pushed: PushedEvent) => { accepted.push(pushed) }
   const outcome = try Effect.result(
     Effect.tryPromise({
       try: () => confirmDirectPush(gitSvc.value.config, { org, project }, subject, thread, sha, deliver),
@@ -340,5 +343,6 @@ export effect function handleGitDirectPushed(
   )
   if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "failed to confirm push")
   if (!outcome.success) return HttpServerResponse.jsonUnsafe({ confirmed: false, error: "upstream ref does not match sha" }, { status: 409 })
+  if (!(try routePushes(accepted))) return HttpServerResponse.jsonUnsafe({ confirmed: true, error: "Push retained. Check GitHub sync and workflow access." }, { status: 409 })
   return HttpServerResponse.jsonUnsafe({ confirmed: true, id: pushId({ org, project }, thread.startsWith("refs/") ? thread : `refs/heads/${thread}`, sha) }, { status: 200 })
 }

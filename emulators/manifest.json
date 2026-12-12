@@ -107,15 +107,10 @@
       "files": [
         "packages/twins/src/github.vibe"
       ],
-      "status": "verified",
-      "contractHash": "28e5a984b14252fa29fe78bf6a39c5382b353dfe3621279965a1d6f2698175e7",
-      "notes": "GitHub REST, GitHub Apps, repository mirror, PR, and signed webhook delivery emulator (mounted at /github).",
-      "verifiedAt": "2026-12-06T11:42:25.669Z",
-      "verifiedEndpoints": [
-        "GET /repos/lalalune/vibecloud",
-        "GET /repos/lalalune/vibecloud/git/ref/heads/main"
-      ],
-      "capturesDir": "emulators/captures/github"
+      "status": "unverified",
+      "contractHash": "3cfdc1cbce60de5dd3d38d6f862dc062266b393fdaac730e5168774ee9a8e95d",
+      "capturesDir": "emulators/captures/github",
+      "notes": "Real smart HTTP Git and RS256 App authentication at /github. OAuth App-user installation discovery; selected repositories and permission narrowing; signed push and replay. Actions workflows are registered with /__control/github/workflow and must exist in real Git on the default and selected refs. Dispatch snapshots the workflow ref SHA, independent of inputs.sha/request/branch; 2026-03-10 returns 200 with workflow_run_id, legacy returns 204. /__control/github/workflow-run completes an exact run_attempt; /__control/github/artifact builds immutable ZIP bytes from files for that attempt. Artifact downloads use authenticated 302 redirects valid for 60 seconds and return 410 on expiry. Releases require contents permission. The two historical GitHub captures remain in capturesDir; expanded behavior is not live-provider verified. pnpm cli twin parity github executes @emulators/github@0.15.0 as an independent REST oracle. Vercel implements legacy 204 dispatch and does not replace the real smart Git backend."
     },
     {
       "service": "harness",
@@ -140,7 +135,7 @@
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
-      "contractHash": "00f4e10af55678fdf61a9a6043a27d63e16a3287a00d368d39256b59ff81b0ed",
+      "contractHash": "b91e052530aa057ae15793c45a56f9f4b1b952192abae92350311bdd00c64cce",
       "notes": "Surplus Intelligence Messages at /anthropic/v1/messages, plus OpenAI Responses/Chat, Gemini generateContent, SSE streaming, token usage, and strict QA mode (mounted at /llm)."
     },
     {

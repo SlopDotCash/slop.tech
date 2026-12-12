@@ -21,6 +21,22 @@ shows its text, how many of its own tasks are done, and Stop the goal; the
 count and Stop cover only that goal's tasks, never threads started outside it
 or by an earlier goal.
 
+Before sending, I can choose Normal (GPT-6.2 Sol, the default) or High
+(GPT-6.3 Astra) for either Plan or Build. The picker shows live Surplus
+input and output estimates in credits per million tokens. It refreshes
+when opened. An accepted request keeps its model for retries and automatic
+repairs. A new message can change it. Slop never switches models to fill
+an order. Slop requests at least 80% off the direct reference rate when
+available. Otherwise it requires the best healthy, available offer's
+discount rounded down to a whole percent, with a hard minimum of 50%.
+
+The workspace pays 2.5 times the actual Surplus cost in credits. A provider
+receipt counts once, including a paid response that ends early or is no
+longer needed. Missing prices or an unavailable wallet stop work. A new
+attempt at the same job reuses its Surplus idempotency key. If a model
+reply or its price cannot be confirmed, Slop stops instead of automatically
+placing another order. A wallet retry resubmits only the same receipt.
+
 On screen the threads are grouped as Needs you (Waiting on you and Ready for
 review), Working, Waiting on others and Done. Waiting on others holds the open
 threads that wait on something the viewer cannot do, such as another person's
@@ -1171,7 +1187,7 @@ pure val acceptIdentityMemberLeftChat: W::Wire = {
 }
 pure val acceptBillingPauseChat: W::Wire = {
   name: "billingPauseChat", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "chat", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsHaltChat: W::Wire = {

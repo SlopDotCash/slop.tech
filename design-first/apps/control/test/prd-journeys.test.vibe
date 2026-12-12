@@ -1,6 +1,6 @@
-// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Watch each person's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Share the design"; spec/cache/index.md, "Story: Never install twice"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"
+// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Every attempted generation settles its usage"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use credits"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Watch each person's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Share the design"; spec/cache/index.md, "Story: Never install twice"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"
 import { assert, it } from "@effect/vitest"
-import { ProviderInputs, cellName, ids, putBundle, runBundle, spaceOf } from "@vc/kit"
+import { creditsFor, nativePrices, ProviderInputs, cellName, ids, putBundle, runBundle, spaceOf } from "@vc/kit"
 import type { AppAt, CellRef, Command, InstanceKey, Instant, NativeJob, NativeRequest, NativeResponse, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inStack, onMain, openDatabase, pushBranch, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { Twins } from "@vc/twins"
@@ -155,7 +155,7 @@ const dayMs = 24 * 60 * 60 * 1000
 const j1Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"; spec/cache/index.md, "Story: Never install twice"`
 const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Publish and go back"; spec/web/index.md, "Story: Create the app, follow its build and publish it"`
 const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"`
-const j11Cite = `spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/hosting/index.md, "Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan"`
+const j11Cite = `spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use credits"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/hosting/index.md, "Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan"`
 const j12Cite = `spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"`
 const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever"; spec/identity/index.md, "Story: Delete my account"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/index.md, "Purging the project takes its preview and published app away for good"`
 
@@ -389,7 +389,7 @@ function keptChange(download: Download, edit: (html: string) => string): ChangeS
 }
 
 effect function scripted(env: FullStack, replies: ReadonlyArray<unknown>) {
-  try expectStatus(try promise(() => sendHttp("POST", `${env.endpoints.llm}/__twin/script`, { body: { reset: true, replies } })), 200, "the gateway twin took its script")
+  try expectStatus(try promise(() => sendHttp("POST", `${env.endpoints.llm}/__twin/script`, { body: { reset: true, replies: replies.map((item) => typeof item === "object" && item !== null ? { usage: { buyerCostMicro: 40000 }, ...item } : item) } })), 200, "the gateway twin took its script")
 }
 
 effect function valueOf<T>(env: FullStack, as: string, name: string, body: unknown) {
@@ -400,7 +400,7 @@ effect function valueOf<T>(env: FullStack, as: string, name: string, body: unkno
 
 effect function chatted(env: FullStack, as: string, at: { readonly org: string; readonly project: string }, input: Readonly<Record<string, unknown>>, replies: ReadonlyArray<unknown>) {
   try scripted(env, replies)
-  try valueOf<Conversation>(env, as, "chat_send", { ...at, size: "Medium", text: "", ...input })
+  try valueOf<Conversation>(env, as, "chat_send", { ...at, size: "Normal", text: "", ...input })
   try env.stack.cells.settle()
   const kept = try valueOf<Conversation>(env, as, "chat_readConversation", at)
   return kept.done[kept.done.length - 1] as Turn
@@ -516,11 +516,11 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
         try env.stack.cells.settle()
       }
 
-      const native = (body: NativeRequest, as = owner) => env.stack.fetchControl<NativeResponse>("/api/v1/native", {
-        method: "POST", body, headers: { authorization: "Bearer session:" + as, "idempotency-key": ids.make("IdemKey") },
+      const native = (body: NativeRequest, as = owner, idem = ids.make("IdemKey")) => env.stack.fetchControl<NativeResponse>("/api/v1/native", {
+        method: "POST", body, headers: { authorization: "Bearer session:" + as, "idempotency-key": idem },
       })
-      const details = (body: NativeRequest) => effect {
-        const response = try native(body)
+      const details = (body: NativeRequest, idem = ids.make("IdemKey")) => effect {
+        const response = try native(body, owner, idem)
         try expectStatus(response, 200, "native " + body.action)
         if (!("job" in response.json)) return try die(new Error("no build returned"))
         return response.json
@@ -528,9 +528,23 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
       const runner = (action: string, body: unknown) => env.stack.fetchTwin("runners", "/__control/" + action, { method: "POST", body })
       try expectStatus(try runner("tokens", { token: "runners_twin_e2e_key" }), 201, "signing host")
       try passMain(1)
+      const balance = effect {
+        const frame = try firstFrame((try env.stack.cells.at({ kind: "person", person: owner })).watch("billing", "" as InstanceKey, edgeViewer))
+        return frame?.state as Account
+      }
+      const beforeNative = (try balance).used
       const draft = { org, project, target: "android", appId: "tech.slop.kayak", action: "build", version: 1 } as const
       try expectStatus(try native(draft, ids.make("PersonId")), 403, "native owner access")
+      const runnerStatus = try native({ org, project, target: "android", action: "runner" })
+      try same(runnerStatus.json, { runner: "slop", jobs: [] })
+      try expectStatus(try native({ ...draft, runner: "github" }), 409, "GitHub request must never fall back to a paid Slop host")
+      try same((try balance).used, beforeNative)
       const initial = (try details(draft)).job
+      try same((try balance).used - beforeNative, nativePrices.build.reserveUnits)
+      try same((try details(draft)).job.id, initial.id)
+      try same((try balance).used - beforeNative, nativePrices.build.reserveUnits)
+      const account = try env.stack.cells.at({ kind: "person", person: owner })
+      try account.command({ kind: "outside", type: "billing.creditsPaid", body: { payment: "native-topup", cents: 2500 }, id: "native-topup" })
       const selected = (job: NativeJob) => ({ ...draft, target: job.target, ref: job.ref, jobId: job.id })
       try same(initial.ref, sha256Of("<h1>Kayak Hire version 1</h1>").slice(0, 40))
       try expectStatus(try runner("advance", { id: initial.id, to: "failed" }), 200, "signing failure")
@@ -538,6 +552,7 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
       const retried = (try details(retry)).job
       try check(retried.id !== initial.id, "Retry should start a new build")
       try same((try details(retry)).job.id, retried.id)
+      try same((try balance).used - beforeNative, nativePrices.build.reserveUnits * 2)
       const destinations = [
         ["android", ".apk", ".aab", "PlayClosedTesting"], ["ios", ".app.zip", ".ipa", "TestFlightExternal"],
         ["macos", ".dmg", ".pkg", "MacAppStore"], ["windows", ".msi", ".msix", "MicrosoftStore"],
@@ -551,7 +566,9 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
         const preview = ready.artifacts.find((item) => item.name.endsWith(previewFile))
         const store = ready.artifacts.find((item) => item.name.endsWith(storeFile))
         if (!preview || !store) return try die(new Error("missing " + target + " package"))
-        const session = (try details({ ...choice, action: "preview", checksum: preview.sha256 })).job.preview
+        const previewRequest = { ...choice, action: "preview", checksum: preview.sha256 } as const
+        const previewIdem = ids.make("IdemKey")
+        const session = (try details(previewRequest, previewIdem)).job.preview
         if (!session) return try die(new Error("missing device preview"))
         try same(session.artifactUrl, preview.url)
         const history = try native({ org, project, target, action: "history" })
@@ -562,6 +579,9 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
         const stop = { ...choice, action: "stop", sessionId: session.id } as const
         if (target === "android") try expectStatus(try native({ ...stop, jobId: initial.id }), 409, "stop only this job's session")
         try same((try details(stop)).job.preview, undefined)
+        const charged = (try balance).used
+        try expectStatus(try native(previewRequest, owner, previewIdem), 409, "an ended paid preview cannot restart under the same authorization")
+        try same((try balance).used, charged)
         if (target !== "android" && target !== "ios") {
           const downloaded = try native({ ...choice, action: "download", checksum: preview.sha256 })
           try expectStatus(downloaded, 200, "download " + target)
@@ -574,14 +594,37 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
         try same([receipt.track, receipt.status], [track, "submitted"])
         try same((try details(submit)).receipts, [receipt])
         if (target === "android") {
+          const promote = { ...submit, track: "GooglePlay" } as const
+          const beforePromotion = try balance
+          try expectStatus(try native(promote), 409, "host refuses promotion before the test release")
+          const declined = try balance
+          try same([declined.used, declined.held], [beforePromotion.used, beforePromotion.held])
           try expectStatus(try runner("review", { id: receipt.id, status: "rejected", reason: "Listing incomplete" }), 200, "listing rejected")
           const corrected = { ...submit, rejected: receipt.id }
           const next = (try details(corrected)).receipts?.[0]
           if (!next || next.id === receipt.id) return try die(new Error("missing resubmission"))
           try expectStatus(try native(corrected), 409, "stale rejection must not resubmit")
           try expectStatus(try runner("review", { id: next.id, status: "released" }), 200, "release confirmed")
+          const production = try details(promote)
+          try same(production.receipts?.[0]?.track, "GooglePlay")
+          try same((try details(promote)).receipts, production.receipts)
         }
       }
+      try same((try balance).used - beforeNative, nativePrices.build.reserveUnits * 6 + nativePrices.preview.reserveUnits * 5 + nativePrices.submit.reserveUnits * 7)
+      const held = (try balance).held
+      try same(held, 0)
+      const billing = try env.stack.cells.at({ kind: "person", person: owner })
+      const wallet = creditsFor((_cell, command) => billing.command(command), projRef, owner)
+      const funds = try balance
+      const reserved = try wallet.authorize({ person: owner, operation: "other-paid-work", kind: "Compute", reserveUnits: funds.granted - funds.used })
+      try check(reserved.granted, "Reserve remaining credits for other paid work")
+      try expectStatus(try native({ ...draft, appId: "tech.slop.no-budget" }), 402, "stop native work when credits are fully reserved")
+      try same((try balance).used, funds.used)
+      const blockedHistory = try native({ org, project, target: "android", action: "history" })
+      if (!("jobs" in blockedHistory.json)) return try die(new Error("missing native history"))
+      try same(blockedHistory.json.jobs.map((item) => item.id), [retried.id, initial.id])
+      try same((try details({ ...selected(retried), action: "refresh" })).job.id, retried.id)
+      try wallet.settle({ person: owner, operation: "other-paid-work", buyerMicro: 0, request: "unused", final: true })
       try expectStatus(try env.apiTool("hosting_publish", `session:${owner}`, { org, project }), 200, "j2 first publish")
       try same(try read, [1, 1, 0])
       try passMain(2)
@@ -628,7 +671,7 @@ it.live(`Give a goal and let it run (${j7Cite})`, () =>
         try expectStatus(try asRun(task, g, "swarm_report", { activity: "Testing" }), 200, `j7 report ${task}`)
         try expectStatus(try asRun(task, g, "swarm_handIn"), 200, `j7 handIn ${task}`)
       }
-      const boat = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_twin_e2e_key" }, env.endpoints))
+      const boat = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_twin_e2e_key", TWIN_NAMESPACE: env.namespace }, env.endpoints))
       const taskSandboxes = BoatProvider.use((b) => b.listSandboxes({ role: "task", project }))
         |> Effect.provide(%, boat)
         |> Effect.map(%, (all) => all.map((s) => s.labels?.container ?? "").sort())
@@ -690,7 +733,7 @@ const stopCite = `spec/builds/index.md, "Story: Stop a build"`
 
 interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
 
-it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds, whose account is suspended while it plans, which then sets nothing running, or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
+it.live(`Create the app and watch it build (${buildsCite}; ${stopCite}): validate the plan, repair and merge its tasks, retain the previous preview on failures and stops, and charge each generation and machine receipt, including failed work; a cancellation before work starts spends nothing`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -706,7 +749,16 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const projRef: CellRef = { kind: "project", org, project }
         const address = `${owner}@tables.test`
         const read = <T>(name: string, body: unknown) => valueOf<T>(env, as, name, body)
-        const calls = effect { return (try read<AccountView>("billing_readAccount", { person: owner })).calls }
+        const calls = effect {
+          const view = try read<AccountView>("billing_readAccount", { person: owner })
+          try same(view.credits, Math.floor((view.account.granted - view.account.used - view.account.held) / 20000) / 100)
+          try same(view.account.used, view.account.usages.reduce((sum, usage) => sum + usage.debited, 0))
+          for (const usage of view.account.usages.filter((usage) => usage.final)) {
+            try check(usage.buyerMicro >= 0, "a final usage has an authoritative cost")
+            try same(usage.debited, usage.kind === "Compute" ? Math.ceil(usage.buyerMicro * 18 / 5) : usage.buyerMicro * 5)
+          }
+          return view.account.used / 2000000
+        }
         const shown = effect { return try read<BuildView>("builds_readBuild", at) }
         const traced = (trace: string) => effect {
           const db = openDatabase(dbPathFor(env.dir, projRef))
@@ -743,7 +795,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           const state = try env.readMachineState<Goal>(projRef, "swarm", goal as InstanceKey)
           return state === undefined ? [] : state.numbers.map((task) => state.tasks[task]?.container ?? "")
         }
-        const boat = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_twin_e2e_key" }, env.endpoints))
+        const boat = try Effect.try(() => makeBoatProviderLayer({ BOAT_API_KEY: "boat_twin_e2e_key", TWIN_NAMESPACE: env.namespace }, env.endpoints))
         const taskSandboxes = BoatProvider.use((b) => b.listSandboxes({ role: "task", project }))
           |> Effect.provide(%, boat)
           |> Effect.map(%, (all) => all.map((sandbox) => sandbox.labels?.container ?? "").sort())
@@ -780,7 +832,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           { kind: "text", text: said },
         ]
         const rule = (text: string, proves: boolean) => ({ text, quint: `pure def ${proves ? "alwaysKept" : "sometimesDone"}(s: State): bool = true`, proves })
-        try expectStatus(try promise(() => sendHttp("POST", `${env.endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxBinPath(new URL("../../box/bin", import.meta.url)) } } })), 200, "the box runs slop.tech's runner")
+        try expectStatus(try promise(() => sendHttp("POST", `${env.endpoints.boat}/__twin/script`, { namespace: env.namespace, body: { accountEnv: { PATH: boxBinPath(new URL("../../box/bin", import.meta.url)) } } })), 200, "the box runs slop.tech's runner")
 
         try scripted(env, [changeReply("Made a booking screen and a bookings screen, with a story each.", {
           screens: [
@@ -826,6 +878,10 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const paid = JSON.stringify({ id: "evt_tables_created", type: "customer.subscription.created", api_version: stripeApiVersion, data: { object: subscription } })
         const signature = try Effect.promise(() => signStripePayload("whsec_stripe_twin", monthStart, paid))
         try expectStatus(try env.stack.deliverWebhook("stripe", paid, { "stripe-signature": signature }), 200, "the plan is paid")
+        try env.settle
+        const invoice = JSON.stringify({ id: "evt_tables_paid", type: "invoice.paid", api_version: stripeApiVersion, data: { object: { id: "in_tables", status: "paid", currency: "usd", amount_paid: 2000, parent: { subscription_details: { subscription: "sub_tables", metadata: { person: owner } } } } } })
+        const invoiceSignature = try Effect.promise(() => signStripePayload("whsec_stripe_twin", monthStart, invoice))
+        try expectStatus(try env.stack.deliverWebhook("stripe", invoice, { "stripe-signature": invoiceSignature }), 200, "confirmed payment grants credits")
         try env.settle
         const paidCalls = try calls
 
@@ -961,7 +1017,8 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const halfBuilt = try builtUntil(8)
         try env.settle
         const halfBuiltGoal = try env.readMachineState<Goal>(projRef, "swarm", "build-8" as InstanceKey)
-        const halfBuiltOutcome = [viewOf(halfBuilt).stage, try calls, try onMain(env.repos, at, "book.txt"), halfBuiltGoal?.phase, halfBuiltGoal?.tasks[0]?.stage, try previewed]
+        const halfBuiltSpent = try calls
+        const halfBuiltOutcome = [viewOf(halfBuilt).stage, try onMain(env.repos, at, "book.txt"), halfBuiltGoal?.phase, halfBuiltGoal?.tasks[0]?.stage, try previewed]
 
         try scripted(env, [
           { kind: "tool_use", name: "plan_app", input: { steps: [
@@ -977,7 +1034,8 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try env.stack.advanceClock(60_000)
         try env.settle
         const stoppedResult = try env.readMachineState<{ readonly result: string }>(projRef, "checks", "build-9/main-0" as InstanceKey)
-        const stoppedChecking = [viewOf(try shown).stage, try calls, try onMain(env.repos, at, "book.txt"), stoppedResult?.result, try previewed]
+        const stoppedCheckingSpent = try calls
+        const stoppedChecking = [viewOf(try shown).stage, try onMain(env.repos, at, "book.txt"), stoppedResult?.result, try previewed]
 
         try read<unknown>("design_editText", { ...at, element: design.doc.stories[0]?.steps[0]?.links[0] ?? 0, words: "Book now" })
         env.flags.settling = false
@@ -985,7 +1043,8 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try read<unknown>("builds_stop", at)
         env.flags.settling = true
         try env.settle
-        const stopped = [viewOf(try shown), try calls, try traced("build-10")]
+        const stoppedSpent = try calls
+        const stopped = [viewOf(try shown), try traced("build-10")]
 
         const staff = ids.make("PersonId")
         try scripted(env, [
@@ -1003,7 +1062,8 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const halted = try until((now) => now.builds.current.number === 11 && now.builds.current.stage !== "Planning")
         try env.settle
         const haltedGoal = try env.readMachineState<Goal>(projRef, "swarm", "build-11" as InstanceKey)
-        const suspendedWhilePlanning = [viewOf(halted).stage, viewOf(halted).why, try calls, haltedGoal?.phase, (haltedGoal?.numbers ?? []).map((task) => [haltedGoal?.tasks[task]?.stage, haltedGoal?.tasks[task]?.container])]
+        const suspendedSpent = try calls
+        const suspendedWhilePlanning = [viewOf(halted).stage, viewOf(halted).why, haltedGoal?.phase, (haltedGoal?.numbers ?? []).map((task) => [haltedGoal?.tasks[task]?.stage, haltedGoal?.tasks[task]?.container])]
         try expectStatus(try env.apiTool("identity_reinstate", `staff:${staff}`, { person: owner }), 200, "the account is reinstated")
         try env.settle
 
@@ -1022,14 +1082,16 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const whileBuilding = try blocked(12)
         try read<unknown>("builds_stop", at)
         try env.settle
-        const stoppedBuilding = [viewOf(try shown).stage, try calls]
+        const stoppedBuildingSpent = try calls
+        const stoppedBuilding = [viewOf(try shown).stage]
         gate.open()
         const stoppedGoal = try goalEnded("build-12")
 
         const beforeDelete = try blocked(13)
         try expectStatus(try env.apiTool("projects_remove", as, at), 200, "the project is deleted mid-build")
         try env.settle
-        const deleted = [(try kept).builds.current.stage, try calls]
+        const deletedSpent = try calls
+        const deleted = [(try kept).builds.current.stage]
         gate.open()
         const deletedGoal = try goalEnded("build-13")
 
@@ -1046,9 +1108,10 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try same(onFree, [{ stage: "Refused", why: "NotOnPlan", kind: "Create", asked: [book, cancel], repaired: false, steps: [], rules: [], outOfDate: false }, freeCalls, []])
         try same([viewOf(unplanned), unplannedCalls, unplannedTrace, unplannedGoal?.count ?? 0, failedMails], [
           { stage: "Failed", why: "Unplanned", kind: "Create", asked: [book, cancel], repaired: false, steps: [], rules: [], outOfDate: false },
-          paidCalls, ["BuildPlan the person Answered"], 0, ["Your app could not be built"],
+          paidCalls + 0.1, ["BuildPlan the person Answered"], 0, ["Your app could not be built"],
         ])
-        try same([holding, working.builds.current.stage], [paidCalls - 25, "Building"])
+        try same(working.builds.current.stage, "Building")
+        try check(holding >= unplannedCalls, "starting the next build never refunds prior provider spend")
         try same([asOther, (asHolder as string).startsWith("Make booking a table work.")], [403, true])
         try same(viewOf(created), {
           stage: "PreviewReady", why: "NoReason", kind: "Create", asked: [book, cancel], repaired: true,
@@ -1056,7 +1119,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           rules: [[...bookRule, "Proved"], [...cancelRule, "Tested"]],
           outOfDate: false,
         })
-        try same([createdCalls, createdTrace, readyMails, builtMain], [paidCalls - 25, ["BuildPlan the person Answered", ...Array.from({ length: 6 }, () => "Run the person Answered")], ["Your app could not be built", "Your app is ready"], ["book a table\n", "cancel\n"]])
+        try same([createdTrace, readyMails, builtMain], [ ["BuildPlan the person Answered", ...Array.from({ length: 6 }, () => "Run the person Answered")], ["Your app could not be built", "Your app is ready"], ["book a table\n", "cancel\n"]])
         try check(createdMoves.indexOf("0 Repairing") > createdMoves.indexOf("0 Working") && createdMoves.lastIndexOf("0 Done") > createdMoves.indexOf("0 Repairing"), `the first step is tidied up and then done: ${createdMoves.join(", ")}`)
         try same([changed, undone, redone], [true, false, true])
         try same(viewOf(updated), {
@@ -1066,18 +1129,23 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           outOfDate: false,
         })
         try same([updated.builds.rules.map((r) => [r.story, r.state]), trimmed.builds.rules.map((r) => [r.story, r.state])], [[[cancel, "Tested"], [book, "Proved"]], [[book, "Proved"]]])
-        try same([updatedCalls, updatedTrace], [paidCalls - 30, ["BuildPlan the person Answered", "Run the person Answered", "Run the person Answered"]])
+        try same(updatedTrace, ["BuildPlan the person Answered", "Run the person Answered", "Run the person Answered"])
         try same([createdPreview, updatedPreview], [["200 book a table\n", "200 cancel\n"], ["200 book a table\n", "200 cancel this booking\n"]])
-        try same([storyTakenOut, viewOf(trimmed), trimmedCalls, trimmedBrief], [true, { stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [], repaired: false, steps: [["", "Done"]], rules: [], outOfDate: false }, paidCalls - 35, "Cancelling a booking was taken out of the design: take it out of the app."])
+        try same([storyTakenOut, viewOf(trimmed), trimmedBrief], [true, { stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [], repaired: false, steps: [["", "Done"]], rules: [], outOfDate: false }, "Cancelling a booking was taken out of the design: take it out of the app."])
         try same([staffFailures.status, staffFailures.json.items.map((row) => [row.project, row.trace, row.why, row.who]), failuresForOwner], [200, [[project, "build-7", "Broken", owner], [project, "build-6", "Broken", owner], [project, "build-2", "Unplanned", owner]], 403])
-        try same([awaiting.builds.current.stage, awaiting.builds.current.merged, stopWhileFinishing, viewOf(expired).stage, viewOf(expired).why, expiredCalls, expiredMails.filter((subject) => subject === "Your app could not be built").length, expiredMain], ["Checking", true, 409, "Failed", "Broken", paidCalls - 35, 2, "cancel\n"])
-        try same([viewOf(unmerged).stage, viewOf(unmerged).why, unmergedCalls, unmergedMain, unmergedGoal?.phase, unmergedGoal?.tasks[0]?.repairs], ["Failed", "Broken", paidCalls - 35, "cancel\n", "Failed", 2])
-        try same(halfBuiltOutcome, ["Failed", paidCalls - 35, "book in two\n", "Failed", "Merged", previewBefore])
-        try same(stoppedChecking, ["Stopped", paidCalls - 35, "book in three\n", "Cancelled", previewBefore])
-        try same(stopped, [{ stage: "Stopped", why: "NoReason", kind: "Update", asked: [book], repaired: false, steps: [], rules: [], outOfDate: true }, paidCalls - 35, []])
-        try same(suspendedWhilePlanning, ["Stopped", "Halted", paidCalls - 35, "Stopped", [["Waiting", ""]]])
-        try same([whileBuilding.builds.current.stage, stoppedBuilding, stoppedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])
-        try same([beforeDelete.builds.current.stage, deleted, deletedGoal], ["Building", ["Stopped", paidCalls - 35], ["Stopped", []]])
+        try same([awaiting.builds.current.stage, awaiting.builds.current.merged, stopWhileFinishing, viewOf(expired).stage, viewOf(expired).why, expiredMails.filter((subject) => subject === "Your app could not be built").length, expiredMain], ["Checking", true, 409, "Failed", "Broken", 2, "cancel\n"])
+        try same([viewOf(unmerged).stage, viewOf(unmerged).why, unmergedMain, unmergedGoal?.phase, unmergedGoal?.tasks[0]?.repairs], ["Failed", "Broken", "cancel\n", "Failed", 2])
+        try same(halfBuiltOutcome, ["Failed", "book in two\n", "Failed", "Merged", previewBefore])
+        try same(stoppedChecking, ["Stopped", "book in three\n", "Cancelled", previewBefore])
+        try same(stopped, [{ stage: "Stopped", why: "NoReason", kind: "Update", asked: [book], repaired: false, steps: [], rules: [], outOfDate: true }, []])
+        try same(suspendedWhilePlanning, ["Stopped", "Halted", "Stopped", [["Waiting", ""]]])
+        try same([whileBuilding.builds.current.stage, stoppedBuilding, stoppedGoal], ["Building", ["Stopped"], ["Stopped", []]])
+        try same([beforeDelete.builds.current.stage, deleted, deletedGoal], ["Building", ["Stopped"], ["Stopped", []]])
+        try check(createdCalls >= unplannedCalls + 0.7, "planning and all six helper attempts are paid, including repair")
+        try check(updatedCalls >= createdCalls + 0.3 && trimmedCalls >= updatedCalls + 0.1, "updates charge new provider attempts")
+        try check(expiredCalls > trimmedCalls && unmergedCalls > expiredCalls && halfBuiltSpent > unmergedCalls && stoppedCheckingSpent > halfBuiltSpent, "failed builds and stopped checks retain generation and compute costs")
+        try same(stoppedSpent, stoppedCheckingSpent)
+        try check(suspendedSpent > stoppedSpent && stoppedBuildingSpent > suspendedSpent && deletedSpent > stoppedBuildingSpent, "work already incurred is paid on suspension, stop and deletion")
       }
     }
   },
@@ -1108,16 +1176,17 @@ interface DomainRead {
 
 interface AccountView {
   readonly account: Account
-  readonly calls: number
+  readonly credits: number
 }
 
-it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, cancelling from Plan and billing asks Stripe to end the plan at the end of the paid month, once, while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan resumes it (${j11Cite})`, () =>
+it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain the ten-credit trial, grant paid credits only from confirmed Stripe payments once, carry purchased credits into renewal, and preserve cancellation and hosting grace periods (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j11")
       const project = ids.make("ProjectId")
       const owner = ids.make("PersonId")
       const org = try env.signUp(owner)
+      try scripted(env, [{ kind: "text", text: "What should the app do?", usage: { buyerCostMicro: 0 } }])
       try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Plan App", prompt: "An app to keep up" }), 200, "j11 projects_create")
       const projRef: CellRef = { kind: "project", org, project }
       const app = `${org}/${project}`
@@ -1129,20 +1198,20 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
         try expectStatus(read, 200, "j11 billing_readAccount")
         return read.json.value as AccountView
       }
-      effect function sent(size: "Medium" | "Large") {
+      effect function sent(size: "Normal" | "High") {
         const download = try valueOf<Download>(env, `session:${owner}`, "design_download", { org, project })
         const change = download.screens.length === 0
           ? { screens: [{ name: "Home", html: `<main data-el="home"><h1 data-el="title">Keep up</h1></main>` }], stories: [] }
           : keptChange(download, (html) => html.replace("Keep up", "Keep up!"))
         const turn = try chatted(env, `session:${owner}`, { org, project }, { text: "Make the home screen", size }, [changeReply("Changed the home screen.", change)])
-        return [turn.phase, turn.why, (try account()).calls]
+        return [turn.phase, turn.why, (try account()).credits]
       }
       effect function pay(url: string) {
         const answered = try env.stack.http.post(url, undefined, { raw: "card=4242424242424242", headers: form })
         try env.stack.cells.settle()
         return answered.status
       }
-      effect function opened(plan: "P20" | "P100") {
+      effect function opened(plan: "Builder" | "P100") {
         try expectStatus(try env.apiTool("billing_startCheckout", `session:${owner}`, { person: owner, plan }), 200, `j11 startCheckout ${plan}`)
         try env.stack.cells.settle()
         const url = (try account()).account.checkout
@@ -1159,8 +1228,8 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const refusal = (answered: { readonly status: number; readonly json?: { readonly error?: string } }) => [answered.status, answered.status === 200 ? "answers" : answered.json?.error]
 
       const free = try account()
-      const freeLarge = try sent("Large")
-      const freeMedium = try sent("Medium")
+      const freeLarge = try sent("High")
+      const freeMedium = try sent("Normal")
 
       const monthStart = Math.floor(env.stack.clockNow() / 1000)
       const monthEnd = monthStart + 30 * 86400
@@ -1172,14 +1241,14 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try env.stack.cells.settle()
       const secondFree = try account()
 
-      const abandoned = try opened("P20")
-      const replaced = try opened("P20")
+      const abandoned = try opened("Builder")
+      const replaced = try opened("Builder")
       try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: `checkout/sessions/${(try account()).account.session}`, status: 404, times: 1 } }), 200, "j11 Stripe no longer finds the open Checkout")
-      const checkoutUrl = try opened("P20")
+      const checkoutUrl = try opened("Builder")
       const abandonedPaid = try pay(abandoned)
       const firstPaid = try pay(checkoutUrl)
       const subscribed = try account()
-      const paidLarge = try sent("Large")
+      const paidLarge = try sent("High")
       const subscriptions = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<unknown> }>("stripe", `/v1/subscriptions?customer=${subscribed.account.customer}`, { headers: stripeKey })
 
       const deliveries = env.stack.cells.webhookDeliveries().filter((d) => d.vendor === "stripe" && d.body.includes("customer.subscription.created"))
@@ -1221,7 +1290,7 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
 
       try env.stack.fetchTwin("stripe", "/v1/products", { method: "POST", raw: "id=slop_p200&name=slop.tech%20%24200%20a%20month", headers: stripeKey })
       const largest = try env.stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/prices", { method: "POST", raw: "currency=usd&unit_amount=20000&recurring[interval]=month&lookup_key=slop_p200&product=slop_p200", headers: stripeKey })
-      const lastLarge = try sent("Large")
+      const lastLarge = try sent("High")
       try expectStatus(try env.apiTool("billing_openPortal", `session:${owner}`, { person: owner }), 200, "j11 openPortal")
       try env.stack.cells.settle()
       const portal = (try account()).account.portal
@@ -1254,30 +1323,39 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const resumed = try published()
 
       try same(
-        [free.account.plan, free.calls, freeLarge, freeMedium],
-        ["Free", 10, ["Failed", "NotOnPlan", 10], ["Applied", "NoReason", 9]],
+        [free.account.plan, free.credits, freeLarge, freeMedium],
+        ["Free", 10, ["Failed", "NotOnPlan", 10], ["Applied", "NoReason", 9.9]],
       )
-      try same([endedFirst.account.plan, endedFirst.account.subscription, endedFirst.account.ended, endedFirst.calls], ["Free", "", ["sub_early"], 9])
-      try same([secondFree.account.plan, secondFree.account.period, secondFree.calls], ["Free", 1, 10])
+      try same([endedFirst.account.plan, endedFirst.account.subscription, endedFirst.account.ended, endedFirst.credits], ["Free", "", ["sub_early"], 9.9])
+      try same([secondFree.account.plan, secondFree.account.period, secondFree.credits], ["Free", 1, 10])
       try same([abandonedPaid, firstPaid, subscriptions.json.data.length], [409, 303, 1])
       try same(
-        [subscribed.account.plan, subscribed.calls, subscribed.account.subscription !== "", subscribed.account.session, paidLarge],
-        ["P20", 300, true, "", ["Applied", "NoReason", 297]],
+        [subscribed.account.plan, subscribed.credits, subscribed.account.subscription !== "", subscribed.account.session, paidLarge],
+        ["Builder", 47.5, true, "", ["Applied", "NoReason", 47.4]],
       )
       try same(twice, once)
       try same(refusal(live), [200, "answers"])
       try same([checkoutUrl !== replaced, upgradeFailed.account.pastDue], [true, false])
-      try same([spent.calls, renewed.account.plan, renewed.account.period, renewed.calls, renewed.account.periodEnds > spent.account.periodEnds], [297, "P20", spent.account.period + 1, 300, true])
-      try same([failed.account.plan, failed.account.pastDue, failed.account.period, failed.calls], ["P20", true, renewed.account.period, 300])
-      try same([lastLarge, larger.account.plan, larger.account.next, larger.calls], [["Applied", "NoReason", 297], "P200", "P200", 4997])
+      try same([spent.credits, renewed.account.plan, renewed.account.period, renewed.credits, renewed.account.periodEnds > spent.account.periodEnds], [47.4, "Builder", spent.account.period + 1, 84.9, true])
+      try same([failed.account.plan, failed.account.pastDue, failed.account.period, failed.credits], ["Builder", true, renewed.account.period, 84.9])
+      try same([lastLarge, larger.account.plan, larger.account.next, larger.credits], [["Applied", "NoReason", 84.8], "P200", "P200", 84.8])
       try same([ending.account.plan, ending.account.ending, cancelledTwice], ["P200", true, 409])
       try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, lapsed.account.ended.length], ["Free", "", true, false, 2])
       try same(refusal(stillLive), [200, "answers"])
       try same([otherLapsed?.plan, otherLapsed?.appsPaused, otherLapsed?.paused], ["Free", true, []])
       try same([graceOver.account.reminded, graceOver.account.appsPaused, graceOver.account.paused], [3, true, [app]])
       try same(refusal(paused), [503, "app_paused"])
-      try same([resumedPaid, again.account.plan, again.calls, again.account.appsPaused, again.account.paused], [303, "P100", 2000, false, []])
+      try same([resumedPaid, again.account.plan, again.credits, again.account.appsPaused, again.account.paused], [303, "P100", graceOver.credits + 150, false, []])
       try same(refusal(resumed), [200, "answers"])
+      const purchases = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly payment_intent: string; readonly amount_paid: number }> }>("stripe", `/v1/invoices?customer=${again.account.customer}&status=paid`, { headers: stripeKey })
+      const paidIntent = purchases.json.data.find((invoice) => invoice.amount_paid === 10000)?.payment_intent
+      try check(!!paidIntent, "Missing paid invoice for the restored plan")
+      const partial = try env.stack.fetchTwin("stripe", "/v1/refunds", { method: "POST", raw: `payment_intent=${paidIntent}&amount=500`, headers: stripeKey })
+      try expectStatus(partial, 200, "partial refund")
+      try env.stack.deliverAll()
+      try env.stack.cells.settle()
+      const adjusted = try account()
+      try same([adjusted.account.used, adjusted.account.granted, adjusted.account.held], [again.account.used, again.account.granted - 15_000_000, again.account.held])
       try env.stack.close()
     }
   },
@@ -1612,7 +1690,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
   },
 )
 
-it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version naming the screen and story it added, and another person's project made from a prompt gets its own answer; a send with two element comments shows the helper each step's elements as it must name them, gives it an output budget, makes one call record, which staff can read, lands as one version touching the screen and the story, marks both comments done and no other, even when the answer names another open comment and not its own, and uses one call, while a send carrying a comment that is not open is refused; a failed call lands nothing and uses nothing, and a question back uses nothing (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit whose answer saves another title than the person wrote is asked again once, for free, and lands with its design change as one version, and a new story saved as a send lands with its design change as one version naming the id the design gave it; a change the design refuses fails as overtaken and uses nothing, and so does a change whose design someone edited by hand while the helper wrote, which keeps the hand edit; a send stopped while its calls are held and a waiting send cancelled use nothing (spec/chat/index.md, "Story: Stop or cancel a send"); a story saved by hand is behind the design until "Update design" sends it, whose answer that still marks the story behind is asked again once, for free, and which lands as one version with the story caught up and uses one call; a send stopped while the helper writes lands nothing and uses nothing, and its call is recorded as stopped with what the helper had written and the tokens it used; a visitor on a review link cannot read the conversation; a send whose answer keeps every screen by its id alone lands with those screens as they were; the eleventh send on Free is refused before any call is made; and a send made as the account closes is refused because the account is closed`, () =>
+it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Every attempted generation settles its usage"; spec/chat/index.md, "Story: Stop or cancel a send"): preserve design, comments, story repairs and cancellation; every provider attempt, including errors and repairs, charges its actual receipt, cancelled waiting work spends nothing, and an exhausted or closed account cannot start paid work`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -1627,7 +1705,7 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         const at = { org, project }
         const projRef: CellRef = { kind: "project", org, project }
         const read = <T>(name: string, body: unknown) => valueOf<T>(env, as, name, body)
-        const calls = effect { return (try read<AccountView>("billing_readAccount", { person: owner })).calls }
+        const calls = effect { return (try read<AccountView>("billing_readAccount", { person: owner })).credits }
         const recordOf = (call: string | undefined) => env.readMachineState<{ readonly phase: string; readonly origin: string }>(projRef, "models", (call ?? "") as InstanceKey)
         const recordsOf = (turn: Turn) => Effect.forEach(turn.calls, (call) => recordOf(call) |> Effect.map(%, (r) => r?.phase))
         const prompt = "A booking app for a yoga studio"
@@ -1660,7 +1738,7 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         const commented = try read<DocumentView>("design_comment", { ...at, element: book, text: "Say book your class" })
         const comments = commented.comments.map((c) => c.id)
         const unsent = (try read<DocumentView>("design_comment", { ...at, element: page, text: "Softer colours" })).comments.map((c) => c.id).filter((id) => !comments.includes(id))
-        const staleSend = try env.apiTool("chat_send", as, { ...at, size: "Medium", text: "", comments: [...comments, 999] })
+        const staleSend = try env.apiTool("chat_send", as, { ...at, size: "Normal", text: "", comments: [...comments, 999] })
         const byComments = try chatted(env, as, at, { comments }, [changeReply("Renamed the studio and the booking button on Home, and the booking story follows.", {
           screens: [{ id: home, name: "Home", html: (firstDesign.screens[0]?.html ?? "").replace("Yoga Studio", "Sunrise Yoga").replace("Book a class", "Book your class") }],
           stories: [{ id: story?.id, title: "Book a class", purpose: story?.purpose ?? "", behind: false, steps: [{ id: step, text: "Press Book your class", elements: [String(book)] }] }],
@@ -1726,8 +1804,8 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
 
         try scripted(env, [changeReply("Never lands.", keptChange(afterNew, (html) => html))])
         env.flags.settling = false
-        const running = try read<Conversation>("chat_send", { ...at, size: "Medium", text: "Make it purple" })
-        const waiting = try read<Conversation>("chat_send", { ...at, size: "Medium", text: "Make it green" })
+        const running = try read<Conversation>("chat_send", { ...at, size: "Normal", text: "Make it purple" })
+        const waiting = try read<Conversation>("chat_send", { ...at, size: "Normal", text: "Make it green" })
         const waited = waiting.queue.map((t) => t.id)
         try read<Conversation>("chat_cancel", { ...at, turn: waiting.queue[0]?.id ?? 0 })
         const stopped = try read<Conversation>("chat_stop", { ...at, turn: running.current.id })
@@ -1786,13 +1864,19 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         const keptByName = [afterRename.screens.map((screen) => screen.html), afterRename.doc.stories[0]?.title]
         const spentVersions = (try read<DocumentView>("design_readDocument", at)).versions
         const now = try read<Download>("design_download", at)
+        const remainder = try calls
+        const history = (try read<AccountView>("billing_readAccount", { person: owner })).account
+        try Effect.try(() => assert.strictEqual(remainder, 8.2, JSON.stringify([history.used, history.held, history.usages.map((usage) => [usage.buyerMicro, usage.reserved, usage.pending, usage.final])])))
+
+        const expensive = try chatted(env, as, at, { text: "Think through the remaining questions" }, [{ kind: "text", text: "Which details should I use?", usage: { buyerCostMicro: 3280000 } }])
+        try same(expensive.phase, "AskedBack")
         const eleventh = try chatted(env, as, at, { text: "One more" }, [changeReply("One more.", keptChange(now, (html) => html))])
         const last = try read<Conversation>("chat_readConversation", at)
         const lastCalls = try calls
 
         try expectStatus(try env.apiTool("identity_signIn", as, { org, key: owner, door: "Google" }), 200, "chat identity_signIn")
         env.flags.settling = false
-        try read<Conversation>("chat_send", { ...at, size: "Medium", text: "One last change" })
+        try read<Conversation>("chat_send", { ...at, size: "Normal", text: "One last change" })
         try expectStatus(try env.apiTool("identity_deleteAccount", as, { org, key: owner }), 200, "chat identity_deleteAccount")
         env.flags.settling = true
         try env.stack.cells.settle()
@@ -1801,38 +1885,38 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
 
         try same(started.done.map((t) => [t.id, t.text, t.cause, t.phase, t.revision]), [[1, prompt, "Message", "Applied", 1]])
         try same(shownTurn(started.done[0] as Turn), { phase: "Applied", why: "NoReason", revision: 1, screens: [home], stories: [story?.id ?? 0] })
-        try same([firstDesign.screens.map((s) => s.name), firstDesign.doc.elements.length, story?.title, afterPrompt], [["Home"], 3, "Book a class", 9])
+        try same([firstDesign.screens.map((s) => s.name), firstDesign.doc.elements.length, story?.title, afterPrompt], [["Home"], 3, "Book a class", 9.9])
         try same(otherDesign.screens.map((s) => s.name), ["Classes"])
         try same(shownTurn(byComments), { phase: "Applied", why: "NoReason", revision: 2, screens: [home], stories: [story?.id ?? 0] })
         try same([staleSend.status, unsent.length], [400, 1])
         try same(helperSaw, [32000, true])
         try same(keptByName, [beforeRename.screens.map((screen) => screen.html), "Book a yoga class now"])
-        try same([afterComments.versions, afterComments.comments.map((c) => [c.state, c.turn]), commentCalls, afterCommentSend], [3, [["Done", 2], ["Done", 2], ["Open", 0]], ["Answered"], 8])
+        try same([afterComments.versions, afterComments.comments.map((c) => [c.state, c.turn]), commentCalls, afterCommentSend], [3, [["Done", 2], ["Done", 2], ["Open", 0]], ["Answered"], 9.8])
         try same([staffRead.status, staffRead.json.call, staffRead.json.state?.phase, staffRead.json.state?.origin], [200, byComments.calls[0], "Answered", "Turn"])
         try same([shownTurn(failed), shownTurn(asked), asked.reply], [
           { phase: "Failed", why: "Busy", revision: -1, screens: [], stories: [] },
           { phase: "AskedBack", why: "NoReason", revision: -1, screens: [], stories: [] },
           "Which days should the schedule show?",
         ])
-        try same(afterNothing, [3, 8, ["Failed"]])
-        try same([shownTurn(storyEdit), storyEdit.repairs, editCalls, afterEdit.doc.stories[0]?.title, editedVersions, afterEditCalls], [{ phase: "Applied", why: "NoReason", revision: 3, screens: [home], stories: [story?.id ?? 0] }, 1, ["Answered", "Answered"], "Book a yoga class", 4, 7])
+        try same(afterNothing, [3, 9.6, ["Failed"]])
+        try same([shownTurn(storyEdit), storyEdit.repairs, editCalls, afterEdit.doc.stories[0]?.title, editedVersions, afterEditCalls], [{ phase: "Applied", why: "NoReason", revision: 3, screens: [home], stories: [story?.id ?? 0] }, 1, ["Answered", "Answered"], "Book a yoga class", 4, 9.4])
         try same([shownTurn(newStory), newStory.story, newStory.cause, newStory.repairs, afterNew.doc.stories.map((s) => s.title), added?.steps.map((p) => p.text), afterNewCalls], [
-          { phase: "Applied", why: "NoReason", revision: 4, screens: [home], stories: [added?.id ?? 0] }, 0, "StoryEdit", 1, ["Book a yoga class", "Cancel a class"], ["Press Cancel"], [5, 6],
+          { phase: "Applied", why: "NoReason", revision: 4, screens: [home], stories: [added?.id ?? 0] }, 0, "StoryEdit", 1, ["Book a yoga class", "Cancel a class"], ["Press Cancel"], [5, 9.2],
         ])
-        try same([shownTurn(overtaken), afterOvertaken], [{ phase: "Failed", why: "Overtaken", revision: -1, screens: [], stories: [story?.id ?? 0, added?.id ?? 0] }, [5, 6]])
+        try same([shownTurn(overtaken), afterOvertaken], [{ phase: "Failed", why: "Overtaken", revision: -1, screens: [], stories: [story?.id ?? 0, added?.id ?? 0] }, [5, 9.1]])
         try same([running.current.phase, waited, stopped.current.id, ended, afterStopCalls], [
           "Reserving", [running.current.id + 1], 0,
-          [[running.current.id + 1, "Cancelled", 0], [running.current.id, "Stopped", 0]], 6,
+          [[running.current.id + 1, "Cancelled", 0], [running.current.id, "Stopped", 0]], 9,
         ])
-        try same([shownTurn(byHand), afterHand], [{ phase: "Failed", why: "Overtaken", revision: -1, screens: [home], stories: [] }, [6, 6, true, false]])
+        try same([shownTurn(byHand), afterHand], [{ phase: "Failed", why: "Overtaken", revision: -1, screens: [home], stories: [] }, [6, 9, true, false]])
         try same([behind?.behind, savedByHand.doc.stories.find((s) => s.id === behind?.id)?.behind, shownTurn(updated), updated.cause, afterUpdate.doc.stories.find((s) => s.id === behind?.id)?.behind, afterUpdate.versions, afterUpdateCalls], [
-          false, true, { phase: "Applied", why: "NoReason", revision: 7, screens: [home], stories: [behind?.id ?? 0] }, "StoryUpdate", false, 8, 5,
+          false, true, { phase: "Applied", why: "NoReason", revision: 7, screens: [home], stories: [behind?.id ?? 0] }, "StoryUpdate", false, 8, 8.8,
         ])
         try same(updated.repairs, 1)
-        try same([shownTurn(stoppedWriting).phase, stoppedWriting.calls.length, stoppedCall?.phase, stoppedCall?.response.includes("Rounded the buttons."), (stoppedCall?.output ?? 0) > 0, afterStoppedWriting], ["Stopped", 1, "Stopped", true, true, [8, 5]])
+        try same([shownTurn(stoppedWriting).phase, stoppedWriting.calls.length, stoppedCall?.phase, stoppedCall?.response.includes("Rounded the buttons."), (stoppedCall?.output ?? 0) > 0, afterStoppedWriting], ["Stopped", 1, "Stopped", true, true, [8, 8.7]])
         try same(visitorReads.status, 403)
         try same([polished, spentVersions], [Array.from({ length: 5 }, () => "Applied"), 13])
-        try same([eleventh.id, eleventh.phase, eleventh.why, eleventh.calls, lastCalls, last.busy, last.queue.length], [18, "Failed", "OutOfCalls", [], 0, false, 0])
+        try same([eleventh.id, eleventh.phase, eleventh.why, eleventh.calls, lastCalls, last.busy, last.queue.length], [19, "Failed", "OutOfCalls", [], 0, false, 0])
         try same([closed?.text, closed?.phase, closed?.why, closed?.calls, closing?.busy], ["One last change", "Failed", "Closed", [], false])
         try env.stack.close()
       }

@@ -1,5 +1,5 @@
 // spec/builds/index.md, "Story: Create the app"; spec/web/index.md, "Story: Create the app, follow its build and publish it"
-import { NativeJob, NativeTrack, type NativeSession } from "@vc/kit"
+import { NativeBudget, nativePrices, NativeJob, NativeTrack, type NativeSession } from "@vc/kit"
 import type { Twin } from "./twin.vibe"
 import { bearer, bodyJson, header, origin, query, reply, sameText, segments, sha256Hex } from "./boat.vibe"
 
@@ -68,6 +68,7 @@ export const runners: Twin = {
         const token = bearer(request)
         if (!token || ![...tokens].some((trusted) => sameText(token, trusted))) return try reply({ error: "Unauthorized" }, 401)
         const base = origin(request) + "/runners"
+        if (request.method === "GET" && resource === "pricing") return try reply(nativePrices)
         if (request.method === "GET" && resource === "jobs") {
           if (!id) {
             const scope = query(request)
@@ -85,6 +86,11 @@ export const runners: Twin = {
         if (request.method !== "POST" || !key) return try missing()
         const body = try bodyJson(request)
         const attempt = sha256Hex(path + "\n" + key)
+        const paidAction = resource === "jobs" && !id ? "build" : resource === "sessions" && !id ? "preview" : action === "releases" ? "submit" : undefined
+        if (paidAction) {
+          const budget = Schema.decodeUnknownOption(NativeBudget)(body.budget)
+          if (Option.isNone(budget) || budget.value.action !== paidAction || budget.value.operation !== JSON.stringify([nativePrices.tariff, paidAction, key])) return try conflict()
+        }
         if (resource === "jobs" && !id) {
           const parsed = Schema.decodeUnknownOption(NativeJob)({ ...body, id: attempt, artifacts: [], status: "running", billedSeconds: 0, secretReleased: false })
           if (Option.isNone(parsed) || !Array.isArray(body.files) || body.files.length === 0) return try conflict()
@@ -109,10 +115,14 @@ export const runners: Twin = {
         if (!job || job.status !== "succeeded" || job.clientReference !== body.clientReference) return try conflict()
         const [, device, preview, store] = targets[job.target]
         if (resource === "sessions" && !id) {
+          const fingerprint = sha256Hex(JSON.stringify(body))
+          const previous = sessions.get(attempt)
+          if (previous) return fingerprints.get(attempt) === fingerprint ? try reply(previous.session) : try conflict()
           const file = job.artifacts.find((item) => item.name === preview)
           if (job.preview || !file || body.platform !== device || file.name !== body.artifactName || file.sha256 !== body.sha256) return try conflict()
           const session: NativeSession = { id: attempt, platform: device, status: "running", streamUrl: base + "/preview/" + attempt, artifactUrl: file.url, billedSeconds: 0, idleSeconds: 0, recordingUrl: null }
           sessions.set(attempt, { jobId: job.id, session })
+          fingerprints.set(attempt, fingerprint)
           jobs.set(job.id, { ...job, preview: session })
           return try reply(session)
         }
@@ -122,6 +132,9 @@ export const runners: Twin = {
         if (!file || body.appId !== job.appId || body.name !== store || file.sha256 !== body.sha256 || destinations[track] !== job.target) return try conflict()
         const receipt = receipts.get(attempt) ?? releases(job.id).find((item) => item.track === track)
         if (receipt && (receipt.id === attempt || receipt.status !== "rejected")) return try reply(receipt)
+        const testing = track === "AppStore" ? "TestFlightExternal" : track === "GooglePlay" ? "PlayClosedTesting" : track === "SnapStore" ? "SnapCandidate" : undefined
+        const prior = testing ? releases(job.id).find((item) => item.track === testing) : undefined
+        if (prior && prior.status !== "released") return try conflict()
         const submitted: Submission = { id: attempt, jobId: job.id, track, status: "submitted" }
         receipts.set(attempt, submitted)
         return try reply(submitted, 202)

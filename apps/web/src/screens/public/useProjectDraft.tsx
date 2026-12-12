@@ -1,12 +1,13 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from "react"
-import { type HomeDraft, readBrowserFiles, releaseDraftFiles, saveHomeDraft } from "../../attachments.ts"
+import { draftOwner, type HomeDraft, readBrowserFiles, releaseDraftFiles, saveHomeDraft } from "../../attachments.ts"
 import { storageWarning, storeFiles } from "../../drafts.vibe"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
 
 export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitting: boolean) {
-  const [draft, setDraft] = useState(initial)
+  const [edited, setEdited] = useState<HomeDraft>()
+  const draft = edited ?? initial
   const [error, setError] = useState<string>()
   const [dragging, setDragging] = useState(false)
   const [reading, setReading] = useState(false)
@@ -14,12 +15,13 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const update = (next: HomeDraft) => {
-    setDraft(next)
+    setEdited(next)
     setError(saveHomeDraft(next) ? undefined : "This browser could not save your draft. Keep this tab open.")
   }
-  const updatePrompt = (prompt: string) => update({ ...draft, prompt })
+  const updateTier = (tier: NonNullable<HomeDraft["tier"]>) => update({ ...draft, person: initial.person, tier })
+  const updatePrompt = (prompt: string) => update({ ...draft, person: initial.person, prompt })
   const removeAttachment = (id: string) => {
-    if (!busy) update({ ...draft, attachments: draft.attachments.filter((file) => file.id !== id) })
+    if (!busy) update({ ...draft, person: initial.person, attachments: draft.attachments.filter((file) => file.id !== id) })
   }
   const addFiles = async (files: ReadonlyArray<File>) => {
     if (!files.length || busy) return
@@ -36,7 +38,7 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
       releaseDraftFiles(result.attachments)
       return
     }
-    update({ prompt: fieldRef.current.value, attachments: [...draft.attachments, ...result.attachments] })
+    update({ ...draft, person: draftOwner(), prompt: fieldRef.current.value, attachments: [...draft.attachments, ...result.attachments] })
     if (saved.kind === "failed") setError(storageWarning)
   }
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -54,5 +56,5 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
     if (!event.clipboardData.getData("text/plain")) event.preventDefault()
     void addFiles([...event.clipboardData.files])
   }
-  return { ...draft, error, setError, busy, dragging, setDragging, fieldRef, fileInputRef, updatePrompt, removeAttachment, handleFileChange, handleDrop, handlePaste }
+  return { ...draft, error, setError, busy, dragging, setDragging, fieldRef, fileInputRef, updatePrompt, updateTier, removeAttachment, handleFileChange, handleDrop, handlePaste }
 }

@@ -293,7 +293,7 @@ export const Peers: Context.Service<"Peers", PeersShape> = peersTag
 export type Peers = "Peers"
 
 export interface Endpoints {
-  readonly stripe: string; readonly boat: string; readonly artifacts: string
+  readonly stripe: string; readonly boat: string; readonly artifacts: string; readonly github: string
   readonly cloudflare: string
   readonly oauth: string; readonly clock: string
   readonly email: string; readonly llm: string; readonly turnstile: string; readonly r2: string
@@ -302,7 +302,7 @@ export interface Endpoints {
   readonly dns: string
 }
 export const unwiredEndpoints: Endpoints = {
-  stripe: "", boat: "", artifacts: "", cloudflare: "",
+  stripe: "", boat: "", artifacts: "", github: "", cloudflare: "",
   oauth: "", clock: "",
   email: "", llm: "", turnstile: "", r2: "",
   registrar: "", runners: "", dns: "",
@@ -355,6 +355,7 @@ export interface CellRuntime {
 export type Frame = { readonly seq: number; readonly state: unknown; readonly rows?: ReadonlyArray<unknown> }
 
 export interface CourierShape {
+  readonly command?: (cell: CellRef, command: Command) => Effect.Effect<Reply>
   readonly deliver: (signal: Signal) => Effect.Effect<Reply, { readonly kind: "Unreachable" }>
 }
 export const Courier: Context.Service<"Courier", CourierShape> = courierTag

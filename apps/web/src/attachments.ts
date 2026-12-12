@@ -1,4 +1,6 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"
+import { SurplusTier } from "@vc/kit"
+import { Schema } from "effect"
 import { draftFile } from "./shell/browser.ts"
 export type AttachmentKind = "Image" | "Html" | "Pdf" | "Markdown" | "Text"
 
@@ -63,6 +65,7 @@ export type AttachmentValidationResult =
   | { readonly ok: false; readonly reason: AttachmentRejectionReason; readonly fileName: string; readonly message: string }
 
 export interface HomeDraft {
+  readonly tier?: SurplusTier
   readonly prompt: string
   readonly attachments: ReadonlyArray<PromptAttachment>
   readonly person?: string
@@ -132,7 +135,7 @@ export function scopeHomeDraft(next: string | undefined) {
   const current = loadHomeDraft()
   person = next
   if (current.person !== undefined && current.person !== next) clearHomeDraft()
-  else if (next && !current.person && (current.prompt || current.attachments.length)) saveHomeDraft(current)
+  else if (next && !current.person && (current.prompt || current.attachments.length)) saveHomeDraft({ ...current, person: next })
 }
 
 function extensionOf(name: string): string {
@@ -427,11 +430,11 @@ export function saveHomeDraft(draft: HomeDraft): boolean {
     return true
   }
   const previous = memoryDraft ?? loadHomeDraft()
-  memoryDraft = { ...draft, person }
+  memoryDraft = draft
   if (typeof window === "undefined") return true
   try {
     const attachments = draft.attachments.map(({ content: _content, ...rest }) => rest)
-    window.sessionStorage.setItem(HOME_DRAFT_KEY, JSON.stringify({ prompt: draft.prompt, attachments, person }))
+    window.sessionStorage.setItem(HOME_DRAFT_KEY, JSON.stringify({ prompt: draft.prompt, tier: draft.tier, attachments, person: draft.person }))
     releaseDraftFiles(previous.attachments.filter((file) => !attachments.some((next) => next.id === file.id)))
     return true
   } catch {
@@ -454,7 +457,7 @@ export function restoreHomeDraft(): HomeDraft {
     const record = parsed as Record<string, unknown>
     const prompt = typeof record.prompt === "string" ? record.prompt : ""
     const attachments = Array.isArray(record.attachments) ? record.attachments.filter(isPromptAttachment) : []
-    return { prompt, attachments, person: typeof record.person === "string" ? record.person : undefined }
+    return { prompt, attachments, ...(Schema.is(SurplusTier)(record.tier) ? { tier: record.tier } : {}), person: typeof record.person === "string" ? record.person : undefined }
   } catch {
     return { prompt: "", attachments: [] }
   }

@@ -1,8 +1,11 @@
 # Checks
 
-One run of the checks on one hand-in of a task's branch or one merge to
+One internal run of the checks on one hand-in of a task's branch or one merge to
 main: ten stages in a fixed order, each paid for by the second when it
-really runs. Times are whole seconds.
+really runs. Times are whole seconds. When a project binds a GitHub workflow,
+the [source service](../projects/index.md#external-workflow-evidence-belongs-to-the-bound-repository-workflow-and-exact-sha)
+handles repository pushes before this runner. A GitHub result cannot pass an
+internal stage or trigger internal preview or release approval.
 Why: [PRD, Checks](../product/prd.md#checks).
 
 ## Story: Check every change

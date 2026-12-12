@@ -169,7 +169,7 @@ const JOURNEYS = [
     if (!homeKindsOk) throw new Error("home composer did not render all five attachment kind badges or did not clear error");
     await press("Remove copy.txt");
     if (await has('.composer-attachments .att-chip:has-text("copy.txt")')) throw new Error("removed attachment chip stayed in home composer");
-    await press("Start"); await route("signin?mode=join"); await see("Start free", "A kayak rental with deposits and a waiver", "mockup.png", "landing.html", "waiver.pdf", "notes.md", "$5 of usage", "No card");
+    await press("Start"); await route("signin?mode=join"); await see("Start free", "A kayak rental with deposits and a waiver", "mockup.png", "landing.html", "waiver.pdf", "notes.md", "5 trial credits", "No card");
     at("sign up by email"); await fill("#signin-email", "sam@kayaks.example"); await press("Email me a link"); await see("Check your email", "sam@kayaks.example"); if (await has('#app [data-act="signin-join"]')) throw new Error("the page opens the link itself"); await demo("email-link"); await toast("sam@kayaks.example confirmed. Trial started"); await route("start"); await see("Connect your agent", "A kayak rental with deposits and a waiver", "mockup.png", "waiver.pdf");
     at("Claude is preselected"); await expect('[data-act="connect-vendor"][data-key="start"][data-id="claude"][aria-checked="true"]', "Claude is not preselected");
     if (await has('button.way[data-id="metered"]')) throw new Error("the trial offers pay as you go");
@@ -224,7 +224,7 @@ const JOURNEYS = [
       return names.includes("pricing.txt") && names.includes("flow.svg") && !document.querySelector(".composer-attachments");
     });
     if (!chatSentOk) throw new Error("chat attachments did not render on sent turn or clear from composer");
-    await see("Surplus generation is included in your trial.");
+    await see("Surplus generation uses your trial credits.");
     at("the trial is on the meter"); await nav("usage"); await see("Trial credit", "Add a card");
     if (await visible('[data-go="admin"]').count()) throw new Error("a new person sees the Staff console");
     at("signed-in home carries dropped attachment directly into chat");
@@ -255,10 +255,10 @@ const JOURNEYS = [
     await press("Add a card");
     await press("Approve $25.00 with passkey");
     await press("Simulate payment of $25.00");
-    await see("Currently renewing · 1", "Paid wallet balance", "Shared infrastructure credit left");
+    await see("Currently renewing · 1", "Paid wallet balance", "Included credits remaining");
     if (await has('[aria-label="Trial"]') || !await page.evaluate(() => {
       const w = VC.wallet(VC.state);
-      return w.balance === 0 && w.included === 500 && w.trialLeft > 0 && VC.bill(VC.state).plan === 2500;
+      return w.balance === 0 && w.included === 3750 && w.trialLeft > 0 && VC.bill(VC.state).plan === 2500;
     })) throw new Error("paid, trial and included funds were mixed");
     at("a replacement card alone cannot reactivate a declined subscription");
     await demo("decline-plan");
@@ -267,7 +267,7 @@ const JOURNEYS = [
     if (await page.evaluate(() => VC.canGenerate(VC.state) || VC.wallet(VC.state).included > VC.wallet(VC.state).used)) throw new Error("changing a card restored access or credit without payment");
     await press("Pay plan on Stripe");
     await press("Simulate payment of $25.00");
-    if (!await page.evaluate(() => VC.canGenerate(VC.state) && VC.wallet(VC.state).included === 500 && VC.bill(VC.state).plan === 2500)) throw new Error("the original invoice was not restored exactly once");
+    if (!await page.evaluate(() => VC.canGenerate(VC.state) && VC.wallet(VC.state).included === 3750 && VC.bill(VC.state).plan === 2500)) throw new Error("the original invoice was not restored exactly once");
   }],
   ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect }) => {
     at("pair a computer for one thread"); await thread("t1"); await tap('[data-act="menu"][data-id="thread-t1"]'); await tap('[data-act="thread-computer"]');
@@ -330,24 +330,34 @@ const JOURNEYS = [
     at("try on an iPhone"); await press("Try on iPhone"); await route("ship/ios"); await expect('[data-act="ship-try-stop"]', "no Try panel");
     at("submit with a passkey"); await press("Submit to App Store"); await passkey(); await toast("submitted"); await route("ship/ios");
   }],
-  ["Out and about", "chat", async ({ at, press, toast, see, tap, dialog, demo, has }) => {
+  ["Out and about", "chat", async ({ at, press, toast, see, tap, dialog, demo, has, page }) => {
     at("the approval is in the bell"); await tap('[data-name="inbox"]'); await see("Priya Raman asked to raise the Fieldnotes cap"); await press("Close");
-    at("open the push"); await demo("phone"); await see("Priya Raman asked to raise the Fieldnotes cap"); await tap('.dialog [data-act="approve"][data-id="i3"]'); await see("Confirm it's you", "Raise the Fieldnotes cap from $5 to $20", "$5.01 spent");
-    at("approve with a passkey"); await press("Raise to $20", dialog()); await toast("Fieldnotes cap $20. Builds resumed");
+    at("open the push"); await demo("phone"); await see("Priya Raman asked to raise the Fieldnotes cap"); await tap('.dialog [data-act="approve"][data-id="i3"]'); await see("Confirm it's you", "Raise the Fieldnotes cap from 5.00 credits to 20.00 credits", await page.evaluate(() => `${(VC.state.projects.find((p) => p.id === "fieldnotes").spentCents / 100).toFixed(2)} credits spent`));
+    at("approve with a passkey"); await press("Raise to 20.00 credits", dialog()); await toast("Fieldnotes cap 20.00 credits. Builds resumed");
     at("answer in Telegram"); await demo("phone"); await see("Telegram"); await press("Full refund up to 48 hours", dialog()); await toast("Sent to Deposit and refund rules");
     if (await dialog().getByText("Prorate by days of notice").count()) throw new Error("the question still waits");
   }],
   ["The bill", "projects", async ({ at, press, toast, see, tap, fill, route, dialog, demo, passkey, project, thread, expect, nav, has, page, reach }) => {
-    at("the meter opens Billing"); await tap('.rail-meter, .topbar-meter'); await route("usage"); await see("Billing", "Provider", "Markup", "You pay", "Machines");
-    at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("$10");
+    at("the meter opens Billing"); await tap('.rail-meter, .topbar-meter'); await route("usage"); await see("Billing", "Base credits", "Markup", "Credits used", "Machines", "37.50 credits", "GitHub Actions costs 0 credits to Slop");
+    if (await page.locator("#usage-auto").isChecked()) throw new Error("automatic payment must be opt-in");
+    await press("Other amount");
+    await fill("#usage-top-up", "25");
+    await see("37.50 credits added after payment", "50% bonus");
+    await press("Cancel", dialog());
+    at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("10.00 credits");
     at("a thread pauses at the cap"); await project("harbor"); await thread("t1"); await see("Paused at the cap");
-    at("raise it with a passkey"); await press("Raise to $20"); await passkey(); await toast("cap $20");
+    at("raise it with a passkey");
+    const raise = page.getByRole("button", { name: /^Raise to [\d,.]+ credits$/ }).filter({ visible: true }).first();
+    const raised = Number((await raise.innerText()).replace(/[^0-9.]/g, ""));
+    if (raised * 100 <= await page.evaluate(() => VC.state.billing.spentCents)) throw new Error("the offered cap does not allow more paid work");
+    await raise.click(); await passkey(); await toast(`cap ${raised.toFixed(2)} credits`);
     if (await has(".chat-foot .strip.warn")) throw new Error("the thread is still paused");
     at("the wallet runs out"); await demo("run-out"); await see("Production stops in 7");
     at("production stops"); await demo("skip-stop"); await see("Production stopped · data, domains and secrets kept 30 days");
     at("add $25 with a passkey"); await press("Add $25"); await passkey(); await toast("production is back");
+    if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 3750 && VC.state.billing.ledger[0].cashCents === 2500)) throw new Error("top-up did not grant the 50% credit bonus");
     if (await has(".banner")) throw new Error("the banner stayed");
-    at("builds resume at once"); if (await page.evaluate(() => VC.state.threads.some((t) => t.capPaused) || [...document.querySelectorAll("#app button")].some((b) => { const m = b.innerText.match(/^Raise to \$(\d+)/); return m && Number(m[1]) * 100 <= VC.state.billing.capCents; }))) throw new Error("a thread is still paused, or a raise is not above the cap");
+    at("builds resume at once"); if (await page.evaluate(() => VC.state.threads.some((t) => t.capPaused) || [...document.querySelectorAll("#app button")].some((b) => { const m = b.innerText.match(/^Raise to (\d+)/); return m && Number(m[1]) * 100 <= VC.state.billing.capCents; }))) throw new Error("a thread is still paused, or a raise is not above the cap");
     at("a midterm builder cannot generate before payment");
     const ana = async (from, to) => {
       await nav("team");
@@ -369,14 +379,14 @@ const JOURNEYS = [
     await page.clock.runFor(20_000);
     const before = await seat();
     if (before.balance >= resumed.balance || before.entries !== resumed.entries) throw new Error("resumed usage was not metered against the wallet");
-    if (before.ana || !before.owner || before.included !== 1500 || before.amount !== 7500) throw new Error("the roster changed paid access");
+    if (before.ana || !before.owner || before.included !== 11250 || before.amount !== 7500) throw new Error("the roster changed paid access");
     const asAna = async (paid) => {
       at(paid ? "the paid builder has generation access" : "the new builder waits for payment");
       await nav("team");
       await demo("view-as");
       await demo("view-as");
       await toast("Viewing as Ana Souza, Developer");
-      const message = paid ? "Your paid seat includes Surplus generation." : "Ask an Owner or Billing member to approve your builder seat.";
+      const message = paid ? "Surplus generation uses your shared credits." : "Ask an Owner or Billing member to approve your builder seat.";
       await see(message);
       await nav("agents");
       await see(message);
@@ -408,12 +418,12 @@ const JOURNEYS = [
     await press("Open Stripe Checkout");
     if (await has('[data-act="builder-pay"]')) throw new Error("the stale checkout still accepts payment");
     await press("Cancel checkout");
-    at("half a month adds one seat and $2.50 without changing the term or wallet");
+    at("half a month adds one seat and 18.75 credits without changing the term or wallet");
     await press("Review prorated price");
     await passkey();
     await press("Simulate payment of $12.50");
     const after = await seat();
-    if (JSON.stringify(after) !== JSON.stringify({ ...before, ana: true, amount: 8750, included: 1750 })) throw new Error("the prorated payment changed the wallet, term or wrong seats");
+    if (JSON.stringify(after) !== JSON.stringify({ ...before, ana: true, amount: 8750, included: 13125 })) throw new Error("the prorated payment changed the wallet, term or wrong seats");
     await see("Currently renewing · 4", "$100.00/mo");
     await page.clock.resume();
     await asAna(true);
@@ -426,7 +436,7 @@ const JOURNEYS = [
     await reach('[data-act="open-dialog"][data-name="orgs"]');
     await press("Mara Okafor", dialog());
     await nav("agents");
-    await see("Surplus generation is included in your trial.");
+    await see("Surplus generation uses your trial credits.");
     await demo("end-trial");
     await see("A Builder subscription is required to generate apps.");
     await press("Open billing");

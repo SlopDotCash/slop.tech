@@ -1,0 +1,33 @@
+// spec/projects/index.md, "A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there"
+import { mintBuildRepoRead, mintDirectRepoToken, type GitEdgeConfig, type RepoRef } from "./git.platform.ts"
+import { githubRemote, prepareTransfer, pushTransfer, transferReason } from "./git-transfer.platform.ts"
+
+export effect function transferRef(
+  git: GitEdgeConfig,
+  cell: RepoRef,
+  github: { readonly url: string; readonly token: string },
+  ref: string,
+  sha: string,
+  direction: "in" | "out",
+  authorize: () => boolean!!,
+): ("unchanged" | "updated" | "stale")!string {
+  const external = try Effect.try({ try: () => githubRemote(github, ref, sha, direction), catch: transferReason })
+  if (!(try authorize())) throw "Git transfer authorization is no longer valid."
+  const internal = try Effect.tryPromise({
+    try: () => direction === "in"
+      ? mintDirectRepoToken(git, cell, "git-transfer")
+      : mintBuildRepoRead(git, cell, "git-transfer"),
+    catch: transferReason,
+  })
+  const artifacts = { url: internal.remote, authorization: "Bearer " + internal.token }
+  const source = direction === "in" ? external : artifacts
+  const destination = direction === "in" ? artifacts : external
+  const prepared = try Effect.tryPromise({
+    try: () => prepareTransfer(source, destination, ref, sha),
+    catch: transferReason,
+  })
+  if (typeof prepared === "string") return prepared
+  if (!(try authorize())) throw "Git transfer authorization is no longer valid."
+  try Effect.tryPromise({ try: () => pushTransfer(destination, prepared), catch: transferReason })
+  return "updated"
+}

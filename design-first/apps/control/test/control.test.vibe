@@ -5,6 +5,9 @@ import type { CellRef, InstanceKey } from "@vc/kit"
 import { commands, runCli } from "@repo/cli"
 import { inCells, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { CallRecords, makeCallRecords, models } from "@vc/models"
+import { billing } from "@vc/billing"
+import { builds, buildsKey, buildsMachine, goalOf } from "@vc/builds"
+import { containers, poolMachine } from "@vc/containers"
 import { identity } from "@vc/identity"
 import { Twins, startTwins } from "@vc/twins"
 import { twinClock } from "../src/clock.vibe"
@@ -186,7 +189,7 @@ it.live(`Work runs only while the team may work: a box works under its owner's l
     const areas = [identity, ...stubAreas.filter((area) => area.name !== "identity"), models]
     const { handler, cells } = try served(areas)
     const start = () => ask(handler, "/api/v1/tools/containers_start", { as: `session:${owner}`, body: { org, project, container } })
-    const gateway = () => ask(handler, "/api/v1/gateway/chat/completions", { as: `run:${org}:${project}:${container}`, headers: { "x-slop-call": ids.make("Call") }, body: { model: "Small", messages: [{ role: "user", content: "hi" }] } })
+    const gateway = () => ask(handler, "/api/v1/gateway/chat/completions", { as: `run:${org}:${project}:${container}`, headers: { "x-slop-call": ids.make("Call") }, body: { model: "Normal", messages: [{ role: "user", content: "hi" }] } })
     const staffDoes = (tool: string) => ask(handler, `/api/v1/tools/${tool}`, { as: `staff:${member}`, body: { person: owner, reason: "it sends spam" } })
     const codeOf = (answered: { readonly status: number; readonly body: unknown }) => [answered.status, (answered.body as { readonly error?: { readonly code?: string } }).error?.code]
     const asked = try start()
@@ -283,7 +286,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const lists = d1ListsStore(memoryD1().db)
     const staffLog = memoryStaffAudit()
     const dir = scratchDir()
-    const areas = [...stubAreas, models]
+    const areas = [...stubAreas.filter((area) => area.name !== "containers"), containers, builds, billing, models]
     const cells = try inCells(areas, { policy: policiesFor("20"), secrets, projector: projectedNow(lists), dir })
     const handler = try serveLocal(areas, {
       at: cells.at,
@@ -316,38 +319,48 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const gateway = "/api/v1/gateway/chat/completions"
     const show = (call: string) => cli(["calls", "show", call, "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
 
+    const workspace = { kind: "project", org, project } as const
+    try cells.at(workspace)
+    const active = cellDb(dir, workspace)
+    const pool = poolMachine()
+    const store = "insert into machine (area, key, state, seq) values (?, ?, ?, 1)"
+    active.run(store, pool.module, project, JSON.stringify({ ...pool.initial, held: [{ container, goal: goalOf(1), task: 0, spare: "" }] }))
+    active.run(store, buildsMachine.module, buildsKey, JSON.stringify({ ...buildsMachine.initial, next: 2, current: { ...buildsMachine.initial.current, stage: "Building", number: 1, held: true, revision: 0, who: owner } }))
+    active.close()
+    const unbound = try ask(handler, gateway, { ...completion(ids.make("Call"), "Normal", "not working"), as: `run:${org}:${project}:${ids.make("ContainerId")}` })
+    try Effect.try(() => assert.deepStrictEqual([unbound.status, kindOfError(unbound)], [403, "unbound_operation"]))
     try script({ kind: "tool_use", name: "lookup", input: { order: 7 }, usage: { input_tokens: 120, output_tokens: 40, cached_tokens: 100 } })
-    const streamed = try ask(handler, gateway, completion(toolCall, "Small", cards))
-    const repeated = try ask(handler, gateway, completion(toolCall, "Small", "again"))
+    const streamed = try ask(handler, gateway, completion(toolCall, "Normal", cards))
+    const repeated = try ask(handler, gateway, completion(toolCall, "Normal", "again"))
     try script({ kind: "text", text: "traced by the lease" })
-    const untraced = try ask(handler, gateway, { ...completion(leased, "Small", "hi"), headers: { "x-slop-call": leased } })
+    const untraced = try ask(handler, gateway, { ...completion(leased, "Normal", "hi"), headers: { "x-slop-call": leased } })
     const named = try ask(handler, gateway, completion(ids.make("Call"), "claude-haiku-5.5", "hi"))
-    const unsigned = try ask(handler, gateway, { ...completion(ids.make("Call"), "Small", "hi"), as: `session:${owner}` })
+    const unsigned = try ask(handler, gateway, { ...completion(ids.make("Call"), "Normal", "hi"), as: `session:${owner}` })
     const shown = try show(toolCall)
     const boxReads = try ask(handler, `/api/v1/calls/${toolCall}?reason=curious`, { as: box })
     const unreasoned = try ask(handler, `/api/v1/calls/${toolCall}`, { as: staff })
     const staffWatch = try ask(handler, watchOf(`${cellName({ kind: "project", org, project })}/models/${toolCall}`), { as: staff, events: 1 })
 
     try script({ kind: "text", text: "Your card is: 4242 4242 4242 4242 and key sk-live-abcdefghijklmnop" })
-    const pieces = try ask(handler, gateway, completion(split, "Tiny", "read it back", true, "trace_send_2"))
+    const pieces = try ask(handler, gateway, completion(split, "Normal", "read it back", true, "trace_send_2"))
     const splitShown = try show(split)
     try script({ kind: "text", text: "planned in one piece" })
-    const plain = try ask(handler, gateway, completion(whole, "Medium", "plan it", false, "trace_send_2"))
+    const plain = try ask(handler, gateway, completion(whole, "Normal", "plan it", false, "trace_send_2"))
 
     try script({ kind: "text", text: "read it all" })
-    const lengthy = try ask(handler, gateway, completion(long, "Small", `${"a".repeat(300000)} ${cards}`, false, "trace_send_3"))
+    const lengthy = try ask(handler, gateway, completion(long, "Normal", `${"a".repeat(300000)} ${cards}`, false, "trace_send_3"))
     const longShown = try show(long)
-    try script({ kind: "error", status: 503, message: "no trusted seller can serve this now", inBody: true })
-    const bodyError = try ask(handler, gateway, completion(refused, "Small", "plan it", true, "trace_send_3"))
+    try script({ kind: "error", status: 503, message: "no trusted seller can serve this now", inBody: true, usage: { buyerCostMicro: 0 } })
+    const bodyError = try ask(handler, gateway, completion(refused, "Normal", "plan it", true, "trace_send_3"))
     const refusedShown = try show(refused)
 
-    try script({ kind: "error", status: 500, message: "upstream broke" })
-    const broke = try ask(handler, gateway, completion(failing, "Large", "plan it"))
+    try script({ kind: "error", status: 500, message: "upstream broke", usage: { buyerCostMicro: 0 } })
+    const broke = try ask(handler, gateway, completion(failing, "High", "plan it"))
     const failed = try show(failing)
-    const mismatched = try ask(handler, gateway, completion(failing, "Small", "plan it"))
+    const mismatched = try ask(handler, gateway, completion(failing, "Normal", "plan it"))
     try promise(() => sendHttp("POST", faults, { body: { path: `/r2/vc-calls/**/${failing}/2/**`, method: "PUT", status: 500, times: 1000 } }))
     try script({ kind: "text", text: "planned" })
-    const retried = try ask(handler, gateway, completion(failing, "Large", "plan it"))
+    const retried = try ask(handler, gateway, completion(failing, "High", "plan it"))
     const retryUnstored = try show(failing)
     try promise(() => sendHttp("DELETE", faults))
     try cells.advance(61_000)
@@ -361,7 +374,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
 
     try promise(() => sendHttp("POST", faults, { body: { path: "/r2/vc-calls/**", status: 500, times: 1000 } }))
     try script({ kind: "text", text: "stored once the store is back" })
-    const lateReply = try ask(handler, gateway, completion(late, "Small", "keep it for later", false, "trace_send_4"))
+    const lateReply = try ask(handler, gateway, completion(late, "Normal", "keep it for later", false, "trace_send_4"))
     const lateBefore = try show(late)
     try promise(() => sendHttp("DELETE", faults))
     try cells.advance(61_000)
@@ -370,7 +383,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const listed = try cli(["calls", "list", "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
     const traced = try cli(["calls", "list", "--trace", "trace_send_2", "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
     try script({ kind: "text", text: "nobody reads this" })
-    const hanging = completion(hungUp, "Small", "hang up", true, "trace_send_5")
+    const hanging = completion(hungUp, "Normal", "hang up", true, "trace_send_5")
     const unread = try promise(() => openEvents(handler, `${base}${gateway}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${box}`, ...hanging.headers }, body: JSON.stringify(hanging.body) }))
     try promise(() => unread.close())
     const hungShown = try show(hungUp)
@@ -395,10 +408,10 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
       )
       assert.deepStrictEqual(
         [shown.code, record?.size, record?.model, record?.phase, record?.trace, record?.usage, record?.attempts, shown.json.data?.state?.kept],
-        [0, "Small", "claude-haiku-5.5", "Answered", "trace_send_1", { input: 120, output: 40, cached: 100 }, 1, true],
+        [0, "Normal", "gpt-6.2-sol", "Answered", "trace_send_1", { input: 120, output: 40, cached: 100, buyerCostMicro: 640 }, 1, true],
       )
       assert.deepStrictEqual(
-        [request.includes("[card]"), request.includes("[secret]"), request.includes("4242"), request.includes("sk-live"), JSON.parse(request).allow_untrusted, "provider" in JSON.parse(request), request.includes("\"model\":\"claude-haiku-5.5\"")],
+        [request.includes("[card]"), request.includes("[secret]"), request.includes("4242"), request.includes("sk-live"), JSON.parse(request).allow_untrusted, "provider" in JSON.parse(request), request.includes("\"model\":\"gpt-6.2-sol\"")],
         [true, true, false, false, false, false, true],
       )
       assert.deepStrictEqual(JSON.parse(request), JSON.parse(wholeRequest))
@@ -444,7 +457,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
         [retried.status, retryUnstored.json.data?.state?.kept, retryUnstored.json.data?.attempts, retryUnstored.json.data?.attempt, retryUnstored.json.data?.record?.phase, retryUnstored.json.data?.record?.attempts, String(retryUnstored.json.data?.whole?.response ?? "").includes("upstream broke")],
         [200, false, 2, 1, "Failed", 1, true],
       )
-      assert.deepStrictEqual([answered.json.data?.state?.kept, answered.json.data?.attempt, answered.json.data?.record?.phase, answered.json.data?.record?.attempts, answered.json.data?.record?.model], [true, 2, "Answered", 2, "claude-opus-5.5"])
+      assert.deepStrictEqual([answered.json.data?.state?.kept, answered.json.data?.attempt, answered.json.data?.record?.phase, answered.json.data?.record?.attempts, answered.json.data?.record?.model], [true, 2, "Answered", 2, "gpt-6.3-astra"])
       assert.deepStrictEqual([unread.status, hungShown.json.data?.state?.phase], [200, "Stopped"])
       assert.deepStrictEqual((listed.json.data?.calls ?? []).map((row: { readonly call: string }) => row.call).sort(), [toolCall, leased, failing, split, whole, long, refused, late].sort())
       assert.match(String((listed.json.data?.calls ?? []).find((row: { readonly call: string }) => row.call === leased)?.trace), /^lse_/)

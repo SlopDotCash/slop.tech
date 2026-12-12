@@ -1,6 +1,9 @@
-// spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Pay for a domain"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Wire and tool bindings for billing"
-import {
+// spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use credits"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Pay for a domain"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Wire and tool bindings for billing"
+import { boatOf, boatCostMicro,
   CellStore,
+  settledCost,
+  gatewayBase,
+  cellName,
   Clock,
   Projector,
   ProviderInputs,
@@ -12,6 +15,7 @@ import {
   ids,
   recordRow,
   spaceOf,
+  type Acting,
   type CellRef,
   type GenMachine,
   type Instant,
@@ -58,6 +62,14 @@ import {
   newPeriod,
   remind,
   reminderDue,
+  toolTopUp,
+  toolAuthorizeUsage,
+  toolSettleUsage,
+  usageAt,
+  legacyFace,
+  legacyUnits,
+  canRetryUsage,
+  retryUsage,
   toolCancelPlan,
   toolOpenPortal,
   toolReadAccount,
@@ -69,8 +81,8 @@ import {
   type Party,
   type Reminder,
 } from "../gen/billing.effect.vibe"
-import { Schemas as PriceSchemas, allowed, isPaid, priceOf, rateOf, shownCalls, type PaidPlan, type Plan } from "../gen/billing__prices.effect.vibe"
-import { Schemas as SizeSchemas, sizes, type Size } from "../gen/models__sizes.effect.vibe"
+import { Schemas as PriceSchemas, allowed, isPaid, priceOf, creditCents, type PaidPlan, type Plan } from "../gen/billing__prices.effect.vibe"
+import { Schemas as SizeSchemas } from "../gen/models__sizes.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
 import { BillingProviders, billingProvidersLayer, lookupKeyOf, paidPlans, stripeApiVersion, type BillingProviderError } from "./providers.vibe"
 import { senderOf } from "./sender.auth.ts"
@@ -80,12 +92,20 @@ const checkoutMinutes = 31
 const account = "" as InstanceKey
 const platform: Party = "Platform"
 
-function decodeAccount(raw: unknown) {
-  if (typeof raw !== "object" || raw === null || !("reminder" in raw)) return decodeState(raw)
-  const reminder = raw.reminder
-  return decodeState(typeof reminder === "object" && reminder !== null && !("failed" in reminder)
-    ? { ...raw, reminder: { ...reminder, failed: false } }
-    : raw)
+export function decodeAccount(raw: unknown) {
+  if (typeof raw !== "object" || raw === null) return decodeState(raw)
+  const value = raw as Record<string, unknown>
+  const reminder = value.reminder
+  const upgraded = typeof reminder === "object" && reminder !== null && !("failed" in reminder)
+    ? { ...value, reminder: { ...reminder, failed: false } } : value
+  if (upgraded.version === 2) return decodeState({ receipts: [], ...upgraded })
+  const plan = Schema.decodeUnknownOption(PriceSchemas.Plan)(value.plan)
+  if (Option.isNone(plan) || !Number.isSafeInteger(value.used) || !Number.isSafeInteger(value.held)) return decodeState(raw)
+  const holds = Array.isArray(value.holds) ? value.holds : []
+  return decodeState({ ...upgraded, receipts: [], version: 2, granted: legacyFace(plan.value), trialRemaining: plan.value === "Free" ? Math.max(0, legacyFace(plan.value) - legacyUnits(plan.value, value.used as number)) : 0, usages: [], reconcileAt: 0,
+    used: legacyUnits(plan.value, value.used as number), held: legacyUnits(plan.value, value.held as number),
+    holds: holds.map(({ quarters, ...entry }: { readonly quarters: number }) => ({ ...entry, units: legacyUnits(plan.value, quarters) })),
+  })
 }
 
 export const billingMachine: GenMachine<Account, Event, Sender<Party>, Account> = {
@@ -112,8 +132,13 @@ export function billingClock(state: Account, _last: Instant, now: Instant): { re
     events.push({ type: "graceEnded", now })
     s = graceEnded(s, now, platform)
   }
+  if (canRetryUsage(s, now, platform)) {
+    events.push({ type: "retryUsage", now })
+    s = retryUsage(s, now, platform)
+  }
   const lapsed = s.lapsedAt >= 0 && !s.appsPaused
   const due = [
+    s.usages.some((u) => u.pending) ? s.reconcileAt : undefined,
     s.subscription === "" ? s.periodEnds : undefined,
     lapsed && s.reminded < 3 ? reminderDue(s) : undefined,
     lapsed && s.reminded === 3 ? s.lapsedAt + grace : undefined,
@@ -136,7 +161,7 @@ export function marginRow(person: string, a: Account): MarginRow {
   return { kind: "margins", op: "upsert", personId: person, period: a.period, plan: a.plan, revenueCents: priceOf(a.plan), startsAt: a.periodStarts, endsAt: a.periodEnds }
 }
 
-export const callRates: ReadonlyArray<{ readonly size: Size; readonly input: number; readonly output: number; readonly cached: number }> = sizes.map((size) => ({ size, ...rateOf(size) }))
+
 
 const retryableOf = (error: BillingProviderError) => ({ retryable: error.retryable })
 
@@ -155,7 +180,7 @@ const pastDueText = { subject: "Your slop.tech payment failed", text: "Your mont
 
 const buildText = {
   ready: { subject: "Your app is ready", text: "Your app is built and ready to try at its preview address. Open the project on slop.tech to see it." },
-  failed: { subject: "Your app could not be built", text: "Something went wrong. Try again: no calls were used, and your preview and published app are as they were." },
+  failed: { subject: "Your app could not be built", text: "Something went wrong. Try again: provider usage is charged in credits. Your preview and published app are as they were." },
 }
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
@@ -171,6 +196,28 @@ export function renewalText(r: Reminder): { readonly subject: string; readonly t
 const projectedOn: ReadonlySet<Event["type"]> = new Set(["subscribed", "changed", "renewed", "newPeriod", "lapsed"])
 
 const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projector>> = [
+  { name: "reconcile_usage", when: (_account, event) => event.type === "retryUsage",
+    perform: (_key, accepted) => effect {
+      const inputs = try Effect.serviceOption(ProviderInputs)
+      if (Option.isNone(inputs)) return []
+      const events: Array<Event> = []
+      for (const usage of accepted.usages.filter((u) => u.pending && u.request !== "")) {
+        if (usage.kind === "Compute") {
+          const boat = boatOf(inputs.value.secrets, inputs.value.endpoints.boat)
+          if (boat === undefined) continue
+          const receipt = usage.request.split("|")
+          const cost = Effect.tryPromise(() => boatCostMicro(boat, receipt[0] ?? "")) catch () => undefined
+          if (cost !== undefined) events.push({ type: "settleUsage", operation: usage.id, source: usage.source, buyerMicro: Math.max(0, cost - Number(receipt[1] ?? "0")), request: usage.request, final: true })
+          continue
+        }
+        const key = inputs.value.secrets[usage.kind === "SurplusChat" ? "GATEWAY_CHAT_KEY" : "GATEWAY_BUILD_KEY"] ?? ""
+        if (key === "") continue
+        const cost = try settledCost(gatewayBase(inputs.value.endpoints), key, usage.request)
+        if (cost !== undefined) events.push({ type: "settleUsage", operation: usage.id, source: usage.source, buyerMicro: cost, request: usage.request, final: true })
+      }
+      return events
+    },
+  },
   {
     name: "billing_checkout",
     when: (_accepted, event) => event.type === "startCheckout",
@@ -257,7 +304,7 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
   },
   {
     name: "billing_order",
-    when: (_accepted, event) => event.type === "openOrder",
+    when: (_accepted, event) => event.type === "openOrder" || event.type === "topUp",
     perform: (_key, accepted, _idem, cell) => effect {
       const person = try personOf(cell)
       const order = accepted.orders[accepted.orders.length - 1]
@@ -316,7 +363,7 @@ effect function accountNow(): Account!! {
   const [row] = store.value.rows<{ readonly state: string }>("select state from machine where area = 'billing' and key = ?", account)
   if (row === undefined) return initial
   const raw = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
-  return decodeAccount(raw) catch () => initial
+  return decodeAccount(raw) catch () => ({ ...initial, granted: 0, closed: true })
 }
 
 export const billingHost = host(billingMachine, {
@@ -336,23 +383,73 @@ const CheckoutInput = Schema.Struct({ person: Schema.String, plan: PriceSchemas.
 const personCell = (input: { readonly person: string }) => ({ cell: { kind: "person", person: input.person } as CellRef, key: account })
 
 export function accountView(a: Account) {
-  return { account: a, calls: shownCalls(left(a)), allowance: shownCalls(left({ ...a, used: 0, held: 0 })) }
+  return { account: a, credits: creditCents(left(a)) / 100, allowance: creditCents(a.granted) / 100 }
+}
+
+const AuthorizeInput = Schema.Struct({ person: Schema.String, operation: Schema.NonEmptyString, source: Schema.NonEmptyString,
+  kind: PriceSchemas.UsageKind, reserveUnits: Schema.Int.check(Schema.isGreaterThan(0)) })
+const UsageInput = Schema.Struct({ person: Schema.String, operation: Schema.NonEmptyString, source: Schema.NonEmptyString,
+  buyerMicro: Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1)), request: Schema.String, final: Schema.Boolean })
+
+function usageReceipt(a: Account, operation: string) {
+  const u = usageAt(a, operation)
+  return { ...(u.final && u.kind === "Compute" && u.buyerMicro === 0 && u.request === "native-refused" && { released: true }), reserved: u.reserved, granted: u.id !== "" && !u.final && !u.pending, remaining: left(a), pending: u.pending, final: u.final }
+}
+
+function ownsUsage(acting: Acting, input: { readonly operation: string; readonly source: string }): boolean {
+  const principal = acting.principal
+  return principal.kind === "service" && principal.service === "platform" && principal.cause.area === "billing" &&
+    cellName(principal.cause.cell) === input.source && input.operation.startsWith(`${input.source}/`)
 }
 
 const billingTools = bindTools(
   {
+    authorizeUsage: toolAuthorizeUsage.instance,
+    settleUsage: toolSettleUsage.instance,
+    topUp: toolTopUp.instance,
     readAccount: toolReadAccount.instance,
     startCheckout: toolStartCheckout.instance,
     openPortal: toolOpenPortal.instance,
     cancelPlan: toolCancelPlan.instance,
   },
   {
+    authorizeUsage: AuthorizeInput,
+    settleUsage: UsageInput,
+    topUp: Schema.Struct({ person: Schema.String, order: Schema.String }),
     readAccount: PersonInput,
     startCheckout: CheckoutInput,
     openPortal: PersonInput,
     cancelPlan: PersonInput,
   },
   {
+    authorizeUsage: {
+      at: personCell,
+      run: (acting, input, send) => effect {
+        if (!ownsUsage(acting, input)) throw { kind: "NotPermitted" as const, needs: "Nothing" }
+        const before = try accountNow()
+        const old = usageAt(before, input.operation)
+        if (old.id !== "") return old.source === input.source && old.kind === input.kind
+          ? { ...usageReceipt(before, input.operation), granted: false }
+          : { reserved: 0, granted: false, remaining: left(before), pending: true, final: false }
+        const changed = send(account, { type: "authorizeUsage", operation: input.operation, source: input.source, kind: input.kind, reserveUnits: input.reserveUnits }, senderOf("Platform")) catch () => undefined
+        return changed === undefined ? { reserved: 0, granted: false, remaining: left(before), pending: false, final: false } : usageReceipt(changed.after as Account, input.operation)
+      },
+    },
+    settleUsage: {
+      at: personCell,
+      run: (acting, input, send) => effect {
+        if (!ownsUsage(acting, input)) throw { kind: "NotPermitted" as const, needs: "Nothing" }
+        const before = try accountNow()
+        const old = usageAt(before, input.operation)
+        if (old.id !== "" && old.source === input.source && old.final && old.buyerMicro === input.buyerMicro && old.request === input.request) return usageReceipt(before, input.operation)
+        const changed = try send(account, { type: "settleUsage", operation: input.operation, source: input.source, buyerMicro: input.buyerMicro, request: input.request, final: input.final }, senderOf("Platform"))
+        return usageReceipt(changed.after as Account, input.operation)
+      },
+    },
+    topUp: {
+      at: personCell,
+      run: (_acting, input, send) => send(account, { type: "topUp", order: input.order }, senderOf("Person")) |> Effect.map(%, (r) => accountView(r.after as Account)),
+    },
     readAccount: {
       at: personCell,
       run: () => accountNow() |> Effect.map(%, accountView),
@@ -388,7 +485,7 @@ const BuildHold = Schema.Struct({ org: Schema.String, project: Schema.String, bu
 
 const BuildReserveMessage = Schema.Struct({ ...BuildHold.fields, who: Schema.String })
 
-const buildSize = "Large" as const
+const buildSize = "High" as const
 
 schema SettleMessage {
   readonly hold: string
@@ -433,7 +530,7 @@ const domainAt = (about: string) => ({ cell: { kind: "platform" } as CellRef, ke
 
 function settled(after: Account, before: unknown, stage: Order["stage"]): Order | undefined {
   const was = (before as Account).orders
-  return after.orders.find((order) => order.stage === stage && !was.some((each) => each.id === order.id && each.stage === stage))
+  return after.orders.find((order) => order.stage === stage && order.about !== "credits" && !was.some((each) => each.id === order.id && each.stage === stage))
 }
 
 const billingEmits = [
@@ -507,6 +604,9 @@ schema OwnedApps {
   readonly apps: ReadonlyArray<string>
 }
 
+schema Reversed { readonly eventId: string; readonly payment: string; readonly cents: number }
+schema CreditsPaid { readonly payment: string; readonly cents: number }
+
 schema SignedUp {
   readonly now: number
 }
@@ -547,6 +647,14 @@ const subscribedBy = (m: StripeMsg): Event | undefined =>
     : { type: "subscribed", eventId: m.eventId, sub: m.sub, customer: m.customer, plan: m.plan, starts: m.starts, ends: m.ends }
 
 const billingListens = [
+  { type: "billing.adjustCredits", decode: Reversed,
+    event: (m: Reversed) => [{ event: { type: "adjustCredits" as const, ...m }, detail: undefined }],
+    sender: fromStripe,
+  } satisfies Listener<Event, Sender<Party>, undefined, Reversed>,
+  { type: "billing.creditsPaid", decode: CreditsPaid,
+    event: (m: CreditsPaid) => [{ event: { type: "grantCredits" as const, payment: m.payment, cents: m.cents }, detail: undefined }],
+    sender: fromStripe,
+  } satisfies Listener<Event, Sender<Party>, undefined, CreditsPaid>,
   stripeListener("customer.subscription.created", (m) => [subscribedBy(m)]),
   stripeListener("customer.subscription.updated", (m) => [
     subscribedBy(m),
@@ -592,12 +700,17 @@ interface StripeInvoiceLine {
   readonly parent?: { readonly subscription_item_details?: { readonly proration?: boolean } }
 }
 interface StripeInvoice {
+  readonly id?: string
+  readonly currency?: string
+  readonly amount_paid?: number
+  readonly status?: string
   readonly billing_reason?: string
   readonly parent?: { readonly subscription_details?: { readonly subscription?: string; readonly metadata?: { readonly person?: string } } }
   readonly lines?: { readonly data?: ReadonlyArray<StripeInvoiceLine> }
 }
 interface StripeAddress { readonly line1?: string | null; readonly city?: string | null; readonly state?: string | null; readonly postal_code?: string | null; readonly country?: string | null }
 interface StripePayment {
+  readonly charge?: string
   readonly mode?: string
   readonly payment_status?: string
   readonly payment_intent?: string | null
@@ -689,6 +802,30 @@ const stripeWebhook = {
       try (Effect.logWarning("a Stripe event is not of the pinned API version, so it is not read") |> Effect.annotateLogs(%, { event: parsed.id, type: parsed.type, version: parsed.api_version, pinned: stripeApiVersion }))
       return []
     }
+    const paid = parsed.data?.object
+    if (parsed.type && parsed.id && paid?.payment_intent && (parsed.type === "charge.refunded" ||
+        parsed.type.startsWith("charge.dispute.") || parsed.type.startsWith("refund."))) {
+      const charge = parsed.type === "charge.refunded" ? paid.id : paid.charge
+      if (!charge || Option.isNone(inputs)) throw { kind: "Unsigned" as const }
+      provide billingProvidersLayer(inputs.value.secrets, inputs.value.endpoints) {
+        const adjustment = (try BillingProviders).creditAdjustment(charge, paid.payment_intent) catch effect () => { throw { kind: "Unsigned" as const } }
+        const person = ids.parse("PersonId", adjustment?.person)
+        if (person === undefined || adjustment === undefined) return []
+        return [{ cell: { kind: "person", person } as CellRef, type: "billing.adjustCredits",
+          body: { eventId: parsed.id, payment: adjustment.payment, cents: adjustment.cents } }]
+      }
+    }
+    if ((parsed.type === "invoice.paid" || parsed.type === "invoice.payment_succeeded") && paid?.status === "paid" && paid.currency === "usd" &&
+        typeof paid.id === "string" && Number.isSafeInteger(paid.amount_paid) && (paid.amount_paid ?? 0) > 0 && (paid.amount_paid ?? 0) <= Math.floor(Number.MAX_SAFE_INTEGER / 30000)) {
+      const person = ids.parse("PersonId", paid.parent?.subscription_details?.metadata?.person)
+      if (person !== undefined) {
+        const normal = stripeBody(parsed)
+        return [
+          { cell: { kind: "person", person } as CellRef, type: "billing.creditsPaid", body: { payment: paid.id, cents: paid.amount_paid } },
+          ...(normal.msg === undefined ? [] : [{ cell: { kind: "person", person } as CellRef, type: `stripe.${parsed.type}`, body: normal.msg }]),
+        ]
+      }
+    }
     const { person: named, msg } = stripeBody(parsed)
     const person = ids.parse("PersonId", named)
     if (person === undefined || msg === undefined) return []
@@ -771,7 +908,7 @@ export const billing = defineArea({
   ],
   listens: billingListens,
   webhooks: [stripeWebhook],
-  secrets: ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "VC_ORIGIN", "CF_ACCOUNT_ID", "CF_EMAIL_TOKEN", "CF_API_TOKEN", "EMAIL_FROM", "TWIN_NAMESPACE"],
+  secrets: ["BOAT_API_KEY", "GATEWAY_CHAT_KEY", "GATEWAY_BUILD_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "VC_ORIGIN", "CF_ACCOUNT_ID", "CF_EMAIL_TOKEN", "CF_API_TOKEN", "EMAIL_FROM", "TWIN_NAMESPACE"],
   providers: (secrets, endpoints) => billingProvidersLayer(secrets, endpoints),
 })
 

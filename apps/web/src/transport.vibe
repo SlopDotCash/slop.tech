@@ -282,6 +282,23 @@ export effect function readSource(org: OrgId, project: ProjectId, request: Sourc
   return Schema.decodeUnknownEffect(SourceResult)(payload) catch effect () => { throw issue }
 }
 
+export effect function connectGitHub(org: OrgId, project: ProjectId, repo: string) {
+  const { baseUrl, fetch: fetcher = defaultFetch } = try HttpApi
+  const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
+  const issue = "Could not start GitHub setup. Retry from Code settings."
+  const response = try Effect.tryPromise({
+    try: () => fetcher((baseUrl ?? "").replace(/\/+$/, "") + "/api/v1/github/connect", {
+      method: "POST", credentials: "include",
+      headers: { "content-type": "application/json", ...(csrf ? { "x-csrf-token": csrf } : {}) },
+      body: JSON.stringify({ org, project, repo }),
+    }), catch: () => issue,
+  })
+  const payload = try Effect.tryPromise({ try: (): Promise<unknown> => response.json(), catch: () => issue })
+  if (!response.ok) throw isRecord(payload) && typeof payload.error === "string" ? payload.error : issue
+  const destination = Schema.decodeUnknownEffect(Schema.Struct({ href: Schema.String }))(payload) catch effect () => { throw issue }
+  Effect.try(() => browserRedirect(destination.href)) catch effect () => { throw issue }
+}
+
 export const httpTransport = makeHttpTransport()
 
 export effect function callTool(fullName: string, input: unknown, idem?: IdemKey, approval?: ToolApproval) {

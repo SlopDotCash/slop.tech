@@ -2,6 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import { ids } from "@vc/kit"
 import { Layer, ManagedRuntime } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
@@ -231,6 +232,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
 
   const mountApp = (to: string, options: FakeServerOptions = {}, server = makeFakeServer(options)) => {
     const layer = Layer.mergeAll(
+      Layer.succeed(FetchHttpClient.Fetch, server.fetcher),
       makeHttpSession({ baseUrl: "https://slop.example", fetch: server.fetcher }),
       makeHttpTransport({ baseUrl: "https://slop.example", fetch: server.fetcher }),
       makeHttpLists({ baseUrl: "https://slop.example", fetch: server.fetcher }),
@@ -271,6 +273,12 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const btn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => (b.textContent ?? "").trim() === label)
     assert.isDefined(btn, `button not found: ${label}`)
     act(() => btn.click())
+  }
+
+  const selectHigh = () => {
+    clickButton("Normal")
+    const high = document.querySelector<HTMLButtonElement>('button[aria-label="High, GPT-6.3 Astra"]') ?? assert.fail("No high model option")
+    act(() => high.click())
   }
 
   const timeout = 30_000
@@ -452,6 +460,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     act(() => remove.click())
     await page.shows("Could not update the attached files")
     assert.include(page.text(), "private.txt")
+    selectHigh()
     page.server.loseReply.add("chat_steer")
     clickButton("Send")
     await page.shows("Could not send message")
@@ -463,6 +472,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.strictEqual(sends.length, 2)
     assert.deepStrictEqual(sends[0]?.input, sends[1]?.input)
     assert.strictEqual(sends[0]?.input.thread, "t1")
+    assert.strictEqual(sends[0]?.input.tier, "High")
     assert.strictEqual(page.server.toolCalls.filter(({ tool }) => tool === "chat_clearAttachments").length, 1)
   }, timeout)
 
@@ -549,6 +559,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
 
     const promptArea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no home prompt")
     const fileInput = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Add files"]') ?? assert.fail("no home file input")
+    selectHigh()
     setTextarea(promptArea, "Yoga studio passes")
     const { image, pdf, markdown } = makeSampleFiles()
     selectFiles(fileInput, [image, pdf, markdown])
@@ -569,6 +580,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const startCall = page.server.toolCalls.find((c) => c.tool === "chat_startThread")
     assert.isDefined(startCall)
     assert.strictEqual(startCall.input.thread, `thr_${createdId.slice(4)}`)
+    assert.strictEqual(startCall.input.tier, "High")
     const sentAttachments = startCall.input.attachments as ReadonlyArray<Record<string, unknown>>
     assert.strictEqual(sentAttachments.length, 3)
     assert.deepStrictEqual(sentAttachments.map((a) => a.name), ["hero.png", "waiver.pdf", "spec.md"])

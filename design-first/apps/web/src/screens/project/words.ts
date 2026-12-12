@@ -1,10 +1,10 @@
 // spec/web/index.md, "Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Undo, redo and restore"
 import type { Comment } from "../../../gen/design.effect.vibe"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { quarters, weightOf } from "../../../gen/billing__prices.ts"
+import { creditUnits, weightOf } from "../../../gen/billing__prices.ts"
 import type { Turn, Why } from "../../../gen/chat.ts"
 import type { Size } from "../../../gen/models__sizes.ts"
-import { callsLeft, type DomainSaid, type Offer, unreached } from "../../../gen/web.effect.vibe"
+import { creditsLeft, type DomainSaid, type Offer, unreached } from "../../../gen/web.effect.vibe"
 import { type HistoryEntry, leadsOf, type ScreenView, type Shown, type ShownElement, type Version } from "../../design.vibe"
 
 export const domainWords: Readonly<Record<DomainSaid, readonly [string, "neutral" | "info" | "success" | "warning" | "danger"]>> = {
@@ -91,41 +91,39 @@ export function undoneSaid(kind: "undo" | "redo", version: Version | undefined):
 
 
 export const sizeHints: Readonly<Record<Size, string>> = {
-  Tiny: "Fastest. Good for small fixes.",
-  Small: "Quick, for everyday changes.",
-  Medium: "Best for most things.",
-  Large: "For big or tricky changes.",
+  Normal: "GPT-6.2 Sol for everyday work.",
+  High: "GPT-6.3 Astra for difficult work.",
 }
 
-export const usesSaid = (weight: number): string => (weight < quarters ? "less than 1 call" : weight === quarters ? "1 call" : `${Math.floor(weight / quarters)} calls`)
+export const usesSaid = (units: number): string => `Est. ${(units / creditUnits).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${units === creditUnits ? "credit" : "credits"}`
 
-export const leftSaid = (left: number): string => (left === 1 ? "1 call left" : `${left.toLocaleString("en-US")} calls left`)
+export const leftSaid = (cents: number): string => `${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} credits left`
 
 export function offerSaid(offer: Offer, account: Account, size: Size): string | undefined {
   switch (offer) {
     case "SendIt":
       return undefined
     case "CallsInUse":
-      return "Your remaining calls are in use right now"
+      return "Your remaining credits are in use right now"
     case "AccountClosed":
       return "Your account is closed, so nothing can be sent"
     case "TooFewAtThisSize":
     case "NoCallsLeft":
-      return `Needs ${usesSaid(weightOf(size))}. ${capital(leftSaid(callsLeft(account)))}.`
+      return `Needs ${usesSaid(weightOf(size))}. ${capital(leftSaid(creditsLeft(account)))}.`
   }
 }
 
 export const whySaid: Readonly<Record<Exclude<Why, "NoReason">, string>> = {
-  OutOfCalls: "You don't have enough calls left for this, so nothing was sent and nothing was used.",
-  NotOnPlan: "That size is on paid plans, so nothing was sent and nothing was used.",
-  Closed: "Your account is closed, so nothing was sent and nothing was used.",
-  Unreachable: "slop.tech couldn't reach the design helper, so nothing changed and nothing was used.",
-  Busy: "Our helpers are busy right now. Nothing was used. Try again in a minute.",
-  Malformed: "That didn't work. Nothing was used. Try again.",
-  DroppedIds: "That didn't work. Nothing was used. Try again.",
-  OutOfScope: "That didn't work. Nothing was used. Try again.",
-  NotAsWritten: "That didn't work. Nothing was used. Try again.",
-  Overtaken: "The design changed while this was being written, so nothing changed and nothing was used. Try again.",
+  OutOfCalls: "You don't have enough credits left for this, so nothing was started.",
+  NotOnPlan: "That size is on paid plans, so nothing was started.",
+  Closed: "Your account is closed, so nothing was started.",
+  Unreachable: "slop.tech couldn't reach the design helper, so nothing changed. Any provider usage still counts.",
+  Busy: "Our helpers are busy right now. Any provider usage still counts. Try again in a minute.",
+  Malformed: "That didn't work. Any provider usage still counts. Try again.",
+  DroppedIds: "That didn't work. Any provider usage still counts. Try again.",
+  OutOfScope: "That didn't work. Any provider usage still counts. Try again.",
+  NotAsWritten: "That didn't work. Any provider usage still counts. Try again.",
+  Overtaken: "The design changed while this was being written, so nothing changed. Any provider usage still counts. Try again.",
 }
 
 export function endedSaid(turn: Pick<Turn, "phase" | "why">): string | undefined {
@@ -133,11 +131,11 @@ export function endedSaid(turn: Pick<Turn, "phase" | "why">): string | undefined
     case "Failed":
       return turn.why === "NoReason" ? whySaid.Malformed : whySaid[turn.why]
     case "Stopped":
-      return "Stopped. Nothing was used."
+      return "Stopped. Actual usage is charged."
     case "Cancelled":
-      return "Taken back. Nothing was used."
+      return "Taken back before it started."
     case "AskedBack":
-      return "No call used"
+      return "Actual usage charged"
     case "Applied":
     case "Queued":
     case "Reserving":

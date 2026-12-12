@@ -140,7 +140,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
       built(at, { type: "planStep", number: b.number, story, needs: [], rules, brief: `Build ${title}` }, "Planner")
     }
     built(at, { type: "record", number: b.number, call, ending: "Answered", response: "", input: 0, output: 0, cached: 0, began, ended: now() }, "Planner")
-    kept.calls.push({ call, org: at.org, project: at.project, trace: `build-${b.number}`, phase: "Answered", size: "Large", whose: b.who, openedAt: began, data: { attempts: 1, usage: { input: 2400, output: 900, cached: 0 }, ended: now() }, asked: "Plan the build", answered: stories.map((story) => b.marks.find((m) => m.story === story)?.title ?? "the app").join(", ") })
+    kept.calls.push({ call, org: at.org, project: at.project, trace: `build-${b.number}`, phase: "Answered", size: "High", whose: b.who, openedAt: began, data: { attempts: 1, usage: { input: 2400, output: 900, cached: 0 }, ended: now() }, asked: "Plan the build", answered: stories.map((story) => b.marks.find((m) => m.story === story)?.title ?? "the app").join(", ") })
     built(at, { type: "go", number: b.number }, "Planner")
   }
 
@@ -189,7 +189,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     const shown = shownIn(at)
     if (!built(at, { type, who: who.id, revision: shown.version, whole: wholeOf(shown), at: now(), marks: marksOf(shown) }, "Person")) return undefined
     const b = buildsOf(at).current
-    const why = billing.hold(who.id, holdOf(at, b.number), "Large", b.kind === "Create" ? "CreateApp" : "UpdateApp", "Builds")
+    const why = billing.hold(who.id, holdOf(at, b.number), "High", b.kind === "Create" ? "CreateApp" : "UpdateApp", "Builds")
     const refusal = why === "OutOfCalls" || why === "NotOnPlan" || why === "Closed" ? why : "NoReason"
     built(at, { type: "decide", number: b.number, granted: refusal === "NoReason", refusal }, "Billing")
     void Promise.resolve().then(() => runOn(at))

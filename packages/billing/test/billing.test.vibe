@@ -8,6 +8,8 @@ import { makeHeaders } from "../src/crypto.ts"
 import {
   StripeBilling,
   BuilderPlanSchema,
+  InvoiceSummary,
+  UsageReceiptSchema,
   accrueDailyMillicents,
   alertLevel,
   billing,
@@ -122,6 +124,45 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const frames = try (live.watch("billing", "" as InstanceKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%))
       return frames[0]?.state as Wallet
     }
+    const usageOrg = ids.make("OrgId")
+    const payee = { kind: "org" as const, org: usageOrg }
+    const paying = personActing("Owner", usageOrg, ownerPerson)
+    const receipts = try env.at(payee)
+    try receipts.command({ kind: "outside", type: "billing.makeOrganization", body: { hadTrial: false }, id: "usage-org" })
+    const usageProject = ids.make("ProjectId")
+    const settle = (id: string, body: unknown) => receipts.command({
+      kind: "outside", type: "billing.internal_usage", body, id, receipt: id,
+    })
+    const solReading = { kind: "surplus", receipt: "request-one", org: usageOrg, project: usageProject, model: "gpt-6.2-sol", buyerCostMicro: 1999, inputTokens: 99, outputTokens: 123 }
+    const astraReading = { ...solReading, receipt: "request-two", model: "gpt-6.3-astra", buyerCostMicro: 2001 }
+    const runtime = { kind: "boat", org: usageOrg, project: usageProject, receipt: "sandbox", seconds: 3600 }
+    const outcomes = [
+      (try settle("solReading", solReading)).kind, (try settle("replay", solReading)).kind,
+      (try wallet(payee, paying)).spent,
+      (try settle("astraReading", astraReading)).kind, (try settle("astraReading", astraReading)).kind,
+      (try wallet(payee, paying)).spent,
+      (try settle("conflict", { ...solReading, buyerCostMicro: 4000 })).kind,
+      (try settle("outside", { ...astraReading, org })).kind,
+      (try settle("untrusted", { ...runtime, kind: "github" })).kind,
+      (try settle("runtime", runtime)).kind,
+      (try settle("late", { ...runtime, seconds: 120 })).kind,
+      (try settle("next", { ...runtime, seconds: 7200 })).kind,
+      (try settle("windows", { ...runtime, kind: "runner", platform: "Windows", seconds: 600, receipt: "windows" })).kind,
+      (try settle("apple", { ...runtime, kind: "runner", platform: "Ios", seconds: 600, receipt: "apple" })).kind,
+    ]
+    const paidUsage = try wallet(payee, paying)
+    const history = try (receipts.watch("billing", "" as InstanceKey, paying) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    const entries = history[0]?.rows?.filter(Schema.is(UsageReceiptSchema)) ?? []
+    try Effect.try(() => {
+      assert.deepEqual(entries.map((entry) => entry.meter === "surplus"
+        ? [entry.model, entry.buyerCostMicro, entry.creditTicks, entry.providerTicks, entry.charged]
+        : [entry.platform, entry.seconds, entry.charged]), [
+        ["Ios", 600, 144], ["Windows", 600, 14], ["Boat", 3600, 7], ["Boat", 3600, 7],
+        ["gpt-6.3-astra", 2001, 900450, 360180, 1], ["gpt-6.2-sol", 1999, 899550, 359820, 0],
+      ])
+      assert.deepEqual(outcomes, ["ack", "ack", 0, "ack", "ack", 1, "refused", "refused", "refused", "ack", "ack", "ack", "ack", "ack"])
+      assert.deepEqual([paidUsage.spent, paidUsage.trialCredit, paidUsage.machineProviderMilli], [173, trialGrant - 173, 95600])
+    })
     const checkoutDelivery = env.receiveWebhook(
       "stripe",
       makeHeaders({ "stripe-signature": sig, "content-type": "application/json" }),
@@ -139,7 +180,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try Effect.try(() => {
       assert.deepStrictEqual([unavailableSite.status, unavailableSite.accepted], [503, 0])
       assert.deepStrictEqual([webhookOk.accepted, webhookReplay.status], [1, 200])
-      assert.deepStrictEqual([beforeRetry.balance, afterRetry.balance, afterReplay.balance], [0, 2000, 2000])
+      assert.deepStrictEqual([beforeRetry.balance, afterRetry.balance, afterReplay.balance], [0, 3000, 3000])
     })
     const webhookBad = try (
       env.receiveWebhook(
@@ -243,19 +284,19 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       })
     }
     const spending = () => Effect.map(wallet(orgCell, owner), (w) => w.spent)
-    try reading(first, 1, 719)
-    try reading(second, 1, 719)
+    try reading(first, 1, 514)
+    try reading(second, 1, 514)
     const fractional = try spending()
     try env.crash(orgCell)
-    try reading(first, 1, 719)
-    try reading(first, 1, 719, 2)
+    try reading(first, 1, 514)
+    try reading(first, 1, 514, 2)
     try reading(replacement, 1, 1)
     const cent = try spending()
-    try reading(replacement, 2, 2880)
+    try reading(replacement, 2, 3085)
     const hourCost = try spending()
     try reading(second, 2, 1)
     const anotherMachine = try spending()
-    const charged = try reading(replacement, 3, 594 * 720)
+    const charged = try reading(replacement, 3, 304458)
     const resumed = try env.at(orgCell)
     const paidFrames = try (resumed.watch("billing", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
     const refundable = paidFrames[0]?.rows?.find((row) => typeof row === "object" && row !== null && "refundableCents" in row)
@@ -307,16 +348,16 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try device(devices, 5, "WebApp", 1, 1)
     try device(devices, 6, "Android", 1, 1)
     const firstCents = try walletAt(0)
-    try device(devices, 7, "Android", 2, 55)
+    try device(devices, 7, "Linux", 2, 55)
     const minute = try walletAt(0)
     try Effect.try(() => {
       assert.strictEqual(invalid.kind, "refused")
       assert.deepStrictEqual([beforeCent, firstCents, minute].map((w) => [w.spent, w.machinePaid, w.machineProviderMilli, w.trialCredit]), [
-        [0, 0, 1265, 500], [2, 2, 1433, 498], [13, 13, 10600, 487],
+        [2, 2, 1265, 498], [2, 2, 1433, 498], [19, 19, 10600, 481],
       ])
     })
     const projectCap = (cap: number) => env.transport(trialOwner).tool("billing_changeProjectCap", { org: trialOrg, cap }, ids.make("IdemKey"))
-    try projectCap(14)
+    try projectCap(20)
     try device(devices, 8, "Ios", 2, 60)
     const atLimit = try walletAt(0)
     try device(devices, 9, "Ios", 3, 60)
@@ -325,7 +366,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const afterCapLifted = try walletAt(0)
     try Effect.try(() => {
       assert.deepStrictEqual([atLimit, afterCapLifted].map((w) => [w.spent, w.machinePaid, w.machineProviderMilli, w.trialCredit, w.projectPaused]), [
-        [14, 14, 20600, 486, true], [14, 14, 20600, 486, false],
+        [20, 20, 20600, 480, true], [20, 20, 20600, 480, false],
       ])
     })
     const march = Date.UTC(2028, 2, 1)
@@ -336,17 +377,17 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const renewed = try wallet(orgCell, owner)
     const ongoingTrial = try wallet(trialCell, trialOwner)
     try Effect.try(() => {
-      assert.deepStrictEqual([beforeMonth.spent, beforeMonth.buildsPaused, beforeMonth.balance], [601, true, 1899])
-      assert.deepStrictEqual([renewed.spent, renewed.projectSpent, renewed.buildsPaused, renewed.balance], [0, 0, false, 1899])
+      assert.deepStrictEqual([beforeMonth.spent, beforeMonth.buildsPaused, beforeMonth.balance], [601, true, 2899])
+      assert.deepStrictEqual([renewed.spent, renewed.projectSpent, renewed.buildsPaused, renewed.balance], [0, 0, false, 2899])
       assert.deepStrictEqual([renewed.paidFor, renewed.included, renewed.planCharged], [0, 0, 0])
-      assert.deepStrictEqual([ongoingTrial.spent, ongoingTrial.trialDays, ongoingTrial.trialCredit], [0, 30, 486])
+      assert.deepStrictEqual([ongoingTrial.spent, ongoingTrial.trialDays, ongoingTrial.trialCredit], [0, 30, 480])
     })
     try reading(replacement, 5, 720)
     try env.crash(orgCell)
     const restarted = try env.at(orgCell)
     try restarted.command({ kind: "alarm", now: boundary })
     const replayed = try wallet(orgCell, owner)
-    try Effect.try(() => assert.deepStrictEqual([replayed.spent, replayed.balance], [1, 1898]))
+    try Effect.try(() => assert.deepStrictEqual([replayed.spent, replayed.balance], [1, 2898]))
     const roster = (revision: number, builders: number, billers: number) => effect {
       const live = try env.at(orgCell)
       return try live.command({
@@ -375,6 +416,17 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const stopped = try walletAt(33 * day + 1000)
     try Effect.try(() => assert.deepStrictEqual([lastHour.emptyHours, lastHour.productionUp, stopped.emptyHours, stopped.productionUp], [71, true, 72, false]))
 
+    const biller = personActing("Billing", org, ids.make("PersonId"))
+    effect function readInvoices() {
+      const live = try env.at(orgCell)
+      const result = try live.command({
+        kind: "tool", tool: "billing_readInvoices", input: { org }, acting: biller, idem: ids.make("IdemKey"),
+      })
+      const frames = try (live.watch("billing", "" as InstanceKey, biller) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      const visible = frames[0]?.rows?.filter(Schema.is(InvoiceSummary)) ?? []
+      try Effect.try(() => assert.deepStrictEqual(result.kind === "done" && result.value, { available: true, invoices: visible }))
+      return visible
+    }
     effect function planFrame() {
       try env.settle()
       const live = try env.at(orgCell)
@@ -427,7 +479,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         |> Effect.provideService(%, Clock, env.clock))
       try Effect.try(() => assert.deepStrictEqual([delivery.status, delivery.accepted], [200, accepted]))
     }
-    const abandoned = try approve(4, 3, 7500, 1500)
+    const abandoned = try approve(4, 3, 7500, 11250)
     const open = try (effect {
       const stripe = try StripeBilling
       return try stripe.createPlanCheckoutSession(abandoned)
@@ -438,7 +490,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try Effect.try(() => assert.strictEqual(expiredWithoutNotice.phase, "failed"))
     try deliver("checkout.session.expired", expiredSession.json, "evt_plan_expired")
     const released = try planFrame()
-    const plan = try approve(4, 3, 7500, 1500)
+    const plan = try approve(4, 3, 7500, 11250)
     try deliver("checkout.session.expired", expiredSession.json, "evt_old_expiry")
     const reopened = try planFrame()
     try Effect.try(() => {
@@ -648,15 +700,20 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try env.at(orgCell)
       try env.advance(31_000)
       const withoutNotice = try wallet(orgCell, owner)
-      try Effect.try(() => assert.deepStrictEqual([withoutNotice.paidFor, withoutNotice.included], [3, 1500]))
+      try Effect.try(() => assert.deepStrictEqual([withoutNotice.paidFor, withoutNotice.included], [3, 11250]))
       try deliverInvoice(first, "evt_original_plan")
       try env.crash(orgCell)
       try deliverInvoice(first, "evt_duplicate_plan")
       const credited = try wallet(orgCell, owner)
-      try Effect.try(() => assert.deepStrictEqual([credited.balance, credited.paidFor, credited.included], [replayed.balance, 3, 1500]))
+      try Effect.try(() => assert.deepStrictEqual([credited.balance, credited.paidFor, credited.included], [replayed.balance, 3, 11250]))
+      const firstSummary = try readInvoices()
+      try Effect.try(() => assert.deepStrictEqual(firstSummary, [{
+        kind: "planInvoice", id: first.invoice, totalCents: 7500, refundedCents: 0, creditHundredths: 11250, status: "paid",
+        periodStart: first.periodStart * 1000, periodEnd: first.periodEnd * 1000,
+      }]))
       try env.setClock(seats.prorationDate * 1000)
       const amount = try stripe.previewPlanChange(seats)
-      const additionOrder = try approve(5, 4, 1250, 250)
+      const additionOrder = try approve(5, 4, 1250, 1875)
       const approval = { ...seats, amount, attempt: additionOrder.attempt, prorationDate: additionOrder.prorationDate }
       try Effect.try(() => assert.isAtLeast(approval.prorationDate, seats.prorationDate))
       const wrongOrg = try Effect.result(stripe.applyPlanChange({ ...approval, orgId: ids.make("OrgId") }))
@@ -668,11 +725,11 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const addition = try stripe.retrievePlanInvoice(added.invoice)
       try env.advance(31_000)
       const beforeUpgradeNotice = try wallet(orgCell, owner)
-      try Effect.try(() => assert.deepStrictEqual([beforeUpgradeNotice.paidFor, beforeUpgradeNotice.included], [4, 1750]))
+      try Effect.try(() => assert.deepStrictEqual([beforeUpgradeNotice.paidFor, beforeUpgradeNotice.included], [4, 13125]))
       try deliverInvoice(addition, "evt_mid_month")
       try deliverInvoice(addition, "evt_mid_month_again")
       const upgraded = try wallet(orgCell, owner)
-      try Effect.try(() => assert.deepStrictEqual([upgraded.paidFor, upgraded.included, upgraded.balance], [4, 1750, credited.balance]))
+      try Effect.try(() => assert.deepStrictEqual([upgraded.paidFor, upgraded.included, upgraded.balance], [4, 13125, credited.balance]))
       effect function dispute(body: Record<string, string>, type: string, id: string) {
         const response = try promise(() => sendHttp("POST", `${base}/__control/dispute`, { body }))
         const result = try Schema.decodeUnknownEffect(Schema.Struct({ dispute: Schema.Record(Schema.String, Schema.Unknown) }))(response.json)
@@ -695,7 +752,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
           [3750, 1250, addition.invoice])
         assert.deepStrictEqual([heldPlan.adjustment, heldPlan.seats.map((seat) => seat.covered)], ["dispute", [true, true, true, false]])
         assert.deepStrictEqual([heldPlan.renewing, heldPlan.seats[3]?.exclusion], [3, "disputed"])
-        assert.deepStrictEqual(disputedWallet, { ...upgraded, included: 1500, heldIncluded: 250 })
+        assert.deepStrictEqual(disputedWallet, { ...upgraded, included: 11250, heldIncluded: 1875 })
       })
       try dispute({ dispute: challenged.id, status: "won" }, "charge.dispute.closed", "evt_challenge_won")
       const vindicated = try wallet(orgCell, owner)
@@ -718,11 +775,11 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const expired = try wallet(orgCell, owner)
       try env.advance(31_000)
       const automatic = try wallet(orgCell, owner)
-      try Effect.try(() => assert.deepStrictEqual([automatic.paidFor, automatic.included], [2, 1000]))
+      try Effect.try(() => assert.deepStrictEqual([automatic.paidFor, automatic.included], [2, 7500]))
       try deliverInvoice(renewal, "evt_renewal")
       const renewed = try wallet(orgCell, owner)
       try Effect.try(() => assert.deepStrictEqual(
-        [expired.included, expired.paidFor, renewed.included, renewed.paidFor, renewed.balance], [0, 0, 1000, 2, credited.balance],
+        [expired.included, expired.paidFor, renewed.included, renewed.paidFor, renewed.balance], [0, 0, 7500, 2, credited.balance],
       ))
       const stale = try Effect.result(stripe.applyPlanChange(approval))
       const charges = try stripe.listInvoices(first.customer)
@@ -780,10 +837,10 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const resumedPlan = try planFrame()
       try Effect.try(() => {
         assert.deepStrictEqual([settled.status, staleFailure, resumedPlan.paymentUrl, paidAgain.planDeclined, paidAgain.buildsPaused], [200, [], undefined, false, false])
-        assert.deepStrictEqual([paidAgain.paidFor, paidAgain.included, paidAgain.balance, restoredTerm.periodStart], [2, 1000, credited.balance, retryStart])
+        assert.deepStrictEqual([paidAgain.paidFor, paidAgain.included, paidAgain.balance, restoredTerm.periodStart], [2, 7500, credited.balance, retryStart])
       })
       try promise(() => sendHttp("POST", `${base}/v1/subscriptions/${first.subscription}`, { headers, raw: `default_payment_method=${attached.id}` }))
-      const canceledOrder = try approve(7, 3, planPrice, 500)
+      const canceledOrder = try approve(7, 3, planPrice, 3750)
       const declinedChange = {
         ...seats, previousBuilders: restoredTerm.builders, builders: 3, periodEnd: restoredTerm.periodEnd, prorationDate: canceledOrder.prorationDate,
         amount: planPrice, attempt: canceledOrder.attempt,
@@ -795,8 +852,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try deliver("customer.subscription.pending_update_expired", cleared.json, "evt_update_expired")
       const stillCovered = try wallet(orgCell, owner)
       const afterVoid = try planFrame()
-      try Effect.try(() => assert.deepStrictEqual([stillCovered.paidFor, stillCovered.included, afterVoid.paymentUrl], [2, 1000, undefined]))
-      const retryOrder = try approve(7, 3, planPrice, 500)
+      try Effect.try(() => assert.deepStrictEqual([stillCovered.paidFor, stillCovered.included, afterVoid.paymentUrl], [2, 7500, undefined]))
+      const retryOrder = try approve(7, 3, planPrice, 3750)
       const more = { ...declinedChange, attempt: retryOrder.attempt, prorationDate: retryOrder.prorationDate }
       const pending = try stripe.applyPlanChange(more)
       const stillPending = try stripe.applyPlanChange(more)
@@ -830,7 +887,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         try deliver("charge.refunded", intent.latest_charge, id)
         try deliver("charge.refunded", intent.latest_charge, `${id}_repeated`)
       }
-      effect function subscriptionRefund(amount: number, id: string, paymentIntent: string = recovered.paymentIntent) {
+      effect function externalRefund(amount: number, id: string, paymentIntent: string = recovered.paymentIntent) {
         try stripe.createRefund({ paymentIntent, amount, idempotencyKey: `refund:${paymentIntent}:${id}` })
         try deliverRefund(paymentIntent, id)
       }
@@ -863,14 +920,14 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const partialWallet = try wallet(orgCell, owner)
       try Effect.try(() => {
         assert.strictEqual(flagged.adjustment, "review")
-        assert.deepStrictEqual(partialWallet, beforeStop)
+        assert.deepStrictEqual(partialWallet, { ...beforeStop, included: beforeStop.included - 150 })
       })
-      try subscriptionRefund(recovered.amount - 100, "evt_complete")
+      try externalRefund(recovered.amount - 100, "evt_complete")
       const reversed = try planFrame()
       const reversalWallet = try wallet(orgCell, owner)
       try Effect.try(() => {
         assert.deepStrictEqual([reversed.adjustment, reversed.seats.map((seat) => seat.covered)], ["reversed", [true, true, false]])
-        assert.deepStrictEqual(reversalWallet, { ...beforeStop, included: 1000 })
+        assert.deepStrictEqual(reversalWallet, { ...beforeStop, included: 7500 })
       })
       const refunded = try Effect.result(stripe.retrievePlanInvoice(pending.invoice))
       try roster(8, 0, 1)
@@ -884,7 +941,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try roster(9, 1, 1)
       const beforeExpiry = try planFrame()
       try env.setClock(restoredTerm.periodEnd * 1000)
-      const restartedOrder = try approve(9, 1, planPrice, 500)
+      const restartedOrder = try approve(9, 1, planPrice, 3750)
       try deliver("customer.subscription.deleted", terminal.json, "evt_old_end_plan")
       const freshPlan = try planFrame()
       try Effect.try(() => {
@@ -912,13 +969,13 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         try Effect.try(() => {
           assert.deepStrictEqual(historical, { ...invoice, elapsed: true })
           assert.deepStrictEqual([elapsed.paidFor, elapsed.included, elapsed.paidThroughMs], [0, 0, invoice.periodEnd * 1000])
-          assert.deepStrictEqual([current.paidFor, current.included, current.paidThroughMs], [count, count * 500, currentTerm.periodEnd * 1000])
+          assert.deepStrictEqual([current.paidFor, current.included, current.paidThroughMs], [count, count * 3750, currentTerm.periodEnd * 1000])
         })
         return currentTerm
       }
       const nextPaid = try rollPast(original, 1)
       try env.setClock((nextPaid.periodStart + nextPaid.periodEnd) * 500)
-      const lateOrder = try approve(10, 2, 1250, 250)
+      const lateOrder = try approve(10, 2, 1250, 1875)
       const lateChange = {
         ...lateOrder, item: original.item, price: original.price, subscription: original.subscription,
         previousBuilders: 1, amount: 1250, periodEnd: nextPaid.periodEnd,
@@ -939,15 +996,15 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const terminated = try promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription: again.subscription } }))
       try Schema.decodeUnknownEffect(Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ status: Schema.Literal("canceled") })]) }))(terminated.json)
       try Effect.try(() => {
-        assert.deepStrictEqual([partlyUsed.included, partlyUsed.balance], [990, credited.balance])
-        assert.deepStrictEqual(limited, { ...partlyUsed, included: 0, heldIncluded: 990 })
+        assert.deepStrictEqual([partlyUsed.included, partlyUsed.balance], [7486, credited.balance])
+        assert.deepStrictEqual(limited, { ...partlyUsed, included: 0, heldIncluded: 7486 })
         assert.deepStrictEqual([noRenewal.phase, noRenewal.renewing, noRenewal.seats[0]?.covered], ["ending", 0, false])
         assert.deepStrictEqual(forfeited, { ...limited, heldIncluded: 0 })
       })
       try env.setClock(again.periodEnd * 1000)
       try env.advance(31_000)
       effect function startSubscription(revision: number, builders: number) {
-        const newOrder = try approve(revision, builders, builders * planPrice, builders * 500)
+        const newOrder = try approve(revision, builders, builders * planPrice, builders * 3750)
         const newSession = try stripe.createPlanCheckoutSession(newOrder)
         try promise(() => sendHttp("POST", newSession.url, {
           headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
@@ -975,7 +1032,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         const repeated = try wallet(orgCell, owner)
         try Effect.try(() => {
           assert.deepStrictEqual([verified.subscription, verified.amount, after.paidFor, after.included, after.balance],
-            [liveSub, builders * planPrice, builders, builders * 500, credited.balance])
+            [liveSub, builders * planPrice, builders, builders * 3750, credited.balance])
           assert.deepStrictEqual([active.renewing, active.phase], [renewing, renewing === 0 ? "ending" : "ready"])
           assert.deepStrictEqual(repeated, after)
         })
@@ -1017,17 +1074,19 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const heldAtSettlement = try wallet(orgCell, owner)
       try deliver("invoice.paid", initialBill.json, "evt_payment_replayed")
       const disputed = try planFrame()
+      const disputedInvoice = (try readInvoices()).find((row) => row.id === challengedFirst.invoice)
       try Effect.try(() => {
         assert.deepStrictEqual(beforeSettlement, beforeDispute)
         assert.deepStrictEqual([delivered.kind, heldAtSettlement.included, heldAtSettlement.heldIncluded, heldAtSettlement.balance],
-          ["ack", 0, 1000, beforeDispute.balance])
+          ["ack", 0, 7500, beforeDispute.balance])
         assert.deepStrictEqual([disputed.adjustment, disputed.renewing, disputed.seats.map((seat) => seat.covered)], ["dispute", 0, [false, false]])
       })
       try dispute({ dispute: early.id, status: "won" }, "charge.dispute.closed", "evt_early_dispute_won")
       const afterWin = try wallet(orgCell, owner)
       const returned = try planFrame()
+      const restoredInvoice = (try readInvoices()).find((row) => row.id === challengedFirst.invoice)
       try Effect.try(() => {
-        assert.deepStrictEqual([afterWin.included, afterWin.heldIncluded, afterWin.balance], [1000, 0, beforeDispute.balance])
+        assert.deepStrictEqual([afterWin.included, afterWin.heldIncluded, afterWin.balance], [7500, 0, beforeDispute.balance])
         assert.deepStrictEqual([returned.renewing, returned.seats.map((seat) => seat.covered)], [0, [true, true]])
       })
       const paymentIntent = challengedFirst.paymentIntent
@@ -1037,6 +1096,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const awaitingReview = try planFrame()
       try deliver("invoice.paid", initialBill.json, "evt_missed_partial")
       const recoveredReview = try planFrame()
+      const partialInvoice = (try readInvoices()).find((row) => row.id === challengedFirst.invoice)
       const reviewed = try wallet(orgCell, owner)
       try stripe.createRefund({ paymentIntent, amount: challengedFirst.amount - 100, idempotencyKey: `refund:${paymentIntent}:rest` })
       try env.registerTwinWebhooks()
@@ -1051,15 +1111,21 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try deliver("invoice.paid", initialBill.json, "evt_replayed_full")
       try deliverRefund(paymentIntent, "evt_late_charge_refunded")
       const afterDuplicates = try wallet(orgCell, owner)
+      const refundedInvoice = (try readInvoices()).find((row) => row.id === challengedFirst.invoice)
       try Effect.try(() => {
         assert.strictEqual(undeliveredRefunds.filter((delivery) => delivery.body.type === "charge.refunded").length, 2)
         assert.deepStrictEqual(awaitingReview, returned)
         assert.deepStrictEqual([recoveredReview.adjustment, recoveredReview.seats.map((seat) => seat.covered)], ["review", [true, true]])
-        assert.deepStrictEqual(reviewed, afterWin)
-        assert.deepStrictEqual(awaitingNotice, afterWin)
+        assert.deepStrictEqual(reviewed, { ...afterWin, included: afterWin.included - 150 })
+        assert.deepStrictEqual(awaitingNotice, reviewed)
         assert.deepStrictEqual([recoveredRefund.adjustment, recoveredRefund.renewing, recoveredRefund.seats.map((seat) => seat.covered)], ["reversed", 0, [false, false]])
         assert.deepStrictEqual(revoked, { ...afterWin, included: 0 })
         assert.deepStrictEqual(afterDuplicates, revoked)
+        assert.deepStrictEqual([disputedInvoice, restoredInvoice, partialInvoice, refundedInvoice].map((row) =>
+          [row?.status, row?.totalCents, row?.refundedCents, row?.creditHundredths]), [
+          ["disputed", 5000, 0, 7500], ["restored", 5000, 0, 7500],
+          ["partial", 5000, 100, 7350], ["refunded", 5000, 5000, 0],
+        ])
       })
       try finishSubscription(challengedFirst)
       const refundedFirst = try startSubscription(15, 1)
@@ -1073,18 +1139,18 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       })
       try finishSubscription(refundedFirst)
       const partialFirst = try startSubscription(16, 1)
-      try subscriptionRefund(100, "evt_early_partial", partialFirst.paymentIntent)
+      try externalRefund(100, "evt_early_partial", partialFirst.paymentIntent)
       try env.advance(31_000)
       const reviewFirst = try planFrame()
       const afterPartial = try wallet(orgCell, owner)
       try Effect.try(() => {
         assert.deepStrictEqual([reviewFirst.adjustment, reviewFirst.renewing, reviewFirst.seats[0]?.covered], ["review", 1, true])
-        assert.deepStrictEqual([afterPartial.included, afterPartial.heldIncluded, afterPartial.balance], [500, 0, beforeDispute.balance])
+        assert.deepStrictEqual([afterPartial.included, afterPartial.heldIncluded, afterPartial.balance], [3600, 0, beforeDispute.balance])
       })
       try env.setClock((partialFirst.periodStart + partialFirst.periodEnd) * 500)
       try reading(replacement, 7, 7200)
       const beforeAddition = try wallet(orgCell, owner)
-      const extra = try approve(17, 2, 1250, 250)
+      const extra = try approve(17, 2, 1250, 1875)
       const charge = try stripe.applyPlanChange({
         ...extra, subscription: partialFirst.subscription, item: partialFirst.item, price: partialFirst.price,
         previousBuilders: 1, amount: 1250, periodEnd: partialFirst.periodEnd,
@@ -1097,10 +1163,50 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try dispute({ dispute: extraChallenge.id, status: "lost" }, "charge.dispute.closed", "evt_early_extra_lost")
       const afterLoss = try wallet(orgCell, owner)
       try Effect.try(() => {
-        assert.deepStrictEqual([beforeAddition.included, duringAddition.included, duringAddition.heldIncluded], [490, 490, 250])
+        assert.deepStrictEqual([beforeAddition.included, duringAddition.included, duringAddition.heldIncluded], [3586, 3586, 1875])
         assert.deepStrictEqual([affected.renewing, affected.seats.map((seat) => seat.covered)], [1, [true, false]])
-        assert.deepStrictEqual([afterLoss.included, afterLoss.heldIncluded, afterLoss.balance], [490, 0, beforeDispute.balance])
+        assert.deepStrictEqual([afterLoss.included, afterLoss.heldIncluded, afterLoss.balance], [3586, 0, beforeDispute.balance])
       })
+      effect function checkWalletAdjustments() {
+        const orgId = ids.make("OrgId")
+        const recipient = { kind: "org" as const, org: orgId }
+        const viewer = personActing("Owner", orgId, ownerPerson)
+        const live = try env.at(recipient)
+        try live.command({ kind: "outside", type: "billing.makeOrganization", id: "wallet-make", body: { hadTrial: true } })
+        const paidWallet = try stripe.createCheckoutSession({ orgId, amount: 2000 })
+        try promise(() => sendHttp("POST", paidWallet.url, {
+          headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
+        }))
+        const result = try promise(() => sendHttp("GET", `${base}/v1/checkout/sessions/${paidWallet.id}`, { headers }))
+        const { payment_intent } = try Schema.decodeUnknownEffect(Schema.Struct({ payment_intent: Schema.NonEmptyString }))(result.json)
+        const funds = effect {
+          const fresh = try env.at(recipient)
+          const frames = try (fresh.watch("billing", "" as InstanceKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%))
+          const data = try Schema.decodeUnknownEffect(Schema.Struct({
+            balance: Schema.Int, buildsPaused: Schema.Boolean, projectPaused: Schema.Boolean, spent: Schema.Int,
+          }))(frames[0]?.state)
+          const row = frames[0]?.rows?.find(Schema.is(Schema.Struct({ kind: Schema.Literal("walletRefunds"), refundableCents: Schema.Int })))
+          return [data.balance, data.spent, row?.refundableCents, data.buildsPaused, data.projectPaused]
+        }
+        try externalRefund(101, "evt_wallet_before_checkout", payment_intent)
+        try deliver("checkout.session.completed", result.json, "evt_paid_wallet_reordered")
+        const available = try funds
+        const challenge = try dispute({ payment_intent, amount: "1899" }, "charge.dispute.created", "evt_wallet_dispute")
+        const during = try funds
+        try env.crash(recipient)
+        try dispute({ dispute: challenge.id, status: "won" }, "charge.dispute.closed", "evt_wallet_dispute_won")
+        try deliver("charge.dispute.created", challenge.object, "evt_wallet_dispute_stale")
+        const restored = try funds
+        try externalRefund(1899, "evt_wallet_fully_refunded", payment_intent)
+        const reversed = try funds
+        try Effect.try(() => {
+          assert.deepStrictEqual(available, [2848, 0, 1899, false, false])
+          assert.deepStrictEqual(during, [0, 0, 0, true, true])
+          assert.deepStrictEqual(restored, available)
+          assert.deepStrictEqual(reversed, during)
+        })
+      }
+      try checkWalletAdjustments()
       const pi = try stripe.chargePaymentIntent({
         customer: cust.id,
         amount: 2500,
@@ -1125,17 +1231,23 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
 
     try promise(() => Promise.resolve(driver.reset()))
     const d1 = try promise(() => Promise.resolve(driver.dispatch("w1", { type: "makeOrganization", hadTrial: false }, "Owner")))
-    const d2 = try promise(() => Promise.resolve(driver.dispatch("w1", { type: "charge", cost: 400, meter: "Building", inProject: false }, "Owner")))
+    const d2 = try promise(() => Promise.resolve(driver.dispatch("w1", { type: "charge", cost: 250, meter: "Building", inProject: false }, "Owner")))
+    const beforeTrialExpiry = try promise(() => Promise.resolve(driver.observe("w1")))
     const d3 = try promise(() => Promise.resolve(driver.dispatch("w1", { type: "passDays", days: 30 }, "Owner")))
     const d4 = try promise(() => Promise.resolve(driver.dispatch("w1", { type: "passHours", hours: 72 }, "Owner")))
     const obs1 = try promise(() => Promise.resolve(driver.observe("w1")))
+
+    try promise(() => Promise.resolve(driver.dispatch("exhausted", { type: "makeOrganization", hadTrial: false }, "Owner")))
+    const exhaustedCharge = try promise(() => Promise.resolve(driver.dispatch("exhausted", { type: "charge", cost: 400, meter: "Building", inProject: false }, "Owner")))
+    const expiryAfterExhaustion = try promise(() => Promise.resolve(driver.dispatch("exhausted", { type: "passDays", days: 30 }, "Owner")))
+    const exhausted = try promise(() => Promise.resolve(driver.observe("exhausted")))
 
     const d5 = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "makeOrganization", hadTrial: true }, "Owner")))
     const d6 = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "replaceCard", card: 1 }, "Owner")))
     const legacyTopUp = try promise(() => Promise.resolve(driver.receive?.("w2", { type: "topUp", amount: 1000 }, "Owner")))
     const afterLegacyTopUp = try promise(() => Promise.resolve(driver.observe("w2")))
     const seats = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "changeSeats", builders: plan.builders, billers: 2 }, "Staff")))
-    const d7 = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "payPlan", paidSeats: plan.builders, amount: 7500, termEnd: 2, creditState: "Spendable" }, "Staff")))
+    const d7 = try promise(() => Promise.resolve(driver.dispatch("w2", { type: "payPlan", reversedCredit: 0, paidSeats: plan.builders, amount: 7500, termEnd: 2, creditState: "Spendable" }, "Staff")))
     const obs2 = try promise(() => Promise.resolve(driver.observe("w2")))
     const sorted = sortLowestMarginFirst([{ id: "paid", wallet: obs2 }, { id: "trial", wallet: obs1 }])
 
@@ -1145,8 +1257,9 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(pauseGraceSeconds, 600)
       assert.strictEqual(invoicesDenied.kind, "refused")
       assert.strictEqual(invoicesAllowed.kind, "done")
+      assert.deepStrictEqual(invoicesAllowed.kind === "done" && invoicesAllowed.value, { available: true, invoices: [] })
       assert.strictEqual(cardReplaced.kind === "refused" ? cardReplaced.why.kind : cardReplaced.kind, "NotAnInput")
-      assert.deepStrictEqual([legacyTopUp, afterLegacyTopUp.balance, afterLegacyTopUp.chargedCard], ["accepted", 1000, 1])
+      assert.deepStrictEqual([legacyTopUp, afterLegacyTopUp.balance, afterLegacyTopUp.chargedCard], ["accepted", 1500, 1])
       assert.strictEqual(topUpStepUp.kind, "refused")
       assert.strictEqual(topUpStepUp.kind === "refused" ? topUpStepUp.why.kind : "", "NeedsBrowser")
       assert.strictEqual(webhookOk.status, 200)
@@ -1158,12 +1271,12 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(feeQuoted.kind, "done")
       assert.strictEqual(feeAccepted.kind, "done")
       assert.strictEqual(capSet.kind, "done")
-      assert.deepStrictEqual([fractional, cent, hourCost, anotherMachine], [0, 1, 5, 6])
+      assert.deepStrictEqual([fractional, cent, hourCost, anotherMachine], [0, 1, 7, 8])
       assert.strictEqual(charged.kind, "ack")
-      assert.strictEqual((refundable as { readonly refundableCents?: number } | undefined)?.refundableCents, 1900)
+      assert.strictEqual((refundable as { readonly refundableCents?: number } | undefined)?.refundableCents, 1933)
       assert.strictEqual(staffMargin.kind, "done")
-      assert.deepStrictEqual(staffMargin.kind === "done" ? (staffMargin.value as { readonly margin: unknown }).margin : undefined, { revenue: 100, providerCost: 432 })
-      assert.strictEqual((staffMargin.kind === "done" ? (staffMargin.value as { readonly wallet: Wallet }).wallet.balance : 0), 1900)
+      assert.deepStrictEqual(staffMargin.kind === "done" ? (staffMargin.value as { readonly margin: unknown }).margin : undefined, { revenue: 67, providerCost: 308 })
+      assert.strictEqual((staffMargin.kind === "done" ? (staffMargin.value as { readonly wallet: Wallet }).wallet.balance : 0), 2900)
       assert.ok(stripeOut.cust.id.startsWith("cus_"))
       assert.ok(stripeOut.sess.id.startsWith("cs_"))
       assert.strictEqual(stripeOut.pi.status, "succeeded")
@@ -1177,8 +1290,10 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(alertLevel(4000, 5000), 80)
       assert.strictEqual(alertLevel(5000, 5000), 100)
       assert.deepStrictEqual([d1, d2, d3, d4, d5, d6, seats, d7], ["accepted", "accepted", "accepted", "accepted", "accepted", "accepted", "accepted", "accepted"])
-      assert.deepStrictEqual([obs2.paidFor, obs2.planCharged, obs2.included, obs2.balance], [3, 7500, 1500, 1000])
-      assert.strictEqual(obs1.productionUp, false)
+      assert.deepStrictEqual([obs2.paidFor, obs2.planCharged, obs2.included, obs2.balance], [3, 7500, 11250, 1500])
+      assert.deepStrictEqual([beforeTrialExpiry.trialCredit, beforeTrialExpiry.trialDays, obs1.trialCredit, obs1.productionUp], [50, 30, 0, false])
+      assert.deepStrictEqual([exhaustedCharge, expiryAfterExhaustion, exhausted.spent, exhausted.trialDays, exhausted.buildsPaused],
+        ["accepted", "refused", 500, 0, true])
       assert.strictEqual(sorted[0]?.id, "trial")
       assert.ok(orgMargin(obs2).revenue > orgMargin(obs1).revenue)
     })

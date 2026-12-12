@@ -216,3 +216,28 @@ pure val eval_witness_sometimesRefusedThenApplied = (
   "commitStep", ("pumpRow", 1), ("refuse", 0), ("pumpRow", 1), ("deliver", 0), ("takeAck", 0),
 )
 ```
+
+## Story: Budget paid compute before opening a machine
+
+> As a wallet owner, I want a bounded machine lease reserved before it opens.
+
+### A default Boat lease reserves its $0.036 hourly provider price at 1.80 credits per dollar
+
+The lease has a fixed provider TTL. Renewing requires a new reservation;
+a running machine is never extended for free. The provider's cumulative
+usage receipt, read after stopping, settles the operation. Missing receipts
+keep the reservation and are reconciled before more paid work.
+
+```quint
+pure def boatReserveUnits(seconds: int): int = if (seconds <= 0) 0 else (seconds * 36000 * 18 + 17999) / 18000
+```
+
+### Generation reservations use the current catalog price and bounded output
+
+The gateway reads `/v1/models` prices and `/api/markets` trusted-offer discounts before each paid attempt. Prices are estimates, never settlement costs. An unavailable catalog blocks paid work. A market with no published trusted discount shows no estimate. Input bytes plus framing overhead conservatively budget text input; the output limit is sent to the provider. The provider receipt still determines actual cost and any unexpected excess remains payable.
+
+```quint
+pure def generationReserveUnits(inputBytes: int, outputTokens: int, inputNano: int, outputNano: int): int =
+  if (inputBytes < 0 or outputTokens <= 0 or inputNano <= 0 or outputNano <= 0) 0
+  else ((inputBytes + 512) * inputNano + outputTokens * outputNano + 199) / 200
+```

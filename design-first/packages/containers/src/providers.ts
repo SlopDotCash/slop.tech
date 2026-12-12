@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Option } from "effect";
-import { Clock, ProviderInputs } from "@vc/kit";
+import { BoatRefused, boatUsage, Clock, ProviderInputs } from "@vc/kit";
 import type { CellRef, ContainerId, Endpoints, OrgId, ProjectId } from "@vc/kit";
 import { taskLaunch, type TaskStart } from "./box.ts";
 
@@ -41,12 +41,7 @@ export interface BoatCommandResult {
   readonly refusalReason?: string;
 }
 
-export interface BoatUsageResult {
-  readonly sandboxId: string;
-  readonly seconds: number;
-  readonly dollars: number;
-  readonly running: boolean;
-}
+export type BoatUsageResult = NonNullable<ReturnType<typeof boatUsage>>;
 
 export interface BoatSavedSnapshotInfo {
   readonly name: string;
@@ -272,10 +267,6 @@ function trimSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
-function classifyRetryable(status: number): boolean {
-  return status >= 500 || status === 429 || status === 409;
-}
-
 function parseSandbox(raw: unknown): BoatSandboxInfo {
   const obj = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   const inner = (typeof obj.sandbox === "object" && obj.sandbox !== null ? obj.sandbox : obj) as Record<string, unknown>;
@@ -304,6 +295,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
   const baseHeaders: Record<string, string> = {
     "content-type": "application/json",
     ...(apiKey !== "" ? { authorization: `Bearer ${apiKey}` } : {}),
+    ...(secrets.TWIN_NAMESPACE ? { "x-vibestack-namespace": secrets.TWIN_NAMESPACE } : {}),
   };
 
   function requestJson(
@@ -323,15 +315,12 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         const text = await response.text();
         const parsed = text.trim() === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
         if (!response.ok && !allowStatuses.includes(response.status)) {
-          throw Object.assign(new Error(`boat ${method} ${path} failed (${response.status})`), {
-            retryable: classifyRetryable(response.status),
-          });
+          throw BoatRefused.fromReply(`boat ${method} ${path} failed (${response.status})`, response.status, parsed);
         }
         return { status: response.status, data: parsed };
       },
       catch: (error) => {
-        const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-        return { retryable };
+        return error instanceof BoatRefused ? error : { retryable: true };
       },
     });
   }
@@ -352,7 +341,10 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
           network,
         },
         input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
-      ).pipe(Effect.map(({ data }) => parseSandbox(data))),
+      ).pipe(Effect.flatMap(({ data }) => {
+        const sandbox = parseSandbox(data);
+        return sandbox.id ? Effect.succeed(sandbox) : Effect.fail({ retryable: false });
+      })),
 
     forkSandbox: (input) =>
       requestJson(
@@ -451,12 +443,10 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
       if (untilIso !== undefined) params.set("until", untilIso);
       const suffix = params.toString() === "" ? "" : `?${params.toString()}`;
       return requestJson("GET", `/sandboxes/${encodeURIComponent(sandboxId)}/usage${suffix}`).pipe(
-        Effect.map(({ data }) => ({
-          sandboxId: str(data.sandboxId, sandboxId),
-          seconds: typeof data.seconds === "number" ? data.seconds : 0,
-          dollars: typeof data.dollars === "number" ? data.dollars : 0,
-          running: data.running === true,
-        })),
+        Effect.flatMap(({ data }) => {
+          const usage = boatUsage(sandboxId, data);
+          return usage ? Effect.succeed(usage) : Effect.fail({ retryable: true });
+        }),
       );
     },
 

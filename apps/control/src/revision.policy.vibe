@@ -456,7 +456,8 @@ export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1
           const store = try CellStore
           if (!advancePolicy(store, "checks", cause.seq) || !msg.paused) return []
           const running = store.rows<{ readonly key: InstanceKey }>(`SELECT key FROM machine WHERE area = 'checks'
-            AND json_extract(state, '$.result') = 'Running' AND json_extract(state, '$.trigger') <> 'NotArrived'`)
+            AND json_extract(state, '$.result') = 'Running' AND json_extract(state, '$.trigger') <> 'NotArrived'
+            AND json_extract(state, '$.external') IS NOT 1`)
           const plan = rule.event({}, cause, key, target)
           const paused = Effect.isEffect(plan) ? try plan : plan
           const events = "event" in paused ? [paused] : paused
