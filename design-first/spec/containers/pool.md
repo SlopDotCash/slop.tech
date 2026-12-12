@@ -263,7 +263,7 @@ pure val acceptSwarmStartPool: W::Wire = {
 }
 pure val acceptSwarmReleasePool: W::Wire = {
   name: "swarmReleasePool", side: W::Accept, from: "swarm",
-  after: Set("merge", "stopTask", "failChecks", "conflict"), to: "containers__pool", does: "letGo", as: "",
+  after: Set("merge", "stopTask", "failChecks", "conflict", "abandon"), to: "containers__pool", does: "letGo", as: "",
   onRefused: W::Drop, machine: reflected
 }
 pure val emitContainersLoseSwarm: W::Wire = {

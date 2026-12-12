@@ -50,7 +50,7 @@ build of a deleted project.
 import prices.* from "../billing/prices"
 import sizes.* from "../models/sizes"
 
-type Sender = Person | Projects | Billing | Planner | Swarm | Checks | Hosting | Names
+type Sender = Person | Projects | Identity | Billing | Planner | Swarm | Checks | Hosting | Names
 type Kind = Create | Update
 type Stage = NotStarted | Planning | Building | Checking | PreviewReady | Failed | Stopped | Refused
 type StepState = Waiting | Working | Repairing | Done
@@ -616,7 +616,10 @@ its work is merged and checked, or its preview has gone live, the build is
 finishing: its new version is already on its way to the preview, so Stop is
 no longer offered, the build says it is almost done, and it finishes as any
 build does. Deleting the project still ends a finishing build, with no calls
-used: the app goes with the project.
+used: the app goes with the project. Staff suspending the account ends its
+running build the same way, as halted, whatever it was doing, so a build
+still planning never sets its goal running
+([Identity](../identity/index.md#suspending-an-account-stops-its-work-and-nothing-new-starts-until-it-is-reinstated)).
 
 ```quint
 pure def finishing(b: Build): bool = b.merged or b.previewed
@@ -624,8 +627,9 @@ pure def finishing(b: Build): bool = b.merged or b.previewed
 pure def canStop(bs: Builds, by: Sender): bool = by == Person and running(bs.current) and not(finishing(bs.current))
 pure def stop(bs: Builds, by: Sender): Builds = { ...bs, current: { ...bs.current, stage: Stopped, why: NoReason } }
 
-pure def canWithdraw(bs: Builds, by: Sender): bool = by == Projects and running(bs.current)
-pure def withdraw(bs: Builds, by: Sender): Builds = { ...bs, current: { ...bs.current, stage: Stopped, why: NoReason } }
+pure def canWithdraw(bs: Builds, by: Sender): bool = (by == Projects or by == Identity) and running(bs.current)
+pure def withdraw(bs: Builds, by: Sender): Builds =
+  { ...bs, current: { ...bs.current, stage: Stopped, why: if (by == Identity) Halted else NoReason } }
 ```
 
 ## Story: Wire and tool bindings for builds
@@ -708,7 +712,7 @@ pure val acceptSwarmStepBuilds: W::Wire = {
 }
 pure val acceptSwarmFinishBuilds: W::Wire = {
   name: "swarmFinishBuilds", side: W::Accept, from: "swarm",
-  after: Set("recordChecks", "failChecks", "conflict", "loseTask", "setSuspended"), to: "builds",
+  after: Set("recordChecks", "failChecks", "conflict", "loseTask", "setSuspended", "abandon"), to: "builds",
   does: "finish", as: "Swarm", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChecksRulesBuilds: W::Wire = {
@@ -730,6 +734,11 @@ pure val emitBuildsTellBilling: W::Wire = {
   name: "buildsTellBilling", side: W::Emit, from: "builds",
   after: Set("giveUp", "ready", "finish", "expire"), to: "billing",
   does: "tell", as: "Builds", onRefused: W::Drop, machine: reflected
+}
+pure val acceptIdentityStopBuilds: W::Wire = {
+  name: "identityStopBuilds", side: W::Accept, from: "identity",
+  after: Set("suspend"), to: "builds",
+  does: "withdraw", as: "Identity", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopBuilds: W::Wire = {
   name: "projectsStopBuilds", side: W::Accept, from: "projects",

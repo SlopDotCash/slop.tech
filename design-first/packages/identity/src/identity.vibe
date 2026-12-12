@@ -43,6 +43,7 @@ import {
   changesTheSpace,
   emitIdentityClosedBilling,
   emitIdentityTeamClosed,
+  emitIdentityStopBuilds,
   emitIdentityStopChecks,
   emitIdentityStopContainers,
   emitIdentityStopPool,
@@ -548,6 +549,11 @@ const identityEmits = [
     emitIdentitySuspendSwarm.instance,
     (after: Org) => ({ on: after.suspended }),
     (_msg, from) => ownProjects(from, everyInstance),
+  ),
+  emit(
+    emitIdentityStopBuilds.instance,
+    () => ({}),
+    (_msg, from) => ownProjects(from, "builds" as InstanceKey),
   ),
   emit(
     emitIdentityStopChecks.instance,

@@ -171,7 +171,7 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
     try same({ version: redone.version, doc: outline(redone) }, { version: 3, doc: afterDelete })
     try done<DocumentView>(try member.tool("design_undo", base, ids.make("IdemKey")), "undo the delete again")
     const restored = try done<DocumentView>(try member.tool("design_restore", { ...base, version: 3 }, ids.make("IdemKey")), "restore the delete")
-    try same({ version: restored.version, versions: restored.versions, doc: outline(restored), redo: restored.redo }, { version: 4, versions: 5, doc: afterDelete, redo: undefined })
+    try same({ version: restored.version, versions: restored.versions, doc: outline(restored), redo: restored.redo, note: restored.undo?.note }, { version: 4, versions: 5, doc: afterDelete, redo: undefined, note: "went back to version 4 (deleted the Buy button)" })
 
     const history = try done<ReadonlyArray<HistoryEntry>>(try member.tool("design_readHistory", base, ids.make("IdemKey")), "version history")
     try same(history.map((h) => [h.version, h.why, h.shown]), [[4, "Restored", true], [3, "Deleted", false], [2, "Sent", false], [1, "Sent", false], [0, "Started", false]])
@@ -247,6 +247,18 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
     try done<DocumentView>(try act("design_comment", { element: 3, text: "Bolder" }), "a member comments")
     const seen = try done<DocumentView>(try visitor.tool("design_readDocument", base, ids.make("IdemKey")), "a visitor reads the design")
     try same({ comments: seen.comments.map((c) => c.author), undo: seen.undo, redo: seen.redo }, { comments: ["Sam"], undo: undefined, redo: undefined })
+    const otherVisitor = try done<DocumentView>(try cells.transport(visitorOf(org, "Ana")).tool("design_readDocument", base, ids.make("IdemKey")), "another visitor of the link reads the design")
+    const visitorSays = (text: string) => effect {
+      const outcome = visitor.tool("design_comment", { ...base, element: 3, text }, ids.make("IdemKey")) |> Effect.map(%, (reply) => reply.kind as string) catch (error) => error.kind
+      return outcome
+    }
+    const tooLong = try visitorSays("x".repeat(2001))
+    for (let n = 1; n <= 99; n += 1) try same(try visitorSays(`Idea ${n}`), "done")
+    const oneTooMany = try visitorSays("One too many")
+    try done<DocumentView>(try act("design_dismissComment", { comment: 3 }), "an editor dismisses a visitor's comment")
+    const roomAgain = try visitorSays("Room again")
+    const waiting = (try done<DocumentView>(try visitor.tool("design_readDocument", base, ids.make("IdemKey")), "the visitor reads their comments")).comments.filter((c) => c.state === "Open")
+    try same({ other: otherVisitor.comments, tooLong, oneTooMany, roomAgain, waiting: waiting.length, last: waiting.at(-1)?.text }, { other: [], tooLong: "NotAnInput", oneTooMany: "Rejected", roomAgain: "done", waiting: 99, last: "Room again" })
     for (let n = 1; n <= 300; n += 1) {
       try done<DocumentView>(try act("design_renameScreen", { screen: 15, name: `Pay ${n}` }), `rename ${n}`)
     }

@@ -31,7 +31,7 @@ function GiveName({ runtime }: { readonly runtime: AppRuntime }) {
   return (
     <form className="flex flex-col gap-2" onSubmit={submit}>
       <Label htmlFor="visitor-name">Your name, so the owner knows who commented</Label>
-      <Input id="visitor-name" autoFocus autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} />
+      <Input id="visitor-name" autoFocus autoComplete="name" maxLength={60} value={name} onChange={(event) => setName(event.target.value)} />
       <Button type="submit" size="sm" className="self-end" disabled={given === ""}>Continue</Button>
     </form>
   )
