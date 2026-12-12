@@ -26,13 +26,12 @@ export {
   d1Shares,
   d1StaffAudit,
   ensureStaffAuditTable,
-  listStaffAudit,
+  listStaffOpenings,
   mintStaffToken,
   productionCredentials,
   verifyStaffToken,
   type ProductionCredentialsConfig,
   type StaffTokenClaims,
-  type StoredStaffAuditRow,
 } from "./credentials.auth.vibe";
 export { d1FromBridge, isD1Like, type D1DatabaseLike, type D1Meta, type D1Result, type D1StatementLike, type SqlBridge, type SqlOp } from "./db.vibe";
 export { CacheCell, ContainerCell, OrgCell, PersonCell, PlatformCell, ProjectCell, ThreadCell, controlWorker, type AuthWorkerBundle, type AuthWorkerDeps, type AuthWorkerFactory, type CellShape, type PlatformCellShape } from "./durable.vibe";
@@ -44,14 +43,16 @@ export {
   Shares,
   StaffAudit,
   acting,
+  memoryStaffAudit,
   nobody,
   offers,
+  openSupport,
   orgOf,
   permits,
-  recordStaffSupportAccess,
   type AccessMode,
   type ShareBinding,
-  type StaffAccessRecord,
+  type StaffOpening,
+  type SupportSeen,
 } from "./edge.auth.vibe";
 export {
   GitEdge,

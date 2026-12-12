@@ -1,12 +1,12 @@
 // spec/web/index.md, "Story: Give the app a domain"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"
-import { Alert, Badge, Button, CopyButton, Input, Label, Skeleton, Switch } from "@repo/ui"
+import { Alert, Badge, Button, CopyButton, Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, Disclosure, EmptyState, Input, Label, Skeleton, Switch } from "@repo/ui"
 import type { PersonId } from "@vc/kit"
 import type { Effect } from "effect"
 import { type FormEvent, type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import type { App as HostedApp } from "../../../gen/hosting.ts"
-import { type Domain, initial as noDomain } from "../../../gen/hosting__domains.ts"
-import { type Access, buysOn, disconnectOffered, type DomainSaid, domainSaid, moveOutOffered, recordShown, renewAgainOffered, renewalOffered, useOffered as usableHere, waysOffered } from "../../../gen/web.effect.vibe"
+import type { Domain } from "../../../gen/hosting__domains.ts"
+import { type Access, buysOn, disconnectOffered, type DomainSaid, domainSaid, domainStart, moveOutOffered, recordShown, renewAgainOffered, renewalOffered, useOffered as usableHere } from "../../../gen/web.effect.vibe"
 import { buyDomain, connectDomain, disconnectDomain, type DomainOffer, domainOf, type DomainView, type KeptDomain, moveOut, renewAgain, searchDomains, setRenewal, putOnApp } from "../../domain.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
@@ -49,13 +49,20 @@ function Section({ title, children }: { readonly title: string; readonly childre
   )
 }
 
+const companies: ReadonlyArray<readonly [string, string]> = [
+  ["GoDaddy", "My Products, then DNS beside the domain, then Add New Record"],
+  ["Namecheap", "Domain List, then Manage, then Advanced DNS, then Add New Record"],
+  ["Squarespace Domains", "the domain, then DNS, then Add record"],
+  ["Cloudflare", "the domain, then DNS, then Records, then Add record"],
+]
+
 function RecordToAdd({ view }: { readonly view: DomainView }) {
   const record = view.record
   if (record === undefined) return null
-  const steps = `Add this record where you bought ${view.domain.bare || view.domain.host}, in its DNS settings:\nType: ${record.type}\nName, or Host: ${record.name}\nValue, or Points to: ${record.value}`
+  const steps = `To connect ${view.domain.bare || view.domain.host} to my app, please add this record where the domain is managed:\nType: ${record.type}\nName, or Host: ${record.name}\nValue, or Points to: ${record.value}`
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-sm">Sign in where you bought the domain, open its DNS settings and add this one record. It can take a few hours to work.</p>
+      <p className="text-sm">Sign in where the domain is managed and add this one record. It can take a few hours to work.</p>
       <dl aria-label="The record to add" className="grid grid-cols-[auto_1fr_auto] items-center gap-x-4 gap-y-2 rounded-lg bg-muted p-3 text-sm">
         {([["Type", record.type], ["Name, or Host", record.name], ["Value, or Points to", record.value]] as const).map(([term, value]) => (
           <div key={term} className="contents">
@@ -66,27 +73,35 @@ function RecordToAdd({ view }: { readonly view: DomainView }) {
         ))}
       </dl>
       <CopyButton value={steps} label="Copy the steps to send someone" showLabel variant="outline" className="self-start" />
-      {view.forward === undefined ? null : <p className="text-sm text-muted-foreground">{`To open ${view.forward.from} too, forward it to ${view.forward.to}. ${view.forward.how}`}</p>}
+      <Disclosure summary="Where do I add it?">
+        <ul className="flex flex-col gap-1 text-sm">
+          {companies.map(([company, where]) => <li key={company}><strong>{`${company}:`}</strong>{` ${where}.`}</li>)}
+          <li>Somewhere else: look for the domain's settings and a list of records.</li>
+        </ul>
+      </Disclosure>
+      {view.forward === undefined ? null : <p className="text-sm text-muted-foreground">{`For ${view.forward.from} to open the app too: ${view.forward.how}`}</p>}
     </div>
   )
 }
 
-function Owned({ place, host, renews, expires, renewalFailed, switchable, renewable, movable }: { readonly place: Place; readonly host: string; readonly renews: boolean; readonly expires: number; readonly renewalFailed: boolean; readonly switchable: boolean; readonly renewable: boolean; readonly movable: boolean }) {
+function Owned({ place, dom, switchable, renewable, movable }: { readonly place: Place; readonly dom: Domain; readonly switchable: boolean; readonly renewable: boolean; readonly movable: boolean }) {
   const [moving, setMoving] = useState<{ readonly name: string; readonly code: string } | undefined>(undefined)
-  const id = `renews-${host}`
+  const id = `renews-${dom.host}`
   return (
     <div className="flex flex-col gap-3">
-      {expires > 0 ? <p className="text-sm text-muted-foreground">{renews ? `Renews on ${dayOf(expires)}` : `Ends on ${dayOf(expires)}`}</p> : null}
-      {renewalFailed ? <Alert variant="warn">The last renewal did not go through.</Alert> : null}
-      <div className="flex flex-wrap items-center gap-3">
-        {switchable ? (
-          <span className="flex items-center gap-2">
-            <Switch id={id} checked={renews} onCheckedChange={(on) => void acted(place, setRenewal(place.org, place.project, host, on), on ? "It renews every year" : "It will not renew")} />
-            <Label htmlFor={id}>Renews every year</Label>
+      {dom.renewalFailed ? <Alert variant="warn">The last renewal did not go through. <Link to={to.place("billing")}>Update card</Link></Alert> : null}
+      {switchable ? (
+        <span className="flex items-start gap-2">
+          <Switch id={id} checked={dom.renews} onCheckedChange={(on) => void acted(place, setRenewal(place.org, place.project, dom.host, on), on ? "It renews every year" : "It will not renew")} />
+          <span className="flex flex-col">
+            <Label htmlFor={id}>{`Renew every year · ${yearly(dom.price)}`}</Label>
+            {dom.expires > 0 ? <span className="text-xs text-muted-foreground">{dom.renews ? `Next on ${dayOf(dom.expires)}, at the price it costs us. A reminder comes 30 days and 7 days before.` : `It stops working after ${dayOf(dom.expires)} unless you switch this back on.`}</span> : null}
           </span>
-        ) : null}
-        {renewable ? <Button size="sm" variant="outline" onClick={() => void acted(place, renewAgain(place.org, place.project, host), "Renewing")}>Renew again</Button> : null}
-        {movable ? <Button size="sm" variant="ghost" onClick={() => void acted(place, moveOut(place.org, place.project, host)).then(setMoving)}>Move out</Button> : null}
+        </span>
+      ) : dom.expires > 0 ? <p className="text-sm text-muted-foreground">{dom.renews ? `Renews on ${dayOf(dom.expires)}` : `Ends on ${dayOf(dom.expires)}`}</p> : null}
+      <div className="flex flex-wrap items-center gap-3">
+        {renewable ? <Button size="sm" variant="outline" onClick={() => void acted(place, renewAgain(place.org, place.project, dom.host), "Renewing")}>Renew again</Button> : null}
+        {movable ? <Button size="sm" variant="ghost" onClick={() => void acted(place, moveOut(place.org, place.project, dom.host)).then(setMoving)}>Move it to another company</Button> : null}
       </div>
       {moving === undefined ? null : (
         <Alert variant="info" className="flex flex-col gap-2">
@@ -101,30 +116,34 @@ function Owned({ place, host, renews, expires, renewalFailed, switchable, renewa
 function OwnOne({ place }: { readonly place: Place }) {
   const [host, setHost] = useState("")
   const [busy, setBusy] = useState(false)
+  const [wrong, setWrong] = useState("")
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setBusy(true)
-    await acted(place, connectDomain(place.org, place.project, host), "Connected. Add the record below.")
+    const outcome = await attempt(place.runtime, connectDomain(place.org, place.project, host))
     setBusy(false)
+    if (outcome.kind === "failed") return setWrong(outcome.error instanceof Refused ? outcome.error.reason : "Nothing changed. Try again.")
+    place.toast({ id: "domain", title: "Connected. Add the record below." })
   }
   return (
     <Section title="I already own one">
       <form onSubmit={(event) => void submit(event)} className="flex flex-wrap items-end gap-2">
         <span className="flex grow flex-col gap-1">
           <Label htmlFor="own-domain">Your domain</Label>
-          <Input id="own-domain" placeholder="myshop.com" value={host} onChange={(event) => setHost(event.target.value)} autoComplete="off" />
+          <Input id="own-domain" placeholder="myshop.com" value={host} invalid={wrong !== ""} aria-describedby={wrong === "" ? undefined : "own-domain-wrong"} onChange={(event) => { setHost(event.target.value); setWrong("") }} autoComplete="off" />
         </span>
         <Button type="submit" loading={busy} disabled={busy || host.trim() === ""}>Connect</Button>
       </form>
+      {wrong === "" ? null : <p id="own-domain-wrong" className="text-sm text-destructive">{wrong}</p>}
     </Section>
   )
 }
 
-function FindOne({ place, account, person }: { readonly place: Place; readonly account: Account | undefined; readonly person: PersonId }) {
+function FindOne({ place, account, person }: { readonly place: Place; readonly account: Account; readonly person: PersonId }) {
   const [query, setQuery] = useState("")
   const [offers, setOffers] = useState<ReadonlyArray<DomainOffer> | undefined>(undefined)
   const [busy, setBusy] = useState("")
-  const buys = account !== undefined && buysOn(account)
+  const buys = buysOn(account)
   const search = async (event: FormEvent) => {
     event.preventDefault()
     setBusy("search")
@@ -140,7 +159,7 @@ function FindOne({ place, account, person }: { readonly place: Place; readonly a
     <Section title="Find a domain">
       <form onSubmit={(event) => void search(event)} className="flex flex-wrap items-end gap-2">
         <span className="flex grow flex-col gap-1">
-          <Label htmlFor="find-domain">A name for your app</Label>
+          <Label htmlFor="find-domain">Search for a domain</Label>
           <Input id="find-domain" placeholder="myshop" value={query} onChange={(event) => setQuery(event.target.value)} autoComplete="off" />
         </span>
         <Button type="submit" variant="outline" loading={busy === "search"} disabled={busy !== "" || query.trim() === ""}>Search</Button>
@@ -151,7 +170,7 @@ function FindOne({ place, account, person }: { readonly place: Place; readonly a
             <li key={offer.name} className="flex flex-wrap items-center gap-3 py-2">
               <strong className="grow break-all">{offer.name}</strong>
               <span className="text-sm text-muted-foreground tabular-nums">{yearly(offer.price)}</span>
-              {buys ? <Button size="sm" loading={busy === offer.name} disabled={busy !== ""} onClick={() => void buy(offer)}>Buy</Button> : <Button asChild size="sm" variant="outline"><Link to={to.place("pricing")}>See plans</Link></Button>}
+              {buys ? <Button size="sm" aria-label={`Buy ${offer.name} for ${yearly(offer.price)}`} loading={busy === offer.name} disabled={busy !== ""} onClick={() => void buy(offer)}>Buy</Button> : <Button asChild size="sm" variant="outline"><Link to={to.place("pricing")}>See plans</Link></Button>}
             </li>
           ))}
         </ul>
@@ -161,58 +180,115 @@ function FindOne({ place, account, person }: { readonly place: Place; readonly a
   )
 }
 
-function Kept({ place, kept, app, person, access }: { readonly place: Place; readonly kept: KeptDomain; readonly app: string; readonly person: PersonId; readonly access: Access }) {
-  const dom: Domain = { ...noDomain, host: kept.host, bare: kept.bare, owner: person, purchase: "Registered", price: kept.price, renews: kept.renews, expires: kept.expires, renewalFailed: kept.renewalFailed }
+function Kept({ place, kept, here, app, person, access }: { readonly place: Place; readonly kept: KeptDomain; readonly here: Domain; readonly app: string; readonly person: PersonId; readonly access: Access }) {
   return (
     <li className="flex flex-col gap-2 py-3">
       <span className="flex flex-wrap items-center gap-3">
         <strong className="grow break-all">{kept.bare || kept.host}</strong>
-        {usableHere(dom, app, person, access) ? <Button size="sm" onClick={() => void acted(place, putOnApp(place.org, place.project, kept.host), "Setting up")}>Use on this app</Button> : null}
+        {usableHere(kept, app, person, access, here) ? <Button size="sm" onClick={() => void acted(place, putOnApp(place.org, place.project, kept.host), "Setting up")}>Use on this app</Button> : null}
       </span>
-      <Owned place={place} host={kept.host} renews={kept.renews} expires={kept.expires} renewalFailed={kept.renewalFailed} switchable={renewalOffered(dom, person, access)} renewable={renewAgainOffered(dom, person, access)} movable={moveOutOffered(dom, person, access)} />
+      <Owned place={place} dom={kept} switchable={renewalOffered(kept, person, access)} renewable={renewAgainOffered(kept, person, access)} movable={moveOutOffered(kept, person, access)} />
     </li>
   )
 }
 
+function StopUsing({ place, dom, onClose }: { readonly place: Place; readonly dom: Domain; readonly onClose: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const stop = async () => {
+    setBusy(true)
+    await acted(place, disconnectDomain(place.org, place.project, dom.host), "Disconnecting")
+    setBusy(false)
+    onClose()
+  }
+  return (
+    <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
+      <DialogContent>
+        <DialogTitle>Stop using this domain?</DialogTitle>
+        <DialogDescription>{`Your app stays at its slop.tech address. ${dom.purchase === "NotBought" ? `You can remove the record for ${dom.bare || dom.host} afterwards.` : `${dom.bare || dom.host} stays yours, and waits under Domain for when you want it again.`}`}</DialogDescription>
+        <div className="flex justify-end gap-2">
+          <DialogClose asChild><Button type="button" variant="ghost">Cancel</Button></DialogClose>
+          <Button variant="destructive" loading={busy} disabled={busy} onClick={() => void stop()}>Stop using it</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function Ways({ place, dom, access, hosted, account, viewer }: { readonly place: Place; readonly dom: Domain; readonly access: Access; readonly hosted: HostedApp; readonly account: Account | undefined; readonly viewer: PersonId }) {
+  if (account === undefined) return access === "Owner" && dom.standing === "NoDomain" ? <Skeleton className="h-32 rounded-xl" /> : null
+  const start = domainStart(dom, access, account, hosted)
+  switch (start) {
+    case "OffersWays":
+      return (
+        <>
+          <OwnOne place={place} />
+          <FindOne place={place} account={account} person={viewer} />
+        </>
+      )
+    case "AppFirst":
+      return (
+        <EmptyState title="Create the app first">
+          <p className="text-sm text-muted-foreground">A domain goes on an app. Create the app, then give it an address of your own.</p>
+          <Button asChild size="sm"><Link to={to.tab(place.project, "app")}>Go to App</Link></Button>
+        </EmptyState>
+      )
+    case "PlanFirst":
+      return (
+        <EmptyState title="A domain comes with the paid plans">
+          <p className="text-sm text-muted-foreground">Connect one you own, or buy one here, on any paid plan.</p>
+          <Button asChild size="sm"><Link to={to.place("pricing")}>See plans</Link></Button>
+        </EmptyState>
+      )
+    case "NothingToOffer":
+      return null
+    default: {
+      const _exhaustive: never = start
+      return _exhaustive
+    }
+  }
+}
+
 function Panel({ place, view, viewer, access, hosted, account }: { readonly place: Place; readonly view: DomainView; readonly viewer: PersonId; readonly access: Access; readonly hosted: HostedApp; readonly account: Account | undefined }) {
   const dom = view.domain
+  const [stopping, setStopping] = useState(false)
   const [word, tone] = said[domainSaid(dom, hosted)]
   const app = `${place.org}/${place.project}`
   const owner = access === "Owner"
   return (
     <div className="flex flex-col gap-4">
       <section aria-label="Where the domain stands" className="flex flex-col gap-3 rounded-xl border border-border p-4">
-        <span className="flex flex-wrap items-center gap-3">
-          <strong className="grow break-all text-lg">{dom.standing === "NoDomain" ? "No domain" : dom.host}</strong>
-          <Badge variant={tone} dot>{word}</Badge>
-        </span>
-        {dom.standing === "NeedsAttention" && view.whatToDo !== "" ? <Alert variant="warn">{view.whatToDo}</Alert> : null}
+        {dom.standing === "NoDomain" ? <p className="text-sm text-muted-foreground">No domain yet. The app answers at its slop.tech address.</p> : (
+          <>
+            <span className="flex flex-wrap items-center gap-3">
+              <strong className="grow break-all text-lg">{dom.bare || dom.host}</strong>
+              <Badge variant={tone} dot>{word}</Badge>
+            </span>
+            {dom.bare === "" ? null : <p className="-mt-2 text-sm text-muted-foreground break-all">{`The app opens at ${dom.host}.`}</p>}
+          </>
+        )}
+        {dom.standing === "NeedsAttention" && view.whatToDo !== "" ? <Alert variant="warn">{view.whatToDo}{dom.purchase !== "NotBought" && owner ? <> <Link to={to.place("billing")}>Update card</Link></> : null}</Alert> : null}
         {dom.standing === "SettingUp" && dom.purchase !== "NotBought" ? <p className="text-sm text-muted-foreground">Bought. It sets itself up, with nothing for you to add.</p> : null}
         {recordShown(dom) && owner ? <RecordToAdd view={view} /> : null}
         {dom.purchase === "Registered" || dom.purchase === "Renewing" ? (
-          <Owned place={place} host={dom.host} renews={dom.renews} expires={dom.expires} renewalFailed={dom.renewalFailed} switchable={renewalOffered(dom, viewer, access)} renewable={renewAgainOffered(dom, viewer, access)} movable={moveOutOffered(dom, viewer, access)} />
+          <Owned place={place} dom={dom} switchable={renewalOffered(dom, viewer, access)} renewable={renewAgainOffered(dom, viewer, access)} movable={moveOutOffered(dom, viewer, access)} />
         ) : null}
-        {disconnectOffered(dom, access) ? <Button size="sm" variant="ghost" className="self-start text-destructive" onClick={() => void acted(place, disconnectDomain(place.org, place.project, dom.host), "Disconnecting")}>Disconnect</Button> : null}
+        {disconnectOffered(dom, access) ? <Button size="sm" variant="ghost" className="self-start text-destructive" onClick={() => setStopping(true)}>Stop using this domain</Button> : null}
       </section>
+      {stopping ? <StopUsing place={place} dom={dom} onClose={() => setStopping(false)} /> : null}
       {view.notBought.map((each) => <Alert key={each.name} variant="warn">{`${each.name} was not bought. ${each.why}`}</Alert>)}
-      {waysOffered(dom, access) ? (
-        <>
-          <OwnOne place={place} />
-          <FindOne place={place} account={account} person={viewer} />
-        </>
-      ) : null}
       {owner && view.kept.length > 0 ? (
         <Section title="Your other domains">
           <ul className="flex flex-col divide-y divide-border">
-            {view.kept.map((kept) => <Kept key={kept.host} place={place} kept={kept} app={app} person={viewer} access={access} />)}
+            {view.kept.map((kept) => <Kept key={kept.host} place={place} kept={kept} here={dom} app={app} person={viewer} access={access} />)}
           </ul>
         </Section>
       ) : null}
+      <Ways place={place} dom={dom} access={access} hosted={hosted} account={account} viewer={viewer} />
     </div>
   )
 }
 
-export function DomainPane({ place, viewer, access, hosting, account }: { readonly place: Place; readonly viewer: PersonId; readonly access: Access; readonly hosting: { readonly app: HostedApp } | undefined; readonly account: Account | undefined }) {
+export function DomainPane({ place, viewer, access, hosting, failed, account }: { readonly place: Place; readonly viewer: PersonId; readonly access: Access; readonly hosting: { readonly app: HostedApp } | undefined; readonly failed: ReactNode; readonly account: Account | undefined }) {
   const live = useLive(place.runtime, `domain/${place.org}/${place.project}`, () => domainOf(place.org, place.project, viewer))
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 md:p-6">
@@ -222,6 +298,7 @@ export function DomainPane({ place, viewer, access, hosting, account }: { readon
           <h2 className="text-lg font-semibold tracking-tight">Domain</h2>
         </span>
         {live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="The domain" />
+          : failed !== null ? failed
           : live.kind === "waiting" || hosting === undefined ? <Skeleton className="h-40 rounded-xl" />
           : <Panel place={place} view={live.value} viewer={viewer} access={access} hosted={hosting.app} account={account} />}
       </div>

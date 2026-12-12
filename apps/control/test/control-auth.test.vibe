@@ -16,7 +16,7 @@ import {
   dispatchScheduled,
   dispatchSweep,
   ensureAuthSchema,
-  listStaffAudit,
+  listStaffOpenings,
   makeAuth,
   mintStaffToken,
   policiesFor,
@@ -451,10 +451,21 @@ it.live(`Answer a support question: HMAC runTokens enforce scope and clock expir
       body: JSON.stringify({ cell: cellName({ kind: "platform" }), text: "platform op" }),
     }))
     const orgSub = encodeURIComponent(`${cellName({ kind: "org", org })}/identity/`)
-    const staffWatch = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${orgSub}`, { authorization: `Bearer ${staffTok}` }))
+    const openAs = (why: string) => httpCall(handler, `${base}/api/v1/support/openings`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${staffTok}`, "content-type": "application/json" },
+      body: JSON.stringify({ org, seen: "Account", why }),
+    })
+    const unopenedWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${orgSub}`, { headers: { authorization: `Bearer ${staffTok}` } }))
+    const noWhy = try promise(() => openAs("   "))
+    const opened = try promise(() => openAs("Dana asked about her plan"))
+    const opening = (opened.body as { readonly opening?: string }).opening ?? ""
+    const staffWatch = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${orgSub}`, { authorization: `Bearer ${staffTok}`, "x-vibecloud-opening": opening }))
     const firstStaffEvent = try promise(() => staffWatch.next())
     try promise(() => staffWatch.close())
-    const audits = try promise(() => listStaffAudit(mem.db, org))
+    const otherOrgWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "org", org: ids.make("OrgId") })}/identity/`)}`, { headers: { authorization: `Bearer ${staffTok}`, "x-vibecloud-opening": opening } }))
+    const openings = try promise(() => listStaffOpenings(mem.db, org))
+    const recorded = try promise(() => listsStore.query({ kind: "record", orgId: org, area: "Staff", limit: 50, offset: 0 }))
 
     try promise(() => twinJson(`${endpoints.clock.replace(/\/clock$/, "/__twin/clock")}`, {
       method: "POST",
@@ -470,11 +481,10 @@ it.live(`Answer a support question: HMAC runTokens enforce scope and clock expir
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.deepStrictEqual([runOwn.status, runOrgDenied.status, runTampered.status, runExpired.status], [200, 403, 401, 401])
-      assert.deepStrictEqual([staffWriteTenantDenied.status, staffPlatformOk.status, staffWatch.status], [403, 200, 200])
+      assert.deepStrictEqual([staffWriteTenantDenied.status, staffPlatformOk.status, unopenedWatch.status, noWhy.status, opened.status, staffWatch.status, otherOrgWatch.status], [403, 200, 403, 400, 200, 200, 403])
       assert.strictEqual(firstStaffEvent?.[0], "frame")
-      assert.ok(audits.length >= 1)
-      assert.strictEqual(audits[0]?.summary, `slop.tech support opened ${org}`)
-      assert.strictEqual(audits[0]?.person_id, staffPerson)
+      assert.deepStrictEqual(openings.map((each) => [each.id, each.person, each.seen, each.why]), [[opening, staffPerson, "Account", "Dana asked about her plan"]])
+      assert.deepStrictEqual(recorded.map((row) => [row.what, row.about]), [["openedAccount", "Dana asked about her plan"]])
     })
   }
 })
@@ -657,7 +667,10 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const billingMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${payer}` } }))
     const ownerMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
     const staffMarginsAll = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins`, { headers: { authorization: `Bearer staff:${owner}` } }))
-    const staffMarginsOrg = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const unopenedMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const opened = try promise(() => httpCall(handler, `${base}/api/v1/support/openings`, { method: "POST", headers: { authorization: `Bearer staff:${owner}`, "content-type": "application/json" }, body: JSON.stringify({ org, seen: "Account", why: "Checking a margin" }) }))
+    const opening = (opened.body as { readonly opening?: string }).opening ?? ""
+    const staffMarginsOrg = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
     const marginRows = (staffMarginsAll.body as { readonly items: ReadonlyArray<{ readonly person: string; readonly revenueCents: number; readonly costCents: number; readonly marginCents: number }> }).items.map(({ person, revenueCents, costCents, marginCents }) => ({ person, revenueCents, costCents, marginCents }))
     const ownerActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
     const devActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${developer}` } }))
@@ -665,7 +678,7 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const billingProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer session:${payer}` } }))
     const ownerOrphans = try promise(() => httpCall(handler, `${base}/api/v1/lists/orphans`, { headers: { authorization: `Bearer session:${owner}` } }))
     const staffOrphans = try promise(() => httpCall(handler, `${base}/api/v1/lists/orphans`, { headers: { authorization: `Bearer staff:${owner}` } }))
-    const staffOrgProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const staffOrgProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
     const outsiderProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer session:${outsider}` } }))
     const badKind = try promise(() => httpCall(handler, `${base}/api/v1/lists/unknown?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
 
@@ -700,14 +713,14 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v3", slug: "alpha", status: "active", seq: 3, updatedAt: now + 500 }))
     const invalidation = try promise(() => sse.next())
     try promise(() => sse.close())
-    const audits = try promise(() => listStaffAudit(mem.db, org))
+    const openings = try promise(() => listStaffOpenings(mem.db, org))
 
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.strictEqual(ownerProjects.status, 200)
       const projItems = (ownerProjects.body as { readonly items: ReadonlyArray<{ readonly name: string }> }).items
       assert.strictEqual(projItems[0]?.name, "Alpha v2")
-      assert.deepStrictEqual([devMargins.status, billingMargins.status, ownerMargins.status, staffMarginsAll.status, staffMarginsOrg.status], [403, 403, 403, 200, 200])
+      assert.deepStrictEqual([devMargins.status, billingMargins.status, ownerMargins.status, staffMarginsAll.status, unopenedMargins.status, opened.status, staffMarginsOrg.status], [403, 403, 403, 200, 403, 200, 200])
       assert.deepStrictEqual(marginRows, [
         { person: loser, revenueCents: 0, costCents: 1050, marginCents: -1050 },
         { person: convert, revenueCents: 0, costCents: 300, marginCents: -300 },
@@ -729,7 +742,7 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
       assert.strictEqual(sse.status, 200)
       assert.strictEqual(invalidation?.[0], "list_invalidated")
       assert.strictEqual(invalidation?.[1]?.kind, "projects")
-      assert.ok(audits.length >= 1)
+      assert.deepStrictEqual(openings.map((each) => [each.id, each.why]), [[opening, "Checking a margin"]])
     })
   }
 })
@@ -966,10 +979,10 @@ effect function wholeStack(tag: string) {
     return (try inboxOf(email)).flatMap((message) => message.links)
   }
 
-  effect function toolAs(credential: string, name: string, input: unknown) {
+  effect function toolAs(credential: string, name: string, input: unknown, opening = "") {
     const answered = try promise(() => httpCall(handler, `${base}/api/v1/tools/${name}`, {
       method: "POST",
-      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json", ...(opening === "" ? {} : { "x-vibecloud-opening": opening }) },
       body: JSON.stringify(input),
     }))
     try stack.cells.settle()
@@ -980,10 +993,15 @@ effect function wholeStack(tag: string) {
     return try toolAs(`session:${person}`, name, input)
   }
 
-  effect function list(credential: string, kind: string, org?: OrgId, also = "") {
-    const answered = try promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}${org === undefined ? "" : `?org=${org}${also}`}`, { headers: { authorization: `Bearer ${credential}` } }))
+  effect function list(credential: string, kind: string, org?: OrgId, also = "", opening = "") {
+    const answered = try promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}${org === undefined ? "" : `?org=${org}${also}`}`, { headers: { authorization: `Bearer ${credential}`, ...(opening === "" ? {} : { "x-vibecloud-opening": opening }) } }))
     const items = (answered.body as { readonly items?: ReadonlyArray<Record<string, unknown>> } | undefined)?.items
     return { status: answered.status, items: items ?? [] }
+  }
+
+  effect function openSupport(credential: string, org: OrgId, seen: string, why: string) {
+    const answered = try promise(() => httpCall(handler, `${base}/api/v1/support/openings`, { method: "POST", headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" }, body: JSON.stringify({ org, seen, why }) }))
+    return { status: answered.status, opening: (answered.body as { readonly opening?: string } | undefined)?.opening ?? "" }
   }
 
   effect function status(name: string, person: PersonId, input: unknown) {
@@ -1057,7 +1075,7 @@ effect function wholeStack(tag: string) {
     return counted?.n ?? 0
   }
 
-  return { stack, handler, production, preview, appSeen, sharesKept, clock, endpoints, lists, mail, account, signUp, inboxOf, mailsTo, toolAs, tool, status, list, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
+  return { stack, handler, production, preview, appSeen, sharesKept, clock, endpoints, lists, mail, account, signUp, inboxOf, mailsTo, toolAs, tool, status, list, openSupport, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
 }
 
 it.live(`Work as a team: signing up makes each person's own space and starts their Free month, an owner makes a named team where no one's own space is or will be, invites people by their address, mailed to them, reserving nobody for someone outside the team, who join when they accept and take no seat, its owners and members see who is in it with their addresses and nobody else does, an address with no account yet joins once its first sign-in makes the account and nobody else can accept for it, an owner renames the team and everyone in it sees the new name, removes one, a member leaves, the last owner cannot leave while others remain, nobody acts for someone else, any owner deletes or restores the team for everyone and nobody new is invited while it is deleted, only owners read and export the record, which says who acted, shows staff reads, also behind more than the newest 50 entries when read by area, and forgets entries after 12 months or with their purged space, a suspended account changes nothing, each project it owns stops its pool, its container and its goals, and its run tokens reach no model until reinstated, when they go on again, and a team nobody uses is deleted after notice unless someone uses it (spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
@@ -1151,9 +1169,13 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     const bobsAfterRename = try env.list(`session:${bob}`, "spaces")
     const staff = ids.make("PersonId")
     const ownerRecord = try env.list(`session:${ada}`, "record", shared)
-    const staffRecord = try env.list(`staff:${staff}`, "record", shared)
+    const unopenedRecord = try env.list(`staff:${staff}`, "record", shared)
+    const sharedOpening = try env.openSupport(`staff:${staff}`, shared, "Account", "Ada asked who changed a role")
+    const staffRecord = try env.list(`staff:${staff}`, "record", shared, "", sharedOpening.opening)
     const recordAfterStaff = try env.list(`session:${ada}`, "record", shared)
-    const supportRead = try env.list(`staff:${staff}`, "record", own)
+    const ownOpening = try env.openSupport(`staff:${staff}`, own, "Account", "Ada asked about her plan")
+    const supportRead = try env.list(`staff:${staff}`, "record", own, "", ownOpening.opening)
+    const supportReadAgain = try env.list(`staff:${staff}`, "record", own, "", ownOpening.opening)
     const readAt = try env.clock.now
     for (let n = 1; n <= 60; n++) try promise(() => env.lists.project(recordRow({ orgId: own, entry: `published-${n}`, area: "Publishing", who: `person:${ada}`, what: "publish", about: "yoga", at: readAt + n })))
     const newestOfAll = try env.list(`session:${ada}`, "record", own)
@@ -1182,8 +1204,12 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     })
     const beforeSuspension = try stopsOf()
     const working = try env.gatewayAs(spaceOf(bob))
-    const teamSuspension = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: ownerOfSpace(shared) })
-    const suspended = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: bob })
+    const teamSuspension = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: ownerOfSpace(shared), reason: "it sends spam" })
+    const suspended = try env.toolAs(`staff:${staff}`, "identity_suspend", { person: bob, reason: "it sends spam" })
+    const unopenedAccount = try env.toolAs(`staff:${staff}`, "billing_readAccount", { person: bob })
+    const bobOpening = try env.openSupport(`staff:${staff}`, spaceOf(bob), "Account", "Bob asked why his account is paused")
+    const staffAccount = try env.toolAs(`staff:${staff}`, "billing_readAccount", { person: bob }, bobOpening.opening)
+    const bobPaused = try env.stateOf<{ readonly suspended: boolean; readonly pausedFor: string }>({ kind: "org", org: spaceOf(bob) }, "identity", bob)
     const whileSuspended = [
       try env.status("projects_create", bob, { org: spaceOf(bob), project: ids.make("ProjectId"), origin: "Named", name: "Blocked" }),
       try env.status("identity_invite", bob, { org: shared, email: env.mail(cy) }),
@@ -1258,13 +1284,14 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       assert.deepStrictEqual([restoredByAda, restored.phase], [200, "Active"])
       assert.deepStrictEqual([emptyName, renamed], [409, 200])
       assert.deepStrictEqual(placesOf(bobsAfterRename), [[spaceOf(bob), "Own", "", "Owner", "Active"], [shared, "Team", "Lab", "Owner", "Active"]].sort())
-      assert.deepStrictEqual([ownerRecord.status, staffRecord.status], [200, 200])
+      assert.deepStrictEqual([ownerRecord.status, unopenedRecord.status, sharedOpening.status, staffRecord.status, supportReadAgain.status], [200, 403, 200, 200, 200])
       assert.deepStrictEqual(ownerRecord.items.map((item) => `${item.area}:${item.what}:${item.who}`).sort(), [`People:acceptInvite:person:${bob}`, `People:changeRole:person:${ada}`, `People:invite:person:${ada}`, `People:invite:person:${ada}`, `Team:renameOrganization:person:${ada}`].sort())
       assert.ok(recordAfterStaff.items.some((item) => item.area === "Staff" && item.who === `staff:${staff}`))
       assert.deepStrictEqual([supportRead.status, newestOfAll.items.length, newestOfAll.items.some((item) => item.area === "Staff"), notAnArea.status], [200, 50, false, 400])
       assert.deepStrictEqual(staffReads.items.map((item) => [item.area, item.who]), [["Staff", `staff:${staff}`]])
       assert.deepStrictEqual([exported, recordAfterExport.items.length], [[200, 403], recordAfterStaff.items.length])
       assert.deepStrictEqual([teamSuspension.status, suspended.status, whileSuspended, reinstated.status, afterReinstate], [409, 200, [403, 403, 200, 200], 200, 200])
+      assert.deepStrictEqual([unopenedAccount.status, bobOpening.status, staffAccount.status, (staffAccount.body as { readonly kind?: string } | undefined)?.kind, bobPaused?.suspended, bobPaused?.pausedFor], [403, 200, 200, "done", true, "it sends spam"])
       assert.deepStrictEqual([beforeSuspension, stoppedWhileSuspended, goingAgain], [
         [[false, undefined, undefined, false], [undefined, undefined, undefined, undefined]],
         [[true, true, true, true], [true, true, true, undefined]],

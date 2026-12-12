@@ -1,8 +1,8 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"
-import { Badge, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@repo/ui"
+// spec/web/index.md, "Every signed-in page of a paused account says it is paused and why"; spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"
+import { Alert, Badge, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@repo/ui"
 import { type ReactNode, useSyncExternalStore } from "react"
 import { callsLeft, switcherOf, teamsOf } from "../../gen/web.effect.vibe"
-import { accountOf, spacesOf } from "../account.vibe"
+import { accountOf, pausedFor, spacesOf } from "../account.vibe"
 import { Icon } from "../Icon.tsx"
 import { Link } from "../Link.tsx"
 import { useLive } from "../live.ts"
@@ -79,6 +79,17 @@ function AccountMenu({ runtime, viewer }: { readonly runtime: AppRuntime; readon
   )
 }
 
+function Paused({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  const live = useLive(runtime, `paused/${viewer.id}`, () => pausedFor(viewer.id))
+  if (live.kind !== "value" || live.value === "") return null
+  return (
+    <Alert variant="destructive" className="m-3 flex flex-wrap items-center gap-x-3 gap-y-1 md:mx-4">
+      <span className="grow">{`Your account is paused: ${live.value}`}</span>
+      <Link to={to.place("help")}>Contact support</Link>
+    </Alert>
+  )
+}
+
 interface ShellProps {
   readonly runtime: AppRuntime
   readonly viewer: Viewer
@@ -107,6 +118,7 @@ export function Shell({ runtime, viewer, title, center, actions, full = false, c
           <AccountMenu runtime={runtime} viewer={viewer} />
         </div>
       </header>
+      <Paused runtime={runtime} viewer={viewer} />
       <main id="view" className={full ? "flex min-h-0 flex-1 flex-col" : "flex-1 px-4 pt-6 pb-16 md:pt-8"}>{children}</main>
     </div>
   )

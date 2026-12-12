@@ -116,7 +116,7 @@ export function makeDomainTwin(kept: DomainKept, { now, next, save, tell }: Twin
         ...forwarding(domain),
         notBought: [],
         mayMoveOut: Domains.mayMoveOut(domain, who.id),
-        kept: mine.map((d) => ({ host: d.host, bare: d.bare, price: d.price, renews: d.renews, expires: d.expires, renewalFailed: d.renewalFailed })),
+        kept: mine,
       }
     }
     if (tool === "hosting_searchDomains") return { offers: offersFor(text(input.query)), whatToDo: "" }

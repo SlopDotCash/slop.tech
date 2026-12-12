@@ -19,9 +19,9 @@ export type StaffPage =
   | { readonly kind: "builds" }
   | { readonly kind: "reports" }
   | { readonly kind: "names" }
-  | { readonly kind: "person"; readonly person: string }
-  | { readonly kind: "project"; readonly org: string; readonly project: string }
-  | { readonly kind: "record"; readonly trace: string; readonly org: string; readonly project: string }
+  | { readonly kind: "person"; readonly person: string; readonly opening: string }
+  | { readonly kind: "project"; readonly org: string; readonly project: string; readonly opening: string }
+  | { readonly kind: "record"; readonly trace: string; readonly org: string; readonly project: string; readonly opening: string }
 
 export const staffTabs = [
   ["find", "Find"],
@@ -54,6 +54,8 @@ export type Route =
   | { readonly kind: "staff"; readonly page: StaffPage }
   | { readonly kind: "notFound" }
 
+const openingParam = (opening: string) => (opening === "" ? "" : `&opening=${encodeURIComponent(opening)}`)
+
 export const to = {
   home: "/",
   signin: "/signin",
@@ -69,17 +71,18 @@ export const to = {
   shared: (org: string, project: string, link: string) => `/s/${encodeURIComponent(org)}/${encodeURIComponent(project)}/${encodeURIComponent(link)}`,
   place: (place: Place) => `/${place}`,
   staff: (tab: StaffTab) => (tab === "find" ? "/staff" : `/staff/${tab}`),
-  staffPerson: (person: string) => `/staff/person?id=${encodeURIComponent(person)}`,
-  staffProject: (org: string, project: string) => `/staff/project?org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}`,
-  staffRecord: (trace: string, org: string, project: string) => `/staff/record?trace=${encodeURIComponent(trace)}&org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}`,
+  staffPerson: (person: string, opening = "") => `/staff/person?id=${encodeURIComponent(person)}${openingParam(opening)}`,
+  staffProject: (org: string, project: string, opening = "") => `/staff/project?org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}${openingParam(opening)}`,
+  staffRecord: (trace: string, org: string, project: string, opening = "") => `/staff/record?trace=${encodeURIComponent(trace)}&org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}${openingParam(opening)}`,
 } as const
 
 const staffPageOf = (segment: string | undefined, search: string): StaffPage | undefined => {
   if (segment === undefined) return { kind: "find" }
   if (segment === "cost" || segment === "builds" || segment === "reports" || segment === "names") return { kind: segment }
-  if (segment === "person") return { kind: "person", person: param(search, "id") ?? "" }
-  if (segment === "project") return { kind: "project", org: param(search, "org") ?? "", project: param(search, "project") ?? "" }
-  if (segment === "record") return { kind: "record", trace: param(search, "trace") ?? "", org: param(search, "org") ?? "", project: param(search, "project") ?? "" }
+  const opening = param(search, "opening") ?? ""
+  if (segment === "person") return { kind: "person", person: param(search, "id") ?? "", opening }
+  if (segment === "project") return { kind: "project", org: param(search, "org") ?? "", project: param(search, "project") ?? "", opening }
+  if (segment === "record") return { kind: "record", trace: param(search, "trace") ?? "", org: param(search, "org") ?? "", project: param(search, "project") ?? "", opening }
   return undefined
 }
 

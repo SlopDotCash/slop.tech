@@ -175,8 +175,8 @@ export effect function readCall(request: Request, raw: string) {
   const call = ids.parse("Call", raw)
   if (call === undefined) return json({ error: "not a call id" }, 400)
   const url = new URL(request.url, "http://control")
-  const reason = (url.searchParams.get("reason") ?? "").trim()
-  if (!mayReadRecord("Staff", reason) || reason.length > 500) return json({ error: "name the reason for reading this record (reason, up to 500 characters)" }, 400)
+  const reason = evidence.opening === undefined ? (url.searchParams.get("reason") ?? "").trim() : undefined
+  if (reason !== undefined && (!mayReadRecord("Staff", reason) || reason.length > 500)) return json({ error: "name the reason for reading this record (reason, up to 500 characters)" }, 400)
   const lists = try Effect.serviceOption(ListsService)
   const inputs = try Effect.serviceOption(ProviderInputs)
   if (Option.isNone(lists) || Option.isNone(inputs)) return json({ error: "records are not configured" }, 503)

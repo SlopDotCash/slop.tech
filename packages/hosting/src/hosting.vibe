@@ -998,7 +998,7 @@ const hostingTools = bindTools(
             ...forwarding(domain),
             notBought,
             mayMoveOut: Domains.mayMoveOut(domain, person),
-            kept: kept.map((each) => ({ host: each.host, bare: each.bare, price: each.price, renews: each.renews, expires: each.expires, renewalFailed: each.renewalFailed })),
+            kept,
           }
         },
     },

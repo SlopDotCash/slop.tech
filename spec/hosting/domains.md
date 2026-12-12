@@ -35,7 +35,12 @@ whole name. Only a domain bought here has its whole name pointed at
 slop.tech; for one the person owns, the whole name is forwarded to the www
 name by their domain company, which is shown how beside the record. A name
 being bought that is then not bought says why, on the app it was for, until
-that domain is asked for again.
+that domain is asked for again. A domain goes on an app that exists, and
+comes with the paid plans: the panel offers connecting or buying one only
+to an owner on a paid plan whose app was created, as
+[Web](../web/index.md#only-the-projects-owner-is-offered-a-way-to-connect-or-buy-a-domain-only-on-a-paid-plan-only-once-the-app-exists-and-only-while-the-app-holds-none)
+says, and paying for one needs a paid plan in
+[Billing](../billing/index.md#a-domain-is-paid-for-on-its-own-checkout-apart-from-the-plan).
 
 ```quint
 import identity as I from "../identity"
@@ -73,7 +78,7 @@ pure val oneAtATime: str = "This app already has a domain. Disconnect it first."
 pure val stillDisconnecting: str = "This domain is still disconnecting. Try again in a minute."
 pure val needsADomain: str = "Enter a domain such as example.com."
 pure val useItHere: str = "You bought this domain here. Use it on this app from your domains instead."
-pure val forwardTheWholeName: str = "To open the app at the whole name too, forward it to the www name at your domain company."
+pure val forwardTheWholeName: str = "Where the domain is managed, look for Forwarding or Redirect, and send the name without www. to the www. address shown here."
 pure val registrarAway: str = "We could not reach the domain registrar just now. Nothing changed; try again in a minute."
 pure val searchRefused: str = "The domain registrar would not search for that. Try another name."
 pure val notMovableYet: str = "The domain registrar will not let this domain move yet. A domain can move 60 days after it was registered or last moved; nothing changed."

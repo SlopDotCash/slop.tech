@@ -1,9 +1,10 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"
 import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, OrgId, Reply, ReservedSlug, ToolError } from "@vc/kit"
-import { ProviderInputs, answeredOutside, cellName, ids, parseCellName, spaceOf, unwiredEndpoints } from "@vc/kit"
+import { ProviderInputs, Reason, answeredOutside, cellName, ids, parseCellName, spaceOf, unwiredEndpoints } from "@vc/kit"
+import { mayReadRecord } from "@vc/models"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
+import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSupport, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, permits, readByReasonOnly } from "./edge.auth.vibe"
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
@@ -336,6 +337,21 @@ effect function listReadModel(edge: Edge, matched: ReadonlyArray<string>) {
   return try handleGetList(edge.url, evidence, kind)
 }
 
+const SupportAsked = Schema.Struct({ org: Schema.String, seen: Schema.Literals(supportSeen), why: Reason })
+
+effect function openSupportRoute(edge: Edge) {
+  const evidence = try signedIn(edge)
+  if (evidence === undefined) return unauthorized()
+  if (evidence.kind !== "access") return json({ error: "only staff open the support view" }, 403)
+  const asked = Schema.decodeUnknownOption(SupportAsked)(try body(edge))
+  const org = Option.isSome(asked) ? ids.parse("OrgId", asked.value.org) : undefined
+  const why = Option.isSome(asked) ? asked.value.why.trim() : ""
+  if (Option.isNone(asked) || org === undefined || !mayReadRecord("Staff", why)) return json({ error: "name the space (org), what is opened (seen: Account, Project or Record) and why, in at most 500 characters" }, 400)
+  const opening = try sure(() => ids.make("Opening"))
+  try openSupport(evidence.person, org, asked.value.seen, why, opening)
+  return json({ opening })
+}
+
 effect function gitSmartRoute(edge: Edge, matched: ReadonlyArray<string>) {
   const evidence = try signedIn(edge)
   if (evidence === undefined) return gitUnauthorized()
@@ -365,6 +381,7 @@ export const routes: ReadonlyArray<Route> = [
   { method: "POST", under: "api", path: /^\/v1\/gateway\/chat\/completions$/, answer: (edge) => proxyCompletion(edge.request) },
   { method: "POST", under: "api", path: /^\/v1\/gateway\/helper-log$/, answer: (edge) => keepHelperLog(edge.request) },
   { method: "GET", under: "api", path: /^\/v1\/calls\/([^/]+)$/, answer: (edge, matched) => readCall(edge.request, matched[1] ?? "") },
+  { method: "POST", under: "api", path: /^\/v1\/support\/openings$/, answer: (edge) => openSupportRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/repo-token$/, answer: (edge) => gitRepoTokenRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/git\/pushed$/, answer: (edge) => gitDirectPushedRoute(edge) },
   { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },

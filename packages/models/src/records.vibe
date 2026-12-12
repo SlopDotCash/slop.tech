@@ -1,4 +1,4 @@
-// spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A deleted project's calls are forgotten"; spec/models/index.md, "Only staff read a record, and each reading is recorded"; spec/models/index.md, "Only what masking leaves alone is kept"
+// spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A deleted project's calls are forgotten"; spec/models/index.md, "Only staff read a record, and each opening of one is recorded once"; spec/models/index.md, "Only what masking leaves alone is kept"
 import type { Endpoints } from "@vc/kit"
 import type { Call } from "../gen/models.effect.vibe"
 import { Schemas } from "../gen/models.effect.vibe"

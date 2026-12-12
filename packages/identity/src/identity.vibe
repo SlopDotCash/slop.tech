@@ -12,6 +12,7 @@ import {
   lifted,
   Projector,
   ProviderInputs,
+  Reason,
   recordRow,
   type Acting,
   type CellRef,
@@ -281,12 +282,12 @@ const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders | Projector 
 ]
 
 type Team = Pick<Org,
-  "space" | "name" | "maker" | "owners" | "members" | "phase" | "suspended" | "recorded" | "recordExports"
+  "space" | "name" | "maker" | "owners" | "members" | "phase" | "suspended" | "pausedFor" | "recorded" | "recordExports"
   | "dormantDays" | "dormancyNoticed" | "noticeDays" | "closedDormant">
 
 function teamOf(o: Org): Team {
   return {
-    space: o.space, name: o.name, maker: o.maker, owners: o.owners, members: o.members, phase: o.phase, suspended: o.suspended,
+    space: o.space, name: o.name, maker: o.maker, owners: o.owners, members: o.members, phase: o.phase, suspended: o.suspended, pausedFor: o.pausedFor,
     recorded: o.recorded, recordExports: o.recordExports,
     dormantDays: o.dormantDays, dormancyNoticed: o.dormancyNoticed, noticeDays: o.noticeDays, closedDormant: o.closedDormant,
   }
@@ -338,10 +339,8 @@ schema RenameInput {
   readonly name: string
 }
 
-schema AccountInput {
-  readonly person: string
-  readonly reason?: string
-}
+const AccountFields = Schema.Struct({ person: Schema.String, reason: Schema.optionalKey(Reason) })
+type AccountInput = typeof AccountFields.Type
 
 schema AdvancedInput {
   readonly org: string
@@ -403,13 +402,14 @@ effect function spaceMade(acting: Acting, input: { readonly org: string; readonl
   return acting.principal.person as unknown as InstanceKey
 }
 
-function ofAnAccount(tool: ToolInstance, event: Event) {
+function ofAnAccount(tool: ToolInstance, eventOf: (input: AccountInput) => Event) {
   return {
     at: (input: AccountInput) => orgCell(spaceOf(input.person as PersonId), input.person),
     run: (acting: Acting, input: AccountInput, send: Send) => effect {
       const person = ids.parse("PersonId", input.person)
       if (person === undefined) throw { kind: "NotAnInput" as const, issues: "an account is named by its person id" }
       const key = person as unknown as InstanceKey
+      const event = eventOf(input)
       const by = try admitted(tool, acting, key, event)
       return (try send(key, event, by)).after
     },
@@ -465,8 +465,8 @@ const identityTools = bindTools(
     restore: OrgKeyInput,
     deleteAccount: OrgKeyInput,
     exportRecord: OrgKeyInput,
-    suspend: AccountInput,
-    reinstate: AccountInput,
+    suspend: AccountFields,
+    reinstate: AccountFields,
     openSupportView: OrgKeyInput,
   },
   {
@@ -508,8 +508,8 @@ const identityTools = bindTools(
     restore: sending(toolRestoreOrganization.instance, () => ({ type: "restore" })),
     deleteAccount: sending(toolDeleteAccount.instance, () => ({ type: "deleteAccount" })),
     exportRecord: sending(toolExportRecord.instance, () => ({ type: "exportRecord" })),
-    suspend: ofAnAccount(toolSuspend.instance, { type: "suspend" }),
-    reinstate: ofAnAccount(toolReinstate.instance, { type: "reinstate" }),
+    suspend: ofAnAccount(toolSuspend.instance, (input) => ({ type: "suspend", pausedFor: (input.reason ?? "").trim() })),
+    reinstate: ofAnAccount(toolReinstate.instance, () => ({ type: "reinstate" })),
     openSupportView: sending(toolOpenSupportView.instance, () => ({ type: "openSupportView" })),
   },
 )

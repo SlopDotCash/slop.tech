@@ -1,9 +1,9 @@
 // spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/builds/index.md, "Story: Wire and tool bindings for builds"
 import { CellStore, Clock, Peers, Progress, Projector, accept, ask, attemptOf, bindTools, defineArea, emit, functionTool, gatewayBase, host, ids, replyOf, shownBy } from "@vc/kit"
-import type { Acting, CellRef, FailureRow, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
+import type { Acting, BuildRow, CellRef, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Builds from "../gen/builds.effect.vibe"
-import type { Build, Builds as State, Event, Mark, Rule, Sender } from "../gen/builds.effect.vibe"
+import type { Build, Builds as State, Event, Mark, Rule, Sender, Stage } from "../gen/builds.effect.vibe"
 import { modelOf } from "../gen/models__sizes.effect.vibe"
 import { senderOf } from "./sender.auth.vibe"
 
@@ -228,7 +228,9 @@ function cutOff(state: State, at: number): ReadonlyArray<Event> {
   return planning && build.count === 0 ? [...record, { type: "giveUp", number: build.number }] : record
 }
 
-const failingEvents: ReadonlyArray<Event["type"]> = ["giveUp", "finish", "expire"]
+const endedStages: ReadonlyArray<Stage> = ["PreviewReady", "Failed", "Stopped", "Refused"]
+
+const endingEvents: ReadonlyArray<Event["type"]> = ["decide", "giveUp", "ready", "finish", "expire", "stop", "withdraw"]
 
 const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Clock | Progress | Projector>> = [
   {
@@ -276,14 +278,14 @@ const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Cl
     },
   },
   {
-    name: "builds_failed",
-    when: (proof, event) => failingEvents.includes(event.type) && proof.state.current.stage === "Failed",
+    name: "builds_ended",
+    when: (proof, event) => endingEvents.includes(event.type) && proof.state.current.number > 0 && endedStages.includes(proof.state.current.stage),
     perform: (_key, proof, _idem, cell) => effect {
       const at = projectOf(cell)
       const build = proof.state.current
       if (at === undefined) return []
       const trace = goalOf(build.number)
-      const row: FailureRow = { kind: "failures", op: "add", entry: `${at.org}/${at.project}/${trace}`, orgId: at.org, projectId: at.project, trace, why: build.why, who: build.who, at: try (try Clock).now }
+      const row: BuildRow = { kind: "builds", op: "add", entry: `${at.org}/${at.project}/${trace}`, orgId: at.org, projectId: at.project, trace, outcome: build.stage, why: build.why, who: build.who, at: try (try Clock).now }
       try (try Projector).project(row)
       return []
     },

@@ -57,7 +57,7 @@ async function showCall(baseUrl: string, token: string | undefined, call: string
 
 export const callsCommand = defineCommand({
   name: "calls",
-  summary: "Staff: list recorded model calls, or show one call's masked request and response; each reading is recorded with its reason",
+  summary: "Staff: list recorded model calls, or show one call's masked request and response; each opening is recorded once with its reason",
   usage: "pnpm cli calls <list --reason <why> [--org <org>] [--project <project>] [--trace <trace>]|show <call> --reason <why> [--org <org> --project <project>]> [--url <url>] [--token <token>] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },

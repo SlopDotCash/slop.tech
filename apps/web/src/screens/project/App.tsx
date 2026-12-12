@@ -1,14 +1,15 @@
-// spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"
-import { Alert, Button, CodeBlock, Dialog, DialogClose, DialogContent, DialogTitle, Disclosure, EmptyState, Input, Label, Skeleton } from "@repo/ui"
+// spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "Story: Give the app a domain"
+import { Alert, Badge, Button, CodeBlock, Dialog, DialogClose, DialogContent, DialogTitle, Disclosure, EmptyState, Input, Label, Skeleton } from "@repo/ui"
 import type { Effect } from "effect"
 import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { costOf, type Work } from "../../../gen/billing__prices.ts"
 import { type Build, type Builds, canStop, type Rule, running } from "../../../gen/builds.ts"
 import { behind, canPublish, canRepublish } from "../../../gen/hosting.ts"
-import { bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
+import { bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, type DomainSaid, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
 import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
+import { domainNow } from "../../domain.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
@@ -258,6 +259,33 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
   )
 }
 
+const domainWords: Readonly<Record<DomainSaid, readonly [string, "neutral" | "info" | "success" | "warning" | "danger"]>> = {
+  NoDomainYet: ["No domain yet", "neutral"],
+  SaysSettingUp: ["Setting up", "info"],
+  SaysActive: ["Active", "success"],
+  SaysNeedsAttention: ["Needs attention", "warning"],
+  SaysDisconnecting: ["Disconnecting", "neutral"],
+  SaysPausedWhileTakenDown: ["Paused while the app is taken down", "danger"],
+}
+
+function DomainRow({ place, app }: { readonly place: Place; readonly app: AppView["hosting"]["app"] }) {
+  const live = useLive(place.runtime, `domain-row/${place.org}/${place.project}`, () => domainNow(place.org, place.project))
+  const dom = live.kind === "value" ? live.value : undefined
+  const [word, tone] = domainWords[dom === undefined ? "NoDomainYet" : domainSaid(dom, app)]
+  return (
+    <li className="flex flex-wrap items-center gap-3 p-3">
+      <span className="w-20 text-xs text-muted-foreground">Domain</span>
+      {dom === undefined || dom.standing === "NoDomain" ? <span className="grow text-sm text-muted-foreground">An address of your own, like myshop.com</span> : (
+        <span className="flex grow flex-wrap items-center gap-2">
+          <strong className="break-all">{dom.bare || dom.host}</strong>
+          <Badge variant={tone} dot>{word}</Badge>
+        </span>
+      )}
+      <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "domain")}>{dom === undefined || dom.standing === "NoDomain" ? "Add a domain" : "Manage"}</Link></Button>
+    </li>
+  )
+}
+
 function Details({ place, view, canEdit, onOpen }: { readonly place: Place; readonly view: AppView; readonly canEdit: boolean; readonly onOpen: (dialog: AppDialog) => void }) {
   const { app } = view.hosting
   return (
@@ -267,11 +295,7 @@ function Details({ place, view, canEdit, onOpen }: { readonly place: Place; read
         <strong className="grow break-all">{addressesOf(view).published}</strong>
         {canEdit ? <Button size="sm" variant="outline" aria-label="Change the app's address" onClick={() => onOpen("rename")}>Change</Button> : null}
       </li>
-      <li className="flex flex-wrap items-center gap-3 p-3">
-        <span className="w-20 text-xs text-muted-foreground">Domain</span>
-        <span className="grow text-sm text-muted-foreground">An address of your own, like myshop.com</span>
-        <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "domain")} aria-label="Open the app's domain">Domain</Link></Button>
-      </li>
+      <DomainRow place={place} app={app} />
       {view.hosting.app.previous > 0 && view.hosting.takenDown.published === "" ? (
         <li className="flex flex-wrap items-center gap-3 p-3">
           <span className="w-20 text-xs text-muted-foreground">Previous</span>

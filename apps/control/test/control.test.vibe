@@ -8,7 +8,7 @@ import { CallRecords, makeCallRecords, models } from "@vc/models"
 import { identity } from "@vc/identity"
 import { Twins, startTwins } from "@vc/twins"
 import { twinClock } from "../src/clock.vibe"
-import { MisnamedNeeds, edgeViewer, type StaffAccessRecord } from "../src/edge.auth.vibe"
+import { MisnamedNeeds, edgeViewer, memoryStaffAudit } from "../src/edge.auth.vibe"
 import { d1ListsStore } from "../src/lists.vibe"
 import { serveLocal } from "../src/local.vibe"
 import { projectedNow } from "../src/scheduled.vibe"
@@ -187,7 +187,7 @@ it.live(`Work runs only while the team may work: a box works under its owner's l
     const { handler, cells } = try served(areas)
     const start = () => ask(handler, "/api/v1/tools/containers_start", { as: `session:${owner}`, body: { org, project, container } })
     const gateway = () => ask(handler, "/api/v1/gateway/chat/completions", { as: `run:${org}:${project}:${container}`, headers: { "x-slop-call": ids.make("Call") }, body: { model: "Small", messages: [{ role: "user", content: "hi" }] } })
-    const staffDoes = (tool: string) => ask(handler, `/api/v1/tools/${tool}`, { as: `staff:${member}`, body: { person: owner } })
+    const staffDoes = (tool: string) => ask(handler, `/api/v1/tools/${tool}`, { as: `staff:${member}`, body: { person: owner, reason: "it sends spam" } })
     const codeOf = (answered: { readonly status: number; readonly body: unknown }) => [answered.status, (answered.body as { readonly error?: { readonly code?: string } }).error?.code]
     const asked = try start()
     const working = try start()
@@ -281,7 +281,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const script = (reply: unknown) => promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: [reply] } }))
     const faults = `${new URL(endpoints.r2).origin}/__control/fault`
     const lists = d1ListsStore(memoryD1().db)
-    const staffLog: Array<StaffAccessRecord> = []
+    const staffLog = memoryStaffAudit()
     const dir = scratchDir()
     const areas = [...stubAreas, models]
     const cells = try inCells(areas, { policy: policiesFor("20"), secrets, projector: projectedNow(lists), dir })
@@ -291,7 +291,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
       clock: twinClock(endpoints.clock),
       credentials: stubCredentials,
       lists,
-      staffAudit: { record: (entry) => sync(() => { staffLog.push(entry) }) },
+      staffAudit: staffLog.audit,
       providerInputs: { secrets, endpoints },
     })
     const loopback = try promise(() => startWorkerHttpServer((request) => handler(request)))
@@ -433,7 +433,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
         [logged.some((event) => event.type === "open"), logged.some((event) => event.type === "finish"), logged.filter((event) => (event.request ?? "") !== "" || (event.response ?? "") !== ""), heldWhole],
         [true, true, [], 0],
       )
-      assert.deepStrictEqual(staffLog.map((entry) => [entry.org, entry.area, entry.summary.endsWith(": explain a result")]), Array.from({ length: 12 }, () => [org, "models", true]))
+      assert.deepStrictEqual(staffLog.openings.map((entry) => [entry.org, entry.seen, entry.why]), [[org, "Record", "explain a result"]])
       assert.deepStrictEqual(unreasonedList.status, 400)
       assert.deepStrictEqual([broke.status, failed.json.data?.record?.phase, failed.json.data?.record?.attempts], [500, "Failed", 1])
       assert.deepStrictEqual(

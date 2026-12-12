@@ -205,7 +205,7 @@ The space has a name, is open (active), deleted or purged, and counts the
 entries in its record and how often an owner exported it. A team counts the
 days nobody has used it, whether its owners were told it will be deleted
 for that, the days since, and whether it was deleted for disuse. A person's
-own space may be suspended. Its name, the count of its owners and members,
+own space may be suspended, with the reason staff gave. Its name, the count of its owners and members,
 whether it is open or suspended, its record and its disuse are one for
 everyone in it. The person's account, once their first sign-in makes it,
 holds their passkeys and their Advanced switch. They are signed in
@@ -222,7 +222,7 @@ type Phase = Active | Deleted | Purged
 type Org = {
   space: Space, name: str, maker: bool, owners: int, members: int,
   watched: Role, inviteDays: int, inviteForMe: bool,
-  phase: Phase, daysDeleted: int, suspended: bool, recorded: int, recordExports: int,
+  phase: Phase, daysDeleted: int, suspended: bool, pausedFor: str, recorded: int, recordExports: int,
   dormantDays: int, dormancyNoticed: bool, noticeDays: int, closedDormant: bool,
   hasAccount: bool, devices: int, linkSent: bool, linkMinutes: int,
   passkeys: int, advanced: bool, accountDeleted: bool
@@ -231,7 +231,7 @@ type Org = {
 pure val initial: Org = {
   space: Team, name: "", maker: false, owners: 1, members: 0,
   watched: Outsider, inviteDays: 0, inviteForMe: false,
-  phase: Active, daysDeleted: 0, suspended: false, recorded: 0, recordExports: 0,
+  phase: Active, daysDeleted: 0, suspended: false, pausedFor: "", recorded: 0, recordExports: 0,
   dormantDays: 0, dormancyNoticed: false, noticeDays: 0, closedDormant: false,
   hasAccount: false, devices: 0, linkSent: false, linkMinutes: 0,
   passkeys: 0, advanced: false, accountDeleted: false
@@ -866,21 +866,29 @@ pure val eval_witness_sometimesOwnSpaceClosedWithTheAccount =
 > As staff, I want to suspend an account that abuses the service, so that
 > it stops spending and nothing new starts for it until I reinstate it.
 
-### Only staff suspend or reinstate an account
+### Only staff suspend or reinstate an account, and a suspension always says why
 
-Staff suspend the person's own space, never a team. What it runs stops: each
+Staff suspend the person's own space, never a team, and only with the reason
+the person is told, without its leading and trailing spaces and in at most
+500 characters; a reason of only spaces is no reason. What it runs stops: each
 project in that space, live or still being set up, is told to stop its
 container, its pool, its goals and its checks, and is told again to go on
-when staff reinstate the account. A deleted project is left stopped.
+when staff reinstate the account, which forgets the reason. A deleted
+project is left stopped.
 
 ```quint
-pure def canSuspend(o: Org, by: Role): bool = by == Staff and o.space == Own and not(o.suspended)
-pure def suspend(o: Org, by: Role): Org = { ...o, suspended: true, recorded: o.recorded + 1 }
+pure val pausedForValues = Set("", "it sends spam")
+
+pure def maySuspend(o: Org, by: Role): bool = by == Staff and o.space == Own and not(o.suspended)
+pure def canSuspend(o: Org, pausedFor: str, by: Role): bool = by == Staff and o.space == Own and not(o.suspended) and pausedFor != ""
+pure def suspend(o: Org, pausedFor: str, by: Role): Org = { ...o, suspended: true, pausedFor: pausedFor, recorded: o.recorded + 1 }
 
 pure def canReinstate(o: Org, by: Role): bool = by == Staff and o.space == Own and o.suspended
-pure def reinstate(o: Org, by: Role): Org = { ...o, suspended: false, recorded: o.recorded + 1 }
+pure def reinstate(o: Org, by: Role): Org = { ...o, suspended: false, pausedFor: "", recorded: o.recorded + 1 }
 
 pure def alwaysOnlyAnOwnSpaceIsSuspended(o: Org): bool = o.suspended implies o.space == Own
+
+pure def alwaysASuspensionSaysWhy(o: Org): bool = o.suspended iff o.pausedFor != ""
 ```
 
 ### Suspending an account stops its work, and nothing new starts until it is reinstated
@@ -928,7 +936,7 @@ pure def lawNothingAnEditorDoesStaysOpenWhileSuspended(permission: Permission): 
 ```quint
 pure def sometimesSuspended(o: Org): bool = o.suspended
 
-pure val eval_witness_sometimesSuspended = (("makeSpace", Own, "", Outsider), ("suspend", Staff))
+pure val eval_witness_sometimesSuspended = (("makeSpace", Own, "", Outsider), ("suspend", "it sends spam", Staff))
 ```
 
 ## Story: Answer a support question
@@ -939,11 +947,15 @@ pure val eval_witness_sometimesSuspended = (("makeSpace", Own, "", Outsider), ("
 
 ### Staff open a space only in a read-only support view, and every opening is recorded
 
-The summary shows the person's plan, calls used, projects, builds and their
-outcome. Opening it changes nothing in the space but adding one entry to
-the record, which the person reads in Settings, with who, when and why:
-"slop.tech support opened <space> read-only". Only staff open it, and not
-once the space is purged.
+The view is a person, with their plan, calls used, projects, builds and
+their outcome; one of their projects; or the records of one send or build.
+Staff name why before it opens. Opening it changes nothing in the space but
+adding one entry to the record, which the person reads in Settings, with
+who, when and why: "slop.tech support looked at your account", "looked at
+one of your projects" or "opened a record of yours", and the reason. What
+staff read while it is open adds no more entries, and they read only the
+space they opened, for 12 hours; to read another, or later, they open it
+again. Only staff open it, and not once the space is purged.
 
 ```quint
 pure def canOpenSupportView(o: Org, by: Role): bool = by == Staff and o.phase != Purged

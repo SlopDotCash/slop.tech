@@ -130,7 +130,7 @@ it.live(`Work runs only while the team may work: every area with a spec composes
       kind: "tool",
       tool: "identity_suspend",
       acting: staffActing,
-      input: { person },
+      input: { person, reason: "it sends spam" },
       idem: "comp-susp-1" as IdemKey,
     })
     const reinstated = try orgRt.command({
@@ -144,7 +144,7 @@ it.live(`Work runs only while the team may work: every area with a spec composes
 
     const staffSuspendHttp = try ask(handler, "/api/v1/tools/identity_suspend", {
       as: `staff:${owner}`,
-      body: { person },
+      body: { person, reason: "it sends spam" },
     })
     const staffNonStaffWriteHttp = try ask(handler, "/api/v1/tools/billing_startCheckout", {
       as: `staff:${owner}`,

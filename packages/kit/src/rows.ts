@@ -85,15 +85,16 @@ export const ReportRow = Schema.Struct({
 })
 export type ReportRow = typeof ReportRow.Type
 
-export const FailureRow = Schema.Struct({
-  kind: Schema.Literal("failures"),
+export const BuildRow = Schema.Struct({
+  kind: Schema.Literal("builds"),
   op: Schema.Literal("add"),
   entry: Schema.String,
   orgId: Schema.String,
   projectId: Schema.String,
   trace: Schema.String,
+  outcome: Schema.String,
   why: Schema.String,
   who: Schema.String,
   at: Schema.Number,
 })
-export type FailureRow = typeof FailureRow.Type
+export type BuildRow = typeof BuildRow.Type

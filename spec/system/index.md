@@ -167,8 +167,8 @@ pure def withOrg(o: I::Org, s: System): System =
   else if (s.stoppedSince < 0) { ...parts, stoppedSince: s.now, stops: s.stops + 1 }
   else parts
 
-pure def canSuspend(s: System): bool = I::canSuspend(s.org, I::Staff)
-pure def suspend(s: System): System = withOrg(I::suspend(s.org, I::Staff), s)
+pure def canSuspend(s: System): bool = I::canSuspend(s.org, "it sends spam", I::Staff)
+pure def suspend(s: System): System = withOrg(I::suspend(s.org, "it sends spam", I::Staff), s)
 pure def canReinstate(s: System): bool = I::canReinstate(s.org, I::Staff)
 pure def reinstate(s: System): System = withOrg(I::reinstate(s.org, I::Staff), s)
 ```

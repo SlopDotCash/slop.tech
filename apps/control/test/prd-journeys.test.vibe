@@ -12,7 +12,7 @@ import type { Conversation, Turn } from "@vc/chat"
 import type { DocumentView, Download } from "@vc/design"
 import { CallRecords, callsBucket, makeCallRecords } from "@vc/models"
 import { areas } from "../src/areas.vibe"
-import { edgeViewer, welcome, type Credentials, type StaffAccessRecord, type StaffAudit } from "../src/edge.auth.vibe"
+import { edgeViewer, memoryStaffAudit, welcome, type Credentials } from "../src/edge.auth.vibe"
 import { d1Shares, productionCredentials } from "../src/credentials.auth.vibe"
 import { memoryPermitStore } from "../src/git.vibe"
 import { Cells, firstFrame } from "../src/cells.vibe"
@@ -197,7 +197,7 @@ effect function openFullStack(tag: string, runner = false) {
   const zoneId = "zone_vibecloud"
   const dispatchNamespace = "vibecloud-apps"
   const cacheBucket = "vibecloud-cache"
-  const staffLog: Array<StaffAccessRecord> = []
+  const staffLog = memoryStaffAudit()
   const forwarded: Array<{ readonly cookie: string | null; readonly auth: string | null }> = []
   const flags = { settling: true }
   const routes = { id: "" }
@@ -225,7 +225,7 @@ effect function openFullStack(tag: string, runner = false) {
     }),
   )
 
-  const staffAudit: StaffAudit.Shape = { record: (entry) => sync(() => { staffLog.push(entry) }) }
+  const staffAudit = staffLog.audit
   let localHandler: ((req: globalThis.Request) => Promise<globalThis.Response>) | undefined = undefined
   const controlProxy = makeControlProxy(() => localHandler)
 
@@ -1201,9 +1201,11 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
 
       const support = try env.apiTool("identity_openSupportView", `staff:${staff}`, { org, key: owner })
       try expectStatus(support, 200, "j12 identity_openSupportView")
-      try check(env.staffLog.length >= 1, "staff support view must record audit entry")
+      const opened = try env.stack.fetchControl<{ readonly opening?: string }>("/api/v1/support/openings", { method: "POST", body: { org, seen: "Account", why: "Answering a ticket" }, headers: { authorization: `Bearer staff:${staff}` } })
+      try expectStatus(opened, 200, "j12 support opening")
+      try check(env.staffLog.openings.length === 1 && env.staffLog.openings[0]?.why === "Answering a ticket", "staff support opening must record one audit entry with its reason")
 
-      try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { person: owner }), 200, "j12 identity_suspend")
+      try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { person: owner, reason: "it sends spam" }), 200, "j12 identity_suspend")
 
       try expectStatus(try env.apiTool("identity_reinstate", `staff:${staff}`, { person: owner }), 200, "j12 identity_reinstate")
       try env.stack.close()

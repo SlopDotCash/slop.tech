@@ -1401,109 +1401,109 @@
       "Story: Sign in and stay signed in / The first sign-in by Google, Apple or an emailed link makes the account, and every later one signs in to it": [
         "6f4d1af8ab08",
         "2484e334bd3c",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Sign in and stay signed in / An emailed link signs in once, and only within 15 minutes of being sent": [
         "ce1fa065226f",
         "274b342d8e5b",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Sign in and stay signed in / Each device holds its own sign-in, and only the person signs a device out": [
         "e2150a61d6ae",
         "47a85eadf51d",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Sign in and stay signed in / A person can be signed in on two devices": [
         "e3b0c44298fc",
         "483d820b6bcf",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Sign in and stay signed in / A signed-in person adds a passkey, and nothing else changes": [
         "572aecb75402",
         "20d95f728cbf",
-        "0c8739cd29e8"
+        "9510c46296f7"
       ],
       "Story: Sign in and stay signed in / A signed-in person removes one of their passkeys, never the last": [
         "0aba262d466b",
         "a2b3c7847f30",
-        "0c8739cd29e8"
+        "9510c46296f7"
       ],
       "Story: Sign in and stay signed in / Advanced mode is a switch on the person's account, off until they turn it on": [
         "0cff710d0ed6",
         "08c83a4e33f9",
-        "0c8739cd29e8"
+        "9510c46296f7"
       ],
       "## Story: Work as a team": [
         "aa9b735058a0"
       ],
       "Story: Work as a team / A space counts its owners and members and watches one person": [
-        "4dfdc0224126",
-        "885bd9124cc2"
+        "6e1393e52e84",
+        "1f0d678f4277"
       ],
       "Story: Work as a team / Every person gets their own space at their first sign-in, which holds only them, and anyone signed in makes a team": [
         "24a48f7b888f",
         "a3949a70631e",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Work as a team / Each role may do what its row of the permission table says, and nothing else": [
         "2e1e47c98b30",
         "891d24fe6f23",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Work as a team / Only an owner of a team changes who is in it": [
         "9b810a2d76a0",
         "017f24b941d6",
-        "d180b5b6c270"
+        "8a9a042a80d7"
       ],
       "Story: Work as a team / An owner adds a person to a team by email, and they join when they accept": [
         "ba9db7b60dad",
         "92d8c263134c",
-        "f0431e2a0c31"
+        "0277d5823776"
       ],
       "Story: Work as a team / An invited person is not in the team until they accept": [
         "dca39a26fe3b",
         "d6a4f6481373",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Work as a team / An owner cancels an invite that has not been accepted": [
         "83d912247b2d",
         "65a075be7c3b",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Work as a team / An invite not accepted within 7 days expires": [
         "c2b1f1eb2db2",
         "2b480c770993",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Work as a team / An owner names another owner, or makes an owner a member": [
         "2b41042e5adf",
         "ca5d871347cc",
-        "ef308196e0c0"
+        "ed6030ab800a"
       ],
       "Story: Work as a team / A team that still has other members always has an owner: its last owner cannot leave, step down or delete their account": [
         "433a77bf3d6f",
         "37abf2e035ee",
-        "914a4a44cd24"
+        "a2fff74296e8"
       ],
       "Story: Work as a team / A team is named by its maker, and only an owner renames it": [
         "5797a3dbfee8",
         "6905260271b2",
-        "723dbd44aad2"
+        "7fda2620d3bb"
       ],
       "Story: Work as a team / Every change to who is in a team, and every staff action, is recorded once, and only an owner reads the record": [
         "6c408e938a2a",
         "d440248925a2",
-        "d180b5b6c270"
+        "8a9a042a80d7"
       ],
       "Story: Work as a team / Only an owner exports the record, and exporting changes nothing else": [
         "8a6565c01cf2",
         "730acf5cef8b",
-        "d180b5b6c270"
+        "8a9a042a80d7"
       ],
       "Story: Work as a team / A team can have several owners and members": [
         "e3b0c44298fc",
         "c8ab09a39d80",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "## Story: Leave or remove someone from a team": [
         "c247246412b4"
@@ -1511,17 +1511,17 @@
       "Story: Leave or remove someone from a team / An owner removes someone from a team, and anyone but its last owner may leave": [
         "80de511863d1",
         "1661d66facb4",
-        "914a4a44cd24"
+        "a2fff74296e8"
       ],
       "Story: Leave or remove someone from a team / Removing someone from a team, or deleting the team, ends the access that came through it and nothing else": [
         "b876f1cd7cf1",
         "9db7b49f9d4d",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Leave or remove someone from a team / Someone can be removed from a team": [
         "e3b0c44298fc",
         "a3f58135ab4a",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "## Story: Delete a team": [
         "223f49059236"
@@ -1529,27 +1529,27 @@
       "Story: Delete a team / Only an owner deletes or restores a team": [
         "190700174754",
         "edb2548f61f9",
-        "dc3465881712"
+        "0e6adbc022cb"
       ],
       "Story: Delete a team / Deleting or restoring a team does so for everyone in it at once": [
         "fee59015a323",
         "542a6931af1d",
-        "a81f77f4fc58"
+        "46a3b407e192"
       ],
       "Story: Delete a team / A deleted space is kept 30 days, then purged for good": [
         "cd70d4a2b4b0",
         "a9a117ca9d34",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Delete a team / A team can be purged after 30 days": [
         "e3b0c44298fc",
         "445a7ae5c61e",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Delete a team / A team nobody uses is deleted only after 365 days and 30 days of notice, then purged": [
         "fe4f5c9c1f1a",
         "62d97a6431cc",
-        "a81f77f4fc58"
+        "46a3b407e192"
       ],
       "## Story: Delete my account": [
         "de59d5aa9263"
@@ -1557,63 +1557,63 @@
       "Story: Delete my account / Deleting my account leaves every team, closes my own space with its projects, cancels my plan and signs me out everywhere": [
         "edee32bc4675",
         "627f45890b50",
-        "ebf1cad96d3a"
+        "5783022d4c39"
       ],
       "Story: Delete my account / Deleting my account is refused while I am the last owner of a team that has other members": [
         "fef1672fa2ad",
         "054d6d4c641a",
-        "914a4a44cd24"
+        "a2fff74296e8"
       ],
       "Story: Delete my account / Deleting an account is recorded in each team it left": [
         "e3b0c44298fc",
         "c66ef12efb3d",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Delete my account / A member can delete their account": [
         "e3b0c44298fc",
         "b47b4a3aa1fe",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Delete my account / A person alone in their team, and every person in their own space, can delete their account": [
         "e3b0c44298fc",
         "5afab7f9ba6c",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "## Story: Suspend an account": [
         "b9e45d0ea907"
       ],
-      "Story: Suspend an account / Only staff suspend or reinstate an account": [
-        "6248d44afae5",
-        "71103141185e",
-        "6484cdf9a36c"
+      "Story: Suspend an account / Only staff suspend or reinstate an account, and a suspension always says why": [
+        "29ca858816e5",
+        "cb09cdcfb35a",
+        "9e82b9a080ad"
       ],
       "Story: Suspend an account / Suspending an account stops its work, and nothing new starts until it is reinstated": [
         "0682dc3b8831",
         "dab09cdc5b43",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Suspend an account / While suspended, a person only signs in, reads, downloads and pays": [
         "e66e76fb1da1",
         "6bb70d98c2c3",
-        "d180b5b6c270"
+        "8a9a042a80d7"
       ],
       "Story: Suspend an account / An account can be suspended": [
         "e3b0c44298fc",
-        "30440b1392f5",
-        "6484cdf9a36c"
+        "e4e0a58eab5d",
+        "9e82b9a080ad"
       ],
       "## Story: Answer a support question": [
         "82cbcbc9d62a"
       ],
       "Story: Answer a support question / Staff open a space only in a read-only support view, and every opening is recorded": [
-        "dce3b85ad2a7",
+        "37c77d944bca",
         "7c8815fc6c12",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Answer a support question / Staff can open the support view": [
         "e3b0c44298fc",
         "e3d8f1e4ab78",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "## Story: Wire and tool bindings for identity": [
         "2f7224e87936"
@@ -1632,59 +1632,59 @@
         "3822cdf27c3d"
       ],
       "Story: Use a domain I own / Each domain is held by at most one app: which app, where it stands, and what needs doing when it needs attention": [
-        "f860bbfedc9d",
-        "ae0123a0736e",
-        "6484cdf9a36c"
+        "29d61a2d9554",
+        "e88589b2e111",
+        "9e82b9a080ad"
       ],
       "Story: Use a domain I own / Only a sender whose role may manage domains connects or disconnects one, as the permission table says": [
         "e3b0c44298fc",
         "5f98c20ec4d9",
-        "4be06ca57940"
+        "ab1151944202"
       ],
       "Story: Use a domain I own / Connecting a domain no app holds shows its one record and waits until the record is seen": [
         "d9c69583e540",
         "e1a29e040f21",
-        "9124bf85ec0e"
+        "d24d5ea66936"
       ],
       "Story: Use a domain I own / Only the app that holds a domain lets it go, a purchase that ends unpaid or unregistered gives up the app it was for, and nothing else changes which app holds it": [
         "e3b0c44298fc",
         "0f32e7f18b30",
-        "9124bf85ec0e"
+        "d24d5ea66936"
       ],
       "Story: Use a domain I own / A domain becomes Active only once the Platform has seen its record": [
         "289d92d1e6ac",
         "d35b68db68c5",
-        "9124bf85ec0e"
+        "d24d5ea66936"
       ],
       "Story: Use a domain I own / The Platform looks again at every connected domain: every minute for an hour after it is connected or a problem is found, then every hour; every hour while it is Active; and every minute while it is disconnecting, until it is let go": [
         "6d3363cb7140",
         "ef8f47493f3e",
-        "938fd110323f"
+        "d0cff4caef54"
       ],
       "Story: Use a domain I own / A domain whose record goes missing or wrong, or that the provider refuses, needs attention, and says what to do": [
         "7723c38b9b12",
         "da684b24c977",
-        "0cc542b9b988"
+        "0d2b811adbf7"
       ],
       "Story: Use a domain I own / Disconnecting a domain stops the app answering on it; once the Platform has let it go, a connected domain is gone and a bought one is kept for its buyer": [
         "2a2041b67bd8",
         "7a32405d6075",
-        "938fd110323f"
+        "d0cff4caef54"
       ],
       "Story: Use a domain I own / The published app answers on a domain only while it is Active, and a bought domain's whole name forwards there": [
         "3b6ef7879bb0",
         "4c0453c2c7f0",
-        "c669f319ca73"
+        "0d6f9294407c"
       ],
       "Story: Use a domain I own / A domain has a name exactly while it is connected or bought, an app exactly while it is connected, and a problem exactly while it needs attention": [
         "c662170a38b1",
         "d85e3dfa15dc",
-        "c669f319ca73"
+        "0d6f9294407c"
       ],
       "Story: Use a domain I own / A connected domain becomes Active": [
         "e3b0c44298fc",
         "abecdb4dadbe",
-        "9124bf85ec0e"
+        "d24d5ea66936"
       ],
       "## Story: Buy a domain": [
         "d83042cbed7d"
@@ -1692,37 +1692,37 @@
       "Story: Buy a domain / Buying a name no one holds is for one app and checks its price again before anything is paid": [
         "43d4dd63539e",
         "ebbac56727be",
-        "9124bf85ec0e"
+        "d24d5ea66936"
       ],
       "Story: Buy a domain / A bought domain is registered only after its payment clears, in its buyer's name": [
         "b2ed8f223524",
         "7c4d15f2048c",
-        "7e0ee486f2a6"
+        "73ece1b94c24"
       ],
       "Story: Buy a domain / A payment for a domain that then cannot be registered is refunded in full, without being asked": [
         "3d9e24052d93",
         "69886ddde401",
-        "a130ad539ac6"
+        "c394d54b481e"
       ],
       "Story: Buy a domain / A bought domain stays its buyer's: only they put it on an app, switch its renewal or move it out, and taken off an app it is kept for them": [
         "39d9cf1949e1",
         "b2b15f42fef1",
-        "c669f319ca73"
+        "0d6f9294407c"
       ],
       "Story: Buy a domain / A bought domain renews a day before it ends, at the registrar's renewal price then, unless its buyer switched renewal off; a reminder with that price goes 30 days and 7 days before": [
         "afc8f407207c",
         "16d82c4be852",
-        "c669f319ca73"
+        "0d6f9294407c"
       ],
       "Story: Buy a domain / A domain is bought, renewed and kept for its buyer": [
         "e3b0c44298fc",
         "bb813757c837",
-        "9124bf85ec0e"
+        "d24d5ea66936"
       ],
       "Story: Buy a domain / A renewal that was paid and that the registrar then refuses is refunded, and the domain waits for its buyer to renew it again": [
         "e3b0c44298fc",
         "9a7ff81e0eae",
-        "9124bf85ec0e"
+        "d24d5ea66936"
       ],
       "## Story: Wire and tool bindings for domains": [
         "2e1e273f4c40"
@@ -1748,37 +1748,37 @@
       "Story: Open the preview / An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down": [
         "984c09054e60",
         "582f2c998b93",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Open the preview / Only a sender whose role may build publishes, as the permission table says": [
         "e3b0c44298fc",
         "f9d3f1d65ed1",
-        "8397e8a9dda2"
+        "1890ab04aa25"
       ],
       "Story: Open the preview / Every version that passed its checks becomes the preview": [
         "1dc1b44094c9",
         "92d1989ccfea",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Open the preview / A version goes live at the preview address once it is uploaded, and only a version that passed its checks": [
         "dfd8948fb0fb",
         "dfeb32a6d84c",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Open the preview / The preview answers only while it has a version, its project is not deleted, and staff have not taken it down": [
         "e3b0c44298fc",
         "06e7c68403b0",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Open the preview / Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link": [
         "14cb77029036",
         "a2fd4123fc19",
-        "4e0c55d31909"
+        "13a431d664a3"
       ],
       "Story: Open the preview / A preview opens for anyone with the link": [
         "e3b0c44298fc",
         "222fadfd69dc",
-        "9038c6c89950"
+        "7d3cf56b1541"
       ],
       "## Story: Publish and go back": [
         "a170fe3e15eb"
@@ -1786,47 +1786,47 @@
       "Story: Publish and go back / Publish makes the preview the published app, in one press, by someone who may build": [
         "7b469f3118ed",
         "8f648c3a3e53",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Publish and go back / The published app answers while it is online, its project is not deleted, and neither billing nor staff took it down": [
         "e3b0c44298fc",
         "d403a13cc07f",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Publish and go back / The published app is behind whenever the preview is newer": [
         "c9a718a52a03",
         "246ab479848e",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Publish and go back / Only a version that passed its checks is ever published, the version kept to go back to is older than it, and the published app is up only with a version": [
         "e3b0c44298fc",
         "99fa5bf04e30",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Publish and go back / Go back makes the version published before live again, in one press": [
         "9f560390aca7",
         "9c30d14ecb35",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
         "e0457b546d38",
         "a09ea5f54979",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Publish and go back / Only a person who may build changes what is published": [
         "a930cd9cc766",
         "d2f0517c7158",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Publish and go back / A version is published, a newer one replaces it, and the person goes back": [
         "e3b0c44298fc",
         "dda1230f2073",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Publish and go back / A published app is stopped and keeps its version": [
         "e3b0c44298fc",
         "5dde6c1c0462",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "## Story: Keep the app up": [
         "b1f8edc12cfd"
@@ -1834,22 +1834,22 @@
       "Story: Keep the app up / Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan": [
         "66e61e59ddaf",
         "7e330eae255e",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Keep the app up / Deleting the project withdraws its preview and published app at once, and restoring it brings them back as they were": [
         "e9f1cb96d0cc",
         "55a84747b431",
-        "783e905f0821"
+        "b863f06d14bf"
       ],
       "Story: Keep the app up / Purging the project takes its preview and published app away for good": [
         "8f78a3f12ab8",
         "b717a1b0289b",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back": [
         "0f4999f4ba8b",
         "c7100fc5a5a8",
-        "1c810cea8e15"
+        "eb41c74f9251"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "1c0564668dec"
@@ -2025,9 +2025,9 @@
       "## Story: Read a call's record": [
         "9af469fbb3a4"
       ],
-      "Story: Read a call's record / Only staff read a record, and each reading is recorded": [
-        "230a4b77e6ad",
-        "32c2174cfdd4"
+      "Story: Read a call's record / Only staff read a record, and each opening of one is recorded once": [
+        "8951a924142d",
+        "029fee72b90f"
       ],
       "## Story: Tools for models": [
         "709262dcbccb"
@@ -2048,57 +2048,57 @@
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "2e54b97c2e23",
         "45a1fb2095d2",
-        "d180b5b6c270"
+        "8a9a042a80d7"
       ],
       "Story: Start a project from a prompt / A prompt typed before sign-up is kept, and the person's first project can be made from it with nothing else asked": [
         "e3b0c44298fc",
         "52332acbf987",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Start a project from a prompt / A person creates a project in their own space from a name or a prompt, and nothing else is asked": [
         "31966cc74cf3",
         "f95d219339b3",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Start a project from a prompt / The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there": [
         "ec95df532cc9",
         "f097387b99de",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Start a project from a prompt / Provisioning never waits on the member": [
         "49e8894697ed",
         "4d16e84abdd2",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Start a project from a prompt / A project still provisioning has a part yet to set up, an active or deleted one has had all four set up, and an absent one has none": [
         "6133704e23dd",
         "22d5ab994e3d",
-        "2aa11a3e1015"
+        "d21187164f30"
       ],
       "Story: Start a project from a prompt / Only the owner or an editor starts work, and only in an active project": [
         "e3b0c44298fc",
         "bda1975d2ed2",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Start a project from a prompt / A project made from a prompt keeps the prompt as its first message": [
         "39c0ab9b7aeb",
         "da0ab5ae6754",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Start a project from a prompt / The owner or an editor renames an active project, and its addresses and history stay as they were": [
         "295d158f1ce4",
         "06588d52bd27",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Start a project from a prompt / Only an active project that has been published serves its app": [
         "be25df5b68ec",
         "f11c2c248116",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Start a project from a prompt / A project created from a name or a prompt alone can be at work": [
         "e3b0c44298fc",
         "b606b3206f37",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "## Story: Keep my work mine": [
         "9d1676106eaa"
@@ -2106,42 +2106,42 @@
       "Story: Keep my work mine / The owner or an editor duplicates an active project, which leaves the original as it was": [
         "67de97ca4b22",
         "ba48e5a7225a",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Keep my work mine / Only the owner deletes an active project, which stops everything it runs and takes its app offline at once": [
         "06a1decc3c5f",
         "e598fb0b8317",
-        "2aa11a3e1015"
+        "d21187164f30"
       ],
       "Story: Keep my work mine / Deleting the owner's account deletes each of their projects at once, and each is kept 30 days as any deleted project is": [
         "cdc1ebe599b0",
         "fc05a52c6576",
-        "482e92d7502b"
+        "9b96f69942c8"
       ],
       "Story: Keep my work mine / A deleted project is kept whole for 30 days, unchanged until the purge": [
         "e9c41e2888b2",
         "3ab6835c10c7",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Keep my work mine / Only the owner restores a deleted project within 30 days, and it comes back whole": [
         "2e60ece51c43",
         "bc0023914e0c",
-        "bedc4007aafe"
+        "dbaad93a627c"
       ],
       "Story: Keep my work mine / Only the owner's restore brings a deleted project back": [
         "e3b0c44298fc",
         "1da3da64111a",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever": [
         "040b973360a3",
         "71fb6bf2ef6e",
-        "a294e0d3b331"
+        "ee95c02ad5c4"
       ],
       "Story: Keep my work mine / A deleted project can come back with its app, and one left alone is purged": [
         "e3b0c44298fc",
         "d5bdb609c643",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "## Story: Wire and tool bindings for projects": [
         "b9f14d484ba7"
@@ -2388,77 +2388,77 @@
       "Story: Work runs only while the team may work / A box asks its team for a lease, and the team answers each ask": [
         "8104c99daa1b",
         "70ee2193370b",
-        "158037829a3a"
+        "842b05a0d3cf"
       ],
       "Story: Work runs only while the team may work / A grant only ever extends a lease, and a refusal leaves it to run out": [
         "e3b0c44298fc",
         "6bff7f262bb2",
-        "a03c21f3aac7"
+        "661a42ec9f17"
       ],
       "Story: Work runs only while the team may work / A box starts, wakes or takes a run only on a live lease": [
         "39f65b7e7bff",
         "04ba6ee779bf",
-        "4576c1497c67"
+        "ea1ba6a751b9"
       ],
       "Story: Work runs only while the team may work / A box's container hears late whether its project is stopped, and a suspension puts it to sleep at once": [
         "737b59cd26a4",
         "ff631531707b",
-        "d522ea37b8bb"
+        "b049e136ae19"
       ],
       "Story: Work runs only while the team may work / Time passes a minute at a time, never past a lease a box is still awake on": [
         "0a48019008e3",
         "77c74b653c78",
-        "a03c21f3aac7"
+        "661a42ec9f17"
       ],
       "Story: Work runs only while the team may work / The world: the team suspended or reinstated": [
         "ec7b8c772c92",
-        "e35b7433eb06",
-        "fd29fc225277"
+        "0790a0803136",
+        "45cd3b449a2f"
       ],
       "Story: Work runs only while the team may work / The network repeats any message and delivers in any order": [
         "e3b0c44298fc",
         "8183a658f844",
-        "a03c21f3aac7"
+        "661a42ec9f17"
       ],
       "Story: Work runs only while the team may work / An ask names a minute that has come": [
         "e3b0c44298fc",
         "970601a6141f",
-        "a03c21f3aac7"
+        "661a42ec9f17"
       ],
       "Story: Work runs only while the team may work / Every awake box holds a live lease": [
         "e3b0c44298fc",
         "67ce6db9643f",
-        "d41f6c2f7019"
+        "56cc158544ef"
       ],
       "Story: Work runs only while the team may work / No lease reaches more than one quantum past now": [
         "f29481dfbcfe",
         "d2766f3fa9fb",
-        "a03c21f3aac7"
+        "661a42ec9f17"
       ],
       "Story: Work runs only while the team may work / The team has stopped exactly when it may not work, since a minute that has passed": [
         "2cdf7cb047dd",
         "01a790107be9",
-        "a03c21f3aac7"
+        "661a42ec9f17"
       ],
       "Story: Work runs only while the team may work / Once the team may not work, every lease and every grant in flight ends within one quantum": [
         "e3b0c44298fc",
         "e3d2b867f1bc",
-        "a03c21f3aac7"
+        "661a42ec9f17"
       ],
       "Story: Work runs only while the team may work / A quantum after a stop, no box is awake": [
         "e3b0c44298fc",
         "9738f599d4b2",
-        "d41f6c2f7019"
+        "56cc158544ef"
       ],
       "Story: Work runs only while the team may work / Each part keeps its own rules": [
         "af7878dde148",
         "b592940c07de",
-        "7623fad3fad4"
+        "ddb11c921c38"
       ],
       "Story: Work runs only while the team may work / Sometimes: work slept at the end of its lease, work resumed after a stop, a suspension put a box that had worked to sleep at once": [
         "e3b0c44298fc",
         "3e2cf0d9a678",
-        "a03c21f3aac7"
+        "661a42ec9f17"
       ]
     },
     "spec/web/index.md": {
@@ -2471,27 +2471,27 @@
       "Story: Find and manage my projects / A card shows its project's name, when it last changed and where it is in its life": [
         "1cabe5db4462",
         "6b452671222f",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Find and manage my projects / My projects lists the live projects and Deleted the deleted ones, each most recently changed first": [
         "a9318520fe38",
         "0e6f21f033ec",
-        "2c7bb468eb74"
+        "b4d5d2b2d4df"
       ],
       "Story: Find and manage my projects / The owner may rename, duplicate or delete a live project and restore a deleted one, someone who can edit may rename or duplicate it, and someone who can view has no card menu": [
         "c198e334409a",
         "b091bd49086b",
-        "2c7bb468eb74"
+        "b4d5d2b2d4df"
       ],
       "Story: Find and manage my projects / A deleted project says how many of its 30 days are left, from 30 down to 1": [
         "e3b0c44298fc",
         "d1e7f34ce2a8",
-        "a294e0d3b331"
+        "ee95c02ad5c4"
       ],
       "Story: Find and manage my projects / New project asks only what to make, so every new project is made from a prompt": [
         "224c62c84923",
         "67ce87218c3f",
-        "38aff40632b8"
+        "67cfd60c28f1"
       ],
       "Story: Find and manage my projects / A prompt typed on Home is kept until it makes a project or the person lets it go": [
         "5c095bb28d54",
@@ -2646,27 +2646,27 @@
       "Story: Work with my teams / A team offers its owner Rename, Add and Delete, offers Leave to anyone in it but the last owner of others, and offers Join to someone invited": [
         "e3b0c44298fc",
         "55039042971e",
-        "ebf1cad96d3a"
+        "5783022d4c39"
       ],
       "Story: Work with my teams / An owner removes a member or makes them an owner, removes another owner while one stays, and cancels an invite": [
         "e3b0c44298fc",
         "e5c8e2cf73a8",
-        "d180b5b6c270"
+        "8a9a042a80d7"
       ],
       "Story: Work with my teams / The account menu offers Just me and each team the person is in, and only when they have a team": [
         "fbe433c12b34",
         "ac9a789ee521",
-        "6484cdf9a36c"
+        "9e82b9a080ad"
       ],
       "Story: Work with my teams / An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them": [
         "e3b0c44298fc",
         "8054d94b34d0",
-        "9a835b0b36a0"
+        "ce8112f9d026"
       ],
       "Story: Work with my teams / A deleted team leaves People and the account menu, and its invitation says it was deleted": [
         "1d15d840ff26",
         "e41b0e02fc98",
-        "2f9ef432288f"
+        "282bae782ea4"
       ],
       "## Story: Share a project and open what is shared": [
         "d9e9e154048a"
@@ -2674,22 +2674,22 @@
       "Story: Share a project and open what is shared / The Share dialog lets the owner choose who may open each part, invite to view either part or to edit the design, and remove anyone; someone who can edit invites and removes only viewers; someone who can view shares nothing": [
         "c0f621f19008",
         "e4e6484ddbaf",
-        "d355d4e78b3c"
+        "cbf1abb783ac"
       ],
       "Story: Share a project and open what is shared / A part shows its link to copy only while anyone with the link may open it, and the app preview's link is its address once the app has one": [
         "48532bfc34c3",
         "546b5c6406cc",
-        "8cf1badd8f2c"
+        "95860cec1eb2"
       ],
       "Story: Share a project and open what is shared / Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan": [
         "b244502fc5c6",
         "f2128fad1f73",
-        "a511e0918db4"
+        "8cbde9701f34"
       ],
       "Story: Share a project and open what is shared / The owner and anyone who can edit download a copy of the design and its stories; someone who can view does not": [
         "e3b0c44298fc",
         "0e71c2b2ed04",
-        "463573f983bc"
+        "997a1f70bd3d"
       ],
       "Story: Share a project and open what is shared / A visitor of a link gives a name before their first comment, and the page keeps it": [
         "e3b0c44298fc",
@@ -2707,12 +2707,12 @@
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",
         "c558751c148d",
-        "0560a88768ef"
+        "5725643b1aad"
       ],
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "f15d6537f730",
-        "ab1a2416bd6b"
+        "24fed13546bb"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
@@ -2732,7 +2732,7 @@
       "Story: Create the app, follow its build and publish it / A finished build is told in the project until the person dismisses it, and the project's card says whether its app is building or its preview is ready": [
         "859fe2ab1371",
         "796f0d45e90f",
-        "bcec132125df"
+        "992c679f4422"
       ],
       "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from": [
         "e3b0c44298fc",
@@ -2745,35 +2745,35 @@
       "Story: Create the app, follow its build and publish it / A preview or published app staff took down says so on App, with the reason they gave, and offers nothing that opens it and no Go back": [
         "a51aa888ac60",
         "03516e6cde77",
-        "12c1babf1f12"
+        "57b9c3cd67e8"
       ],
       "## Story: Give the app a domain": [
-        "f8a2c4464eef"
+        "163723ac8b0c"
       ],
       "Story: Give the app a domain / Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused": [
         "e3b0c44298fc",
         "425a327cd5c4",
-        "6de6fb11fc6f"
+        "94d422b4bdb2"
       ],
-      "Story: Give the app a domain / Only the project's owner is offered a way to connect or buy a domain, and only while the app holds none": [
-        "e3b0c44298fc",
-        "9ab561da6022",
-        "17ba0fda36ea"
+      "Story: Give the app a domain / Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none": [
+        "afff9661f384",
+        "893f53097bda",
+        "21b8018ba7e7"
       ],
       "Story: Give the app a domain / The one record to add is shown only for a domain the person connected themselves, until it is disconnecting": [
         "e3b0c44298fc",
         "18d54022f2b8",
-        "c669f319ca73"
+        "0d6f9294407c"
       ],
       "Story: Give the app a domain / A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan": [
         "87dedc26ec52",
         "bef5e158884f",
         "fceaf8e7bf55"
       ],
-      "Story: Give the app a domain / Disconnect, Use on this app, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person": [
+      "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
-        "dcbc3bb6cb0c",
-        "c169a97dd5c6"
+        "8170b338000c",
+        "8583efbc92b3"
       ],
       "## Story: Choose what I see": [
         "eed7ad7f9c15"
@@ -2794,26 +2794,31 @@
         "b66b37210366"
       ],
       "## Story: Look after slop.tech as staff": [
-        "ad19d3d61610"
+        "0be1af08d7ab"
       ],
-      "Story: Look after slop.tech as staff / Staff open the records of a send or a build only once they name a reason, and every reading carries it": [
-        "4e31b20ea254",
-        "c4229e298131"
+      "Story: Look after slop.tech as staff / Staff open a person, a project or the records of a send or a build only once they name a reason, and each opening is recorded once": [
+        "fc1d5fba1815",
+        "71685f679e22"
       ],
-      "Story: Look after slop.tech as staff / Cost says of each person's month whether what they used cost more than they paid, more than three fifths of it, or less": [
+      "Story: Look after slop.tech as staff / Cost says of each plan's month and each person's month whether what they used cost more than they paid, more than three fifths of it, or less": [
         "e3b0c44298fc",
         "55de1c03cacf",
         "73cbb389cc0f"
       ],
-      "Story: Look after slop.tech as staff / Suspend account is offered while the person's own space is not suspended, and Reinstate while it is": [
-        "e3b0c44298fc",
-        "13597740819c",
-        "a9b89f4ba1c1"
+      "Story: Look after slop.tech as staff / Suspend account is offered while the person's own space is not suspended, and asks why; Reinstate is offered while it is": [
+        "2aa4842c4789",
+        "b08d51436193",
+        "3978c7dbb61d"
+      ],
+      "Story: Look after slop.tech as staff / Every signed-in page of a paused account says it is paused and why": [
+        "35f141e5895e",
+        "9f593fe86a4e",
+        "3978c7dbb61d"
       ],
       "Story: Look after slop.tech as staff / Staff take down a reported link, preview or published app only with the reason its owner is told, and put back only what is down": [
         "e9637ba6a91b",
         "6380c0fb7fc1",
-        "aa5057b61a7b"
+        "ba12798053d1"
       ],
       "Story: Look after slop.tech as staff / Staff reserve a name that is not an app's and not reserved yet, and free a reserved one": [
         "4727ec688772",

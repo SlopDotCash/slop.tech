@@ -1,8 +1,8 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Keep my work mine"
 import { ids, type OrgId, type PersonId, type ProjectId, type ToolError, Transport } from "@vc/kit"
 import { type Card, Schemas, type Shelf, shelved } from "../gen/web.effect.vibe"
-import { defaultFetch } from "./shell/browser.ts"
-import { type Forbidden, type HttpOptions, setConnectionState, sseEvents, subscribeInvalidation } from "./transport.vibe"
+import { defaultFetch, readCsrfCookie } from "./shell/browser.ts"
+import { type Forbidden, type HttpOptions, setConnectionState, sseEvents, subscribeInvalidation, supportHeaders } from "./transport.vibe"
 
 export interface Unavailable {
   readonly kind: "Unavailable"
@@ -26,11 +26,14 @@ export interface Reloads {
 export service Lists {
   readonly mine: (person: PersonId, project?: ProjectId) => Stream.Stream<Listed, NotLoaded>
   readonly listed: (path: string, reloads: Reloads) => Stream.Stream<unknown, NotLoaded>
+  readonly posted: (path: string, body: unknown) => unknown!NotLoaded
 }
 
 export const mine = (person: PersonId, project?: ProjectId) => Stream.unwrap(Lists.use((lists) => succeed(lists.mine(person, project))))
 
 export const listed = (path: string, reloads: Reloads) => Stream.unwrap(Lists.use((lists) => succeed(lists.listed(path, reloads))))
+
+export const posted = (path: string, body: unknown) => Lists.use((lists) => lists.posted(path, body))
 
 export const onShelf = (cards: ReadonlyArray<ProjectCard>, shelf: Shelf): ReadonlyArray<ProjectCard> => {
   const byProject = new Map<string, ProjectCard>(cards.map((card) => [card.project, card]))
@@ -71,8 +74,9 @@ export function makeHttpLists(options: HttpOptions = {}) {
     Stream.callback<A, NotLoaded>((queue) => effect {
       const trigger = try Queue.unbounded<void>()
       const load = effect {
+        const support = try (options.supporting ?? succeed(undefined))
         const response = Effect.tryPromise({
-          try: () => fetcher(`${baseUrl}${path}`, { method: "GET", credentials: "include", headers: { accept: "application/json" } }),
+          try: () => fetcher(`${baseUrl}${path}`, { method: "GET", credentials: "include", headers: { accept: "application/json", ...supportHeaders(support) } }),
           catch: () => "network" as const,
         }) catch () => "network" as const
         if (response === "network") {
@@ -112,7 +116,21 @@ export function makeHttpLists(options: HttpOptions = {}) {
       })
     })
 
+  const sentTo = (path: string, body: unknown) => effect {
+    const support = try (options.supporting ?? succeed(undefined))
+    const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
+    const response = try Effect.tryPromise({
+      try: () => fetcher(`${baseUrl}${path}`, { method: "POST", credentials: "include", headers: { accept: "application/json", "content-type": "application/json", ...(csrf === undefined ? {} : { "x-csrf-token": csrf }), ...supportHeaders(support) }, body: JSON.stringify(body) }),
+      catch: (): NotLoaded => unreadable,
+    })
+    if (response.status === 401 || response.status === 403) throw { kind: "Forbidden" as const } satisfies NotLoaded
+    const payload = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined
+    if (!response.ok || payload === undefined) throw { kind: "Unavailable" as const, status: response.status } satisfies NotLoaded
+    return payload as unknown
+  }
+
   return Layer.succeed(Lists, {
+    posted: sentTo,
     mine: (person: PersonId, project?: ProjectId) =>
       reloading(`/api/v1/lists/mine?${project === undefined ? "limit=200" : `project=${project}`}`, (payload, readAt) => ({ cards: cardsOf(payload), readAt }), `list:${person}:mine`, () => true),
     listed: (path: string, reloads: Reloads) => reloading(path, (payload) => payload, reloads.sub, (area) => reloads.areas.includes(area)),

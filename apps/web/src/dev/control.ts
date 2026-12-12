@@ -60,7 +60,7 @@ const storageKey = "slop.control-twin"
 const restore = (storage: Storage | undefined): Kept => {
   const raw = storage?.getItem(storageKey)
   const parsed = raw ? parseJson(raw) : undefined
-  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, reports: [], builds: {}, hosting: {}, names: {}, calls: [], failures: [], domains: {}, suspended: {}, reserved: [] }
+  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, reports: [], builds: {}, hosting: {}, names: {}, calls: [], endings: [], domains: {}, suspended: {}, openings: [], reserved: [] }
   return isRecord(parsed) ? { ...fresh, ...(parsed as unknown as Partial<Kept>) } : fresh
 }
 
@@ -177,7 +177,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const staffProject = (tool: string, input: Record<string, unknown>, owner: Person, at: { readonly project: string }) => {
     const p = projectAt(at)
-    return p === undefined ? undefined : tool.startsWith("review_") ? share.reviewTool(tool, input, "Staff", undefined, p) : app.appTool(tool, input, owner, p, "Owner")
+    return p === undefined ? undefined : tool.startsWith("review_") ? share.reviewTool(tool, input, "Staff", undefined, p) : domainTools.has(tool) ? domains.domainTool(tool, input, owner, p, "Owner") : app.appTool(tool, input, owner, p, "Owner")
   }
 
   const staff = makeStaffTwin(kept, clock, options.staff ?? [], { accountOf, viewOf, billingFrame, identitySub, orgFrame, projectTool: staffProject, takeDown: app.controls.takeDown, reinstate: app.controls.reinstate })
@@ -277,7 +277,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const watching = (sub: string, who: Person, headers: Headers, signal: AbortSignal | undefined): Response | undefined => {
     const supported = staff.watched(sub, who, headers)
     if (supported !== undefined) return watch(sub, signal, supported)
-    if (staff.supporting(who, headers, "")) return projectWatch(sub, kept.projects, who, signal, () => false)
+    if (staff.supporting(who, headers, "")) return projectWatch(sub, kept.projects.filter((p) => staff.opened(who, headers, p.org)), who, signal, () => false)
     if (sub === `list:${who.id}:mine`) {
       const listening = watch(sub, signal)
       setUp()
@@ -343,7 +343,9 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     }
     if (who === undefined) return json({ error: "unauthorized" }, 401)
     if (path === "/auth/passkey/generate-register-options") return passkeyOptions(who)
-    if (method === "POST") return passkeyChange(path, body, who) ?? revoke(path, body, who) ?? json({ error: "not found" }, 404)
+    if (method === "POST") return staff.posted(path, body, who, headers) ?? passkeyChange(path, body, who) ?? revoke(path, body, who) ?? json({ error: "not found" }, 404)
+    const supported = staff.lists(url, who, headers)
+    if (supported !== undefined) return supported
     if (path === "/api/v1/lists/mine") {
       const status = failing.shift()
       if (status !== undefined) return json({ error: "unavailable" }, status)
@@ -353,7 +355,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       return json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner" })), limit, offset })
     }
     if (path === "/api/v1/watch") return watching(url.searchParams.get("sub") ?? "", who, headers, signal) ?? json({ error: "not found" }, 404)
-    return staff.lists(url, who, headers) ?? lists(url, who) ?? share.lists(url, who) ?? json({ error: "not found" }, 404)
+    return lists(url, who) ?? share.lists(url, who) ?? json({ error: "not found" }, 404)
   }
 
   const fetch: typeof globalThis.fetch = (input, init) => {

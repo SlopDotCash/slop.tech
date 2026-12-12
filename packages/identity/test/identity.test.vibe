@@ -121,14 +121,21 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: magic link
       kind: "tool",
       tool: "identity_suspend",
       acting: staff,
-      input: { person: ownerPerson },
+      input: { person: ownerPerson, reason: "it sends spam" },
       idem: "id-susp-0" as IdemKey,
+    })
+    const noReason = try ownRt.command({
+      kind: "tool",
+      tool: "identity_suspend",
+      acting: staff,
+      input: { person: ownerPerson, reason: "   " },
+      idem: "id-susp-none" as IdemKey,
     })
     const suspended = try ownRt.command({
       kind: "tool",
       tool: "identity_suspend",
       acting: staff,
-      input: { person: ownerPerson },
+      input: { person: ownerPerson, reason: " it sends spam " },
       idem: "id-susp-1" as IdemKey,
     })
     const reinstated = try ownRt.command({
@@ -204,7 +211,8 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: magic link
       assert.strictEqual(changed.kind, "done")
       assert.strictEqual(exported.kind, "done")
       assert.strictEqual(support.kind, "done")
-      assert.deepStrictEqual([madeOwn.kind, teamSuspended.kind, suspended.kind], ["done", "refused", "done"])
+      assert.deepStrictEqual([madeOwn.kind, teamSuspended.kind, noReason.kind, suspended.kind], ["done", "refused", "refused", "done"])
+      assert.strictEqual(suspended.kind === "done" ? (suspended.value as Org).pausedFor : "", "it sends spam")
       assert.strictEqual(reinstated.kind, "done")
       assert.strictEqual((reinstated.kind === "done" ? (reinstated.value as Org).suspended : true), false)
       assert.strictEqual(closed.kind, "done")

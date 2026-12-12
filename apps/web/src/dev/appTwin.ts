@@ -23,11 +23,12 @@ export interface CallKept {
   readonly answered: string
 }
 
-export interface FailureKept {
+export interface EndingKept {
   readonly entry: string
   readonly org: string
   readonly project: string
   readonly trace: string
+  readonly outcome: Builds.Stage
   readonly why: string
   readonly who: string
   readonly at: number
@@ -38,7 +39,7 @@ export interface AppKept {
   hosting: Record<string, Hosting.App>
   names: Record<string, string>
   calls: Array<CallKept>
-  failures: Array<FailureKept>
+  endings: Array<EndingKept>
 }
 
 interface Where {
@@ -60,6 +61,8 @@ interface Billing {
 type Refusal = "Free" | "Malformed" | "Reserved" | "Taken" | "LooksLikeABrand"
 
 const platformDomain = "slop.tech"
+
+const endedStages: ReadonlyArray<Builds.Stage> = ["PreviewReady", "Failed", "Stopped", "Refused"]
 const label = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/
 const platformNames = new Set(["www", "api", "app", "apps", "admin", "staff", "help", "mail", "preview", "status", "docs", "auth", "login"])
 const brands = ["google", "paypal", "apple", "microsoft", "amazon", "facebook", "stripe", "github", "netflix", "slop"]
@@ -110,6 +113,9 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     if (!Builds.enabled(before, event, by)) return false
     const after = Builds.step(before, event, by)
     kept.builds[at.project] = after
+    if (after.current.number > 0 && endedStages.includes(after.current.stage) && (before.current.stage !== after.current.stage || before.current.number !== after.current.number)) {
+      kept.endings.push({ entry: `${at.org}/${at.project}/build-${after.current.number}`, org: at.org, project: at.project, trace: `build-${after.current.number}`, outcome: after.current.stage, why: after.current.why, who: after.current.who, at: now() })
+    }
     if (Builds.uses(before, after)) billing.settle(after.current.who, holdOf(at, after.current.number), true, "Builds")
     if (Builds.givesBack(before, after)) billing.settle(after.current.who, holdOf(at, after.current.number), false, "Builds")
     told(at, "builds", "builds")
@@ -167,9 +173,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
 
   const fail = (at: Where): boolean => {
     const b = buildsOf(at).current
-    const failed = b.stage === "Planning" ? built(at, { type: "giveUp", number: b.number }, "Planner") : built(at, { type: "finish", number: b.number, close: "GoalFailed" }, "Swarm")
-    if (failed) kept.failures.push({ entry: `failure-${at.project}-${b.number}`, org: at.org, project: at.project, trace: `build-${b.number}`, why: b.stage === "Planning" ? "The plan could not be made." : "A check kept failing.", who: b.who, at: now() })
-    return failed
+    return b.stage === "Planning" ? built(at, { type: "giveUp", number: b.number }, "Planner") : built(at, { type: "finish", number: b.number, close: "GoalFailed" }, "Swarm")
   }
 
   const runOn = (at: Where) => {

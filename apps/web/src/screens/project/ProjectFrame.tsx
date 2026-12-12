@@ -216,7 +216,14 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const canvas = pane === "history" ? (
     <HistoryPane place={place} viewer={viewer.id} canEdit={canEdit} />
   ) : pane === "domain" ? (
-    <DomainPane place={place} viewer={viewer.id} access={card.access} hosting={view?.hosting} account={account.kind === "value" ? account.value.account : undefined} />
+    <DomainPane
+      place={place}
+      viewer={viewer.id}
+      access={card.access}
+      hosting={view?.hosting}
+      failed={app.kind === "failed" ? <LoadFailed why={app.error} retry={app.retry} subject="The app" /> : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your plan" /> : null}
+      account={account.kind === "value" ? account.value.account : undefined}
+    />
   ) : pane === "app" ? (
     <AppPane
       place={place}

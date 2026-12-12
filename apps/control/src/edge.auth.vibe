@@ -24,18 +24,32 @@ export service Shares {
   readonly resolve: (link: string) => (ShareBinding | undefined)!!
 }
 
-export interface StaffAccessRecord {
+export const supportSeen = ["Account", "Project", "Record"] as const
+export type SupportSeen = (typeof supportSeen)[number]
+
+export interface StaffOpening {
+  readonly id: string
   readonly person: PersonId
   readonly org: OrgId
-  readonly cell: string
-  readonly area?: string
-  readonly mode: "read"
+  readonly seen: SupportSeen
+  readonly why: string
   readonly at: number
-  readonly summary: string
 }
 
 export service StaffAudit {
-  readonly record: (entry: StaffAccessRecord) => void!!
+  readonly open: (opening: StaffOpening) => void!!
+  readonly opened: (id: string) => (StaffOpening | undefined)!!
+}
+
+export function memoryStaffAudit() {
+  const openings: Array<StaffOpening> = []
+  const audit: StaffAudit.Shape = {
+    open: (opening) => sync(() => {
+      if (!openings.some((each) => each.id === opening.id)) openings.push(opening)
+    }),
+    opened: (id) => sync(() => openings.find((each) => each.id === id)),
+  }
+  return { audit, openings }
 }
 
 export interface InviteMail {
@@ -280,26 +294,38 @@ effect function visitorActing(principal: Verified, cell: CellRef, link: string, 
   return { principal, org: cell.org, role: "Viewer", opens: [binding.part] }
 }
 
-export effect function recordStaffSupportAccess(person: PersonId, org: OrgId, cell: string, area?: string, why?: string): void!! {
+const openingLastsMs = 12 * 60 * 60 * 1000
+
+const dayMs = 24 * 60 * 60 * 1000
+
+export effect function openSupport(person: PersonId, org: OrgId, seen: SupportSeen, why: string, id: string): void!! {
   const audit = try Effect.serviceOption(StaffAudit)
   if (Option.isNone(audit)) return
   const at = try nowMs()
-  try audit.value.record({
-    person,
-    org,
-    cell,
-    ...(area !== undefined ? { area } : {}),
-    mode: "read",
-    at,
-    summary: why === undefined ? `slop.tech support opened ${org}` : `slop.tech support read ${area ?? cell} in ${org}: ${why}`,
-  })
+  try audit.value.open({ id, person, org, seen, why, at })
 }
 
-effect function staffActing(principal: Verified, cell: CellRef, person: PersonId, mode: AccessMode, area?: string, staffAction = false, why?: string): Acting!OutsideTenant {
+effect function openedFor(person: PersonId, org: OrgId, opening: string | undefined): boolean!! {
+  const audit = try Effect.serviceOption(StaffAudit)
+  if (opening === undefined || Option.isNone(audit)) return false
+  const found = try audit.value.opened(opening)
+  const now = try nowMs()
+  return found !== undefined && found.person === person && found.org === org && found.at <= now && now - found.at < openingLastsMs
+}
+
+effect function staffActing(principal: Verified, cell: CellRef, person: PersonId, opening: string | undefined, mode: AccessMode, staffAction: boolean, why?: string): Acting!OutsideTenant {
   if (cell.kind === "platform") return { principal, role: "Staff" }
-  const org = orgOf(cell)
-  if ((!staffAction && mode !== "read") || org === undefined) throw new OutsideTenant({ cell: cellName(cell) })
-  try recordStaffSupportAccess(person, org, cellName(cell), area, why)
+  const outside = new OutsideTenant({ cell: cellName(cell) })
+  const org = cell.kind === "person" ? spaceOf(cell.person) : orgOf(cell)
+  if (org === undefined) throw outside
+  if (staffAction) return { principal, org, role: "Staff" }
+  if (mode !== "read") throw outside
+  if (why !== undefined && why !== "") {
+    const day = Math.floor((try nowMs()) / dayMs)
+    try openSupport(person, org, "Record", why, `reading:${person}:${org}:${day}:${why}`)
+    return { principal, org, role: "Staff" }
+  }
+  if (!(try openedFor(person, org, opening))) throw outside
   return { principal, org, role: "Staff" }
 }
 
@@ -310,7 +336,7 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
     when { kind: "person", let person }: member(principal, cell, person, mode, area);
     when { kind: "run" }: runReaches(principal, cell) ? succeed({ principal, org: principal.org } satisfies Acting) : outside;
     when { kind: "reviewer", let link }: visitorActing(principal, cell, link, area);
-    when { kind: "staff", let person }: staffActing(principal, cell, person, mode, area, staffAction, why);
+    when { kind: "staff", let person }: staffActing(principal, cell, person, evidence.kind === "access" ? evidence.opening : undefined, mode, staffAction, why);
     when { kind: "service" }: outside;
   }
 }

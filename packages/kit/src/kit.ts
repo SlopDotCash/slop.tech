@@ -76,7 +76,7 @@ export type Evidence =
   | { readonly kind: "review"; readonly link: string; readonly name?: string }
   | { readonly kind: "runToken"; readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly lease: LeaseId; readonly trusted: boolean }
   | { readonly kind: "delivered"; readonly service: ServiceName; readonly cause: LogPosition }
-  | { readonly kind: "access"; readonly person: PersonId }
+  | { readonly kind: "access"; readonly person: PersonId; readonly opening?: string }
 /** @throws {never} */
 export const verifiedFrom: (evidence: Evidence) => Verified = verifying
 

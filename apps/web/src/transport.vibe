@@ -18,9 +18,13 @@ export interface Visiting {
   readonly name: string
 }
 
+export interface Supporting {
+  readonly opening: string
+}
+
 export interface HttpOptions {
   readonly visiting?: (Visiting | undefined)!!
-  readonly supporting?: boolean!!
+  readonly supporting?: (Supporting | undefined)!!
   readonly baseUrl?: string
   readonly fetch?: typeof globalThis.fetch
   readonly initialBackoffMs?: number
@@ -164,7 +168,8 @@ const frameOf = (item: SseEvent): Frame | undefined => {
 const visitorHeaders = (visiting: Visiting | undefined): Readonly<Record<string, string>> =>
   visiting === undefined ? {} : { "x-review-link": visiting.link, ...(visiting.name === "" ? {} : { "x-reviewer-name": visiting.name }) }
 
-const supportHeaders = (supporting: boolean): Readonly<Record<string, string>> => (supporting ? { "x-vibecloud-support": "1" } : {})
+export const supportHeaders = (supporting: Supporting | undefined): Readonly<Record<string, string>> =>
+  supporting === undefined ? {} : { "x-vibecloud-support": "1", ...(supporting.opening === "" ? {} : { "x-vibecloud-opening": supporting.opening }) }
 
 const readsOnly = /^[a-z_]+_(read[A-Z]|download$)/
 
@@ -172,7 +177,7 @@ export function httpTransport(options: HttpOptions = {}) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
   const visiting = options.visiting ?? succeed(undefined)
-  const supporting = options.supporting ?? succeed(false)
+  const supporting = options.supporting ?? succeed(undefined)
 
   return {
     tool: (fullName: string, input: unknown, idem: IdemKey) => effect {

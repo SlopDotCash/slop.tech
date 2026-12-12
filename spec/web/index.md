@@ -1674,21 +1674,31 @@ pure def lawNoGoingBackFromATakedown(a: H::App): bool = H::isDown(a, H::ThePubli
 > or buy one here and see where it stands in plain words, so that my app
 > answers at an address that is mine without my learning how domains work.
 
-App's details have a Domain row that opens Domain, at
-`/p/<project>/app/domain`. While the app holds no domain, its owner is
-offered two ways: "I already own one", which asks for the domain and then
-shows the one record to add at the domain company, named as domain
-companies name its fields ("Name, or Host", "Value, or Points to"), with a
-way to copy the steps to send someone, and how to forward the whole name;
+App's details have a Domain row that names the app's domain and where it
+stands, with Add a domain while it has none and Manage once it has one;
+both open Domain, at `/p/<project>/app/domain`. The person's other domains
+come first. A domain comes with the paid plans, so on Free Domain offers
+See plans; and a domain goes on an app, so before the app is first created
+Domain says to create the app first and offers Go to App. While the app
+holds no domain, an owner on a paid plan is offered two ways: "I already
+own one", which asks for the domain, says under the field what is wrong
+with one it cannot take, and then shows the one record to add where the
+domain is managed, named as domain companies name its fields ("Name, or
+Host", "Value, or Points to"), with where to add it at the common domain
+companies, a way to copy the steps to send someone, and how to send the
+name without `www.` to the app;
 and a search, which shows each name no one holds with its price for a year
 and buys it on Stripe's page, after which the domain sets itself up with
 nothing to add. A domain reads Setting up, Active, Needs attention, which
 says what to do, or Disconnecting; while staff took the published app down
 it reads "Paused while the app is taken down". A name that was not bought
-says why. A domain the person bought is theirs: on the app, and taken off it
-under Domain on any of their apps, it shows its renewal switch, Renew again
-after a renewal failed, and Move out, which gives the transfer code; taken
-off an app it is offered again with Use on this app. Someone who can edit or
+says why. Disconnect asks first, and says the app stays at its slop.tech
+address and a bought domain stays the person's. A domain the person bought
+is theirs: on the app, and taken off it under Domain on any of their apps,
+it shows its renewal switch with its price and when the reminders come,
+Renew again after a renewal failed, and "Move it to another company", which
+gives the transfer code; taken off an app it is offered again with Use on
+this app while the app holds no domain. Someone who can edit or
 view sees where the domain stands and nothing to change. What a domain is,
 and what each step does, is in [Domains](../hosting/domains.md).
 
@@ -1726,19 +1736,31 @@ pure val domValues = Set(
 )
 ```
 
-### Only the project's owner is offered a way to connect or buy a domain, and only while the app holds none
+### Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none
+
+On Free the owner is told that a domain comes with the paid plans; on a
+paid plan before the app is first created, to create it first.
 
 ```quint
+type DomainStart = OffersWays | AppFirst | PlanFirst | NothingToOffer
+
 pure def domainSenderOf(access: Access): Dm::Sender =
   if (access == Owner) Dm::Owner else if (access == Editor) Dm::Editor else Dm::Viewer
 
-pure def waysOffered(dom: Dm::Domain, access: Access): bool =
-  Dm::mayManage(domainSenderOf(access)) and dom.standing == Dm::NoDomain and dom.purchase == Dm::NotBought
+pure def domainStart(dom: Dm::Domain, access: Access, account: B::Account, a: H::App): DomainStart =
+  if (not(Dm::mayManage(domainSenderOf(access))) or dom.standing != Dm::NoDomain or dom.purchase != Dm::NotBought) NothingToOffer
+  else if (not(Pr::isPaid(account.plan))) PlanFirst
+  else if (a.preview <= 0) AppFirst
+  else OffersWays
 
-pure def lawAWayOfferedIsOneDomainsTakes(dom: Dm::Domain, access: Access): bool =
-  waysOffered(dom, access) implies
+pure def waysOffered(dom: Dm::Domain, access: Access, account: B::Account, a: H::App): bool =
+  domainStart(dom, access, account, a) == OffersWays
+
+pure def lawAWayOfferedIsOneDomainsTakes(dom: Dm::Domain, access: Access, account: B::Account, a: H::App): bool =
+  waysOffered(dom, access, account, a) implies
     (Dm::canConnect(dom, "www.shop.example", "shop.example", "o1/p1", domainSenderOf(access)) and
-     Dm::canBuy(dom, "www.shop.example", "shop.example", "o1/p1", "per_1", "ord_1", 1200, domainSenderOf(access)))
+     Dm::canBuy(dom, "www.shop.example", "shop.example", "o1/p1", "per_1", "ord_1", 1200, domainSenderOf(access)) and
+     a.preview > 0 and Pr::isPaid(account.plan))
 
 pure def lawOnlyTheOwnerManagesADomain(access: Access): bool = Dm::mayManage(domainSenderOf(access)) iff access == Owner
 ```
@@ -1784,12 +1806,13 @@ pure val offersValues = Set(
 )
 ```
 
-### Disconnect, Use on this app, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person
+### Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain
 
 ```quint
 pure def disconnectOffered(dom: Dm::Domain, access: Access): bool = Dm::canDisconnect(dom, dom.app, domainSenderOf(access))
 
-pure def useOffered(dom: Dm::Domain, app: str, person: str, access: Access): bool = Dm::canUse(dom, app, person, domainSenderOf(access))
+pure def useOffered(dom: Dm::Domain, app: str, person: str, access: Access, here: Dm::Domain): bool =
+  here.standing == Dm::NoDomain and Dm::canUse(dom, app, person, domainSenderOf(access))
 
 pure def renewalOffered(dom: Dm::Domain, person: str, access: Access): bool =
   Dm::canSetRenews(dom, not(dom.renews), person, domainSenderOf(access))
@@ -1804,9 +1827,13 @@ pure def lawOnlyItsBuyerKeepsABoughtDomain(dom: Dm::Domain, person: str, access:
   (renewalOffered(dom, person, access) or renewAgainOffered(dom, person, access) or moveOutOffered(dom, person, access)) implies
     (access == Owner and person != "" and dom.owner == person)
 
+pure def lawUseOnlyOnAnAppWithoutADomain(dom: Dm::Domain, app: str, person: str, access: Access, here: Dm::Domain): bool =
+  useOffered(dom, app, person, access, here) implies (here.standing == Dm::NoDomain and Dm::canUse(dom, app, person, domainSenderOf(access)))
+
 pure def lawDisconnectOnlyAnAppsDomain(dom: Dm::Domain, access: Access): bool =
   disconnectOffered(dom, access) implies (access == Owner and dom.standing != Dm::NoDomain and dom.standing != Dm::Disconnecting)
 
+pure val hereValues = domValues
 pure val personValues = Set("", "per_1", "per_2")
 ```
 
@@ -1913,41 +1940,61 @@ pure def lawCreateAppIsNamedOnlyBeforeTheFirstBuild(bs: Bu::Builds, storyId: int
 The console is at `/staff` and the pages under it: Find, Cost, Failed
 builds, Reports and Reserved names, and a person, a project and a record.
 No customer page, menu or link leads there, and someone who is not staff who
-opens it is told it is for staff, with a way back to Projects. Find takes a
-person's id, a project's place (its space and project) or a trace id. A
-person shows their plan, calls used this month, revenue against cost and
-the builds of their own space that failed, with Suspend account or
-Reinstate. A project shows its builds and their outcome, its preview and
-published app, what of it is shared, and what was reported about it, with
-Take down and Put back. A record asks why before it opens, sends that
-reason with each reading, and lists the calls of the send or build with
-their size, usage and outcome; each opens to what it was asked and
-answered. The person whose record it is reads each opening in Settings.
-Cost lists each person's month, lowest margin first. Failed builds lists
-each build that ended in "Something went wrong", newest first, with its
-trace. Staff never send a message, publish or spend calls as a customer:
-the console offers none of that. Who reads a record is in
+opens it is told it is for staff, with a way back to Projects. Its tabs
+scroll sideways on a phone, and so do its tables. Find takes what a support
+question arrives with: a person's email or name, a project's name, an app's
+address (`name.slop.tech` or `name--preview.slop.tech`), a domain, or an
+id, place or trace; one match opens at once, and several are listed. A
+person, a project and a record each ask why before they open, once, and
+the person whose space it is reads that opening, and its reason, in
+Settings. A person shows their name and email, whether their account is
+paused and why, their plan, calls used this month, revenue against cost,
+their projects and each build with its outcome, with Suspend account,
+which asks why and tells the person, or Reinstate. A project shows its
+name, its owner, its preview and published addresses and its domain, each
+build with its outcome and a way to its record, what of it is shared, and
+what was reported about it, with Take down, which asks first, and Put
+back. A record lists the build's outcome and, when it failed, why, and the
+calls of the send or build with their size, usage and outcome; each opens
+to what it was asked and answered. Cost totals each plan's month, people,
+revenue, model cost and margin, lowest margin first, then lists each
+person's month by name and email; what hosting costs is not recorded yet,
+and Cost says so. Failed builds lists each build that ended in "Something
+went wrong", newest first, with its trace. Staff never send a message,
+publish or spend calls as a customer: the console offers none of that. Who reads a record is in
 [Models](../models/index.md#story-read-a-calls-record), suspending in
 [Identity](../identity/index.md#story-suspend-an-account), cost in
 [Billing](../billing/index.md#story-watch-each-persons-margin), takedowns in
 [Sharing](../review/index.md#story-take-down-what-breaks-the-rules) and
 [Hosting](../hosting/), and reserved names in [Names](../hosting/names.md).
 
-### Staff open the records of a send or a build only once they name a reason, and every reading carries it
+### Staff open a person, a project or the records of a send or a build only once they name a reason, and each opening is recorded once
 
-A reason of only spaces is no reason. The control plane refuses a reading
-without one and records each one it allows, as
-[Models](../models/index.md#only-staff-read-a-record-and-each-reading-is-recorded) says.
+A reason is trimmed first, so a reason of only spaces is no reason. The
+control plane refuses an opening without one and records each one it
+allows once, the way
+[Models](../models/index.md#only-staff-read-a-record-and-each-opening-of-one-is-recorded-once)
+records a reading: the readings the page makes while it is open add nothing.
 
 ```quint
+type Opening = { staff: str, reason: str, openedAt: int }
+
 pure def recordOpens(reason: str): bool = reason != ""
 
-pure def lawNoRecordWithoutAReason(reason: str): bool = recordOpens(reason) iff reason != ""
+pure def openingsAfter(openings: List[Opening], o: Opening): List[Opening] =
+  if (recordOpens(o.reason) and not(openings.includes(o))) openings.append(o) else openings
 
-pure val reasonValues = Set("", "a ticket")
+pure def lawAnOpeningIsOneReading(openings: List[Opening], o: Opening): bool = and {
+  recordOpens(o.reason) implies openingsAfter(openings, o).includes(o),
+  openingsAfter(openingsAfter(openings, o), o) == openingsAfter(openings, o),
+  not(recordOpens(o.reason)) implies openingsAfter(openings, o) == openings,
+}
+
+pure val openingsValues = Set(List(), List({ staff: "staff_1", reason: "a ticket", openedAt: 0 }))
+pure val oValues = Set({ staff: "staff_1", reason: "a ticket", openedAt: 0 }, { staff: "staff_1", reason: "a ticket", openedAt: 1 }, { staff: "staff_1", reason: "", openedAt: 0 })
 ```
 
-### Cost says of each person's month whether what they used cost more than they paid, more than three fifths of it, or less
+### Cost says of each plan's month and each person's month whether what they used cost more than they paid, more than three fifths of it, or less
 
 ```quint
 type MarginTone = InTheBlack | CloseToCost | LosingMoney
@@ -1962,21 +2009,37 @@ pure def lawLosingMoneyIsANegativeMargin(margin: B::Margin): bool = (toneOf(marg
 pure val marginValues = Set({ revenue: 0, cost: 100 }, { revenue: 2000, cost: 400 }, { revenue: 2000, cost: 1500 }, { revenue: 2000, cost: 2000 })
 ```
 
-### Suspend account is offered while the person's own space is not suspended, and Reinstate while it is
+### Suspend account is offered while the person's own space is not suspended, and asks why; Reinstate is offered while it is
+
+Suspending asks why, and the person is told that reason.
 
 ```quint
 type AccountAct = SuspendIt | ReinstateIt | NoAccountAct
 
 pure def accountAct(own: I::Org): AccountAct =
-  if (I::canSuspend(own, I::Staff)) SuspendIt
+  if (I::maySuspend(own, I::Staff)) SuspendIt
   else if (I::canReinstate(own, I::Staff)) ReinstateIt
   else NoAccountAct
 
-pure def lawEachAccountActIsOneIdentityTakes(own: I::Org): bool =
-  (accountAct(own) == SuspendIt implies I::canSuspend(own, I::Staff)) and
+pure def lawEachAccountActIsOneIdentityTakes(own: I::Org, pausedFor: str): bool =
+  ((accountAct(own) == SuspendIt and pausedFor != "") implies I::canSuspend(own, pausedFor, I::Staff)) and
   (accountAct(own) == ReinstateIt implies I::canReinstate(own, I::Staff))
 
-pure val ownValues = Set(I::initial, { ...I::initial, space: I::Own }, { ...I::initial, space: I::Own, suspended: true })
+pure val ownValues = Set(I::initial, { ...I::initial, space: I::Own }, { ...I::initial, space: I::Own, suspended: true, pausedFor: "it sends spam" })
+pure val pausedForValues = Set("", "it sends spam")
+```
+
+### Every signed-in page of a paused account says it is paused and why
+
+While staff have suspended the person's own space, each page they see
+while signed in says "Your account is paused" with the reason staff gave,
+and offers Contact support.
+
+```quint
+pure def pausedSaid(own: I::Org): str = if (own.suspended) own.pausedFor else ""
+
+pure def lawAPausedAccountIsToldWhy(own: I::Org): bool =
+  I::alwaysASuspensionSaysWhy(own) implies (own.suspended iff pausedSaid(own) != "")
 ```
 
 ### Staff take down a reported link, preview or published app only with the reason its owner is told, and put back only what is down

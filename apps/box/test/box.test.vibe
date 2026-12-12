@@ -642,7 +642,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
         clock,
         credentials: productionCredentials({ auth: () => Promise.reject(new Error("no sign-in in this journey")), clock, secret: authSecret, staffSecret }),
         lists,
-        staffAudit: { record: () => Effect.void },
+        staffAudit: { open: () => Effect.void, opened: () => Effect.succeed(undefined) },
         providerInputs: { secrets, endpoints },
         git: { apiUrl: endpoints.artifacts, accountId, namespace: "vibecloud", token: artifactsToken, permits: memoryPermitStore(), clock },
       })

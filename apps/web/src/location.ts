@@ -44,6 +44,7 @@ const snapshot = () => (here ??= read())
 
 export const linkVisited = (): string | undefined => visitedLink(window.location.pathname)
 
-export const staffHere = (): boolean => match(window.location.pathname, "", "").kind === "staff"
+export const supportHere = (): { readonly opening: string } | undefined =>
+  match(window.location.pathname, "", "").kind === "staff" ? { opening: new URLSearchParams(window.location.search).get("opening") ?? "" } : undefined
 
 export const useHere = (): Here => useSyncExternalStore(subscribe, snapshot)

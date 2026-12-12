@@ -51,7 +51,7 @@ export interface AccountKept {
   record: Record<string, Array<RecordEntry>>
   passkeys: Record<string, Array<Passkey>>
   passkeyAt: Record<string, number>
-  suspended: Record<string, boolean>
+  suspended: Record<string, string>
 }
 
 export type Spender = Extract<Party, "Chat" | "Builds">
@@ -185,7 +185,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
 
   const identitySub = (who: Person) => `org:${who.org}/identity/${who.id}`
 
-  const orgFrame = (who: Person) => frameEvent(next(), { ...noOrg, space: "Own", watched: "Owner", hasAccount: true, advanced: kept.advanced[who.id] === true, suspended: kept.suspended[who.id] === true })
+  const orgFrame = (who: Person) => frameEvent(next(), { ...noOrg, space: "Own", watched: "Owner", hasAccount: true, advanced: kept.advanced[who.id] === true, suspended: (kept.suspended[who.id] ?? "") !== "", pausedFor: kept.suspended[who.id] ?? "" })
 
   const without = (list: Array<string>, item: string) => list.filter((each) => each !== item)
 

@@ -209,9 +209,10 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
 
     const ensureLoaded = effect {
       if (loaded) return
-      loaded = true
       const current = try fetchViewer
+      if (loaded) return
       try SubscriptionRef.set(ref, current)
+      loaded = true
     }
 
     const viewerStream = Stream.unwrap(effect {

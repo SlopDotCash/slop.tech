@@ -129,7 +129,7 @@ function StaffReads({ runtime, viewer }: { readonly runtime: AppRuntime; readonl
   return (
     <ul aria-label="Who has opened your records" className={list}>
       {live.value.length === 0 ? <Row label="Nobody at slop.tech has opened your records." note={<Link to={to.place("privacy")}>What we keep</Link>} /> : live.value.map((read) => (
-        <Row key={read.entry} label={`slop.tech support, ${dayText(read.at)}`} note={read.why} />
+        <Row key={read.entry} label={`${read.said}, ${dayText(read.at)}`} note={read.why} />
       ))}
     </ul>
   )

@@ -330,14 +330,18 @@ pure def sometimesForgotten(c: Call): bool = c.phase == Forgotten
 > so that I can explain a result; and as its owner, I want every such
 > reading recorded.
 
-### Only staff read a record, and each reading is recorded
+### Only staff read a record, and each opening of one is recorded once
 
-A record is read by staff alone, and only for a reason they name. A list
-of calls shows whose each call was, its trace and its usage, so reading the
-list is a reading too. Each reading is added to the readings, with who read
-it, why and when, through the support access of
+A record is read by staff alone, and only for a reason they name; a reason
+of only spaces is no reason. A list of calls shows whose each call was, its
+trace and its usage, so reading the list is a reading too. Staff name the
+reason once, as they open the records of one send or build, and that
+opening is added to the readings, with who opened them, why and when,
+through the support access of
 [identity](../identity/index.md#story-answer-a-support-question); the
-person sees that list in Settings. Nobody else, the project's owner
+person sees that list in Settings. Reading the list and each call under
+the same opening adds nothing more, so one opening is one entry and the
+same opening is never listed twice. Nobody else, the project's owner
 included, reads a record, and a reading with no reason is refused and adds
 nothing.
 
@@ -349,13 +353,14 @@ pure val reasonValues = Set("", "a ticket")
 pure val readingsValues = Set(List(), List({ who: "staff_1", reason: "a ticket", at: 0 }))
 pure def mayReadRecord(r: Reader, reason: str): bool = r == Staff and reason != ""
 pure def readingsAfter(readings: List[Reading], r: Reader, who: str, reason: str, at: int): List[Reading] =
-  if (mayReadRecord(r, reason)) readings.append({ who: who, reason: reason, at: at }) else readings
+  if (mayReadRecord(r, reason) and not(readings.includes({ who: who, reason: reason, at: at }))) readings.append({ who: who, reason: reason, at: at }) else readings
 
 pure def lawOnlyStaffReadARecord(r: Reader, reason: str): bool =
   mayReadRecord(r, reason) implies (r == Staff and reason != "")
-pure def lawEachReadingIsRecorded(readings: List[Reading], r: Reader, who: str, reason: str, at: int): bool = and {
-  mayReadRecord(r, reason) iff readingsAfter(readings, r, who, reason, at).length() == readings.length() + 1,
-  mayReadRecord(r, reason) implies readingsAfter(readings, r, who, reason, at).nthOr(readings.length(), { who: "", reason: "", at: 0 }) == { who: who, reason: reason, at: at },
+pure def lawEachOpeningIsRecordedOnce(readings: List[Reading], r: Reader, who: str, reason: str, at: int): bool = and {
+  mayReadRecord(r, reason) implies readingsAfter(readings, r, who, reason, at).includes({ who: who, reason: reason, at: at }),
+  readingsAfter(readingsAfter(readings, r, who, reason, at), r, who, reason, at) == readingsAfter(readings, r, who, reason, at),
+  not(mayReadRecord(r, reason)) implies readingsAfter(readings, r, who, reason, at) == readings,
 }
 ```
 

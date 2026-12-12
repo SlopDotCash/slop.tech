@@ -811,7 +811,7 @@ The privacy page says this in the same plain words.
   marketplace does not offer that promise today.
 - **Who can read it.** The person reads their own conversation and versions.
   Staff read records only to help that person or to investigate a failure or
-  abuse; each reading is recorded, and the person can see the list in
+  abuse; each opening is recorded once with its reason, and the person can see the list in
   Settings. Records are not sold.
 - **What is masked.** Anything with the form of a card number or a secret key
   is masked in the stored copy.
