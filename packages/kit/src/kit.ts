@@ -35,6 +35,10 @@ export type CellRef =
 export type CellKind = CellRef["kind"]
 export const BuildOwnerSchema = Schema.Struct({ person: Schema.NonEmptyString, tenure: Schema.NonEmptyString })
 export type BuildOwner = typeof BuildOwnerSchema.Type
+export const BuildRequester = Schema.Struct({
+  person: Schema.optional(Schema.NonEmptyString),
+  owner: Schema.optional(BuildOwnerSchema),
+})
 export interface BuildIdentity {
   readonly org: string
   readonly owner: BuildOwner

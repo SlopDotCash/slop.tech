@@ -1,6 +1,6 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: See whether each rule holds"
 import {
-  BuildOwnerSchema, CellStore, accept, bindTools, builderPerson, defineArea, emit, host, wholeState,
+  BuildRequester, CellStore, accept, bindTools, builderPerson, defineArea, emit, host, wholeState,
 } from "@vc/kit"
 import type {
   CellRef, GenerationAdmission, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
@@ -101,7 +101,8 @@ function sectionAt(input: { readonly org: string; readonly project: string; read
   }
 }
 
-schema PrdDetail { storyId: number; thread?: string; person?: string; owner?: BuildOwnerSchema }
+const PrdDetailSchema = Schema.Struct({ ...BuildRequester.fields, storyId: Schema.Number, thread: Schema.optional(Schema.String) })
+type PrdDetail = typeof PrdDetailSchema.Type
 
 const prdJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Section, PrdProviders>> => [{
   name: "draftStory",
@@ -112,7 +113,7 @@ const prdJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Section, 
     return { kind: "run" as const, input: { storyId: event.id, person: origin?.person, owner: origin?.owner } }
   },
   perform: (key, _accepted, _idem, { cell, input }) => effect {
-    if (!Schema.is(PrdDetail)(input)) return []
+    if (!Schema.is(PrdDetailSchema)(input)) return []
     try admit(cell, input.person, input.owner)
     const providers = try PrdProviders
     try providers.draftStory(key as string, input.storyId)

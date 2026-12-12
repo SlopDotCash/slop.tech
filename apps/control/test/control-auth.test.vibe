@@ -1,7 +1,7 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"
 import { assert, it } from "@effect/vitest"
 import { billing } from "@vc/billing"
-import { ChatProviders, makeChatProviders } from "@vc/chat"
+import { ChatProviders, chatWithAdmission, makeChatProviders } from "@vc/chat"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
@@ -41,7 +41,8 @@ import {
 } from "../src/index.ts"
 import { Cells, firstFrame } from "../src/cells.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
-import { builderRoster } from "../src/organization.auth.vibe"
+import { builderRoster, membershipCeiling } from "../src/organization.auth.vibe"
+import { projectAdmission } from "../src/policies.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
 import { ListsService, projectAfterPump, projectListHosts } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
@@ -1892,32 +1893,44 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const clock = twinClock(endpoints.clock)
     const mem = memoryD1()
     const lists = d1ListsStore(mem.db)
-    const cells = try inCells(areas, {
+    const secrets = {
+      LLM_API_KEY: "sk-ant-twin",
+      BOAT_API_KEY: "boat_twin_key",
+      CF_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+      ARTIFACTS_NAMESPACE: "default",
+      ARTIFACTS_TOKEN: "cf_twin_token",
+      PREVIEW_DOMAIN: "preview-staging.slop.tech",
+    }
+    const provider = try Effect.try(() => makeBoatProviderLayer(secrets, endpoints))
+    const builds = activeBuilds(mem.db, provider)
+    let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
+    const admit = projectAdmission({
+      read: (...args) => read(...args),
+      membershipCeiling: (org, person) => Effect.promise(() => membershipCeiling(mem.db, org, person)),
+    })
+    const chat = chatWithAdmission(admit, undefined, builds)
+    const modules = areas.map((area) => area.name === "chat" ? chat : area)
+    const cells = try inCells(modules, {
       afterPump: (ref, db, now) => projectAfterPump(lists, db, ref, now),
       policy: policiesFor("20"),
       dir: scratchDir(),
-      secrets: {
-        LLM_API_KEY: "sk-ant-twin",
-        BOAT_API_KEY: "boat_twin_key",
-        CF_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
-        ARTIFACTS_NAMESPACE: "default",
-        ARTIFACTS_TOKEN: "cf_twin_token",
-        PREVIEW_DOMAIN: "preview-staging.slop.tech",
-      },
+      secrets,
     })
+    read = readCells(cells)
     const bundle = productionAuthBundle({
       db: mem.db,
+      builds,
       clock,
       endpoints,
       secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
       cells: {
-        read: readCells(cells),
+        read,
         command: (ref, command) => effect {
           return try (try cells.at(ref)).command(command)
         },
       },
     })
-    const handler = try serveLocal(areas, {
+    const handler = try serveLocal(modules, {
       at: cells.at,
       settle: Effect.void,
       clock,

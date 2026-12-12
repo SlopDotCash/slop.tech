@@ -1,6 +1,6 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"
 import {
-  BuildOwnerSchema, CellStore, accept, bindTools, defineArea, emit, host, wholeState,
+  BuildRequester, CellStore, accept, bindTools, defineArea, emit, host, wholeState,
 } from "@vc/kit"
 import type {
   BuildOwner, CellRef, GenerationAdmission, GenMachine, InstanceKey, Job, OrgId, ProjectId, ThreadId,
@@ -101,7 +101,7 @@ interface SwarmDetail {
   readonly owner?: BuildOwner
 }
 
-schema ScheduleRequest { tasks: number; person?: string; owner?: BuildOwnerSchema }
+const ScheduleRequest = Schema.Struct({ ...BuildRequester.fields, tasks: Schema.Number })
 
 const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, SwarmProviders>> => [{
   name: "schedule",
@@ -283,8 +283,7 @@ const swarmAccepts = [
   ),
 ]
 
-schema PlanOutside { tasks: number; startable: number; limit: number; person?: string; owner?: BuildOwnerSchema }
-schema DispatchOutside { person?: string; owner?: BuildOwnerSchema }
+const PlanOutside = Schema.Struct({ ...ScheduleRequest.fields, startable: Schema.Number, limit: Schema.Number })
 schema AttemptOutside { attempt: "First" | "Second" }
 schema EmptyOutside { note?: string }
 
@@ -298,13 +297,13 @@ export const swarmWithAdmission = (admit: GenerationAdmission) => defineArea({
     {
       type: "swarm.plan",
       decode: PlanOutside,
-      event: (o: PlanOutside) => [{ event: { type: "planGoal" as const, tasks: o.tasks, startable: o.startable, limit: o.limit }, detail: { person: o.person, owner: o.owner } }],
+      event: (o: typeof PlanOutside.Type) => [{ event: { type: "planGoal" as const, tasks: o.tasks, startable: o.startable, limit: o.limit }, detail: { person: o.person, owner: o.owner } }],
       sender: () => Effect.succeed("Chat" as Actor),
     },
     {
       type: "swarm.dispatch",
-      decode: DispatchOutside,
-      event: (o: DispatchOutside) => [{ event: { type: "dispatch" as const }, detail: { person: o.person, owner: o.owner } }],
+      decode: BuildRequester,
+      event: (o: typeof BuildRequester.Type) => [{ event: { type: "dispatch" as const }, detail: o }],
       sender: () => Effect.succeed("Chat" as Actor),
     },
     {

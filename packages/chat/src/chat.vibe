@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 import {
-  BuildOwnerSchema, CellStore, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, pushId, threadNumberOf, wholeState,
+  BuildRequester, CellStore, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, pushId, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, SourceRevision, ThreadId,
@@ -1249,9 +1249,9 @@ schema EmptyMsg { thread?: string }
 schema PauseMsg { paused: boolean }
 schema MirrorMsg { on: boolean }
 schema ChecksMsg { passed: boolean; runKey: string; threadId: string }
-schema TurnMsg { thread?: string; person?: string; owner?: BuildOwnerSchema }
-schema PrdSendMsg { thread?: string; section?: string; storyId?: number; person?: string; owner?: BuildOwnerSchema }
-schema ReviewSendMsg { thread?: string; reviewKey?: string; person?: string; owner?: BuildOwnerSchema }
+const TurnMsg = Schema.Struct({ ...EmptyMsg.fields, ...BuildRequester.fields })
+const PrdSendMsg = Schema.Struct({ ...TurnMsg.fields, section: Schema.optional(Schema.String), storyId: Schema.optional(Schema.Number) })
+const ReviewSendMsg = Schema.Struct({ ...TurnMsg.fields, reviewKey: Schema.optional(Schema.String) })
 
 const chatEmits = [
   emit<Thread, ThreadDetail | undefined, { readonly thread: string }>(
