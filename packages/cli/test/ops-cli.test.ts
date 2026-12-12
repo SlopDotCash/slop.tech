@@ -630,9 +630,9 @@ it('Run an authenticated packaging host and replay one immutable job (spec/build
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Missing runner address");
     const url = "http://127.0.0.1:" + address.port;
-    const call = (resource: string, data?: unknown) => fetch(url + "/v1/" + resource, {
+    const call = (resource: string, data?: unknown, key = "build-2") => fetch(url + "/v1/" + resource, {
       method: data === undefined ? "GET" : "POST",
-      headers: { authorization: "Bearer " + token, "idempotency-key": "build-2" },
+      headers: { authorization: "Bearer " + token, "idempotency-key": key },
       body: JSON.stringify(data),
     });
     const close = () => new Promise<void>((accept, reject) => server.close((err) => err ? reject(err) : accept()));
@@ -658,9 +658,14 @@ it('Run an authenticated packaging host and replay one immutable job (spec/build
   }
   const releasedJob = digest("previously packaged");
   const receipt = digest("submission that was being reviewed at restart");
-  const checksum = digest("previously signed binary");
+  const binary = "previously signed binary";
+  const checksum = digest(binary);
   const snapJob = digest("archived Linux job");
-  const snapReceipt = digest("candidate whose upload timed out");
+  const snapKey = "approved-candidate";
+  const snapReceipt = digest(JSON.stringify([snapJob, checksum, "SnapCandidate", snapKey]));
+  const snap = { name: "app.snap", sha256: checksum, size: binary.length, url: config.origin + "/v1/jobs/" + snapJob + "/artifacts/app.snap" };
+  fs.mkdirSync(path.join(config.directory, snapJob));
+  fs.writeFileSync(path.join(config.directory, snapJob, snap.name), binary);
   const saved = new DatabaseSync(path.join(config.directory, "runner.sqlite"));
   try {
     const archived = { ...identity, id: releasedJob, platform: host, clientReference: input.clientReference,
@@ -672,9 +677,9 @@ it('Run an authenticated packaging host and replay one immutable job (spec/build
     const track = host === "macos" ? "AppStore" : host === "windows" ? "MicrosoftStore" : "GooglePlay";
     const submission = saved.prepare("INSERT INTO submission(id,jobId,track,sha256,idempotencyKey) VALUES (?,?,?,?,?)");
     submission.run(receipt, releasedJob, track, checksum, "approved-second-build");
-    insert.run(snapJob, digest("snap"), JSON.stringify({ ...archived, id: snapJob, target: "linux", platform: "linux" }));
+    insert.run(snapJob, digest("snap"), JSON.stringify({ ...archived, id: snapJob, target: "linux", platform: "linux", status: "succeeded", artifacts: [snap] }));
     insert.run(snapReceipt, snapJob, null);
-    submission.run(snapReceipt, snapJob, "SnapCandidate", checksum, "approved-candidate");
+    submission.run(snapReceipt, snapJob, "SnapCandidate", checksum, snapKey);
   } finally {
     saved.close();
   }
@@ -711,6 +716,14 @@ it('Run an authenticated packaging host and replay one immutable job (spec/build
     expect(await candidate("42")).toMatchObject({ id: snapReceipt, status: "released", revision: "42" });
     await expect(candidate("43")).rejects.toThrow();
     expect(await candidate()).toMatchObject({ revision: "42" });
+    const submit = { appId: identity.appId, clientReference: input.clientReference, version: input.version,
+      name: snap.name, sha256: checksum, track: "SnapCandidate", signingSecrets: {} };
+    const candidates = "jobs/" + snapJob + "/releases";
+    expect(await (await restarted.call(candidates, submit, snapKey)).json()).toMatchObject({
+      id: snapReceipt, jobId: snapJob, sha256: checksum, track: "SnapCandidate", idempotencyKey: snapKey, status: "released",
+    });
+    expect((await restarted.call(candidates, submit, "another-approval")).status).toBe(409);
+    expect((await restarted.call(candidates, { ...submit, track: "SnapStore" }, snapKey)).status).toBe(409);
     const replay = await restarted.call("jobs", input);
     expect(replay.status).toBe(200);
     expect(await replay.json()).toMatchObject({ id, status: "cancelled", artifacts: [] });

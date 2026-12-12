@@ -740,10 +740,25 @@ it.live(`Signed desktop builds pin verified packages through preview, store appr
       const latest = buildsVault.view(org, project, key)
       try same(latest.publishedDownloadUrl?.includes("/" + installer.sha256 + "/"), true)
       if (platform === "Linux") {
-        const stable = try release("builds_submitForReview", { ...storeFile, track: "SnapStore" })
+        const promote = () => release("builds_submitForReview", { ...storeFile, track: "SnapStore" })
+        const stable = try promote()
         try same(Result.isSuccess(stable), true)
         const promoted = try readCellState<StoreTarget>(cells, ref, "builds", key, acting)
         try same([promoted.sent, promoted.track, promoted.download, promoted.approvals], [1, "SnapStore", 1, 3])
+        const first = buildsVault.view(org, project, key).activeSubmissionId
+        try promise(() => sendHttp("POST", root + "/__control/runners/review", { body: { id: first, status: "rejected" } }))
+        const repeatCandidate = try release("builds_submitForReview", { ...storeFile, track })
+        try same(Result.isFailure(repeatCandidate), true)
+        try promise(() => sendHttp("POST", root + "/__control/runners/handoff", { body: { status: "stale" } }))
+        try promote()
+        const staleReceipt = try readCellState<StoreTarget>(cells, ref, "builds", key, acting)
+        try same([staleReceipt.submission, staleReceipt.sending, staleReceipt.rejections, staleReceipt.approvals], ["Rejected", false, 1, 3])
+        try promote()
+        const retry = buildsVault.view(org, project, key).activeSubmissionId
+        try same(retry !== first, true)
+        try promise(() => sendHttp("POST", root + "/__control/runners/review", { body: { id: retry, status: "released" } }))
+        const published = try readCellState<StoreTarget>(cells, ref, "builds", key, acting)
+        try same([published.submission, published.track, published.submissions, published.approvals], ["Released", "SnapStore", 3, 4])
       }
     }
   }

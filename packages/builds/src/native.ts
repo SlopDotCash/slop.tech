@@ -57,11 +57,10 @@ export const NativeReceipt = Schema.Struct({
 });
 export type NativeReceipt = typeof NativeReceipt.Type;
 
-const NativeReceipts = Schema.Struct({
-  receipts: Schema.Array(Schema.Struct({
-    ...NativeReceipt.fields, track: NativeTrack, jobId: identifier, sha256, idempotencyKey: Schema.NonEmptyString,
-  })),
+const SubmissionReceipt = Schema.Struct({
+  ...NativeReceipt.fields, track: NativeTrack, jobId: identifier, sha256, idempotencyKey: Schema.NonEmptyString,
 });
+const NativeReceipts = Schema.Struct({ receipts: Schema.Array(SubmissionReceipt) });
 
 export interface NativeStart {
   readonly org: string;
@@ -200,7 +199,13 @@ export function nativeClient(config: { readonly runners: string; readonly device
       return session;
     },
     end: (id: string) => read(NativeSession, devices + "/" + encodeURIComponent(id) + "/end", "end-" + id),
-    release: (id: string, input: NativeRelease, key: string) => read(NativeReceipt, jobUrl(id) + "/releases", key, input),
+    async release(id: string, input: NativeRelease, key: string) {
+      const receipt = await read(SubmissionReceipt, jobUrl(id) + "/releases", key, input);
+      if (receipt.jobId !== id || receipt.track !== input.track || receipt.sha256 !== input.sha256 || receipt.idempotencyKey !== key) {
+        throw new RunnerError(409, "Store returned another submission");
+      }
+      return receipt;
+    },
     async receipts(id: string) {
       const { receipts } = await read(NativeReceipts, jobUrl(id) + "/releases");
       if (receipts.some((row) => row.jobId !== id)) throw new RunnerError(409, "Store returned another job");
