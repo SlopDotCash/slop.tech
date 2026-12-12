@@ -475,7 +475,11 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
     const threadRt = try cells.at(threadCell)
     try scriptReplies(endpoints.llm,
       appReply("Todo"),
-      appReply("Todo repaired"),
+      appReply("Todo repaired", {
+        requirements: "## Tasks\n### Open the list\nEach task shows its name.",
+        listing: { title: "Task list", description: "Organize your errands." },
+        component: { path: "src/components/Badge.tsx", content: "export function Badge() { return <span>Task</span> }" },
+      }),
       { kind: "text", text: JSON.stringify({
         summary: "Each task now shows its due date.",
         requirements: "## Tasks\n### See a due date\nEach task shows its deadline.",
