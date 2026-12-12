@@ -1,19 +1,22 @@
 // spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "A builder can export an active project whenever they ask"
 import { archivePath, repositoryCommand } from "@vc/chat"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
-import { ExportReceipt, ProviderInputs, SourceRequest, SourceResult, SourceRevisionSchema, ids } from "@vc/kit"
-import type { Acting, CellRef, Evidence, IdemKey, InstanceKey, ProviderInputsShape, Reply, SourceRevision } from "@vc/kit"
-import { buildProjectExportFiles, hmacSha256Hex, projectOperations } from "@vc/projects"
+import { ExportReceipt, ProviderInputs, SourceRequest, SourceResult, SourceRevisionSchema, builderPerson, ids } from "@vc/kit"
+import type { Acting, BuildOwner, CellRef, Evidence, IdemKey, InstanceKey, ProviderInputsShape, Reply, SourceRevision } from "@vc/kit"
+import { MirrorAuthority, buildProjectExportFiles, hmacSha256Hex, projectOperations } from "@vc/projects"
+import { builds } from "../gen/identity.effect.vibe"
 import { encodeUtf8, fromBase64Url, timingSafeEqual, toBase64Url } from "./auth.platform.ts"
 import { Cells } from "./cells.vibe"
-import { acting, edgeViewer, permits } from "./edge.auth.vibe"
+import { acting, edgeViewer, membership, permits } from "./edge.auth.vibe"
 import { digest } from "./edge.web.ts"
 import { GitEdge } from "./git.vibe"
 import { mintBuildRepoRead, mintDirectRepoToken, pushId, type GitEdgeConfig } from "./git.platform.ts"
+import { projectAdmission } from "./policies.vibe"
 import { bootstrapRevisionSandbox, revisionEnvironment, revisionSeconds, type BuildRepository } from "./revision.build.vibe"
 import { downloadArtifact } from "./revision.platform.ts"
 
 type Project = Extract<CellRef, { readonly kind: "project" }>
+type WorkCells = Pick<Cells.Shape, "read" | "membershipCeiling">
 const sha = SourceRevisionSchema.fields.sha
 const repoName = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}$/))
 const Repo = Schema.Struct({ org: Schema.String, project: Schema.String, repo: repoName, target: Schema.optional(Schema.String) })
@@ -31,7 +34,7 @@ const Merged = Schema.Struct({
   }),
 })
 const Incoming = Schema.fromJsonString(Merged)
-const QueuedMerge = Schema.Struct({ org: Schema.String, project: Schema.String, merge: Merged })
+const QueuedMerge = Schema.Struct({ org: Schema.String, project: Schema.String, epoch: Schema.NonEmptyString, merge: Merged })
 
 export interface MergeQueueBinding {
   readonly send: (body: { readonly kind: "github_merge"; readonly delivery: typeof QueuedMerge.Type }) => Promise<unknown>
@@ -55,7 +58,7 @@ const Archive = Schema.Struct({
 const Output = Schema.fromJsonString(Schema.Union([SourceResult, Plan, Synced, Reconciled, Archive]))
 const Failure = Schema.fromJsonString(Schema.Struct({ error: Schema.String }))
 const ProjectState = Schema.Struct({ phase: Schema.Literal("Active"), mirrored: Schema.Boolean })
-const Meta = Schema.Struct({ githubRepo: repoName })
+const Meta = Schema.Struct({ githubRepo: repoName, mirrorAuthority: Schema.optional(MirrorAuthority) })
 const Production = Schema.Struct({ release: Schema.Struct({ production: Schema.Struct({ sha }) }) })
 const names = Schema.Array(Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/)))
 const Hosting = Schema.Struct({
@@ -84,6 +87,7 @@ const unavailable = "The Git or Boat provider is unavailable. Check the project 
 const invalidArchive = "The archive could not be verified. Export a new copy."
 const appSetup = "GitHub App credentials are missing or invalid. Check the app ID and PKCS#8 signing key."
 const mirrorAccess = "Connect the GitHub App to a private repository for this project."
+const mirrorDenied = "The builder who connected this mirror no longer has access to run checks."
 const archiveLifetimeSeconds = 600
 const archiveLimit = 32 * 1024 * 1024
 
@@ -151,7 +155,35 @@ effect function readProject(read: Cells.Shape["read"], cell: Project) {
   const state = Schema.decodeUnknownOption(ProjectState)(frame?.state)
   if (Option.isNone(state)) return undefined
   const metadata = frame?.rows?.find(Schema.is(Meta))
-  return { ...state.value, repo: metadata?.githubRepo, original: frame?.state }
+  return { ...state.value, repo: metadata?.githubRepo, authority: metadata?.mirrorAuthority, original: frame?.state }
+}
+
+effect function mirrorProof(cell: Project, repo: string, person: string, epoch: string, owner?: BuildOwner) {
+  return try Effect.tryPromise({
+    try: () => digest("github-mirror-v1", JSON.stringify([cell.org, cell.project, repo.toLowerCase(), person, epoch, owner?.tenure ?? null])),
+    catch: () => unavailable,
+  })
+}
+
+effect function verifiedMirror(cells: WorkCells, cell: Project, repo: string, authority: typeof MirrorAuthority.Type) {
+  const person = ids.parse("PersonId", authority.person)
+  if (!person) return undefined
+  const member = try membership(cells, cell.org, person)
+  if (!member || !builds(member.role)) return undefined
+  const { epoch, proof } = authority
+  if (proof !== (try mirrorProof(cell, repo, person, epoch, member.owner))) return undefined
+  if (member.owner) {
+    const status = try projectAdmission(cells)(cell, "infrastructure", person, member.owner)
+    if (status === "unavailable") throw unavailable
+    if (status !== "ready") return undefined
+  }
+  return { repo, epoch, owner: member.owner }
+}
+
+effect function activeMirror(cells: WorkCells, cell: Project, epoch?: string) {
+  const current = try readProject(cells.read, cell)
+  if (!current?.mirrored || !current.repo || !current.authority || (epoch && current.authority.epoch !== epoch)) return undefined
+  return try verifiedMirror(cells, cell, current.repo, current.authority)
 }
 
 export effect function mirroredProject(ref: CellRef) {
@@ -194,23 +226,26 @@ effect function openReviews(token: string, repo: string, branches: ReadonlyArray
   }
 }
 
-export function mirrorForChecks(config: ProviderInputsShape, read: Cells.Shape["read"]) {
+export function mirrorForChecks(config: ProviderInputsShape, cells: WorkCells) {
   return (revision: SourceRevision, update: MirrorUpdate) => effect {
     const project = projectOf(revision)
     if (!project) throw { retryable: false }
-    const current = try readProject(read, project)
-    if (!current?.mirrored) return
-    const repo = current.repo
-    if (!repo) throw { retryable: false }
+    const current = try activeMirror(cells, project)
+    if (!current) return
+    const { repo, epoch } = current
     const token = mirrorToken(config, project, repo) catch effect () => { throw { retryable: true } }
     const github = projectOperations({ GITHUB_INSTALLATION_TOKEN: token }, { ...config.endpoints, github: githubBase })
     const target = try Effect.timeout(github.checkGitHubMirrorTarget(repo), "20 seconds")
     if (target.target !== "HasHistory") throw { retryable: false }
     if (update.state === "pending") {
-      const result = try command(update.sandboxId, try update.source, { kind: "sync", repo, empty: false, only: revision.ref, expected: revision.sha }, token)
+      const source = try update.source
+      if (!(try activeMirror(cells, project, epoch))) return
+      const result = try command(update.sandboxId, source, { kind: "sync", repo, empty: false, only: revision.ref, expected: revision.sha }, token)
       if (result.kind !== "sync") throw mirrorAccess
+      if (result.reviews.length && !(try activeMirror(cells, project, epoch))) return
       try openReviews(token, repo, result.reviews)
     }
+    if (!(try activeMirror(cells, project, epoch))) return
     const response = try githubRequest(token, "/repos/" + repo + "/statuses/" + revision.sha, { context: "VibeCloud", state: update.state })
     const status = Schema.decodeUnknownOption(Status)(response)
     if (Option.isNone(status) || status.value.state !== update.state || status.value.context !== "VibeCloud") throw { retryable: true }
@@ -235,8 +270,9 @@ effect function signature(git: GitEdgeConfig, subject: string, grant: typeof Gra
 }
 
 effect function execute(
-  cell: Project, subject: string, operation: { readonly kind: string; readonly scope?: typeof Scope.Type; readonly repo?: string; readonly snapshot?: typeof Snapshot.Type }, mirror?: string,
-  setup?: { readonly repo: string; readonly viewer: Acting },
+  cell: Project, subject: string, operation: { readonly kind: string; readonly scope?: typeof Scope.Type; readonly repo?: string; readonly snapshot?: typeof Snapshot.Type },
+  mirror?: { readonly token: string; readonly epoch: string },
+  setup?: { readonly repo: string; readonly viewer: Acting; readonly authority: typeof MirrorAuthority.Type },
 ) {
   const inputs = try Effect.serviceOption(ProviderInputs)
   const service = try Effect.serviceOption(GitEdge)
@@ -265,19 +301,20 @@ effect function execute(
       bootstrapRevisionSandbox(sandbox.id) catch effect () => { throw unavailable }
       const incoming = operation.kind === "reconcile"
       if (incoming) {
-        const active = try readProject((try Cells).read, cell)
-        if (!active?.mirrored || active.repo !== operation.repo) throw mirrorAccess
+        if (!mirror) throw mirrorAccess
+        const active = try activeMirror(try Cells, cell, mirror.epoch)
+        if (!active || active.repo !== operation.repo) return { kind: "ignored" as const }
       }
       const source = try Effect.tryPromise({
         try: () => incoming ? mintDirectRepoToken(git, cell, subject) : mintBuildRepoRead(git, cell, subject),
         catch: () => unavailable,
       })
       if (setup) {
-        const reply = try enableMirror(cell, setup.viewer, setup.repo, config, sandbox.id, source)
+        const reply = try enableMirror(cell, setup.viewer, setup.repo, setup.authority, config, sandbox.id, source)
         return { kind: "enabled" as const, reply }
       }
       const snapshot = operation.snapshot ? try snapshotRequest(cell, operation.snapshot) : undefined
-      const result = try command(sandbox.id, source, { ...operation, snapshot }, mirror)
+      const result = try command(sandbox.id, source, { ...operation, snapshot }, mirror?.token)
       if (operation.kind !== result.kind) throw unavailable
       if (result.kind !== "export") return result
       if (result.size > archiveLimit) throw "This archive exceeds 32 MiB. Clone the repository to keep its history."
@@ -292,7 +329,7 @@ effect function execute(
   }
 }
 
-effect function destination(merge: typeof Merged.Type) {
+effect function destination(merge: typeof Merged.Type, epoch?: string) {
   const { repository, installation, pull_request: pull } = merge
   const target = repository.full_name.toLowerCase()
   if (!pull.head.ref.startsWith("thread/") || pull.head.repo.full_name.toLowerCase() !== target) return undefined
@@ -308,11 +345,9 @@ effect function destination(merge: typeof Merged.Type) {
   const [org, project] = matches[0][0].split("/")
   const cell = projectOf({ org, project })
   if (!cell) throw mirrorAccess
-  const cells = try Cells
-  const active = try readProject(cells.read, cell)
-  if (!active?.mirrored || active.repo?.toLowerCase() !== target) return undefined
-  const repo = active.repo
-  return { config, cell, repo, target }
+  const active = try activeMirror(try Cells, cell, epoch)
+  if (!active || active.repo.toLowerCase() !== target) return undefined
+  return { config, cell, repo: active.repo, epoch: active.epoch, target }
 }
 
 export effect function acceptGitHubMerge(bytes: Uint8Array) {
@@ -320,7 +355,7 @@ export effect function acceptGitHubMerge(bytes: Uint8Array) {
   if (Option.isNone(merged)) return false
   const match = try destination(merged.value)
   if (!match) return false
-  const delivery = { org: match.cell.org, project: match.cell.project, merge: merged.value }
+  const delivery = { org: match.cell.org, project: match.cell.project, epoch: match.epoch, merge: merged.value }
   const service = try Effect.serviceOption(MergeQueue)
   if (Option.isNone(service)) return try reconcileGitHub(delivery)
   try Effect.tryPromise({
@@ -333,8 +368,8 @@ export effect function acceptGitHubMerge(bytes: Uint8Array) {
 export effect function reconcileGitHub(raw: unknown) {
   const decoded = Schema.decodeUnknownOption(QueuedMerge)(raw)
   if (Option.isNone(decoded)) return false
-  const { org, project, merge } = decoded.value
-  const match = try destination(merge)
+  const { org, project, merge, epoch } = decoded.value
+  const match = try destination(merge, epoch)
   if (!match || match.cell.org !== org || match.cell.project !== project) return false
   const cells = try Cells
   const { config, cell, repo, target } = match
@@ -343,12 +378,15 @@ export effect function reconcileGitHub(raw: unknown) {
   const current = try githubRequest(token, "/repos/" + repo)
   if (!Schema.is(PrivateRepository)(current) || current.full_name.toLowerCase() !== target) throw mirrorAccess
   const operation = { kind: "reconcile", repo, thread: pull.head.ref, expected: pull.head.sha, after: pull.merge_commit_sha }
-  const result = try execute(cell, "github:" + installation.id, operation, token)
+  const result = try execute(cell, "github:" + installation.id, operation, { token, epoch })
+  if (result.kind === "ignored") return false
   if (result.kind !== "reconcile" || result.head !== operation.after) throw unavailable
+  const active = try activeMirror(cells, cell, epoch)
+  if (!active || active.repo !== repo) return false
   const ref = "refs/heads/main"
   const id = pushId(cell, ref, result.head)
   const source = { id, org: cell.org, project: cell.project, ref, sha: result.head }
-  const body = { ...source, thread: "main", via: "direct" }
+  const body = { ...source, thread: "main", via: "direct", owner: active.owner }
   const reply = try cells.command(cell, { kind: "outside", type: "repo.pushed", body, id })
   if (reply.kind === "refused") throw "The merged commit could not be scheduled for checks. Redeliver the webhook."
   const thread = ids.parse("ThreadId", pull.head.ref.slice("thread/".length))
@@ -425,9 +463,10 @@ effect function exportOptions(cell: Project, input: typeof Selection.Type, viewe
 }
 
 effect function enableMirror(
-  cell: Project, viewer: Acting, repo: string, config: ProviderInputsShape, sandbox: string, source: BuildRepository,
+  cell: Project, viewer: Acting, repo: string, authority: typeof MirrorAuthority.Type, config: ProviderInputsShape, sandbox: string, source: BuildRepository,
 ) {
   const cells = try Cells
+  if (!(try verifiedMirror(cells, cell, repo, authority))) throw mirrorDenied
   const setup = try mirrorToken(config, cell, repo, true)
   const github = projectOperations({ GITHUB_INSTALLATION_TOKEN: setup }, { ...config.endpoints, github: githubBase })
   const target = github.checkGitHubMirrorTarget(repo) catch effect () => { throw "Could not verify the private GitHub repository. Check app access and try again." }
@@ -448,6 +487,7 @@ effect function enableMirror(
   const idem = ids.parse("IdemKey", ticket)
   if (!idem) throw mirrorAccess
   if (target.target === "NewRepository") {
+    if (!(try verifiedMirror(cells, cell, repo, authority))) throw mirrorDenied
     const created = github.createPrivateGitHubRepo(repo) catch effect () => { throw "Could not create the private repository. Check the app grant and retry this destination." }
     if (!created.private || created.fullName.toLowerCase() !== repo) throw mirrorAccess
   }
@@ -456,12 +496,15 @@ effect function enableMirror(
   if (!Schema.is(PrivateRepository)(current) || current.full_name.toLowerCase() !== repo) throw mirrorAccess
   const active = try readProject(cells.read, cell)
   if (!active || active.mirrored) throw "Mirror setup changed. Refresh project settings."
+  if (!(try verifiedMirror(cells, cell, repo, authority))) throw mirrorDenied
   const synced = try command(sandbox, source, { kind: "sync", repo, empty: true, snapshot, resumed }, token)
   if (synced.kind !== "sync") throw mirrorAccess
+  if (!(try verifiedMirror(cells, cell, repo, authority))) throw mirrorDenied
   const reply = try cells.command(cell, {
-    kind: "tool", tool: "projects_startMirror", acting: viewer, idem, input: { ...cell, repo, target: "EmptyRepository", ticket },
+    kind: "tool", tool: "projects_startMirror", acting: viewer, idem,
+    input: { ...cell, repo, target: "EmptyRepository", ticket, mirrorAuthority: authority },
   })
-  if (reply.kind === "done") {
+  if (reply.kind === "done" && synced.reviews.length && (try activeMirror(cells, cell, authority.epoch))) {
     openReviews(token, repo, synced.reviews) catch effect () => { try Effect.logWarning("Open the outstanding reviews on GitHub for " + repo) }
   }
   return reply
@@ -480,10 +523,16 @@ export effect function sourceTool(
     if (Option.isNone(request)) throw "Enter a GitHub repository in owner/repository format."
     const repo = request.value.repo.toLowerCase()
     if (state.mirrored) {
-      if (state.repo?.toLowerCase() === repo) return { kind: "done", value: state.original, seq: 0 }
-      throw "Turn off the current mirror before switching repositories."
+      if (state.repo?.toLowerCase() !== repo) throw "Turn off the current mirror before switching repositories."
+      if (!state.authority || !(try verifiedMirror(cells, cell, repo, state.authority))) throw mirrorDenied
+      return { kind: "done", value: state.original, seq: 0 }
     }
-    const setup = try execute(cell, subject, { kind: "plan" }, undefined, { repo, viewer })
+    const person = builderPerson(viewer)
+    if (!person) throw mirrorDenied
+    const epoch = ids.make("IdemKey")
+    const authority = { person, epoch, proof: try mirrorProof(cell, repo, person, epoch, viewer.owner) }
+    if (!(try verifiedMirror(cells, cell, repo, authority))) throw mirrorDenied
+    const setup = try execute(cell, subject, { kind: "plan" }, undefined, { repo, viewer, authority })
     if (setup.kind !== "enabled") throw mirrorAccess
     return setup.reply
   }

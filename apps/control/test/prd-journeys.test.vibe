@@ -238,7 +238,9 @@ function askIdFrom(body: unknown): string {
   return /\/approve\/(ask_[0-9A-Z]{26})\?/.exec(url)?.[1] ?? ""
 }
 
-effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1> | { readonly dir: string; readonly registrar: Registrar }, source?: { readonly org: string; readonly project: string; readonly key: string }) {
+effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1> | { readonly dir: string; readonly registrar: Registrar }, source?: {
+  readonly org: string; readonly project: string; readonly key: string; readonly membershipCeiling?: Local["membershipCeiling"]
+}) {
   const { endpoints } = try Twins
   const dir = registry && "dir" in registry ? registry.dir : scratchDir()
   const namespace = `e2e-${tag}-${ids.make("RunId")}`
@@ -332,8 +334,9 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
   flags.deployedAt = stack.clockNow()
 
   const clock = { now: sync(() => stack.clockNow() as Instant) }
-  const merges: unknown[] = []
+  const merges: Parameters<NonNullable<Local["mergeQueue"]>["send"]>[0][] = []
   const local: Local = {
+    membershipCeiling: source?.membershipCeiling,
     mergeQueue: { send: async body => { merges.push(body) } },
     fetch: localFetch,
     at: stack.cells.at,
@@ -2421,14 +2424,41 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const signing = try Effect.try(githubApp)
-      const env = try openFullStack("j13-sync", undefined, { org, project, key: signing.privateKey })
+      const registry = memoryD1()
+      const { db } = registry
+      const ceiling = (org: OrgId, person: PersonId) => Effect.promise(() => membershipCeiling(db, org, person))
+      const env = try openFullStack("j13-sync", undefined, { org, project, key: signing.privateKey, membershipCeiling: ceiling })
       const workspace = try Effect.try(() => gitWorkspace(env.dir, archivePath, repositoryCommand))
       const { observations, restore } = try Effect.try(() => stubBoatRevision(workspace.head, {
         accountId: "00000000000000000000000000000001", name: artifactsRepoName({ org, project }), workspace, publicKey: signing.publicKey,
       }))
       try ensuring(effect {
+        const founder = ids.make("PersonId")
         const owner = ids.make("PersonId")
-        try env.seatMember(org, owner, "Owner")
+        const auth = try makeAuth({
+          database: db as never, origin: "https://slop.test", secret: "managed-mirror-0123456789abcdef01234", clock: env.stack.cells.clock,
+        })
+        try Effect.tryPromise(() => ensureAuthSchema(auth, db))
+        const read: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
+          return try firstFrame((try env.stack.cells.at(ref)).watch(area, key, viewer))
+        }
+        const team = organizationBootstrap(db, {
+          read, command: (ref, command) => effect { return try (try env.stack.cells.at(ref)).command(command) },
+        })
+        try Effect.tryPromise(async () => {
+          await team.initialize()
+          await db.batch([
+            ...[founder, owner].map((id) => db.prepare(`INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt)
+              VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).bind(id, id, `${id}@slop.test`)),
+            db.prepare("INSERT INTO control_organization_bootstrap (org_id, founder_id, slug, email_key) VALUES (?, ?, 'sync', 'sync@slop.test')").bind(org, founder),
+            db.prepare("INSERT INTO organization (id, name, slug, createdAt) VALUES (?, 'Sync', 'sync', CURRENT_TIMESTAMP)").bind(org),
+          ])
+          await team.reconcile({ founder, org })
+          await db.prepare("INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, 'owner', CURRENT_TIMESTAMP)")
+            .bind(ids.make("IdemKey"), org, owner).run()
+          await team.project(org)
+        })
+        const before = try ceiling(org, owner)
         const session = "session:" + owner
         const repo = "tidewater/exit-app"
         try expectStatus(try env.apiTool("projects_create", session, { org, project, origin: "Prompted", name: "Sync App", prompt: "Portable app" }), 200, "create")
@@ -2451,11 +2481,7 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try expectStatus(try connect(), 200, "repeat the confirmed operation")
         try same(observations.mirrorAttempts, 4)
         const thread = ids.make("ThreadId")
-        const admit = projectAdmission({
-          read: (ref, area, key, viewer) => effect {
-            return try firstFrame((try env.stack.cells.at(ref)).watch(area, key, viewer))
-          },
-        })
+        const admit = projectAdmission({ read, membershipCeiling: ceiling })
         try same(try admit({ org, project }, "infrastructure", owner, undefined, "merge"), "mirrored")
         try expectStatus(try env.apiTool("chat_mergeThread", session, { org, project, thread }), 409, "merge on GitHub")
         const merge = (ref: string) => effect {
@@ -2479,9 +2505,19 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try same(env.merges.length, 0)
         try same((try first.deliver()).json, { accepted: 1 })
         try same(env.merges.length, 1)
+        const queued = env.merges[0]
+        const ref = { kind: "project" as const, org, project }
+        const frame = try read(ref, "projects", project as unknown as InstanceKey, releaseOwner(org, owner))
+        try check(before.kind === "member" && !!before.tenure && !JSON.stringify([queued, frame]).includes(before.tenure),
+          "Mirror deliveries and watched project frames must keep the membership credential private")
+        env.merges[0] = { ...queued, delivery: { ...queued.delivery, epoch: ids.make("IdemKey") } }
+        try same(try env.processMerge(0), { acked: 1, retried: 0 })
+        env.merges[0] = queued
         try same(try Effect.try(workspace.currentMain), workspace.head)
         try same(try env.processMerge(0), { acked: 1, retried: 0 })
         try same(try Effect.try(workspace.currentMain), first.merged)
+        const checked = try read(ref, "checks", checksRunKey("refs/heads/main", first.merged), releaseOwner(org, owner))
+        try same(try Schema.decodeUnknownEffect(Schema.Struct({ trigger: Schema.String }))(checked?.state), { trigger: "Merge" })
         try same(try env.processMerge(0), { acked: 1, retried: 0 })
         try same((try first.deliver()).json, { accepted: 1 })
         try same(try env.processMerge(1), { acked: 1, retried: 0 })
@@ -2490,12 +2526,19 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try same((try second.deliver()).json, { accepted: 1 })
         try same(try env.processMerge(2), { acked: 0, retried: 1 })
         try same(try Effect.try(workspace.currentMain), local)
+        try Effect.tryPromise(() => db.batch(["billing", "owner"].map((role) =>
+          db.prepare("UPDATE member SET role = ? WHERE organizationId = ? AND userId = ?").bind(role, org, owner))))
+        const after = try ceiling(org, owner)
+        try check(before.kind === "member" && after.kind === "member" && after.role === "Owner" && before.tenure !== after.tenure,
+          "Demotion and promotion restore the same role under a fresh membership")
+        try same(try env.processMerge(2), { acked: 1, retried: 0 })
+        try same((try second.deliver()).json, { accepted: 0 })
+        try expectStatus(try connect(), 409, "a retry cannot transfer the original authorization")
         try expectStatus(try env.apiTool("projects_stopMirror", session, { org, project }), 200, "disconnect")
         try same(try env.processMerge(2), { acked: 1, retried: 0 })
         try same((try second.deliver()).json, { accepted: 0 })
         try same(try Effect.try(workspace.currentMain), local)
-      }, Effect.sync(() => restore()))
-      try env.stack.close()
+      }, Effect.ensuring(env.stack.close(), Effect.sync(() => { restore(); registry.close() })))
     }
   },
 )

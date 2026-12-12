@@ -1,5 +1,5 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"
-import { BuildOwnerSchema, CellStore, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, publicGitHubRepo, shown, wholeState } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, ids, publicGitHubRepo, shown, wholeState } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, SourceRevision, ThreadId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
@@ -76,6 +76,10 @@ const MirrorReservation = Schema.fromJsonString(Schema.Struct({
   repo: Schema.NonEmptyString, snapshot: snapshotDigest, ticket: Schema.NonEmptyString,
 }))
 
+export const MirrorAuthority = Schema.Struct({
+  person: Schema.NonEmptyString, epoch: Schema.NonEmptyString, proof: Schema.NonEmptyString,
+})
+
 const StartMirrorInput = Schema.Struct({
   org: Schema.String,
   project: Schema.String,
@@ -83,6 +87,7 @@ const StartMirrorInput = Schema.Struct({
   snapshot: Schema.optional(snapshotDigest),
   ticket: Schema.optional(Schema.NonEmptyString),
   repo: Schema.optional(Schema.String),
+  mirrorAuthority: Schema.optional(MirrorAuthority),
 })
 
 const RemoveProjectInput = Schema.Struct({
@@ -122,6 +127,7 @@ const StoredProjectMeta = Schema.Struct({
   importRepo: Schema.optional(Schema.NonEmptyString),
   importOwner: Schema.optional(BuildOwnerSchema),
   githubRepo: Schema.optional(Schema.NonEmptyString),
+  mirrorAuthority: Schema.optional(MirrorAuthority),
   importRevision: Schema.optional(SourceRevisionSchema),
   importError: Schema.optional(Schema.String),
 })
@@ -155,6 +161,7 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
       createdAt: existing?.createdAt ?? detail?.createdAt ?? Date.now(),
       importOwner: accepted.phase === "Provisioning" ? detail?.importOwner ?? existing?.importOwner : undefined,
       githubRepo: accepted.mirrored ? detail?.githubRepo ?? existing?.githubRepo : undefined,
+      mirrorAuthority: accepted.mirrored ? detail?.mirrorAuthority ?? existing?.mirrorAuthority : undefined,
     }
     store.run(
       "insert into row (area, kind, id, body) values ('projects', 'meta', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
@@ -363,8 +370,12 @@ const projectTools = bindTools(
           store.run("insert into row (area, kind, id, body) values ('projects', 'mirror_setup', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", key, JSON.stringify(claim))
           return { ...claim, resumed: false }
         }
-        if (prior?.ticket !== input.ticket) throw { kind: "Rejected", event: "startMirror" } satisfies ToolError
-        const stepped = try send(key, { type: "startMirror", target: input.target } satisfies Event, actor, { githubRepo: input.repo })
+        if (prior?.ticket !== input.ticket || (acting.owner && !input.mirrorAuthority) ||
+            (input.mirrorAuthority && (!prior || input.mirrorAuthority.person !== builderPerson(acting)))) {
+          throw { kind: "Rejected", event: "startMirror" } satisfies ToolError
+        }
+        const stepped = try send(key, { type: "startMirror", target: input.target } satisfies Event, actor,
+          { githubRepo: input.repo, mirrorAuthority: input.mirrorAuthority })
         if (prior) store.run("delete from row where area = 'projects' and kind = 'mirror_setup' and id = ?", key)
         return stepped.after
       },
