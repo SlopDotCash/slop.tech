@@ -174,10 +174,11 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, emits hourly G
         assert.strictEqual(fetched!.sha256, uploaded.sha256)
         assert.strictEqual(fetched!.trusted, true)
       })
-      for (const metadata of [
+      const invalidManifests: ReadonlyArray<Record<string, string>> = [
         { "x-amz-meta-signed-at": String(signedAt) },
         { "x-amz-meta-signed-at": String(signedAt + 1), "x-amz-meta-manifest-sig": manifestSignature },
-      ] as const) {
+      ]
+      for (const metadata of invalidManifests) {
         const replaced = try Effect.tryPromise(() => sendHttp("PUT", `${cells.endpoints.r2}/vc-cache/${uploaded.key}`, {
           headers: { "x-amz-meta-writer": manifest.writer, "x-amz-meta-sha256": uploaded.sha256, ...metadata },
           raw: payload,
