@@ -1,11 +1,12 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Try before paying"
 import { Button, Checkbox, cn, Input, Label } from "@repo/ui"
+import { markupPercent, milliPerCent } from "@vc/billing"
 import { type ReactNode, useState } from "react"
 import { Link } from "../../Link.tsx"
 import { dollars, usd } from "../../money.ts"
 import type { Viewer } from "../../session.vibe"
-import { builder, groups, markupPercent, type Price, prices, trial } from "./catalog.ts"
-import { type Dial, dials, markupOf, presets, quote, type Usage } from "./estimate.ts"
+import { builder, defaultMachine, groups, type Price, prices, trial } from "./catalog.ts"
+import { type Dial, dials, presets, quote, type Usage } from "./estimate.ts"
 
 const card = "flex flex-col gap-5 rounded-lg border border-border bg-card p-6"
 const big = "text-4xl font-medium tracking-tighter tabular-nums"
@@ -37,7 +38,7 @@ function Plans({ viewer }: { readonly viewer: Viewer | undefined }) {
         <div className="flex flex-wrap items-baseline gap-2"><span className={big}>{usd(builder.cents, 0)}</span><span className="text-muted-foreground">per builder, a month</span></div>
         <ul className="flex flex-col gap-2">
           <li>{dollars(builder.includedCents)} of usage included</li>
-          <li>+{markupPercent}% on hosting and builds</li>
+          <li>+{markupPercent}% on hosting and builds. Machine and browser rates round up to the next cent per hour.</li>
           <li>+$0 on your own agent</li>
         </ul>
         {start}
@@ -50,27 +51,28 @@ const swatch = (tone: string) => <span aria-hidden className={cn("size-2.5 shrin
 
 function Receipt({ usage }: { readonly usage: Usage }) {
   const q = quote(usage)
-  const usageCents = q.provider + q.markup
-  const covered = usageCents > 0 && q.included >= usageCents
+  const usageCents = q.provider + q.markup + q.rounding
   const paid = usageCents ? (usageCents - q.included) / usageCents : 0
   const parts = [
     { value: q.provider * paid, tone: "bg-foreground", label: "Provider price" },
     { value: q.markup * paid, tone: "bg-info", label: "Markup" },
+    { value: q.rounding * paid, tone: "bg-warn", label: "Hourly rate rounding" },
     { value: q.included, tone: "bg-card ring-1 ring-input ring-inset", label: "Included usage" },
     { value: q.plan, tone: "bg-input", label: "Builder plan" },
-  ]
+  ].filter((p) => p.value > 0)
   const sum = parts.reduce((n, p) => n + p.value, 0) || 1
   const line = (tone: string, label: string, value: ReactNode) => <div className="flex items-center gap-2">{swatch(tone)}<span>{label}</span><span className="ml-auto tabular-nums">{value}</span></div>
   return (
     <div aria-label="Receipt" className="flex flex-col gap-4 rounded-lg border border-border bg-card p-5">
-      <div className="flex items-baseline justify-between"><span className="text-muted-foreground">A month</span><span className={big}>{usd(q.total)}</span></div>
-      <div role="img" aria-label="What you pay: provider price, markup and the Builder plan, with the included usage outlined" className="flex h-2.5 gap-px overflow-hidden rounded-full bg-muted">
+      <div className="flex items-baseline justify-between"><span className="text-muted-foreground">A month</span><output className={big} aria-label="Monthly total">{usd(q.total)}</output></div>
+      <div role="img" aria-label="Monthly costs with included usage outlined" className="flex h-2.5 gap-px overflow-hidden rounded-full bg-muted">
         {parts.map((p) => <span key={p.label} title={p.label} className={p.tone} style={{ width: `${((p.value / sum) * 100).toFixed(2)}%` }} />)}
       </div>
       <div className="flex flex-col gap-1">
-        {covered ? null : line("bg-foreground", "Provider price", usd(q.provider))}
-        {covered ? null : line("bg-info", `Markup ${markupPercent}%`, usd(q.markup))}
-        {line("bg-card ring-1 ring-input ring-inset", "Included usage", covered ? <><span className="text-muted-foreground">covers </span>{usd(usageCents)}</> : usd(-q.included))}
+        {line("bg-foreground", "Provider price", usd(q.provider))}
+        {line("bg-info", `Markup ${markupPercent}%`, usd(q.markup))}
+        {q.rounding > 0 ? line("bg-warn", "Hourly rate rounding", usd(q.rounding)) : null}
+        {line("bg-card ring-1 ring-input ring-inset", "Included usage", usd(-q.included))}
         {line("bg-input", "Builder plan", usd(q.plan))}
       </div>
       <Disclosure summary="Every line">
@@ -113,6 +115,7 @@ function Estimate() {
           ))}
         </div>
         <Disclosure summary="Adjust">
+          <p className="text-sm text-muted-foreground">Machines and checks use 4 vCPU and 8 GB at {usd(defaultMachine.hourlyCents)} an hour, billed by the second. We add up time across machines in the same project. Every 12 minutes costs one cent. Leftover seconds count toward your next run.</p>
           <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
             {(Object.keys(dials) as Dial[]).map((dial) => (
               <label key={dial} className="flex flex-col gap-1">
@@ -141,21 +144,21 @@ function Estimate() {
 }
 
 const cents = (millicents: number) => {
-  const [whole, part = ""] = (millicents / 100000).toFixed(5).replace(/0+$/, "").split(".")
+  const [whole, part = ""] = (millicents / (100 * milliPerCent)).toFixed(5).replace(/0+$/, "").split(".")
   return `$${whole}.${part.padEnd(2, "0")}`
 }
 
 function PriceCells({ price }: { readonly price: Price }) {
   if (price.millicents === "own") return <><td className="px-4 py-2 text-right text-muted-foreground">yours</td><td className="px-4 py-2 text-right font-semibold">$0</td></>
   if (price.millicents === "list") return <><td className="px-4 py-2 text-right text-muted-foreground">list price</td><td className="px-4 py-2 text-right font-semibold whitespace-nowrap">list +{markupPercent}%</td></>
-  const pay = price.millicents + markupOf(price.millicents)
+  const pay = "hourlyCents" in price ? price.hourlyCents * milliPerCent : price.millicents * (1 + markupPercent / 100)
   return <><td className="px-4 py-2 text-right tabular-nums">{cents(price.millicents)}</td><td className="px-4 py-2 text-right font-semibold tabular-nums">{cents(pay)}</td></>
 }
 
 function PriceList() {
   return (
     <Disclosure summary="Full price list">
-      <span className="text-sm text-muted-foreground">You pay = provider + {markupPercent}%</span>
+      <span className="text-sm text-muted-foreground">We add {markupPercent}% to the provider price. For machines and browser tests, we round the hourly rate up to a whole cent once and bill by the second.</span>
       <div className="overflow-x-auto rounded-lg border border-border bg-card">
         <table className="w-full border-collapse text-xs sm:text-sm">
           <thead><tr className="text-muted-foreground"><th className="px-4 py-2 text-left font-normal">Item</th><th className="px-4 py-2 text-right font-normal">Provider</th><th className="px-4 py-2 text-right font-normal">You pay</th></tr></thead>

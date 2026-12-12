@@ -131,10 +131,13 @@ export const emit: <Proof, Detail, Msg>(
   to: EmitRule<Proof, Detail, Msg>["to"],
 ) => EmitRule<Proof, Detail, Msg> = emitting
 
+type WireEvent<Ev, Detail> = { readonly event: Ev; readonly detail: Detail }
+
 export interface AcceptRule<Ev, By, Detail, Msg> {
   readonly wire: WireInstance & { readonly side: "Accept" }
   readonly decode: Schema.Schema<Msg>
-  /** @throws {never} */ readonly event: (msg: Msg, cause: LogPosition, key: InstanceKey, target: CellRef) => { readonly event: Ev; readonly detail: Detail } | Effect.Effect<ListenerEvents<Ev, Detail>, never, CellStore>
+  /** @throws {never} */ readonly event: (msg: Msg, cause: LogPosition, key: InstanceKey, target: CellRef) =>
+    WireEvent<Ev, Detail> | Effect.Effect<WireEvent<Ev, Detail> | ListenerEvents<Ev, Detail>, never, CellStore>
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>
 }
 /** @throws {never} */

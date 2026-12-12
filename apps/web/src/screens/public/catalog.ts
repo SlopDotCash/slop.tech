@@ -1,4 +1,6 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/billing/index.md, "Story: Know what everything costs"
+import { defaultHourlyMillicents, largeHourlyMillicents, machineHourlyCents, milliPerCent, nativeMinuteCents, smallHourlyMillicents } from "@vc/billing"
+
 export const vendors = {
   claude: { name: "Claude", harness: "Claude Code", short: "Cl", install: "/plugin install slop", or: "Claude Desktop: Settings → Connectors → add slop.tech" },
   codex: { name: "Codex", harness: "Codex CLI", short: "Cx", install: "slop connect codex", or: "ChatGPT: add the slop.tech app" },
@@ -23,24 +25,20 @@ export const trial = { cents: 500, days: 30 } as const
 
 export const builder = { cents: 1500, includedCents: 500 } as const
 
-export const markupPercent = 20
-
 export type Group = "Think" | "Build" | "Run" | "Service or Postgres"
 
-export interface Price {
-  readonly group: Group
-  readonly item: string
-  readonly unit: string
-  readonly millicents: number | "own" | "list"
-}
+const hourly = <Item extends string>(item: Item, millicents: number) =>
+  ({ group: "Build", item, unit: "an hour", millicents, hourlyCents: machineHourlyCents(millicents) }) as const
 
-export const prices: ReadonlyArray<Price> = [
-  { group: "Build", item: "Machine, 4 vCPU and 8 GB", unit: "an hour", millicents: 3600 },
-  { group: "Build", item: "Machine, 8 vCPU and 16 GB", unit: "an hour", millicents: 7200 },
+export const defaultMachine = hourly("Machine, 4 vCPU and 8 GB", defaultHourlyMillicents)
+
+export const prices = [
+  defaultMachine,
+  hourly("Machine, 8 vCPU and 16 GB (when available)", largeHourlyMillicents),
   { group: "Build", item: "Apple build", unit: "a minute", millicents: 8000 },
   { group: "Build", item: "Windows build", unit: "a minute", millicents: 800 },
-  { group: "Build", item: "Device test", unit: "a minute", millicents: 10000 },
-  { group: "Build", item: "Browser test", unit: "an hour", millicents: 1800 },
+  { group: "Build", item: "Device test", unit: "a minute", millicents: nativeMinuteCents * milliPerCent },
+  hourly("Browser test", smallHourlyMillicents),
   { group: "Build", item: "Cache", unit: "per GB a month", millicents: 1500 },
   { group: "Build", item: "Code storage", unit: "per GB a month", millicents: 50000 },
   { group: "Build", item: "Code operations", unit: "per thousand", millicents: 15000 },
@@ -64,6 +62,8 @@ export const prices: ReadonlyArray<Price> = [
   { group: "Service or Postgres", item: "Egress", unit: "per GB", millicents: 5000 },
   { group: "Think", item: "Your subscription or API key", unit: "", millicents: "own" },
   { group: "Think", item: "Pay as you go", unit: "", millicents: "list" },
-]
+] as const
+
+export type Price = (typeof prices)[number]
 
 export const groups: ReadonlyArray<readonly [Group, string]> = [["Think", "Your agent"], ["Build", "Building"], ["Run", "Your live app"], ["Service or Postgres", "Servers and Postgres"]]

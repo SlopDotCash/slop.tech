@@ -603,7 +603,7 @@ pure val acceptIdentityStopChecks: W::Wire = {
 }
 pure val acceptBillingPauseChecks: W::Wire = {
   name: "billingPauseChecks", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "passDays", "refund", "closeDormantAndRefund"),
   to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopChecks: W::Wire = {

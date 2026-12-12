@@ -436,16 +436,8 @@ function containersArea(revisionWork?: LeasedRevisionWork) {
       gen.emitContainersChargeBilling.instance,
       (accepted: Container, before: unknown) => {
         const prev = before as Container
-        const deltaCharged = accepted.charged - prev.charged
-        if (deltaCharged <= 0) return undefined
-        const cost = Math.max(1, Math.floor(deltaCharged / 1000) || 1)
-        return {
-          cost,
-          meter: "Building" as const,
-          inProject: true,
-          seconds: deltaCharged,
-          millicents: deltaCharged,
-        }
+        const seconds = accepted.charged - prev.charged
+        return seconds > 0 ? { seconds } : undefined
       },
       (_msg, from) => {
         if (from.kind !== "container") {

@@ -147,9 +147,9 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       cacheHitPercent: 94,
       secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMinutesAgo: 30 }],
       containers: [
-        { id: "harbor-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "ready", rateCentsPerHour: 18 },
-        { id: "harbor-2", role: "Warm spare", size: "4 vCPU, 8 GB", state: "ready", rateCentsPerHour: 18 },
-        { id: "harbor-3", role: "Older thread", size: "4 vCPU, 8 GB", state: "hibernated", rateCentsPerHour: 0 },
+        { id: "harbor-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "ready", rateCentsPerHour: 5 },
+        { id: "harbor-2", role: "Warm spare", size: "4 vCPU, 8 GB", state: "ready", rateCentsPerHour: 5 },
+        { id: "harbor-3", role: "Older thread", size: "4 vCPU, 8 GB", state: "hibernated", rateCentsPerHour: 5 },
       ],
       sweeps: [{ id: "sw1", what: "Slept idle container harbor-0", savedCents: 420, minutesAgo: 120 }],
     },
@@ -564,6 +564,12 @@ it(`Settings screen manages General, write-only Secrets, Machines, Code, and Del
   clickByText("Sleep now")
   await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "containers_hibernate")))
   await page.shows("harbor-1 put to sleep")
+  clickByText("Asleep, free (2)")
+  clickByText("Wake")
+  await page.shows("Woke harbor-1")
+  const awake = [...document.querySelectorAll('table[aria-label="Awake machines"] tbody tr')]
+  const workspace = awake.find((row) => row.textContent?.includes("harbor-1"))
+  assert.include(workspace?.textContent ?? "", "$0.05")
 
   clickByText("Code")
   await page.shows("git clone https://slop.example/tidewater/harbor.git")

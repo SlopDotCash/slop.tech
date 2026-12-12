@@ -1,6 +1,6 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, ids, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
+import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/crypto.ts"
@@ -177,38 +177,117 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       idem: "cap-1" as IdemKey,
     })
 
-    const charged = try rt.command({
-      kind: "signal",
-      signal: {
-        id: "sig-charge-1",
-        from: orgCell,
-        to: orgCell,
-        key: "" as InstanceKey,
-        body: { kind: "wire", wire: "containersChargeBilling", msg: { cost: 500, meter: "Building", inProject: true } },
-        cause: { cell: orgCell, area: "containers", key: "" as InstanceKey, seq: 1 },
-      },
-    })
-
-    const staffMargin = try rt.command({
+    const project = ids.make("ProjectId")
+    const machine = (scope = project): CellRef => ({ kind: "container", org, project: scope, container: ids.make("ContainerId") })
+    const first = machine()
+    const replacement = machine()
+    const second = machine(ids.make("ProjectId"))
+    const reading = (from: CellRef, seq: number, seconds: number, delivery = seq) => effect {
+      const live = try env.at(orgCell)
+      return try live.command({
+        kind: "signal",
+        signal: {
+          id: `${cellName(from)}:${delivery}`,
+          from,
+          to: orgCell,
+          key: "" as InstanceKey,
+          body: { kind: "wire", wire: "containersChargeBilling", msg: { seconds, cost: 500, meter: "Building" } },
+          cause: { cell: from, area: "containers", key: "" as InstanceKey, seq },
+        },
+      })
+    }
+    const spending = () => effect {
+      const live = try env.at(orgCell)
+      const frames = try (live.watch("billing", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      return (frames[0]?.state as Wallet).spent
+    }
+    try reading(first, 1, 719)
+    try reading(second, 1, 719)
+    const fractional = try spending()
+    try env.crash(orgCell)
+    try reading(first, 1, 719)
+    try reading(first, 1, 719, 2)
+    try reading(replacement, 1, 1)
+    const cent = try spending()
+    try reading(replacement, 2, 2880)
+    const hourCost = try spending()
+    try reading(second, 2, 1)
+    const anotherMachine = try spending()
+    const charged = try reading(replacement, 3, 594 * 720)
+    const resumed = try env.at(orgCell)
+    const paidFrames = try (resumed.watch("billing", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    const refundable = paidFrames[0]?.rows?.find((row) => typeof row === "object" && row !== null && "refundableCents" in row)
+    const staffMargin = try resumed.command({
       kind: "tool",
       tool: "billing_readStaffMargin",
       acting: staff,
       input: { org },
       idem: "margin-1" as IdemKey,
     })
+    try env.transport(owner).tool("billing_changeCap", { org, cap: 601 }, ids.make("IdemKey"))
+    try reading(replacement, 4, 3600)
+    const capped = try spending()
+    try Effect.try(() => assert.strictEqual(capped, 601))
 
     const hour = 3_600_000
     const day = 24 * hour
     const trialOrg = ids.make("OrgId")
     const trialOwner = personActing("Owner", trialOrg, ownerPerson)
-    const trial = try env.at({ kind: "org", org: trialOrg })
+    const trialCell: CellRef = { kind: "org", org: trialOrg }
+    const trial = try env.at(trialCell)
     try trial.command({ kind: "outside", type: "billing.makeOrganization", body: { hadTrial: false }, id: "make-trial-org" })
     const createdAt = env.clockNow()
     const walletAt = (at: number) => effect {
       try env.setClock(createdAt + at)
-      const frames = try (trial.watch("billing", "" as InstanceKey, trialOwner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      const current = try env.at(trialCell)
+      const frames = try (current.watch("billing", "" as InstanceKey, trialOwner) |> Stream.take(%, 1) |> Stream.runCollect(%))
       return frames[0]?.state as Wallet
     }
+    const devices: CellRef = { kind: "project", org: trialOrg, project: ids.make("ProjectId") }
+    const device = (from: CellRef, delivery: number, key: string, seq: number, seconds: number) => effect {
+      const current = try env.at(trialCell)
+      return try current.command({
+        kind: "signal",
+        signal: {
+          id: `${cellName(from)}:${delivery}`, from, to: trialCell, key: "" as InstanceKey,
+          body: { kind: "wire", wire: "buildsChargeBilling", msg: { platform: key, seconds, cost: 800 } },
+          cause: { cell: from, area: "builds", key: key as InstanceKey, seq },
+        },
+      })
+    }
+    const invalid = try device({ ...devices, org }, 1, "Android", 1, 60)
+    try device(devices, 1, "Web", 1, 600)
+    try device(devices, 2, "Web", 2, 599)
+    try device(devices, 3, "Ios", 1, 4)
+    try device({ ...devices, project: ids.make("ProjectId") }, 1, "Web", 1, 1)
+    const beforeCent = try walletAt(0)
+    try env.crash(trialCell)
+    try device(devices, 3, "Ios", 1, 4)
+    try device(devices, 4, "Web", 2, 599)
+    try device(devices, 5, "WebApp", 1, 1)
+    try device(devices, 6, "Android", 1, 1)
+    const firstCents = try walletAt(0)
+    try device(devices, 7, "Android", 2, 55)
+    const minute = try walletAt(0)
+    try Effect.try(() => {
+      assert.strictEqual(invalid.kind, "refused")
+      assert.deepStrictEqual([beforeCent, firstCents, minute].map((w) => [w.spent, w.machinePaid, w.machineProviderMilli, w.trialCredit]), [
+        [0, 0, 1265, 500], [2, 2, 1433, 498], [13, 13, 10600, 487],
+      ])
+    })
+    const projectCap = (cap: number) => env.transport(trialOwner).tool("billing_changeProjectCap", { org: trialOrg, cap }, ids.make("IdemKey"))
+    try projectCap(14)
+    try device(devices, 8, "Ios", 2, 60)
+    const atLimit = try walletAt(0)
+    try device(devices, 9, "Ios", 3, 60)
+    try projectCap(minute.projectCap)
+    try device(devices, 10, "Ios", 3, 60)
+    const afterCapLifted = try walletAt(0)
+    try Effect.try(() => {
+      assert.deepStrictEqual([atLimit, afterCapLifted].map((w) => [w.spent, w.machinePaid, w.machineProviderMilli, w.trialCredit, w.projectPaused]), [
+        [14, 14, 20600, 486, true], [14, 14, 20600, 486, false],
+      ])
+    })
     try env.advance(12 * hour)
     try env.transport(trialOwner).tool("billing_changeCap", { org: trialOrg, cap: 9000 }, ids.make("IdemKey"))
     const firstDay = try walletAt(day + 1000)
@@ -285,8 +364,11 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.strictEqual(feeQuoted.kind, "done")
       assert.strictEqual(feeAccepted.kind, "done")
       assert.strictEqual(capSet.kind, "done")
+      assert.deepStrictEqual([fractional, cent, hourCost, anotherMachine], [0, 1, 5, 6])
       assert.strictEqual(charged.kind, "ack")
+      assert.strictEqual((refundable as { readonly refundableCents?: number } | undefined)?.refundableCents, 1900)
       assert.strictEqual(staffMargin.kind, "done")
+      assert.deepStrictEqual(staffMargin.kind === "done" ? (staffMargin.value as { readonly margin: unknown }).margin : undefined, { revenue: 100, providerCost: 432 })
       assert.strictEqual((staffMargin.kind === "done" ? (staffMargin.value as { readonly wallet: Wallet }).wallet.balance : 0), 1900)
       assert.ok(stripeOut.cust.id.startsWith("cus_"))
       assert.ok(stripeOut.sess.id.startsWith("cs_"))

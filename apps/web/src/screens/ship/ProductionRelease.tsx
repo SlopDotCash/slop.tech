@@ -5,6 +5,7 @@ import { useState } from "react"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import type { Where } from "../../shell/where.ts"
+import { secureUrl } from "./frames.ts"
 import { releaseAsk, releaseCommand, type HostingRelease, type ReleaseAction, type ReleaseCandidate, type ReleaseProject, sameRelease } from "./release.vibe"
 
 interface ApprovalPrompt {
@@ -12,12 +13,6 @@ interface ApprovalPrompt {
   readonly candidate: ReleaseCandidate
   readonly ask: AskId
   readonly idem: IdemKey
-}
-
-const secureUrl = (target: string | undefined) => {
-  if (target === undefined || !URL.canParse(target)) return undefined
-  const url = new URL(target)
-  return url.protocol === "https:" && !url.username && !url.password ? url : undefined
 }
 
 export function ProductionRelease({ where, project, canBuild, canApprove, release, loading }: {

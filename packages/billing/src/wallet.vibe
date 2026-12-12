@@ -1,0 +1,102 @@
+// spec/billing/index.md, "Story: Know what everything costs"; spec/billing/prices.md, "A machine's hourly quote rounds up once and splitting a reading never changes the bill"; spec/billing/prices.md, "Device sessions pay by the second without rounding each reading"
+import { CellStore, cellName, parseCellName, type CellRef, type InstanceKey, type LogPosition } from "@vc/kit"
+import { decodeState, type Event } from "../gen/billing.effect.vibe"
+import { defaultHourlyMillicents, deviceCarry, devicePeriod, machineCarry, milliPerCent, nativeMinuteCents, secondsPerCent } from "../gen/billing__prices.effect.vibe"
+
+export function decodeWallet(raw: unknown) {
+  return decodeState(typeof raw === "object" && raw !== null && !("machinePaid" in raw) && !("machineProviderMilli" in raw)
+    ? { ...raw, machinePaid: 0, machineProviderMilli: 0 }
+    : raw)
+}
+
+export const MachineReading = Schema.Struct({
+  seconds: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Math.floor(Number.MAX_SAFE_INTEGER / defaultHourlyMillicents))),
+})
+
+export const DeviceReading = Schema.Struct({
+  seconds: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Math.floor(Number.MAX_SAFE_INTEGER / (nativeMinuteCents * milliPerCent)) - devicePeriod(true))),
+  platform: Schema.Literals(["Web", "WebApp", "Ios", "Android", "MacOs", "Windows"]),
+  periods: Schema.optional(Schema.Array(Schema.Struct({ at: Schema.Int, seconds: Schema.Int.check(Schema.isGreaterThan(0)) }))),
+})
+
+export effect function recordDevicePause(at: number, paused: boolean) {
+  const store = try CellStore
+  if (paused) {
+    store.run("insert or replace into row (area, kind, id, body) values ('billing', 'workPause', ?, 'null')", String(at))
+  } else {
+    store.run("update row set body = ? where area = 'billing' and kind = 'workPause' and body = 'null'", String(at))
+  }
+}
+
+effect function eligibleDeviceSeconds(reading: Schema.Schema.Type<typeof DeviceReading>) {
+  if (reading.periods === undefined) return reading.seconds
+  const store = try CellStore
+  const [overlap] = store.rows<{ readonly ms: number }>(
+    `with usage as (
+      select json_extract(value, '$.at') as first,
+        json_extract(value, '$.at') + json_extract(value, '$.seconds') * 1000 as last
+      from json_each(?)
+    ), pauses as (
+      select cast(id as integer) as start, cast(body as integer) as finish
+      from row where area = 'billing' and kind = 'workPause' and body != 'null'
+    )
+    select coalesce(sum(min(last, finish) - max(first, start)), 0) as ms
+      from usage join pauses on start < last and finish > first`, JSON.stringify(reading.periods),
+  )
+  return Math.max(0, reading.seconds - Math.ceil((overlap?.ms ?? 0) / 1000))
+}
+
+type MeterEvent = Extract<Event, { type: "chargeMachine" | "chargeDevice" }>
+const MachineSource = Schema.Struct({ kind: Schema.Literal("machineReading"), source: Schema.String })
+
+function meterRow(browser?: boolean) {
+  if (browser === undefined) return "defaultMachineSeconds"
+  return browser ? "browserSeconds" : "nativeDeviceSeconds"
+}
+
+effect function readCarry(project: string, browser?: boolean) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>(
+    "select body from row where area = 'billing' and kind = ? and id = ?", meterRow(browser), project,
+  )
+  if (row === undefined) return 0
+  const period = browser === undefined ? secondsPerCent : devicePeriod(browser)
+  const stored = Schema.fromJsonString(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThan(period)))
+  return try orDie(Schema.decodeUnknownEffect(stored)(row.body))
+}
+
+export effect function machineCharge(reading: Schema.Schema.Type<typeof MachineReading>, cause: LogPosition) {
+  if (cause.cell.kind !== "container") return try die(new Error("Expected a container reading"))
+  const carry = try readCarry(cause.cell.project)
+  return {
+    event: { type: "chargeMachine" as const, carry, seconds: reading.seconds },
+    detail: { kind: "machineReading" as const, source: cellName(cause.cell) },
+  }
+}
+
+export effect function deviceCharge(reading: Schema.Schema.Type<typeof DeviceReading>, cause: LogPosition) {
+  if (cause.cell.kind !== "project") return try die(new Error("Expected a project reading"))
+  const browser = reading.platform === "Web" || reading.platform === "WebApp"
+  const carry = try readCarry(cause.cell.project, browser)
+  return {
+    event: { type: "chargeDevice" as const, browser, carry, seconds: try eligibleDeviceSeconds(reading) },
+    detail: { kind: "machineReading" as const, source: cellName(cause.cell) },
+  }
+}
+
+export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, event: MeterEvent, detail: unknown) {
+  const origin = Schema.decodeUnknownOption(MachineSource)(detail)
+  if (Option.isNone(origin)) throw { kind: "Rejected" as const, event: event.type }
+  const source = parseCellName(origin.value.source)
+  const sender = event.type === "chargeDevice" ? "project" : "container"
+  if (key !== "" || cell.kind !== "org" || source?.kind !== sender || source.org !== cell.org) {
+    throw { kind: "Rejected" as const, event: event.type }
+  }
+  const browser = event.type === "chargeDevice" ? event.browser : undefined
+  const carry = browser === undefined ? machineCarry(event.carry, event.seconds) : deviceCarry(browser, event.carry, event.seconds)
+  if (carry === event.carry) return
+  const store = try CellStore
+  store.run(`insert into row (area, kind, id, body) values ('billing', ?, ?, ?)
+    on conflict (area, kind, id) do update set body = excluded.body`,
+    meterRow(browser), source.project, String(carry))
+}

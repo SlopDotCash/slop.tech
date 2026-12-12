@@ -1,5 +1,5 @@
-// spec/system/index.md, "Story: Work runs only while the organization may pay for it"
-import type { InstanceKey, Policies } from "@vc/kit"
+// spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
+import type { InstanceKey, Policies, ProjectId } from "@vc/kit"
 import { parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as orgOf } from "../gen/identity.effect.vibe"
 import { mayWork, minute, quantum } from "../gen/system.effect.vibe"
@@ -21,20 +21,25 @@ const startsPerPlan: Readonly<Record<BoatPlan, { readonly minute: number; readon
   "2000": { minute: 90, hour: 600, day: 2_400 },
 }
 
+type WorkReader = Parameters<Policies["lease"]["mayWork"]>[0]
+
+export effect function mayStartWork(read: WorkReader, project: ProjectId, kind: "lease" | "device") {
+  const funded = walletOf(try read("billing", wholeOrg))
+  if (kind === "device" && (!funded?.made || funded.dormantClosed)) return false
+  const projectWallet = walletOf(try read("billing", project as unknown as InstanceKey))
+  const wallet = funded?.made ? funded : projectWallet
+  const org = orgOf(try read("identity", wholeOrg))
+  const underProjectCap = projectWallet === undefined || !projectWallet.made || projectWallet.projectSpent < projectWallet.projectCap
+  return underProjectCap && wallet !== undefined && org !== undefined && mayWork(wallet, org)
+}
+
 export function policiesFor(plan: BoatPlan): Policies {
   const starts = startsPerPlan[plan]
   return {
     lease: {
       quantumMs: quantum * minute * secondMs,
       renewAtFraction: 1 / 2,
-      mayWork: (read, project) => effect {
-        const funded = walletOf(try read("billing", wholeOrg))
-        const projectWallet = walletOf(try read("billing", project as unknown as InstanceKey))
-        const wallet = funded?.made ? funded : projectWallet
-        const org = orgOf(try read("identity", wholeOrg))
-        const underProjectCap = projectWallet === undefined || !projectWallet.made || projectWallet.projectSpent < projectWallet.projectCap
-        return underProjectCap && wallet !== undefined && org !== undefined && mayWork(wallet, org)
-      },
+      mayWork: (read, project) => mayStartWork(read, project, "lease"),
     },
     permits: {
       buckets: {

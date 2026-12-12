@@ -149,12 +149,9 @@ function makeServer(options: ServerOptions = {}) {
           feedUrl: "https://releases.slop.example/harbor/windows/latest.json",
         },
       ],
-      sessions: [
-        { id: "sim-1", device: "ios", state: "run", idleMinutes: 8 },
-        { id: "rec-1", device: "ios", state: "ended", idleMinutes: 0, recordingUrl: "https://r2.slop.example/rec-1.mp4", daysLeft: 29 },
-        { id: "rec-2", device: "desktop", state: "ended", idleMinutes: 0, recordingUrl: "https://r2.slop.example/rec-2.mp4", daysLeft: 25 },
-      ],
     },
+    "project:tidewater/harbor/builds/ios": { added: true, platform: "Ios", device: "Live", idle: 480, keptRecordings: 1, paused: false },
+    "project:tidewater/harbor/builds/windows": { added: true, platform: "Windows", device: "Live", idle: 10, keptRecordings: 1, paused: false },
     "person:mara/agents/": {
       accounts: [
         { id: "a1", vendor: "claude", label: "Claude Pro", way: "local", device: "MacBook Air", windows: [{ name: "5-hour", used: 0.65, resetsMin: 120 }] },
@@ -216,6 +213,18 @@ function makeServer(options: ServerOptions = {}) {
       const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
       const body: Record<string, unknown> = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {}
       toolCalls.push({ tool, input: body })
+
+      if (tool === "builds_readTarget") {
+        const { org, project, key, target } = body
+        if (typeof org !== "string" || typeof project !== "string" || typeof key !== "string" || typeof target !== "string") {
+          return jsonResponse({ error: "Invalid device target" }, 400)
+        }
+        const state = scenes[`project:${org}/${project}/builds/${key}`]
+        const metadata = key === "windows"
+          ? { org, project, key: "macos", activeDeviceSessionId: "mac-2", lastRecordingUrl: "https://r2.slop.example/rec-2.mp4" }
+          : { org, project, key, activeDeviceSessionId: "sim-1", lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" }
+        return jsonResponse({ kind: "done", seq: 1, value: { state, platform: target, deviceAvailable: true, metadata } })
+      }
 
       if (tool === "hosting_readHosting") {
         return jsonResponse({ kind: "done", seq: 1, value: {
@@ -436,7 +445,7 @@ it(`Ship screen covers all 6 targets (Web, PWA, iOS, Android, macOS, Windows), d
   await web.shows("Demo account missing (Guideline 2.1)")
   await web.shows("Reused from your organization")
   await web.shows("Idle 8m of 10m")
-  await web.shows("Recording rec-1")
+  assert.isNotNull(document.querySelector('a[href="https://r2.slop.example/rec-1.mp4"]'))
 
   clickByText("Android")
   await web.shows("Submit to Google Play")
@@ -449,6 +458,9 @@ it(`Ship screen covers all 6 targets (Web, PWA, iOS, Android, macOS, Windows), d
 
   clickByText("Windows")
   await web.shows("https://releases.slop.example/harbor/windows/latest.json")
+  await web.shows("Could not verify this device session")
+  assert.isNull(document.querySelector('a[href="https://r2.slop.example/rec-2.mp4"]'))
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Stop"))
   await web.close()
 })
 

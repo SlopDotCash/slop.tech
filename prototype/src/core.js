@@ -1127,9 +1127,10 @@ const VC = (() => {
     const plan = Math.round(bill.plan * (1 - off));
     const markup = unlimited ? 0 : bill.markup - Math.floor((bill.markup * off * 100) / 100);
     const allowance = unlimited ? Math.min(key.capCents, bill.provider) : 0;
-    const spend = bill.provider + markup - allowance;
+    const rounding = unlimited ? 0 : bill.rounding || 0;
+    const spend = bill.provider + markup + rounding - allowance;
     const included = unlimited ? 0 : Math.min(bill.included || 0, spend);
-    return { off, plan, markup, allowance, included, spend, total: plan + spend - included };
+    return { off, plan, markup, rounding, allowance, included, spend, total: plan + spend - included };
   };
 
   const paidSeats = (s) => s.billing.paidFor ?? s.org.seats;
@@ -1170,7 +1171,7 @@ const VC = (() => {
   /* A check runs on a box of its own, made for it and gone when it ends. */
   const checkBox = (s, run, thread) => {
     const id = `${project().short}-c${run.slice(2)}`;
-    s.containers.push({ id, role: "Check", size: "8 vCPU, 16 GB", state: "busy", thread, idleSecs: 0, billedSecs: 0, rate: s.rates["8 vCPU, 16 GB"], start: "snapshot", startSecs: 3 });
+    s.containers.push({ id, role: "Check", size: "4 vCPU, 8 GB", state: "busy", thread, idleSecs: 0, billedSecs: 0, rate: s.rates["4 vCPU, 8 GB"], start: "snapshot", startSecs: 3 });
     return id;
   };
   /* The bill line a box's time lands on. */

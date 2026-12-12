@@ -32,7 +32,7 @@ on the web and Codex cloud run one vendor's agent and host nothing.
 | Every change specified and simulated, and proved where a proof exists, before it ships, as vibestack already does, with a PRD a client can read | [PRD and specs](#prd-and-specs), [Checks](#checks) |
 | Parallel by default: a goal becomes a swarm, each task in its own container, and the user can see every agent and command that is running | [Goals and swarm](#goals-and-swarm), [Chat](#chat) |
 | Web, installable web app, iOS, Android, macOS and Windows from one project | [App builds and stores](#app-builds-and-stores) |
-| One bill in dollars that shows what each provider charged and what VibeCloud added | Provider price and markup are separate columns on every line. No credits. |
+| One bill in dollars that shows what each provider charged and what VibeCloud added | Show provider price, markup and any hourly rounding separately in dollars. No credits. |
 | Nothing left running: every resource has an owner, a last use and an end | [Cleanup](#cleanup) |
 | Leaving is one click | `git clone` always works, and an export deploys to the user's own Cloudflare account. |
 
@@ -142,7 +142,7 @@ prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 | 5 | **A limit hits** | The 5-hour window fills → the next thread opens on another vendor's agent, or on an API key under its monthly limit, or waits for the reset; a second account of the same vendor asks first | [Agents](#agents-and-subscriptions) |
 | 6 | **Ship to the stores** | Add iOS → do Your part → build, try it on a simulator from Ship, upload to TestFlight → approve the submission | [App builds](#app-builds-and-stores) |
 | 7 | **Out and about** | A push arrives: "Priya Raman asked to raise the Fieldnotes cap" → open, Face ID, raise the cap → reply to a question in Telegram | [Messaging](#messaging-and-approvals) |
-| 8 | **The bill** | Open Billing → see each line's provider price and markup → set a cap → builds pause at the cap, production stays up | [Billing](#billing) |
+| 8 | **The bill** | Open Billing → see each line's provider price, markup and hourly rounding → set a cap → builds pause at the cap, production stays up | [Billing](#billing) |
 | 9 | **A deal key** | Apply a deal key at sign-up or in Billing → the markup changes on the next line, and the plan fee from next month | [Deal keys](#deal-keys) |
 | 10 | **Leaving** | In Project settings: sync to GitHub, or export → deploy to my own Cloudflare account → delete the project | [Projects](#projects-and-repositories) |
 | 11 | **Change the requirements** | Edit a PRD section → it shows its story out of date → send it to an agent → the story and rule are updated under that section → the rule is proved | [PRD and specs](#prd-and-specs), [Checks](#checks) |
@@ -702,8 +702,10 @@ Stories: [Sign in and stay signed in](../identity/index.md#story-sign-in-and-sta
 
 Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
 
-- **Usage** is what the provider charged at list price plus one flat markup
-  of 20%. Each line shows both. Inference on the user's own subscription or
+- **Usage** starts at the provider's list price plus 20%. For Boat machines
+  and browser tests, round that hourly rate up to a whole cent once, then
+  bill by the second while awake. Show the provider price, markup and any
+  hourly rounding separately. Inference on the user's own subscription or
   key is shown at what the vendor reports and charged nothing.
 - **Plan**: Builder is $15 per builder per month and includes $5 of usage per
   builder, shared across the organization. A builder is a member who is an
@@ -748,7 +750,8 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
 - **Stopped production** keeps its data, domains and secrets for 30 days and
   charges no monthly fees; a top-up brings it back. After that it is treated as
   a deleted project.
-- Costs accrue in thousandths of a cent per reading. A GB-month row accrues
+- Machine seconds accrue by project and rate across sandboxes. Other costs
+  accrue in thousandths of a cent per reading. A GB-month row accrues
   once an hour: the gigabytes held × 1/720 of the GB-month price. Cache
   entries VibeCloud fetched or shares are billed to no organization; a
   project's Cache meter counts only entries charged to its organization's
@@ -768,8 +771,8 @@ Stories: [Know what everything costs](../billing/index.md#story-know-what-everyt
 Spec: [keys](../keys/). Prototype: `#usage`, `#signin`, `#pricing`, `#admin`.
 
 - A **percent key** takes a percentage off the plan fee and off the markup.
-  It never discounts what the provider charged.
-- A **free-usage key** waives the plan fee and the markup, and carries a
+  It leaves the provider charge and hourly rounding unchanged.
+- A **free-usage key** waives the plan fee, markup and hourly rounding, and carries a
   monthly usage allowance paid by VibeCloud. Past the allowance, usage is
   charged at provider price.
 - A key has a label, a number of uses, an end date, a state and a unique
@@ -885,8 +888,8 @@ parties through an outbound proxy that adds credentials outside the box.
 
 The page shows two plans: Trial ($5 of usage, 30 days, no card) and Builder
 ($15 per builder a month with $5 of usage, +20% on hosting and builds, +$0 on
-your agent). Then the estimate, then the full price list. Arithmetic:
-[prices](../billing/prices.md).
+your agent). Explain the hourly rounding for machines and browser tests beside
+the markup. The estimate and full price list follow the [billing rules](../billing/prices.md).
 
 | What | Unit | Provider | You pay | Average app |
 |---|---|---|---|---|
@@ -894,12 +897,12 @@ your agent). Then the estimate, then the full price list. Arithmetic:
 | Your subscription or API key | | yours | $0 | all of it |
 | Pay as you go, where the vendor allows | vendor list price | list | list + 20% | |
 | **Building** | | | | |
-| Machine, 4 vCPU and 8 GB | hour | $0.036 | $0.0432 | 60, across the swarm |
-| Machine, 8 vCPU and 16 GB | hour | $0.072 | $0.0864 | 5.3, for 40 checks of 8 minutes |
+| Machine, 4 vCPU and 8 GB | hour | $0.036 | $0.05 | 60 across the swarm, plus 40 checks of 8 minutes |
+| Machine, 8 vCPU and 16 GB (when available) | hour | $0.072 | $0.09 | |
 | Apple build | minute | $0.08 | $0.096 | 20 |
 | Windows build | minute | $0.008 | $0.0096 | |
 | Device test | minute | $0.10 | $0.12 | |
-| Browser test | hour | $0.018 | $0.0216 | |
+| Browser test | hour | $0.018 | $0.03 | |
 | Cache | GB-month | $0.015 | $0.018 | 5 |
 | Code storage | GB-month | $0.50 | $0.60 | |
 | Code operations | thousand | $0.15 | $0.18 | |
@@ -925,7 +928,7 @@ your agent). Then the estimate, then the full price list. Arithmetic:
 | Egress | GB | $0.05 | $0.06 | |
 
 An empty cell is a meter the average app does not use, or uses for under a
-cent. A check is machine time, about a cent. A custom domain, a service or
+cent. Checks use the default 4 vCPU machine. A custom domain, a service or
 Postgres is charged a monthly fee quoted from these rows and accepted before
 it starts.
 Each request is taken as 5 ms of
@@ -935,26 +938,34 @@ itemized in the [research](./research/cloudflare.md#41-small-app-1m-requests-per
 
 | Scenario | Uses | Provider | You pay |
 |---|---|---|---|
-| First version, to build | the building rows | $4.21 | $5.04 |
+| First version, to build | the building rows | $4.02 | $5.26 |
 | Small app, a month | the running rows | $3.28 | $3.91 |
 | Busy app, a month | 50 million requests at the same use per request, an 8 GB database, 200 GB of files | $145.82 | $174.98 |
 
-Each line is priced on its own and its markup rounded down to the cent, as in
-[prices](../billing/prices.md), so a scenario's markup can be a few cents under
-20% of its provider column.
+The estimate prices each meter separately, dropping fractions of a cent
+after adding up its usage. The default hourly rate is $0.036 × 1.20,
+rounded up from $0.0432 to $0.05. Sixty hours cost $3.00, made up of $2.16
+for the provider, $0.43 of markup and $0.41 of hourly rounding. Forty
+eight-minute checks in one project use 320 minutes and cost $0.26.
+Whether the checks share or replace a sandbox, the project pays one cent
+per 12 minutes and carries eight minutes into its next run. Apple builds
+add $1.92 and cache adds $0.08. The first version therefore costs $4.02
+in provider charges, $0.79 in markup and $0.45 in hourly rounding.
 
-With the plan a solo builder pays about **$19 in the first month** (building
-the first version and running the small app: $8.95 of usage, $5 of it
-included, plus $15) **and $15 to $19 after**, plus the agent subscription
-they already have. The page's estimate starts from these three scenarios and
-uses the rows above; each preset shows the month's total with the plan: the
-first version $15.04 to build, the small app $15.00 a month, the busy app
-$184.98 a month.
+At 720 awake hours in a 30-day month, the default machine costs $36.00,
+the larger machine $64.80 when available, and browser testing $21.60.
+Sleeping machines cost nothing.
+
+A solo builder who builds the first version and runs the small app pays
+**$19.17 in the first month**. The $15 plan includes $5 of the $9.17 in
+usage. Their existing agent subscription stays separate. With the plan,
+the individual presets cost $15.26 to build the first version, $15.00 a
+month for the small app and $184.98 a month for the busy app.
 
 Why 20%: card fees take about 4.6% of a $25 top-up, and published markups run
 from 0% (Vercel AI Gateway) through 5.5% (OpenRouter, on inference it does
 not operate) to 10% (Zed). We operate the containers, the cache and the
-hosting, and 20% leaves about 12% after fees. Above 20% is hard to defend.
+hosting. At a 20% markup, about 12% remains after fees, before hourly rounding.
 
 ## Secrets
 

@@ -38,8 +38,11 @@ export interface DeviceSessionSummary {
 }
 
 export interface BuildsProvidersShape {
+  /** @throws {never} */
+  readonly runnerArtifactUrl: (jobId: string, name: string) => string;
   readonly submitRunnerJob: (input: {
     readonly target: Platform;
+    readonly clientReference: string;
     readonly repo: string;
     readonly ref: string;
     readonly unsigned: boolean;
@@ -94,6 +97,8 @@ export interface BuildsProvidersShape {
   readonly deleteR2Object: (bucket: string, key: string) => Effect.Effect<void, ProviderError>;
   readonly openDeviceSession: (input: {
     readonly target: Platform;
+    readonly idempotencyKey: string;
+    readonly clientReference: string;
     readonly artifactUrl?: string;
     readonly url?: string;
     readonly idleTimeoutSeconds?: number;
@@ -131,7 +136,8 @@ function runnerTargetOf(target: Platform): "ios" | "android" | "macos" | "window
   return "windows";
 }
 
-function devicePlatformOf(target: Platform): "ios" | "android" | "browser" | "desktop" {
+/** @throws {never} */
+export function devicePlatformOf(target: Platform): "ios" | "android" | "browser" | "desktop" {
   const kind = triedOn(target);
   if (kind === "Simulator") return "ios";
   if (kind === "Emulator") return "android";
@@ -185,7 +191,10 @@ function signingSecretsFrom(key: OrgSigningKey | undefined, unsigned: boolean): 
 
 /** @throws {never} */
 export function makeBuildsProviders(endpoints: Endpoints): BuildsProvidersShape {
+  const runnerArtifactUrl = (jobId: string, name: string) =>
+    `${endpoints.runners}/v1/jobs/${encodeURIComponent(jobId)}/artifacts/${encodeURIComponent(name)}`;
   return {
+    runnerArtifactUrl,
     submitRunnerJob: (input) => tryProvider(() =>
       fetchJson<RunnerJobSummary>(`${endpoints.runners}/v1/jobs`, {
         method: "POST",
@@ -195,6 +204,7 @@ export function makeBuildsProviders(endpoints: Endpoints): BuildsProvidersShape 
         },
         body: JSON.stringify({
           platform: runnerPlatformOf(input.target),
+          clientReference: input.clientReference,
           target: runnerTargetOf(input.target),
           repo: input.repo,
           ref: input.ref,
@@ -206,7 +216,7 @@ export function makeBuildsProviders(endpoints: Endpoints): BuildsProvidersShape 
     getRunnerJob: (jobId) => tryProvider(() => fetchJson<RunnerJobSummary>(`${endpoints.runners}/v1/jobs/${encodeURIComponent(jobId)}`, { method: "GET" })),
     cancelRunnerJob: (jobId) => tryProvider(() => fetchJson<RunnerJobSummary>(`${endpoints.runners}/v1/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" })),
     downloadRunnerArtifact: (jobId, name) => tryProvider(async () => {
-      const response = await fetch(`${endpoints.runners}/v1/jobs/${encodeURIComponent(jobId)}/artifacts/${encodeURIComponent(name)}`);
+      const response = await fetch(runnerArtifactUrl(jobId, name));
       if (!response.ok) throw providerFail(`Artifact download failed (${response.status})`, response.status);
       return new Uint8Array(await response.arrayBuffer());
     }),
@@ -366,18 +376,20 @@ export function makeBuildsProviders(endpoints: Endpoints): BuildsProvidersShape 
       const res = await fetch(`${endpoints.r2}/${bucket}/${key}`, { method: "DELETE" });
       if (!res.ok && res.status !== 404) throw providerFail(`R2 delete failed (${res.status})`, res.status);
     }),
-    openDeviceSession: (input) => tryProvider(() =>
-      fetchJson<DeviceSessionSummary>(`${endpoints.devices}/v1/sessions`, {
+    openDeviceSession: (input) => tryProvider(() => {
+      if (!endpoints.devices.trim()) throw providerFail("Device testing is unavailable", 400);
+      return fetchJson<DeviceSessionSummary>(`${endpoints.devices}/v1/sessions`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "idempotency-key": input.idempotencyKey },
         body: JSON.stringify({
           platform: devicePlatformOf(input.target),
+          clientReference: input.clientReference,
           ...(input.artifactUrl === undefined ? {} : { artifactUrl: input.artifactUrl }),
           ...(input.url === undefined ? {} : { url: input.url }),
           idleTimeoutSeconds: input.idleTimeoutSeconds ?? 600,
         }),
-      }),
-    ),
+      });
+    }),
     endDeviceSession: (sessionId) => tryProvider(() =>
       fetchJson<DeviceSessionSummary>(`${endpoints.devices}/v1/sessions/${encodeURIComponent(sessionId)}/end`, { method: "POST" }),
     ),

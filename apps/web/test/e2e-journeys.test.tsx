@@ -3,6 +3,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
+import { initial as initialWallet } from "@vc/billing"
 import { ids, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime } from "effect"
 import { act } from "react"
@@ -303,11 +304,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           feedUrl: "https://releases.slop.example/harbor/windows/latest.json",
         },
       ],
-      sessions: [
-        { id: "sim-1", device: "ios", state: "run", idleMinutes: 8 },
-        { id: "rec-1", device: "ios", state: "ended", idleMinutes: 0, recordingUrl: "https://r2.slop.example/rec-1.mp4", daysLeft: 29 },
-      ],
     },
+    "project:tidewater/harbor/builds/ios": { platform: "Ios", added: true, device: "Live", paused: false, idle: 480, keptRecordings: 1 },
+    "project:tidewater/harbor/builds/android": { platform: "Android", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
+    "project:tidewater/harbor/builds/macos": { platform: "MacOs", added: true, device: "Live", paused: false, idle: 0, keptRecordings: 0 },
+    "project:tidewater/harbor/builds/windows": { platform: "Windows", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
+    "project:tidewater/harbor/builds/pwa": { platform: "Ios", added: false, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/projects/settings": {
       autoMerge: false,
       maxParallel: 8,
@@ -317,7 +319,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       cacheHitPercent: 94,
       secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMinutesAgo: 30 }],
       containers: [
-        { id: "harbor-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "ready", rateCentsPerHour: 18 },
+        { id: "harbor-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "ready", rateCentsPerHour: 5 },
       ],
       sweeps: [{ id: "sw1", what: "Slept idle container harbor-0", savedCents: 420, minutesAgo: 120 }],
     },
@@ -365,6 +367,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   }
 
   const rowsBySub = new Map<string, ReadonlyArray<unknown>>()
+  const devices = new Map<string, { activeDeviceSessionId?: string; lastRecordingUrl?: string; lastDeviceSeconds?: number }>([
+    ["ios", { activeDeviceSessionId: "sim-1", lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" }],
+    ["macos", { activeDeviceSessionId: "mac-1" }],
+  ])
   rowsBySub.set("project:tidewater/harbor/hosting/", [{
     kind: "hosting_detail",
     previews: [{ thread: 1, threadId: "t1", previewUrl: "https://tidewater--harbor--t1.preview.slop.tech", state: "Live" }],
@@ -551,6 +557,16 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const idem = req.headers["idempotency-key"]
         const ask = req.headers["x-vibecloud-ask"]
         toolCalls.push({ tool, input: body, idem, ask })
+
+        if (tool === "builds_readTarget") {
+          const { org, project, key, target } = body
+          if (typeof org !== "string" || typeof project !== "string" || typeof key !== "string" || typeof target !== "string") {
+            return writeJson(req, res, 400, { error: "Invalid device target" })
+          }
+          const state = scenes[`project:${org}/${project}/builds/${key}`]
+          const metadata = { org, project, key, ...devices.get(key) }
+          return writeJson(req, res, 200, { kind: "done", seq, value: { state, metadata, platform: target, deviceAvailable: key !== "android" } })
+        }
 
         if (options.publishRelease && tool === "hosting_readHosting") {
           if (releaseRead === "drop-next") {
@@ -787,6 +803,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       liveRelease = { revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, version: releaseCandidate.version, url: liveRelease.url, status: "live" }
     },
     scenes,
+    devices,
     reviewState,
     publish,
     setSignedIn: (next: boolean) => { signedIn = next },
@@ -1222,12 +1239,26 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/PWA targets, che
   await page.shows("Reused from your organization")
   await page.shows("Demo account missing (Guideline 2.1)")
   await page.shows("Idle 8m of 10m")
-  await page.shows("Recording rec-1")
+  assert.isNotNull(document.querySelector('a[href="https://r2.slop.example/rec-1.mp4"]'))
+  const project = { org: "tidewater", project: "harbor" }
+  const stops = () => page.srv.toolCalls.filter((c) => c.tool === "builds_endRun").map((c) => c.input)
+  const launches = () => page.srv.toolCalls.filter((c) => c.tool === "builds_openDevice").map((c) => c.input)
   await clickButton("Stop")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_endRun")))
+  await vi.waitFor(() => assert.deepStrictEqual(stops(), [{ ...project, key: "ios", session: "sim-1" }]))
+  const ios = { platform: "Ios", added: true, paused: false, idle: 480, keptRecordings: 1 }
+  page.srv.publish("project:tidewater/harbor/builds/ios", { ...ios, device: "Closing" })
+  await page.shows("Stopping the session")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try on iPhone"))
+  page.srv.devices.set("ios", { lastDeviceSeconds: 83, lastRecordingUrl: "javascript:alert(1)" })
+  page.srv.publish("project:tidewater/harbor/builds/ios", { ...ios, device: "Ended", charged: 480 })
+  await page.shows("83 seconds")
+  assert.isNull(document.querySelector('a[href^="javascript:"]'))
+  assert.isNull(document.querySelector('a[href="https://r2.slop.example/rec-1.mp4"]'))
 
   await clickButton("Android")
   await page.shows("Submit to Google Play")
+  await page.shows("Build this target before starting a device test")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try on Android"))
   await clickButton("Submit to Google Play")
   await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_submitForReview")))
 
@@ -1238,10 +1269,26 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/PWA targets, che
 
   await clickButton("Windows")
   await page.shows("https://releases.slop.example/harbor/windows/latest.json")
+  await clickButton("Try on PC")
+  await vi.waitFor(() => assert.deepStrictEqual(launches(), [{ ...project, key: "windows", target: "Windows", device: "desktop" }]))
+  const windows = { platform: "Windows", added: true, paused: false, idle: 0, keptRecordings: 0 }
+  page.srv.publish("project:tidewater/harbor/builds/windows", { ...windows, device: "Starting" })
+  await page.shows("Waiting for the device")
+  page.srv.devices.set("windows", { activeDeviceSessionId: "win-1" })
+  page.srv.publish("project:tidewater/harbor/builds/windows", { ...windows, device: "Live", paused: true })
+  await clickButton("Stop")
+  await vi.waitFor(() => assert.deepStrictEqual(stops().at(-1), { ...project, key: "windows", session: "win-1" }))
 
   await clickButton("PWA")
   await clickButton("Make it installable")
   await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_addTarget")))
+  page.srv.publish("project:tidewater/harbor/hosting/ship", { paused: false })
+  await page.shows("Shipping is not set up")
+  await clickButton("Try PWA in browser")
+  await vi.waitFor(() => assert.deepStrictEqual(launches().at(-1), { ...project, key: "pwa", target: "WebApp", device: "browser" }))
+  page.srv.publish("project:tidewater/harbor/builds/pwa", { platform: "WebApp", added: true, device: "Unavailable", paused: true, idle: 0, keptRecordings: 0 })
+  await page.shows("Session unavailable")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try PWA in browser"))
   await page.close()
 }, journeyTimeout)
 
@@ -1282,6 +1329,41 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   const pub = await mountLoopback("/pricing", { signedIn: false })
   await pub.shows("Builder")
   await pub.shows("+20%")
+  const total = () => document.querySelector('output[aria-label="Monthly total"]')?.textContent
+  const example = (name: string) => {
+    const button = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Examples"] button')].find((b) => b.textContent?.startsWith(name))
+    if (!button) assert.fail(`no pricing example for ${name}`)
+    act(() => button.click())
+  }
+  const expand = (name: string) => {
+    const control = [...document.querySelectorAll("summary")].find((node) => node.textContent?.includes(name))
+    if (!control) assert.fail(`no pricing disclosure for ${name}`)
+    act(() => control.click())
+  }
+  assert.strictEqual(total(), "$15.00")
+  example("Busy app")
+  assert.strictEqual(total(), "$184.98")
+  example("First version")
+  assert.strictEqual(total(), "$15.26")
+  const receipt = document.querySelector('[aria-label="Receipt"]') ?? assert.fail("missing estimate")
+  assert.include(receipt.textContent ?? "", "$0.45")
+  expand("Every line")
+  assert.include(receipt.textContent ?? "", "$0.26")
+  expand("Adjust")
+  const adjust = (name: string, value: string) => {
+    const label = [...document.querySelectorAll('[aria-label="Estimate"] label')].find((l) => l.textContent?.startsWith(name))
+    setInput(label?.querySelector("input") ?? assert.fail(`no control for ${name}`), value)
+  }
+  adjust("Visits", "1")
+  adjust("GB of database", "1")
+  adjust("GB of files", "10")
+  adjust("Custom domains", "1")
+  assert.strictEqual(total(), "$19.17")
+  expand("Full price list")
+  const rates = [...document.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent))
+  assert.deepStrictEqual(rates.filter(([name]) => name?.includes("vCPU and") || name?.startsWith("Browser test")).map((row) => row.slice(1)), [
+    ["$0.036", "$0.05"], ["$0.072", "$0.09"], ["$0.018", "$0.03"],
+  ])
   await pub.close()
 
   const page = await mountLoopback("/tidewater/billing")
@@ -1289,6 +1371,21 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await page.shows("$9.00")
   await page.shows("$1.80")
   await page.shows("Top up")
+
+  const priced = { ...initialWallet, made: true, spent: 4205, cashSpent: 4205, markupSpent: 700, machinePaid: 5, machineProviderMilli: 3600 }
+  const amounts = () => [...document.querySelectorAll('table[aria-label="Itemized usage table"] tbody tr')].map((row) =>
+    [...row.querySelectorAll("td")].slice(1).map((cell) => cell.textContent))
+  act(() => page.srv.publish("org:tidewater/billing/", priced))
+  await vi.waitFor(() => assert.deepStrictEqual(amounts(), [
+    ["$35.00", "$7.00", "$42.00"], ["$0.03", "$0.02", "$0.05"],
+  ]))
+  act(() => page.srv.publish("org:tidewater/billing/", { ...priced, cap: 4201, spent: 4201, cashSpent: 4201, machinePaid: 1 }))
+  await vi.waitFor(() => assert.deepStrictEqual(amounts(), [
+    ["$35.00", "$7.00", "$42.00"], ["$0.03", "−$0.02", "$0.01"],
+  ]))
+  act(() => page.srv.publish("org:tidewater/billing/", { ...priced, machineProviderMilli: undefined }))
+  await vi.waitFor(() => assert.isEmpty(amounts()))
+  assert.include(page.text(), "$42.05")
 
   act(() => {
     page.srv.publish("org:tidewater/billing/", {

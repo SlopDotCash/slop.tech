@@ -30,7 +30,7 @@ import { makeP8Key } from node
 
 schema BillingState { charged: number; paused: boolean }
 const BillingEv = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("charge"), seconds: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal("chargeDevice"), seconds: Schema.Number }),
   Schema.Struct({ type: Schema.Literal("setPause"), paused: Schema.Boolean, project: Schema.String }),
 ])
 type BillingEvent = typeof BillingEv.Type
@@ -39,21 +39,21 @@ const billingMachine: GenMachine<BillingState, BillingEvent, string, BillingStat
   module: "billing",
   initial: { charged: 0, paused: false },
   apply: (current, event) =>
-    succeed(event.type === "charge" ? { ...current, charged: current.charged + event.seconds } : { ...current, paused: event.paused }),
+    succeed(event.type === "chargeDevice" ? { ...current, charged: current.charged + event.seconds } : { ...current, paused: event.paused }),
   decodeEvent: Schema.decodeUnknownEffect(BillingEv),
   decodeState: Schema.decodeUnknownEffect(BillingState),
 }
 
-schema ChargeMsg { cost: number; seconds: number }
+schema ChargeMsg { platform: string; seconds: number }
 schema PauseToolInput { org: string; project: string; paused: boolean }
 
 const billingAcceptChargeWire: WireInstance & { readonly side: "Accept" } = {
   name: "buildsChargeBilling",
   side: "Accept",
   from: "builds",
-  after: ["elapse"],
+  after: ["deviceClosed"],
   to: "billing",
-  does: "charge",
+  does: "chargeDevice",
   as: "Staff",
   onRefused: "Absorb",
 }
@@ -106,7 +106,7 @@ const billingStub: AreaModule<"billing"> = defineArea({
     accept(
       billingAcceptChargeWire,
       ChargeMsg,
-      (msg) => ({ event: { type: "charge" as const, seconds: msg.cost }, detail: undefined }),
+      (msg) => ({ event: { type: "chargeDevice" as const, seconds: msg.seconds }, detail: undefined }),
       () => succeed("Staff"),
     ),
   ],
@@ -352,6 +352,9 @@ it.live(`Reach the store: Android Google Play release, billing pause wire, and i
     try same([afterResume.paused, afterResume.waiting, afterResume.build], [false, false, "Building"])
 
     const jobId = buildsVault.view(org, project, "").activeJobId ?? ""
+    try transport.tool("billing_setPause", { org, project, paused: true }, ids.make("IdemKey"))
+    try transport.tool("billing_setPause", { org, project, paused: false }, ids.make("IdemKey"))
+    try same(buildsVault.view(org, project, "").activeJobId, jobId)
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/advance`, { body: { id: jobId, to: "running" } }))
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/advance`, { body: { id: jobId, to: "signing" } }))
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/advance`, { body: { id: jobId, to: "succeeded" } }))
@@ -439,7 +442,23 @@ it.live(`Build for every screen: Windows unsigned desktop passkey release publis
 
 it.live(`Try it on a device I don't own: hosted device session bills per second via billing wire, auto-ends at 10-min idle, and expires recordings after 30 days (spec/builds/index.md, "Story: Try it on a device I don't own")`, () => effect {
   buildsVault.reset()
-  provide startTwins(["devices", "clock"]) {
+  effect function windowsBuild(cells: Effect.Success<ReturnType<typeof inCells>>, acting: Acting, project: ProjectId, key = "") {
+    const transport = cells.transport(acting)
+    const org = acting.org as OrgId
+    const coord = { org, project, key }
+    try transport.tool("builds_addTarget", { ...coord, target: "Windows", repo: "acme/device" }, ids.make("IdemKey"))
+    try transport.tool("builds_shipUnsigned", coord, ids.make("IdemKey"))
+    try transport.tool("builds_startBuild", coord, ids.make("IdemKey"))
+    const job = buildsVault.view(org, project, key).activeJobId
+    const origin = cells.endpoints.clock.replace(/\/clock$/, "")
+    for (const to of ["running", "succeeded"]) {
+      const advanced = try promise(() => sendHttp("POST", `${origin}/__control/runners/advance`, { body: { id: job, to } }))
+      try same(advanced.status, 200)
+    }
+    const state = try readCellState<StoreTarget>(cells, { kind: "project", org, project }, "builds", key, acting)
+    try same(state.build, "Built")
+  }
+  provide startTwins(["devices", "runners", "clock"]) {
     const cells = try inCells([builds, billingStub], { secrets: twinWebhookSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
@@ -448,9 +467,11 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     const ref: CellRef = { kind: "project", org, project }
     const orgRef: CellRef = { kind: "org", org }
 
-    try transport.tool("builds_openDevice", { org, project }, ids.make("IdemKey"))
+    try windowsBuild(cells, acting, project)
+    try transport.tool("builds_openDevice", { org, project, device: "desktop" }, ids.make("IdemKey"))
     const sessionId = buildsVault.view(org, project, "").activeDeviceSessionId ?? ""
-    try same(sessionId.startsWith("dev_"), true)
+    const firstLive = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
+    try same([firstLive.device, firstLive.platform, sessionId.startsWith("dev_")], ["Live", "Windows", true])
 
     try cells.advance(600_000)
     const afterIdle = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
@@ -469,9 +490,82 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     try cells.advance(30 * 86_400_000)
     const after30Days = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
     try same(
-      [after30Days.recordings, after30Days.keptRecordings, after30Days.expiredArtifacts],
-      [1, 0, 1],
+      [after30Days.recordings, after30Days.keptRecordings, after30Days.unreleasedKept, after30Days.expiredArtifacts],
+      [1, 0, false, 2],
     )
+    try transport.tool("builds_openDevice", { org, project, device: "desktop" }, ids.make("IdemKey"))
+    const expired = try transport.tool("builds_readTarget", { org, project }, ids.make("IdemKey"))
+    const unavailable = try Schema.decodeUnknownEffect(Schema.Struct({
+      deviceAvailable: Schema.Boolean,
+      metadata: Schema.Struct({ lastRecordingUrl: Schema.optional(Schema.String), activeDeviceSessionId: Schema.optional(Schema.String) }),
+      state: Schema.Struct({ device: Schema.String, opened: Schema.Number }),
+    }))(expired.kind === "done" ? expired.value : undefined)
+    try same([unavailable.deviceAvailable, unavailable.metadata.activeDeviceSessionId, unavailable.metadata.lastRecordingUrl, unavailable.state], [
+      false, undefined, undefined, { device: "Unavailable", opened: 1 },
+    ])
+
+    const target = { org, project, key: "windows", device: "desktop", target: "Windows" }
+    try windowsBuild(cells, acting, project, target.key)
+    try transport.tool("builds_openDevice", target, ids.make("IdemKey"))
+    const session = buildsVault.view(org, project, target.key).activeDeviceSessionId ?? ""
+    const nextLive = try readCellState<StoreTarget>(cells, ref, "builds", target.key, acting)
+    try same([nextLive.device, nextLive.platform, session.startsWith("dev_")], ["Live", "Windows", true])
+    const sessionUrl = `${cells.endpoints.devices}/v1/sessions/${session}`
+    const started = try promise(() => sendHttp("GET", sessionUrl))
+    const live = try Schema.decodeUnknownEffect(Schema.Struct({
+      artifactUrl: Schema.String, clientReference: Schema.String, platform: Schema.String,
+    }))(started.json)
+    try same([live.platform, live.artifactUrl.endsWith("/artifacts/app.exe")], ["desktop", true])
+    const report = (id: string) => effect {
+      const ts = Math.floor(cells.clockNow() / 1000)
+      const payload = JSON.stringify({ id, type: "session.ended", session: {
+        id: session, status: "ended", billedSeconds: 15, clientReference: live.clientReference, recordingUrl: `${sessionUrl}/recording.mp4`,
+      } })
+      const signature = try promise(() => hmacSha256Hex(twinWebhookSecrets.DEVICES_WEBHOOK_SECRET, `${ts}.${payload}`))
+      const result = try cells.receiveWebhook("devices", toWebHeaders({ "x-devices-signature": `t=${ts},v1=${signature}` }), payload)
+      try same(result.status, 200)
+      return try readCellState<StoreTarget>(cells, ref, "builds", target.key, acting)
+    }
+    try cells.advance(60_000)
+    try cells.crash(ref)
+    buildsVault.reset()
+    const ended = try report("terminal")
+    const receipt = try transport.tool("builds_readTarget", target, ids.make("IdemKey"))
+    const seen = try Schema.decodeUnknownEffect(Schema.Struct({
+      metadata: Schema.Struct({ lastDeviceSeconds: Schema.Number, lastRecordingUrl: Schema.String, activeDeviceSessionId: Schema.optional(Schema.String) }),
+    }))(receipt.kind === "done" ? receipt.value : undefined)
+    try same([seen.metadata.activeDeviceSessionId, seen.metadata.lastDeviceSeconds, seen.metadata.lastRecordingUrl], [undefined, 15, `${sessionUrl}/recording.mp4`])
+    try transport.tool("builds_openDevice", target, ids.make("IdemKey"))
+    const replay = try report("redelivery")
+    const charged = try readCellState<BillingState>(cells, orgRef, "billing", "", acting)
+    try same([ended.platform, ended.device, ended.charged, replay.device, replay.charged, charged.charged], ["Windows", "Ended", 60, "Live", 60, 615])
+    const stale = try Effect.result(transport.tool("builds_endRun", { ...target, session }, ids.make("IdemKey")))
+    try same(Result.isFailure(stale) ? stale.failure.kind : stale.success.kind, "NotAnInput")
+    const next = buildsVault.view(org, project, target.key).activeDeviceSessionId
+    try cells.advance(5_000)
+    try transport.tool("builds_endRun", { ...target, session: next }, ids.make("IdemKey"))
+    const afterStop = try readCellState<BillingState>(cells, orgRef, "billing", "", acting)
+    try same(afterStop.charged, 620)
+    const rt = try cells.at(ref)
+    for (const device of ["unknown", "browser"]) {
+      const reply = try rt.command({
+        kind: "tool", tool: "builds_openDevice", acting, idem: ids.make("IdemKey"),
+        input: { org, project, key: "mismatch", device, target: "Android" },
+      })
+      try same(reply.kind === "refused" ? reply.why.kind : reply.kind, "NotAnInput")
+    }
+  }
+  provide startTwins(["clock", "runners"]) {
+    const cells = try inCells([builds, billingStub], { secrets: twinWebhookSecrets })
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const acting = personActing(org)
+    try windowsBuild(cells, acting, project)
+    try cells.transport(acting).tool("builds_openDevice", { org, project, device: "desktop" }, ids.make("IdemKey"))
+    try cells.advance(600_000)
+    const failed = try readCellState<StoreTarget>(cells, { kind: "project", org, project }, "builds", "", acting)
+    const wallet = try readCellState<BillingState>(cells, { kind: "org", org }, "billing", "", acting)
+    try same([failed.device, failed.opened, failed.recordings, failed.billed, failed.charged, wallet.charged], ["Unavailable", 0, 0, 0, 0, 0])
   }
 })
 

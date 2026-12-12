@@ -209,7 +209,7 @@ function UsageCard({ meter }: { readonly meter: MeterFrame }) {
             <TableRow>
               <TableHead>Line</TableHead>
               <TableHead className="text-right">Provider</TableHead>
-              <TableHead className="text-right">Markup</TableHead>
+              <TableHead className="text-right">{meter.cost?.machineAdjustmentCents ? "Adjustment" : "Markup"}</TableHead>
               <TableHead className="text-right">You pay</TableHead>
             </TableRow>
           </TableHeader>
@@ -403,7 +403,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
   if (live.kind === "failed" || live.value.made === false) return <EmptyState title="Wallet information is unavailable." />
 
   const meter = live.value
-  const { spentCents, capCents, month, balanceCents: walletCents, markupSpentCents } = meter
+  const { spentCents, capCents, month, balanceCents: walletCents, cost } = meter
   const latestRefund = meter.refunds?.latest
   const capBadge = capAlertOf(spentCents, capCents)
   const active = walletActive(meter)
@@ -430,10 +430,16 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             <span>{usd(spentCents)} of {usd(capCents)}</span>
           </div>
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
-            {markupSpentCents === undefined ? null : (
+            {cost === undefined ? null : (
               <>
-                <dt>Provider cost</dt><dd className="text-right">{usd(spentCents - markupSpentCents)}</dd>
-                <dt>Markup</dt><dd className="text-right">{usd(markupSpentCents)}</dd>
+                <dt>Provider cost</dt><dd className="text-right">{usd(cost.providerCents)}</dd>
+                <dt>Markup</dt><dd className="text-right">{usd(cost.markupCents)}</dd>
+                {cost.machineAdjustmentCents === 0 ? null : (
+                  <>
+                    <dt>{cost.machineAdjustmentCents < 0 ? "Covered by Slop" : "Machine and device markup with rounding"}</dt>
+                    <dd className="text-right">{usd(cost.machineAdjustmentCents)}</dd>
+                  </>
+                )}
               </>
             )}
             {meter.cashSpentCents === undefined ? null : <><dt>Usage paid from wallet</dt><dd className="text-right">{usd(meter.cashSpentCents)}</dd></>}

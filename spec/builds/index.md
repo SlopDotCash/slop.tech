@@ -90,7 +90,7 @@ chosen at submission, "App Store" or "Google Play" before any submission.
 type Actor = Person | Agent | Staff
 type Build = NotBuilt | Building | Signing | Built | Failed | Stopped
 type Submission = NotSubmitted | Submitted | InReview | Rejected | Released
-type Device = NoDevice | Live | Ended
+type Device = NoDevice | Starting | Unavailable | Live | Closing | Ended
 type StoreTarget = {
   platform: Platform, added: bool,
   todo: int, hasKey: bool, unsigned: bool, build: Build, keyOut: bool, started: int, tracked: int,
@@ -114,7 +114,7 @@ pure val initial: StoreTarget = {
 }
 
 pure def canAddTarget(t: StoreTarget, target: Platform, held: bool, by: Actor): bool =
-  by == Person and not(t.added) and itemsFor(target) > 0
+  by == Person and not(t.added) and itemsFor(target) > 0 and t.device != Starting and t.device != Live and t.device != Closing
 pure def addTarget(t: StoreTarget, target: Platform, held: bool, by: Actor): StoreTarget =
   { ...t, platform: target, added: true, hasKey: held,
     todo: if (held) itemsFor(target) - orgItemsFor(target) else itemsFor(target) }
@@ -611,29 +611,49 @@ pure def lawADeviceRunsWhereItsTargetIsBuilt(target: Platform): bool =
 
 ### A run opens a session, using it starts its idle time again, and it ends when the run ends
 
-Only a member who may build opens one. No session opens while builds are
-paused.
+Only a member who may build requests a session. A browser needs no store
+checklist. An existing target must match the requested platform, and a
+target cannot change while a session is starting or live. The clock starts
+only once the provider confirms a live session of the right kind. A failed
+request costs nothing and leaves no recording. No session opens while
+builds are paused, including one whose confirmation arrives during a pause.
+The browser loads the project's current live release. The other devices
+require a matching artifact from the successful build of that target.
 
 ```quint
-pure def canOpenDevice(t: StoreTarget, by: Actor): bool = by == Person and t.device != Live and not(t.paused)
-pure def openDevice(t: StoreTarget, by: Actor): StoreTarget = { ...t, device: Live, idle: 0, opened: t.opened + 1 }
+pure def canOpenDevice(t: StoreTarget, target: Platform, by: Actor): bool =
+  by == Person and t.device != Live and t.device != Starting and t.device != Closing and not(t.paused) and
+    (not(t.added) or t.platform == target)
+pure def openDevice(t: StoreTarget, target: Platform, by: Actor): StoreTarget =
+  { ...t, device: Starting, platform: target }
+
+pure def canDeviceReady(t: StoreTarget, ready: bool, by: Actor): bool = by == Staff and t.device == Starting
+pure def deviceReady(t: StoreTarget, ready: bool, by: Actor): StoreTarget =
+  if (ready and not(t.paused)) { ...t, device: Live, idle: 0, opened: t.opened + 1 }
+  else { ...t, device: Unavailable }
+
+pure def stepOnlyConfirmedDevicesOpen(before: StoreTarget, via: str, after: StoreTarget): bool =
+  (before.device != Live and after.device == Live) implies
+    (via == "deviceReady" and before.device == Starting and not(before.paused) and after.opened == before.opened + 1)
 
 pure def canUseDevice(t: StoreTarget): bool = t.device == Live
 pure def useDevice(t: StoreTarget): StoreTarget = { ...t, idle: 0 }
 
 pure def canEndRun(t: StoreTarget): bool = t.device == Live
 pure def endRun(t: StoreTarget): StoreTarget =
-  { ...t, device: Ended, recordings: t.recordings + 1, keptRecordings: t.keptRecordings + 1 }
+  { ...t, device: Closing, recordings: t.recordings + 1, keptRecordings: t.keptRecordings + 1 }
 ```
 
 ### Time passing bills a live session by the second, and closes it after 10 idle minutes
 
-Seconds past the limit are not billed: the session was already gone. Each
-billed second is charged, except while builds are paused.
+Seconds past the limit are not billed: the session was already gone.
+The session clock counts elapsed seconds and those eligible for payment.
+After it stops, the target waits for a matching provider report before
+it can start another session.
 
 ```quint
 pure val idleLimit = 600
-pure val secondsValues = Set(1, 60, 599, 600, 3600)
+pure val secondsValues = Set(0, 1, 60, 599, 600, 3600)
 
 pure def atMost(a: int, b: int): int = if (a < b) a else b
 
@@ -643,9 +663,35 @@ pure def elapse(t: StoreTarget, seconds: int): StoreTarget =
   val total = t.idle + billable
   val owed = if (t.paused) t.charged else t.charged + billable
   if (total >= idleLimit)
-    { ...t, device: Ended, idle: total, billed: t.billed + billable, charged: owed,
+    { ...t, device: Closing, idle: total, billed: t.billed + billable, charged: owed,
       recordings: t.recordings + 1, keptRecordings: t.keptRecordings + 1 }
   else { ...t, idle: total, billed: t.billed + billable, charged: owed }
+```
+
+### A session pays only for eligible seconds the provider confirms
+
+Each unpaused interval contributes only its overlap with the provider's
+confirmed runtime. A late report cannot add seconds. Closing sends this
+sum once to [the device meter](../billing/prices.md#device-sessions-pay-by-the-second-without-rounding-each-reading).
+An unavailable report sends nothing.
+
+```quint
+pure def confirmedSeconds(start: int, duration: int, reported: int): int =
+  if (start < 0 or duration <= 0 or reported <= start) 0 else atMost(duration, reported - start)
+pure def lawConfirmedSecondsAreWithinTheInterval(start: int, duration: int, reported: int): bool =
+  val count = confirmedSeconds(start, duration, reported)
+  (start >= 0 and duration >= 0 and reported >= 0) implies and {
+    0 <= count, count <= duration, count <= reported,
+    reported <= start implies count == 0,
+    reported >= start + duration implies count == duration,
+    (reported > start and reported < start + duration) implies start + count == reported,
+  }
+pure def canDeviceClosed(t: StoreTarget, confirmed: bool, seconds: int, by: Actor): bool =
+  t.device == Closing and by == Staff and seconds >= 0 and seconds <= t.charged and (confirmed or seconds == 0)
+pure def deviceClosed(t: StoreTarget, confirmed: bool, seconds: int, by: Actor): StoreTarget =
+  { ...t, device: if (confirmed) Ended else Unavailable }
+pure def stepOnlyOneReceiptEndsASession(before: StoreTarget, via: str, after: StoreTarget): bool =
+  (before.device != Ended and after.device == Ended) implies (before.device == Closing and via == "deviceClosed")
 ```
 
 ### A live session has been idle for less than the limit
@@ -681,7 +727,7 @@ pure def sometimesASessionWentOnWhilePaused(t: StoreTarget): bool =
   t.paused and t.device == Live and t.billed > t.charged
 
 pure val eval_witness_sometimesASessionWentOnWhilePaused = (
-  ("openDevice", Person), ("setPaused", true, Person), ("elapse", 60, Person))
+  ("openDevice", Ios, Person), ("deviceReady", true, Staff), ("setPaused", true, Person), ("elapse", 60, Person))
 ```
 
 ### A session can end with its run, or be closed for idling
@@ -689,6 +735,11 @@ pure val eval_witness_sometimesASessionWentOnWhilePaused = (
 ```quint
 pure def sometimesEndedWithItsRun(t: StoreTarget): bool = t.device == Ended and t.idle < idleLimit and t.billed > 0
 pure def sometimesClosedAtTheIdleLimit(t: StoreTarget): bool = t.device == Ended and t.idle >= idleLimit
+
+pure val eval_witness_sometimesEndedWithItsRun = (
+  ("openDevice", WebApp, Person), ("deviceReady", true, Staff), ("elapse", 60, Person), ("endRun", Person), ("deviceClosed", true, 60, Staff))
+pure val eval_witness_sometimesClosedAtTheIdleLimit = (
+  ("openDevice", Android, Person), ("deviceReady", true, Staff), ("elapse", 600, Person), ("deviceClosed", true, 600, Staff))
 ```
 
 ### Every session that ends leaves a recording
@@ -706,6 +757,10 @@ pure def stepARecordingIsNeverLost(before: StoreTarget, after: StoreTarget): boo
 
 pure def sometimesBothEndingsWereRecorded(t: StoreTarget): bool =
   t.device == Ended and t.idle >= idleLimit and t.recordings >= 2
+
+pure val eval_witness_sometimesBothEndingsWereRecorded = (
+  ("openDevice", Windows, Person), ("deviceReady", true, Staff), ("endRun", Person), ("deviceClosed", true, 0, Staff),
+  ("openDevice", Windows, Person), ("deviceReady", true, Staff), ("elapse", 600, Person), ("deviceClosed", true, 600, Staff))
 ```
 
 ### Session recordings and unreleased builds are deleted after 30 days, and released builds stay kept
@@ -761,7 +816,8 @@ pure def sometimesUnreleasedBuildExpiredAfterThirtyDays(t: StoreTarget): bool =
   t.tracked > 0 and not(t.unreleasedKept) and t.released == 0 and t.download == 0 and t.expiredArtifacts > 0
 
 pure val eval_witness_sometimesRecordingExpiredAfterThirtyDays = (
-  ("openDevice", Person), ("endRun", Person), ("ageArtifacts", 30, Person), ("expireRecording", Person)
+  ("openDevice", Web, Person), ("deviceReady", true, Staff), ("endRun", Person), ("deviceClosed", true, 0, Staff),
+  ("ageArtifacts", 30, Person), ("expireRecording", Person)
 )
 pure val eval_witness_sometimesUnreleasedBuildExpiredAfterThirtyDays = (
   ("addTarget", Ios, true, Person), ("completeItem", Person), ("completeItem", Person),
@@ -831,8 +887,8 @@ import tool as T from "../kinds/tool"
 
 pure val emitBuildsChargeBilling: W::Wire = {
   name: "buildsChargeBilling", side: W::Emit, from: "builds",
-  after: Set("elapse"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
+  after: Set("deviceClosed"), to: "billing",
+  does: "chargeDevice", as: "Staff", onRefused: W::Absorb, machine: reflected
 }
 
 pure val acceptIdentityStopBuilds: W::Wire = {
@@ -842,7 +898,7 @@ pure val acceptIdentityStopBuilds: W::Wire = {
 }
 pure val acceptBillingPauseBuilds: W::Wire = {
   name: "billingPauseBuilds", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "declinePlan", "topUp", "creditCheckout", "topUpAutomatically", "payPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "builds", does: "setPaused", as: "Staff", onRefused: W::Drop, machine: reflected
 }
 
