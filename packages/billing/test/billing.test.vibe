@@ -1,6 +1,6 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId } from "@vc/kit"
+import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type IdemKey, type InstanceKey } from "@vc/kit"
 import { personActing } from "./acting.auth.vibe"
 import { inCells, scratchDir, sendHttp, toUtf8Bytes } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
