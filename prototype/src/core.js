@@ -365,7 +365,7 @@ const VC = (() => {
     },
 
     dealKey: (o) => (state.ui.dealOpen === o.id
-      ? `<form class="row deal-key" data-submit="${o.act}"><label class="sr" for="${o.id}">Deal key</label><input class="input mono" id="${o.id}" data-model="${o.model}" value="${esc(get(o.model) ?? "")}" placeholder="VC-XXXX-XX" autocomplete="off"><button type="submit" class="btn">Apply</button></form>`
+      ? `<p class="small quiet">Example only. This code won’t change your Slop bill.</p><form class="row deal-key" data-submit="${o.act}"><label class="sr" for="${o.id}">Deal key</label><input class="input mono" id="${o.id}" data-model="${o.model}" value="${esc(get(o.model) ?? "")}" placeholder="VC-WORD-XXXX" autocomplete="off"><button type="submit" class="btn">Apply</button></form>`
       : `<button type="button" class="plain link deal-link" data-act="deal-open" data-id="${o.id}">Have a deal key?</button>`),
 
     consequence: (o) => `<div class="stack loose"><p>${esc(o.text)}</p>${o.more || ""}<div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${needs(o.key, o.cents)

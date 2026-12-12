@@ -406,7 +406,7 @@ const VC_SEED = {
 
   billing: {
     month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: true, belowCents: 500, amountCents: 2500 },
-    planCents: 2500, planIncludedCents: 500, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
+    planCents: 2500, planIncludedCents: 500, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 },
     term: { end: "January 2", receipts: [{ id: "december", seats: ["mara", "jonas", "priya"], amount: 7500, credit: 1500 }] },
     lines: [
       { cat: "Containers", what: "Agent and build boxes", unit: "hours", icon: "box" },
@@ -480,9 +480,9 @@ const VC_SEED = {
   /* Staff console. */
   keys: [
     { code: "VC-FRIENDS-9Q2M", kind: "unlimited", label: "Design partners", capCents: 20000, uses: 8, limit: 12, expires: "2027-06-30", state: "active" },
-    { code: "VC-LAUNCH-50", kind: "percent", percent: 50, label: "Launch week", capCents: 0, uses: 214, limit: 500, expires: "2027-01-15", state: "active" },
-    { code: "VC-EDU-30", kind: "percent", percent: 30, label: "Students", capCents: 0, uses: 61, limit: 1000, expires: "2027-08-31", state: "active" },
-    { code: "VC-PILOT-ASTORIA", kind: "unlimited", label: "Port of Astoria pilot", capCents: 10000, uses: 1, limit: 1, expires: "2027-03-01", state: "revoked" },
+    { code: "VC-LAUNCH-0050", kind: "percent", percent: 50, label: "Launch week", capCents: 0, uses: 499, limit: 500, expires: "2027-01-15", state: "active" },
+    { code: "VC-EDU-0030", kind: "percent", percent: 30, label: "Students", capCents: 0, uses: 61, limit: 1000, expires: "2027-08-31", state: "active" },
+    { code: "VC-PILOT-ASTO", kind: "unlimited", label: "Port of Astoria pilot", capCents: 10000, uses: 1, limit: 1, expires: "2027-03-01", state: "revoked" },
   ],
   /* Each organization's month: what its providers charged (costCents) and its deal key. Its revenue is its bill, worked out as #usage works out this one's; a trial pays nothing. */
   tenants: [
@@ -490,7 +490,7 @@ const VC_SEED = {
     { name: "Tidewater Studio", slug: "tidewater", plan: "Builder", builders: 3, suspended: false, costCents: 0, flag: "" },
     { name: "Northlight Labs", slug: "northlight", plan: "Builder", builders: 7, suspended: false, costCents: 15350, containers: 14, flag: "" },
     { name: "kite.dev", slug: "kite-dev", plan: "Trial", builders: 1, suspended: false, costCents: 417, containers: 0, flag: "stopped at zero" },
-    { name: "Brightwater Co-op", slug: "brightwater", plan: "Key: Design partners", key: "VC-FRIENDS-9Q2M", builders: 2, suspended: false, costCents: 6120, containers: 3, flag: "" },
+    { name: "Brightwater Co-op", slug: "brightwater", plan: "Builder", key: "VC-FRIENDS-9Q2M", builders: 2, suspended: false, costCents: 6120, containers: 3, flag: "" },
   ],
   platform: { tenants: 412, activeContainers: 287, monthRevenueCents: 2184000, monthCostCents: 1702000, sweptToday: 96 },
 };
@@ -981,7 +981,7 @@ const VC_DERIVE = (o) => {
     team: [{ name: s.me.name, email: s.me.email, role: "Owner", seat: "mara-trial", lastMin: 0 }],
     audit: [{ icon: "receipt", what: "Started the trial", by: s.me.name, channel: "web", minutesAgo: 9 * 1440 }],
     billing: { ...s.billing, spentCents: 0, capCents: 5000, card: null, trial: { daysLeft: 21, creditCents: 500 }, autoTopUp: { ...s.billing.autoTopUp, on: false }, stop: null,
-      planCents: 0, planIncludedCents: 0, term: null, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
+      planCents: 0, planIncludedCents: 0, term: null, key: null, keyOff: { provider: 0, markup: 0 },
       lines: s.billing.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, qty: l.own ? "" : `0 ${l.unit}` })),
       earlier: [["Containers", tide.id, "tc-1", 1, 696 / 3600], ["Checks", tide.id, "r-1", 1, 96 / 3600]], daily: s.billing.daily.map(() => 0), invoices: [], ledger: [], fixed: [] },
     ...VC_FRESH(tide, "A tide clock for the Astoria waterfront that shows the next high and low water", s.me.name),

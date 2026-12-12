@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { defineCommand, type CommandResult } from "../runner.ts";
+import { checkKeyTool, issuedKey } from "./staff.ts";
 
 interface HttpCallResult {
   readonly ok: boolean;
@@ -246,7 +247,7 @@ async function seedControl(
         readonly org: unknown;
         readonly members: readonly unknown[];
         readonly projects: readonly unknown[];
-        readonly dealKey: unknown;
+        readonly dealKey: NonNullable<ReturnType<typeof issuedKey>>;
       };
     }
   | { readonly ok: false; readonly message: string }
@@ -309,14 +310,11 @@ async function seedControl(
     projects.push(pRes.body ?? project);
   }
 
-  const keyRes = await callControlTool(
-    controlUrl,
-    token,
-    "keys_issuePercent",
-    { org: orgId, percent: 50, uses: 10, days: 30, label: "Demo Launch 50%" },
-    steps,
-  );
+  const offer = { org: orgId, percent: 50, uses: 10, days: 30, label: "Demo Launch 50%" };
+  const keyRes = await callControlTool(controlUrl, token, "keys_issuePercent", offer, steps);
   if (!keyRes.ok) return keyRes;
+  const dealKey = issuedKey(keyRes.body, offer);
+  if (!dealKey) return { ok: false, message: "Control did not confirm the local demo key." };
 
   return {
     ok: true,
@@ -324,7 +322,7 @@ async function seedControl(
       org: orgRes.body ?? { id: orgId, slug: orgSlug, name: orgName },
       members,
       projects,
-      dealKey: keyRes.body,
+      dealKey,
     },
   };
 }
@@ -356,6 +354,8 @@ export const seedCommand = defineCommand({
     const orgSlug = slugOf(orgName);
     const steps: SeedStep[] = [];
 
+    const supported = await checkKeyTool(controlUrl, token, "keys_issuePercent");
+    if (!supported.ok) return supported;
     const twinsResult = await seedTwins(twinsUrl, orgSlug, orgName, flags.namespace, flags.reset, steps);
     if (!twinsResult.ok) {
       return { ok: false, message: twinsResult.message, exitCode: 1, data: { steps } };
@@ -377,9 +377,7 @@ export const seedCommand = defineCommand({
       control: controlResult.seeded,
       steps,
     };
-    const keyCode = typeof asRecord(controlResult.seeded.dealKey)?.code === "string"
-      ? String(asRecord(controlResult.seeded.dealKey)?.code)
-      : "issued";
+    const keyCode = controlResult.seeded.dealKey.code;
     return {
       ok: true,
       data,

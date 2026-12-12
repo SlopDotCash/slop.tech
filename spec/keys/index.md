@@ -2,8 +2,9 @@
 
 One deal key and what it does to one organization's prices: a percent key or
 a free-usage key, issued by staff and redeemed by the organization. Money is
-whole cents and time is whole days. [Billing](../billing/index.md) charges
-the plan and usage at the prices this spec sets. Why: [PRD, Deal keys](../product/prd.md#deal-keys).
+whole cents and time is whole days. These prices describe the local model
+and walkthrough. Hosted [Billing](../billing/index.md) still quotes and
+settles at list price. See [PRD, Deal keys](../product/prd.md#deal-keys).
 
 ## Story: Redeem a key
 
@@ -11,10 +12,19 @@ the plan and usage at the prices this spec sets. Why: [PRD, Deal keys](../produc
 > to redeem it and see exactly what it takes off, so that I know what we will
 > pay before we use anything.
 
-On screen, redeeming is **Apply**, behind a "Have a deal key?" link at
+Hosted Studio cannot issue, redeem, surrender or revoke a deal until
+quotes, invoices and wallet debits all honor its terms. Keep any existing
+record. An Owner or Billing member with a recorded key sees that a discount
+is unconfirmed and should check the quoted price before paying. Neither the
+label nor the key alone proves a saving. Without a record, omit the offer.
+
+In the walkthrough, redeeming is **Apply**, behind a "Have a deal key?" link at
 sign-up and in Billing, where the person types the key's code, and a
 free-usage key is shown as Free usage. It is a person's step: an agent never
-applies a key.
+applies a key. In the local harness the issuer saves a digest of the
+normalized code with the offer. Only the issuer's record for this
+organization and offer can establish a match. Caller-supplied claims of a
+match have no authority. An invalid attempt consumes no uses.
 
 ### A key is a percent key or a free-usage key, with a state, uses left and days left to its end date
 

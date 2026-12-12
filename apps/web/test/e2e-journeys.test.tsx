@@ -250,7 +250,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         phase: "Active", name: "", provisioned: 4, mirrored: false, running: 0, waiting: 0,
       },
     }),
-    "org:tidewater/keys/": { held: false, kind: "Percent", percent: 50, allowance: 0, label: "Launch promo" },
+    "org:tidewater/keys/": { held: false },
     "org:tidewater/billing/": {
       spentCents: 4200,
       capCents: 20000,
@@ -875,16 +875,6 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           }
           const next = { ...wallet, cap: body.cap }
           publish(`org:${options.checkoutOrg}/billing/`, next)
-          return writeJson(req, res, 200, { kind: "done", seq, value: next })
-        }
-
-        if (tool === "keys_redeem" || tool === "keys_giveUp") {
-          const held = tool === "keys_redeem"
-          if (body.org !== "tidewater" || (held && body.code !== "VC-LAUNCH-0050")) {
-            return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "No such key" } })
-          }
-          const next = { held, kind: "Percent", percent: 50, allowance: 0, label: "Launch promo" }
-          publish("org:tidewater/keys/", next)
           return writeJson(req, res, 200, { kind: "done", seq, value: next })
         }
 
@@ -2568,19 +2558,38 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await dev.close()
 }, journeyTimeout)
 
-it(`Journey 9 — A deal key: redeem VC-LAUNCH-0050 over loopback HTTP and see live discount confirmation (spec/keys/index.md, "Story: Redeem a key"; spec/billing/index.md, "Story: Know what everything costs")`, async () => {
-  const page = await mountLoopback("/tidewater/billing")
-  await page.shows("Redeem key")
-  const keyInput = document.querySelector<HTMLInputElement>('input[aria-label="Deal key"]') ?? assert.fail("no deal key input")
-  setInput(keyInput, "VC-LAUNCH-0050")
-  await clickButton("Redeem key")
-  await page.shows("Launch promo")
-  await page.shows("50% off plan and markup")
-  assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "keys_redeem")?.input, { org: "tidewater", code: "VC-LAUNCH-0050" })
-  await clickButton("Remove key")
-  await page.shows("Redeem key")
+it(`Journey 9 — A recorded deal key leaves the paid seat, price and wallet unchanged (spec/keys/index.md, "Story: Redeem a key"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Try before paying")`, async () => {
+  const page = await mountLoopback("/tidewater/billing", { role: "Billing" })
+  await page.shows("Top up")
+  const paidThrough = Date.now() + 30 * 86400000
+  act(() => page.srv.publish("org:tidewater/billing/", {
+    ...initialWallet, made: true, paidFor: 1, paidThroughMs: paidThrough, planCharged: 2500, included: 500, balance: 4250,
+    trialGranted: true, trialCredit: 225, trialDays: 12,
+  }, [{
+    kind: "builderPlan", revision: 10, seats: [{ person: "devon", name: "Devon Brooks", covered: true }],
+    renewing: 1, phase: "ready", paidThrough,
+  }]))
+  await page.shows("Trial credit remaining · 12d left$2.25")
+  const checkBilling = () => {
+    assert.include(page.text(), "Prepaid wallet$42.50")
+    assert.include(page.text(), "Included usage remaining$5.00")
+    assert.include(page.text(), "Currently renewing · 1$25.00/mo")
+    assert.strictEqual(document.querySelector('output[aria-label="Paid access for Devon Brooks"]')?.textContent, "Active")
+    assert.isNull(document.querySelector('input[aria-label="Deal key"]'))
+    assert.notInclude(page.text(), "Redeem key")
+    assert.notInclude(page.text(), "Remove key")
+    assert.isFalse(page.srv.toolCalls.some(({ tool }) => tool.startsWith("keys_")))
+  }
+  checkBilling()
+  act(() => page.srv.publish("org:tidewater/keys/", { held: true, kind: "Percent", percent: 50, allowance: 0, label: "Launch promo" }))
+  await page.shows("No discount has been verified")
   assert.notInclude(page.text(), "Launch promo")
-  assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "keys_giveUp")?.input, { org: "tidewater" })
+  assert.notInclude(page.text(), "50% off")
+  checkBilling()
+  act(() => page.srv.publish("org:tidewater/keys/", { held: false }))
+  await vi.waitFor(() => assert.notInclude(page.text(), "deal key on record"))
+  assert.notInclude(page.text(), "No discount has been verified")
+  checkBilling()
   await page.close()
 }, journeyTimeout)
 

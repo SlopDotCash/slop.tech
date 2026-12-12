@@ -39,6 +39,9 @@ catalogs:
     '@eslint/js':
       specifier: ^10.0.1
       version: 10.0.1
+    '@noble/hashes':
+      specifier: 2.4.0
+      version: 2.4.0
     '@radix-ui/react-checkbox':
       specifier: ^1.4.1
       version: 1.4.1
@@ -1094,6 +1097,9 @@ importers:
 
   packages/kit:
     dependencies:
+      '@noble/hashes':
+        specifier: 'catalog:'
+        version: 2.4.0
       effect:
         specifier: 'catalog:'
         version: 4.1.1

@@ -954,7 +954,7 @@ const VC = (() => {
     },
 
     dealKey: (o) => (state.ui.dealOpen === o.id
-      ? `<form class="row deal-key" data-submit="${o.act}"><label class="sr" for="${o.id}">Deal key</label><input class="input mono" id="${o.id}" data-model="${o.model}" value="${esc(get(o.model) ?? "")}" placeholder="VC-XXXX-XX" autocomplete="off"><button type="submit" class="btn">Apply</button></form>`
+      ? `<p class="small quiet">Example only. This code won’t change your Slop bill.</p><form class="row deal-key" data-submit="${o.act}"><label class="sr" for="${o.id}">Deal key</label><input class="input mono" id="${o.id}" data-model="${o.model}" value="${esc(get(o.model) ?? "")}" placeholder="VC-WORD-XXXX" autocomplete="off"><button type="submit" class="btn">Apply</button></form>`
       : `<button type="button" class="plain link deal-link" data-act="deal-open" data-id="${o.id}">Have a deal key?</button>`),
 
     consequence: (o) => `<div class="stack loose"><p>${esc(o.text)}</p>${o.more || ""}<div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${needs(o.key, o.cents)
@@ -2242,7 +2242,7 @@ const VC_SEED = {
 
   billing: {
     month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: true, belowCents: 500, amountCents: 2500 },
-    planCents: 2500, planIncludedCents: 500, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
+    planCents: 2500, planIncludedCents: 500, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 },
     term: { end: "January 2", receipts: [{ id: "december", seats: ["mara", "jonas", "priya"], amount: 7500, credit: 1500 }] },
     lines: [
       { cat: "Containers", what: "Agent and build boxes", unit: "hours", icon: "box" },
@@ -2316,9 +2316,9 @@ const VC_SEED = {
   /* Staff console. */
   keys: [
     { code: "VC-FRIENDS-9Q2M", kind: "unlimited", label: "Design partners", capCents: 20000, uses: 8, limit: 12, expires: "2027-06-30", state: "active" },
-    { code: "VC-LAUNCH-50", kind: "percent", percent: 50, label: "Launch week", capCents: 0, uses: 214, limit: 500, expires: "2027-01-15", state: "active" },
-    { code: "VC-EDU-30", kind: "percent", percent: 30, label: "Students", capCents: 0, uses: 61, limit: 1000, expires: "2027-08-31", state: "active" },
-    { code: "VC-PILOT-ASTORIA", kind: "unlimited", label: "Port of Astoria pilot", capCents: 10000, uses: 1, limit: 1, expires: "2027-03-01", state: "revoked" },
+    { code: "VC-LAUNCH-0050", kind: "percent", percent: 50, label: "Launch week", capCents: 0, uses: 499, limit: 500, expires: "2027-01-15", state: "active" },
+    { code: "VC-EDU-0030", kind: "percent", percent: 30, label: "Students", capCents: 0, uses: 61, limit: 1000, expires: "2027-08-31", state: "active" },
+    { code: "VC-PILOT-ASTO", kind: "unlimited", label: "Port of Astoria pilot", capCents: 10000, uses: 1, limit: 1, expires: "2027-03-01", state: "revoked" },
   ],
   /* Each organization's month: what its providers charged (costCents) and its deal key. Its revenue is its bill, worked out as #usage works out this one's; a trial pays nothing. */
   tenants: [
@@ -2326,7 +2326,7 @@ const VC_SEED = {
     { name: "Tidewater Studio", slug: "tidewater", plan: "Builder", builders: 3, suspended: false, costCents: 0, flag: "" },
     { name: "Northlight Labs", slug: "northlight", plan: "Builder", builders: 7, suspended: false, costCents: 15350, containers: 14, flag: "" },
     { name: "kite.dev", slug: "kite-dev", plan: "Trial", builders: 1, suspended: false, costCents: 417, containers: 0, flag: "stopped at zero" },
-    { name: "Brightwater Co-op", slug: "brightwater", plan: "Key: Design partners", key: "VC-FRIENDS-9Q2M", builders: 2, suspended: false, costCents: 6120, containers: 3, flag: "" },
+    { name: "Brightwater Co-op", slug: "brightwater", plan: "Builder", key: "VC-FRIENDS-9Q2M", builders: 2, suspended: false, costCents: 6120, containers: 3, flag: "" },
   ],
   platform: { tenants: 412, activeContainers: 287, monthRevenueCents: 2184000, monthCostCents: 1702000, sweptToday: 96 },
 };
@@ -2817,7 +2817,7 @@ const VC_DERIVE = (o) => {
     team: [{ name: s.me.name, email: s.me.email, role: "Owner", seat: "mara-trial", lastMin: 0 }],
     audit: [{ icon: "receipt", what: "Started the trial", by: s.me.name, channel: "web", minutesAgo: 9 * 1440 }],
     billing: { ...s.billing, spentCents: 0, capCents: 5000, card: null, trial: { daysLeft: 21, creditCents: 500 }, autoTopUp: { ...s.billing.autoTopUp, on: false }, stop: null,
-      planCents: 0, planIncludedCents: 0, term: null, key: null, keyOff: { provider: 0, markup: 0 }, redeemed: [],
+      planCents: 0, planIncludedCents: 0, term: null, key: null, keyOff: { provider: 0, markup: 0 },
       lines: s.billing.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, qty: l.own ? "" : `0 ${l.unit}` })),
       earlier: [["Containers", tide.id, "tc-1", 1, 696 / 3600], ["Checks", tide.id, "r-1", 1, 96 / 3600]], daily: s.billing.daily.map(() => 0), invoices: [], ledger: [], fixed: [] },
     ...VC_FRESH(tide, "A tide clock for the Astoria waterfront that shows the next high and low water", s.me.name),
@@ -2869,7 +2869,9 @@ const VC_DERIVE = (o) => {
 
   /* An organization's month as its own Billing would bill it: plan fees for each builder, usage at provider price plus markup, less the usage the plan includes, all under its deal key. A trial pays nothing. */
   const month = (s, t) => {
-    if (t.slug === s.org.slug) { const b = VC.bill(s); return { revenue: b.total, cost: b.provider }; }
+    const workspace = [s, ...s.orgs].find((o) => o.org.slug === t.slug);
+    if (workspace) { const b = VC.bill(workspace); return { revenue: b.total, cost: b.provider }; }
+    if (t.settled) return t.settled;
     if (t.costCents == null) return null;
     if (t.plan === "Trial") return { revenue: 0, cost: t.costCents };
     const key = s.keys.find((k) => k.code === t.key) || null;
@@ -2948,7 +2950,7 @@ const VC_DERIVE = (o) => {
     const t = s.tenants.find((x) => x.slug === s.ui.adminOrg);
     if (!t) return `<p class="quiet">Organization not found</p>`;
     const here = t.slug === s.org.slug;
-    const facts = [["Plan", esc(t.plan)], ["Builders", t.builders], ["Machines awake", "Unavailable"], ["Paid this month", amount(month(s, t)?.revenue)]];
+    const facts = [["Plan", esc(t.key ? `Key: ${s.keys.find((k) => k.code === t.key).label}` : t.plan)], ["Builders", t.builders], ["Machines awake", "Unavailable"], ["Paid this month", amount(month(s, t)?.revenue)]];
     const activity = s.ui.supportActivity ?? [];
     return `<div class="well row wrap">${ui.icon("eye", 14)}<span class="grow">Support view · read-only for ${esc(t.name)}</span><a href="#admin/organizations" data-go="admin/organizations">Close support view</a></div>
       <p class="small quiet">This visit is recorded in the organization’s Activity.</p>
@@ -3023,27 +3025,41 @@ const VC_DERIVE = (o) => {
     if (!(k.uses >= 1)) { VC.toast("A deal key needs at least one use"); return; }
     const label = k.label.trim() || (k.kind === "unlimited" ? "Free usage" : `${k.percent}% off`);
     const word = label.toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(0, 10) || "KEY";
-    const tail = Array.from({ length: 4 }, () => "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 31)]).join("");
+    const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    const tail = Array.from({ length: 4 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join("");
     const code = `VC-${word}-${tail}`;
     s.keys.unshift({ code, kind: k.kind, percent: k.kind === "percent" ? k.percent : undefined, label, capCents: k.kind === "unlimited" ? k.capCents : 0, uses: 0, limit: Math.floor(k.uses), expires: k.expires, state: "active" });
     s.ui.dialog = null;
     VC.toast(`Issued ${code}`);
   });
 
+  const holders = (s, code) => ({
+    workspaces: [s, ...s.orgs].filter((o) => o.billing.key?.code === code),
+    tenants: s.tenants.filter((t) => t.key === code),
+  });
   VC.dialog("revoke-key", {
     get title() { return `Revoke ${VC.state.ui.dialogArg}`; },
     render: (s) => {
       const k = s.keys.find((x) => x.code === s.ui.dialogArg);
       if (!k) return "";
-      const held = s.tenants.filter((t) => t.key === k.code).length;
+      const { workspaces, tenants } = holders(s, k.code);
+      const held = new Set([...workspaces.map((o) => o.org.slug), ...tenants.map((t) => t.slug)]).size;
       return ui.consequence({ text: `Charges already made stay as they are. ${!held ? "No organization holds it." : held === 1 ? "The organization holding it pays list price from the next charge." : `The ${held} organizations holding it pay list price from the next charge.`}`, button: "Revoke", act: "revoke-key", data: { code: k.code } });
     },
   });
   VC.on("revoke-key", (el) => {
     const s = VC.state;
-    s.keys.find((k) => k.code === el.dataset.code).state = "revoked";
+    const { code } = el.dataset;
+    const { workspaces, tenants } = holders(s, code);
+    for (const t of tenants) {
+      t.settled = month(s, t);
+      t.key = null;
+    }
+    for (const o of workspaces) o.billing.key = null;
+    if (s.ui.joinKey?.code === code) s.ui.joinKey = null;
+    s.keys.find((k) => k.code === code).state = "revoked";
     s.ui.dialog = null;
-    VC.toast(`Revoked ${el.dataset.code}`);
+    VC.toast(`Revoked ${code}`);
   });
 
   VC.dialog("suspend-org", {
@@ -6868,7 +6884,7 @@ slop-studio[view="showcase"] { position: relative; }
 
   const applied = (s) => {
     const key = keyOf(s);
-    return `<div class="row small">${ui.dot("ok", "deal key applied")}<span class="grow"><strong class="mono">${esc(key.code || key.label)}</strong> <span class="quiet">${key.kind === "unlimited" ? `no plan fee, no markup, ${ui.dollars(key.capCents)} of usage a month` : `${key.percent}% off the plan and the markup`}</span></span>${ui.btn("", "remove-key", { kind: "ghost icon sm", icon: "x", label: "Remove the deal key" })}</div>`;
+    return `<div class="row small">${ui.dot("ok", "example deal key applied")}<span class="grow">Example · <strong class="mono">${esc(key.code || key.label)}</strong> <span class="quiet">${key.kind === "unlimited" ? `no plan fee, no markup, ${ui.dollars(key.capCents)} of usage a month` : `${key.percent}% off the plan and the markup`}</span></span>${ui.btn("", "remove-key", { kind: "ghost icon sm", icon: "x", label: "Remove the deal key" })}</div>`;
   };
 
   ui.deal = {
@@ -6934,7 +6950,7 @@ slop-studio[view="showcase"] { position: relative; }
       <div class="card stack pricing-receipt" aria-label="Receipt">
         <div class="stack" data-tick="pricing-headline">${headline(s)}</div>
         ${ui.disclosure("pricing-lines", "Every line", `<div class="stack tight" data-tick="pricing-lines">${lines(s)}</div>`)}
-        ${ui.deal.field(s, "pricing-key")}
+        ${!s.me.signedIn || VC.may("caps") ? ui.deal.field(s, "pricing-key") : ""}
       </div>
     </section>`;
 
@@ -8798,11 +8814,8 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
 
   /* A new organization on the trial: no projects yet, $5 of usage for 30 days and no card. */
   const TRIAL = { cents: 500, days: 30 };
-  const newOrg = (s, name, me, trial) => {
+  const newOrg = (s, name, me, trial, k = null) => {
     const b = s.billing;
-    const k = trial && s.ui.joinKey;
-    const key = k && s.keys.find((x) => x.code === k.code);
-    if (key && key.uses < key.limit) key.uses += 1;
     const entry = (what) => ({ icon: "receipt", what, by: me.name, channel: "web", minutesAgo: 0 });
     return {
       org: { name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), plan: trial ? "Trial" : "No plan yet" }, projects: [], deleted: [], here: null, records: {}, inbox: [], notices: [], ...VC.personal(s),
@@ -8810,22 +8823,31 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       audit: trial ? [...(k ? [entry(`Applied the deal key ${k.code} at sign-up: ${VC.keyTerms({ ...s, billing: b }, k)}`)] : []), entry("Started the trial")] : [],
       billing: { ...b, spentCents: 0, live: {}, liveSecs: {}, capCents: trial ? 5000 : 0, card: null, trial: trial ? { daysLeft: TRIAL.days, creditCents: TRIAL.cents } : null, autoTopUp: { ...b.autoTopUp, on: false }, stop: null, ledger: [],
         planCents: 0, planIncludedCents: 0, term: null, checkout: null, planDeclined: false, trialCredit: 0, trialDaysLeft: 0, rosterRevision: 0,
-        keyOff: { provider: 0, markup: 0 }, key: k && { code: k.code, kind: k.kind, percent: k.percent, capCents: k.capCents, label: k.label }, redeemed: k ? [k.code] : [],
+        keyOff: { provider: 0, markup: 0 }, key: k,
         lines: b.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, amount: 0, qty: l.own ? "" : `0 ${l.unit}` })), readings: [], earlier: [], daily: b.daily.map(() => 0), invoices: [], fixed: [] },
     };
   };
   /* A new person: whoever the confirmed address belongs to, with one organization of their own. */
   const join = (s, email) => {
+    const staged = s.ui.joinKey;
+    const offer = staged && VC.dealOffer(s, staged.code, { redeem: true });
+    s.ui.joinKey = null;
+    if (offer?.reason) {
+      Object.assign(s.ui, { keyDraft: staged.code, dealOpen: "signin-key", keyNote: offer.reason });
+      VC.toast(offer.reason);
+      return false;
+    }
     const name = email.split("@")[0].replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
     const me = { name, email, signedIn: true, staff: false };
     Object.assign(s, {
       me, orgs: [], bridges: [], github: { ...s.github, account: email.split("@")[0].replace(/[._]+/g, "-"), installed: false },
       prefs: { ...s.prefs, quiet: { on: false, from: "22:00", to: "07:00" }, urgent: { wallet: false, cap: false, approval: false, question: false }, phones: [], telegram: "", passkeys: [], sessions: [{ id: "s1", device: "This computer", app: "Chrome", icon: "desktop", lastMin: 0, here: true }] },
-      ...newOrg(s, name, me, true),
+      ...newOrg(s, name, me, true, offer?.terms),
       accounts: [], failover: { order: [], lastSwitch: null },
     });
     s.prefs.channels.forEach((c) => { c.on = c.id === "email"; });
     s.ui.project = null;
+    return true;
   };
 
   const keep = (s) => {
@@ -8851,15 +8873,14 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   });
   VC.on("signin-device-join", () => {
     const s = VC.state;
-    join(s, s.ui.signinStep === "sent" ? s.ui.signinEmail.trim() : VOUCHED);
+    if (!join(s, s.ui.signinStep === "sent" ? s.ui.signinEmail.trim() : VOUCHED)) return;
     s.ui.signinStep = "choose";
     VC.toast("Trial started");
   });
   VC.on("signin-join", () => {
     const s = VC.state;
     const email = s.ui.signinStep === "sent" ? s.ui.signinEmail.trim() : VOUCHED;
-    join(s, email);
-    s.ui.joinKey = null;
+    if (!join(s, email)) return;
     keep(s);
     s.ui.startDone = null;
     VC.toast(`${email} confirmed. Trial started`);
@@ -9597,7 +9618,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   VC.keyTerms = (s, k) => (k.kind === "unlimited" ? `free usage up to ${ui.dollars(k.capCents)} a month` : keyTerms(s, k));
   const dealRow = (s) => {
     const k = s.billing.key;
-    if (k) return `<div class="row wrap small"><span class="grow">${esc(k.label)} · ${VC.keyTerms(s, k)}</span>${ui.btn("Remove", "remove-key", { kind: "ghost", size: "sm" })}</div>`;
+    if (k) return `<div class="row wrap small"><span class="grow">Example · ${esc(k.label)} · ${VC.keyTerms(s, k)}</span>${ui.btn("Remove", "remove-key", { kind: "ghost", size: "sm" })}</div>`;
     return `<div class="stack tight">${ui.dealKey({ id: "usage-key", model: "ui.keyDraft", act: "redeem-key" })}${s.ui.keyNote && s.ui.dealOpen === "usage-key" ? `<span class="small tone-fail" role="alert">${esc(s.ui.keyNote)}</span>` : ""}</div>`;
   };
 
@@ -10129,23 +10150,29 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     },
   });
 
+  VC.dealOffer = (s, code, { redeem }) => {
+    const key = s.keys.find((k) => k.code === code);
+    const today = new Date(Date.UTC(2026, 11, s.billing.day)).toISOString().slice(0, 10);
+    if (!key) return { reason: `No deal key ${code}` };
+    if (key.state === "revoked") return { reason: `${code} was revoked` };
+    if (key.expires < today) return { reason: `${code} ended on ${key.expires}` };
+    if (key.uses >= key.limit) return { reason: `${code} has no uses left` };
+    if (redeem) key.uses += 1;
+    return { terms: { code, kind: key.kind, percent: key.percent || 0, capCents: key.capCents, label: key.label } };
+  };
   VC.on("redeem-key", () => {
     const s = VC.state;
     const code = s.ui.keyDraft.trim().toUpperCase();
-    if (!code) return;
-    const key = s.keys.find((k) => k.code === code);
-    const first = !s.billing.redeemed.includes(code);
-    s.ui.keyNote = !key ? `No deal key ${code}` : key.state === "revoked" ? `${code} was revoked` : key.expires < new Date().toISOString().slice(0, 10) ? `${code} ended on ${key.expires}` : first && key.uses >= key.limit ? `${code} has no uses left` : null;
-    if (s.ui.keyNote) return;
-    const held = { code: key.code, kind: key.kind, percent: key.percent || 0, capCents: key.capCents, label: key.label };
+    if (!code || (s.me.signedIn && (!VC.may("caps") || s.billing.key))) return;
+    const { terms, reason } = VC.dealOffer(s, code, { redeem: s.me.signedIn });
+    s.ui.keyNote = reason;
+    if (reason) return;
     s.ui.keyDraft = "";
     s.ui.dealOpen = null;
-    if (!s.me.signedIn) { s.ui.joinKey = held; VC.toast(`${code} applies when you start`); return; }
-    if (!VC.may("topUp")) return;
-    if (first) { key.uses += 1; s.billing.redeemed.push(code); }
-    s.billing.key = { ...held, day: s.billing.day };
-    record(s, `Applied the deal key ${key.code} in Billing: ${VC.keyTerms(s, key)}`);
-    VC.toast(key.kind === "unlimited" ? `${code}: no plan fee, no markup, ${ui.dollars(key.capCents)} a month` : `${code}: ${keyTerms(s, key)}`);
+    if (!s.me.signedIn) { s.ui.joinKey = terms; VC.toast(`Example · ${code} applies when you start`); return; }
+    s.billing.key = { ...terms, day: s.billing.day };
+    record(s, `Applied the deal key ${code} in Billing: ${VC.keyTerms(s, terms)}`);
+    VC.toast(`Example · ${code}: ${VC.keyTerms(s, terms)}`);
   });
   VC.on("remove-key", () => {
     const s = VC.state;

@@ -36,7 +36,9 @@
 
   /* An organization's month as its own Billing would bill it: plan fees for each builder, usage at provider price plus markup, less the usage the plan includes, all under its deal key. A trial pays nothing. */
   const month = (s, t) => {
-    if (t.slug === s.org.slug) { const b = VC.bill(s); return { revenue: b.total, cost: b.provider }; }
+    const workspace = [s, ...s.orgs].find((o) => o.org.slug === t.slug);
+    if (workspace) { const b = VC.bill(workspace); return { revenue: b.total, cost: b.provider }; }
+    if (t.settled) return t.settled;
     if (t.costCents == null) return null;
     if (t.plan === "Trial") return { revenue: 0, cost: t.costCents };
     const key = s.keys.find((k) => k.code === t.key) || null;
@@ -115,7 +117,7 @@
     const t = s.tenants.find((x) => x.slug === s.ui.adminOrg);
     if (!t) return `<p class="quiet">Organization not found</p>`;
     const here = t.slug === s.org.slug;
-    const facts = [["Plan", esc(t.plan)], ["Builders", t.builders], ["Machines awake", "Unavailable"], ["Paid this month", amount(month(s, t)?.revenue)]];
+    const facts = [["Plan", esc(t.key ? `Key: ${s.keys.find((k) => k.code === t.key).label}` : t.plan)], ["Builders", t.builders], ["Machines awake", "Unavailable"], ["Paid this month", amount(month(s, t)?.revenue)]];
     const activity = s.ui.supportActivity ?? [];
     return `<div class="well row wrap">${ui.icon("eye", 14)}<span class="grow">Support view · read-only for ${esc(t.name)}</span><a href="#admin/organizations" data-go="admin/organizations">Close support view</a></div>
       <p class="small quiet">This visit is recorded in the organization’s Activity.</p>
@@ -190,27 +192,41 @@
     if (!(k.uses >= 1)) { VC.toast("A deal key needs at least one use"); return; }
     const label = k.label.trim() || (k.kind === "unlimited" ? "Free usage" : `${k.percent}% off`);
     const word = label.toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(0, 10) || "KEY";
-    const tail = Array.from({ length: 4 }, () => "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 31)]).join("");
+    const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    const tail = Array.from({ length: 4 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join("");
     const code = `VC-${word}-${tail}`;
     s.keys.unshift({ code, kind: k.kind, percent: k.kind === "percent" ? k.percent : undefined, label, capCents: k.kind === "unlimited" ? k.capCents : 0, uses: 0, limit: Math.floor(k.uses), expires: k.expires, state: "active" });
     s.ui.dialog = null;
     VC.toast(`Issued ${code}`);
   });
 
+  const holders = (s, code) => ({
+    workspaces: [s, ...s.orgs].filter((o) => o.billing.key?.code === code),
+    tenants: s.tenants.filter((t) => t.key === code),
+  });
   VC.dialog("revoke-key", {
     get title() { return `Revoke ${VC.state.ui.dialogArg}`; },
     render: (s) => {
       const k = s.keys.find((x) => x.code === s.ui.dialogArg);
       if (!k) return "";
-      const held = s.tenants.filter((t) => t.key === k.code).length;
+      const { workspaces, tenants } = holders(s, k.code);
+      const held = new Set([...workspaces.map((o) => o.org.slug), ...tenants.map((t) => t.slug)]).size;
       return ui.consequence({ text: `Charges already made stay as they are. ${!held ? "No organization holds it." : held === 1 ? "The organization holding it pays list price from the next charge." : `The ${held} organizations holding it pay list price from the next charge.`}`, button: "Revoke", act: "revoke-key", data: { code: k.code } });
     },
   });
   VC.on("revoke-key", (el) => {
     const s = VC.state;
-    s.keys.find((k) => k.code === el.dataset.code).state = "revoked";
+    const { code } = el.dataset;
+    const { workspaces, tenants } = holders(s, code);
+    for (const t of tenants) {
+      t.settled = month(s, t);
+      t.key = null;
+    }
+    for (const o of workspaces) o.billing.key = null;
+    if (s.ui.joinKey?.code === code) s.ui.joinKey = null;
+    s.keys.find((k) => k.code === code).state = "revoked";
     s.ui.dialog = null;
-    VC.toast(`Revoked ${el.dataset.code}`);
+    VC.toast(`Revoked ${code}`);
   });
 
   VC.dialog("suspend-org", {

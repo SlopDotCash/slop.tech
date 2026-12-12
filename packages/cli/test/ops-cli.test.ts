@@ -90,6 +90,16 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(payload));
 }
 
+function dealManifest(verifiesCode: boolean) {
+  const org = { type: "string" };
+  const code = { anyOf: [{ type: "string" }, { type: "null" }] };
+  const tools = ["keys_issuePercent", "keys_issueUnlimited", "keys_revoke"].map((name) => ({
+    name,
+    inputSchema: { type: "object", properties: name === "keys_revoke" && verifiesCode ? { org, code } : { org } },
+  }));
+  return { tools };
+}
+
 async function execCli(argv: readonly string[]): Promise<{ readonly code: number; readonly out: string; readonly err: string; readonly json: unknown }> {
   let out = "";
   let err = "";
@@ -439,6 +449,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         sendJson(res, 401, { error: "unauthorized" });
         return;
       }
+      if (call.method === "GET" && call.path === "/api/v1/tools") return sendJson(res, 200, dealManifest(true));
       if (call.method === "POST" && call.path === "/api/v1/tools/identity_signIn") {
         sendJson(res, 200, { orgId: "org_acme_01", slug: "acme-builders" });
         return;
@@ -452,7 +463,10 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         return;
       }
       if (call.method === "POST" && call.path === "/api/v1/tools/keys_issuePercent") {
-        sendJson(res, 200, { code: "VC-DEMO-7Q2K", kind: "Percent", percent: 50 });
+        sendJson(res, 200, { kind: "done", value: {
+          code: "VC-DEMO-7Q2K",
+          deal: { kind: "Percent", percent: 50, allowance: 0, status: "Active", usesLeft: 10, daysLeft: 30, label: "Demo Launch 50%", held: false },
+        } });
         return;
       }
       sendJson(res, 404, { error: `unexpected control route ${call.method} ${call.path}` });
@@ -463,6 +477,12 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     expect(help.out).toContain("--control-url");
     expect(help.out).toContain("--twins-url");
     expect(help.out).toContain("--reset");
+
+    const hosted = await startServer((_call, _req, res) => sendJson(res, 200, { tools: [] }));
+    const unsupported = await execCli(["seed", "--control-url", hosted.url, "--twins-url", twins.url, "--reset", "--json"]);
+    expect(unsupported.code).toBe(1);
+    expect(hosted.calls.map(({ method, path }) => [method, path])).toEqual([["GET", "/api/v1/tools"]]);
+    expect(twins.calls).toHaveLength(0);
 
     const seeded = await execCli([
       "seed",
@@ -494,6 +514,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     expect(data.twins.webpushSubscriptionId).toBe("wpsub_seed_01");
     expect(data.control.members).toHaveLength(3);
     expect(data.control.projects).toHaveLength(2);
+    expect(data.control).toMatchObject({ dealKey: { code: "VC-DEMO-7Q2K" } });
     expect(twins.calls[0]?.path).toBe("/__control/reset");
     expect(twins.calls[0]?.headers["x-vibestack-namespace"]).toBe("seed-ns");
 
@@ -513,11 +534,14 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
   });
 
   it('staff: manages orgs, suspend/reinstate, deal keys, margins (lowest first), and orphan cleanup (spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me")', async () => {
+    const launch = { kind: "Percent", percent: 50, allowance: 0, status: "Active", usesLeft: 5, daysLeft: 30, label: "Launch week", held: false };
+    const launchCode = "VC-LAUNCH-7Q2K";
     const server = await startServer((call, _req, res) => {
       if (call.headers.authorization !== "Bearer staff_secret") {
         sendJson(res, 403, { kind: "refused", why: { kind: "NotPermitted", needs: "Staff" } });
         return;
       }
+      if (call.method === "GET" && call.path === "/api/v1/tools") return sendJson(res, 200, dealManifest(true));
       if (call.method === "GET" && call.path === "/api/v1/lists/orgs") {
         sendJson(res, 200, {
           orgs: [
@@ -536,25 +560,29 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         return;
       }
       if (call.method === "GET" && call.path.startsWith("/api/v1/lists/keys")) {
-        sendJson(res, 200, {
-          keys: [
-            { code: "VC-LAUNCH-7Q2K", kind: "Percent", percent: 50, status: "Active", usesLeft: 4, daysLeft: 29, label: "Launch week" },
-          ],
-        });
+        if (call.path.endsWith("?org=org_hosted")) return sendJson(res, 404, { error: "unsupported list" });
+        const items = call.path.endsWith("?org=org_empty") ? [] : [{ ...launch, code: launchCode, usesLeft: 4, daysLeft: 29 }];
+        sendJson(res, 200, { kind: "keys", items });
         return;
       }
       if (call.method === "POST" && call.path === "/api/v1/tools/keys_issuePercent") {
-        const body = call.json as Record<string, unknown>;
-        sendJson(res, 200, { code: "VC-LAUNCH-7Q2K", kind: "Percent", ...body });
+        const { org } = Schema.decodeUnknownSync(Schema.Struct({ org: Schema.String }))(call.json);
+        if (org === "org_hosted") return sendJson(res, 404, { kind: "refused", why: { kind: "NotAnInput", issues: "no tool named keys_issuePercent" } });
+        if (org === "org_invalid") return sendJson(res, 200, { code: launchCode });
+        sendJson(res, 200, { kind: "done", value: { code: launchCode, deal: launch } });
         return;
       }
       if (call.method === "POST" && call.path === "/api/v1/tools/keys_issueUnlimited") {
-        const body = call.json as Record<string, unknown>;
-        sendJson(res, 200, { code: "VC-FREE-9K1M", kind: "Unlimited", ...body });
+        sendJson(res, 200, { kind: "done", value: {
+          code: "VC-FREE-9K1M",
+          deal: { kind: "Unlimited", percent: 0, allowance: 5000, status: "Active", usesLeft: 2, daysLeft: 14, label: "Test", held: false },
+        } });
         return;
       }
       if (call.method === "POST" && call.path === "/api/v1/tools/keys_revoke") {
-        sendJson(res, 200, { revoked: true, ...(call.json as Record<string, unknown>) });
+        const { code } = Schema.decodeUnknownSync(Schema.Struct({ code: Schema.String }))(call.json);
+        if (code !== launchCode) return sendJson(res, 200, { kind: "refused", why: { kind: "Rejected" } });
+        sendJson(res, 200, { kind: "done", value: { ...launch, status: "Revoked" } });
         return;
       }
       if (call.method === "GET" && call.path.startsWith("/api/v1/lists/margins")) {
@@ -618,6 +646,8 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       "30",
       "--label",
       "Launch week",
+      "--org",
+      "org_01",
       "--url",
       server.url,
       "--token",
@@ -639,6 +669,8 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       "2",
       "--days",
       "14",
+      "--org",
+      "org_02",
       "--url",
       server.url,
       "--token",
@@ -652,8 +684,26 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     expect(listedKeys.code).toBe(0);
     expect((listedKeys.json as { readonly data: { readonly keys: readonly unknown[] } }).data.keys).toHaveLength(1);
 
-    const revoked = await execCli(["staff", "keys", "revoke", "VC-LAUNCH-7Q2K", "--url", server.url, "--token", "staff_secret", "--json"]);
+    const keys = (...args: string[]) => execCli(["staff", "keys", ...args, "--url", server.url, "--token", "staff_secret", "--json"]);
+    const rejected = await keys("issue", "--org", "org_hosted", "--percent", "50");
+    expect(rejected.code).toBe(1);
+    expect(rejected.out).toContain("unavailable");
+    expect((await keys("issue", "--percent", "50")).code).toBe(2);
+    expect((await keys("issue", "--org", "org_invalid", "--percent", "50")).code).toBe(1);
+    expect((await keys("issue", "--org", "org_01", "--percent", "25", "--uses", "5")).code).toBe(1);
+    expect((await keys("list", "--org", "org_hosted")).code).toBe(1);
+    expect((await keys("list", "--org", "org_empty")).code).toBe(1);
+    expect((await keys("revoke", "VC-OTHER-1234", "--org", "org_01")).code).toBe(1);
+    const revoked = await keys("revoke", " vc-launch-7q2k ", "--org", "org_01");
     expect(revoked.code).toBe(0);
+    expect(server.calls.at(-1)?.json).toEqual({ org: "org_01", code: launchCode });
+
+    const old = await startServer((_call, _req, res) => sendJson(res, 200, dealManifest(false)));
+    for (const action of [["issue", "--percent", "50"], ["revoke", launchCode]]) {
+      const unsupported = await execCli(["staff", "keys", ...action, "--org", "org_01", "--url", old.url, "--json"]);
+      expect(unsupported.code).toBe(1);
+    }
+    expect(old.calls.map(({ method, path }) => [method, path])).toEqual([["GET", "/api/v1/tools"], ["GET", "/api/v1/tools"]]);
 
     const margins = await execCli(["staff", "margins", "--org", "org_01", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(margins.code).toBe(0);

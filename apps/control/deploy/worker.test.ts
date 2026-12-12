@@ -330,10 +330,12 @@ async function verifyHostedAgents(page: Page, origin: string, org: OrgId, person
   const catalog = await page.request.get(endpoint);
   const tools = Schema.decodeUnknownSync(Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.String })) }))(await catalog.json()).tools;
   expect(tools.some(({ name }) => name === "handoff_confirmCode")).toBe(true);
-  expect(tools.filter(({ name }) => name.startsWith("agents_"))).toEqual([]);
+  expect(tools.filter(({ name }) => name.startsWith("agents_") || name.startsWith("keys_"))).toEqual([]);
   for (const [name, data] of [
     ["agents_readAgents", { org, person }],
     ["agents_signIn", { org, person, vendor: "VendorA", home: "OnDevice" }],
+    ["keys_redeem", { org, code: "VC-LAUNCH-0050" }],
+    ["keys_giveUp", { org }],
   ] as const) {
     expect((await page.request.post(`${endpoint}/${name}`, { headers: { origin }, data })).status()).toBe(404);
   }
@@ -592,7 +594,7 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
   });
 }
 
-test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/agents/index.md, \"Story: Bring my own subscriptions\"; spec/billing/index.md, \"Each paid builder includes generation and shared infrastructure credit\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Start a project from a prompt\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
+test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/agents/index.md, \"Story: Bring my own subscriptions\"; spec/keys/index.md, \"Story: Redeem a key\"; spec/billing/index.md, \"Each paid builder includes generation and shared infrastructure credit\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Start a project from a prompt\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
   const { control: url } = yield* urls;
   const origin = new URL(url).origin;
   const post = (route: string, body: unknown, headers: Record<string, string> = {}) => Effect.promise(() => fetch(`${url}${route}`, {

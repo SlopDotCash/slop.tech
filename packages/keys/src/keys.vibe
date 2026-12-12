@@ -1,9 +1,14 @@
 // spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"
+// spec/keys/index.md, "Each key has its own code, matched ignoring capitals and surrounding spaces, and a label that defaults to its size"
+// spec/keys/index.md, "Redeeming needs an active key with uses left and an organization that holds no other key"
 import {
+  CellStore,
   accept,
   bindTools,
   defineArea,
+  fingerprint,
   host,
+  randomKey,
   type Acting,
   type CellRef,
   type GenMachine,
@@ -11,6 +16,7 @@ import {
   type InstanceKey,
   type Listener,
   type OrgId,
+  type SendIn,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import {
@@ -94,13 +100,18 @@ schema OrgKeyInput {
   readonly key?: string
 }
 
-const RedeemKeyInput = Schema.Struct({
-  org: Schema.String,
-  key: Schema.optional(Schema.String),
-  code: Schema.optional(Schema.String),
-  issuedCode: Schema.optional(Schema.String),
-  typed: Schema.optional(Schemas.Typed),
-})
+schema Redemption {
+  readonly org: string
+  readonly key?: string
+  readonly code: Schema.NonEmptyString
+}
+const RedeemKeyInput = Schema.StructWithRest(Redemption, [Schema.Record(Schema.String, Schema.Unknown)])
+  .check(Schema.isPropertyNames(Schema.Literals(Object.keys(Redemption.fields))))
+schema RevokeKeyInput {
+  readonly org: string
+  readonly key?: string
+  readonly code?: string
+}
 
 schema IssuePercentInput {
   readonly org: string
@@ -127,6 +138,35 @@ schema IssueUnlimitedInput {
 const keyOf = (key: string | undefined): InstanceKey => (key && key !== "" ? key : defaultKey) as InstanceKey
 const orgCell = (org: string, key?: string) => ({ cell: { kind: "org", org: org as OrgId } as CellRef, key: keyOf(key) })
 
+effect function issue(acting: Acting, input: OrgKeyInput, send: SendIn, code: string, event: Extract<Event, { type: "issuePercent" | "issueUnlimited" }>) {
+  const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+  const digest = fingerprint([input.org, code])
+  if (!store || store.rows("select 1 from row where area = 'keys' and kind = 'offer' and body = ? limit 1", digest).length) {
+    throw { kind: "Rejected" as const, event: event.type }
+  }
+  const key = keyOf(input.key)
+  const result = try send(key, event, roleOfActing(acting))
+  store.run("insert into row (area, kind, id, body) values ('keys', 'offer', ?, ?)", key, digest)
+  return { code, deal: result.after }
+}
+
+effect function checkOrganization(event: "redeem" | "giveUp") {
+  const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+  if (!store || store.rows(
+    "select 1 from machine where area = 'keys' and (json_extract(state, '$.suspended') = 1 or (? = 'redeem' and json_extract(state, '$.held') = 1)) limit 1",
+    event,
+  ).length) throw { kind: "Rejected" as const, event }
+}
+
+effect function issuedAs(input: OrgKeyInput, code: string) {
+  const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+  const key = keyOf(input.key)
+  const normalized = normalizeKeyCode(code)
+  const match = store?.rows("select 1 from row where area = 'keys' and kind = 'offer' and id = ? and body = ?",
+    key, fingerprint([input.org, normalized]))
+  return match?.length ? classifyTypedCode(code, normalized) : "NotThisCode" as const
+}
+
 const keysTools = bindTools(
   {
     readKey: toolReadKey.instance,
@@ -142,7 +182,7 @@ const keysTools = bindTools(
     giveUp: OrgKeyInput,
     issuePercent: IssuePercentInput,
     issueUnlimited: IssueUnlimitedInput,
-    revoke: OrgKeyInput,
+    revoke: RevokeKeyInput,
   },
   {
     readKey: {
@@ -152,12 +192,8 @@ const keysTools = bindTools(
     redeem: {
       at: (input) => orgCell(input.org, input.key),
       run: (acting, input, send) => effect {
-        const typed: Typed = input.typed
-          ?? (input.code !== undefined && input.issuedCode !== undefined
-            ? classifyTypedCode(input.code, input.issuedCode)
-            : input.code !== undefined && dealKeyPattern.test(normalizeKeyCode(input.code))
-              ? (input.code === normalizeKeyCode(input.code) ? "AsIssued" : "OtherCaseOrSpaces")
-              : "NotThisCode")
+        try checkOrganization("redeem")
+        const typed = try issuedAs(input, input.code)
         const sender = roleOfActing(acting)
         const result = try send(keyOf(input.key), { type: "redeem", typed }, sender)
         return result.after
@@ -166,6 +202,7 @@ const keysTools = bindTools(
     giveUp: {
       at: (input) => orgCell(input.org, input.key),
       run: (acting, input, send) => effect {
+        try checkOrganization("giveUp")
         const result = try send(keyOf(input.key), { type: "giveUp" }, roleOfActing(acting))
         return result.after
       },
@@ -174,31 +211,22 @@ const keysTools = bindTools(
       at: (input) => orgCell(input.org, input.key),
       run: (acting, input, send) => effect {
         const label = input.label ?? `${input.percent}% off`
-        const code = formatDealCode(input.word ?? "SAVE", input.suffix ?? String(input.percent).padStart(4, "0"))
-        const result = try send(
-          keyOf(input.key),
-          { type: "issuePercent", percent: input.percent, uses: input.uses, days: input.days, label },
-          roleOfActing(acting),
-        )
-        return { code, deal: result.after }
+        const code = formatDealCode(input.word ?? "SAVE", input.suffix ?? randomKey())
+        return try issue(acting, input, send, code, { type: "issuePercent", percent: input.percent, uses: input.uses, days: input.days, label })
       },
     },
     issueUnlimited: {
       at: (input) => orgCell(input.org, input.key),
       run: (acting, input, send) => effect {
         const label = input.label ?? `$${Math.floor(input.allowance / 100)} free usage`
-        const code = formatDealCode(input.word ?? "FREE", input.suffix ?? "0001")
-        const result = try send(
-          keyOf(input.key),
-          { type: "issueUnlimited", allowance: input.allowance, uses: input.uses, days: input.days, label },
-          roleOfActing(acting),
-        )
-        return { code, deal: result.after }
+        const code = formatDealCode(input.word ?? "FREE", input.suffix ?? randomKey())
+        return try issue(acting, input, send, code, { type: "issueUnlimited", allowance: input.allowance, uses: input.uses, days: input.days, label })
       },
     },
     revoke: {
       at: (input) => orgCell(input.org, input.key),
       run: (acting, input, send) => effect {
+        if (input.code !== undefined && (try issuedAs(input, input.code)) === "NotThisCode") throw { kind: "Rejected" as const, event: "revoke" }
         const result = try send(keyOf(input.key), { type: "revoke" }, roleOfActing(acting))
         return result.after
       },
