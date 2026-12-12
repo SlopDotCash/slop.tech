@@ -162,9 +162,9 @@ const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
 export function renewalText(r: Reminder): { readonly subject: string; readonly text: string } {
   const on = new Date(r.ends).toISOString().slice(0, 10)
-  if (r.failed) return { subject: `${r.about} did not renew`, text: `We could not renew ${r.about} for ${dollars(r.amount)}. It expires on ${on}. Check your card under Billing, then choose Renew again under Domain in your app before it expires.` }
+  if (r.failed) return { subject: `${r.about} did not renew`, text: `We could not renew ${r.about} for ${dollars(r.amount)}. It expires on ${on}. With renewal on, retries are scheduled three days and one day before expiry. Check your card under Billing, then choose Renew again under Domain in your app to retry now.` }
   return r.renews
-    ? { subject: `${r.about} renews on ${on}`, text: `Your domain ${r.about} renews on ${on} for ${dollars(r.amount)} a year, charged to the card you paid with. To let it end instead, switch renewal off under Domain in your app.` }
+    ? { subject: `${r.about} renews five days before ${on}`, text: `Your domain ${r.about} expires on ${on}. We charge your card five days before expiry at the registrar's price, currently ${dollars(r.amount)} a year. If payment fails, we retry three days and one day before expiry. To avoid the charge, switch renewal off under Domain before the first attempt.` }
     : { subject: `${r.about} ends on ${on}`, text: `Your domain ${r.about} ends on ${on}. Renewal is off; switch it on under Domain in your app to keep it for another year at ${dollars(r.amount)}.` }
 }
 

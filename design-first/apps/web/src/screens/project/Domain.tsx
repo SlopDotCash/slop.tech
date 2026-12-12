@@ -111,10 +111,10 @@ function Owned({ place, dom, switchable, renewable, movable }: { readonly place:
           <Switch id={id} checked={dom.renews} onCheckedChange={(on) => void acted(place, setRenewal(place.org, place.project, dom.host, on), on ? "It renews every year" : "It will not renew")} />
           <span className="flex flex-col">
             <Label htmlFor={id}>{`Renew every year · ${yearly(dom.price)}`}</Label>
-            {dom.expires > 0 ? <span className="text-xs text-muted-foreground">{dom.renews ? `Next on ${dayOf(dom.expires)}, at the price it costs us. A reminder comes 30 days and 7 days before.` : `It stops working after ${dayOf(dom.expires)} unless you switch this back on.`}</span> : null}
+            {dom.expires > 0 ? <span className="text-xs text-muted-foreground">{dom.renews ? `Expires ${dayOf(dom.expires)}. We charge your card five days before expiry and retry failed payments three days and one day before expiry. We send reminders 30 and 7 days before expiry.` : `It stops working on ${dayOf(dom.expires)} unless you switch this back on.`}</span> : null}
           </span>
         </span>
-      ) : dom.expires > 0 ? <p className="text-sm text-muted-foreground">{dom.renews ? `Renews on ${dayOf(dom.expires)}` : `Ends on ${dayOf(dom.expires)}`}</p> : null}
+      ) : dom.expires > 0 ? <p className="text-sm text-muted-foreground">{dom.renews ? `Expires ${dayOf(dom.expires)}. Renewal starts five days earlier.` : `Ends on ${dayOf(dom.expires)}`}</p> : null}
       <div className="flex flex-wrap items-center gap-3">
         {renewable ? <Button size="sm" variant="outline" onClick={() => void acted(place, renewAgain(place.org, place.project, dom.host), "Renewing")}>Renew again</Button> : null}
       </div>
@@ -198,7 +198,7 @@ function FindOne({ place, account, person }: { readonly place: Place; readonly a
           ))}
         </ul>
       )}
-      {buys ? <p className="text-xs text-muted-foreground">You pay on Stripe's page, and the domain then sets itself up with nothing to add. The price is for a year and is what the domain costs us; it renews each year at cost, with a reminder first. It is registered in your name, and you can move it to another company at any time.</p> : <p className="text-xs text-muted-foreground">Buying a domain comes with the paid plans.</p>}
+      {buys ? <p className="text-xs text-muted-foreground">Pay on Stripe for one year. We register the domain in your name and set it up for you. We send reminders before charging your card at cost five days before expiry. You can switch off renewal or transfer the domain to another company.</p> : <p className="text-xs text-muted-foreground">Buying a domain comes with the paid plans.</p>}
     </Section>
   )
 }

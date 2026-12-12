@@ -552,13 +552,21 @@ const namesHost = host<NamesState, NamesEvent, NamesSender, NamesProof, void, Ho
   jobs: namesJobs,
 })
 
-effect function decodeDomain(raw: unknown) {
-  if (typeof raw !== "object" || raw === null || "token" in raw || "tries" in raw || "attentionSince" in raw) return try Domains.decodeState(raw)
-  const domain = try Domains.decodeState({ ...raw, token: "", attentionSince: 0, tries: 0 })
-  if (Domains.owned(domain) && (domain.renewalFailed || domain.order !== "")) return { ...domain, tries: Domains.renewTries }
-  if (domain.purchase !== "NotBought" || domain.standing === "NoDomain" || domain.standing === "Disconnecting") return domain
-  const token = `legacy-${(Hash.string(domain.app) >>> 0).toString(36)}-${(Hash.string(domain.host) >>> 0).toString(36)}`
-  return { ...domain, token, standing: "SettingUp" as const, problem: "NoProblem" as const, checks: 0 }
+const priorDomain = Schema.decodeUnknownOption(Schema.Struct({
+  app: Schema.String, host: Schema.String, standing: Schema.String, purchase: Schema.String,
+  renewalFailed: Schema.Boolean, order: Schema.String,
+}))
+
+function decodeDomain(raw: unknown) {
+  if (typeof raw !== "object" || raw === null || "token" in raw || "tries" in raw || "attentionSince" in raw) return Domains.decodeState(raw)
+  const old = priorDomain(raw)
+  if (Option.isNone(old)) return Domains.decodeState(raw)
+  const { app, host, standing, purchase, renewalFailed, order } = old.value
+  const attempted = (purchase === "Registered" || purchase === "Renewing") && (renewalFailed || order !== "")
+  const state = { ...raw, token: "", attentionSince: 0, tries: attempted ? Domains.renewTries : 0, lastTried: 0 }
+  if (purchase !== "NotBought" || standing === "NoDomain" || standing === "Disconnecting") return Domains.decodeState(state)
+  const token = `legacy-${(Hash.string(app) >>> 0).toString(36)}-${(Hash.string(host) >>> 0).toString(36)}`
+  return Domains.decodeState({ ...state, token, standing: "SettingUp", problem: "NoProblem", checks: 0 })
 }
 
 const domainsMachine: GenMachine<Domain, DomainEvent, DomainSender, Domain> = {
@@ -686,7 +694,7 @@ function renewalOrder(domain: Domain, now: Instant): string {
   return `${domain.host}@${domain.expires}@${now}`
 }
 
-function domainsClock(domain: Domain, last: Instant, now: Instant): { readonly events: ReadonlyArray<DomainEvent>; readonly next?: Instant } {
+function domainsClock(domain: Domain, last: Instant, now: Instant): { readonly events: ReadonlyArray<DomainEvent>; readonly next?: Instant; readonly upTo: Instant } {
   const events: Array<DomainEvent> = []
   let d = domain
   const order = renewalOrder(d, now)
@@ -700,14 +708,16 @@ function domainsClock(domain: Domain, last: Instant, now: Instant): { readonly e
     events.push({ type: "expire", now })
     d = Domains.expire(d, now, platform)
   }
-  const minutes = Domains.minutesToNextCheck(d)
-  if (minutes > 0 && now - last >= minutes * minuteMs) events.push({ type: "checkAgain" })
+  const interval = Domains.minutesToNextCheck(d) * minuteMs
+  const checking = interval > 0 && now - last >= interval
+  if (checking) events.push({ type: "checkAgain" })
+  const upTo = interval > 0 && !checking ? last : now
   const due = Domains.dueAt(domain)
   const wakes = [
-    ...(minutes > 0 ? [now + minutes * minuteMs] : []),
+    ...(interval > 0 ? [upTo + interval] : []),
     ...(due >= 0 ? [Math.max(due, now + 1)] : []),
   ]
-  return wakes.length === 0 ? { events } : { events, next: Math.min(...wakes) as Instant }
+  return wakes.length === 0 ? { events, upTo } : { events, upTo, next: Math.min(...wakes) as Instant }
 }
 
 const registrarWork = <A>(work: (registrar: Registrar.Shape) => A!{ readonly retryable: boolean }) =>

@@ -41,7 +41,7 @@ const recordFor = (host: string, token: string) => {
   return whole === undefined || whole === host ? undefined : { type: "CNAME" as const, name: host.slice(0, -whole.length - 1), value: `${token}.${domainTarget}` }
 }
 
-const freshToken = () => ids.make("IdemKey").slice(-16).toLowerCase()
+export const freshDomainToken = () => ids.make("IdemKey").slice(-16).toLowerCase()
 
 const forwarding = (d: Domains.Domain) => (d.purchase !== "NotBought" || d.bare === "" ? {} : { forward: { from: d.bare, to: d.host, how: Domains.forwardTheWholeName } })
 
@@ -126,7 +126,7 @@ export function makeDomainTwin(kept: DomainKept, { now, next, save, tell }: Twin
     const { host, bare } = named
     const d = domainAt(host)
     if (tool === "hosting_connectDomain") {
-      const token = d.standing === "NoDomain" ? freshToken() : d.token
+      const token = d.standing === "NoDomain" ? freshDomainToken() : d.token
       const record = recordFor(host, token)
       if (record === undefined) return { connected: false, whatToDo: Domains.needsADomain }
       if (d.standing === "Disconnecting") return { connected: false, whatToDo: Domains.stillDisconnecting }

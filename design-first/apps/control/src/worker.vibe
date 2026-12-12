@@ -178,6 +178,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, asked: unkno
   const raw = try addressedInput(name, asking.raw, asking.email, orgOf(at.cell), who.value)
   if (raw === undefined) return refusedHere(name === "identity_invite" ? "invite" : "share")
   const inputs = Option.getOrElse(try Effect.serviceOption(ProviderInputs), () => ({ secrets: {}, endpoints: unwiredEndpoints }))
+  if (name === "hosting_connectDomain" && inputs.endpoints.dns === "") return { status: 503, reply: refused({ kind: "Rejected", event: "connect" }) }
   const reply = try (answeredOutside(tool, raw, try (try Cells).command(at.cell, { kind: "tool", tool: name, acting: who.value, input: raw, idem })) |> Effect.provideService(%, ProviderInputs, inputs))
   if (reply.kind === "done" && asking.email !== undefined) try invited(raw, asking.email, origin, idem)
   if (reply.kind === "done" && takedownTools.has(name)) try toldWhy(raw, origin, idem)

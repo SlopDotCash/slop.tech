@@ -57,14 +57,14 @@ type Registrant = { name: str, email: str, phone: str, street: str, city: str, r
 type Domain = {
   host: str, bare: str, app: str, standing: Standing, problem: Problem, checks: int, token: str, attentionSince: int,
   purchase: Purchase, owner: str, order: str, price: int, renews: bool, expires: int,
-  reminded: int, tries: int, renewalFailed: bool, asking: bool, registrant: Registrant, triedFor: str, because: NotBoughtBecause
+  reminded: int, tries: int, lastTried: int, renewalFailed: bool, asking: bool, registrant: Registrant, triedFor: str, because: NotBoughtBecause
 }
 
 pure val noRegistrant: Registrant = { name: "", email: "", phone: "", street: "", city: "", region: "", postcode: "", country: "" }
 pure val initial: Domain = {
   host: "", bare: "", app: "", standing: NoDomain, problem: NoProblem, checks: 0, token: "", attentionSince: 0,
   purchase: NotBought, owner: "", order: "", price: 0, renews: false, expires: 0,
-  reminded: 0, tries: 0, renewalFailed: false, asking: false, registrant: noRegistrant, triedFor: "", because: Bought
+  reminded: 0, tries: 0, lastTried: 0, renewalFailed: false, asking: false, registrant: noRegistrant, triedFor: "", because: Bought
 }
 
 pure val hostValues = Set("www.shop.example")
@@ -178,7 +178,8 @@ pure def canFindProblem(d: Domain, problem: Problem, now: int, by: Sender): bool
   by == Platform and serving(d) and problem != NoProblem and now >= 0 and
   not(d.standing == SettingUp and problem == RecordMissing and d.checks < minuteChecks) and
   (d.standing == SettingUp or d.standing == Active or d.standing == NeedsAttention)
-pure def findProblem(d: Domain, problem: Problem, now: int, by: Sender): Domain = { ...d, standing: NeedsAttention, problem: problem, checks: 0, attentionSince: now }
+pure def findProblem(d: Domain, problem: Problem, now: int, by: Sender): Domain =
+  { ...d, standing: NeedsAttention, problem: problem, checks: 0, attentionSince: if (d.standing == NeedsAttention) d.attentionSince else now }
 
 pure def whatToDo(d: Domain): str =
   if (d.problem == NoProblem) ""
@@ -428,6 +429,7 @@ the buyer can update their card and try again before the domain ends, which
 asks the registrar again and switches renewal back on; one the registrar
 then refuses is refunded in full and marked the same way. A renewal marked
 failed is tried again at the next of its three times without being asked.
+A late check makes one attempt and skips any earlier dates it missed.
 The buyer is emailed when a renewal fails, with the way to renew again, and
 not again while the Platform tries again without being asked. A renewal paid
 after its buyer switched renewal off is refunded in full, and one not yet
@@ -443,7 +445,11 @@ pure val nowValues = Set(0, 28944000000, 30931200000, 31104000000, 31276800000, 
 pure val renewTries: int = 3
 
 pure def reminderDue(d: Domain): int = d.expires - (if (d.reminded == 0) 30 * day else 7 * day)
-pure def renewalDue(d: Domain): int = d.expires - (5 - 2 * d.tries) * day
+pure def renewalDue(d: Domain): int =
+  if (d.tries == 0) d.expires - 5 * day
+  else if (d.lastTried < d.expires - 3 * day) d.expires - 3 * day
+  else if (d.lastTried < d.expires - day) d.expires - day
+  else d.expires
 
 pure def canRemind(d: Domain, now: int, by: Sender): bool =
   by == Platform and d.purchase == Registered and not(d.asking) and d.reminded < 2 and now >= reminderDue(d) and now < d.expires
@@ -453,7 +459,7 @@ pure def canRenew(d: Domain, order: str, now: int, by: Sender): bool =
   by == Platform and order != "" and d.purchase == Registered and d.order == "" and not(d.asking) and
   d.renews and d.tries < renewTries and now >= renewalDue(d) and now < d.expires
 pure def renew(d: Domain, order: str, now: int, by: Sender): Domain =
-  { ...d, order: order, asking: true, tries: d.tries + 1 }
+  { ...d, order: order, asking: true, tries: d.tries + 1, lastTried: now }
 
 pure def canRenewAgain(d: Domain, order: str, person: str, by: Sender): bool =
   mayManage(by) and order != "" and d.purchase == Registered and d.order == "" and not(d.asking) and
@@ -479,7 +485,7 @@ pure def movedOut(d: Domain, by: Sender): Domain = goneFrom(d.app, d.host, d.bar
 
 pure def canRenewed(d: Domain, expires: int, by: Sender): bool = by == Platform and d.purchase == Renewing and expires > d.expires
 pure def renewed(d: Domain, expires: int, by: Sender): Domain =
-  { ...d, purchase: Registered, order: "", expires: expires, reminded: 0, tries: 0, renewalFailed: false }
+  { ...d, purchase: Registered, order: "", expires: expires, reminded: 0, tries: 0, lastTried: 0, renewalFailed: false }
 
 pure def canFailRenewal(d: Domain, by: Sender): bool = by == Platform and d.purchase == Renewing
 pure def failRenewal(d: Domain, by: Sender): Domain = { ...d, purchase: Registered, order: "", renewalFailed: true }
@@ -507,6 +513,9 @@ pure def stepNoRenewalIsKeptOnceSwitchedOff(before: Domain, via: str, after: Dom
 
 pure def stepARenewalIsTriedAtMostThreeTimesAYear(before: Domain, via: str, after: Domain): bool =
   after.tries > before.tries implies (via == "renew" and after.tries == before.tries + 1 and after.tries <= renewTries)
+
+pure def stepTheNextRenewalDateIsInTheFuture(before: Domain, via: str, after: Domain): bool =
+  via == "renew" implies (after.lastTried >= renewalDue(before) and renewalDue(after) > after.lastTried)
 
 pure def renewalJustFailed(before: Domain, after: Domain): bool =
   owned(before) and owned(after) and after.renewalFailed and not(before.renewalFailed)

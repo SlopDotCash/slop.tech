@@ -1,8 +1,10 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Send from the workspace"; spec/chat/index.md, "Story: Design by chatting"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids } from "@vc/kit"
+import { parseState as parseAccount } from "../../gen/billing.ts"
+import { parseState as parseDomain } from "../../gen/hosting__domains.ts"
 import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
 import { type AppKept, makeAppTwin } from "./appTwin.ts"
-import { type DomainKept, domainTools, makeDomainTwin } from "./domainTwin.ts"
+import { type DomainKept, domainTools, freshDomainToken, makeDomainTwin } from "./domainTwin.ts"
 import { makeStaffTwin, type StaffKept } from "./staffTwin.ts"
 import { type ChatKept, type HelperChange, type Helper, type Landed, makeChatTwin } from "./chatTwin.ts"
 import { type Done, designTool, freshDesign, landTurn, reads, type TwinDesign, wholeOf } from "./designTwin.vibe"
@@ -62,7 +64,27 @@ const restore = (storage: Storage | undefined): Kept => {
   const raw = storage?.getItem(storageKey)
   const parsed = raw ? parseJson(raw) : undefined
   const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, reports: [], builds: {}, hosting: {}, bundles: {}, names: {}, calls: [], endings: [], domains: {}, suspended: {}, openings: [], reserved: [] }
-  return isRecord(parsed) ? { ...fresh, ...(parsed as unknown as Partial<Kept>) } : fresh
+  if (!isRecord(parsed)) return fresh
+  const kept = { ...fresh, ...(parsed as unknown as Partial<Kept>) }
+  for (const [id, account] of Object.entries(isRecord(parsed.accounts) ? parsed.accounts : {})) {
+    if (!isRecord(account) || !isRecord(account.reminder) || "failed" in account.reminder) continue
+    const restored = parseAccount({ ...account, reminder: { ...account.reminder, failed: false } })
+    if (restored !== undefined) kept.accounts[id] = restored
+  }
+  let issued = false
+  for (const [host, domain] of Object.entries(isRecord(parsed.domains) ? parsed.domains : {})) {
+    if (!isRecord(domain) || "lastTried" in domain) continue
+    const recheck = !("token" in domain) && domain.purchase === "NotBought" && (domain.standing === "SettingUp" || domain.standing === "Active" || domain.standing === "NeedsAttention")
+    const restored = parseDomain({
+      token: "", attentionSince: 0, tries: 0, lastTried: 0, ...domain,
+      ...(recheck ? { token: freshDomainToken(), standing: "SettingUp", problem: "NoProblem", checks: 0 } : {}),
+    })
+    if (restored === undefined) continue
+    kept.domains[host] = restored
+    issued ||= recheck
+  }
+  if (issued) storage?.setItem(storageKey, JSON.stringify(kept))
+  return kept
 }
 
 const added = (now: ReadonlyArray<{ readonly id: number }>, was: ReadonlyArray<{ readonly id: number }>) => now.map((x) => x.id).filter((id) => !was.some((w) => w.id === id))
