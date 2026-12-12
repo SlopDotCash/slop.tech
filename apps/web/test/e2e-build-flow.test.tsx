@@ -598,7 +598,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   assert.isFalse(srv.toolCalls.some((c) => c.tool === "chat_steer" || c.tool === "review_share" || c.tool === "review_comment"))
   act(() => hosting("Lapsed"))
   await page.shows("This preview has expired.")
-  act(() => composer.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })))
+  await act(() => composer.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })))
   await clickButton("Remove mark")
   assert.strictEqual(composer.value, "add due dates and dark mode")
   assert.isFalse(srv.toolCalls.some((c) => c.tool === "chat_steer"))

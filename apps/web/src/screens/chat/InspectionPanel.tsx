@@ -63,9 +63,6 @@ const viewports = [
 
 export type PreviewPoint = PreviewPosition & { readonly viewport: (typeof viewports)[number]["label"] }
 
-export const previewLocation = ({ x, y, width, height, viewport }: PreviewPoint) =>
-  `${viewport} preview (${width} × ${height}) · ${x}% from the left, ${y}% from the top`
-
 function ChangedFiles({ files }: { readonly files: ReadonlyArray<DiffFile> }) {
   const [search, setSearch] = useState("")
   const query = search.trim().toLowerCase()
@@ -127,17 +124,17 @@ export function InspectionPanel({
   point,
   onPoint,
 }: InspectionPanelProps) {
-  const [chosenViewport, setViewport] = useState<(typeof viewports)[number]>()
+  const [chosenViewport, setChosenViewport] = useState<(typeof viewports)[number]>()
   const viewport = chosenViewport ?? viewports.find((size) => size.label === point?.viewport) ?? viewports[0]
   const marked = point?.viewport === viewport.label ? point : undefined
   const [reloadTick, setReloadTick] = useState(0)
   const [marking, setMarking] = useState<string>()
-  const markButton = useRef<HTMLButtonElement>(null)
+  const markButtonRef = useRef<HTMLButtonElement>(null)
   const frameKey = preview.state === "Live" ? `${preview.url}#${previewVersion ?? ""}#${reloadTick}` : undefined
   const picking = frameKey !== undefined && marking === frameKey
   const cancel = () => {
     setMarking(undefined)
-    markButton.current?.focus({ preventScroll: true })
+    markButtonRef.current?.focus({ preventScroll: true })
   }
 
   return (
@@ -230,7 +227,7 @@ export function InspectionPanel({
                       size="sm"
                       variant={viewport === size ? "secondary" : "ghost"}
                       aria-pressed={viewport === size}
-                      onClick={() => setViewport(size)}
+                      onClick={() => setChosenViewport(size)}
                     >
                       {size.label}
                     </Button>
@@ -239,7 +236,7 @@ export function InspectionPanel({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {onPoint ? (
                     <Button
-                      ref={markButton}
+                      ref={markButtonRef}
                       type="button"
                       size="sm"
                       variant={picking ? "secondary" : "outline"}

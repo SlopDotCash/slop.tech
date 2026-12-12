@@ -21,7 +21,7 @@ import {
 } from "@repo/ui"
 import { type IdemKey, ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
-import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, createContext, useContext, useRef, useState } from "react"
+import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, createContext, use, useRef, useState } from "react"
 import { DocumentText } from "../../DocumentText.tsx"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
@@ -73,7 +73,7 @@ import {
   type ChatMessage,
   type Thread,
 } from "./chatFrames.ts"
-import { InspectionPanel, type InspectionTab, type PreviewPoint, previewLocation } from "./InspectionPanel.tsx"
+import { InspectionPanel, type InspectionTab, type PreviewPoint } from "./InspectionPanel.tsx"
 import { ThreadComputer } from "./ThreadComputer.tsx"
 
 const threadBadgeVariant = (state: Thread["state"]) => {
@@ -837,6 +837,9 @@ function WaitingBanner({
   )
 }
 
+const previewLocation = ({ x, y, width, height, viewport }: PreviewPoint) =>
+  `${viewport} preview (${width} × ${height}) · ${x}% from the left, ${y}% from the top`
+
 interface ChatDraft {
   readonly mark?: { readonly point: PreviewPoint; readonly sha: string; readonly url: string }
   readonly text: string
@@ -857,13 +860,13 @@ type Drafts = Readonly<Record<string, ChatDraft>>
 const DraftContext = createContext<readonly [Drafts, React.Dispatch<React.SetStateAction<Drafts>>] | undefined>(undefined)
 
 export function ProjectDrafts({ children }: { readonly children: ReactNode }) {
-  const drafts = useState<Drafts>({})
-  return <DraftContext value={drafts}>{children}</DraftContext>
+  const [drafts, setDrafts] = useState<Drafts>({})
+  return <DraftContext value={[drafts, setDrafts]}>{children}</DraftContext>
 }
 
 function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild: boolean, kept: Kept) {
   const scope = `${where.viewer.id}/${where.org}/${project}/${active.id}`
-  const context = useContext(DraftContext)
+  const context = use(DraftContext)
   if (!context) throw new Error("A project must own chat drafts")
   const [drafts, setDrafts] = context
   const currentDraft = (stored: ChatDraft | undefined): ChatDraft => {
@@ -1150,13 +1153,89 @@ function ThreadRecovery({ where, project, active }: { where: Where; project: Pro
   return <SourceHistoryPanel key={project + "/" + branch + "/" + sha} where={where} project={project} canBuild thread={{ branch, sha }} />
 }
 
+function CheckedBuild({ workspace, busy, reviewingPlan, context, recovery, inspector, runAction }: {
+  readonly workspace: ReturnType<typeof useThreadWorkspace>
+  readonly busy: boolean
+  readonly reviewingPlan: boolean
+  readonly context: ReactNode
+  readonly recovery: ReactNode
+  readonly inspector: ReactNode
+  readonly runAction: ReturnType<typeof createChatActions>["runAction"]
+}) {
+  const { active, canBuild, projectLive, source, mainChecks, checks, checkFrame, preview, release, canMerge, working, go, buildSteps } = workspace
+  const revision = active.buildState?.sha ?? source?.sha
+  const problem = projectLive?.importError ?? active.error ?? active.buildState?.mergeError
+  const outstanding = remainingWork(active.buildState?.requirements)
+  const status = problem ? "Build needs attention"
+    : checks.result === "Failed" ? "Checks failed"
+    : checks.result === "Cancelled" ? "Checks cancelled"
+    : checkFrame.kind === "failed" && checkFrame.trouble !== "missing" ? "Check results unavailable"
+    : active.merging ? "Merging changes"
+    : active.conflict ? "Resolve the conflict in Chat"
+    : active.paused ? "Build paused"
+    : active.stopped ? "Build stopped"
+    : outstanding && (release || canMerge) ? "Checks passed with work remaining"
+    : release ? "Ready for release review"
+    : source && checks.result === "Passed" ? "Import verified"
+    : canMerge ? "Build complete"
+    : reviewingPlan ? "Review your plan"
+    : checks.activeStage ? `Checking ${checks.activeStage}`
+    : active.state === "working" ? active.buildState?.currentStep ?? "Building"
+    : active.merged ? "Checking merged revision"
+    : source ? "Checking imported revision"
+    : projectLive?.phase === "Provisioning" ? "Setting up project"
+    : active.state === "waiting" ? "Waiting for your reply"
+    : preview.state === "Failed" ? "Preview unavailable"
+    : preview.state === "Lapsed" ? "Preview expired"
+    : active.state === "review" ? checks.result === "Passed" ? "Preparing preview" : "Waiting for checks"
+    : "No build yet"
+  return (
+    <section className="mx-auto grid w-full max-w-6xl items-start gap-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-14">
+      <div className="flex min-w-0 flex-col gap-5">
+        <div role="status" aria-live="polite" className="space-y-2">
+          <h2 className="text-3xl font-bold tracking-tight">{status}</h2>
+          {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
+          {revision ? <p className="font-mono text-sm text-muted-foreground">{revision.slice(0, 12)}</p> : null}
+        </div>
+        {context}
+        {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
+        {problem ? <Alert variant="destructive">{problem}</Alert> : null}
+        {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
+        {working || (active.state === "review" && !mainChecks) ? (
+          <ol className="divide-y divide-border">
+            {buildSteps.map((step) => (
+              <li key={step.id} className="flex items-center justify-between gap-4 py-3">
+                <span>{step.label}</span>
+                <span className={cn("text-sm text-muted-foreground", step.status === "running" && "text-primary", step.status === "failed" && "text-destructive", step.status === "done" && "text-ok")}>{step.status}</span>
+              </li>
+            ))}
+          </ol>
+        ) : null}
+        {checks.failedStage ? <p>{checks.stages.find((step) => step.state === "fail")?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
+        <div className="flex flex-wrap gap-2">
+          {canMerge && canBuild ? projectLive?.mirrored ? <GitHubReview repo={projectLive.githubRepo} />
+            : <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id }, "Merge requested")}>Merge for release</Button> : null}
+          {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
+          {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
+          {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}
+          {working && canBuild && (active.agents ?? 0) > 0 ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
+          <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>
+        </div>
+        {recovery}
+      </div>
+      {inspector}
+    </section>
+  )
+}
+
 export function ChatScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
+  const workspace = useThreadWorkspace(where)
   const {
-    here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks,
-    checks, checkFrame, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
+    here, projectId, canBuild, design, build, active, threads, live, projectLive,
+    checks, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
     working, showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
-  } = useThreadWorkspace(where)
+  } = workspace
   const [modeByThread, setModeByThread] = useState<Readonly<Record<string, "plan" | "build">>>({})
   const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
   const [autoMergeOverride, setAutoMergeOverride] = useState<{ readonly value: boolean; readonly syncedFrom: boolean | undefined } | undefined>(undefined)
@@ -1228,68 +1307,9 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     )
   }
   if (build) {
-    const revision = active.buildState?.sha ?? source?.sha
-    const problem = projectLive?.importError ?? active.error ?? active.buildState?.mergeError
-    const outstanding = remainingWork(active.buildState?.requirements)
-    const status = problem ? "Build needs attention"
-      : checks.result === "Failed" ? "Checks failed"
-      : checks.result === "Cancelled" ? "Checks cancelled"
-      : checkFrame.kind === "failed" && checkFrame.trouble !== "missing" ? "Check results unavailable"
-      : active.merging ? "Merging changes"
-      : active.conflict ? "Resolve the conflict in Chat"
-      : active.paused ? "Build paused"
-      : active.stopped ? "Build stopped"
-      : outstanding && (release || canMerge) ? "Checks passed with work remaining"
-      : release ? "Ready for release review"
-      : source && checks.result === "Passed" ? "Import verified"
-      : canMerge ? "Build complete"
-      : reviewingPlan ? "Review your plan"
-      : checks.activeStage ? `Checking ${checks.activeStage}`
-      : active.state === "working" ? active.buildState?.currentStep ?? "Building"
-      : active.merged ? "Checking merged revision"
-      : source ? "Checking imported revision"
-      : projectLive?.phase === "Provisioning" ? "Setting up project"
-      : active.state === "waiting" ? "Waiting for your reply"
-      : preview.state === "Failed" ? "Preview unavailable"
-      : preview.state === "Lapsed" ? "Preview expired"
-      : active.state === "review" ? checks.result === "Passed" ? "Preparing preview" : "Waiting for checks"
-      : "No build yet"
     return (
-      <section className="mx-auto grid w-full max-w-6xl items-start gap-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-14">
-        <div className="flex min-w-0 flex-col gap-5">
-          <div role="status" aria-live="polite" className="space-y-2">
-            <h2 className="text-3xl font-bold tracking-tight">{status}</h2>
-            {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
-            {revision ? <p className="font-mono text-sm text-muted-foreground">{revision.slice(0, 12)}</p> : null}
-          </div>
-          {context}
-          {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
-          {problem ? <Alert variant="destructive">{problem}</Alert> : null}
-          {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
-          {working || (active.state === "review" && !mainChecks) ? (
-            <ol className="divide-y divide-border">
-              {buildSteps.map((step) => (
-                <li key={step.id} className="flex items-center justify-between gap-4 py-3">
-                  <span>{step.label}</span>
-                  <span className={cn("text-sm text-muted-foreground", step.status === "running" && "text-primary", step.status === "failed" && "text-destructive", step.status === "done" && "text-ok")}>{step.status}</span>
-                </li>
-              ))}
-            </ol>
-          ) : null}
-          {checks.failedStage ? <p>{checks.stages.find((step) => step.state === "fail")?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
-          <div className="flex flex-wrap gap-2">
-            {canMerge && canBuild ? projectLive?.mirrored ? <GitHubReview repo={projectLive.githubRepo} />
-              : <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id }, "Merge requested")}>Merge for release</Button> : null}
-            {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
-            {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
-            {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}
-            {working && canBuild && (active.agents ?? 0) > 0 ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
-            <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>
-          </div>
-          {recovery}
-        </div>
-        {inspector}
-      </section>
+      <CheckedBuild workspace={workspace} busy={busy} reviewingPlan={reviewingPlan}
+        context={context} recovery={recovery} inspector={inspector} runAction={runAction} />
     )
   }
   return (
