@@ -265,7 +265,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
               disabled={blocked || quickBusy}
               onChange={(e) => {
                 setQuickPrompt(e.target.value)
-                saveHomeDraft({ prompt: e.target.value, attachments: quickAttachments })
+                saveHomeDraft({ person: where.viewer.id, prompt: e.target.value, attachments: quickAttachments })
               }}
               className="flex-1"
             />
@@ -283,7 +283,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
             onRemove={(id) => {
               const next = quickAttachments.filter((item) => item.id !== id)
               setQuickAttachments(next)
-              saveHomeDraft({ prompt: quickPrompt, attachments: next })
+              saveHomeDraft({ person: where.viewer.id, prompt: quickPrompt, attachments: next })
             }}
           />
           <div className="flex flex-wrap gap-4 pl-1 text-xs text-muted-foreground">

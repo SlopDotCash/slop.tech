@@ -18,6 +18,17 @@
   font-display: swap;
 }
 
-@keyframes orbit {
-  to { transform: rotate(24deg); }
+@keyframes assemble {
+  0%, 14%, 100% { transform: translate(var(--lift-x), var(--lift-y)); }
+  42%, 73% { transform: translate(0, 0); }
+}
+
+@keyframes trace {
+  0%, 20%, 100% { stroke-dashoffset: 1; }
+  47%, 80% { stroke-dashoffset: 0; }
+}
+
+@keyframes guides {
+  0%, 14%, 100% { opacity: 0.72; }
+  40%, 75% { opacity: 0; }
 }

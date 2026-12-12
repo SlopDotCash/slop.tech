@@ -178,8 +178,14 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   section text, then approve the plan to begin building. Design changes
   carry the current requirements into the next revision. A draft never counts
   as proof. The Build view reads the results for the exact submitted revision.
-- Before sign-in, the homepage presents a single brief with file attachments,
+- The homepage opens immediately with a single brief, file attachments,
   a five-stage walkthrough, catalog prices and three read-only examples.
+  An orange wireframe assembles an app beside the brief and fades at the
+  edges. Reduced motion shows the assembled app. Sign in becomes Open
+  workspace when the session is confirmed. The homepage never waits for
+  sign-in or loads organizations in the background. A visitor can type
+  and attach files while the check runs. Starting a project or opening
+  the workspace loads the organizations and checks access.
   Each example identifies its source and separates the captured application
   from its build evidence. Links in a plan open the referenced story.
   Visitors can follow links and change scenarios inside a captured app.

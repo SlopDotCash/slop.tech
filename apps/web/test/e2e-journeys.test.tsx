@@ -1284,6 +1284,11 @@ const clickLink = (label: string) => {
   act(() => el.click())
 }
 
+const openWorkspace = async (page: Awaited<ReturnType<typeof mountLoopback>>) => {
+  await page.shows("Open workspace")
+  clickLink("Open workspace")
+}
+
 const journeyTimeout = 30_000
 
 it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, and Billing approves a prorated addition before turning off renewal (spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
@@ -1686,6 +1691,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await resumed.close()
   clearHomeDraft()
   const setup = await mountLoopback("/", { firstOrg: org, staff: false })
+  await openWorkspace(setup)
   await setup.shows("Name your organization")
   assert.isNull(document.querySelector('a[href="/start"]'))
   assert.notInclude(setup.text(), "Create organization")
@@ -1721,6 +1727,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await setup.close()
 
   const reservedOrg = await mountLoopback("/", { firstOrg: "org_00000000000000000000000004", staff: false, failCreateOrg: "That organization slug is reserved." })
+  await openWorkspace(reservedOrg)
   await reservedOrg.shows("Name your organization")
   const reservedInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input for reserved slug")
   setInput(reservedInput, "Admin")
@@ -1732,6 +1739,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const orgWithDraft = "org_00000000000000000000000003"
   saveHomeDraft({ prompt: "Build a todo app with reminders", attachments: [] })
   const autoStart = await mountLoopback("/", { firstOrg: orgWithDraft, staff: false })
+  await openWorkspace(autoStart)
   await autoStart.shows("Name your organization")
   await autoStart.shows("Build a todo app with reminders")
   const draftOrgInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input for kept draft")
@@ -1745,6 +1753,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const orgDraftFail = "org_00000000000000000000000005"
   saveHomeDraft({ prompt: "Build a todo app that fails first", attachments: [] })
   const autoFail = await mountLoopback("/", { firstOrg: orgDraftFail, staff: false, failCreateProject: "Project quota exceeded in control" })
+  await openWorkspace(autoFail)
   await autoFail.shows("Name your organization")
   const failOrgInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input for draft fail")
   setInput(failOrgInput, "Quota Studio")
@@ -3299,6 +3308,7 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await last.lands("/account/closed")
   await last.shows("Restore organization")
   act(() => navigate("/"))
+  await openWorkspace(last)
   await last.shows("Your organizations are closed")
   clickLink("Start a new organization")
   await last.shows("Name your organization")

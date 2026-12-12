@@ -6,7 +6,8 @@ import { spine } from "../../apps/web/src/routes.ts"
 import { previewLocation, type PreviewPoint, resolveChecks, type CheckStage, type DiffFile, type ResolvedPreview } from "../../apps/web/src/screens/chat/chatFrames.ts"
 import { InspectionPanel, type InspectionTab } from "../../apps/web/src/screens/chat/InspectionPanel.tsx"
 import Guest from "../../apps/web/src/screens/guest/Guest.tsx"
-import { Orbit, Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
+import { Assembly } from "../../apps/web/src/screens/public/Assembly.tsx"
+import { Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
 import "../../apps/web/src/main.css"
 
 export { spine }
@@ -69,7 +70,7 @@ class Studio extends HTMLElement {
     this.root = createRoot(shadow)
     switch (this.getAttribute("view")) {
       case "brand": return this.root.render(<img src={brand} width={32} height={32} alt="" />)
-      case "orbit": return this.root.render(<Orbit />)
+      case "assembly": return this.root.render(<Assembly />)
       case "showcase": return this.root.render(
         <div className="flex flex-col gap-16 md:gap-24" ref={(view) => {
           if (view && location.hash === "#home?at=made") view.querySelector("#made")?.scrollIntoView()

@@ -17,7 +17,12 @@ motion, see the trial and Builder prices, and explore The Feed, slop.cash and
 Sloperator. The examples identify their source revision and separate captured
 screens, stories, requirements and check results from live services. Opening
 one never creates a project, calls a paid agent or publishes anything. The
-home header has just the brand and the sign-in or workspace action.
+home header has just the brand and the sign-in or workspace action. The
+brief is usable immediately, even while the session check is pending or
+unavailable. A confirmed session changes Sign in to Open workspace without
+moving focus or replacing work in progress. Only the confirmed owner sees
+a saved personal draft. Opening the workspace or submitting the brief
+resolves the first available organization, setup or recovery.
 
 On screen, a prompt typed on the home page before sign-up is kept through
 sign-up and never asked for again: once the person has connected their
