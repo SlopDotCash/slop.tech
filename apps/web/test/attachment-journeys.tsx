@@ -16,6 +16,7 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_TOTAL_ATTACHMENT_BYTES,
   readBrowserFiles,
+  restoreHomeDraft,
   saveHomeDraft,
   validateAttachmentBatch,
 } from "../src/attachments.ts"
@@ -76,6 +77,7 @@ const makeOversizedFile = (name: string, type: string, size: number) => {
 
 interface FakeServerOptions {
   readonly signedIn?: boolean
+  readonly sessionReady?: Promise<void>
   readonly person?: string
   readonly goalRunning?: boolean
   readonly stagedFiles?: ReadonlyArray<unknown>
@@ -153,14 +155,15 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
       },
     }
 
-    const handleFetch = (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]): Response => {
+    const handleFetch = (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]): Response | Promise<Response> => {
       const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
       const url = new URL(rawUrl, "https://slop.example")
       const path = url.pathname
 
       if (path === "/auth/get-session") {
         if (!isSignedIn) return jsonResponse({ error: "unauthorized" }, 401)
-        return jsonResponse({ user: { id: options.person ?? "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff: false } })
+        const session = jsonResponse({ user: { id: options.person ?? "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff: false } })
+        return options.sessionReady?.then(() => session) ?? session
       }
       if (path === "/auth/organization/list") {
         if (!isSignedIn) return jsonResponse([], 401)
@@ -396,6 +399,31 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     clickButton("Start")
     await page.lands("/signin?mode=join")
     await page.close()
+    const signedIn = mountApp("/start", { signedIn: true })
+    await signedIn.shows("large.txt")
+    await signedIn.close()
+
+    const session = Promise.withResolvers<void>()
+    const reading = Promise.withResolvers<ArrayBuffer>()
+    const during = mountApp("/", { sessionReady: session.promise })
+    const pending = document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker")
+    const file = makeSampleFiles().text
+    const bytes = await file.arrayBuffer()
+    Object.defineProperty(file, "arrayBuffer", { value: () => reading.promise })
+    selectFiles(pending, [file])
+    assert.notInclude(during.text(), "large.txt")
+    session.resolve()
+    await during.shows("Open workspace")
+    assert.notInclude(during.text(), "large.txt")
+    reading.resolve(bytes)
+    await during.shows("notes.txt")
+    assert.notInclude(during.text(), "large.txt")
+    clickButton("Restore saved draft")
+    await during.shows("large.txt")
+    assert.notInclude(during.text(), "notes.txt")
+    assert.isEmpty(during.server.toolCalls)
+    await during.close()
+
     const start = mountApp("/start", { signedIn: true })
     await start.shows("Turn my draft into a site")
     await start.shows("large.txt")
@@ -464,6 +492,39 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.deepStrictEqual(sends[0]?.input, sends[1]?.input)
     assert.strictEqual(sends[0]?.input.thread, "t1")
     assert.strictEqual(page.server.toolCalls.filter(({ tool }) => tool === "chat_clearAttachments").length, 1)
+    await page.close()
+
+    const prompt = "Add the private opening hours"
+    const threadError = "Could not confirm your first message"
+    const files = await readBrowserFiles([makeSampleFiles().text])
+    if (!files.ok) assert.fail(files.message)
+    assert.isTrue(saveHomeDraft({ person: "mara", prompt, attachments: files.attachments }))
+    const saved = window.sessionStorage.getItem("slop.home-draft.v1") ?? assert.fail("No saved draft")
+    for (const person of ["other", "mara"]) {
+      clearHomeDraft()
+      window.sessionStorage.setItem("slop.home-draft.v1", saved)
+      assert.isEmpty(restoreHomeDraft().attachments)
+      const session = Promise.withResolvers<void>()
+      const returning = mountApp("/tidewater/harbor/chat/t1", { person, sessionReady: session.promise })
+      const state = { person: "mara", draftFileIds: files.attachments.map((file) => file.id), threadError }
+      window.history.replaceState(state, "")
+      act(() => { window.dispatchEvent(new PopStateEvent("popstate", { state })) })
+      assert.notInclude(returning.text(), "notes.txt")
+      assert.notInclude(returning.text(), threadError)
+      session.resolve()
+      await returning.shows("Class passes checkout")
+      if (person === "mara") {
+        await returning.shows("notes.txt")
+        assert.include(returning.text(), threadError)
+        assert.strictEqual(composer().value, prompt)
+      } else {
+        assert.notInclude(returning.text(), "notes.txt")
+        assert.notInclude(returning.text(), threadError)
+        assert.strictEqual(composer().value, "")
+      }
+      assert.isEmpty(returning.server.toolCalls)
+      await returning.close()
+    }
   }, timeout)
 
   it(`Recover one project and one initial build after both responses are lost (spec/projects/index.md, "Story: Start a project from a prompt"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice")`, async () => {
@@ -512,10 +573,15 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const previous = first.server.toolCalls.find(({ tool }) => tool === "projects_create")
     assert.isDefined(previous)
     await first.close()
-    const second = mountApp("/", { signedIn: true, person: "other" })
+    const changed = Promise.withResolvers<void>()
+    const second = mountApp("/", { signedIn: true, person: "other", sessionReady: changed.promise })
     await second.shows("What do you want to build?")
     assert.strictEqual(field().value, "")
     setTextarea(field(), "A shopping list")
+    changed.resolve()
+    await second.shows("Open workspace")
+    assert.strictEqual(field().value, "A shopping list")
+    assert.notInclude(second.text(), "Restore saved draft")
     clickButton("Start")
     await vi.waitFor(() => assert.isTrue(second.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
     const next = second.server.toolCalls.find(({ tool }) => tool === "projects_create")
