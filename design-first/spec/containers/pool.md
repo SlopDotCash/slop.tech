@@ -13,6 +13,17 @@ project keeps. Why: [PRD, App builds and progress](../product/prd.md#app-builds-
 > As a person building an app, I want a container kept warm while my project
 > is active, so that the build's next task starts at once.
 
+Every spare and every task's container is made from slop.tech's helper
+image: a Boat saved snapshot, named by the `BOAT_TASK_IMAGE` setting, that
+holds the helper `vc-box` built from `apps/box` and is published with
+`pnpm cli box image`. A task's helper is started there as `vc-box task`.
+While no image is named, or Boat holds none by that name, no container is
+made from anything else: the task's container could not be made, and it is
+let go as
+[A task's container is let go once its task is merged or ended](#a-tasks-container-is-let-go-once-its-task-is-merged-or-ended)
+says, so the build fails in the open instead of waiting on a container that
+cannot run its helper.
+
 ### A project is active while it started a task less than the idle limit ago
 
 The pool knows how many spares it holds and which container the spare is,

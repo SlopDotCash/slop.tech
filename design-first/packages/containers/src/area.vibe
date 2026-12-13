@@ -256,12 +256,12 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
   },
 ]
 
-effect function giveContainer(cell: CellRef, held: Held): boolean!{retryable: boolean}!(BoatProvider | Permits) {
+effect function giveContainer(cell: CellRef, held: Held): boolean!{retryable: boolean, reason?: string}!(BoatProvider | Permits) {
   const boat = try BoatProvider
   const labels = taskLabels(cell, held)
   if (held.spare !== "" && (try boat.relabelSandbox(held.spare, labels, TASK_TTL_SECONDS))) return true
   try (try Permits).take("boatStart")
-  try boat.createSandbox({ name: `task-${held.container}`, labels, ttlSeconds: TASK_TTL_SECONDS, idempotencyKey: held.container })
+  try boat.createTaskSandbox({ name: `task-${held.container}`, labels, ttlSeconds: TASK_TTL_SECONDS, idempotencyKey: held.container })
   return true
 }
 
@@ -339,6 +339,7 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
       for (const each of pool.held.filter((h) => !running.has(h.container))) {
         const given = giveContainer(cell, each) catch effect (error) => {
           if (error.retryable) throw error
+          try (Effect.logWarning("a task's container could not be made") |> Effect.annotateLogs(%, { container: each.container, reason: error.reason ?? "Boat refused the container" }))
           return false
         }
         if (!given) lost.push({ type: "loseTask", container: each.container })
@@ -357,7 +358,7 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
       const boat = try BoatProvider
       const where = projectLabels(cell)
       const name = `spare-${where.org}-${where.project}-${pool.warmed}`
-      const spare = try boat.createSandbox({
+      const spare = try boat.createTaskSandbox({
         name,
         ttlSeconds: gen.idleLimit,
         labels: { ...where, role: "spare" },
@@ -546,6 +547,6 @@ export const containers = defineArea({
       verify: verifyBoatWebhook,
     },
   ],
-  secrets: ["BOAT_API_KEY", "BOAT_WEBHOOK_SECRET", "VC_ORIGIN", "AUTH_SECRET"],
+  secrets: ["BOAT_API_KEY", "BOAT_WEBHOOK_SECRET", "BOAT_TASK_IMAGE", "VC_ORIGIN", "AUTH_SECRET"],
   providers: (secrets, endpoints) => makeBoatProviderLayer(secrets, endpoints),
 })
