@@ -84,6 +84,7 @@
       "outputs": []
     },
     "test:deploy": {
+      "cache": false,
       "dependsOn": [
         "build"
       ],
@@ -112,7 +113,9 @@
         "!VITE_*"
       ],
       "inputs": [
+        "vibestack.json",
         "spec/**",
+        "!spec/product/**",
         "!spec/lock.json",
         "!spec/**/*.proof.dfy",
         "apps/*/package.json",
@@ -172,13 +175,14 @@
     },
     "//#citations": {
       "inputs": [
+        "vibestack.json",
         "spec/**/*.md",
         "apps/*/package.json",
         "apps/*/test/**",
-        "apps/*/deploy/**/*.test.ts",
+        "apps/*/deploy/**/*.test.*",
         "packages/*/package.json",
         "packages/*/test/**",
-        "packages/*/deploy/**/*.test.ts",
+        "packages/*/deploy/**/*.test.*",
         "packages/cli/src/**",
         "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,.alchemy,.wrangler,generated,storybook-static}/**"
       ],

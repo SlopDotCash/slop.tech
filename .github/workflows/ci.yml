@@ -28,9 +28,10 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - name: Locate pnpm store
+      - name: Check generation exclusions and locate pnpm store
         id: store
         run: |
+          jq -e '.spec.exclude | index("product") != null' vibestack.json
           echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
           echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
@@ -135,11 +136,15 @@ jobs:
         with:
           node-version-file: design-first/.nvmrc
           package-manager-cache: false
-      - name: Locate pnpm store
+      - name: Check generation exclusions and identify design-first inputs
         id: store
         run: |
-          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
+          jq -e '.spec.exclude | index("product") != null' vibestack.json
+          {
+            echo "tree=$(git rev-parse HEAD:design-first)"
+            echo "path=$(pnpm store path --silent)"
+            echo "arch=$(node -p 'process.arch')"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: packages
         with:
@@ -160,13 +165,13 @@ jobs:
         id: verification
         with:
           path: design-first/.spec-cache/action-*.json.zst
-          key: design-first-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/pnpm-lock.yaml', 'design-first/spec/**', 'design-first/vibestack.json') }}
-          restore-keys: design-first-${{ runner.os }}-${{ runner.arch }}-
+          key: design-first-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/vibestack.json') }}-${{ steps.store.outputs.tree }}
+          restore-keys: design-first-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/vibestack.json') }}-
       - uses: actions/cache/restore@v6
         id: workspace
         with:
           path: design-first/${{ env.TURBO_CACHE_DIR }}
-          key: draft-tasks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/turbo.json', 'design-first/vibestack.json') }}-${{ github.sha }}
+          key: draft-tasks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/turbo.json', 'design-first/vibestack.json') }}-${{ steps.store.outputs.tree }}
           restore-keys: draft-tasks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/turbo.json', 'design-first/vibestack.json') }}-
       - run: pnpm check --frozen
       - run: pnpm lint
