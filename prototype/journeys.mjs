@@ -623,8 +623,29 @@ const JOURNEYS = [
   ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav, reach, demo, open, has }) => {
     at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev", "Not suspended", "Status unavailable");
     at("kite.dev loses money"); await expect('tr:has-text("kite.dev") .tone-fail, .admin-cards > div:has-text("kite.dev") .tone-fail', "kite.dev does not show a loss");
-    at("open read-only"); await press("Open kite.dev read-only"); await see("Support view · read-only for kite.dev", "Recent activity", "Workspace plan", "Trial", "Plan charges", "Usage paid from wallet", "$0.00"); await press("Close support view");
+    at("open read-only and show only prior activity within the UTC year");
+    await page.clock.setFixedTime(new Date("2026-12-04T18:30:00Z"));
+    await page.evaluate(() => {
+      const minutesAgo = (Date.now() - Date.parse("2025-12-04T18:30:00Z")) / 60_000;
+      VC.state.tenants.find((t) => t.slug === "kite-dev").audit = [
+        { channel: "staff", what: "Slop staff suspended the organization", ...VC.activityStamp(minutesAgo + 1) },
+        { channel: "staff", what: "Slop staff suspended the organization", ...VC.activityStamp(-1) },
+        { channel: "staff", what: "Slop staff reinstated the organization", ...VC.activityStamp(minutesAgo) },
+      ];
+    });
+    await press("Open kite.dev read-only"); await see("Support view · read-only for kite.dev", "Recent activity", "Workspace plan", "Trial", "Plan charges", "Usage paid from wallet", "$0.00");
+    const recent = page.locator('[aria-label="Recent activity"] .list > div');
+    if (await recent.count() !== 1 || !await recent.filter({ hasText: "Slop staff reinstated the organization" }).count()) throw new Error("support lost the cutoff entry or included expired activity or this visit");
+    await press("Close support view");
+    at("return to a support view through browser history");
+    await press("Open kite.dev read-only");
+    await open("projects");
+    await page.goBack();
+    await see("Support view · read-only for kite.dev");
+    if (await recent.count() !== 3) throw new Error("returning to support lost a visit");
+    await press("Close support view");
     at("verify the paid workspace without exposing its activity details"); await press("Open Tidewater Studio read-only"); await see("Workspace plan", "Builder", "$75.00", "Harbor Booking", "Spend by project is unavailable.", "Organization activity");
+    if (await recent.count() !== 5) throw new Error("support did not limit the prior activity to five entries");
     if (await page.locator('[aria-label="Recent activity"]').filter({ hasText: /Deployed|Harbor Booking|Mara Okafor/ }).count()) throw new Error("support included private activity details");
     await press("Close support view");
     at("preview planned suspension"); await tap('summary:has-text("Preview planned suspension")'); await see("Design preview");
@@ -699,8 +720,55 @@ const JOURNEYS = [
     await press("Mara Okafor", dialog());
     await avatar("Staff console");
     await northlight();
+    at("inspect the previous workspace without switching back");
+    await press("Open Tidewater Studio read-only");
+    if (await recent.count() !== 5) throw new Error("support lost the previous workspace's activity");
+    await press("Close support view");
     at("issue a deal key"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await see("Deal keys unavailable"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
     at("check cleanup availability"); await tap('[data-go="admin/cleanup"]'); await see("Provider inventory unavailable", "Preview planned cleanup");
+    at("on leap day export the filtered Activity back through March 1 at midnight UTC");
+    await page.clock.setFixedTime(new Date("2028-02-29T15:00:00Z"));
+    await page.evaluate(() => {
+      const minutesAgo = (Date.now() - Date.parse("2027-03-01T00:00:00Z")) / 60_000;
+      VC.state.audit.push(
+        { channel: "staff", what: "Slop staff suspended the organization", ...VC.activityStamp(minutesAgo + 1) },
+        { channel: "staff", what: "Slop staff reinstated the organization", ...VC.activityStamp(minutesAgo) },
+      );
+    });
+    const exportActivity = async () => {
+      const [file] = await Promise.all([page.waitForEvent("download", { timeout: 4000 }), press("Export activity")]);
+      return JSON.parse(await readFile(await file.path(), "utf8"));
+    };
+    await nav("team");
+    await press("Activity");
+    const kind = page.locator("#team-kind");
+    await kind.selectOption("staff");
+    const entries = page.locator(".team-entry");
+    const rows = await exportActivity();
+    if (await entries.count() !== 1 || rows.length !== 1 || rows[0].occurred_at !== "2027-03-01T00:00:00.000Z" || !await entries.filter({ hasText: rows[0].summary }).count()) throw new Error("the Activity export did not match the visible leap-day window");
+    at("keep the original event time through the last millisecond of the window");
+    await page.clock.setFixedTime(new Date("2028-03-01T00:00:00Z"));
+    await kind.selectOption("all");
+    await kind.selectOption("staff");
+    const again = await exportActivity();
+    if (!rows[0].event_id || JSON.stringify(again) !== JSON.stringify(rows)) throw new Error("the original event changed during export");
+    await page.clock.setFixedTime(new Date("2028-03-01T00:00:00.001Z"));
+    await kind.selectOption("all");
+    await kind.selectOption("staff");
+    if (await entries.filter({ hasText: rows[0].summary }).count()) throw new Error("the previous year’s event stayed in the record");
+    at("limit the record to the newest 50 before filtering");
+    await press("Members");
+    await page.evaluate(() => {
+      VC.state.audit.push(...Array.from({ length: 50 }, (_, minutesAgo) => ({
+        icon: "receipt", channel: "web", by: VC.state.me.name, what: `Top-up ${minutesAgo}`, ...VC.activityStamp(minutesAgo),
+      })));
+    });
+    await press("Activity");
+    await kind.selectOption("all");
+    const latest = await exportActivity();
+    if (await entries.count() !== 50 || latest.length !== 50 || latest.some((r, i) => r.summary !== `Top-up ${i}`)) throw new Error("the latest 50 were not exported newest first");
+    await kind.selectOption("staff");
+    if (!await page.getByRole("button", { name: "Export activity", disabled: true }).count()) throw new Error("filtering reached older staff actions");
     at("a signed-out staff link requires sign-in");
     await avatar("Sign out");
     await open("admin/org/kite-dev");

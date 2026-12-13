@@ -58,7 +58,7 @@
     ["Custom domains", ["Custom domains"]],
     ["Your agent", ["Inference"]],
   ];
-  const record = (s, what, by = s.me.name, channel = by === "slop.tech" ? "system" : "web") => s.audit.unshift({ icon: "receipt", what, by, channel, minutesAgo: 0 });
+  const record = (s, what, by = s.me.name, channel = by === "slop.tech" ? "system" : "web") => s.audit.unshift({ icon: "receipt", what, by, channel, ...VC.activityStamp() });
   VC.recordMoney = record;
   const cents = (text) => Math.round(parseFloat(String(text).replace(/[$,\s]/g, "")) * 100) || 0;
   const total = (list) => list.reduce((n, x) => n + x, 0);

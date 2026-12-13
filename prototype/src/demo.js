@@ -153,7 +153,7 @@
     Object.assign(i, { done: true, expired: true });
     const p = s.projects.find((x) => x.id === i.project);
     if (p) p.waiting = Math.max(0, p.waiting - 1);
-    s.audit.unshift({ icon: "shield", what: `Expired: ${i.title}`, by: "slop.tech", channel: "system", minutesAgo: 0 });
+    s.audit.unshift({ icon: "shield", what: `Expired: ${i.title}`, by: "slop.tech", channel: "system", ...VC.activityStamp() });
     VC.toast(`Expired: ${i.title}`);
   });
   VC.on("demo-store-approve", () => VC.act("ship-store-answer", { ok: "1" }));

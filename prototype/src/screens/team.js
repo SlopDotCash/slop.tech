@@ -11,12 +11,12 @@
 .team-members { padding: 0; }
 `);
 
-  Object.assign(VC_SEED.ui, { invite: { email: "", role: "Developer" }, auditKind: "all", auditShown: 8, teamTab: "members", orgDraft: "" });
+  Object.assign(VC_SEED.ui, { invite: { email: "", role: "Developer" }, auditKind: "all", teamTab: "members", orgDraft: "" });
 
   const CHANNELS = { web: "Browser", phone: "Phone", telegram: "Telegram", agent: "Agent", staff: "Staff", store: "Store" };
   const MANAGERS = ["Owner", "Admin"];
   const KINDS = [["all", "All activity"], ["members", "Members"], ["organization", "Organization"], ["approvals", "Approvals"], ["shipping", "Shipping"], ["money", "Money"], ["staff", "Staff"]];
-  const PAGE = 8;
+  const ACTIVITY_LIMIT = 50;
   const INVITE_MIN = 7 * 1440;
   const MEMBERS = /^(Invited |Cancelled the invite |Changed .+'s role |Removed [A-Z][a-z]+ [A-Z]|Left |Deleted the account )/;
   const kindOf = (r) => (r.channel === "staff" ? "staff"
@@ -25,10 +25,24 @@
       : r.icon === "team" || MEMBERS.test(r.what) ? "members"
         : ["ship", "undo", "db", "link"].includes(r.icon) || /^(Set|Removed) [A-Z0-9_]+ (for|from|in) /.test(r.what) ? "shipping"
           : r.icon === "shield" ? "approvals" : "other");
-  const record = (s, kind = "all") => [...s.audit, ...s.projects.flatMap((p) => VC.records(p.id).deploys.map((d) => ({ icon: "ship", what: `Deployed ${d.v} of ${p.name}: ${d.what}`, by: d.by, channel: "web", minutesAgo: d.minutesAgo })))]
-    .filter((r) => r.minutesAgo <= 365 * 1440 && (kind === "all" || kindOf(r) === kind)).sort((a, b) => a.minutesAgo - b.minutesAgo);
+  VC.activityStamp = (minutesAgo = 0) => ({ eventId: crypto.randomUUID(), occurredAt: Date.now() - minutesAgo * 60_000 });
+  for (const workspace of [VC_SEED, ...VC_SEED.orgs]) {
+    const deployments = workspace.projects.flatMap((p) => VC.records(p.id, workspace).deploys);
+    for (const row of [...workspace.audit, ...deployments]) Object.assign(row, VC.activityStamp(row.minutesAgo));
+  }
+  const record = (s, now = Date.now()) => {
+    const since = new Date(now);
+    if (since.getUTCMonth() === 1 && since.getUTCDate() === 29) since.setUTCHours(0, 0, 0, 0);
+    since.setUTCFullYear(since.getUTCFullYear() - 1);
+    const deploys = (s.projects ?? []).flatMap((p) => VC.records(p.id, s).deploys.map((d) => ({
+      icon: "ship", what: `Deployed ${d.v} of ${p.name}: ${d.what}`, by: d.by, channel: "web", eventId: d.eventId, occurredAt: d.occurredAt, project: p.id,
+    })));
+    return [...(s.audit ?? []), ...deploys].filter((r) => r.occurredAt >= since.getTime() && r.occurredAt <= now)
+      .sort((a, b) => b.occurredAt - a.occurredAt).slice(0, ACTIVITY_LIMIT)
+      .map((r) => ({ ...r, minutesAgo: Math.floor((now - r.occurredAt) / 60_000) }));
+  };
   VC.record = record;
-  const note = (s, icon, what) => s.audit.unshift({ icon, what, by: s.me.name, channel: "web", minutesAgo: 0 });
+  const note = (s, icon, what) => s.audit.unshift({ icon, what, by: s.me.name, channel: "web", ...VC.activityStamp() });
 
   const BUILDERS = ["Owner", "Admin", "Developer"];
   const seatPrice = (s) => ui.dollars(s.plans.find((p) => p.id === "builder").price * 100);
@@ -105,18 +119,25 @@
   };
 
   const activity = (s) => {
-    const all = record(s, s.ui.auditKind);
-    const shown = all.slice(0, s.ui.auditShown);
-    return `<div class="row between wrap"><label><span class="sr">Show</span><select class="select" id="team-kind" data-model="ui.auditKind" data-model-live style="width:auto">${KINDS.map(([k, label]) => `<option value="${k}"${k === s.ui.auditKind ? " selected" : ""}>${label}</option>`).join("")}</select></label></div>
-      <section class="card flush" aria-label="Activity">${shown.map((r) => `<div class="team-entry"><span>${esc(r.what)}</span><span class="num small quiet">${ui.ago(r.minutesAgo)}</span><span class="small quiet">${r.channel === "staff" ? CHANNELS.staff : r.channel === "system" ? esc(r.by) : `${esc(r.by)} · ${CHANNELS[r.channel] || "Browser"}`}</span></div>`).join("") || `<div class="team-entry quiet">Nothing yet</div>`}</section>
-      ${all.length > shown.length ? `<div class="row">${ui.btn("Show older", "team-older", { kind: "ghost" })}</div>` : ""}`;
+    const now = Date.now();
+    const shown = record(s, now).filter((r) => s.ui.auditKind === "all" || kindOf(r) === s.ui.auditKind);
+    const rows = shown.map((r) => ({
+      event_id: r.eventId, event_kind: kindOf(r), actor: r.channel === "staff" ? "Slop staff" : r.by, project_id: r.project ?? "",
+      summary: r.what, occurred_at: new Date(r.occurredAt).toISOString(),
+    }));
+    const download = rows.length
+      ? `<a class="btn sm" download="${esc(s.org.slug)}-activity.json" href="data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(rows, null, 2))}">Export activity</a>`
+      : ui.btn("Export activity", null, { size: "sm", disabled: true });
+    return `<div class="row between wrap"><label><span class="sr">Show</span><select class="select" id="team-kind" data-model="ui.auditKind" data-model-live style="width:auto">${KINDS.map(([k, label]) => `<option value="${k}"${k === s.ui.auditKind ? " selected" : ""}>${label}</option>`).join("")}</select></label>${download}</div>
+      <p class="small quiet">Filter the ${ACTIVITY_LIMIT} most recent events. Export saves the rows shown here.</p>
+      <section class="card flush" aria-label="Activity">${shown.map((r) => `<div class="team-entry"><span>${esc(r.what)}</span><span class="num small quiet">${ui.ago(r.minutesAgo)}</span><span class="small quiet">${r.channel === "staff" ? CHANNELS.staff : r.channel === "system" ? esc(r.by) : `${esc(r.by)} · ${CHANNELS[r.channel] || "Browser"}`}</span></div>`).join("") || `<div class="team-entry quiet">Nothing yet</div>`}</section>`;
   };
 
   VC.screen("team", {
     shell: "app", title: "Team",
     enter: (s, r) => { s.ui.teamTab = r.seg === "activity" ? "activity" : "members"; },
     render: (s) => {
-      const audit = MANAGERS.includes(mine(s));
+      const audit = s.me.signedIn && MANAGERS.includes(VC.role());
       const tab = audit && s.ui.teamTab === "activity" ? "activity" : "members";
       return `<div class="page narrow">
         ${audit ? `<div><div class="seg" role="group" aria-label="Team">${[["members", "Members"], ["activity", "Activity"]].map(([id, label]) => `<button type="button" data-go="team/${id}" aria-pressed="${tab === id}">${label}</button>`).join("")}</div></div>` : ""}
@@ -199,7 +220,7 @@
     dropLogins(s, m);
     s.inbox.filter((i) => !i.done && i.approve && i.by === m.email).forEach((i) => {
       Object.assign(i, { done: true, expired: true });
-      s.audit.unshift({ icon: "shield", what: `Expired: ${i.title}`, by: "slop.tech", channel: "system", minutesAgo: 0 });
+      s.audit.unshift({ icon: "shield", what: `Expired: ${i.title}`, by: "slop.tech", channel: "system", ...VC.activityStamp() });
     });
     note(s, "team", me ? `Left ${s.org.name}` : `Removed ${m.name}`);
     s.ui.dialog = null;
@@ -287,6 +308,4 @@
     note(s, "team", `Renamed the organization to ${name}`);
     VC.toast(`Renamed to ${name}`);
   });
-
-  VC.on("team-older", () => { VC.state.ui.auditShown += PAGE; });
 })();

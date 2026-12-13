@@ -253,7 +253,7 @@
       o.org.deleted = { daysLeft: 30 };
     });
     [s, ...(s.orgs || [])].filter((o) => (o.team || []).some((m) => m.email === s.me.email)).forEach((o) => {
-      (o.audit ||= []).unshift({ icon: "team", what: `Deleted the account ${s.me.email}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+      (o.audit ||= []).unshift({ icon: "team", what: `Deleted the account ${s.me.email}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
       o.team = o.team.filter((m) => m.email !== s.me.email);
     });
     s.ui.dialog = null;

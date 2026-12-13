@@ -1590,7 +1590,7 @@
   const close = (s, item, verb = "Approved", channel = "web", title = item.title) => {
     const p = s.projects.find((x) => x.id === item.project);
     Object.assign(item, { done: true, settledBy: s.me.name, verdict: verb });
-    s.audit.unshift({ icon: "shield", what: VC.verdict(verb, title), by: s.me.name, channel, minutesAgo: 0 });
+    s.audit.unshift({ icon: "shield", what: VC.verdict(verb, title), by: s.me.name, channel, ...VC.activityStamp() });
     s.ui.dialog = null;
     if (!p) return null;
     p.waiting = Math.max(0, p.waiting - 1);
