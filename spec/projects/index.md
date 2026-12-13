@@ -19,7 +19,11 @@ screens, stories, requirements and check results from live services. Opening
 one never creates a project, calls a paid agent or publishes anything. If
 the example viewer fails to load, I can reload the same address and return
 to the same stage. Neither opening nor reloading an example needs a session
-check.
+check. Chat searches the imported stories by title, model and file name,
+including short terms like CI and AI regardless of case. Following a screen’s
+Plan link and returning to Design opens that screen at the same section,
+even when several screens share one model. A plan opened directly can show
+the first screen for that model.
 
 The home header has just the brand and the sign-in or workspace action. The
 brief is usable immediately, even while the session check is pending or

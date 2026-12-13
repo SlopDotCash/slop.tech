@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { Suspense } from "react"
 import { createRoot } from "react-dom/client"
 import { vi } from "vitest"
+import { page } from "vitest/browser"
 import Guest from "../src/screens/guest/Guest.tsx"
 
 it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
@@ -10,20 +11,33 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
   document.body.append(host)
   const root = createRoot(host)
   const before = location.href
-  const visit = async (hash: string) => {
+  const visit = async (hash: string, scope = "") => {
     const link = await vi.waitFor(
       () => {
-        const target = host.querySelector<HTMLAnchorElement>('a[href="' + hash + '"]')
+        const target = host.querySelector<HTMLAnchorElement>(scope + 'a[href="' + hash + '"]')
         assert.ok(target)
         return target
       },
       { timeout: 8000 },
     )
     link.click()
-    await vi.waitFor(() => assert.equal(location.hash, hash))
+    await vi.waitFor(() => {
+      assert.equal(location.hash, hash)
+      assert.ok(host.querySelector('nav a[aria-current="page"][href="' + hash + '"]'))
+    })
+  }
+  const search = async (term: string, story: string) => {
+    await visit("#chat")
+    await page.getByRole("textbox", { name: "Search project stories" }).fill(term)
+    await page.getByRole("button", { name: "Search stories" }).click()
+    await visit(story)
   }
   try {
-    for (const project of ["operator", "cash", "feed"] as const) {
+    for (const [project, term, story] of [
+      ["operator", "ci", "#plan/file/spec%2Fapp%2Fmaintainer%2Fci.md/7"],
+      ["cash", "ID", "#plan/file/spec%2Fcontracts%2FsolanaEscrow.md/129"],
+      ["feed", "AI", "#plan/file/spec%2Fapp%2Findex.md/256"],
+    ] as const) {
       root.render(
         <Suspense fallback={null}>
           <Guest key={project} project={project} />
@@ -38,26 +52,22 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
         },
         { timeout: 8000 },
       )
-      for (const tab of ["#chat", "#plan", "#build", "#publish", "#design"]) {
-        await visit(tab)
-        await vi.waitFor(() => assert.ok(host.querySelector('nav a[aria-current="page"][href="' + tab + '"]')))
+      for (const tab of ["#chat", "#plan", "#build", "#publish", "#design"]) await visit(tab)
+      if (project === "operator") {
+        await page.getByRole("combobox", { name: "Start screen" }).selectOptions("5")
+        await page.getByRole("link", { name: "Website plan" }).click()
+        await visit("#design/app/5", "article ")
+        await search("PR", "#plan/file/spec%2Fapp%2Fmaintainer%2Fpr.md/9")
       }
+      await search(term, story)
+      await visit(project === "operator" ? "#chat" : "#design", "nav ")
     }
     await visit("#design/components")
     const disconnected = "#design/components/ui-agent-connect-card/ui-agent-connect-card--disconnected"
     await visit(disconnected)
     await vi.waitFor(() => assert.ok(host.querySelector('a[aria-current="page"][href="' + disconnected + '"]')))
     await visit("#plan/file/spec%2Fauth%2FagentGrant.md/1")
-    const back = await vi.waitFor(
-      () => {
-        const target = host.querySelector<HTMLAnchorElement>('article a[href="' + disconnected + '"]')
-        assert.ok(target)
-        return target
-      },
-      { timeout: 8000 },
-    )
-    back.click()
-    await vi.waitFor(() => assert.equal(location.hash, disconnected))
+    await visit(disconnected, "article ")
     await vi.waitFor(
       () => {
         const frames = host.querySelectorAll("iframe")

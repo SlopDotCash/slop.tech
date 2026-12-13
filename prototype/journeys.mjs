@@ -777,18 +777,21 @@ const JOURNEYS = [
         await picker.selectOption({ label: screen });
         const action = app.contentFrame().getByRole(role, { name: control }).first();
         await action.waitFor({ timeout: 10000 });
-        if (id === "cash") {
-          at("follow the contributor FAQ to the Projects section");
-          const faq = app.contentFrame().getByRole("link", { name: "project", exact: true });
-          const before = page.url();
-          await faq.click();
-          await page.waitForURL(/#design\/app\/\d+\/projects$/, { timeout: 4000 });
+        const faq = app.contentFrame().getByRole("link", { name: "project", exact: true });
+        const projectsInView = async () => {
           await app.contentFrame().getByRole("heading", { name: "Projects", exact: true }).waitFor({ timeout: 10000 });
           const home = await (await app.elementHandle()).contentFrame();
           await home.waitForFunction(() => {
             const section = document.getElementById("projects")?.getBoundingClientRect();
             return window.guestLocation.hash === "#projects" && scrollY > 0 && section?.top < innerHeight && section.bottom > 0;
           }, undefined, { timeout: 4000 });
+        };
+        if (id === "cash") {
+          at("follow the contributor FAQ to the Projects section");
+          const before = page.url();
+          await faq.click();
+          await page.waitForURL(/#design\/app\/\d+\/projects$/, { timeout: 4000 });
+          await projectsInView();
           at("go back to the contributor FAQ");
           await page.goBack();
           await page.waitForURL(before, { timeout: 4000 });
@@ -812,6 +815,16 @@ const JOURNEYS = [
         if (await link(new URL(links[id]).hostname).getAttribute("href") !== links[id]) throw new Error("Wrong public project");
         await link("View app").click();
         await action.waitFor({ timeout: 4000 });
+        if (id === "cash") {
+          at("return from the contributor plan to the Projects section");
+          await faq.click();
+          await page.waitForURL(/#design\/app\/\d+\/projects$/, { timeout: 4000 });
+          const projects = page.url();
+          await link("Home plan").click();
+          await link("View Home").click();
+          await page.waitForURL(projects, { timeout: 4000 });
+          await projectsInView();
+        }
         await link("All projects").first().click();
         await showcase.locator("#made").waitFor({ timeout: 4000 });
       }
