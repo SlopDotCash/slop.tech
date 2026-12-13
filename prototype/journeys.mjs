@@ -208,10 +208,22 @@ const JOURNEYS = [
     await press("Start"); await route("signin?mode=join"); await see("Start free", "A kayak rental with deposits and a waiver", "mockup.png", "landing.html", "waiver.pdf", "notes.md", "5 trial credits", "No card");
     at("sign up by email"); await fill("#signin-email", "sam@kayaks.example"); await press("Email me a link"); await see("Check your email", "sam@kayaks.example"); if (await has('#app [data-act="signin-join"]')) throw new Error("the page opens the link itself"); await demo("email-link"); await toast("sam@kayaks.example confirmed. Trial started"); await route("start"); await see("Connect your agent", "A kayak rental with deposits and a waiver", "mockup.png", "waiver.pdf");
     if (await page.evaluate(() => VC.state.ui.newProject.tier) !== "High") throw new Error("sign-in lost the selected model");
+    at("return from agent setup to edit the same brief");
+    await press("Edit brief"); await route("start?step=project");
+    const draft = page.locator("#start-prompt");
+    const brief = "A kayak rental with deposits and a waiver";
+    if (await draft.inputValue() !== brief) throw new Error("editing the brief lost the prompt");
+    await see("mockup.png", "waiver.pdf");
+    await fill("#start-prompt", brief + " for groups");
+    await press("Connect your coding agent instead"); await route("start"); await see(brief + " for groups");
+    await press("Edit brief"); await fill("#start-prompt", brief);
+    await press("Connect your coding agent instead"); await route("start");
     at("Claude is preselected"); await expect('[data-act="connect-vendor"][data-key="start"][data-id="claude"][aria-checked="true"]', "Claude is not preselected");
     if (await has('button.way[data-id="metered"]')) throw new Error("the trial offers pay as you go");
     at("run it on your computer"); await tap('button.way[data-key="start"][data-id="local"]'); await see("Waiting for your computer");
-    at("the code completes"); await demo("confirm-code"); await route("chat"); await see("A kayak rental with deposits and a waiver", "Review plan");
+    at("terminal confirmation leaves the brief ready to send"); await demo("confirm-code"); await route("start");
+    if (await draft.inputValue() !== brief || !await page.evaluate(() => !VC.state.projects.length && VC.state.accounts.some((a) => a.where === "local" && a.vendor === "claude"))) throw new Error("connecting the terminal did not leave the saved brief ready for review");
+    await press("Start"); await route("chat"); await see("A kayak rental with deposits and a waiver", "Review plan");
     if (await has("#start-prompt")) throw new Error("the prompt was asked again");
     at("carried home attachments render on the first chat turn");
     const carriedOk = await page.evaluate(() => {
@@ -322,6 +334,25 @@ const JOURNEYS = [
     await press("Pay plan on Stripe");
     await press("Simulate payment of $25.00");
     if (!await page.evaluate(() => VC.canGenerate(VC.state) && VC.wallet(VC.state).included === 3750 && VC.bill(VC.state).plan === 2500)) throw new Error("the original invoice was not restored exactly once");
+    at("a new builder starts in Slop without connecting a personal agent");
+    await avatar("Sign out"); await open("home");
+    await fill("#home-prompt", "A pottery workshop"); await press("Start");
+    await route("signin?mode=join"); await press("Google"); await route("start");
+    await press("Edit brief"); await fill("#start-prompt", "A pottery workshop calendar"); await press("Start");
+    await route("chat"); await see("A pottery workshop calendar");
+    if (!await page.evaluate(() => VC.state.projects.length === 1 && !VC.state.threads.length && !VC.state.accounts.length)) throw new Error("the browser draft started work before approval or added a personal agent");
+    await fill("#chat-input", "Include evening classes"); await press("Send");
+    await press("Review plan"); await route("prd"); await see("Include evening classes"); await press("Approve plan & build"); await route("design");
+    await nav("chat"); await thread("t11"); await see("Slop · Surplus Intelligence");
+    if (!await page.evaluate(() => !VC.state.accounts.length && !VC.state.failover.order.length && VC.state.threads.length === 2 && VC.state.threads.every((t) => t.state === "working" && t.account === "slop"))) throw new Error("the approved browser plan did not run on Slop");
+    await wait(12); await see("Checking"); await wait(50);
+    await expect('.chat-foot .strip a[target="_blank"]', "the Slop thread has no preview");
+    at("start more projects with the same Slop trial");
+    for (const [screen, brief] of [["projects", "A ceramics shop"], ["home", "Kiln bookings"]]) {
+      await open(screen);
+      await fill(`#${screen}-prompt`, brief); await press("Start"); await route("chat"); await see(brief, "Review plan");
+    }
+    if (!await page.evaluate(() => VC.state.projects.length === 3 && !VC.state.accounts.length)) throw new Error("the trial unexpectedly needed a personal account");
   }],
   ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect, page, open, route, has, wait, offlinePicker }) => {
     const chooseModel = await offlinePicker();

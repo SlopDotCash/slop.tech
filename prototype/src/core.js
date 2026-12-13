@@ -409,7 +409,9 @@ const VC = (() => {
     state.failover.order = [...order, ...own.failover.order.slice(k)];
     state.ui.project = state.here;
   };
-  const account = (id) => state.accounts.find((a) => a.id === id) || state.accounts[0];
+  const slop = { id: "slop", vendor: "slop", where: "slop", label: "Surplus Intelligence", windows: [] };
+  const account = (id) => id === slop.id ? slop : state.accounts.find((a) => a.id === id) || state.accounts[0];
+  const harness = (a) => a === slop ? "Slop" : state.vendors[a.vendor].harness;
   const personal = (s) => {
     const accounts = s.accounts.filter((a) => a.where === "local" && a.owner === s.me.email);
     return { accounts, failover: { order: s.failover.order.filter((id) => accounts.some((a) => a.id === id)), lastSwitch: null } };
@@ -1288,7 +1290,7 @@ const VC = (() => {
   return {
     get state() { return state; },
     applyKey, bill, builders, covered, generation, canGenerate, generationMessage, chooseWorkspace, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
-    ui, esc, put, on, act, go, toast, render, clearViewer, signOut, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
+    ui, esc, put, on, act, go, toast, render, clearViewer, signOut, project, account, harness, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
     route, tabStatus, role, memberships, keepHomeDraft, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
     can: (name) => !!actions[name],
     afterRender: (fn) => painters.push(fn),
