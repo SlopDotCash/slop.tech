@@ -1,6 +1,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"
 import { Suspense, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
+import { modelName, ModelPickerView } from "../../apps/web/src/ModelPicker.tsx"
 import brand from "../../apps/web/public/icon.svg?inline"
 import { spine } from "../../apps/web/src/routes.ts"
 import { previewLocation, type PreviewPoint, resolveChecks, type CheckStage, type DiffFile, type ResolvedPreview } from "../../apps/web/src/screens/chat/chatFrames.ts"
@@ -10,7 +11,7 @@ import { Assembly } from "../../apps/web/src/screens/public/Assembly.tsx"
 import { Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
 import "../../apps/web/src/main.css"
 
-export { spine }
+export { modelName, spine }
 
 interface Run {
   stages: readonly (readonly [string, CheckStage["state"], number, string?])[]
@@ -54,6 +55,17 @@ class Studio extends HTMLElement {
   private objectUrl?: string
   private scene?: string
   private retaining = false
+  get value() {
+    return this.getAttribute("value") === "High" ? "High" : "Normal"
+  }
+  private renderModel() {
+    const below = this.getAttribute("side") === "bottom"
+    this.root?.render(<ModelPickerView side={below ? "bottom" : "top"} align={below ? "end" : "start"} tier={this.value} quotes="offline" onChange={(tier) => {
+      this.setAttribute("value", tier)
+      this.dispatchEvent(new Event("input", { bubbles: true }))
+      this.renderModel()
+    }} />)
+  }
   preview(scene: string) {
     if (this.objectUrl && this.scene === scene) return this.objectUrl
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl)
@@ -69,6 +81,7 @@ class Studio extends HTMLElement {
     shadow.adoptedStyleSheets = [shared]
     this.root = createRoot(shadow)
     switch (this.getAttribute("view")) {
+      case "model": return this.renderModel()
       case "brand": return this.root.render(<img src={brand} width={32} height={32} alt="" />)
       case "assembly": return this.root.render(<Assembly />)
       case "showcase": return this.root.render(

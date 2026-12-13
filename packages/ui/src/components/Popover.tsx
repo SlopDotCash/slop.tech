@@ -151,7 +151,7 @@ export function PopoverContent({
   const bindDismiss = (node: HTMLDivElement | null) => {
     if (!node) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !containerRef.current?.contains(event.target)) {
+      if (containerRef.current && !event.composedPath().includes(containerRef.current)) {
         setOpen(false);
       }
     };

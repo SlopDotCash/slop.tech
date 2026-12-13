@@ -66,14 +66,18 @@ const VC_UNIT_SECS = { hours: 3600, minutes: 60 };
 const VC_QTY = (unit, qty) => (unit === "hours" || unit === "GB" ? `${qty.toFixed(1)} ${unit}` : `${Math.round(qty)} ${Math.round(qty) === 1 ? unit.slice(0, -1) : unit}`);
 const VC_BUILD_RATE = (where, boxes) => VC_RATES[/^mac/.test(where) ? "M4, 8 cores" : /^win/.test(where) ? "Windows, 4 cores" : (boxes.find((c) => c.id === where) || { size: "4 vCPU, 8 GB" }).size] / 3600;
 
+const VC_PROJECT_DRAFT = (prompt = "", attachments = [], tier = "Normal") => ({
+  name: "", prompt, attachments: [...attachments], tier, attachmentError: "", start: "browser", from: "prompt", repo: null,
+});
+
 const VC_SEED = {
   ui: {
     project: "harbor", rail: false, drawer: null, dialog: null, dialogArg: null, focus: null,
-    thread: "root", buildMode: "build", chatDrafts: {}, prompt: "", promptAttachments: [], promptAttachmentError: "", menu: null, reveal: null, dealOpen: null, prdStory: null,
+    thread: "root", buildMode: "build", chatDrafts: {}, prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "", menu: null, reveal: null, dealOpen: null, prdStory: null,
     prdSection: "booking", prdEdit: null,
     designVersion: 4, pin: 2, reviewName: "", reviewDraft: "", reviewMode: "comment",
     keyDraft: "", joinKey: null,
-    signinStep: "choose", newProject: { name: "", prompt: "", attachments: [], attachmentError: "", start: "browser", from: "prompt", repo: null },
+    signinStep: "choose", newProject: VC_PROJECT_DRAFT(),
     connect: {},
   },
 

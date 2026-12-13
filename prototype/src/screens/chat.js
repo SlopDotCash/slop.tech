@@ -122,6 +122,12 @@
     return t ? { ...m, vendor: VC.account(t.account).vendor } : m;
   };
   const say = (c, id, m) => { (c.messages[id] ||= []).push(stamp(c, id, typeof m === "string" ? { from: "agent", text: m } : m)); };
+  const userTurn = (c, id, text, tier, attachments = [], at) => {
+    const t = c.threads.find((x) => x.id === id);
+    if (t) t.tier = tier;
+    const messages = c.messages[id] ||= [];
+    messages.splice(at ?? messages.length, 0, { from: "me", text, tier, ...(attachments.length ? { attachments } : {}) });
+  };
   const runOf = (s, t) => s.runs.find((r) => r.thread === t.id);
   const passed = (s, t) => (runOf(s, t) || {}).state === "ok";
   const checking = (s, t) => t.state === "review" && (runOf(s, t) || {}).state === "run";
@@ -380,7 +386,7 @@
     const at = run.stages.find((x) => x[1] === "fail");
     const v = mainEnv(s, c, p).version;
     delete g.checking;
-    const t = (room(c, p) ? startThread : queueThread)(s, { title: `Fix ${at ? STAGE[at[0]].toLowerCase() : "the check"} on ${v}`, messages: [{ from: "agent", text: `Started. ${at ? `${STAGE[at[0]]} failed on ${v}${at[3] ? `: ${at[3]}` : ""}.` : ""}` }] });
+    const t = (room(c, p) ? startThread : queueThread)(s, { tier: g.tier ?? "Normal", title: `Fix ${at ? STAGE[at[0]].toLowerCase() : "the check"} on ${v}`, messages: [{ from: "agent", text: `Started. ${at ? `${STAGE[at[0]]} failed on ${v}${at[3] ? `: ${at[3]}` : ""}.` : ""}` }] });
     if (!t) return;
     g.total += 1;
     say(c, "root", { from: "agent", text: `A check failed on ${v}. Added a fix to the goal.`, plan: [t.id] });
@@ -482,12 +488,13 @@
   const goalText = (text) => text.replace(/^\/(goal|swarm)\s+/, "");
   const piecesOf = (c, text) => (!c.threads.length ? FIRST_PIECES : text.split(/\s+/).length >= SPLIT_WORDS ? GOAL_PIECES : [text.slice(0, 48)]);
   const goalOpen = (c) => !!c.goal && (c.goal.done < c.goal.total || !c.goal.passed);
-  const buildOrAsk = (s, said) => {
+  const buildOrAsk = (s, said, tier) => {
     const c = chat(s);
-    if (!goalOpen(c)) { build(s, said); return; }
-    say(c, "root", { from: "agent", text: "A goal is open. Add this to it, or stop it and start this?", choose: said });
+    if (!goalOpen(c)) return build(s, said, { tier });
+    say(c, "root", { from: "agent", text: "A goal is open. Add this to it, or stop it and start this?", choose: said, tier });
+    return true;
   };
-  const build = (s, said, add, via) => {
+  const build = (s, said, { tier = "Normal", add, via }) => {
     const c = chat(s);
     const text = goalText(said);
     const titles = piecesOf(c, text);
@@ -496,7 +503,7 @@
     const a = roomy(s);
     const why = asleep(s, first) ? `${first.device} is asleep` : full(first) ? `${first.label} is full` : `${first.label} asks first`;
     const p = VC.project();
-    const made = titles.map((title) => (room(c, p) ? startThread : queueThread)(s, { title, via, screen: title === FIRST_PIECES[1] || undefined, messages: [{ from: "agent", text: "Started. Reading the PRD and the specs this touches." }] })).filter(Boolean);
+    const made = titles.map((title) => (room(c, p) ? startThread : queueThread)(s, { title, via, tier, screen: title === FIRST_PIECES[1] || undefined, messages: [{ from: "agent", text: "Started. Reading the PRD and the specs this touches." }] })).filter(Boolean);
     const waits = made.filter((t) => t.fresh).length;
     if (!made.length) return;
     if (titles === FIRST_PIECES && c.prd[0] && !c.specs.length) {
@@ -506,11 +513,12 @@
     const plan = made.map((t) => t.id);
     const adding = add && goalOpen(c);
     if (adding) { c.goal.total += made.length; delete c.goal.checking; }
-    else c.goal = { text, done: 0, total: made.length };
+    else c.goal = { text, tier, done: 0, total: made.length };
     const on = a ? `on ${a.label}${a.id === first.id ? "" : `, because ${why}`}` : "";
     const pieces = waits === made.length && made.length === 1 ? `Waits for a free place${on ? `, then starts ${on}` : ""}` : waits === made.length ? `${made.length} pieces of work wait for a free place` : waits ? `${made.length - waits} started, ${waits} wait${waits === 1 ? "s" : ""} for a free place` : made.length > 1 ? `${made.length} pieces of work, all started` : !a ? "Every account is at its limit. That starts when one resets" : `Started ${on}`;
     say(c, "root", { from: "agent", text: `${adding ? "Added to the goal. " : ""}${pieces}.`, plan });
     VC.toast(waits === made.length && made.length === 1 ? "Waits for a free place" : waits === made.length ? `${made.length} pieces of work wait for a free place` : waits ? `${made.length - waits} started, ${waits} wait${waits === 1 ? "s" : ""} for a free place` : !a ? "Waiting for an account to reset" : made.length > 1 ? `${made.length} threads started` : "Thread started");
+    return true;
   };
 
   /* Who may send a merged change to production: an Owner or Admin deploys it, a Developer asks for it. */
@@ -623,8 +631,8 @@
     if (VC.project().capPaused) return VC.toast(VC.pauseWord(s, VC.project()));
     const overview = s.prd[0];
     if (!overview) return VC.toast("Add a requirement first");
-    build(s, s.prd.map((part) => part.body || part.title).join("\n"));
-    if (!s.threads.length) return;
+    const { tier } = VC.chatDraft(s, "root").draft;
+    if (!build(s, s.prd.map((part) => part.body || part.title).join("\n"), { tier })) return;
     s.ui.buildMode = "build";
     s.design.screen.panels[0].rows[0][0] = overview.body || overview.title;
     s.design.versions.unshift({ n: 1, minutesAgo: 0, by: s.me.name, note: "First screen", fixes: [] });
@@ -635,7 +643,8 @@
   const message = (s, m, t, at) => {
     if (m.from === "me") {
       const atts = ui.attachmentsList(m.attachments);
-      return `<div class="msg me"><div class="body">${m.text ? `<span>${esc(m.text)}</span>` : ""}${atts}</div></div>`;
+      const model = m.tier ? `<span class="tiny quiet">${esc(m.tier)} · ${esc(ui.modelName(m.tier))}</span>` : "";
+      return `<div class="msg me"><div class="body">${m.text ? `<span>${esc(m.text)}</span>` : ""}${atts}${model}</div></div>`;
     }
     if (m.needs) {
       const n = needing(s).length;
@@ -962,11 +971,13 @@
 @media (max-width: 52rem) { .build-work { grid-template-columns: minmax(0, 1fr); } }
 `);
 
-  VC.chatDraft = (s, id = viewing(s) || "root") => {
-    const key = encodeURIComponent(JSON.stringify([s.me.email, s.org.slug, VC.project().id, id])).replaceAll(".", "%2E");
+  VC.chatDraft = (s, id = viewing(s) || "root", project = VC.project().id) => {
+    const key = encodeURIComponent(JSON.stringify([s.me.email, s.org.slug, project, id])).replaceAll(".", "%2E");
     const draft = s.ui.chatDrafts[key] ||= { text: "", attachments: [], error: "" };
+    const c = chatOf(s, project);
+    draft.tier ??= c.messages[id]?.findLast((m) => m.from === "me")?.tier ?? c.threads.find((t) => t.id === id)?.tier ?? "Normal";
     const path = `ui.chatDrafts.${key}`;
-    const fields = { model: path + ".text", attachments: path + ".attachments", attachmentError: path + ".error" };
+    const fields = { model: path + ".text", tier: path + ".tier", attachments: path + ".attachments", attachmentError: path + ".error" };
     const spot = draft.mark ? `<div class="row wrap small"><span>${esc(draft.mark.label)}</span>${ui.btn("Remove mark", "remove-mark", { kind: "plain" })}</div>` : "";
     return { key, id, draft, fields, spot };
   };
@@ -1081,12 +1092,12 @@
   VC.on("running-open", (el) => Object.assign(VC.state.ui, { drawer: "activity", runningFor: el.dataset.id, reveal: `running-${el.dataset.id}` }));
   VC.afterRender((s) => { if (s.ui.drawer !== "activity") s.ui.runningFor = null; });
 
-  const steer = (s, c, p, t, text, attachments = []) => {
+  const steer = (s, c, p, t, text, tier, attachments) => {
     const ask = asks(s, t)[0];
     const why = t.state === "done" ? (merged(t) ? "Merged" : "Closed") : t.left ? "Continue it on your account first" : theirs(s, t) ? `${starterName(s, t)} answers this question` : t.fresh ? "It starts when a place is free" : t.state === "waiting" && ask && ask.kind !== "question" ? `It waits on: ${ask.title}` : t.state !== "working" && !room(c, p) ? "It goes back to work when a place is free" : "";
     if (why) { VC.toast(why); return false; }
-    if (ask && ask.kind === "question") { VC.act("answer", { thread: t.id, text, attachments }); return true; }
-    say(c, t.id, { from: "me", text, ...(attachments.length ? { attachments } : {}) });
+    if (ask && ask.kind === "question") return VC.act("answer", { thread: t.id, text, tier, attachments });
+    userTurn(c, t.id, text, tier, attachments);
     const a = VC.account(t.account);
     if (t.state === "working") resume(s, c, p, t); else work(s, c, p, t);
     if (asleep(s, a)) {
@@ -1101,7 +1112,7 @@
     const c = chat(s);
     const { key, id, draft } = VC.chatDraft(s);
     const text = draft.text.trim();
-    const { mark, attachments } = draft;
+    const { mark, tier, attachments } = draft;
     if (!text && !attachments.length) return;
     if (/^\/(goal|swarm)$/.test(text)) { VC.toast("Say what to build"); return; }
     const plan = id === "root" && s.ui.buildMode === "plan";
@@ -1114,13 +1125,12 @@
         VC.toast("The preview changed. Remove the mark or choose a new spot.");
         return;
       }
-      if (steer(s, c, VC.project(), t, mark ? `${mark.label}\n${text}` : text, attachments)) {
+      if (steer(s, c, VC.project(), t, mark ? `${mark.label}\n${text}` : text, tier, attachments)) {
         delete s.ui.chatDrafts[key];
       }
       return;
     }
-    delete s.ui.chatDrafts[key];
-    say(c, id, { from: "me", text, ...(attachments.length ? { attachments } : {}) });
+    const beforeReply = c.messages.root.length;
     const promptForWork = text || attachments.map((a) => a.name).join(", ");
     if (VC.pendingPlan(s) && c.prd.length) {
       c.prd[0].body += "\n" + promptForWork;
@@ -1128,17 +1138,18 @@
       say(c, id, { from: "agent", text: "Added to the plan.", brief: true });
     } else if (plan) {
       const pieces = piecesOf(c, goalText(promptForWork));
-      say(c, id, { from: "agent", text: pieces.length > 1 ? `${pieces.length} pieces: ${pieces.join(", ").toLowerCase()}.` : "One thread, about ten minutes.", build: promptForWork });
-    } else buildOrAsk(s, promptForWork);
+      say(c, id, { from: "agent", text: pieces.length > 1 ? `${pieces.length} pieces: ${pieces.join(", ").toLowerCase()}.` : "One thread, about ten minutes.", build: promptForWork, tier });
+    } else if (!buildOrAsk(s, promptForWork, tier)) return;
+    userTurn(c, id, text, tier, attachments, beforeReply);
+    delete s.ui.chatDrafts[key];
   });
 
   VC.on("build-plan", (el) => {
     const m = chat(VC.state).messages.root[Number(el.dataset.at)];
     if (VC.project().capPaused) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }
-    const text = m.build;
+    if (!m?.build || !buildOrAsk(VC.state, m.build, m.tier)) return;
     m.build = null;
     VC.state.ui.buildMode = "build";
-    buildOrAsk(VC.state, text);
   });
   VC.on("goal-stop-ask", (el) => {
     if (VC.project().capPaused) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }
@@ -1147,9 +1158,7 @@
   VC.on("goal-choose", (el) => {
     const m = chat(VC.state).messages.root[Number(el.dataset.at)];
     if (VC.project().capPaused) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }
-    const text = m.choose;
-    m.choose = null;
-    build(VC.state, text, !!el.dataset.add);
+    if (m?.choose && build(VC.state, m.choose, { tier: m.tier, add: !!el.dataset.add })) m.choose = null;
   });
 
   VC.on("answer", (el, ev, data) => {
@@ -1162,7 +1171,7 @@
     if (p.capPaused) { VC.toast(`${VC.pauseWord(VC.state, p)}. Nothing new starts`); return; }
     if (t.left) { VC.toast("Continue it on your account first"); return; }
     const attachments = Array.isArray(data && data.attachments) ? data.attachments : [];
-    say(c, t.id, { from: "me", text: el.dataset.text, ...(attachments.length ? { attachments } : {}) });
+    userTurn(c, t.id, el.dataset.text, data?.tier ?? VC.chatDraft(s, t.id, p.id).draft.tier, attachments);
     const a = VC.account(t.account);
     const reply = "Thanks. Writing the rule and its proof now; the PRD section will follow.";
     if (asleep(s, a)) {
@@ -1171,6 +1180,7 @@
     } else say(c, t.id, reply);
     resume(s, c, p, t);
     VC.toast(el.dataset.thread ? `Sent to ${t.title}` : "Answered");
+    return true;
   });
 
   const blocked = (s, t) => {
@@ -1210,7 +1220,7 @@
     if (p.capPaused) { VC.toast(`${VC.pauseWord(VC.state, p)}. Nothing new starts`); return; }
     if (away(s, t)) return;
     if (!room(s, p)) { VC.toast("Waits for a free place"); return; }
-    say(s, t.id, { from: "me", text: "Fix the conflict" });
+    userTurn(s, t.id, "Fix the conflict", VC.chatDraft(s, t.id).draft.tier);
     work(s, s, p, t, `Fixing the conflict and keeping both changes to ${t.blocked}. Checks start over.`);
     VC.toast("Fixing the conflict");
   });
@@ -1364,10 +1374,7 @@
     const text = `Goal stopped. ${ui.plural(stopped.length, "thread")} stopped, branches kept.`;
     say(c, "root", text);
     VC.toast(text);
-    if (!m || !m.choose) return;
-    const next = m.choose;
-    m.choose = null;
-    build(s, next);
+    if (m?.choose && build(s, m.choose, { tier: m.tier })) m.choose = null;
   });
 
   const pairable = (t) => open(t) || t.state === "review";
@@ -1698,7 +1705,7 @@
   VC.dialog("new-project", {
     title: "New project", wide: true,
     render: (s) => ui.projectFrom(s, `<form class="stack loose" data-submit="create-project">
-        <div class="composer" data-drop-attachments="ui.newProject.attachments" data-drop-error="ui.newProject.attachmentError"><label class="sr" for="np-prompt">What do you want to build?</label><textarea id="np-prompt" data-model="ui.newProject.prompt" placeholder="What do you want to build?">${esc(s.ui.newProject.prompt)}</textarea>${ui.composerAttachments("ui.newProject.attachments", "ui.newProject.attachmentError")}<div class="row between wrap composer-foot"><div class="row composer-tools"><input type="file" id="np-prompt-files" class="sr" multiple accept="${VC.attachments.accept}" data-att-input="ui.newProject.attachments" data-att-err="ui.newProject.attachmentError"><button type="button" class="btn ghost sm composer-attach" data-att-pick="np-prompt-files">${ui.icon("paperclip", 14)}<span>Add files</span></button></div></div></div>
+        <div class="composer" data-drop-attachments="ui.newProject.attachments" data-drop-error="ui.newProject.attachmentError"><label class="sr" for="np-prompt">What do you want to build?</label><textarea id="np-prompt" data-model="ui.newProject.prompt" placeholder="What do you want to build?">${esc(s.ui.newProject.prompt)}</textarea>${ui.composerAttachments("ui.newProject.attachments", "ui.newProject.attachmentError")}<div class="row between wrap composer-foot"><div class="row composer-tools">${ui.modelPicker("ui.newProject.tier")}<input type="file" id="np-prompt-files" class="sr" multiple accept="${VC.attachments.accept}" data-att-input="ui.newProject.attachments" data-att-err="ui.newProject.attachmentError"><button type="button" class="btn ghost sm composer-attach" data-att-pick="np-prompt-files">${ui.icon("paperclip", 14)}<span>Add files</span></button></div></div></div>
         <label class="field"><span>Name (optional)</span><input class="input" id="np-name" data-model="ui.newProject.name" value="${esc(s.ui.newProject.name)}" autocomplete="off"></label>
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">${ui.icon("arrow", 14)}<span>Start</span></button></div>
       </form>`),
@@ -1726,17 +1733,20 @@
     if (!VC.may("build")) return;
     if (VC.unfunded(s)) { VC.toast(VC.unfundedLine()); return; }
     if (VC.stalled(s)) { VC.toast(`${VC.pauseWord(s, { spentCents: 0 })}. Nothing new starts`); return; }
-    const from = s.ui.newProject.from || "prompt";
-    const repo = from === "github" ? s.github.repos.find((r) => r.name === s.ui.newProject.repo) : from === "push" ? s.github.pushed : null;
+    const draft = s.ui.newProject;
+    const tier = draft.tier ?? "Normal";
+    const from = draft.from || "prompt";
+    const repo = from === "github" ? s.github.repos.find((r) => r.name === draft.repo) : from === "push" ? s.github.pushed : null;
     if (from === "github" && !repo) { VC.toast("Pick a repository first"); return; }
-    const prompt = repo ? "" : s.ui.newProject.prompt.trim();
-    const attachments = repo ? [] : [...(s.ui.newProject.attachments || [])];
-    const typed = s.ui.newProject.name.trim();
+    if (from === "push" && !repo) { VC.toast("Waiting for the push"); return; }
+    const prompt = repo ? "" : draft.prompt.trim();
+    const attachments = repo ? [] : [...(draft.attachments || [])];
+    const typed = draft.name.trim();
     if (!repo && !prompt && !typed && !attachments.length) { VC.toast("Say what to build first"); return; }
     const promptForWork = prompt || attachments.map((a) => a.name).join(", ");
     if (promptForWork && !VC.canGenerate(s)) return VC.toast(VC.generationMessage(s));
-    const agent = s.ui.newProject.start === "agent";
-    const stay = !!s.ui.newProject.stay;
+    const agent = draft.start === "agent";
+    const stay = !!draft.stay;
     if ((prompt || attachments.length) && !agent && !mine(s).length && (VC.current() === "projects" || s.ui.dialog === "new-project")) {
       s.ui.afterAdd = "create-project";
       VC.act("agents-add");
@@ -1763,12 +1773,12 @@
       s.runs = [];
       s.envs = [];
     } else if (!repo) VC.charge(s.runs[0].costCents, "Checks", s.runs[0].secs);
-    Object.assign(s.ui, { newProject: { name: "", prompt: "", attachments: [], attachmentError: "", start: "browser", from: "prompt", repo: null }, project: id, thread: "root", dialog: null });
+    Object.assign(s.ui, { newProject: VC_PROJECT_DRAFT(), project: id, thread: "root", dialog: null });
     const c = chat(s);
-    if (prompt || attachments.length) say(c, "root", { from: "me", text: prompt, ...(attachments.length ? { attachments } : {}) });
+    if (promptForWork) userTurn(c, "root", prompt, tier, attachments);
     if ((prompt || attachments.length) && agent) {
-      const by = mine(s).find((a) => a.where === "local" && a.device === s.ui.newProject.device) || mine(s).find((a) => a.where === "local");
-      build(s, promptForWork, false, by && by.id);
+      const by = mine(s).find((a) => a.where === "local" && a.device === draft.device) || mine(s).find((a) => a.where === "local");
+      build(s, promptForWork, { tier, via: by?.id });
       say(c, "root", { from: "agent", card: { kind: "made", env: s.envs[0].id } });
     } else if (promptForWork) {
       s.ui.buildMode = "plan";
