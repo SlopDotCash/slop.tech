@@ -370,7 +370,7 @@ function exported(sql: Sql, asked: StoreAsk, visitor: AppVisitor): Response {
   })
 }
 
-export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pruneAt: ScheduleExpiry = async () => undefined): Promise<Response> {
+export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pruneAt: ScheduleExpiry = () => Promise.resolve()): Promise<Response> {
   const asked = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(StoreAsk))(request.headers.get(storeHeader) ?? ""))
   if (asked === undefined) return problem("bad_request")
   switch (asked.kind) {
