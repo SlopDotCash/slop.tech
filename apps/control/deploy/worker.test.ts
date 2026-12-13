@@ -17,7 +17,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import { chromium, type Page } from "playwright";
+import { type Browser, chromium, type Page } from "playwright";
 import { expect } from "vitest";
 import { hashAssetDirectory, resolveStage } from "vibestack/alchemy";
 import { callControlTool, loadSession, pairComputer, pollDeviceToken, requestDeviceCode, saveSession } from "vibecloud";
@@ -393,12 +393,34 @@ async function verifyHostedAgents(page: Page, origin: string, org: OrgId, person
   await page.getByRole("button", { name: "Connect agent" }).waitFor({ timeout: 10000 });
 }
 
+async function verifyGuestRecovery(browser: Browser, origin: string) {
+  await using page = await browser.newPage({ serviceWorkers: "block" });
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(new URL(request.url()).pathname));
+  const guestAsset = `${origin}/assets/Guest-*.js`;
+  const example = `${origin}/examples/feed#design`;
+  await page.route(guestAsset, (route) => route.abort(), { times: 1 });
+  await page.goto(example);
+  const [recovered] = await Promise.all([
+    page.waitForResponse(guestAsset, { timeout: 10000 }),
+    page.getByRole("button", { name: "Reload page" }).click({ timeout: 10000 }),
+  ]);
+  expect(recovered.ok()).toBe(true);
+  expect(await page.getByRole("combobox", { name: "Project", exact: true }).inputValue({ timeout: 10000 })).toBe("feed");
+  await page.locator('nav a[aria-current="page"][href="#design"]').waitFor({ timeout: 10000 });
+  await page.locator('iframe[sandbox="allow-scripts"]').first().waitFor({ timeout: 10000 });
+  expect(page.url()).toBe(example);
+  expect(requests.filter((path) => /^\/(auth|api)\//.test(path))).toEqual([]);
+  expect((await page.pageErrors()).map(String)).toEqual([]);
+}
+
 function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, projectsOrg, foreignOrg }: {
   origin: string; cookie: string; email: string; otherCookie: string;
   walletOrg: OrgId; projectsOrg: OrgId; foreignOrg: OrgId;
 }) {
   return Effect.promise(async () => {
     await using browser = await chromium.launch();
+    await verifyGuestRecovery(browser, origin);
     const page = await browser.newPage();
     const anonymous = new Set<string>();
     const record = (request: { url(): string }) => anonymous.add(new URL(request.url()).pathname);

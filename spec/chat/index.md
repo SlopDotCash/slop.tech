@@ -25,7 +25,9 @@ Before sending, I can choose Normal (GPT-6.2 Sol, the default) or High
 (GPT-6.3 Astra) for either Plan or Build. The picker shows live Surplus
 input and output estimates in credits per million tokens. It refreshes
 when opened. Escape closes the picker from its button or either option
-and returns focus to the button. The browser reads the public market
+and returns focus to the button. I can tab between the button and both
+options. Tab or Shift+Tab out of the picker closes it without changing
+the choice or taking focus back. The browser reads the public market
 without credentials or tracing headers. An accepted request keeps its model for retries and automatic
 repairs. A new message can change it. Slop never switches models to fill
 an order. Slop requests at least 80% off the direct reference rate when
