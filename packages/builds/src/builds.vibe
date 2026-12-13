@@ -87,9 +87,9 @@ schema OpenDeviceInput {
 }
 
 schema StopDeviceInput { org: string; project: string; key?: string; session?: string }
-const NativeApproval = Schema.Struct({ owner: Schema.optional(BuildOwnerSchema), queuedAt: Schema.Number, github: Schema.optional(Schema.Boolean) })
-type NativeApproval = typeof NativeApproval.Type
-schema DeviceRequest { approval?: NativeApproval; source: string; job?: string; artifact?: NativeArtifact; url?: string }
+const NativeApprovalSchema = Schema.Struct({ owner: Schema.optional(BuildOwnerSchema), queuedAt: Schema.Number, github: Schema.optional(Schema.Boolean) })
+type NativeApproval = typeof NativeApprovalSchema.Type
+schema DeviceRequest { approval?: NativeApprovalSchema; source: string; job?: string; artifact?: NativeArtifact; url?: string }
 const DeviceUrl = Schema.optional(Schema.NullOr(Schema.String))
 class FinishedDevice extends Schema.Class<FinishedDevice>("FinishedDevice")({
   id: Schema.String,
@@ -151,14 +151,14 @@ schema BillingPauseMsg {
   paused: boolean
 }
 
-const RunnerLaunch = Schema.Struct({
-  approval: Schema.optional(NativeApproval), githubBinding: Schema.optional(GitHubNativeBinding), source: Schema.String,
+const RunnerLaunchSchema = Schema.Struct({
+  approval: Schema.optional(NativeApprovalSchema), githubBinding: Schema.optional(GitHubNativeBinding), source: Schema.String,
   started: Schema.Number, revision: CheckedRevision, appId: Schema.String, version: Version, sealed: Schema.optional(Schema.String),
   job: Schema.optional(Schema.String), cancel: Schema.optional(Schema.Boolean), github: Schema.optional(Schema.Boolean),
 })
-type RunnerLaunch = typeof RunnerLaunch.Type
+type RunnerLaunch = typeof RunnerLaunchSchema.Type
 schema HaltedRunner { halted: true; job?: string }
-schema ReleaseRequest { approval?: NativeApproval; source: string; jobId: string; appId: string; version: Version; file: NativeArtifact; sealed?: string; receipt?: string }
+schema ReleaseRequest { approval?: NativeApprovalSchema; source: string; jobId: string; appId: string; version: Version; file: NativeArtifact; sealed?: string; receipt?: string }
 schema Published { artifactKey: string; downloadUrl: string; feedUrl: string }
 schema ProviderFailure { failure: string }
 const NoSubmission = Schema.Struct({ absent: Schema.Literal(true), failure: Schema.String })
@@ -488,7 +488,7 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         return { kind: "run" as const, input }
       },
       perform: (key, accepted, idem, { cell, input, currentState, lastAttempt }) => effect {
-        const launch = try orDie(Schema.decodeUnknownEffect(RunnerLaunch)(input))
+        const launch = try orDie(Schema.decodeUnknownEffect(RunnerLaunchSchema)(input))
         if (cell.kind !== "project" || launch.source !== cellName(cell)) return []
         if (launch.cancel && launch.job) {
           try cancelRunner(accepted.platform, launch.job, config, cell, key)
@@ -526,7 +526,7 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         return { events: [], result }
       },
       complete: (key, input, result) => effect {
-        const launch = try orDie(Schema.decodeUnknownEffect(RunnerLaunch)(input))
+        const launch = try orDie(Schema.decodeUnknownEffect(RunnerLaunchSchema)(input))
         const cell = parseCellName(launch.source)
         const current = try readBuildsState(key)
         if (cell?.kind !== "project") return { kind: "stale" as const }
