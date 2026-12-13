@@ -9,7 +9,7 @@ import { checksForRevision } from "@vc/checks"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { hostingWithPublication } from "@vc/hosting"
 import { swarmWithAdmission } from "@vc/swarm"
-import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
+import type { AreaModule, CellDef, CellKind, CellRef, CellReply, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Signal, SqlDriver } from "@vc/kit"
 import { type ActiveBuilds, CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
 import { activeBuilds } from "./active-builds.vibe"
 import { drainSurplus } from "./surplus-meter.vibe"
@@ -36,7 +36,7 @@ import { dispatchQueue, dispatchScheduled, type QueueMessageLike } from "./sched
 import { AuthService, edge } from "./worker.vibe"
 
 export interface CellShape {
-  readonly command: (name: string, command: Command) => Reply!!
+  readonly command: (name: string, command: Command) => CellReply!!
   readonly read: (name: string, area: string, key: InstanceKey, viewer: Acting) => (Frame | undefined)!!
 }
 

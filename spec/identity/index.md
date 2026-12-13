@@ -684,6 +684,10 @@ cutoff and the server read time. Exclude older and future entries before
 paging or selecting the last five for support. On February 29 the cutoff
 stays at the start of March 1 of the previous year. Use the occurrence
 time supplied with the event even if it reaches the list later.
+Keep the channel of the original action when someone retries from a
+different channel. Show that channel beside the actor and include it in
+the export. If an older entry has no channel, leave it unknown. Show
+which project a thread belongs to even when two threads share a title.
 
 This window applies to what people can read and export. Older entries
 remain recorded for audit, retry detection and routing questions to a
@@ -693,6 +697,9 @@ thread’s original owner. The record covers the following actions.
   removal, a leaving and the account deletion of a member, written here. An
   invite that expires adds no entry.
 - Organization: a rename, written here.
+- Projects and chat: project creation and changes to shared threads,
+  including goals, merge settings and requests, recorded once by
+  [Delivery](../delivery/).
 - Staff: suspending, reinstating and opening the support view, written here.
 - Approvals: every approval given, declined or expired, written by
   [Approvals](../approvals/).

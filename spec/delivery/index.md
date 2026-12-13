@@ -18,6 +18,18 @@ replay that result. A different input with the same key is refused before
 any list or wallet update. Another caller has a separate key space.
 Read requests always see current state.
 
+Project creation and changes to shared chat appear in Activity once per
+accepted action. Private attachment drafts stay out of Activity. Retrying
+a recorded action can fill in a missing entry after a list write failed.
+The entry keeps its original time, actor, channel and description, even
+after a rename. When Activity is unavailable, the caller can retry the
+same request without starting a second project or turn. A delayed project
+list update does not delay its Activity entry. A chat action belongs to
+its organization, project and thread.
+Two projects can start a thread with the same name at the same time.
+Each start has its own entry. Repairing history never rolls back the
+current project or thread.
+
 A provider callback can arrive before the work that caused it finishes.
 The receiver acknowledges a verified callback after committing its events.
 If the local runner is already sending work, that sender picks up any new

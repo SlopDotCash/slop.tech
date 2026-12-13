@@ -1,4 +1,22 @@
+import { Schema } from "effect"
 import type { Acting, CellRef, Evidence, Principal, Verified } from "./kit.ts"
+
+export const Channel = Schema.Literals(["web", "push", "telegram", "email"])
+export type Channel = typeof Channel.Type
+export const ActivityChannel = Schema.Union([Channel, Schema.Literals(["agent", "cli", "guest", "staff", "system", "store"])])
+export type ActivityChannel = typeof ActivityChannel.Type
+
+/** @throws {never} */
+export function activityChannel(principal: Verified): ActivityChannel {
+  switch (principal.kind) {
+    case "person": return principal.via
+    case "agent": return principal.client === "vibecloud-cli" ? "cli" : "agent"
+    case "reviewer": return "guest"
+    case "staff": return "staff"
+    case "run":
+    case "service": return "system"
+  }
+}
 
 /** @throws {never} */
 function principalOf(evidence: Evidence): Principal {

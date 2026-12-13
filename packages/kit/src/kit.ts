@@ -6,7 +6,7 @@ import type { Permits } from "./cell.vibe"
 import { accept as accepting, bindTools as binding, cellsOf as grouping, defineArea as defining, emit as emitting, host as hosting } from "./compose.ts"
 import { cellName as naming, ids as minting, parseCellName as parsing, threadNumberOf as threadNumbering } from "./ids.ts"
 import { lifted as lifting, wholeState as whole } from "./lens.vibe"
-import { verifiedFrom as verifying } from "./principal.ts"
+import { type ActivityChannel, type Channel, verifiedFrom as verifying } from "./principal.ts"
 import { remoteMachine as remote, resumeAsk as resuming, useTool as using, withInput as boundWith } from "./remote.vibe"
 import { shown as marking } from "./shown.ts"
 import { CellStore as storeTag, Clock as clockTag, Courier as courierTag, ProviderInputs as inputsTag, Transport as transportTag } from "./services.ts"
@@ -98,8 +98,7 @@ export const ids: {
   /** @throws {never} */ readonly make: <B extends string>(brand: B) => Brand<string, B>
 } = minting
 
-export const Channel = Schema.Literals(["web", "push", "telegram", "email"])
-export type Channel = typeof Channel.Type
+export { ActivityChannel, Channel } from "./principal.ts"
 export type ServiceName = "scheduler" | "platform" | "repo" | "checks" | "sweeper"
 export type AgentClient = "claude-code" | "codex" | "antigravity" | "grok-build" | "muse" | "vibecloud-cli" | "hosted-connector"
 
@@ -110,6 +109,26 @@ export const suspensionActivity = {
   identity_suspend: { actor: "Slop staff", summary: "Slop staff suspended the organization" },
   identity_reinstate: { actor: "Slop staff", summary: "Slop staff reinstated the organization" },
 } as const
+
+// spec/delivery/index.md, "Story: A message between cells is applied once"
+export const chatActivities: ReadonlyMap<string, string> = new Map([
+  ["chat_startThread", "Started a thread"],
+  ["chat_applyCheckpoint", "Queued changes from a paired computer"],
+  ["chat_steer", "Updated a thread"],
+  ["chat_answer", "Answered a question"],
+  ["chat_setMode", "Changed thread mode"],
+  ["chat_setAutoMerge", "Changed automatic merging"],
+  ["chat_rebase", "Requested a rebase"],
+  ["chat_addToGoal", "Added to a goal"],
+  ["chat_stopGoal", "Stopped a goal"],
+  ["chat_stopSubagent", "Stopped a subagent"],
+  ["chat_stopCommand", "Stopped a command"],
+  ["chat_mergeThread", "Requested a merge"],
+  ["chat_mergeReady", "Requested a merge of ready changes"],
+  ["chat_discard", "Discarded a thread"],
+  ["chat_stopAgent", "Stopped an agent"],
+  ["chat_continueThread", "Continued a thread"],
+])
 
 // spec/builds/index.md, "Every store submission, store answer and desktop release is recorded once"
 export const releaseActivities: ReadonlyMap<string, { readonly label: string; readonly by: "member" | "store" }> = new Map([
@@ -453,7 +472,7 @@ export interface CellDef<K extends CellKind> {
 export const cellsOf: (areas: ReadonlyArray<AreaModule<string>>) => { readonly [K in CellKind]: CellDef<K> } = grouping
 
 export type Command =
-  | { readonly kind: "tool"; readonly tool: string; readonly acting: Acting; readonly input: unknown; readonly idem: IdemKey }
+  | { readonly kind: "tool"; readonly tool: string; readonly acting: Acting; readonly input: unknown; readonly idem: IdemKey; readonly includeAcceptance?: true }
   | { readonly kind: "signal"; readonly signal: Signal }
   | { readonly kind: "outside"; readonly type: string; readonly body: unknown; readonly id: string; readonly receipt?: string; readonly key?: InstanceKey }
   | { readonly kind: "alarm"; readonly now: Instant }
@@ -479,8 +498,10 @@ export type Reply =
   | { readonly kind: "refused"; readonly why: ToolError }
   | { readonly kind: "ack" }
 
+export type CellReply = Reply & { readonly acceptance?: { readonly at: Instant; readonly via?: ActivityChannel } }
+
 export interface CellRuntime {
-  readonly command: (c: Command) => Effect.Effect<Reply>
+  readonly command: (c: Command) => Effect.Effect<CellReply>
   readonly watch: (area: string, key: InstanceKey, viewer: Acting) => Stream.Stream<Frame, { readonly kind: "Forbidden" }>
   readonly pump: Effect.Effect<void>
 }

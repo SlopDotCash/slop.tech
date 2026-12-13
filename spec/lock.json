@@ -363,7 +363,7 @@
         "c18bf23d9dfb"
       ],
       "Story: Work as a team / Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record": [
-        "8f523e9e4747",
+        "d89317582c75",
         "1afaa7868b4e",
         "9a139fda8198"
       ],
@@ -2109,7 +2109,7 @@
     },
     "spec/delivery/index.md": {
       "@document": [
-        "de9b9d532c60"
+        "c8997769af49"
       ],
       "## Story: A message between cells is applied once": [
         "dedf8612e056"

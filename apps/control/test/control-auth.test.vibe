@@ -980,10 +980,11 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
         const { why } = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ kind: Schema.String }) }))(response.body)
         return why.kind
       }
-      const stopped = { actor: "Slop staff", project_id: "", event_kind: "identity_suspend", summary: "Slop staff suspended the organization" }
-      const resumed = { actor: "Slop staff", project_id: "", event_kind: "identity_reinstate", summary: "Slop staff reinstated the organization" }
+      const stopped = { actor: "Slop staff", project_id: "", event_kind: "identity_suspend", summary: "Slop staff suspended the organization", data: { via: "staff" } }
+      const resumed = { actor: "Slop staff", project_id: "", event_kind: "identity_reinstate", summary: "Slop staff reinstated the organization", data: { via: "staff" } }
       const staffChanges = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({
         actor: Schema.String, project_id: Schema.String, event_kind: Schema.String, summary: Schema.String,
+        data: Schema.Struct({ via: Schema.Literal("staff") }),
       })) }))
       const changes = (history: unknown) => staffChanges(history).items.filter((entry) => entry.event_kind !== "identity_openSupportView")
       const statuses = async () => {
@@ -2142,11 +2143,27 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const beforeCreation = try gitStatus("git-upload-pack")
     try Effect.try(() => assert.strictEqual(beforeCreation, 404))
     const original = { origin: "Named", name: "Native repository" }
+    listsOffline = true
     const created = try editProject("create", original)
+    listsOffline = false
     try Effect.try(() => assert.strictEqual(created.status, 200, JSON.stringify(created.body)))
     const readList = (kind = "projects", token = `session:${owner}`) => promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}?org=${org}`, {
       headers: { authorization: `Bearer ${token}` },
     }))
+    const creationEntries = effect {
+      const response = try readList("activity")
+      const { items } = try Schema.decodeUnknownEffect(Schema.Struct({ items: Schema.Array(Schema.Struct({
+        event_kind: Schema.String, actor: Schema.String, summary: Schema.String, occurred_at: Schema.Int,
+        data: Schema.Struct({ via: Schema.Literal("web") }),
+      })) }))(response.body)
+      return items.filter((item) => item.event_kind === "projects_create")
+    }
+    const firstCreation = try creationEntries
+    try Effect.try(() => {
+      assert.lengthOf(firstCreation, 1)
+      assert.include(firstCreation[0]?.summary ?? "", original.name)
+    })
+    try cells.advance(60_000)
     const projectList = try readList()
     const unauth = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-upload-pack`))
     const billingPush = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-receive-pack`, {
@@ -2272,7 +2289,10 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const afterLateUpdate = try readList()
     try promise(() => mem.db.prepare("DELETE FROM lists_projects WHERE org_id = ? AND project_id = ?").bind(org, project).run())
     const retriedRename = try editProject("rename", rename)
-    const retriedCreate = try editProject("create", original)
+    try promise(() => mem.db.prepare("DELETE FROM lists_activity WHERE org_id = ? AND project_id = ? AND event_kind = 'projects_create'").bind(org, project).run())
+    const retriedCreate = try editProject("create", original, `session:email:${owner}`)
+    const repairedCreation = try creationEntries
+    try Effect.try(() => assert.deepStrictEqual(repairedCreation, firstCreation))
     const afterRetry = try readList()
     try trash(30)
     const revoked = try watchDeleted(admin)
@@ -2639,10 +2659,34 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
 
     const page = `person=${admin}&limit=1`
     try promise(async () => {
-      await projectThreadState(lists, {
-        ...question, stage: "Working", seq: 1, actor: admin, eventKind: "chat_startThread", summary: "Started a thread",
-      })
+      const start = {
+        ...question, stage: "Working", agents: 1, need: "NoNeed", seq: 1, actor: admin, eventKind: "chat_startThread", summary: "Started a thread",
+      }
+      const twin = { ...start, projectId: ids.make("ProjectId") }
+      const inProject = (projectId: typeof project) => activity(`org=${org}&project=${projectId}`)
+      await projectThreadState(lists, start)
+      await projectThreadState(lists, twin)
+      const initial = await inProject(project)
+      const simultaneous = await inProject(twin.projectId)
+      assert.lengthOf(simultaneous, 1)
+      assert.notInclude(initial, simultaneous[0])
+      const progress = { currentStep: "Waiting for project setup" }
+      const { eventKind, summary, ...working } = start
+      await projectThreadState(lists, { ...working, data: progress, updatedAt: now + 1 })
+      await mem.db.prepare("UPDATE lists_activity SET event_id = ? || ':' || occurred_at WHERE org_id = ? AND project_id = ? AND event_kind = ?")
+        .bind(`${eventKind}:${first}:1`, org, project, eventKind).run()
+      const historical = await inProject(project)
+      await projectThreadState(lists, { ...working, eventKind, summary })
+      assert.deepStrictEqual(await inProject(project), historical)
+      for (const kind of ["threads", "running"] as const) {
+        const rows = await lists.query({ kind, orgId: org, projectId: project, limit: 10, offset: 0, now })
+        const row = rows.find((item) => item.thread_id === first || item.container_id === first)
+        assert.deepInclude(row?.data, progress)
+        assert.strictEqual(row?.updated_at, now + 1)
+      }
       await projectThreadState(lists, question)
+      await projectThreadState(lists, start)
+      assert.deepStrictEqual(await waiting(admin), [first])
       await projectThreadState(lists, { ...question, threadId: second, actor: admin, updatedAt: now + 1 })
       await projectThreadState(lists, { ...question, threadId: second, updatedAt: now + 2 })
       await projectThreadState(lists, { ...question, threadId: second, mode: "Plan", actor: developer, seq: 3, updatedAt: now + 3 })
@@ -2999,12 +3043,13 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
   }
 })
 
-it.live(`Start a project from a prompt: cold-start brand-new user signs in, creates an org, creates a Todo App project, starts its thread, and reads it from D1 lists (spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/chat/index.md, "Story: Talk to one chat per project")`, () => effect {
+it.live(`Start a project from a prompt: cold-start brand-new user signs in, creates an org, creates a Todo App project, starts its thread, and reads one Activity entry per thread start after retry (spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/delivery/index.md, "Story: A message between cells is applied once"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/chat/index.md, "Story: Talk to one chat per project")`, () => effect {
   provide startTwins(["clock", "email"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     let offline = true
-    const mem = memoryD1(() => offline)
+    let unavailableHistory = false
+    const mem = memoryD1(({ sql }) => offline || (unavailableHistory && sql.includes("INSERT INTO lists_activity")))
     const lists = d1ListsStore(mem.db)
     const cells = try inCells(areas, { policy: policiesFor("20"), dir: scratchDir() })
     const bundle = productionAuthBundle({
@@ -3080,24 +3125,24 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
 
     const newProjectId = ids.make("ProjectId")
     const rootThread = `thr_${newProjectId.slice(4)}`
-    const projectCreated = try promise(() => httpCall(handler, `${base}/api/v1/tools/projects_create`, {
+    const createProject = (project: typeof newProjectId, name: string) => promise(() => httpCall(handler, `${base}/api/v1/tools/projects_create`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie: `${cookie}; vc_review=expired-link`, origin: base, "idempotency-key": "coldstart-create-todo" },
+      headers: { "content-type": "application/json", cookie: `${cookie}; vc_review=expired-link`, origin: base, "idempotency-key": `coldstart-create-${project}` },
       body: JSON.stringify({
         org: createdOrg,
-        project: newProjectId,
+        project,
         origin: "Prompted",
-        name: "Todo App",
+        name,
         prompt: "Build a new todo app",
       }),
     }))
 
-    const threadStarted = try promise(() => httpCall(handler, `${base}/api/v1/tools/chat_startThread`, {
+    const startThread = (project: typeof newProjectId) => promise(() => httpCall(handler, `${base}/api/v1/tools/chat_startThread`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "coldstart-start-thread" },
+      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": `coldstart-start-${project}` },
       body: JSON.stringify({
         org: createdOrg,
-        project: newProjectId,
+        project,
         thread: rootThread,
         mode: "build",
         prompt: "Build a new todo app",
@@ -3105,6 +3150,10 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
       }),
     }))
 
+    const projectCreated = try createProject(newProjectId, "Todo App")
+    const firstBefore = try clock.now
+    const threadStarted = try startThread(newProjectId)
+    const firstAfter = try clock.now
     const listedProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, {
       headers: { cookie },
     }))
@@ -3117,6 +3166,55 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
       const frame = await opened.next()
       await opened.close()
       return { status: opened.status, frame: frame?.[1] }
+    })
+
+    const sibling = ids.make("ProjectId")
+    unavailableHistory = true
+    const uncertainProject = try createProject(sibling, "Shared Todo")
+    unavailableHistory = false
+    const siblingCreated = try createProject(sibling, "Shared Todo")
+    const secondBefore = try clock.now
+    unavailableHistory = true
+    const uncertainThread = try startThread(sibling)
+    unavailableHistory = false
+    const originalAccepted = try clock.now
+    try cells.advance(1_000)
+    const siblingStarted = try startThread(sibling)
+    const starts = effect {
+      const response = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${createdOrg}`, { headers: { cookie } }))
+      try Effect.try(() => assert.strictEqual(response.status, 200))
+      const { items } = try Schema.decodeUnknownEffect(Schema.Struct({ items: Schema.Array(Schema.Struct({
+        event_id: Schema.NonEmptyString, event_kind: Schema.String, actor: Schema.String, project_id: Schema.String, occurred_at: Schema.Int,
+        data: Schema.Struct({ via: Schema.Literal("web") }),
+      })) }))(response.body)
+      return items.filter((entry) => entry.event_kind === "chat_startThread")
+    }
+    const original = try starts
+    try Effect.try(() => {
+      assert.deepStrictEqual([uncertainProject.status, uncertainThread.status], [503, 503])
+      assert.deepStrictEqual([siblingCreated.status, siblingStarted.status], [200, 200])
+      assert.sameDeepMembers(original.map(({ project_id, actor }) => ({ project_id, actor })),
+        [newProjectId, sibling].map((project_id) => ({ project_id, actor: sessionUser.user.id })))
+      for (const entry of original) {
+        const [before, after] = entry.project_id === newProjectId ? [firstBefore, firstAfter] : [secondBefore, originalAccepted]
+        assert.isAtLeast(entry.occurred_at, before)
+        assert.isAtMost(entry.occurred_at, after)
+      }
+    })
+    try cells.advance(1_000)
+    for (const project of [newProjectId, sibling]) {
+      const repeated = try startThread(project)
+      try Effect.try(() => assert.strictEqual(repeated.status, 200))
+    }
+    const retried = try starts
+    try Effect.try(() => assert.deepStrictEqual(retried, original))
+    try promise(() => mem.db.prepare("DELETE FROM lists_activity WHERE org_id = ? AND project_id = ? AND event_kind = 'chat_startThread'").bind(createdOrg, newProjectId).run())
+    const repaired = try startThread(newProjectId)
+    const recovered = try starts
+    try Effect.try(() => {
+      assert.strictEqual(repaired.status, 200)
+      assert.deepStrictEqual(recovered, original)
+      for (const result of [projectCreated, threadStarted, repaired]) assert.notProperty(result.body, "acceptance")
     })
 
     const logout = try promise(() => httpCall(handler, `${base}/auth/oauth2/end-session`, { headers: { accept: "text/html", cookie } }))
