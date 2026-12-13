@@ -5,8 +5,8 @@ import { defineCommand, type CliContext, type CommandResult } from "../runner.ts
 const PROBE = `
 import { Effect } from "effect"
 import { dropOneOff, makeOneOff, readied, runIn } from "./src/index.ts"
-const [url, apiKey] = JSON.parse(process.argv[1])
-const boat = { url, apiKey }
+const url = process.env.BOAT_API_URL
+const boat = { url, apiKey: process.env.BOAT_API_KEY }
 const sandbox = await makeOneOff(boat, { name: "vc-box-probe", labels: { role: "probe" }, ttlSeconds: 300 }).catch(() => undefined)
 if (sandbox === undefined) {
   process.stdout.write(JSON.stringify({ url, unreachable: true }) + "\\n")
@@ -29,13 +29,16 @@ interface Probed {
 
 function probed(ctx: CliContext, url: string, key: string): Promise<Probed | undefined> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ["--import", "vibelang/register", "--input-type=module", "--eval", PROBE, JSON.stringify([url, key])], {
+    const child = spawn(process.execPath, ["--import", "vibelang/register", "--input-type=module", "--eval", PROBE], {
       cwd: path.join(ctx.rootDir, "packages/kit"),
+      env: { ...process.env, BOAT_API_URL: url, BOAT_API_KEY: key },
       stdio: ["ignore", "pipe", "inherit"],
     });
     let out = "";
-    child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); });
-    child.once("exit", () => {
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { out += chunk; });
+    child.once("error", () => resolve(undefined));
+    child.once("close", (code) => {
+      if (code !== 0) return resolve(undefined);
       const line = out.trim().split("\n").pop() ?? "";
       try {
         resolve(JSON.parse(line) as Probed);
