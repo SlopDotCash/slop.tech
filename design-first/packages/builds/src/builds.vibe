@@ -342,13 +342,14 @@ const buildsEmits = [
     },
     (msg) => personAt(msg.who),
   ),
-  emit<Proof, unknown, { readonly who: string; readonly ready: boolean }>(
+  emit<Proof, unknown, { readonly who: string; readonly ready: boolean; readonly project: string }>(
     Builds.emitBuildsTellBilling.instance,
-    (proof, before) => {
+    (proof, before, _detail, _key, from) => {
       const was = (before as State).current
       const now = proof.state.current
+      const at = projectOf(from)
       const ended = now.number === was.number && Builds.running(was) && (now.stage === "PreviewReady" || now.stage === "Failed")
-      return ended ? { who: now.who, ready: now.stage === "PreviewReady" } : undefined
+      return ended && at !== undefined ? { who: now.who, ready: now.stage === "PreviewReady", project: at.project } : undefined
     },
     (msg) => personAt(msg.who),
   ),

@@ -360,7 +360,8 @@ effect function openFullStack(tag: string, runner = false) {
 
   const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: "cf_twin_token" }
 
-  return { stack, endpoints, dir, namespace, staffLog, forwarded, flags, lists, repos, settle, closeRunner, readMachineState, stepMachine, signUp, apiTool, sweep }
+  const origin = (secrets.VC_ORIGIN ?? "").replace(/\/+$/, "")
+  return { stack, endpoints, dir, namespace, origin, staffLog, forwarded, flags, lists, repos, settle, closeRunner, readMachineState, stepMachine, signUp, apiTool, sweep }
 }
 
 type FullStack = Effect.Success<ReturnType<typeof openFullStack>>
@@ -707,7 +708,7 @@ const stopCite = `spec/builds/index.md, "Story: Stop a build"`
 
 interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
 
-it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved by the app's proofs script and tested by its test script, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change, and Download app code, refused before the first build, gives the code on main as the checks built it, without what the build wrote; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds, whose account is suspended while it plans, which then sets nothing running, or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
+it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved by the app's proofs script and tested by its test script, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end whose link opens the project's App tab, and the preview answers with what the helpers wrote, and after Update app with the change, and Download app code, refused before the first build, gives the code on main as the checks built it, without what the build wrote; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds, whose account is suspended while it plans, which then sets nothing running, or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -722,6 +723,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const at = { org, project }
         const projRef: CellRef = { kind: "project", org, project }
         const address = `${owner}@tables.test`
+        const appTab = `${env.origin}/p/${project}/app`
         const read = <T>(name: string, body: unknown) => valueOf<T>(env, as, name, body)
         const calls = effect { return (try read<AccountView>("billing_readAccount", { person: owner })).calls }
         const shown = effect { return try read<BuildView>("builds_readBuild", at) }
@@ -776,8 +778,8 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           return [state?.phase ?? "", try taskSandboxes]
         }
         const mails = effect {
-          const inbox = try promise(() => sendHttp<{ readonly messages?: ReadonlyArray<{ readonly subject: string }> }>("GET", `${env.endpoints.email}/__twin/messages?to=${encodeURIComponent(address)}`, { namespace: env.namespace }))
-          return (inbox.json.messages ?? []).map((message) => message.subject)
+          const inbox = try promise(() => sendHttp<{ readonly messages?: ReadonlyArray<{ readonly subject: string; readonly links: ReadonlyArray<string> }> }>("GET", `${env.endpoints.email}/__twin/messages?to=${encodeURIComponent(address)}`, { namespace: env.namespace }))
+          return (inbox.json.messages ?? []).map((message) => [message.subject, message.links] as const)
         }
         const gate = { open: (): void => undefined }
         const held = () => new Promise<unknown>((resolve) => {
@@ -1089,7 +1091,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try same(onFree, [{ stage: "Refused", why: "NotOnPlan", kind: "Create", asked: [book, cancel], repaired: false, steps: [], rules: [], outOfDate: false }, freeCalls, []])
         try same([viewOf(unplanned), unplannedCalls, unplannedTrace, unplannedGoal?.count ?? 0, failedMails], [
           { stage: "Failed", why: "Unplanned", kind: "Create", asked: [book, cancel], repaired: false, steps: [], rules: [], outOfDate: false },
-          paidCalls, ["BuildPlan the person Answered"], 0, ["Your app could not be built"],
+          paidCalls, ["BuildPlan the person Answered"], 0, [["Your app could not be built", [appTab]]],
         ])
         try same([holding, working.builds.current.stage], [paidCalls - 25, "Building"])
         try same([asOther, (asHolder as string).startsWith("Make booking a table work.")], [403, true])
@@ -1099,7 +1101,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           rules: [[...bookRule, "Proved"], [...cancelRule, "Tested"]],
           outOfDate: false,
         })
-        try same([createdCalls, createdTrace, readyMails, builtMain], [paidCalls - 25, ["BuildPlan the person Answered", ...Array.from({ length: 6 }, () => "Run the person Answered")], ["Your app could not be built", "Your app is ready"], ["book a table\n", "cancel\n"]])
+        try same([createdCalls, createdTrace, readyMails, builtMain], [paidCalls - 25, ["BuildPlan the person Answered", ...Array.from({ length: 6 }, () => "Run the person Answered")], [["Your app could not be built", [appTab]], ["Your app is ready", [appTab]]], ["book a table\n", "cancel\n"]])
         try check(createdMoves.indexOf("0 Repairing") > createdMoves.indexOf("0 Working") && createdMoves.lastIndexOf("0 Done") > createdMoves.indexOf("0 Repairing"), `the first step is tidied up and then done: ${createdMoves.join(", ")}`)
         try same([changed, undone, redone], [true, false, true])
         try same(viewOf(updated), {
@@ -1118,7 +1120,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         ])
         try same([storyTakenOut, viewOf(trimmed), trimmedCalls, trimmedBrief], [true, { stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [], repaired: false, steps: [["", "Done"]], rules: [], outOfDate: false }, paidCalls - 35, "Cancelling a booking was taken out of the design: take it out of the app."])
         try same([staffFailures.status, staffFailures.json.items.map((row) => [row.project, row.trace, row.why, row.who, row.log.some((step) => step.state !== "Done")]), failuresForOwner], [200, [[project, "build-7", "Broken", owner, true], [project, "build-6", "Broken", owner, false], [project, "build-2", "Unplanned", owner, false]], 403])
-        try same([awaiting.builds.current.stage, awaiting.builds.current.merged, stopWhileFinishing, viewOf(expired).stage, viewOf(expired).why, expiredCalls, expiredMails.filter((subject) => subject === "Your app could not be built").length, expiredMain], ["Checking", true, 409, "Failed", "Broken", paidCalls - 35, 2, "cancel\n"])
+        try same([awaiting.builds.current.stage, awaiting.builds.current.merged, stopWhileFinishing, viewOf(expired).stage, viewOf(expired).why, expiredCalls, expiredMails.filter(([subject]) => subject === "Your app could not be built").length, expiredMain], ["Checking", true, 409, "Failed", "Broken", paidCalls - 35, 2, "cancel\n"])
         try same([viewOf(unmerged).stage, viewOf(unmerged).why, unmergedCalls, unmergedMain, unmergedGoal?.phase, unmergedGoal?.tasks[0]?.repairs], ["Failed", "Broken", paidCalls - 35, "cancel\n", "Failed", 2])
         try same(halfBuiltOutcome, ["Failed", paidCalls - 35, "book in two\n", "Failed", "Merged", previewBefore])
         try same(stoppedChecking, ["Stopped", paidCalls - 35, "book in three\n", "Cancelled", previewBefore])
@@ -1159,7 +1161,7 @@ interface AccountView {
   readonly calls: number
 }
 
-it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free's calls come back on the same day next month and Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, two Checkouts asked for at once for different plans show only the one for the plan last chosen, Checkout gives 300 calls at every size and lands back on Plan and billing, a second subscription paid beside the first is cancelled and refunded, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, a smaller one waits for the end of the month and Keep my plan stops it, cancelling from Plan and billing asks Stripe to end the plan at the end of the paid month, once, and an older change Stripe delivers late neither takes the ending back nor sets a smaller plan, while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan chosen from the project resumes it and lands back in the project (${j11Cite})`, () =>
+it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free's calls come back on the same day next month and Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, two Checkouts asked for at once for different plans show only the one for the plan last chosen, Checkout gives 300 calls at every size and lands back on Plan and billing, a second subscription paid beside the first is cancelled and refunded, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries and is emailed with a link to Plan and billing, a larger plan in the portal takes effect at once, a smaller one waits for the end of the month and Keep my plan stops it, cancelling from Plan and billing asks Stripe to end the plan at the end of the paid month, once, and an older change Stripe delivers late neither takes the ending back nor sets a smaller plan, while the app keeps answering, 30 days later, after three reminders each linking to Plan and billing, the person's published app is paused and refused, and a new plan chosen from the project resumes it and lands back in the project (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j11")
@@ -1171,6 +1173,7 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const app = `${org}/${project}`
       const form = { "content-type": "application/x-www-form-urlencoded" }
       const stripeKey = { ...form, authorization: "Bearer sk_test_twin" }
+      const address = `${owner}@keepup.test`
 
       effect function account() {
         const read = try env.apiTool("billing_readAccount", `session:${owner}`, { person: owner })
@@ -1186,7 +1189,7 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
         return [turn.phase, turn.why, (try account()).calls]
       }
       effect function pay(url: string) {
-        const answered = try env.stack.http.post(url, undefined, { raw: "card=4242424242424242", headers: form })
+        const answered = try env.stack.http.post(url, undefined, { raw: `card=4242424242424242&email=${encodeURIComponent(address)}`, headers: form })
         try env.stack.cells.settle()
         try env.stack.deliverAll()
         return [answered.status, answered.headers.location ?? ""] as const
@@ -1320,6 +1323,9 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try env.stack.deliverAll()
       const graceOver = try account()
       const paused = try published()
+      const planSubjects = ["Your slop.tech payment failed", "Your slop.tech plan has ended", "Your published apps pause in 14 days", "Your published apps pause in 3 days"]
+      const inbox = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<{ readonly subject: string; readonly text: string }> }>("email", `/__twin/messages?to=${encodeURIComponent(address)}`)
+      const planMails = inbox.json.messages.map((m) => [m.subject, m.text.trimEnd().split("\n").at(-1)?.endsWith("/plan")] as const).sort()
 
       const resumedPaid = try pay(try opened("P100", `/p/${project}/design`))
       try env.stack.deliverAll()
@@ -1353,6 +1359,7 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try same([otherLapsed?.plan, otherLapsed?.appsPaused, otherLapsed?.paused], ["Free", true, []])
       try same([graceOver.account.reminded, graceOver.account.appsPaused, graceOver.account.paused], [3, true, [app]])
       try same(refusal(paused), [503, "app_paused"])
+      try same(planMails, planSubjects.map((subject) => [subject, true] as const).sort())
       try same([resumedPaid[0], resumedPaid[1].endsWith(`/p/${project}/design?checkout=done`), again.account.plan, again.calls, again.account.appsPaused, again.account.paused], [303, true, "P100", 2000, false, []])
       try same(refusal(resumed), [200, "answers"])
       try env.stack.close()
