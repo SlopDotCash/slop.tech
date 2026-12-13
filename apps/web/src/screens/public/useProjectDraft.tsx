@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from "react"
-import { type HomeDraft, loadHomeDraft, readBrowserFiles, releaseDraftFiles, reserveHomeDraftEdit, resolveHomeDraft, saveHomeDraft } from "../../attachments.ts"
+import { type HomeDraft, homeDraftUnsaved, loadHomeDraft, readBrowserFiles, releaseDraftFiles, reserveHomeDraftEdit, resolveHomeDraft, saveHomeDraft } from "../../attachments.ts"
 import { storageWarning, storeFiles } from "../../drafts.vibe"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
@@ -8,7 +8,8 @@ import type { AppRuntime } from "../../shell/watches.ts"
 export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitting: boolean) {
   const [draft, setDraft] = useState(initial)
   if (draft.person !== initial.person) setDraft(initial)
-  const [error, setError] = useState<string>()
+  const [problem, setError] = useState<string>()
+  const error = problem ?? (homeDraftUnsaved() ? "This browser could not save your draft. Keep this tab open." : undefined)
   const [dragging, setDragging] = useState(false)
   const [reading, setReading] = useState(false)
   const busy = submitting || reading
@@ -16,7 +17,8 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
   const fileInputRef = useRef<HTMLInputElement>(null)
   const update = (next: HomeDraft) => {
     setDraft(next)
-    setError(saveHomeDraft(next) ? undefined : "This browser could not save your draft. Keep this tab open.")
+    saveHomeDraft(next)
+    setError(undefined)
   }
   const updatePrompt = (prompt: string) => update({ ...draft, prompt })
   const chooseDraft = (choice: "restore" | "keep") => {

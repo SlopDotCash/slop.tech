@@ -499,21 +499,39 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const files = await readBrowserFiles([makeSampleFiles().text])
     if (!files.ok) assert.fail(files.message)
     assert.isTrue(saveHomeDraft({ person: "mara", prompt, attachments: files.attachments }))
-    const saved = window.sessionStorage.getItem("slop.home-draft.v1") ?? assert.fail("No saved draft")
-    for (const person of ["other", "mara"]) {
+    const chat = "/tidewater/harbor/chat/t1"
+    const kept = { prompt, attachments: files.attachments, threadError }
+    navigate(chat, { kept })
+    const submitted: unknown = window.history.state
+    const legacy = { person: "mara", draftFileIds: files.attachments.map((file) => file.id), threadError }
+    const legacyDraft = JSON.stringify({ person: "mara", prompt, attachments: files.attachments.map(({ content: _content, ...file }) => file) })
+    const saved = () => window.sessionStorage.getItem("slop.home-draft.v1") ?? assert.fail("No saved draft")
+    assert.isTrue(saveHomeDraft({ person: "mara", prompt, attachments: [...files.attachments] }))
+    const original = saved()
+    assert.isTrue(saveHomeDraft({ person: "mara", prompt: "Build an unrelated project", attachments: files.attachments }))
+    const edited = saved()
+    assert.isTrue(saveHomeDraft({ person: "mara", prompt, attachments: [] }))
+    const missing = saved()
+    for (const [person, state, draft, recover] of [
+      ["other", submitted, original, false],
+      ["mara", submitted, edited, false],
+      ["mara", submitted, missing, false],
+      ["mara", submitted, original, true],
+      ["mara", legacy, edited, false],
+      ["mara", legacy, legacyDraft, true],
+    ] as const) {
       clearHomeDraft()
-      window.sessionStorage.setItem("slop.home-draft.v1", saved)
+      window.sessionStorage.setItem("slop.home-draft.v1", draft)
       assert.isEmpty(restoreHomeDraft().attachments)
       const session = Promise.withResolvers<void>()
-      const returning = mountApp("/tidewater/harbor/chat/t1", { person, sessionReady: session.promise })
-      const state = { person: "mara", draftFileIds: files.attachments.map((file) => file.id), threadError }
+      const returning = mountApp(chat, { person, sessionReady: session.promise })
       window.history.replaceState(state, "")
       act(() => { window.dispatchEvent(new PopStateEvent("popstate", { state })) })
       assert.notInclude(returning.text(), "notes.txt")
       assert.notInclude(returning.text(), threadError)
       session.resolve()
       await returning.shows("Class passes checkout")
-      if (person === "mara") {
+      if (recover) {
         await returning.shows("notes.txt")
         assert.include(returning.text(), threadError)
         assert.strictEqual(composer().value, prompt)
@@ -729,7 +747,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await goal.close()
   }, timeout)
 
-  it(`Drag-and-drop on Home and Start-in-browser flow carry prompt and attachments cleanly, with graceful sessionStorage fallback (spec/chat/index.md, "Story: Attach files to a prompt or message")`, async () => {
+  it(`Drag-and-drop on Home and Start-in-browser flow carry prompt and attachments cleanly, with graceful sessionStorage fallback (spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
     const { image, markdown, html } = makeSampleFiles()
     const page = mountApp("/", { signedIn: false })
     await page.shows("What do you want to build?")
@@ -742,7 +760,33 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     })
     await page.shows("hero.png")
     await page.shows("landing.html")
+    const field = () => document.querySelector("textarea") ?? assert.fail("No prompt")
+    const brief = "Private studio plans"
+    setTextarea(field(), brief)
     await page.close()
+
+    assert.strictEqual(restoreHomeDraft().prompt, brief)
+    const session = Promise.withResolvers<void>()
+    const signingIn = mountApp("/", { sessionReady: session.promise })
+    const quota = vi.spyOn(window.sessionStorage, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("Quota exceeded", "QuotaExceededError")
+    })
+    try {
+      session.resolve()
+      await signingIn.shows("Open workspace")
+    } finally {
+      quota.mockRestore()
+    }
+    assert.strictEqual(field().value, brief)
+    assert.include(signingIn.text(), "hero.png")
+    assert.isNotNull(document.querySelector('[role="alert"]'))
+    await signingIn.close()
+    restoreHomeDraft()
+    const signedOut = mountApp("/", { signedIn: false })
+    assert.strictEqual(field().value, "")
+    assert.notInclude(signedOut.text(), "hero.png")
+    assert.notInclude(signedOut.text(), "landing.html")
+    await signedOut.close()
 
     const loaded = await readBrowserFiles([markdown])
     assert.isTrue(loaded.ok)

@@ -7,6 +7,7 @@ import {
   ALLOWED_ATTACHMENT_ACCEPT,
   clearSubmittedDraft,
   hasPreviousHomeDraft,
+  homeDraftUnsaved,
   loadHomeDraft,
   saveHomeDraft,
   restoreHomeDraft,
@@ -92,7 +93,7 @@ export function Home({ runtime, person, kept, retryIdentity }: HomeProps) {
       const verified = await attempt(runtime, resolveFiles(attachments, "saved"))
       if (!fieldRef.current) return
       setStarting(false)
-      if (verified.kind === "failed" || !saved) {
+      if (verified.kind === "failed" || !saved || homeDraftUnsaved()) {
         setAttachError(attachments.length ? storageWarning : "Allow storage in this tab to keep your prompt through sign-in.")
         return
       }
