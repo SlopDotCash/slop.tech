@@ -201,7 +201,7 @@ it(`Share a prototype with a client: an old review link opens the review it name
   }
   const page = open("/tidewater/harbor/chat#review/%2F%2Fevil.com")
   await page.lands("/r/%2F%2Fevil.com")
-  assert.isNotNull(document.querySelector('[aria-label="Review"]'))
+  await vi.waitFor(() => assert.isNotNull(document.querySelector('[aria-label="Review"]')))
 }, journey)
 
 it(`Talk to one chat per project: a project's address and an old thread link open that chat on this site, as the ids they name, and a link of dot segments stays in its project (spec/chat/index.md, "Story: Talk to one chat per project")`, async () => {

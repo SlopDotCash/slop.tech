@@ -80,6 +80,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
     const stranger = try ask(handler, "/api/v1/tools/notes_add", { as: `session:${outsider}`, body: note("intrude") })
     const malformed = try ask(handler, "/api/v1/tools/notes_add", { as: session, body: { org } })
     const rejected = try ask(handler, "/api/v1/tools/notes_add", { as: session, body: note("") })
+    const deniedRelease = try ask(handler, "/api/v1/tools/notes_release", { as: `session:${payer}`, body: note("withdraw") })
     const internal = try ask(handler, "/api/v1/tools/notes_sweep", { as: session, body: { org, project } })
 
     const reviewed = try ask(handler, "/api/v1/tools/notes_add", { as: "review:link-1", body: note("looks good") })
@@ -131,7 +132,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
     try Effect.try(() => {
       assert.deepStrictEqual(
         (manifest.body as { readonly tools: ReadonlyArray<{ readonly name: string }> }).tools.map((t) => t.name),
-        ["identity_suspend", "notes_add", "notes_jot", "notes_remark", "containers_start"],
+        ["identity_suspend", "notes_add", "notes_jot", "notes_remark", "notes_release", "containers_start"],
       )
       assert.strictEqual(anonymous.status, 401)
       assert.deepStrictEqual([added.status, added.body], [200, { kind: "done", value: { notes: ["hello"] }, before: { notes: [] }, after: { notes: ["hello"] }, seq: 1 }])
@@ -139,6 +140,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
       assert.deepStrictEqual([stranger.status, stranger.body], [403, { kind: "refused", why: { kind: "NotPermitted", needs: "Build" } }])
       assert.deepStrictEqual([malformed.status, kindOf(malformed)], [400, "NotAnInput"])
       assert.deepStrictEqual([rejected.status, rejected.body], [409, { kind: "refused", why: { kind: "Rejected", event: "add" } }])
+      assert.deepStrictEqual([deniedRelease.status, kindOf(deniedRelease)], [403, "NotPermitted"])
       assert.strictEqual(internal.status, 404)
       assert.deepStrictEqual(
         [reviewed.status, reviewerWatch.status, reviewerRemark.status, reviewerElsewhere.status, ownerRemark.status, ownRun.status, otherRun.status],

@@ -263,3 +263,22 @@ lemma ChargeNeverAddsTrial(w: Wallet, cost: int, meter: billing__prices_Meter, i
     assert after.trialDays == (if w.trialCredit == used then 0 else w.trialDays);
   }
 }
+
+lemma lawSettlementStaysWithinBothCaps_ensures(w: Wallet, due: int, providerMilli: int, by_: Role)
+  ensures (lawSettlementStaysWithinBothCaps(w, due, providerMilli, by_) == true)
+{
+  if canSettleUsage(w, due, providerMilli, by_) {
+    var after := settleUsage(w, due, providerMilli, by_);
+    assert machineBudget(w) >= 0;
+    if w.projectPaused || w.buildsPaused || funds(w) <= 0 {
+      assert after.spent == w.spent && funds(after) == funds(w);
+    } else {
+      var paid := billing__prices_atMost(billing__prices_atMost(due, machineBudget(w)), funds(w));
+      assert 0 <= paid <= due && paid <= machineBudget(w);
+      assert after == payQuotedUsage(due, providerMilli, w);
+      assert after.spent == w.spent + paid;
+      assert funds(after) == funds(w) - paid;
+    }
+    assert after.machineProviderMilli == w.machineProviderMilli + providerMilli;
+  }
+}

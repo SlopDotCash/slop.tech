@@ -92,7 +92,6 @@ pure val nameValues = Set("shop.example")
 pure val backValues = Set("/p/prj_1/app/domain")
 pure val amountValues = Set(1200)
 pure val paymentValues = Set("pi_1")
-pure val rValues = Set({ payment: "pi_1", paid: 0, reversed: 1200 }, { payment: "pi_1", paid: 1200, reversed: 400 }, { payment: "pi_2", paid: 2500, reversed: 0 })
 
 pure def left(a: Account): int = a.granted - a.used - a.held
 pure def holding(a: Account, hold: str): bool = a.holds.some(h => h.id == hold)
@@ -201,7 +200,7 @@ renewed month where the paid one ended. Free's first month begins the day
 the person signs up and keeps what was held before it began; after that,
 Free's month begins again on its own once the last one ended, and a lapsed
 plan's Free month when the subscription ended. A month begins before it
-ends. Unused trial credits expire when the monthly trial is refreshed; purchased credits do not expire. Usage consumes trial credits first. Outstanding reservations and purchased credits survive a period boundary; all provider receipts settle against their original operations.
+ends. The trial balance stays between zero and the Free allowance. Refreshing the monthly trial replaces unused trial credit. Purchased credits do not expire. Usage consumes trial credits first. Outstanding reservations and purchased credits survive a period boundary; all provider receipts settle against their original operations.
 
 ```quint
 pure def canRenewed(a: Account, eventId: str, sub: str, plan: Plan, ends: int, by: Party): bool =
@@ -215,6 +214,8 @@ pure def newPeriod(a: Account, now: int, ends: int, by: Party): Account =
   if (a.periodEnds == 0) { ...a, periodStarts: now, periodEnds: ends } else newMonth(Free, now, ends, a)
 
 pure def alwaysAMonthBeginsBeforeItEnds(a: Account): bool = a.periodStarts <= a.periodEnds
+pure def alwaysTrialWithinAllowance(a: Account): bool =
+  a.trialRemaining >= 0 and a.trialRemaining <= allowanceOf(Free)
 
 pure def stepFreesFirstMonthKeepsWhatWasHeld(before: Account, via: str, after: Account): bool =
   (via == "newPeriod" and before.periodEnds == 0) implies
@@ -520,7 +521,15 @@ kind or source. Operations keep their ledger entry after settlement.
 Entitlement holds for chat and builds have no fixed fee; each provider
 attempt independently reserves and settles. Releasing an entitlement cannot
 undo a usage debit. Actual spend beyond a quote is retained as debt, stopping
-new work, rather than silently discarded.
+new work. A settlement cannot release more than the account holds or reduce
+a recorded debit. A missing price leaves the entire reservation pending.
+Final entries never change, even if another entry has the same identifier.
+Once a minute, the platform checks pending receipts and unfinished compute
+reservations with no request identifier. A lost response or a failed lookup
+cannot by itself establish that the provider did no work. Only audited staff
+can manually associate a missing request identifier with a verified provider
+receipt. The provider supplies the cost, and a receipt can settle only its
+own operation.
 
 ```quint
 pure val operationValues = Set("op_1", "op_2")
@@ -535,19 +544,24 @@ pure def canAuthorizeUsage(a: Account, operation: str, source: str, kind: UsageK
 pure def authorizeUsage(a: Account, operation: str, source: str, kind: UsageKind, reserveUnits: int, by: Party): Account =
   { ...a, held: a.held + reserveUnits, usages: a.usages.append({ ...noUsage, id: operation, source: source, kind: kind, reserved: reserveUnits, final: false }) }
 pure def canSettleUsage(a: Account, operation: str, source: str, buyerMicro: int, request: str, final: bool, by: Party): bool =
-  by == Platform and usageAt(a, operation).id != "" and usageAt(a, operation).source == source and not(usageAt(a, operation).final) and buyerMicro >= -1 and
-  (buyerMicro == -1 or buyerMicro >= usageAt(a, operation).buyerMicro) and (usageAt(a, operation).request == "" or request == usageAt(a, operation).request)
+  val u = usageAt(a, operation)
+  by == Platform and u.id != "" and u.source == source and not(u.final) and
+  u.reserved >= 0 and u.reserved <= a.held and u.debited >= 0 and
+  (buyerMicro == -1 or (buyerMicro >= 0 and buyerMicro >= u.buyerMicro and debitOf(u.kind, buyerMicro) >= u.debited)) and
+  (u.request == "" or request == u.request)
 pure def settleUsage(a: Account, operation: str, source: str, buyerMicro: int, request: str, final: bool, by: Party): Account =
   val u = usageAt(a, operation)
   val debit = if (buyerMicro < 0) u.debited else debitOf(u.kind, buyerMicro)
   val delta = debit - u.debited
-  val remains = if (buyerMicro >= 0 and final) 0 else if (delta < u.reserved) u.reserved - delta else 0
+  val remains = if (buyerMicro < 0) u.reserved else if (final or delta >= u.reserved) 0 else u.reserved - delta
   val nextUsage = { ...u, reserved: remains, debited: debit, buyerMicro: if (buyerMicro < 0) u.buyerMicro else buyerMicro,
     request: request, pending: buyerMicro < 0, final: final and buyerMicro >= 0 }
   { ...a, held: a.held - u.reserved + remains, used: a.used + delta, trialRemaining: if (delta < a.trialRemaining) a.trialRemaining - delta else 0,
-    usages: a.usages.listMap(each => if (each.id == operation) nextUsage else each) }
+    usages: a.usages.listMap(each => if (each == u) nextUsage else each) }
+pure def awaitingReceipt(a: Account): bool =
+  a.usages.some(u => u.pending or (u.kind == Compute and not(u.final) and u.request == ""))
 pure def canRetryUsage(a: Account, now: int, by: Party): bool =
-  by == Platform and a.usages.some(u => u.pending) and now >= a.reconcileAt
+  by == Platform and awaitingReceipt(a) and now >= a.reconcileAt
 pure def retryUsage(a: Account, now: int, by: Party): Account = { ...a, reconcileAt: now + 60000 }
 pure def alwaysUsageDebitsAreNonnegative(a: Account): bool = a.usages.every(u => u.debited >= 0 and u.reserved >= 0)
 pure def stepSettledUsageNeverReopens(before: Account, after: Account): bool =
@@ -568,25 +582,33 @@ even if a refund overlaps a dispute. A won dispute restores only the
 amount no longer reversed. A reversal can arrive before the payment.
 It waits on that receipt without changing any other payment or usage.
 If previously spent credits leave a shortfall, new paid work waits.
+The platform accepts only nonnegative payment and reversal totals. A
+replacement can remove only that receipt's share of the wallet's grants.
+Only Stripe events can change this ledger.
 
 ```quint
 pure val centsValues = Set(0, 1, 2500)
 pure def receiptFor(a: Account, payment: str): Receipt =
   a.receipts.select(r => r.payment == payment).nthOr(0, { payment: payment, paid: 0, reversed: 0 })
 pure def availableGrant(r: Receipt): int = purchased(r.paid - r.reversed)
-pure def keepReceipt(a: Account, r: Receipt): Account =
-  { ...a, granted: a.granted - availableGrant(receiptFor(a, r.payment)) + availableGrant(r),
-    receipts: a.receipts.select(old => old.payment != r.payment).append(r) }
+pure def replaceable(a: Account, payment: str): bool =
+  val prior = receiptFor(a, payment)
+  prior.paid >= 0 and prior.reversed >= 0 and availableGrant(prior) <= a.granted
+pure def keepReceipt(r: Receipt, a: Account): Account =
+  val rows = if (a.receipts.some(old => old.payment == r.payment))
+    a.receipts.listMap(old => if (old.payment == r.payment) r else old)
+  else a.receipts.append(r)
+  { ...a, granted: a.granted - availableGrant(receiptFor(a, r.payment)) + availableGrant(r), receipts: rows }
 pure def canAdjustCredits(a: Account, eventId: str, payment: str, cents: int, by: Party): bool =
-  by == Stripe and fresh(a, eventId) and eventId != payment and payment != "" and cents >= 0
+  by == Stripe and fresh(a, eventId) and eventId != payment and payment != "" and cents >= 0 and replaceable(a, payment)
 pure def adjustCredits(a: Account, eventId: str, payment: str, cents: int, by: Party): Account =
-  { ...keepReceipt(a, { ...receiptFor(a, payment), reversed: cents }), taken: a.taken.union(Set(eventId)) }
+  { ...keepReceipt({ payment: payment, paid: receiptFor(a, payment).paid, reversed: cents }, a), taken: a.taken.union(Set(eventId)) }
 pure def alwaysReversalsAreBoundedByPayment(a: Account): bool =
   a.receipts.every(r => r.reversed >= 0 and r.paid >= 0 and availableGrant(r) <= purchased(r.paid))
 pure def canGrantCredits(a: Account, payment: str, cents: int, by: Party): bool =
-  by == Stripe and fresh(a, payment) and payment != "" and cents > 0 and not(a.closed)
+  by == Stripe and fresh(a, payment) and payment != "" and cents > 0 and not(a.closed) and replaceable(a, payment)
 pure def grantCredits(a: Account, payment: str, cents: int, by: Party): Account =
-  { ...keepReceipt(a, { ...receiptFor(a, payment), paid: cents }), taken: a.taken.union(Set(payment)) }
+  { ...keepReceipt({ payment: payment, paid: cents, reversed: receiptFor(a, payment).reversed }, a), taken: a.taken.union(Set(payment)) }
 ```
 
 ### Legacy balances migrate once at their remaining share of the old paid face value
@@ -664,18 +686,25 @@ cannot charge ends too; Domains is told either way. A Checkout is paid by
 card only, so a completed Checkout is a cleared payment. A charge Stripe
 makes after its order ended, such as one whose answer was lost while the
 order gave up, goes back to the buyer without Domains being told.
+A top-up received after the account closes follows the same refund path
+and grants no credits.
 
 ```quint
 pure def waitsForPayment(a: Account, order: str): bool =
   orderAt(a, order).stage == Opening or orderAt(a, order).stage == Open
 
+pure def payable(a: Account, order: str): bool =
+  waitsForPayment(a, order) and not(a.closed and orderAt(a, order).about == "credits")
+pure def creditsDue(a: Account, order: str, payment: str): bool =
+  orderAt(a, order).about == "credits" and payable(a, order) and fresh(a, payment)
 pure def canOrderPaid(a: Account, eventId: str, order: str, payment: str, by: Party): bool =
   by == Stripe and fresh(a, eventId) and payment != "" and ordered(a, order) and
-  (waitsForPayment(a, order) or orderAt(a, order).stage == Ended)
+  (waitsForPayment(a, order) or orderAt(a, order).stage == Ended) and
+  (creditsDue(a, order, payment) implies canGrantCredits(a, payment, orderAt(a, order).amount, by))
 pure def orderPaid(a: Account, eventId: str, order: str, payment: str, by: Party): Account =
-  val credited = if (orderAt(a, order).about == "credits" and waitsForPayment(a, order) and fresh(a, payment))
+  val credited = if (creditsDue(a, order, payment))
     grantCredits(a, payment, orderAt(a, order).amount, by) else a
-  { ...withOrder(order, { ...orderAt(a, order), stage: if (waitsForPayment(a, order)) Paid else Refunding, payment: payment }, credited),
+  { ...withOrder(order, { ...orderAt(a, order), stage: if (payable(a, order)) Paid else Refunding, payment: payment }, credited),
     taken: a.taken.union(Set(eventId).union(Set(payment))) }
 
 pure def canOrderEnded(a: Account, eventId: str, order: str, by: Party): bool =
