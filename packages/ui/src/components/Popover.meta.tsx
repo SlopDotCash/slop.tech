@@ -38,10 +38,33 @@ export const meta: ComponentMeta<PopoverProps> = {
       await expect(document.activeElement).toBe(trigger);
       await userEvent.click(trigger);
       const done = canvas.getByRole("button", { name: "Done" });
-      done.focus();
+      await userEvent.tab();
+      await expect(document.activeElement).toBe(done);
       await userEvent.keyboard("{Escape}");
       await expect(canvas.queryByRole("dialog")).toBeNull();
       await expect(document.activeElement).toBe(trigger);
+      const outside = document.createElement("button");
+      outside.textContent = "Continue";
+      canvasElement.append(outside);
+      try {
+        await userEvent.click(trigger);
+        await userEvent.tab();
+        await expect(document.activeElement).toBe(canvas.getByRole("button", { name: "Done" }));
+        await userEvent.tab();
+        await expect(canvas.queryByRole("dialog")).toBeNull();
+        await expect(document.activeElement).toBe(outside);
+        canvasElement.prepend(outside);
+        await userEvent.click(trigger);
+        await userEvent.tab();
+        await userEvent.tab({ shift: true });
+        await expect(document.activeElement).toBe(trigger);
+        await expect(canvas.getByRole("dialog")).toBeTruthy();
+        await userEvent.tab({ shift: true });
+        await expect(canvas.queryByRole("dialog")).toBeNull();
+        await expect(document.activeElement).toBe(outside);
+      } finally {
+        outside.remove();
+      }
     },
   },
 };

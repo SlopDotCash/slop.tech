@@ -16,8 +16,12 @@ Before signing in, a visitor can see Chat, Plan, Design, Build and Publish in
 motion, see the trial and Builder prices, and explore The Feed, slop.cash and
 Sloperator. The examples identify their source revision and separate captured
 screens, stories, requirements and check results from live services. Opening
-one never creates a project, calls a paid agent or publishes anything. The
-home header has just the brand and the sign-in or workspace action. The
+one never creates a project, calls a paid agent or publishes anything. If
+the example viewer fails to load, I can reload the same address and return
+to the same stage. Neither opening nor reloading an example needs a session
+check.
+
+The home header has just the brand and the sign-in or workspace action. The
 brief is usable immediately, even while the session check is pending or
 unavailable. A confirmed session changes Sign in to Open workspace without
 moving focus or replacing work in progress. Only the confirmed owner sees

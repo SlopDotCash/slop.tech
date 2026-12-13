@@ -16,7 +16,7 @@ function PageUnavailable() {
 }
 
 const SessionPage = lazy(() => import("./SessionPage.tsx").catch(() => ({ default: PageUnavailable })))
-const Guest = lazy(() => import("./screens/guest/Guest.tsx"))
+const Guest = lazy(() => import("./screens/guest/Guest.tsx").catch(() => ({ default: PageUnavailable })))
 
 export function App({ runtime }: { readonly runtime: AppRuntime }) {
   const [attempt, retry] = useReducer((previous: number) => previous + 1, 0)

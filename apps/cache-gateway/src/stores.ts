@@ -165,10 +165,10 @@ export function createMemoryMetadataIndex(): MetadataIndex {
     delete(namespace: string, key: string): Promise<boolean> {
       return Promise.resolve(entries.delete(entryMapKey(namespace, key)));
     },
-    listNamespace(namespace: string): Promise<readonly CacheEntryRecord[]> {
+    listNamespace(namespace, projectId) {
       const out: CacheEntryRecord[] = [];
       for (const entry of entries.values()) {
-        if (entry.namespace === namespace) out.push(entry);
+        if (entry.namespace === namespace && (projectId === undefined || entry.projectId === projectId)) out.push(entry);
       }
       return Promise.resolve(out);
     },
@@ -210,12 +210,14 @@ export function createKvMetadataIndex(kv: KvNamespaceLike): MetadataIndex {
       await kv.delete(entryKey(namespace, key));
       return true;
     },
-    async listNamespace(namespace: string): Promise<readonly CacheEntryRecord[]> {
+    async listNamespace(namespace, projectId) {
       const listed = await kv.list({ prefix: entryPrefix(namespace) });
       const out: CacheEntryRecord[] = [];
       for (const item of listed.keys) {
         const raw = await kv.get(item.name);
-        if (raw !== null) out.push(JSON.parse(raw) as CacheEntryRecord);
+        if (raw === null) continue;
+        const entry = JSON.parse(raw) as CacheEntryRecord;
+        if (projectId === undefined || entry.projectId === projectId) out.push(entry);
       }
       return out;
     },
@@ -362,9 +364,12 @@ export function createD1MetadataIndex(db: D1DatabaseLike): MetadataIndex {
       await db.prepare("DELETE FROM cache_entries WHERE namespace = ? AND key = ?").bind(namespace, key).run();
       return true;
     },
-    async listNamespace(namespace: string): Promise<readonly CacheEntryRecord[]> {
+    async listNamespace(namespace, projectId) {
       await ensureInit();
-      const res = await db.prepare("SELECT data FROM cache_entries WHERE namespace = ?").bind(namespace).all<{ data: string }>();
+      const query = projectId === undefined
+        ? db.prepare("SELECT data FROM cache_entries WHERE namespace = ?").bind(namespace)
+        : db.prepare("SELECT data FROM cache_entries WHERE namespace = ? AND json_extract(data, '$.projectId') = ?").bind(namespace, projectId);
+      const res = await query.all<{ data: string }>();
       return res.results.map((r) => JSON.parse(r.data) as CacheEntryRecord);
     },
     async listAll(): Promise<readonly CacheEntryRecord[]> {

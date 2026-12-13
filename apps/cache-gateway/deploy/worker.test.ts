@@ -40,7 +40,7 @@ const gatewayUrl = Effect.gen(function* () {
   return outputs.url;
 });
 
-test(`Never install twice: CacheGateway boots in local workerd with real R2, D1, and KV bindings, enforces org-scoped Turbo remote cache integrity, and runs sweeps cleanly (spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "A cached entry's content always matches the hash recorded when it was written")`, Effect.gen(function* () {
+test(`Never install twice: CacheGateway boots in local workerd with real R2, D1, and KV bindings, enforces org-scoped Turbo remote cache integrity, and runs sweeps cleanly (spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "A cached entry's content always matches the hash recorded when it was written"; spec/cache/index.md, "A project can measure only its own private cache")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
 
@@ -61,6 +61,12 @@ test(`Never install twice: CacheGateway boots in local workerd with real R2, D1,
   );
   const sweeperToken = yield* Effect.promise(() =>
     mintCacheToken(testAuthSecret, { kind: "sweeper" }),
+  );
+  const platformToken = yield* Effect.promise(() =>
+    mintCacheToken(testAuthSecret, { kind: "platform" }),
+  );
+  const siblingToken = yield* Effect.promise(() =>
+    mintCacheToken(testAuthSecret, { kind: "run", orgId: "org_alpha", projectId: "prj_3", trusted: false }),
   );
 
   const payload = new TextEncoder().encode("compiled-turborepo-artifact-payload");
@@ -104,24 +110,46 @@ test(`Never install twice: CacheGateway boots in local workerd with real R2, D1,
   );
   expect(crossOrg.status).toBe(403);
 
-  const usage = yield* Effect.promise(() =>
-    fetch(`${url}/v1/usage/org_alpha`, {
-      headers: { authorization: `Bearer ${alphaToken}` },
-    }).then(async (r) => ({ status: r.status, body: (await r.json()) as { readonly ok?: boolean; readonly entryCount?: number; readonly bytesUsed?: number } })),
+  const sibling = yield* Effect.promise(() =>
+    fetch(`${url}/v1/entries/sibling?kind=InstalledPackages`, {
+      method: "PUT", headers: { authorization: `Bearer ${siblingToken}` }, body: "other",
+    }),
   );
-  expect(usage.status).toBe(200);
-  expect(usage.body.ok).toBe(true);
-  expect(usage.body.entryCount).toBe(1);
-  expect(usage.body.bytesUsed).toBe(payload.byteLength);
+  expect(sibling.status).toBe(201);
 
-  const sweep = yield* Effect.promise(() =>
+  const sweepWith = (token: string) => Effect.promise(() =>
     fetch(`${url}/v1/sweep`, {
       method: "POST",
-      headers: { authorization: `Bearer ${sweeperToken}` },
+      headers: { authorization: `Bearer ${token}` },
     }).then(async (r) => ({ status: r.status, body: (await r.json()) as { readonly ok?: boolean; readonly expiredCount?: number; readonly metering?: ReadonlyArray<unknown> } })),
   );
+  const cleanup = yield* sweepWith(sweeperToken);
+  expect(cleanup.status).toBe(200);
+  expect(cleanup.body.ok).toBe(true);
+  expect(cleanup.body.expiredCount).toBe(0);
+  expect(cleanup.body).not.toHaveProperty("metering");
+  const sweep = yield* sweepWith(platformToken);
   expect(sweep.status).toBe(200);
   expect(sweep.body.ok).toBe(true);
   expect(sweep.body.expiredCount).toBe(0);
   expect(sweep.body.metering?.length).toBe(1);
+  expect(sweep.body.metering).toMatchObject([{ byProject: { prj_1: payload.byteLength, prj_3: 5 } }]);
+
+  const usageOf = (token: string) => Effect.promise(() =>
+    fetch(`${url}/v1/usage/org_alpha?projectId=prj_3`, {
+      headers: { authorization: `Bearer ${token}` },
+    }).then(async (r) => ({ status: r.status, body: await r.json() })),
+  );
+  const usage = yield* usageOf(alphaToken);
+  expect(usage.status).toBe(200);
+  expect(usage.body).toEqual({
+    ok: true, orgId: "org_alpha", projectId: "prj_1", entryCount: 1, bytesUsed: payload.byteLength,
+    byKind: { BuildOutput: { count: 1, bytes: payload.byteLength } },
+  });
+  expect((yield* usageOf(siblingToken)).body).toEqual({
+    ok: true, orgId: "org_alpha", projectId: "prj_3", entryCount: 1, bytesUsed: 5,
+    byKind: { InstalledPackages: { count: 1, bytes: 5 } },
+  });
+  expect((yield* usageOf(sweeperToken)).status).toBe(403);
+  expect((yield* usageOf(betaToken)).status).toBe(403);
 }));

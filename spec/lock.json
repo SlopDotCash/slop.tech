@@ -896,7 +896,7 @@
         "da15bd1c3b5d"
       ],
       "Story: Watch each organization's margin / Staff compare each organization's cash revenue against its provider cost, sorted lowest margin first": [
-        "332a33a4dce9",
+        "30cc31b2929a",
         "e0052bc8f7a4",
         "15585f8f37d5"
       ],
@@ -1162,6 +1162,10 @@
       "## Story: Keep my cache mine": [
         "dedee0eab09c"
       ],
+      "Story: Keep my cache mine / A project can measure only its own private cache": [
+        "4a27c7b77b86",
+        "d65d9f613f88"
+      ],
       "Story: Keep my cache mine / VibeCloud itself writes only public packages and toolchains, and the project's own runs write every kind": [
         "5bbc33ddf3c9",
         "52820c14aad8",
@@ -1289,7 +1293,7 @@
         "547474d05233"
       ],
       "## Story: Talk to one chat per project": [
-        "f620b82881d2"
+        "59c214fb341c"
       ],
       "Story: Talk to one chat per project / A thread is not started, working, waiting on me, ready for review or done": [
         "8f369178fbbe",
@@ -3018,7 +3022,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "a1902ca63539"
+        "cb350721579e"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",

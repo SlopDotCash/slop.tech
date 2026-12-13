@@ -340,20 +340,16 @@ export async function handleFetch(request: Request, env: CacheGatewayEnv, ctx?: 
     if (principal.kind !== "platform" && principal.kind !== "sweeper") {
       return jsonResponse({ ok: false, error: "forbidden", message: "Only platform or sweeper may trigger cache sweeps." }, 403);
     }
-    const swept = await runtime.engine.sweep(runtime.now());
-    await flushMetering(swept.metering, env, ctx);
-    return jsonResponse(swept);
+    const { metering, ...cleanup } = await runtime.engine.sweep(runtime.now());
+    await flushMetering(metering, env, ctx);
+    return jsonResponse(principal.kind === "platform" ? { ...cleanup, metering } : cleanup);
   }
   const usageMatch = /^\/v1\/usage\/([^/]+)$/.exec(url.pathname);
   if (usageMatch !== null && request.method === "GET") {
     const orgId = safeDecodeUriComponent(usageMatch[1] ?? "");
     if (orgId === null) return invalidUriResponse();
-    if (principal === null) return jsonResponse({ ok: false, error: "unauthorized", message: "Bearer token required." }, 401);
-    if ((principal.kind === "run" || principal.kind === "org") && principal.orgId !== orgId) {
-      return jsonResponse({ ok: false, error: "cross_org_forbidden", message: "Cannot read another organization's cache usage." }, 403);
-    }
-    const summary = await runtime.engine.usageOf(orgId, runtime.now());
-    return jsonResponse({ ok: true, ...summary });
+    const summary = await runtime.engine.usageOf({ orgId, principal });
+    return summary.ok ? jsonResponse(summary, 200, { "cache-control": "private, no-store" }) : errorResponse(summary);
   }
   if (url.pathname.startsWith("/v1/entries/")) {
     const key = safeDecodeUriComponent(url.pathname.slice("/v1/entries/".length));
