@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { nativeGitHub } from "../src/native-github.platform.ts"
 import { afterAll as after, beforeAll as before, it } from "@effect/vitest"
-import { spawn, execFileSync } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import { memoryD1 } from "./d1.ts"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -52,28 +52,26 @@ async function handle(request: Request): Promise<Response> {
       git("--git-dir=" + internal, "update-ref", "refs/heads/main", raceInternal)
       raceInternal = ""
     }
-    return new Promise((resolve, reject) => {
-      const backend = spawn("git", ["http-backend"], { env: { ...process.env, GIT_PROJECT_ROOT: directory, GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname.slice(4), QUERY_STRING: url.search.slice(1), REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers.get("content-type") ?? "", CONTENT_LENGTH: String(body.length), REMOTE_USER: "test" } })
-      const chunks: Buffer[] = []
-      backend.on("error", reject)
-      backend.stdout.on("data", (chunk: Uint8Array) => chunks.push(Buffer.from(chunk)))
-      backend.stderr.resume()
-      backend.on("close", code => {
-        if (code) { reject(new Error("git http-backend failed")); return }
-        const data = Buffer.concat(chunks)
-        const split = data.indexOf("\r\n\r\n")
-        const headers = new Headers()
-        let status = 200
-        for (const header of data.subarray(0, split).toString().split("\r\n")) {
-          const at = header.indexOf(":")
-          if (at < 0) continue
-          if (header.slice(0, at).toLowerCase() === "status") status = parseInt(header.slice(at + 1).trim(), 10)
-          else headers.set(header.slice(0, at), header.slice(at + 1).trim())
-        }
-        resolve(new Response(data.subarray(split + 4), { status, headers }))
-      })
-      backend.stdin.end(body)
+    const data = execFileSync("git", ["http-backend"], {
+      env: {
+        ...process.env, GIT_PROJECT_ROOT: directory, GIT_HTTP_EXPORT_ALL: "1",
+        PATH_INFO: url.pathname.slice(4), QUERY_STRING: url.search.slice(1), REQUEST_METHOD: request.method,
+        CONTENT_TYPE: request.headers.get("content-type") ?? "", CONTENT_LENGTH: String(body.length), REMOTE_USER: "test",
+      },
+      input: body.length ? body : undefined,
+      stdio: [body.length ? "pipe" : "ignore", "pipe", "pipe"],
     })
+    const split = data.indexOf("\r\n\r\n")
+    assert.ok(split >= 0, "Git HTTP returned no headers")
+    const headers = new Headers()
+    let status = 200
+    for (const header of data.subarray(0, split).toString().split("\r\n")) {
+      const at = header.indexOf(":")
+      if (at < 0) continue
+      if (header.slice(0, at).toLowerCase() === "status") status = parseInt(header.slice(at + 1).trim(), 10)
+      else headers.set(header.slice(0, at), header.slice(at + 1).trim())
+    }
+    return new Response(data.subarray(split + 4), { status, headers })
   }
   const payload = body.length ? JSON.parse(body.toString()) as Record<string, unknown> : {}
   if (url.pathname === "/login/oauth/access_token") { return reply(200, { access_token: "user-access" }) }
