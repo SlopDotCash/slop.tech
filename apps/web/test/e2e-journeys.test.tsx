@@ -40,6 +40,7 @@ interface LoopbackOptions {
   readonly checkoutOrg?: string
   readonly agentProject?: string
   readonly projectListReady?: Promise<void>
+  readonly organizationReady?: Promise<void>
   readonly firstOrg?: string
   readonly needsPasskey?: boolean
   readonly publishRelease?: boolean
@@ -491,6 +492,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
       if (path === "/auth/organization/create") {
         const { name, slug } = await readJsonBody(req)
+        if (options.organizationReady) await options.organizationReady
         if (options.failCreateOrg !== undefined) {
           return writeJson(req, res, 400, { message: options.failCreateOrg })
         }
@@ -1759,6 +1761,37 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const autoProjectId = String(autoStart.srv.toolCalls.find((c) => c.tool === "projects_create")?.input.project)
   await autoStart.lands(`/${orgWithDraft}/${autoProjectId}/chat`)
   await autoStart.close()
+
+  const originalPrompt = "Build a reading list"
+  for (const currentPrompt of [originalPrompt, "Build a travel diary"]) {
+    const organizationReady = Promise.withResolvers<void>()
+    const delayedOrg = ids.make("OrgId")
+    saveHomeDraft({ prompt: originalPrompt, tier: "High", attachments: [] })
+    const delayed = await mountLoopback("/start", { firstOrg: delayedOrg, organizationReady: organizationReady.promise })
+    cleanups.push(() => organizationReady.resolve())
+    await delayed.shows("Name your organization")
+    await delayed.shows(originalPrompt)
+    setInput(document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input"), "Library Studio")
+    await clickButton("Continue")
+    await delayed.lands("/start?step=project")
+    act(() => navigate("/"))
+    await delayed.shows("Open workspace")
+    const edit = document.querySelector<HTMLTextAreaElement>("#app-brief") ?? assert.fail("no home prompt")
+    assert.strictEqual(edit.value, originalPrompt)
+    if (currentPrompt !== originalPrompt) setInput(edit, currentPrompt)
+    act(() => navigate("/start?step=project"))
+    await delayed.shows("Name your organization")
+    organizationReady.resolve()
+    await delayed.shows("Start your first project")
+    assert.strictEqual(document.querySelector<HTMLTextAreaElement>("textarea")?.value, currentPrompt)
+    assert.deepStrictEqual(delayed.srv.toolCalls, [])
+    await clickButton("Start project")
+    await vi.waitFor(() => assert.isTrue(delayed.srv.toolCalls.some((call) => call.tool === "chat_startThread")))
+    const created = delayed.srv.toolCalls.filter((call) => call.tool === "projects_create")
+    assert.deepStrictEqual(created.map((call) => call.input.prompt), [currentPrompt])
+    await delayed.lands(`/${delayedOrg}/${String(created[0]?.input.project)}/chat`)
+    await delayed.close()
+  }
 
   const orgDraftFail = "org_00000000000000000000000005"
   saveHomeDraft({ prompt: "Build a todo app that fails first", attachments: [] })

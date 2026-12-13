@@ -55,7 +55,7 @@ const keptOf = (state: unknown): Kept => {
     const stored = loadHomeDraft()
     if (record.draftRevision !== stored.revision || person !== stored.person) return {}
     if (ids.length !== stored.attachments.length || !stored.attachments.every((file, i) => file.id === ids[i])) return {}
-    return { ...stored, ...(Schema.is(SurplusTier)(record.tier) ? { tier: record.tier } : {}), threadError }
+    return { ...stored, threadError }
   }
   return {
     person,
@@ -95,9 +95,9 @@ export function settle(facts: AliasFacts) {
 function historyState(kept: Kept) {
   if (kept.sentTurn?.attachments.length) return {}
   if (!kept.attachments?.length) return kept
-  const draft = submittedDraft({ person: kept.person, prompt: kept.prompt ?? "", attachments: kept.attachments })
+  const draft = submittedDraft({ person: kept.person, prompt: kept.prompt ?? "", tier: kept.tier ?? "Normal", attachments: kept.attachments })
   if (!draft) return {}
-  return { draftFileIds: draft.attachments.map((file) => file.id), draftRevision: draft.revision, threadError: kept.threadError, tier: kept.tier, person: kept.person }
+  return { draftFileIds: draft.attachments.map((file) => file.id), draftRevision: draft.revision, threadError: kept.threadError, person: kept.person }
 }
 
 export function navigate(to: string, options: { readonly replace?: boolean; readonly kept?: Kept } = {}) {
@@ -124,6 +124,11 @@ function subscribe(listener: () => void) {
 }
 
 const snapshot = () => (here ??= read())
+
+export function trackVisit() {
+  const entry = snapshot()
+  return () => entry === snapshot()
+}
 
 export function useHere(): Here {
   const current = useSyncExternalStore(subscribe, snapshot)

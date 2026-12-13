@@ -135,14 +135,16 @@
   VC.on("demo-view-as", () => {
     const s = VC.state;
     const m = nextView(s);
-    Object.assign(s.me, { name: m.name, email: m.email });
+    if (!m || !s.me.signedIn) return;
+    VC.clearViewer();
+    Object.assign(s.me, { name: m.name, email: m.email, staff: m.staff === true });
+    if (VC.route().name === "admin" && !VC.may("admin")) VC.go("projects");
     VC.toast(`Viewing as ${m.name}, ${m.role}`);
   });
   VC.on("demo-invite", () => {
     const s = VC.state;
     const m = s.team.find((x) => x.pending && x.invite);
-    s.me.signedIn = false;
-    VC.go(`signin?invite=${m ? m.invite : "i1"}`);
+    VC.signOut(`signin?invite=${m ? m.invite : "i1"}`);
   });
   VC.on("demo-expire", () => {
     const s = VC.state;

@@ -201,11 +201,10 @@
     VC.toast(`Removed ${gone.name}`);
   });
 
-  const signedOut = (s) => { s.me.signedIn = false; s.ui.signinMode = "in"; VC.go("signin?mode=in"); };
   VC.on("sign-out", (el) => {
     const s = VC.state;
     const x = s.prefs.sessions.find((y) => y.id === el.dataset.id);
-    if (x.here) { VC.toast("Signed out"); signedOut(s); return; }
+    if (x.here) { VC.toast("Signed out"); VC.signOut(); return; }
     s.prefs.sessions = s.prefs.sessions.filter((y) => y !== x);
     VC.toast(`Signed out ${x.app} on ${x.device}`);
   });
@@ -259,6 +258,6 @@
     });
     s.ui.dialog = null;
     VC.toast("Account deleted");
-    signedOut(s);
+    VC.signOut();
   });
 })();

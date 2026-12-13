@@ -167,8 +167,11 @@ provider cost, pre-rounding credit value and actual debit. Later price
 changes leave those measurements intact. Before sending a paid generation,
 record its operation key. Persist the provider identifiers, model and token
 counts before looking up a missing charge. A minute sweep retries price lookup
-and wallet delivery independently of Boat until acknowledgement. An ambiguous
-response never triggers a second generation. Without a provider identifier,
+and wallet delivery independently of Boat until acknowledgement. Once the
+wallet confirms a charge, a temporary failure to clear its retry marker cannot
+hide the completed reply. The sweep can replay that receipt and clear the
+marker without a second debit. An ambiguous response never triggers a second
+generation. Without a provider identifier,
 retain the attempt for investigation and do not guess a charge.
 
 ```quint

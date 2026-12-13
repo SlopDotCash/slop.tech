@@ -24,8 +24,9 @@ or by an earlier goal.
 Before sending, I can choose Normal (GPT-6.2 Sol, the default) or High
 (GPT-6.3 Astra) for either Plan or Build. The picker shows live Surplus
 input and output estimates in credits per million tokens. It refreshes
-when opened. The browser reads the public market without credentials or
-tracing headers. An accepted request keeps its model for retries and automatic
+when opened. Escape closes the picker from its button or either option
+and returns focus to the button. The browser reads the public market
+without credentials or tracing headers. An accepted request keeps its model for retries and automatic
 repairs. A new message can change it. Slop never switches models to fill
 an order. Slop requests at least 80% off the direct reference rate when
 available. Otherwise it requires the best healthy, available offer's
@@ -532,6 +533,11 @@ again only when its agent stopped twice. Answering puts an agent on the
 thread when none is left running, so the person answers only once the
 project is no longer paused and the thread has a starter, and
 tries again only when the project has a free place.
+
+When a completed reply uses the last credit or reaches a cap, the builder
+can still read that reply. Delivery rechecks the project, organization,
+builder access and current turn. It cannot start another generation,
+write to the repository or launch a build until spending is allowed again.
 
 ```quint
 pure def canAsk(t: Thread, what: Need, by: Actor): bool =

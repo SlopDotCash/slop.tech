@@ -10,7 +10,7 @@ const WIDTHS = [[1360, 850], [400, 800]];
 const only = process.argv.slice(2).map(Number).filter(Boolean);
 const shots = process.env.JOURNEY_SHOTS;
 
-const walker = (page) => {
+const walker = (page, errors) => {
   let step = "";
   const at = (name) => { step = name; };
   const text = async () => (await page.locator("#app").innerText()) + (await page.locator("#toasts").innerText());
@@ -87,7 +87,23 @@ const walker = (page) => {
     await press(name, page.locator(".rail"));
   };
   const passkey = async () => { await tap('.dialog [data-act="passkey"]'); };
-  return { at, see, toast, press, tap, reach, nav, route, fill, wait, open, dialog, visible, has, expect, demo, thread, project, avatar, passkey, page, step: () => step };
+  const offlinePicker = async () => {
+    await page.route("https://api.surplusintelligence.ai/api/markets/**", (route) => {
+      errors.push("offline picker requested a live Surplus price");
+      return route.abort();
+    });
+    const names = { Normal: "Normal, GPT-6.2 Sol", High: "High, GPT-6.3 Astra" };
+    const picker = page.locator('slop-studio[view="model"]');
+    return async (from, to) => {
+      await picker.getByRole("button", { name: "Model quality, " + names[from], exact: true }).filter({ visible: true }).click({ timeout: 4000 });
+      const option = page.getByRole("button", { name: names[to], exact: true });
+      await option.waitFor({ state: "visible", timeout: 4000 });
+      await page.evaluate(() => VC.render());
+      await option.click({ timeout: 4000 });
+      await settle();
+    };
+  };
+  return { at, see, toast, press, tap, reach, nav, route, fill, wait, open, dialog, visible, has, expect, demo, thread, project, avatar, passkey, offlinePicker, page, step: () => step };
 };
 
 const JOURNEYS = [
@@ -102,7 +118,8 @@ const JOURNEYS = [
     at("import a repository from GitHub"); await reach('.rail [data-act="new-project"]'); await press("Import from GitHub", dialog()); await press("Connect GitHub", dialog()); await see("Waiting for GitHub"); await demo("github-app"); await toast("GitHub connected on tidewater"); await tap('.dialog [data-act="np-import"][data-repo="slip-waitlist"]'); await route("chat"); await see("Slip waitlist", "Imported github.com/tidewater/slip-waitlist, 142 files", "Checking");
     at("its checks run as on any push"); await expect('.chat-msgs [data-tick^="run-secs-"]', "the import's checks are not running");
   }],
-  ["First app in the browser", "projects", async ({ at, press, toast, see, route, fill, tap, wait, visible, has, expect, demo, avatar, nav, project, thread, open, page, dialog, passkey }) => {
+  ["First app in the browser", "projects", async ({ at, press, toast, see, route, fill, tap, wait, visible, has, expect, demo, avatar, nav, project, thread, open, page, dialog, passkey, offlinePicker }) => {
+    const chooseModel = await offlinePicker();
     at("signed-in home opens the workspace and offers agent links"); await open("home"); await see("Open in your agent", "Claude Desktop", "Antigravity Desktop", "Grok Build", "ChatGPT Desktop");
     if (await has('.public-nav [data-go="connect"]')) throw new Error("header still shows agent link");
     if (await has('.public-nav [data-go="pricing"]')) throw new Error("header still shows Pricing link");
@@ -133,6 +150,9 @@ const JOURNEYS = [
     });
     if (!signedOutHeaderOk) throw new Error("signed-out header does not show a single Sign in button");
     await see("Open in your agent", "Add files"); await fill("#home-prompt", "A kayak rental with deposits and a waiver");
+    at("choose High before signing in");
+    await chooseModel("Normal", "High");
+    if (await page.evaluate(() => VC.state.ui.promptTier) !== "High") throw new Error("home prompt lost its model");
     at("reject an unsupported file without losing the home draft");
     const homeAcceptOk = await page.evaluate(() => {
       const input = document.querySelector("#home-prompt-files");
@@ -171,6 +191,7 @@ const JOURNEYS = [
     if (await has('.composer-attachments .att-chip:has-text("copy.txt")')) throw new Error("removed attachment chip stayed in home composer");
     await press("Start"); await route("signin?mode=join"); await see("Start free", "A kayak rental with deposits and a waiver", "mockup.png", "landing.html", "waiver.pdf", "notes.md", "5 trial credits", "No card");
     at("sign up by email"); await fill("#signin-email", "sam@kayaks.example"); await press("Email me a link"); await see("Check your email", "sam@kayaks.example"); if (await has('#app [data-act="signin-join"]')) throw new Error("the page opens the link itself"); await demo("email-link"); await toast("sam@kayaks.example confirmed. Trial started"); await route("start"); await see("Connect your agent", "A kayak rental with deposits and a waiver", "mockup.png", "waiver.pdf");
+    if (await page.evaluate(() => VC.state.ui.newProject.tier) !== "High") throw new Error("sign-in lost the selected model");
     at("Claude is preselected"); await expect('[data-act="connect-vendor"][data-key="start"][data-id="claude"][aria-checked="true"]', "Claude is not preselected");
     if (await has('button.way[data-id="metered"]')) throw new Error("the trial offers pay as you go");
     at("run it on your computer"); await tap('button.way[data-key="start"][data-id="local"]'); await see("Waiting for your computer");
@@ -182,11 +203,16 @@ const JOURNEYS = [
       return ["mockup.png", "landing.html", "waiver.pdf", "notes.md"].every((n) => names.includes(n));
     });
     if (!carriedOk) throw new Error("home attachments were not carried onto the first chat message");
+    if (await page.evaluate(() => VC.state.messages.root.find((m) => m.from === "me")?.tier) !== "High") throw new Error("first project request did not use High");
     at("approve a revised plan before the build starts"); await press("Review plan"); await route("prd");
     await tap("#prd-overview .prd-text"); await fill("#prd-body", "Kayak rental with refundable deposits and a waiver.");
     if (await has('[data-act="approve-plan"]')) throw new Error("can approve an unsaved draft");
-    await press("Save"); await press("Approve plan & build"); await route("design"); await see("Kayak rental with refundable deposits and a waiver.");
+    await press("Save");
+    await chooseModel("High", "Normal");
+    await chooseModel("Normal", "High");
+    await press("Approve plan & build"); await route("design"); await see("Kayak rental with refundable deposits and a waiver.");
     await press("Build status"); await route("build"); await nav("chat"); await see("2 pieces of work, all started", "0 of 2 done");
+    if (!await page.evaluate(() => VC.state.goal?.tier === "High" && VC.state.threads.length === 2 && VC.state.threads.every((t) => t.tier === "High"))) throw new Error("the approved plan started work on a different model");
     at("the plan becomes threads with previews"); await wait(12); await see("Checking"); await wait(50); await see("Ready for review");
     at("each ready thread has its preview"); await thread("t11"); await expect('.chat-foot .strip a[target="_blank"]', "the ready thread has no Open preview"); await see("Open preview");
     at("merge all ready"); await thread("root"); await press("Merge all ready (2)"); await toast("Merged 2"); await see("2 of 2 done", "All 2 done. Checking");
@@ -207,6 +233,7 @@ const JOURNEYS = [
     at("attach files in chat composer, reject unsupported, and render on sent message");
     if (await has('.chat-grid.show-list [data-act="open-thread"][data-id="root"]')) await thread("root");
     await press("Plan", page.locator("form.composer"));
+    await chooseModel("High", "Normal");
     await fill("#chat-input", "Use the updated pricing copy and diagram");
     await page.locator("#chat-input-files").setInputFiles({ name: "installer.exe", mimeType: "application/x-msdownload", buffer: Buffer.from("MZ") });
     await see("installer.exe is not a supported file type");
@@ -216,6 +243,15 @@ const JOURNEYS = [
       { name: "flow.svg", mimeType: "image/svg+xml", buffer: Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>") },
     ]);
     await see("pricing.txt", "flow.svg");
+    at("keep the model, text and files during a connection outage");
+    await demo("offline");
+    await press("Send");
+    await toast("Reconnect to check generation access.");
+    if (!await page.evaluate(() => {
+      const { draft } = VC.chatDraft(VC.state);
+      return draft.tier === "Normal" && draft.attachments.length === 2 && draft.text === "Use the updated pricing copy and diagram";
+    })) throw new Error("the offline send consumed the draft");
+    await demo("offline");
     await press("Send");
     const chatSentOk = await page.evaluate(() => {
       const msgs = [...document.querySelectorAll(".chat-msgs .msg.me")];
@@ -224,6 +260,8 @@ const JOURNEYS = [
       return names.includes("pricing.txt") && names.includes("flow.svg") && !document.querySelector(".composer-attachments");
     });
     if (!chatSentOk) throw new Error("chat attachments did not render on sent turn or clear from composer");
+    const planTiers = await page.evaluate(() => VC.state.messages.root.filter((m) => m.from === "me").map((m) => m.tier));
+    if (planTiers[0] !== "High" || planTiers.at(-1) !== "Normal") throw new Error("changing the model changed an accepted request or missed the next one");
     await see("Surplus generation uses your trial credits.");
     at("the trial is on the meter"); await nav("usage"); await see("Trial credit", "Add a card");
     if (await visible('[data-go="admin"]').count()) throw new Error("a new person sees the Staff console");
@@ -269,7 +307,8 @@ const JOURNEYS = [
     await press("Simulate payment of $25.00");
     if (!await page.evaluate(() => VC.canGenerate(VC.state) && VC.wallet(VC.state).included === 3750 && VC.bill(VC.state).plan === 2500)) throw new Error("the original invoice was not restored exactly once");
   }],
-  ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect, page, open, route, has, wait }) => {
+  ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect, page, open, route, has, wait, offlinePicker }) => {
+    const chooseModel = await offlinePicker();
     at("pair a computer for one thread"); await thread("t1"); await tap('[data-act="menu"][data-id="thread-t1"]'); await tap('[data-act="thread-computer"]');
     await press("Refresh", dialog()); await fill("#thread-pair-code", "ae721-db894");
     at("keep the pairing code during a background update"); await page.evaluate(() => VC.render());
@@ -287,28 +326,42 @@ const JOURNEYS = [
     const report = "Move the totals here";
     const files = ".composer-attachments .att-chip";
     await fill("#chat-input", berth);
+    await chooseModel("Normal", "High");
     await page.locator("#chat-input-files").setInputFiles({ name: "berths.txt", mimeType: "text/plain", buffer: Buffer.from("16m") });
     await expect(files);
     at("mark a spot in the daily report preview");
-    const markReport = async () => {
+    const markReport = async (refresh = false) => {
       await open("build/t4");
       await page.getByRole("tab", { name: "Preview" }).click();
       await page.evaluate(() => VC.render());
       await press("Mark a spot");
       await page.evaluate(() => VC.render());
-      await tap('[aria-label="Place a mark on the preview"]', [0.25, 0.4]);
+      const target = '[aria-label="Place a mark on the preview"]';
+      if (refresh) {
+        const picker = page.locator(target);
+        await picker.scrollIntoViewIfNeeded();
+        const bounds = await picker.boundingBox();
+        if (!bounds) throw new Error("missing preview picker");
+        await page.mouse.move(bounds.x + bounds.width / 4, bounds.y + bounds.height * 0.4);
+        await page.mouse.down();
+        await page.evaluate(() => VC.render());
+        await page.mouse.up();
+        await page.locator('[data-act="remove-mark"]').waitFor();
+      } else await tap(target, [0.25, 0.4]);
       await route("chat/t4");
       await expect('[data-act="remove-mark"]');
     };
     await markReport();
     if (await page.locator("#chat-input").inputValue() || await has(files)) throw new Error("berth draft carried into the report");
     await fill("#chat-input", report);
+    await chooseModel("Normal", "High");
     await press("Remove mark");
     if ((await page.locator("#chat-input").inputValue()) !== report) throw new Error("removing the mark lost the report draft");
-    await markReport();
+    await markReport(true);
     at("return to the unsent berth draft");
     await thread("t1");
     if ((await page.locator("#chat-input").inputValue()) !== berth || await has('[data-act="remove-mark"]')) throw new Error("the berth draft was lost or gained a mark");
+    await chooseModel("High", "Normal");
     await expect('.composer-attachments [title="berths.txt"]');
     await demo("phone");
     await expect('.dialog .composer-attachments [title="berths.txt"]');
@@ -316,14 +369,17 @@ const JOURNEYS = [
     at("send only the marked report change from the phone after a build slot opens");
     await wait(90);
     await thread("t4");
+    if (await page.evaluate(() => VC.chatDraft(VC.state).draft.tier) !== "High") throw new Error("editing the berth changed the report model");
     await demo("phone");
     if ((await page.locator("#phone-input").inputValue()) !== report || await has(".dialog " + files)) throw new Error("wrong draft in Phone");
     await press("Send", dialog());
     const sent = page.locator(".chat-msgs .msg.me").filter({ hasText: report });
     if ((await sent.count()) !== 1) throw new Error(`report wasn't sent once: ${await page.locator("#toasts").innerText()}`);
+    if (await page.evaluate(() => VC.state.messages.t4.findLast((m) => m.from === "me")?.tier) !== "High") throw new Error("phone submission lost the report model");
     if (!/25%.*40%/s.test(await sent.innerText()) || await sent.locator(".msg-attachments").count() || await has('[data-act="remove-mark"]')) throw new Error("sent message did not carry just the marked point and direction");
     at("the client review cannot expose a builder's phone draft");
     await thread("t1");
+    if (await page.evaluate(() => VC.chatDraft(VC.state).draft.tier) !== "Normal") throw new Error("report submission changed the berth model");
     await open("review");
     await demo("phone");
     if (await has("#phone-input") || await has(".dialog " + files)) throw new Error("private draft visible in client review");
@@ -393,7 +449,7 @@ const JOURNEYS = [
     at("answer in Telegram"); await demo("phone"); await see("Telegram"); await press("Full refund up to 48 hours", dialog()); await toast("Sent to Deposit and refund rules");
     if (await dialog().getByText("Prorate by days of notice").count()) throw new Error("the question still waits");
   }],
-  ["The bill", "projects", async ({ at, press, toast, see, tap, fill, route, dialog, demo, passkey, project, thread, expect, nav, has, page, reach }) => {
+  ["The bill", "projects", async ({ at, press, toast, see, tap, fill, route, dialog, demo, passkey, project, thread, expect, nav, has, page, reach, open, offlinePicker }) => {
     at("the meter opens Billing"); await tap('.rail-meter, .topbar-meter'); await route("usage"); await see("Billing", "Base credits", "Markup", "Credits used", "Machines", "37.50 credits", "GitHub Actions costs 0 credits to Slop");
     if (await page.locator("#usage-auto").isChecked()) throw new Error("automatic payment must be opt-in");
     await press("Other amount");
@@ -401,6 +457,12 @@ const JOURNEYS = [
     await see("37.50 credits added after payment", "50% bonus");
     await press("Cancel", dialog());
     at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("10.00 credits");
+    at("the spending cap also locks the Projects model picker");
+    const chooseModel = await offlinePicker();
+    await open("projects");
+    const prompt = page.locator("#projects-prompt");
+    const picker = page.locator(".projects-start").getByRole("button", { name: /^Model quality,/ });
+    if (!await prompt.isDisabled() || !await picker.evaluate((button) => button.matches(":disabled"))) throw new Error("the paused project form still accepts input");
     at("a thread pauses at the cap"); await project("harbor"); await thread("t1"); await see("Paused at the cap");
     at("raise it with a passkey");
     const raise = page.getByRole("button", { name: /^Raise to [\d,.]+ credits$/ }).filter({ visible: true }).first();
@@ -414,6 +476,10 @@ const JOURNEYS = [
     if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 3750 && VC.state.billing.ledger[0].cashCents === 2500)) throw new Error("top-up did not grant the 50% credit bonus");
     if (await has(".banner")) throw new Error("the banner stayed");
     at("builds resume at once"); if (await page.evaluate(() => VC.state.threads.some((t) => t.capPaused) || [...document.querySelectorAll("#app button")].some((b) => { const m = b.innerText.match(/^Raise to (\d+)/); return m && Number(m[1]) * 100 <= VC.state.billing.capCents; }))) throw new Error("a thread is still paused, or a raise is not above the cap");
+    at("choose a model again when the project form resumes");
+    await open("projects");
+    await chooseModel("Normal", "High");
+    if (!await prompt.isEnabled() || await page.evaluate(() => VC.state.ui.newProject.tier) !== "High") throw new Error("the funded project form did not accept a model change");
     at("a midterm builder cannot generate before payment");
     const ana = async (from, to) => {
       await nav("team");
@@ -531,7 +597,7 @@ const JOURNEYS = [
     if (!(await has("#toasts .toast-undo"))) throw new Error("the rollback has no Undo");
     at("set a secret in Project settings"); await page.evaluate(() => { location.hash = "settings/secrets"; }); await tap('[data-act="settings-secret-add"]'); await fill("#settings-secret-name", "STRIPE_SECRET_KEY"); await fill('input[data-model="ui.secret.value"]', "sk_test_rotated"); await page.locator('form[data-submit="settings-secret-save"]').evaluate((f) => f.requestSubmit()); if (await dialog().count()) await passkey(); await toast("STRIPE_SECRET_KEY");
   }],
-  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav, reach }) => {
+  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav, reach, demo, open, has }) => {
     at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev", "Not suspended", "Status unavailable");
     at("kite.dev loses money"); await expect('tr:has-text("kite.dev") .tone-fail, .admin-cards > div:has-text("kite.dev") .tone-fail', "kite.dev does not show a loss");
     at("open read-only"); await press("Open kite.dev read-only"); await see("Support view · read-only for kite.dev", "Recent activity", "Workspace plan", "Trial", "Plan charges", "Usage paid from wallet", "$0.00"); await press("Close support view");
@@ -544,6 +610,25 @@ const JOURNEYS = [
     at("check the other organization’s record"); await press("Open kite.dev read-only"); await see("Slop staff suspended the organization", "Slop staff reinstated the organization"); await press("Close support view");
     at("suspend my organization"); await tap('[data-name="suspend-org"][data-arg="tidewater"]'); await passkey(); await toast("Suspended Tidewater Studio");
     at("reinstate my organization"); await tap('[data-act="restore-org"][data-slug="tidewater"]'); await toast("Reinstated Tidewater Studio");
+    at("switch people before confirming a staff action");
+    await tap('[data-name="suspend-org"][data-arg="tidewater"]');
+    await expect('.dialog [data-act="passkey"]');
+    const visits = () => page.evaluate(() => VC.state.audit.filter((entry) => entry.channel === "staff").length);
+    const before = await visits();
+    for (const person of ["Priya Raman", "Ana Souza"]) {
+      await demo("view-as");
+      await toast("Viewing as " + person);
+      await route("projects");
+      if (await dialog().count() || await page.evaluate(() => VC.state.org.suspended)) throw new Error("the previous person's staff action survived the switch");
+      await tap(await has('.avatar-menu [data-act="menu"]') ? '.avatar-menu [data-act="menu"]' : '[data-act="toggle-rail"]');
+      if (await has('[data-go="admin"]')) throw new Error(person + " inherited staff access");
+      await page.keyboard.press("Escape");
+      await open("admin/org/tidewater");
+      await route("projects");
+      if (await visits() !== before) throw new Error("a rejected staff link recorded a support visit");
+    }
+    await demo("view-as");
+    await toast("Viewing as Mara Okafor");
     at("see both staff actions in the organization record"); await nav("team"); await press("Activity"); await see("Slop staff suspended the organization", "Slop staff reinstated the organization");
     if (await page.locator(".team-entry").filter({ hasText: /Slop staff (suspended|reinstated) the organization/ }).count() !== 2) throw new Error("staff actions from another organization appeared here");
     at("a fourth builder changes the directory and support count without a new plan charge");
@@ -569,6 +654,10 @@ const JOURNEYS = [
     await northlight();
     at("issue a deal key"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await see("Deal keys unavailable"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
     at("check cleanup availability"); await tap('[data-go="admin/cleanup"]'); await see("Provider inventory unavailable", "Preview planned cleanup");
+    at("a signed-out staff link requires sign-in");
+    await avatar("Sign out");
+    await open("admin/org/kite-dev");
+    await route("signin?mode=in");
   }],
   ["Explore projects without signing in", null, async ({ page, at }) => {
     const mime = { jpg: "image/jpeg", svg: "image/svg+xml", webp: "image/webp", woff2: "font/woff2", mp4: "video/mp4", pack: "application/octet-stream", html: "text/html" };
@@ -746,7 +835,7 @@ for (const [i, [name, start, walk]] of JOURNEYS.entries()) {
       await page.clock.install({ time: new Date("2026-12-02T09:00:00") });
       await page.goto(`${page0}#${start}`);
     }
-    const w = walker(page);
+    const w = walker(page, errors);
     try {
       await walk(w);
       if (errors.length) throw new Error(errors[0]);

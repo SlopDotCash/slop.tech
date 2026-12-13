@@ -552,7 +552,8 @@ function buildConversationPrompt(input: CoordinateJobInput): string {
 
 export type ProjectReadiness = "ready" | "provisioning" | "paused" | "inactive" | "removed" | "unavailable" | "subscription" | "seat" | "membership" | "mirrored"
 type ThreadCell = Extract<CellRef, { kind: "thread" }>
-export type ProjectAdmission = (cell: Pick<ThreadCell, "org" | "project"> & { readonly queuedAt?: number }, operation: "generation" | "infrastructure", person?: string, owner?: BuildOwner, localMerge?: "merge") => ProjectReadiness!!
+type ProjectOperation = "generation" | "infrastructure" | "deliverReply"
+export type ProjectAdmission = (cell: Pick<ThreadCell, "org" | "project"> & { readonly queuedAt?: number }, operation: ProjectOperation, person?: string, owner?: BuildOwner, localMerge?: "merge") => ProjectReadiness!!
 export type AttachmentReader = (cell: ThreadCell, file: PromptAttachment & { readonly sha256: string }) => (string | undefined)!!
 
 const blockedWork = {
@@ -604,16 +605,16 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       events: [{ type: "ask" as const, what: "Question" as Need }],
       result: { kind: "error" as const, message, ...options },
     })
-    const admission = effect {
-      const operation = jobInput.rebaseSha === undefined && !jobInput.recovery ? "generation" : "infrastructure"
+    const check = (operation: ProjectOperation) => effect {
       const ready = admit ? try admit({ ...cell, queuedAt: jobInput.queuedAt ?? 0 }, operation, jobInput.person, jobInput.owner) : "ready" as const
       if (ready === "removed") return "superseded" as const
       const thread = Chat.parseState(try currentState)
       if (!thread || !currentTurn(thread, jobInput)) return "superseded" as const
-      if (!Chat.mayStartWork(thread)) return "paused" as const
+      if (operation !== "deliverReply" && !Chat.mayStartWork(thread)) return "paused" as const
       if (!Chat.hasAStarter(thread)) return "inactive" as const
       return ready
     }
+    const admission = check(jobInput.rebaseSha === undefined && !jobInput.recovery ? "generation" : "infrastructure")
     const canPublish = admission |> Effect.map(%, (status) => status === "ready")
     const ready = try admission
     if (ready === "superseded") return []
@@ -725,14 +726,14 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         return stopped(failure.message ?? "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.")
       }
       const reply = completed.success
-      const afterGeneration = try admission
+      if (jobInput.mode !== "Plan") generated = parseGeneratedApp(reply.text, Boolean(previousFiles["src/App.tsx"]))
+      const afterGeneration = try (generated?.kind === "changes" ? admission : check("deliverReply"))
       if (afterGeneration === "superseded") return []
       if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
       if (jobInput.mode === "Plan") {
         const result: CoordinateJobResult = { kind: "plan", text: reply.text, base }
         return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
       }
-      generated = parseGeneratedApp(reply.text, Boolean(previousFiles["src/App.tsx"]))
       if (generated?.kind !== "changes") {
         const result: CoordinateJobResult = generated ?? {
           kind: "error",

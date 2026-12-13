@@ -288,7 +288,7 @@
       const approve = VC.pendingPlan?.(s) && VC.may("build") && !s.ui.prdEdit;
       return `<div class="page prd-page">
         <nav class="prd-index" aria-label="PRD sections">${index.map(([go, text]) => `<a href="#${go}" data-go="${go}"${go === (routed ? "prd/" + routed : "prd") ? ' aria-current="page"' : ""}>${esc(text)}</a>`).join("")}</nav>
-        <article class="prd-paper"><div class="row wrap prd-head"><h1 class="grow prd-stage">Product requirements</h1>${approve ? ui.btn("Approve plan & build", "approve-plan", { kind: "primary" }) : ui.btn("View design", null, { go: "design", size: "sm" })}</div>
+        <article class="prd-paper"><div class="row wrap prd-head"><h1 class="grow prd-stage">Product requirements</h1>${approve ? ui.modelPicker(VC.chatDraft(s, "root").fields.tier, "bottom") + ui.btn("Approve plan & build", "approve-plan", { kind: "primary" }) : ui.btn("View design", null, { go: "design", size: "sm" })}</div>
         ${s.prd.length ? "" : `<p class="prd-row quiet">No PRD yet. Add a section, or describe the app in Chat and the agent drafts it.</p>`}
       <div class="prd-row prd-head"><div>${jump}${VC.may("build") ? ui.btn("Add section", "prd-add", { kind: "ghost", size: "sm", icon: "plus" }) : ui.readOnly()}</div></div>
         ${list.map((sec) => section(s, sec, routed)).join("")}

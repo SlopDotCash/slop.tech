@@ -717,7 +717,7 @@
         "678238dd9a49"
       ],
       "Story: Know what everything costs / Internal usage receipts debit only the new work once": [
-        "ae393be53ccc",
+        "3f534b53d518",
         "1fe9be412e63",
         "45abfeaf37d4"
       ],
@@ -1289,7 +1289,7 @@
         "547474d05233"
       ],
       "## Story: Talk to one chat per project": [
-        "9d07bb55b8e2"
+        "2e0ec75a2401"
       ],
       "Story: Talk to one chat per project / A thread is not started, working, waiting on me, ready for review or done": [
         "8f369178fbbe",
@@ -1417,7 +1417,7 @@
         "165f1a7f1a17"
       ],
       "Story: Decide what waits on me / A thread stops only for a question, an approval or a try again, and only the person's answer sends it back to work": [
-        "44cb8852b4e5",
+        "7768a37b7fb0",
         "7faa2c19b777",
         "08a75e89b8d0"
       ],
@@ -3013,7 +3013,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "34498b0ba8ef"
+        "a1902ca63539"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
@@ -3522,64 +3522,64 @@
         "4376a414124a"
       ],
       "Story: Work runs only while the organization may pay for it / A box asks its organization for a lease, and the organization answers each ask": [
-        "490a70ca6367",
-        "566b72427641",
+        "ec1433d5110d",
+        "22cc2623c836",
         "b6f1b84a105f"
       ],
       "Story: Work runs only while the organization may pay for it / A grant only ever extends a lease, and a refusal leaves it to run out": [
         "e3b0c44298fc",
         "6bff7f262bb2",
-        "3d9974343d08"
+        "b442d2b580a9"
       ],
       "Story: Work runs only while the organization may pay for it / A box starts, wakes or takes a run only on a live lease": [
         "15f4af3f5c54",
         "7c4ae0e614e9",
-        "0bdf6fb1c7e7"
+        "4fc1d99ccb87"
       ],
       "Story: Work runs only while the organization may pay for it / A box's container hears late whether its project is stopped, and a suspension puts it to sleep at once": [
         "46dcdfe8a56b",
         "4bbc0257dc7f",
-        "890d70027a0d"
+        "80bc87046010"
       ],
       "Story: Work runs only while the organization may pay for it / Time passes a minute at a time, never past a lease a box is still awake on": [
         "52613df97af0",
         "20ce4ed4d10d",
-        "3d9974343d08"
+        "b442d2b580a9"
       ],
       "Story: Work runs only while the organization may pay for it / The world: the organization made, a card added, a top-up, a cap changed, another project spending, the plan paid or declined, a suspension": [
         "fd3b6d0007c8",
         "070eba6243e5",
-        "be8a1eca75b2"
+        "143626aa82a4"
       ],
       "Story: Work runs only while the organization may pay for it / The network repeats any message and delivers in any order": [
         "e3b0c44298fc",
         "8183a658f844",
-        "3d9974343d08"
+        "b442d2b580a9"
       ],
       "Story: Work runs only while the organization may pay for it / Every awake box holds a live lease": [
         "e3b0c44298fc",
         "67ce6db9643f",
-        "96532f71a1fd"
+        "1bea29296b31"
       ],
       "Story: Work runs only while the organization may pay for it / No lease reaches more than one quantum past now": [
         "3fec10d673e0",
         "d2766f3fa9fb",
-        "3d9974343d08"
+        "b442d2b580a9"
       ],
       "Story: Work runs only while the organization may pay for it / The organization has stopped exactly when it may not work, since a minute that has passed": [
         "2cdf7cb047dd",
         "d301ef169518",
-        "3d9974343d08"
+        "b442d2b580a9"
       ],
       "Story: Work runs only while the organization may pay for it / Once the organization may not work, every lease and every grant in flight ends within one quantum": [
         "e3b0c44298fc",
         "e3d2b867f1bc",
-        "3d9974343d08"
+        "b442d2b580a9"
       ],
       "Story: Work runs only while the organization may pay for it / A quantum after a stop, no box is awake": [
         "e3b0c44298fc",
         "9738f599d4b2",
-        "96532f71a1fd"
+        "1bea29296b31"
       ],
       "## Story: Pay once for what was used": [
         "4b0f056bdde4"
@@ -3587,47 +3587,47 @@
       "Story: Pay once for what was used / A box reports its work since its last report under a new number, one report at a time": [
         "f1e1c3032a88",
         "d7bb0700dc94",
-        "3d9974343d08"
+        "b442d2b580a9"
       ],
       "Story: Pay once for what was used / A reading is taken once; a repeat changes nothing; a reading the wallet refuses is absorbed": [
         "6cf757f6db92",
         "a7dc5ab3e2d3",
-        "cd541304a03b"
+        "b88894e86a4a"
       ],
       "Story: Pay once for what was used / Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight": [
         "e3b0c44298fc",
         "d2939befbde0",
-        "b9913c24c8a0"
+        "2dd0d7dc1645"
       ],
       "Story: Pay once for what was used / A reading reports some work, and no box reports more than it did": [
         "e3b0c44298fc",
         "088aca0256de",
-        "b9913c24c8a0"
+        "2dd0d7dc1645"
       ],
       "Story: Pay once for what was used / An ask names a minute that has come and a reading that covers all the box's work before it": [
         "6468f694549c",
         "9e4910aea822",
-        "3d9974343d08"
+        "b442d2b580a9"
       ],
       "Story: Pay once for what was used / What a box may still cost during a stop is at most one quantum of work": [
         "df476ca3291b",
         "fe38d26b3718",
-        "b9913c24c8a0"
+        "2dd0d7dc1645"
       ],
       "Story: Pay once for what was used / What the platform absorbs during one stop is at most one quantum of work a box": [
         "58df3d365095",
         "cf70062ec7b4",
-        "3d9974343d08"
+        "b442d2b580a9"
       ],
       "Story: Pay once for what was used / Each part keeps its own rules": [
         "310fa68b544d",
         "cbb73b0acb83",
-        "b2527c97a3b3"
+        "8b488514e678"
       ],
       "Story: Pay once for what was used / Sometimes: work paused and slept, a repeated reading was ignored, a reading was absorbed, work resumed after a stop, an ask waited for its reading, a stop absorbed most of a quantum of one box's work, a declined plan stopped work, a suspension put a box that had worked to sleep at once": [
         "e3b0c44298fc",
         "5ce8a996daff",
-        "3d9974343d08"
+        "b442d2b580a9"
       ]
     }
   },

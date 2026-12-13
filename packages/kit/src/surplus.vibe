@@ -38,7 +38,9 @@ export function surplusCredits(buyerCostMicro: number) {
 export function surplusQuote(tier: SurplusTier, base = "https://api.surplusintelligence.ai") {
   return Effect.provide(effect {
     const { model } = surplusModels[tier]
-    const market = HttpClient.get(`${base}/api/markets/${model}`) |> Effect.provideService(%, HttpClient.TracerPropagationEnabled, false)
+    const market = HttpClient.get(`${base}/api/markets/${model}`)
+      |> Effect.provideService(%, HttpClient.TracerPropagationEnabled, false)
+      |> Effect.provideService(%, FetchHttpClient.RequestInit, { credentials: "omit" })
     const response = Effect.timeout(market, "8 seconds") catch effect () => { throw retryable }
     if (response.status !== 200) throw retryable
     const body = response.json catch effect () => { throw retryable }
@@ -76,7 +78,7 @@ const Charge = Schema.Struct({
 })
 const RequestId = Schema.Struct({ request_id: Schema.NonEmptyString })
 
-export function recoverSurplus(entry: SurplusEntry, sink: UsageSink, base: string, apiKey: string) {
+function settleSurplus(entry: SurplusEntry, sink: UsageSink, base: string, apiKey: string) {
   return Effect.provide(effect {
     const { org, project, key, requestId, receipt, model, inputTokens, outputTokens } = entry
     let buyerCostMicro = entry.buyerCostMicro
@@ -97,9 +99,14 @@ export function recoverSurplus(entry: SurplusEntry, sink: UsageSink, base: strin
     Effect.retry(postReceipt, { times: 2, schedule: Schedule.exponential("250 millis"), while: (failure) => failure.retryable }) catch effect () => {
       throw { ...terminal, message: "Slop could not confirm this charge with your wallet. Check recent usage in Billing before sending a new request." }
     }
-    if (sink.surplus) try sink.surplus.finish(key, "settled")
     return buyerCostMicro
   }, FetchHttpClient.layer)
+}
+
+export effect function recoverSurplus(entry: SurplusEntry, sink: UsageSink, base: string, apiKey: string) {
+  const cost = try settleSurplus(entry, sink, base, apiKey)
+  if (sink.surplus) try sink.surplus.finish(entry.key, "settled")
+  return cost
 }
 
 const Message = Schema.Struct({
@@ -164,7 +171,12 @@ export function generateSurplus(
     if (settle.surplus) {
       Effect.retry(settle.surplus.record(entry), { times: 2, while: (failure) => failure.retryable }) catch effect () => { throw unresolvedCharge }
     }
-    const cost = recoverSurplus(entry, settle, base, apiKey) catch effect () => { throw unresolvedCharge }
+    const cost = settleSurplus(entry, settle, base, apiKey) catch effect () => { throw unresolvedCharge }
+    if (settle.surplus) {
+      settle.surplus.finish(key, "settled") catch effect (failure) => {
+        if (!failure.retryable) throw unresolvedCharge
+      }
+    }
     if (response.status !== 200 || !Schema.is(Message)(raw) || raw.model !== model || !outputTokens) throw terminal
     const text = raw.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").trim()
     if (text === "") throw terminal

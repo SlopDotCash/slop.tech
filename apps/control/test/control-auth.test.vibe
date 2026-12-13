@@ -1162,7 +1162,10 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
             })
             assert.strictEqual(probe.status, 200)
           }
-          assert.strictEqual((await asMember("projects_create", { project: paidProject, origin: "Named", name: "Planner" })).status, 200)
+          const creation = { project: paidProject, origin: "Named", name: "Planner" }
+          const creator = { ...founderAccess, "idempotency-key": ids.make("IdemKey") }
+          assert.strictEqual((await tool("projects_create", { ...creator, cookie: joinedCookie }, creation)).status, 401)
+          assert.strictEqual((await tool("projects_create", creator, creation)).status, 200)
           const answer = { kind: "text", text: JSON.stringify({ question: "Which calendar should I use?" }) }
           await twinJson(`${endpoints.llm}/__twin/script`, { method: "POST", body: JSON.stringify({ replies: [answer, answer] }) })
           const brief = (section: string) => `Show the ${section} calendar on the home page.`
@@ -1223,7 +1226,9 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           const emptyThread = { project: paidProject, thread: ids.make("ThreadId") }
           const startKey = ids.make("IdemKey")
           const planKey = ids.make("IdemKey")
-          const start = () => asMember("chat_startThread", emptyThread, joinedCookie, startKey)
+          const start = (sessionCookie = joinedCookie) => tool("chat_startThread", { ...developerAccess, cookie: sessionCookie, "idempotency-key": startKey }, emptyThread)
+          assert.strictEqual((await start(cookie)).status, 401)
+          assert.strictEqual((await start("")).status, 401)
           const switchMode = () => asMember("chat_setMode", { ...emptyThread, mode: "Plan" }, cookie, planKey)
           assert.strictEqual((await start()).status, 200)
           const changed = await switchMode()

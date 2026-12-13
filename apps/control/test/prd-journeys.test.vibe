@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/review/index.md, "Story: Comment and approve as a client"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
-import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, signStripePayload, trialLength, type Registrar, type Wallet } from "@vc/billing"
+import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, signStripePayload, trialLength, UsageReceiptSchema, type Registrar, type Wallet } from "@vc/billing"
 import { buildsWithSource, NativeJob, nativeArtifact } from "@vc/builds"
 import { archivePath, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
 import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
@@ -25,6 +25,7 @@ import { attachmentReader, projectFiles, stageAttachments } from "../src/attachm
 import { nativeAuthority, nativeBuilds, publicDownload, signingVault } from "../src/native.vibe"
 import { sandboxRegistrar } from "../src/registration.vibe"
 import { d1ListsStore, projectListHosts } from "../src/lists.vibe"
+import { drainSurplus, surplusTables } from "../src/surplus-meter.vibe"
 import { memoryD1 } from "./d1.ts"
 import { pilotFixture } from "./registrar.fixture.vibe"
 import { d1FromBridge } from "../src/db.vibe"
@@ -32,7 +33,7 @@ import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } fr
 import { memoryPermitStore } from "../src/git.vibe"
 import { dispatchLocalQueue, serveLocal, type Local } from "../src/local.vibe"
 import { firstFrame, type Cells } from "../src/cells.vibe"
-import { generationAdmission, policiesFor, projectAdmission } from "../src/policies.vibe"
+import { generationAdmission, policiesFor, projectAdmission, usageSink } from "../src/policies.vibe"
 import { checkedFiles, makeLeasedRevisionWork, packageKey } from "../src/revision-work.vibe"
 import { githubConnectionApi, mirrorForChecks } from "../src/source.vibe"
 import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
@@ -1985,6 +1986,125 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
     }
   },
 )
+
+it.live(`Deliver a paid Plan at the limit and stop the next request (spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Internal usage receipts debit only the new work once")`, () => effect {
+  provide startTwins(["clock", "cloudflare", "llm", "boat", "artifacts", "r2"]) {
+    const { endpoints } = try Twins
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const person = ids.make("PersonId")
+    const acting = releaseOwner(org, person)
+    const organization = { kind: "org" as const, org }
+    const setup = { kind: "project" as const, org, project }
+    const secrets = {
+      CF_ACCOUNT_ID: "00000000000000000000000000000001", ARTIFACTS_TOKEN: "cf_twin_token",
+      ARTIFACTS_NAMESPACE: "vibecloud", LLM_API_KEY: "sk-ant-twin", BOAT_API_KEY: "boat_twin_key",
+    }
+    let interruptCleanup = true
+    const mem = memoryD1(({ sql }) => {
+      if (!interruptCleanup || !sql.startsWith("UPDATE control_surplus_usage SET retryAt=NULL")) return false
+      interruptCleanup = false
+      return true
+    })
+    try promise(() => mem.db.batch(surplusTables(mem.db)))
+    const read: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
+      return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
+    }
+    const command: Cells.Shape["command"] = (ref, event) => effect {
+      return try (try cells.at(ref)).command(event)
+    }
+    const admit = projectAdmission({ read })
+    const colleague = ids.make("PersonId")
+    const member = (role: "Developer" | "Removed", revision: number) => command(organization, {
+      kind: "outside", type: "identity.membershipConfirmed", key: colleague as unknown as InstanceKey,
+      id: "team/" + revision, receipt: "team/" + revision,
+      body: { role, revision, owners: 1, admins: 0, developers: role === "Developer" ? 1 : 0, billers: 0 },
+    })
+    let removeDuringSettlement = false
+    const usage = usageSink((ref, event) => effect {
+      const reply = try command(ref, event)
+      if (removeDuringSettlement) {
+        removeDuringSettlement = false
+        assert.strictEqual((try member("Removed", 2)).kind, "ack")
+      }
+      return reply
+    }, mem.db)
+    const cells = try inCells([projects, billing, identity, chatWithAdmission(admit)], { policy: policiesFor("20"), usage, secrets })
+    try ensuring(effect {
+      const wallet = try cells.at(organization)
+      try wallet.command({ kind: "outside", type: "identity.organizationFounded", key: person as unknown as InstanceKey, id: "founder", body: {} })
+      try wallet.command({ kind: "outside", type: "billing.makeOrganization", id: "new", body: { hadTrial: false } })
+      const setCap = (cap: number) => effect {
+        const changed = try wallet.command({ kind: "tool", tool: "billing_changeCap", acting, idem: ids.make("IdemKey"), input: { org, cap } })
+        try same(changed.kind, "done")
+      }
+      const created = try command(setup, {
+        kind: "tool", tool: "projects_create", acting, idem: ids.make("IdemKey"),
+        input: { org, project, origin: "Prompted", name: "Reading room", prompt: "Plan the catalogue" },
+      })
+      try same(created.kind, "done")
+      try cells.settle()
+      const start = (prompt: string, viewer = acting) => effect {
+        const thread = ids.make("ThreadId")
+        const ref = { kind: "thread" as const, org, project, thread }
+        const started = try command(ref, {
+          kind: "tool", tool: "chat_startThread", acting: viewer, idem: ids.make("IdemKey"),
+          input: { org, project, thread, mode: "Plan", prompt },
+        })
+        try same(started.kind, "done")
+        try (try cells.at(ref)).pump
+        try cells.crash(ref)
+        const frame = try read(ref, "chat", thread as unknown as InstanceKey, acting)
+        const row = try Schema.decodeUnknownEffect(Schema.Struct({
+          buildState: Schema.Struct({ phase: Schema.String }),
+          turns: Schema.Array(Schema.Struct({ text: Schema.String })),
+        }))(frame?.rows?.[0])
+        return { phase: row.buildState.phase, last: row.turns.at(-1)?.text }
+      }
+      const answer = "Group the catalogue by author and publication year."
+      const privateReply = "A former builder requested this section"
+      const last = "List the editions on each book page."
+      try setCap(1)
+      try promise(() => sendHttp("POST", endpoints.llm + "/__twin/script", {
+        body: { replies: [answer, privateReply, last].map((text) => ({ kind: "text", text, usage: { inputTokens: 0, outputTokens: 4000 } })) },
+      }))
+      const result = try start("How should the catalogue be organized?")
+      try same(result, { phase: "waiting", last: answer })
+      const pending = () => promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first())
+      assert.isNotNull(try pending())
+      const sweep = drainSurplus(mem.db, usageSink(command, mem.db), endpoints.llm, secrets.LLM_API_KEY)
+      try sweep
+      try sweep
+      assert.isNull(try pending())
+      const statement = try read(organization, "billing", "" as InstanceKey, acting)
+      try same(statement?.rows?.filter(Schema.is(UsageReceiptSchema)).map((row) => row.charged), [1])
+      try same((try start("Suggest another layout")).phase, "failed")
+      const attempts = () => effect {
+        const log = try promise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
+        return (try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(log.json)).messages.length
+      }
+      try same(try attempts(), 1)
+      try setCap(5000)
+      try same((try member("Developer", 1)).kind, "ack")
+      removeDuringSettlement = true
+      const removed = try start("Suggest a new section", { ...releaseOwner(org, colleague), role: "Developer" })
+      try same(removed.phase, "failed")
+      try check(removed.last !== privateReply, "the removed builder's answer is withheld")
+      try same(try attempts(), 2)
+      try usage({
+        kind: "surplus", org, project, receipt: "prior-batch", model: "gpt-6.3-astra",
+        buyerCostMicro: 1_988_000, inputTokens: 994_000, outputTokens: 0,
+      })
+      const final = try start("Where should the editions go?")
+      try same(final, { phase: "waiting", last })
+      try same((try start("Generate more")).phase, "failed")
+      try same(try attempts(), 3)
+      const closed = try read(organization, "billing", "" as InstanceKey, acting)
+      try same(closed?.rows?.filter(Schema.is(UsageReceiptSchema)).map((row) => row.charged), [1, 497, 1, 1])
+      try Schema.decodeUnknownEffect(Schema.Struct({ trialCredit: Schema.Literal(0), spent: Schema.Literal(500) }))(closed?.state)
+    }, Effect.ensuring(cells.close(), Effect.sync(() => mem.close())))
+  }
+})
 
 it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/billing/index.md, "Story: Try before paying"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step" — resume the latest prompt after setup and recheck trial access before generating`, () => effect {
   provide startTwins(["clock", "cloudflare", "llm", "boat", "artifacts", "r2", "harness"]) {

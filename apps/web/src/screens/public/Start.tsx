@@ -1,19 +1,19 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"
 import { Alert, Button, cn, Input, Label, Textarea } from "@repo/ui"
 import { useRef, useState } from "react"
-import type { SurplusTier } from "@vc/kit"
 import { ModelPicker } from "../../ModelPicker.tsx"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
   clearSubmittedDraft,
+  draftOwner,
   loadHomeDraft,
-  type PromptAttachment,
   saveHomeDraft,
+  submittedDraft,
 } from "../../attachments.ts"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import { type Kept, navigate } from "../../location.ts"
+import { type Kept, navigate, trackVisit } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
 import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
@@ -70,7 +70,12 @@ function FirstOrganization({ runtime, viewer, kept, onCreated }: FirstOrganizati
     setError(undefined)
     const first = viewer.orgs.length === 0
     if (first) navigate("/start?step=project", { replace: true, kept })
+    const stillHere = trackVisit()
     const outcome = await attempt(runtime, createOrganization({ name: trimmed, slug }))
+    if (!stillHere() || draftOwner() !== viewer.id) {
+      setBusy(false)
+      return
+    }
     if (outcome.kind === "failed") {
       setBusy(false)
       setError(outcome.error?.reason ?? "Could not create your organization.")
@@ -126,64 +131,18 @@ function FirstOrganization({ runtime, viewer, kept, onCreated }: FirstOrganizati
 }
 
 interface FirstProjectProps {
-  readonly person: Viewer["id"]
   readonly runtime: AppRuntime
   readonly org: OrgLink
-  readonly initialPrompt: string
-  readonly initialTier: SurplusTier
-  readonly initialAttachments: ReadonlyArray<PromptAttachment>
-  readonly initialError: string | undefined
-  readonly autoStarting: boolean
+  readonly draft: ReturnType<typeof useProjectDraft>
+  readonly onStart: () => Promise<void>
   readonly onSwitchToAgent: () => void
 }
 
-function FirstProject({ runtime, person, org, initialPrompt, initialTier, initialAttachments, initialError, autoStarting, onSwitchToAgent }: FirstProjectProps) {
-  const [starting, setStarting] = useState(false)
+function FirstProject({ runtime, org, draft, onStart, onSwitchToAgent }: FirstProjectProps) {
   const {
-    prompt, tier = "Normal", attachments, error, setError, busy, dragging, setDragging, fieldRef,
+    prompt, tier = "Normal", attachments, error, busy, dragging, setDragging, fieldRef,
     fileInputRef, updatePrompt, updateTier, removeAttachment, handleFileChange, handleDrop, handlePaste,
-  } = useProjectDraft(runtime, { person, prompt: initialPrompt, tier: initialTier, attachments: initialAttachments }, starting || autoStarting)
-  const displayError = error ?? initialError
-
-  const start = async () => {
-    if (busy) return
-    const text = prompt.trim()
-    if (!text && attachments.length === 0) {
-      setError("Describe what you want to build to start your project.")
-      fieldRef.current?.focus()
-      return
-    }
-    setStarting(true)
-    setError(undefined)
-    saveHomeDraft({ person, prompt: text, tier, attachments })
-    const outcome = await createProjectAndThread(runtime, {
-      person,
-      org: org.id,
-      source: "prompt",
-      tier,
-      prompt: text,
-      attachments,
-    })
-    setStarting(false)
-    if (!outcome.ok) {
-      setError(outcome.message)
-      return
-    }
-    if (outcome.threadStarted) {
-      clearSubmittedDraft({ person, prompt: text, attachments })
-      navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, tier, attachments } } })
-      return
-    }
-    navigate(to.chat(org.id, outcome.id), {
-      replace: true,
-      kept: {
-        tier,
-        prompt: text,
-        attachments,
-        ...(outcome.threadError ? { threadError: outcome.threadError } : {}),
-      },
-    })
-  }
+  } = draft
 
   return (
     <div className="mx-auto flex w-full max-w-xl flex-col gap-6 pt-4 sm:pt-14">
@@ -216,7 +175,7 @@ function FirstProject({ runtime, person, org, initialPrompt, initialTier, initia
         )}
         onSubmit={(event) => {
           event.preventDefault()
-          void start()
+          void onStart()
         }}
       >
         <span className="sr-only">
@@ -241,7 +200,7 @@ function FirstProject({ runtime, person, org, initialPrompt, initialTier, initia
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
               event.preventDefault()
-              void start()
+              void onStart()
             }
           }}
           className="min-h-28 resize-none border-0 bg-transparent px-1 py-1 text-base focus-visible:ring-0"
@@ -269,11 +228,12 @@ function FirstProject({ runtime, person, org, initialPrompt, initialTier, initia
           </Button>
         </div>
       </form>
-      {displayError ? <Alert variant="destructive">{displayError}</Alert> : null}
+      {error ? <Alert variant="destructive">{error}</Alert> : null}
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
         <button
           type="button"
           className="cursor-pointer transition-colors hover:text-foreground hover:underline"
+          disabled={busy}
           onClick={onSwitchToAgent}
         >
           Connect your coding agent instead
@@ -298,13 +258,17 @@ interface StartProps {
 export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
   const [picked, setPicked] = useState<Vendor | undefined>(undefined)
   const [starting, setStarting] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
   const [showAgent, setShowAgent] = useState(false)
   const [justCreated, setJustCreated] = useState(false)
   const stored = loadHomeDraft()
-  const [tier, setTier] = useState<SurplusTier>(kept.tier ?? stored.tier ?? "Normal")
-  const promptText = kept.prompt ?? (stored.prompt || undefined)
-  const attachments = kept.attachments && kept.attachments.length > 0 ? kept.attachments : stored.attachments
+  const draft = useProjectDraft(runtime, {
+    person: viewer.id,
+    prompt: kept.prompt ?? stored.prompt,
+    tier: kept.tier ?? stored.tier ?? "Normal",
+    attachments: kept.attachments?.length ? kept.attachments : stored.attachments,
+  }, starting)
+  const { tier = "Normal", prompt, attachments, error, setError, updateTier } = draft
+  const promptText = prompt || undefined
   const effectiveKept: Kept = {
     tier,
     ...(promptText === undefined ? {} : { prompt: promptText }),
@@ -315,7 +279,14 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
   const canStartInBrowser = homeOrg !== undefined && (Boolean(promptText?.trim()) || attachments.length > 0)
 
   const launchFromPrompt = async (org: OrgLink) => {
-    const text = promptText?.trim() ?? ""
+    if (draft.busy) return
+    const text = prompt.trim()
+    if (!text && !attachments.length) {
+      setError("Describe what you want to build to start your project.")
+      draft.fieldRef.current?.focus()
+      return
+    }
+    saveHomeDraft({ person: viewer.id, prompt: text, tier, attachments })
     setStarting(true)
     setError(undefined)
     const outcome = await createProjectAndThread(runtime, {
@@ -332,7 +303,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
       return
     }
     if (outcome.threadStarted) {
-      clearSubmittedDraft({ person: viewer.id, prompt: text, attachments })
+      clearSubmittedDraft({ person: viewer.id, prompt: text, tier, attachments })
       navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, tier, attachments } } })
       return
     }
@@ -348,7 +319,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
   const handleOrgCreated = async (org: OrgLink) => {
     setJustCreated(true)
     setShowAgent(false)
-    if (Boolean(promptText?.trim()) || attachments.length > 0) {
+    if ((prompt.trim() || attachments.length) && submittedDraft({ person: viewer.id, prompt, tier, attachments })) {
       await launchFromPrompt(org)
     }
   }
@@ -364,7 +335,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
         <Said text={promptText} attachments={attachments} />
         {error ? <Alert variant="destructive">{error}</Alert> : null}
         <div className="flex flex-wrap gap-3">
-          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={setTier} side="bottom" />
+          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} side="bottom" />
           <Button disabled={starting} loading={starting} onClick={() => void launchFromPrompt(homeOrg)}>Start in browser</Button>
           <Button variant="ghost" disabled={starting} onClick={() => setShowAgent(true)}>Connect your agent</Button>
         </div>
@@ -376,13 +347,9 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
     return (
       <FirstProject
         runtime={runtime}
-        person={viewer.id}
         org={homeOrg}
-        initialPrompt={promptText ?? ""}
-        initialTier={tier}
-        initialAttachments={attachments}
-        initialError={error}
-        autoStarting={starting}
+        draft={draft}
+        onStart={() => launchFromPrompt(homeOrg)}
         onSwitchToAgent={() => setShowAgent(true)}
       />
     )
@@ -398,7 +365,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
       {canStartInBrowser ? (
         <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
           <span className="text-sm text-muted-foreground">Or begin right in {homeOrg.name} with your prompt{attachments.length > 0 ? " and files" : ""}.</span>
-          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={setTier} />
+          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} />
           <Button variant="outline" size="sm" disabled={starting} loading={starting} onClick={() => void launchFromPrompt(homeOrg)}>
             Start in browser
           </Button>

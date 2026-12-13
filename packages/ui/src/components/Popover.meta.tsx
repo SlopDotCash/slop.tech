@@ -33,6 +33,10 @@ export const meta: ComponentMeta<PopoverProps> = {
       await userEvent.click(trigger);
       await expect(trigger.getAttribute("aria-expanded")).toBe("true");
       await expect(canvas.getByRole("dialog", { name: "Billing cap details" })).toBeTruthy();
+      await userEvent.keyboard("{Escape}");
+      await expect(canvas.queryByRole("dialog")).toBeNull();
+      await expect(document.activeElement).toBe(trigger);
+      await userEvent.click(trigger);
       const done = canvas.getByRole("button", { name: "Done" });
       done.focus();
       await userEvent.keyboard("{Escape}");

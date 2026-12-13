@@ -207,7 +207,7 @@
     if (!me) return;
     const left = s.org.name;
     const next = (s.orgs || []).find((o) => !o.org.deleted && o.team.some((x) => x.email === s.me.email && !x.pending));
-    if (!next) { s.me.signedIn = false; VC.go("signin?mode=in"); return; }
+    if (!next) return VC.signOut();
     VC.switchOrg(next.org.name);
     s.orgs = s.orgs.filter((o) => o.org.name !== left);
     VC.go("projects");
@@ -264,7 +264,7 @@
     s.ui.dialog = null;
     const next = s.orgs.find((o) => !o.org.deleted);
     VC.toast(`${name} closed. Restore it within 30 days`);
-    if (!next) { s.me.signedIn = false; VC.go("signin?mode=in"); return; }
+    if (!next) return VC.signOut();
     VC.switchOrg(next.org.name);
     VC.go("projects");
   });

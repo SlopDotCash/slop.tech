@@ -213,7 +213,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     if (outcome.threadStarted) {
       setQuickPrompt("")
       setQuickAttachments([])
-      clearSubmittedDraft({ person: where.viewer.id, prompt: trimmed, attachments: carried })
+      clearSubmittedDraft({ person: where.viewer.id, prompt: trimmed, tier: quickTier, attachments: carried })
       toast({ title: `Started ${outcome.name}`, variant: "success" })
     }
     navigate(

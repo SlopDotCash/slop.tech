@@ -184,7 +184,10 @@
     const after = revenue(VC.applyKey(k, SAMPLE));
     return `Sample bill ${usd(before)} → ${usd(after)}`;
   };
-  VC.on("admin-new-key", () => {
+  const onStaff = (name, run) => VC.on(name, (el) => {
+    if (VC.may("admin")) return run(el);
+  });
+  onStaff("admin-new-key", () => {
     const k = VC.state.ui.newKey;
     k.label = "";
     VC.state.ui.dialog = "new-key";
@@ -207,7 +210,7 @@
       </form>`;
     },
   });
-  VC.on("issue-key", () => {
+  onStaff("issue-key", () => {
     const s = VC.state;
     const k = s.ui.newKey;
     if (!(k.uses >= 1)) { VC.toast("A deal key needs at least one use"); return; }
@@ -235,7 +238,7 @@
       return ui.consequence({ text: `Charges already made stay as they are. ${!held ? "No organization holds it." : held === 1 ? "The organization holding it pays list price from the next charge." : `The ${held} organizations holding it pay list price from the next charge.`}`, button: "Revoke", act: "revoke-key", data: { code: k.code } });
     },
   });
-  VC.on("revoke-key", (el) => {
+  onStaff("revoke-key", (el) => {
     const s = VC.state;
     const { code } = el.dataset;
     const { workspaces, tenants } = holders(s, code);
@@ -262,7 +265,7 @@
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ui.passkey("suspend-org", { slug: t.slug }, `Suspend ${t.name}`, "", { label: "Suspend", kind: "destructive" })}</div></div>`;
     },
   });
-  VC.on("suspend-org", (el) => {
+  onStaff("suspend-org", (el) => {
     const s = VC.state;
     const t = s.tenants.find((x) => x.slug === el.dataset.slug);
     if (t?.suspended !== false) return;
@@ -274,7 +277,7 @@
     s.ui.dialog = null;
     VC.toast(`Suspended ${t.name}`);
   });
-  VC.on("restore-org", (el) => {
+  onStaff("restore-org", (el) => {
     const s = VC.state;
     const t = s.tenants.find((x) => x.slug === el.dataset.slug);
     if (!t?.suspended) return;
@@ -284,8 +287,8 @@
     VC.toast(`Reinstated ${t.name}`);
   });
 
-  VC.on("admin-find-clear", () => { VC.state.ui.adminFind = ""; VC.state.ui.focus = "admin-find"; });
-  VC.on("admin-open", (el) => {
+  onStaff("admin-find-clear", () => { VC.state.ui.adminFind = ""; VC.state.ui.focus = "admin-find"; });
+  onStaff("admin-open", (el) => {
     const s = VC.state;
     const t = s.tenants.find((x) => x.slug === el.dataset.slug);
     VC.go(`admin/org/${encodeURIComponent(t.slug)}`);
@@ -300,7 +303,7 @@
       return ui.consequence({ text: `${x.what} ${x.id} is deleted at ${x.via}. It has no owner at slop.tech.`, button: "Delete", act: "delete-stale", data: { id: x.id } });
     },
   });
-  VC.on("delete-stale", (el) => {
+  onStaff("delete-stale", (el) => {
     const p = VC.state.platform;
     const x = p.stale.find((y) => y.id === el.dataset.id);
     p.stale = p.stale.filter((y) => y !== x);

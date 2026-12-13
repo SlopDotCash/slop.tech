@@ -350,17 +350,23 @@ const VC = (() => {
         : "";
       return chips + notice;
     },
+    modelName: Studio.modelName,
+    modelPicker: (path, side = "top") => {
+      const scope = [current(), state.me.signedIn && state.me.email, state.org.slug, state.ui.dialog, state.ui.drawer];
+      return `<slop-studio view="model" side="${side}" data-scope="${esc(JSON.stringify(scope))}" data-model="${esc(path)}" value="${esc(get(path) ?? "Normal")}"></slop-studio>`;
+    },
     composer: (o) => {
+      const picker = o.tier ? ui.modelPicker(o.tier, o.line ? "bottom" : "top") : "";
       const value = esc(get(o.model) ?? "");
       const verb = `<button type="submit" class="btn ${o.primary === false ? "" : "primary"}">${o.icon === false ? "" : ui.icon(o.icon || "arrow", 14)}<span>${esc(o.verb || "Send")}</span></button>`;
       const label = `<label class="sr" for="${o.id}">${esc(o.label || o.placeholder)}</label>`;
-      if (o.line) return `<form class="composer line" data-submit="${o.submit}">${label}<input id="${o.id}" data-model="${o.model}" value="${value}" placeholder="${esc(o.placeholder)}" autocomplete="off">${verb}</form>`;
+      if (o.line) return `<form class="composer line" data-submit="${o.submit}">${label}<input id="${o.id}" data-model="${o.model}" value="${value}" placeholder="${esc(o.placeholder)}" autocomplete="off">${picker}${verb}</form>`;
       const attach = o.attachments
         ? `<input type="file" id="${o.id}-files" class="sr" multiple accept="${ATT_ACCEPT}" data-att-input="${esc(o.attachments)}" data-att-err="${esc(o.attachmentError || "")}"><button type="button" class="btn ghost sm composer-attach" data-att-pick="${o.id}-files">${ui.icon("paperclip", 14)}<span>Add files</span></button>`
         : "";
       const dropAttrs = o.attachments ? ` data-drop-attachments="${esc(o.attachments)}" data-drop-error="${esc(o.attachmentError || "")}"` : "";
-      const left = o.mode || attach
-        ? `<div class="row composer-tools">${o.mode ? ui.seg(o.mode, [["plan", "Plan"], ["build", "Build"]], { label: "Mode" }) : ""}${attach}</div>`
+      const left = o.mode || attach || picker
+        ? `<div class="row composer-tools">${o.mode ? ui.seg(o.mode, [["plan", "Plan"], ["build", "Build"]], { label: "Mode" }) : ""}${picker}${attach}</div>`
         : "<span></span>";
       return `<form class="composer" data-submit="${o.submit}"${dropAttrs}>${label}<textarea id="${o.id}" data-model="${o.model}" placeholder="${esc(o.placeholder)}">${value}</textarea>${o.attachments ? ui.composerAttachments(o.attachments, o.attachmentError) : ""}
         <div class="row between wrap composer-foot">${left}${verb}</div></form>`;
@@ -413,7 +419,7 @@ const VC = (() => {
   /* The person's role in the open organization, and the organization places each role may open. */
   const role = () => (state.team.find((m) => m.email === state.me.email && !m.pending) || { role: null }).role;
   const MAY = { agents: ["Owner", "Admin", "Developer"], usage: ["Owner", "Admin", "Billing"], team: ["Owner", "Admin", "Developer"], topUp: ["Owner", "Billing"], caps: ["Owner", "Billing"], build: ["Owner", "Admin", "Developer"], preview: ["Owner", "Admin", "Developer"], deleteProject: ["Owner", "Admin"] };
-  const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || state.me.signedIn));
+  const may = (place) => (place === "admin" ? state.me.signedIn && state.me.staff === true : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || state.me.signedIn));
 
   const SPINE = Studio.spine;
   const ORG_NAV = [
@@ -473,7 +479,7 @@ const VC = (() => {
 
   const accountItems = () => [
     { label: "Your account", go: "prefs" },
-    state.me.staff && { label: "Staff console", go: "admin" },
+    may("admin") && { label: "Staff console", go: "admin" },
     { label: "Sign out", act: "account-sign-out" },
   ].filter(Boolean);
 
@@ -627,6 +633,7 @@ const VC = (() => {
     containers: () => "settings/machines",
     cache: () => "settings/machines",
     repo: () => "settings/code",
+    admin: () => state.me.signedIn ? null : "signin?mode=in",
     signin: (r) => (state.me.signedIn && !r.params.code && !r.params.device && !r.params.invite ? "projects" : null),
   };
   const route = () => {
@@ -748,8 +755,8 @@ const VC = (() => {
     return null;
   };
   const enter = () => {
-    const lost = missing(route());
     const shut = barred(route());
+    const lost = !shut && missing(route());
     if (lost) { history.replaceState(null, "", "#projects"); toast(`${lost} not found`); }
     else if (shut) { history.replaceState(null, "", "#projects"); toast(`${shut} is not open to your role`); }
     else if (route().name === "closed" && state.me.signedIn && !state.org.deleted) history.replaceState(null, "", "#projects");
@@ -814,11 +821,21 @@ const VC = (() => {
     state.ui.newProject.from = el.dataset.from || "prompt";
     state.ui.dialog = "new-project";
   });
-  on("account-sign-out", () => {
-    Object.assign(state.ui, { signinMode: "in", menu: null, rail: false, joinKey: null, keyDraft: "" });
+  const clearViewer = () => Object.assign(state.ui, {
+    prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "",
+    newProject: VC_PROJECT_DRAFT(), chatDrafts: {},
+    menu: null, rail: false, drawer: null, pending: null, dialog: null, dialogArg: null,
+    adminOrg: null, adminFind: "", supportActivity: null,
+  });
+  const signOut = (to = "signin?mode=in") => {
+    clearViewer();
+    Object.assign(state.ui, { signinMode: "in", joinKey: null, keyDraft: "" });
     state.me.signedIn = false;
+    go(to);
+  };
+  on("account-sign-out", () => {
     toast("Signed out");
-    go("signin?mode=in");
+    signOut();
   });
   on("deal-open", (el) => { state.ui.dealOpen = el.dataset.id; state.ui.focus = el.dataset.id; });
   on("banner-top-up", () => {
@@ -1142,6 +1159,7 @@ const VC = (() => {
   const builders = (s) => s.team.filter((m) => !m.pending && MAY.build.includes(m.role));
   const covered = (s, m) => !!m.seat && !s.billing.planDeclined && !!s.billing.term?.receipts.some((r) => r.seats.includes(m.seat));
   const generation = (s) => {
+    if (s.ui.offline) return "offline";
     const me = builders(s).find((m) => m.email === s.me.email);
     if (!me || !s.me.signedIn || s.org.suspended || s.org.deleted) return "paused";
     const { term, trial, planDeclined } = s.billing;
@@ -1153,6 +1171,7 @@ const VC = (() => {
   const eligible = (kind) => kind === "trial" || kind === "included";
   const canGenerate = (s) => eligible(generation(s));
   const generationCopy = {
+    offline: "Reconnect to check generation access.",
     trial: "Surplus generation uses your trial credits.",
     included: "Surplus generation uses your shared credits.",
     approvalRequired: "Ask an Owner or Billing member to approve your builder seat.",
@@ -1162,7 +1181,7 @@ const VC = (() => {
   const generationMessage = (s) => generationCopy[generation(s)];
   ui.generation = (s) => {
     if (!s.me.signedIn || !may("agents")) return "";
-    if (s.ui.offline) return '<p class="small quiet" role="status">Reconnect to check generation access.</p>';
+    if (s.ui.offline) return `<p class="small quiet" role="status">${generationCopy.offline}</p>`;
     const kind = generation(s);
     const manage = !eligible(kind) && may("topUp") && !s.org.suspended;
     return `<div class="small quiet row wrap" role="status"><span>${generationCopy[kind]}</span>${manage ? ui.btn("Open billing", null, { kind: "ghost", size: "sm", go: "usage" }) : ""}</div>`;
@@ -1236,7 +1255,7 @@ const VC = (() => {
   return {
     get state() { return state; },
     applyKey, bill, builders, covered, generation, canGenerate, generationMessage, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
-    ui, esc, put, on, act, go, toast, render, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
+    ui, esc, put, on, act, go, toast, render, clearViewer, signOut, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
     route, tabStatus, role, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
     can: (name) => !!actions[name],
     afterRender: (fn) => painters.push(fn),

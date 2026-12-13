@@ -532,12 +532,15 @@ export function resolveHomeDraft(owner: string, choice: "restore" | "keep"): Hom
   return loadHomeDraft()
 }
 
-export function submittedDraft(submitted: HomeDraft): StoredDraft | undefined {
+type SubmittedDraft = HomeDraft & { readonly tier: SurplusTier }
+
+export function submittedDraft(submitted: SubmittedDraft): StoredDraft | undefined {
   const [current] = drafts()
-  return submitted.person === current.person && current.person === person && sameBrief(current, submitted) ? current : undefined
+  if (submitted.person !== current.person || current.person !== person || (current.tier ?? "Normal") !== submitted.tier) return
+  return sameBrief(current, submitted) ? current : undefined
 }
 
-export function clearSubmittedDraft(submitted: HomeDraft) {
+export function clearSubmittedDraft(submitted: SubmittedDraft) {
   if (!submittedDraft(submitted)) return
   const [, ...previous] = drafts()
   edit++

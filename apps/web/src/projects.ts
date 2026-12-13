@@ -1,11 +1,11 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"
 import { ids, publicGitHubRepo, type OrgId, type PersonId, type ProjectId, type Reply, type SurplusTier, type ThreadId, type ToolError } from "@vc/kit"
-import { type PromptAttachment, toAttachmentInput } from "./attachments.ts"
+import { draftOwner, type PromptAttachment, toAttachmentInput } from "./attachments.ts"
 import { beginLaunch, finishLaunch, resolveFiles } from "./drafts.vibe"
 import { seedProject } from "./lists.vibe"
 import { attempt, type Outcome } from "./run.ts"
 import type { AppRuntime } from "./shell/watches.ts"
-import { callTool } from "./transport.vibe"
+import { callTool, launchTool } from "./transport.vibe"
 
 export type CreateSource = "prompt" | "github"
 export type ProjectOrigin = "Prompted" | "Named" | "Imported"
@@ -71,11 +71,14 @@ export async function createProjectAndThread(
   runtime: AppRuntime,
   request: CreateProjectRequest,
 ): Promise<CreateProjectOutcome> {
+  const changed = { ok: false, message: "Your account changed. Reload and try again." } satisfies CreateProjectOutcome
+  if (draftOwner() !== request.person) return changed
   const importRepo = request.source === "github" ? publicGitHubRepo(request.repoUrl ?? "") : undefined
   if (request.source === "github" && !importRepo) {
     return { ok: false, message: "Enter a public GitHub repository URL or owner/repository." }
   }
   const loaded = await attempt(runtime, resolveFiles(request.attachments ?? []))
+  if (draftOwner() !== request.person) return changed
   if (loaded.kind === "failed") return { ok: false, message: loaded.error ?? "Could not load your draft files. Reattach them to continue." }
   const attachments = loaded.value
   const trimmedPrompt = request.prompt?.trim() ?? ""
@@ -95,9 +98,11 @@ export async function createProjectAndThread(
     ...(importRepo ? { importRepo } : {}),
   }
   const launch = await attempt(runtime, beginLaunch(request.person, request.org, JSON.stringify([fields, trimmedPrompt, request.tier ?? "Normal"]), attachments))
+  if (draftOwner() !== request.person) return changed
   if (launch.kind !== "ok") return { ok: false, message: launch.error ?? "Could not save this project submission. Try again." }
   const { project, createId, startId, key } = launch.value
-  const created = await attempt(runtime, callTool("projects_create", { ...fields, project }, createId))
+  const created = await attempt(runtime, launchTool(request.person, "projects_create", { ...fields, project }, createId))
+  if (draftOwner() !== request.person) return changed
   const failure = replyFailureMessage(created, "Could not start the project. Try again.")
   if (created.kind !== "ok" || created.value.kind !== "done") return { ok: false, message: failure ?? "Project creation is still unconfirmed." }
 
@@ -105,7 +110,7 @@ export async function createProjectAndThread(
   let threadError: string | undefined
   if (trimmedPrompt || attachments.length > 0) {
     const payload = attachments.map(toAttachmentInput)
-    const started = await attempt(runtime, callTool("chat_startThread", {
+    const started = await attempt(runtime, launchTool(request.person, "chat_startThread", {
       org: request.org,
       project,
       thread: rootThreadId(project),
@@ -115,6 +120,7 @@ export async function createProjectAndThread(
       ...(trimmedPrompt ? { prompt: trimmedPrompt, message: trimmedPrompt } : {}),
       attachments: payload,
     }, startId))
+    if (draftOwner() !== request.person) return changed
     threadStarted = started.kind === "ok" && started.value.kind === "done"
     if (!threadStarted) {
       if (!confirmedRefusal(started)) {
@@ -126,6 +132,7 @@ export async function createProjectAndThread(
     }
   }
   await attempt(runtime, finishLaunch(key))
+  if (draftOwner() !== request.person) return changed
   seedProject(request.org, { id: project, name: cleanName, ...(importRepo ? { settingUp: 0 } : {}), running: threadStarted ? 1 : 0, waiting: 0 })
   return { ok: true, id: project, name: cleanName, threadStarted, ...(threadError === undefined ? {} : { threadError }) }
 }
