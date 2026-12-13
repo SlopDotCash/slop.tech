@@ -1,0 +1,59 @@
+// spec/handoff/index.md, "Only the paired computer can offer edits for its owner to review"
+import type { Acting, SqlDriver } from "./kit.ts"
+import { CheckpointInput, viewPath, type Checkpoint, type ListingSchema } from "./source-revision.ts"
+import { checkpointId } from "./store.ts"
+
+export function changedViews(
+  edits: typeof CheckpointInput.Type, previous: Readonly<Record<string, string>>,
+  { requirements, listing }: { readonly requirements?: string; readonly listing?: typeof ListingSchema.Type },
+) {
+  const files = Object.fromEntries(Object.entries(previous).filter(([path]) => viewPath.test(path)))
+  if (!files["src/App.tsx"] || Object.keys(files).length > 100) return false
+  for (const { path, content } of edits.files) {
+    if (!Object.hasOwn(files, path) || files[path] === content) return false
+    files[path] = content
+  }
+  const project = { format: "slop.tech/1", requirements, listing }
+  return new TextEncoder().encode(JSON.stringify({ entry: previous["index.html"], files, project })).length <= 192 * 1024
+}
+
+export schema ComputerCredential {
+  computerId: string
+  name: string
+  person: string
+  grant: string
+  tenure?: string
+  proof: string
+  code?: string
+}
+
+export function computerCredential(store: SqlDriver) {
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'handoff' and kind = 'computer' and id = ''")
+  return Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ComputerCredential))(row?.body))
+}
+
+export function liveComputer(acting: Acting, record: ComputerCredential, proof?: string) {
+  const { principal, owner, computerAdmission } = acting
+  if (record.code !== undefined || !record.tenure || owner?.person !== record.person || owner.tenure !== record.tenure ||
+      computerAdmission?.id !== record.computerId || computerAdmission.grant !== record.grant || !computerAdmission.agent) return false
+  if (principal.kind === "person") return principal.via === "web" && principal.person === record.person
+  return principal.kind === "agent" && principal.person === record.person && principal.grantId === record.grant && record.proof === proof
+}
+
+export function readCheckpoint(store: SqlDriver, computerId: string) {
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'handoff' and kind = 'checkpoint' and id = ?", computerId)
+  const edits = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(CheckpointInput))(row?.body))
+  return edits && { ...edits, id: checkpointId(computerId, edits) }
+}
+
+export function takeCheckpoint(store: SqlDriver, acting: Acting, computerId: string, id: string): Checkpoint | undefined {
+  if (acting.principal.kind !== "person") return undefined
+  const record = computerCredential(store)
+  if (!record || record.computerId !== computerId || !liveComputer(acting, record)) return undefined
+  const [paired] = store.rows("select 1 from machine where area = 'handoff' and key = '' and json_extract(state, '$.access') = 'SignedIn' and json_extract(state, '$.driver') = 'Nobody' and not json_extract(state, '$.turn') and not json_extract(state, '$.paused')")
+  if (!paired) return undefined
+  const checkpoint = readCheckpoint(store, computerId)
+  if (!checkpoint || checkpoint.id !== id) return undefined
+  store.run("delete from row where area = 'handoff' and kind = 'checkpoint' and id = ?", computerId)
+  return checkpoint
+}

@@ -773,8 +773,10 @@
   /* What a change carries in its strip: its size, its checks and a way to its preview and files. */
   const changeMeta = (s, t) => {
     const r = runOf(s, t);
+    const files = filesOf(s, t, r);
+    const [add, del] = r?.checkpoint ? files.reduce(([a, d], [, added, removed]) => [a + added, d + removed], [0, 0]) : t.diff;
     const check = r ? `<button type="button" class="plain link small row tight nowrap" data-go="chat/${t.id}?panel=checks">${r.state === "ok" ? `${ui.icon("check", 12)} Checks passed` : r.state === "run" ? "Checking" : "A check failed"}</button>` : "";
-    return `<span class="row wrap">${counts(t.diff[0], t.diff[1])}<span>· ${ui.plural(filesOf(s, t).length, "file")}</span>${check}</span>`;
+    return `<span class="row wrap">${counts(add, del)}<span>· ${ui.plural(files.length, "file")}</span>${check}</span>`;
   };
   const changeLinks = (s, t, paneled) => {
     const e = previewOf(s, t);
@@ -880,14 +882,19 @@
     parts[weights.indexOf(Math.max(...weights))] += total - parts.reduce((x, y) => x + y, 0);
     return parts;
   };
-  const filesOf = (s, t) => {
+  const filesOf = (s, t, run = runOf(s, t)) => {
+    if (run?.checkpoint) return run.checkpoint.files.map(({ path, content }) => {
+      const added = content.split("\n");
+      return [path, added.length, 0, { path, start: 1, kept: [], removed: [], added }];
+    });
     if (s.repo.changeFiles[t.id]) return s.repo.changeFiles[t.id];
     const shape = s.repo.shapes[t.id] || s.repo.shapes[t.title] || s.repo.shapes["*"];
     const add = spread(t.diff[0], shape.map((f) => f[1]));
     const del = spread(t.diff[1], shape.map((f) => f[2]));
     return shape.map((f, i) => [f[0], add[i], del[i]]);
   };
-  const sourceOf = (s, t) => {
+  const sourceOf = (s, t, run) => {
+    if (run?.checkpoint) return null;
     const at = s.repo.rules[t.id];
     if (at) {
       const spec = s.specs.find((x) => x.id === at[0]);
@@ -902,22 +909,23 @@
     return { path: s.repo.shapes["*"][0][0], ...(s.repo.fixes[c.n] || { kept: ["<body>"], removed: [`  <main data-version="${to - 1}">`], added: [`  <main data-version="${to}">`] }) };
   };
   const excerpt = (src) => {
-    const first = 21 + src.kept.length;
+    const start = src.start ?? 21;
+    const first = start + src.kept.length;
     const lines = (rows, from, kind, sign) => rows.map((text, i) => `<span${kind ? ` class="${kind}"` : ""}><i>${from + i}</i>${sign} ${esc(text)}</span>`).join("");
-    return `<pre class="chat-diff" aria-label="Lines changed in ${esc(src.path)}">${lines(src.kept, 21, "", " ")}${lines(src.removed, first, "del", "−")}${lines(src.added, first, "add", "+")}</pre>`;
+    return `<pre class="chat-diff" aria-label="Lines changed in ${esc(src.path)}">${lines(src.kept, start, "", " ")}${lines(src.removed, first, "del", "−")}${lines(src.added, first, "add", "+")}</pre>`;
   };
   const changesTab = (s, t) => {
-    const src = sourceOf(s, t);
     const r = runOf(s, t);
-    const file = ([path, add, del]) => {
+    const src = sourceOf(s, t, r);
+    const file = ([path, add, del, source = src]) => {
       const cut = path.lastIndexOf("/") + 1;
       const head = `<div class="row" style="padding:0.625rem 0.875rem"><code class="chat-path small"><span class="quiet clip">${esc(path.slice(0, cut))}</span><span class="nowrap">${esc(path.slice(cut))}</span></code>${counts(add, del)}</div>`;
-      return `<div class="card flush">${head}${src && src.path === path ? excerpt(src) : ""}</div>`;
+      return `<div class="card flush">${head}${source?.path === path ? excerpt(source) : ""}</div>`;
     };
-    const files = filesOf(s, t);
+    const files = filesOf(s, t, r);
     const extra = src && !files.some(([path]) => path === src.path) ? `<div class="card flush"><div class="row" style="padding:0.625rem 0.875rem"><code class="small clip">${esc(src.path)}</code></div>${excerpt(src)}</div>` : "";
     const details = `<div class="stack tight tiny mono quiet"><span>${esc(t.branch)} → main</span>${r ? `<span>${esc(r.id)}</span>` : ""}${t.container ? `<span>${esc(t.container)}</span>` : ""}</div>`;
-    if (!src && !(t.diff[0] + t.diff[1])) return `<p class="quiet">${t.fresh ? "Starts when a place is free" : "No changes yet"}</p>`;
+    if (!r?.checkpoint && !src && !(t.diff[0] + t.diff[1])) return `<p class="quiet">${t.fresh ? "Starts when a place is free" : "No changes yet"}</p>`;
     return `<div class="stack">${files.map(file).join("")}${extra}</div>${ui.disclosure(`chat-details-${t.id}`, "Details", details)}`;
   };
   const ruleLink = (s, trace) => {
@@ -1026,8 +1034,8 @@
     const t = thread(s, run.thread);
     const env = s.envs.find((e) => e.id === run.env);
     const latest = s.runs.find((r) => !r.cancelled && r.thread === run.thread) === run;
-    const source = t && sourceOf(s, t);
-    const files = t ? filesOf(s, t).map(([path, additions, deletions]) => ({
+    const src = t && sourceOf(s, t, run);
+    const files = t ? filesOf(s, t, run).map(([path, additions, deletions, source = src]) => ({
       path, additions, deletions,
       patch: source?.path === path ? [...source.kept.map((line) => " " + line), ...source.removed.map((line) => "-" + line), ...source.added.map((line) => "+" + line)].join("\n") : "",
     })) : [];
@@ -1379,6 +1387,12 @@
   });
 
   const pairable = (t) => open(t) || t.state === "review";
+  const checkedRevision = (s, t) => {
+    const p = VC.project();
+    if (!t || t.pairedBy !== s.me.email || !VC.may("build") || !ready(s).includes(t) || t.left || p.autoMerge || p.capPaused || s.org.suspended) return;
+    const { draft } = VC.chatDraft(s, t.id);
+    if (!draft.text && !draft.mark && !draft.attachments.length) return runOf(s, t).id;
+  };
   VC.on("thread-computer", (el) => {
     Object.assign(VC.state.ui, { dialog: "thread-computer", dialogArg: el.dataset.id, removePair: null, pairingCode: "" });
   });
@@ -1390,6 +1404,7 @@
       const p = VC.project();
       const paired = t.pairedBy === s.me.email;
       const detaching = paired && s.ui.removePair === t.id;
+      const revision = paired && !detaching && checkedRevision(s, t);
       const pending = pairable(t) && !paired && t.pendingPair === s.me.email;
       const target = `slop pair --org ${s.org.slug} --project ${p.id} --thread ${t.id} --url https://slop.tech`;
       return `<div class="stack loose">
@@ -1399,6 +1414,9 @@
           : !pairable(t) ? "<p>Pair a computer on an open thread in an active project.</p>"
           : t.pairedBy || t.pendingPair ? "<p>Another computer is paired or awaiting approval on this thread.</p>"
           : `<p>Example Slop CLI command. Pairing shares no files.</p>${ui.cmd(target)}<span class="small quiet">In this prototype, Refresh opens a sample request.</span>`}
+        ${revision ? t.offeredRun === revision
+          ? `<p class="small quiet">Example edits from Studio laptop</p><slop-studio view="checkpoint" data-thread="${esc(t.id)}" data-revision="${esc(revision)}" data-branch="${esc(t.branch)}"></slop-studio>`
+          : `<p>In your project clone, open the checked thread separately.</p>${ui.cmd("slop handoff --target local")}<p>After editing tracked app views, review the files and confirm in the terminal.</p>${ui.cmd("slop handoff --note 'Describe the changes'")}<span class="small quiet">Refresh to review example edits.</span>` : ""}
         ${detaching ? "<p>Disconnect Studio laptop from this thread?</p>" : ""}
         <div class="row end">${detaching ? ui.btn("Cancel", "thread-pair-cancel") : ui.btn("Refresh", "thread-pair-refresh")}
           ${paired ? ui.btn(detaching ? "Confirm disconnect" : "Disconnect computer", "thread-pair-remove", { kind: detaching ? "destructive" : "ghost" }) : pending ? ui.btn("Approve pairing", "thread-pair-approve", { kind: "primary" }) : ""}</div>
@@ -1408,7 +1426,21 @@
   VC.on("thread-pair-refresh", () => {
     const s = VC.state;
     const t = thread(s, s.ui.dialogArg);
+    const revision = checkedRevision(s, t);
+    if (revision) t.offeredRun = revision;
     if (t && VC.may("build") && pairable(t) && !t.pairedBy && !t.pendingPair) t.pendingPair = s.me.email;
+  });
+  VC.on("thread-apply-edits", ({ dataset }) => {
+    const s = VC.state;
+    const t = thread(s, s.ui.dialogArg);
+    if (!t || t.id !== dataset.thread || !t.offeredRun || t.offeredRun !== dataset.revision || t.offeredRun !== checkedRevision(s, t)) return;
+    delete t.offeredRun;
+    const c = chat(s);
+    const run = push(s, c, VC.project(), t);
+    run.checkpoint = structuredClone(Studio.sampleEdits);
+    say(c, t.id, { from: "me", text: run.checkpoint.note });
+    say(c, t.id, { from: "system", text: "Checking the example edits from Studio laptop.", card: { kind: "run", run: run.id } });
+    s.ui.dialog = null;
   });
   VC.on("thread-pair-approve", () => {
     const s = VC.state;
@@ -1426,6 +1458,7 @@
     if (!t || !VC.may("build") || t.pairedBy !== s.me.email) return;
     if (s.ui.removePair !== t.id) { s.ui.removePair = t.id; return; }
     delete t.pairedBy;
+    delete t.offeredRun;
     s.ui.removePair = null;
     delete t.pendingPair;
   });

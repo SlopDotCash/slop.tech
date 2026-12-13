@@ -18,6 +18,30 @@ export const SourceRevisionSchema = Schema.Struct({
 
 export type SourceRevision = typeof SourceRevisionSchema.Type
 
+// spec/handoff/index.md, "Only the paired computer can offer edits for its owner to review"
+export const viewPath = /^src\/(?:App\.tsx|styles\.css|components\/[A-Za-z][A-Za-z0-9_-]*\.tsx)$/
+
+const View = Schema.Struct({
+  path: Schema.String.check(Schema.isPattern(viewPath)),
+  content: Schema.String.check(Schema.makeFilter((text) => text.trim().length > 0 && !text.includes("\0") && text.isWellFormed())),
+})
+
+const Edits = Schema.Struct({
+  baseSha: SourceRevisionSchema.fields.sha,
+  note: Schema.NonEmptyString.check(
+    Schema.isMaxLength(500), Schema.makeFilter((text) => text.trim().length > 0 && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text)),
+  ),
+  files: Schema.Array(View).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+})
+const bounded = Schema.makeFilter(({ baseSha, note, files }: typeof Edits.Type) =>
+  new Set(files.map((file) => file.path)).size === files.length &&
+  new TextEncoder().encode(JSON.stringify({ baseSha, note, files })).length <= 128 * 1024)
+export const CheckpointInput = Edits.check(bounded)
+export const CheckpointSchema = Schema.Struct({
+  ...Edits.fields, id: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+}).check(bounded)
+export type Checkpoint = typeof CheckpointSchema.Type
+
 // spec/hosting/index.md, "Story: Ship to production safely"
 const positive = Schema.Int.check(Schema.isGreaterThan(0))
 

@@ -132,7 +132,7 @@ export const verifiedFrom: (evidence: Evidence) => Verified = verifying
 
 export interface Acting {
   readonly principal: Verified
-  readonly computerAdmission?: { readonly id: string; readonly agent?: { readonly name: string; readonly clientId: string } }
+  readonly computerAdmission?: { readonly id: string; readonly grant: string; readonly agent?: { readonly name: string; readonly clientId: string } }
   readonly owner?: BuildOwner
   readonly org?: OrgId
   readonly role?: "Owner" | "Admin" | "Developer" | "Billing" | "Reviewer" | "Staff"

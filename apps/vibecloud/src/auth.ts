@@ -177,7 +177,9 @@ async function readPairing(
     ...identity, state: Schema.Struct({ access: Schema.Literals(["SignedIn", "CodeShown"]) }),
     pairing: Schema.Struct({
       computerId: Schema.Literal(id), name: Schema.Literal(name),
-      status: Schema.Literals(["pending", "paired"]), transfers: Schema.optional(Schema.Boolean), disconnected: Schema.optional(Schema.Literal(false)),
+      status: Schema.Literals(["pending", "paired"]), disconnected: Schema.optional(Schema.Literal(false)),
+      checkpointVersion: Schema.optional(Schema.Int),
+      checkpoint: Schema.optional(Schema.Struct({ id: Schema.NonEmptyString })),
     }),
   }));
   if (!matches(reply) || (reply.state.access === "SignedIn") !== (reply.pairing.status === "paired")) {
@@ -199,14 +201,15 @@ async function savedPairing(session: SessionData, requested: Partial<Target>) {
   return { target, computer, proof };
 }
 
-export async function requireTransfers(session: SessionData, requested: Partial<Target>, deps: AuthDeps) {
+export async function checkpointPairing(session: SessionData, requested: Partial<Target>, deps: AuthDeps) {
   const { target, computer, proof } = await savedPairing(session, requested);
   unchanged(session, deps);
   const pairing = await readPairing(session, target, proof, computer.id, computer.name, deps, (deps.nowImpl ?? Date.now)() + 60_000);
-  if (pairing.status !== "paired" || !pairing.transfers) {
-    throw new Error("This server does not support work transfers. Keep your local changes. Commit and use `slop push` to share a revision.");
+  unchanged(session, deps);
+  if (pairing.status !== "paired" || pairing.checkpointVersion !== 1) {
+    throw new Error("No active checkpoint pairing. Check the connection in Studio or commit and use `slop push` to share a revision.");
   }
-  return target;
+  return { target, computerId: computer.id, proof, pending: pairing.checkpoint?.id };
 }
 
 export async function pairComputer(
