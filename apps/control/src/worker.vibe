@@ -7,7 +7,7 @@
 import { parseProject } from "@vc/projects"
 import { mayReviewApproval, parseAsk, type Ask } from "@vc/approvals"
 import { StripeBilling, WalletCheckoutIntent, cashBasisWallet, stripeBillingLayer, stripePlanMode } from "@vc/billing"
-import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, parseCellName, publicGitHubRepo, suspensionActivity } from "@vc/kit"
+import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, parseCellName, publicGitHubRepo, releaseActivities, suspensionActivity } from "@vc/kit"
 import { Schemas as BillingSchemas, generationIncluded, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
@@ -351,7 +351,7 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
     const id = try promise(() => digest("activity", entry.event_id))
     const label = kind === "identity_suspend" || kind === "identity_reinstate" ? suspensionActivity[kind].summary
       : kind === "projects_create" ? "Created a project"
-      : chatProjectedTools.get(kind) ?? approvalActivity.get(kind) ?? "Organization activity"
+      : chatProjectedTools.get(kind) ?? approvalActivity.get(kind) ?? releaseActivities.get(kind)?.label ?? "Organization activity"
     return { id, summary: label, occurredAt: entry.occurred_at }
   })
   const value = {

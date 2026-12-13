@@ -817,7 +817,9 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
   change, deal key applied, trial started), organization (rename) and staff
   (support view opened,
   suspended, reinstated). Owners and Admins read the record on `#team`
-  (Activity); it is kept 12 months. Exporting it is [Later](#later).
+  (Activity). It is kept 12 months. Export saves the entries shown with
+  the current filter. A store submission and its final decision appear
+  separately, including when Slop learns of both at once.
 - A person can delete their account: they leave every organization, their
   sessions, containers and cloud boxes end, their passkeys, cloud-box logins,
   API keys and provider-managed keys are deleted, their git credential ends and
@@ -1243,7 +1245,7 @@ prototype may already show it.
 | Session recordings and unreleased builds deleted after 30 days | [builds](../builds/) | 3 |
 | Invite and manage TestFlight and Play testers | [builds](../builds/) | 3 |
 | Start and stop a thread from a channel | [approvals](../approvals/) | 3 |
-| Export the activity record | [identity](../identity/) | 4 |
+| Export the full activity record beyond the current view | [identity](../identity/) | 4 |
 | Closing a dormant account after notice and refunding its paid balance | [billing](../billing/), [identity](../identity/) | 4 |
 
 ### Recovery, export and native releases

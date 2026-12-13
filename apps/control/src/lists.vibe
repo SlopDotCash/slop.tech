@@ -4,6 +4,7 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "An approval lasts one day"
 import { approvalExpiryHours, approvalPermission, parseAsk } from "@vc/approvals"
 import { cashBasisWallet, readWalletBonus } from "@vc/billing"
+import { ReleaseActivity, releaseActivity } from "@vc/builds"
 import { hasPendingMainRequest, pendingMainRelease } from "@vc/hosting"
 import type { AreaModule, AskId, BuildOwner, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
 import { BuildOwnerSchema, CellStore, Clock, ids, suspensionActivity } from "@vc/kit"
@@ -876,7 +877,27 @@ export function projectListHosts(hosts: AreaModule<string>["hosts"], lists: List
     },
     complete,
   }
-  const jobs = new Map([["projects", projection], ["hosting", release]])
+  // spec/builds/index.md, "Every store submission, store answer and desktop release is recorded once"
+  const shipmentOf = Schema.decodeUnknownOption(ReleaseActivity)
+  const shipping: Job<unknown, unknown> = {
+    name: "builds_activity",
+    when: () => true,
+    prepare: ({ event, accepted, detail, now }) => effect {
+      const input = releaseActivity(event, accepted, detail, now)
+      return input ? { kind: "run" as const, input } : { kind: "skip" as const }
+    },
+    perform: (_key, _accepted, idem, { cell, input, lastAttempt }) => effect {
+      const entry = Option.getOrUndefined(shipmentOf(input))
+      if (cell.kind !== "project" || !entry) throw { retryable: false }
+      const { order, platform, build, via, selfApproved, ...row } = entry
+      return try project({
+        kind: "activity", op: "upsert", orgId: cell.org, projectId: cell.project, eventId: "builds:" + idem,
+        ...row, data: { identityOrder: order, platform, build, via, selfApproved },
+      }, lastAttempt)
+    },
+    complete,
+  }
+  const jobs = new Map([["projects", projection], ["hosting", release], ["builds", shipping]])
   return hosts.map((host) => {
     const job = host.cell === "project" ? jobs.get(host.module) : undefined
     return job ? { ...host, jobs: [...host.jobs, job] } : host
