@@ -252,10 +252,19 @@ const signInByLink = async (twin: ControlTwin, email: string) => {
   return twin.openLink(email)
 }
 
+async function followEmail(twin: ControlTwin, destination: string, email: string) {
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  const signIn = open(twin, destination)
+  const back = await signInByLink(twin, email)
+  await signIn()
+  return open(twin, back ?? assert.fail("no sign-in link"))
+}
+
 const address = () => `${window.location.pathname}${window.location.search}`
 
 it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is left"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/prices.md, "Story: Know what a plan gives")', async () => {
-  const twin = makeControlTwin()
+  const storage = window.localStorage
+  const twin = makeControlTwin({ storage })
   const left: Array<string> = []
   const signedOut = open(twin, "/pricing")
   await shows("Never uses a call")
@@ -270,7 +279,7 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await signedOut()
 
   twin.failNextRead()
-  open(twin, chosen ?? "", (url) => left.push(url))
+  const checkout = open(twin, chosen ?? "", (url) => left.push(url))
   await shows("Your plan did not load. Check your connection and retry.")
   await click("button", "Retry")
   await shows("10 calls left")
@@ -317,6 +326,21 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await shows("Back to 300 calls on")
   await hides("Back to 2,000 calls on")
   assert.deepStrictEqual(twin.tools(), ["billing_startCheckout", "billing_openPortal", "billing_cancelPlan", "billing_openPortal", "billing_openPortal"])
+  await checkout()
+  const saved = storage.getItem("slop.control-twin") ?? assert.fail("no saved billing account")
+  storage.setItem("slop.control-twin", JSON.stringify(JSON.parse(saved), (key, value: unknown) => key === "told" ? undefined : value))
+  const restored = makeControlTwin({ storage })
+  const billing = await followEmail(restored, "/plan", "mara@example.com")
+  await lands("/billing")
+  await shows("You move to the $20 plan on")
+  await find("button", "Card and receipts")
+  await billing()
+  await restored.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  restored.passkey("mara@example.com", presented)
+  open(restored, "/plan")
+  await click("button", "Sign in with passkey")
+  await shows("You move to the $20 plan on")
+  await lands("/billing")
 }, 30_000)
 
 const peopleIn = (team: string) => [...document.querySelectorAll(`ul[aria-label="People in ${team}"] li`)].map((li) => li.textContent?.replace(/\s+/g, " ").trim())
@@ -1340,8 +1364,8 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await lands("/projects")
   assert.strictEqual(left.at(-1), ticket)
   await elsewhere()
-  await enter(twin, "ines@example.com")
-  const back = open(twin, app)
+  const back = await followEmail(twin, app, "ines@example.com")
+  await lands(app)
   await shows("Something went wrong.")
   await click("button", "Close")
   await hides("Something went wrong.")
