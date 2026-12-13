@@ -3220,6 +3220,11 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const projectsAfterMerge = try listProjects()
 
     try cells.close()
+    const delivered = cells.webhookDeliveries()
+    for (const provider of ["artifacts", "boat"]) {
+      const accepted = delivered.filter((entry) => entry.vendor === provider && entry.status === 200 && entry.accepted > 0)
+      assert.isAbove(accepted.length, 0)
+    }
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.strictEqual(created.status, 200)

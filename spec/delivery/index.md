@@ -18,6 +18,12 @@ replay that result. A different input with the same key is refused before
 any list or wallet update. Another caller has a separate key space.
 Read requests always see current state.
 
+A provider callback can arrive before the work that caused it finishes.
+The receiver acknowledges a verified callback after committing its events.
+If the local runner is already sending work, that sender picks up any new
+outbox rows on its next pass. The callback must not wait on the sender
+that is waiting for its acknowledgement.
+
 A terminal purge wins over replay. A thread keeps only the fact of its
 erasure. A purged project still answers the project status read, delivers
 its remaining charges and finishes cleanup. Other tools cannot recover a
