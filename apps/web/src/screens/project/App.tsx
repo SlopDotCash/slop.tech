@@ -211,57 +211,60 @@ function Track({ place, view, canEdit, opensPreview }: { readonly place: Place; 
     place.toast({ id: "app", title: "Stopped publishing", ...(bringsBackATakedown(app) ? {} : { action: <Button size="sm" variant="ghost" onClick={() => void done(place, republish(place.org, place.project), "Published again")}>Undo</Button> }) })
   }
   return (
-    <ol aria-label="Your app" className="grid gap-3 md:grid-cols-2">
-      <Part title="Preview">
-        {previewOpens ? <a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.preview}</a> : <span className="font-medium break-all">{addresses.preview}</span>}
-        <span className="text-sm text-muted-foreground">{`Version ${app.preview}`}</span>
-        {takenDown.preview !== "" ? (
-          <>
-            <strong>Taken down</strong>
-            <p className="text-sm">{takenDown.preview}</p>
-            <p className="text-sm text-muted-foreground">It opens for nobody, you included, until our team puts it back.</p>
-          </>
-        ) : null}
-        {building ? <p className="text-sm">A newer one is being built.</p> : view.build.outOfDate ? <p className="text-sm">The design has changed since.</p> : null}
-        {previewOpens ? (
-          <div className="flex flex-wrap gap-2">
-            <Button asChild size="sm" variant="outline"><a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" aria-label="Open the preview">Open</a></Button>
-            {canEdit ? <Button asChild size="sm" variant="outline"><Link to={to.share(place.project, "app")} aria-label="Share the preview">Share</Link></Button> : null}
-          </div>
-        ) : null}
-      </Part>
-      <Part title="Published">
-        {takenDown.published !== "" ? (
-          <>
-            <strong>Taken down</strong>
-            <p className="text-sm">{takenDown.published}</p>
-          </>
-        ) : app.published > 0 && app.online ? (
-          <>
-            {publishedOffered(app) ? <a href={`https://${addresses.answers}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.answers}</a> : <span className="font-medium break-all">{addresses.answers}</span>}
-            <span className="text-sm text-muted-foreground">{`Version ${app.published}`}</span>
-            {app.paused ? <p className="text-sm">Paused with your plan. It opens again once your plan is back.</p> : null}
-            {app.published < app.preview ? <p className="text-sm">The preview is newer.</p> : null}
+    <div className="flex flex-col gap-2">
+      <ol aria-label="Your app" className="grid gap-3 md:grid-cols-2">
+        <Part title="Preview">
+          {previewOpens ? <a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.preview}</a> : <span className="font-medium break-all">{addresses.preview}</span>}
+          <span className="text-sm text-muted-foreground">{`Version ${app.preview}`}</span>
+          {takenDown.preview !== "" ? (
+            <>
+              <strong>Taken down</strong>
+              <p className="text-sm">{takenDown.preview}</p>
+              <p className="text-sm text-muted-foreground">It opens for nobody, you included, until our team puts it back.</p>
+            </>
+          ) : null}
+          {building ? <p className="text-sm">A newer one is being built.</p> : view.build.outOfDate ? <p className="text-sm">The design has changed since.</p> : null}
+          {previewOpens ? (
             <div className="flex flex-wrap gap-2">
-              {canEdit && canPublish(app, "Owner") ? publish : null}
-              {publishedOffered(app) ? <Button asChild size="sm" variant="outline"><a href={`https://${addresses.answers}`} target="_blank" rel="noreferrer" aria-label="Open the published app">Open</a></Button> : null}
-              {canEdit ? <Button size="sm" variant="ghost" onClick={() => void stop()}>Stop publishing</Button> : null}
+              <Button asChild size="sm" variant="outline"><a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" aria-label="Open the preview">Open</a></Button>
+              {canEdit ? <Button asChild size="sm" variant="outline"><Link to={to.share(place.project, "app")} aria-label="Share the preview">Share</Link></Button> : null}
             </div>
-          </>
-        ) : (
-          <>
-            <strong>{app.published > 0 ? "Not published" : "Not published yet"}</strong>
-            <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.answers}. It uses no calls.`}</p>
-            {canEdit ? (
+          ) : null}
+        </Part>
+        <Part title="Published">
+          {takenDown.published !== "" ? (
+            <>
+              <strong>Taken down</strong>
+              <p className="text-sm">{takenDown.published}</p>
+            </>
+          ) : app.published > 0 && app.online ? (
+            <>
+              {publishedOffered(app) ? <a href={`https://${addresses.answers}`} target="_blank" rel="noreferrer" className="font-medium break-all">{addresses.answers}</a> : <span className="font-medium break-all">{addresses.answers}</span>}
+              <span className="text-sm text-muted-foreground">{`Version ${app.published}`}</span>
+              {app.paused ? <p className="text-sm">Paused with your plan. It opens again once your plan is back.</p> : null}
+              {app.published < app.preview ? <p className="text-sm">The preview is newer.</p> : null}
               <div className="flex flex-wrap gap-2">
-                {canRepublish(app, "Owner") ? publishAgain : null}
-                {!again && canPublish(app, "Owner") ? publish : null}
+                {canEdit && canPublish(app, "Owner") ? publish : null}
+                {publishedOffered(app) ? <Button asChild size="sm" variant="outline"><a href={`https://${addresses.answers}`} target="_blank" rel="noreferrer" aria-label="Open the published app">Open</a></Button> : null}
+                {canEdit ? <Button size="sm" variant="ghost" onClick={() => void stop()}>Stop publishing</Button> : null}
               </div>
-            ) : null}
-          </>
-        )}
-      </Part>
-    </ol>
+            </>
+          ) : (
+            <>
+              <strong>{app.published > 0 ? "Not published" : "Not published yet"}</strong>
+              <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.answers}. It uses no calls.`}</p>
+              {canEdit ? (
+                <div className="flex flex-wrap gap-2">
+                  {canRepublish(app, "Owner") ? publishAgain : null}
+                  {!again && canPublish(app, "Owner") ? publish : null}
+                </div>
+              ) : null}
+            </>
+          )}
+        </Part>
+      </ol>
+      <p className="text-sm text-muted-foreground">Anything saved in the preview stays in the preview. Your published app keeps its own.</p>
+    </div>
   )
 }
 
@@ -549,7 +552,7 @@ export function AppDialogs({ place, view, shown, account, name, open, onClose }:
         title="Change the app's address"
         start={view.name.name}
         submit="Change address"
-        note={<p className="text-sm">{`${published} and ${preview} will stop working. Anyone who kept the old address will need the new one.`}</p>}
+        note={<p className="text-sm">{`${published} and ${preview} will stop working. Anyone who kept the old address will need the new one. People signed in to your app sign in again.`}</p>}
         runtime={place.runtime}
         run={run}
         onClose={onClose}

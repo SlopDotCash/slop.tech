@@ -1399,8 +1399,12 @@ and not what its users saved, and Stop publishing, whose Undo publishes it
 again; once stopped, it offers to publish that version again and, while the
 preview is newer, to publish the preview instead. A preview or published app staff took down says so, with the reason
 they gave, and offers nothing that opens it: a preview taken down answers
-nobody, its owner included. The app's name can be changed, after a warning that its old
-addresses stop working. The build's own rules are in [Builds](../builds/),
+nobody, its owner included. Under the preview and the published app the App
+tab says "Anything saved in the preview stays in the preview. Your published
+app keeps its own." The app's name can be changed, after a warning that its old
+addresses stop working and "People signed in to your app sign in again."
+Deleting a project says "What your app's users saved is deleted with it after
+30 days". The build's own rules are in [Builds](../builds/),
 what is published in [Hosting](../hosting/) and names in
 [Names](../hosting/names.md).
 

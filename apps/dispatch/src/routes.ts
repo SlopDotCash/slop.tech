@@ -37,6 +37,7 @@ export const routeKeys = {
   named: (app: string): string => `named:${app}`,
   domain: (host: string): string => `domain:${host.toLowerCase()}`,
   forwards: (app: string): string => `forwards:${app}`,
+  erase: (app: string): string => `erase:${app}`,
 }
 
 export interface RouteStore {
@@ -86,7 +87,7 @@ async function readAs<A>(store: RouteStore, schema: Schema.Codec<A>, key: string
 }
 
 export type Resolved =
-  | { readonly kind: "serve"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv }
+  | { readonly kind: "serve"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv; readonly epoch: number }
   | { readonly kind: "preview"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv; readonly audience: AppRoute["audience"]; readonly epoch: number }
   | { readonly kind: "refuse"; readonly org?: string; readonly project?: string; readonly refusal: RefusalSpec }
   | { readonly kind: "forward"; readonly host: string }
@@ -105,7 +106,7 @@ function refuse(app: AppRoute, refusal: RefusalSpec): Resolved {
 function servePublished(app: AppRoute): Resolved {
   switch (app.publishedState) {
     case "answers":
-      return { kind: "serve", org: app.org, project: app.project, script: app.published, env: "production" }
+      return { kind: "serve", org: app.org, project: app.project, script: app.published, env: "production", epoch: app.epoch }
     case "none":
     case "stopped":
       return refuse(app, { status: 404, code: "not_published", title: "Not Published", detail: "This app is not published right now." })

@@ -19,3 +19,5 @@ export { BundleRefused, bundleStoreOf, bundleStoreSecrets, codeBundle, dropBundl
 export type { AppAt, AppBundle, AppFile, BundleStore, BundleStoreWiring } from "./bundles.ts";
 export { s3KeySecrets, s3KeysOf, s3Signature, signS3 } from "./s3.ts";
 export type { S3Keys, S3Signed, S3Signing } from "./s3.ts";
+export { RecordSent, SignInAsked, appDataErrors, appDataRoot, appDataRoutes, appGuide, collectionPattern, recordIdPattern, shelfNames, shelfWords } from "./appPlatform.ts";
+export type { AppDataError, AppDataRoute, ShelfName } from "./appPlatform.ts";

@@ -1,23 +1,12 @@
 // spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong"; spec/review/index.md, "Anyone who opens a shared part may report it to staff, saying what is wrong"
-import type { Acting, CellRef, Evidence, IdemKey, InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import type { Acting, Evidence, IdemKey, InstanceKey, OrgId } from "@vc/kit"
 import { Reason, ids, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/kit"
-import { appOfDomain } from "@vc/hosting"
-import { parseDispatchHost } from "@vc/dispatch"
 import { Cells } from "./cells.vibe"
-import { Credentials, acting, edgeViewer, platformActing } from "./edge.auth.vibe"
+import { Credentials, acting, edgeViewer } from "./edge.auth.vibe"
 import { ListsService } from "./lists.vibe"
-import { projectNamed, servingAt } from "./preview.auth.vibe"
+import { pageAt, type Page } from "./preview.auth.vibe"
 
 type Request = HttpServerRequest.HttpServerRequest
-
-type ProjectCell = Extract<CellRef, { kind: "project" }>
-
-interface Page {
-  readonly cell: ProjectCell
-  readonly part: "preview" | "published"
-  readonly host: string
-  readonly anyone: boolean
-}
 
 schema NamedProject {
   phase: string
@@ -33,24 +22,6 @@ const ReportAsked = Schema.Struct({ ...AddressAt.fields, why: Reason })
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
 
 const notHere = () => json({ error: "not_found", detail: "No app answers at this address right now." }, 404)
-
-effect function domainApp(host: string) {
-  const platform: CellRef = { kind: "platform" }
-  const domain = try (try Cells).read(platform, "hosting__domains", host as InstanceKey, platformActing(platform, "hosting__domains", host as InstanceKey))
-  const [org = "", project = ""] = (appOfDomain(domain?.state) ?? "").split("/")
-  return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
-}
-
-effect function pageAt(raw: string) {
-  const parsed = parseDispatchHost(raw)
-  if (parsed.kind === "invalid") return undefined
-  const part = parsed.kind === "app" ? parsed.part : "published"
-  const cell = parsed.kind === "app" ? try projectNamed(parsed.name) : try domainApp(parsed.host)
-  if (cell === undefined) return undefined
-  const serving = try servingAt(cell)
-  const answers = serving !== undefined && (part === "preview" ? serving.preview : serving.published)
-  return answers ? ({ cell, part, host: parsed.host, anyone: serving?.anyone === true } satisfies Page) : undefined
-}
 
 effect function makerOf(org: OrgId) {
   const lists = try Effect.serviceOption(ListsService)

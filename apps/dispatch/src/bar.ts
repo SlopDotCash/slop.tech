@@ -29,7 +29,7 @@ async function cardOf(control: DispatchWorkerFetcher, origin: string, host: stri
 }
 
 /** @throws {never} */
-function reportUrl(origin: string, host: string): string {
+export function reportUrl(origin: string, host: string): string {
   const report = new URL(reportPath, origin)
   report.searchParams.set("page", host)
   return report.toString()

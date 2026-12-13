@@ -1,0 +1,40 @@
+// spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"
+import { answerStore, type AppStores, type StoreEnv } from "./api.ts"
+import type { Sql, SqlValue } from "./store.ts"
+
+export interface DurableSqlLike {
+  readonly exec: (query: string, ...binds: Array<SqlValue>) => { readonly toArray: () => Array<Record<string, SqlValue>> }
+}
+
+export interface DurableStateLike {
+  readonly storage: { readonly sql: DurableSqlLike }
+}
+
+export interface DurableNamespaceLike {
+  readonly idFromName: (name: string) => unknown
+  readonly get: (id: never) => { readonly fetch: (request: Request) => Promise<Response> }
+}
+
+/** @throws {never} */
+export function durableSql(sql: DurableSqlLike): Sql {
+  return { exec: (query, ...binds) => sql.exec(query, ...binds).toArray() }
+}
+
+/** @throws {never} */
+export function durableAppStores(namespace: DurableNamespaceLike): AppStores {
+  return { at: (address) => namespace.get(namespace.idFromName(address) as never) }
+}
+
+export class AppStore {
+  readonly #sql: Sql
+  readonly #env: StoreEnv
+
+  constructor(state: DurableStateLike, env: StoreEnv) {
+    this.#sql = durableSql(state.storage.sql)
+    this.#env = env
+  }
+
+  fetch(request: Request): Promise<Response> {
+    return answerStore(this.#sql, this.#env, request)
+  }
+}

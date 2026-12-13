@@ -1,8 +1,10 @@
-// spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"
-import { barred, withBar } from "./bar.ts"
+// spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A maker is someone whose slop.tech account may build the project: its owner and its editors"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"
+import { answerApp, appAddress, isAppData, problem } from "./api.ts"
+import { barred, reportUrl, withBar } from "./bar.ts"
 import { parseDispatchHost } from "./hostname.ts"
 import { prepareEgressMeasure } from "./metering.ts"
 import {
+  appStoresFromEnv,
   classifyDispatchFailure,
   clockNow,
   controlFetcherFromEnv,
@@ -19,7 +21,7 @@ import {
   type WebRequest,
   type WebResponse,
 } from "./platform.ts"
-import { admit } from "./preview.ts"
+import { admit, seeMaker } from "./preview.ts"
 import { resolveRoute } from "./routes.ts"
 import { forwardResponse, hostOnlyCookies, isWebSocketUpgrade, refusalResponse, sanitizeForwardRequest } from "./security.ts"
 
@@ -42,6 +44,21 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     const admitted = tryPromise(() => admit(request, { host: parsed.host, audience: resolved.audience, epoch: resolved.epoch, secret: env.PREVIEW_PASS_SECRET ?? "", control: controlFromEnv(env), now: clockNow(env) })) catch () => undefined
     if (admitted === undefined) return refusalResponse(request, unreadable)
     if (admitted.kind === "answer") return admitted.response
+  }
+  const making = { host: parsed.host, epoch: resolved.epoch, secret: env.PREVIEW_PASS_SECRET ?? "", control: controlFromEnv(env), now: clockNow(env) }
+  const maker = tryPromise(() => seeMaker(request, making)) catch () => undefined
+  if (maker === undefined) return refusalResponse(request, unreadable)
+  if (maker.kind === "answer") return maker.response
+  if (isAppData(requestPath(request))) {
+    const answering = {
+      stores: appStoresFromEnv(env),
+      address: appAddress(`${resolved.org}/${resolved.project}`, resolved.env === "preview" ? "preview" : "published"),
+      host: parsed.host,
+      maker: maker.maker,
+      now: making.now,
+      report: reportUrl(making.control, parsed.host),
+    }
+    return tryPromise(() => answerApp(request, answering)) catch () => problem("unavailable")
   }
 
   const method = request.method.toUpperCase()

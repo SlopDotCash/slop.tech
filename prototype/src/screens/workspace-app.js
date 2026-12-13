@@ -161,7 +161,7 @@
     const v = m.buildView(p);
     const top = v && v.state === "running" ? progress(s, p, v) : v && v.state === "failed" ? failure(s, p, v) : "";
     if (!p.app) return wrap(top ? top + technical(s, p) : intro(s, p, st));
-    return wrap(`<h2 class="sr">Your app</h2>${top}${track(s, p, st)}${details(s, p)}${technical(s, p)}`);
+    return wrap(`<h2 class="sr">Your app</h2>${top}${track(s, p, st)}<p class="small quiet">Anything saved in the preview stays in the preview. Your published app keeps its own.</p>${details(s, p)}${technical(s, p)}`);
   };
 
   /* Domain: buy one here, or connect one the person owns; then its state in four plain words. */
@@ -301,7 +301,7 @@
       const adr = m.addresses(p);
       return `<form class="stack loose" data-submit="app-rename">
         ${nameField(v, bad)}
-        <p class="small ap-wrap">${esc(adr.published)} and ${esc(adr.preview)} will stop working. Anyone who kept the old address will need the new one.</p>
+        <p class="small ap-wrap">${esc(adr.published)} and ${esc(adr.preview)} will stop working. Anyone who kept the old address will need the new one. People signed in to your app sign in again.</p>
         ${closeRow(ui.btn("Change address", null, { kind: "primary", submit: true, disabled: same || !!bad }))}
       </form>`;
     },

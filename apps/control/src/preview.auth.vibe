@@ -1,14 +1,22 @@
-// spec/hosting/index.md, "Story: Open the preview"; spec/review/index.md, "Story: Share the design"
+// spec/hosting/index.md, "Story: Open the preview"; spec/review/index.md, "Story: Share the design"; spec/hosting/index.md, "A maker is someone whose slop.tech account may build the project: its owner and its editors"
 import type { CellRef, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { Clock, ProviderInputs } from "@vc/kit"
-import { appOfName, servingOf } from "@vc/hosting"
-import { mintPass, parseDispatchHost, passLifeMs, pathBack, refusalResponse, ticketPath } from "@vc/dispatch"
+import { appOfDomain, appOfName, isMaker, servingOf } from "@vc/hosting"
+import { makerTicketPath, mintPass, parseDispatchHost, passLifeMs, pathBack, refusalResponse, ticketPath } from "@vc/dispatch"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, platformActing } from "./edge.auth.vibe"
 import { webHeaders } from "./edge.web.ts"
 
 type Request = HttpServerRequest.HttpServerRequest
+
+export interface Page {
+  readonly cell: Extract<CellRef, { kind: "project" }>
+  readonly part: "preview" | "published"
+  readonly host: string
+  readonly anyone: boolean
+  readonly epoch: number
+}
 
 const privatePreview = {
   status: 403,
@@ -49,12 +57,53 @@ export effect function servingAt(cell: Extract<CellRef, { kind: "project" }>) {
   return servingOf((try (try Cells).read(cell, "hosting", "" as InstanceKey, platformActing(cell, "hosting", "" as InstanceKey, cell.org)))?.state)
 }
 
+effect function domainApp(host: string) {
+  const platform: CellRef = { kind: "platform" }
+  const domain = try (try Cells).read(platform, "hosting__domains", host as InstanceKey, platformActing(platform, "hosting__domains", host as InstanceKey))
+  const [org = "", project = ""] = (appOfDomain(domain?.state) ?? "").split("/")
+  return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
+}
+
+export effect function pageAt(raw: string) {
+  const parsed = parseDispatchHost(raw)
+  if (parsed.kind === "invalid") return undefined
+  const part = parsed.kind === "app" ? parsed.part : "published"
+  const cell = parsed.kind === "app" ? try projectNamed(parsed.name) : try domainApp(parsed.host)
+  if (cell === undefined) return undefined
+  const serving = try servingAt(cell)
+  const answers = serving !== undefined && (part === "preview" ? serving.preview : serving.published)
+  return answers ? ({ cell, part, host: parsed.host, anyone: serving?.anyone === true, epoch: serving?.epoch ?? 0 } satisfies Page) : undefined
+}
+
+effect function passSecret() {
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  return Option.isNone(inputs) ? "" : (inputs.value.secrets.PREVIEW_PASS_SECRET ?? "").trim()
+}
+
+effect function makerTicket(request: Request, url: URL) {
+  const nonce = url.searchParams.get("nonce") ?? ""
+  const at = try pageAt(url.searchParams.get("host") ?? "")
+  if (at === undefined || nonce === "") return page(request, url, notAnswering)
+  const secret = try passSecret()
+  if (secret === "") return page(request, url, unwired)
+  const back = new URL(`https://${at.host}${makerTicketPath}`)
+  back.searchParams.set("back", pathBack(url.searchParams.get("back")))
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence?.kind !== "session") return url.searchParams.get("quiet") === "1" ? away(back.toString()) : away(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+  const who = try Effect.option(acting(evidence, at.cell, "read", "hosting"))
+  if (Option.isSome(who) && who.value.role !== undefined && isMaker(who.value.role)) {
+    const now = try (try Clock).now
+    back.searchParams.set("pass", try promise(() => mintPass(secret, { host: at.host, person: evidence.person, epoch: at.epoch, exp: now + passLifeMs, nonce }, "maker")))
+  }
+  return away(back.toString())
+}
+
 export effect function previewTicket(request: Request, url: URL) {
+  if (url.searchParams.get("purpose") === "maker") return try makerTicket(request, url)
   const host = parseDispatchHost(url.searchParams.get("host") ?? "")
   const nonce = url.searchParams.get("nonce") ?? ""
   if (host.kind !== "app" || host.part !== "preview" || nonce === "") return page(request, url, notAnswering)
-  const inputs = try Effect.serviceOption(ProviderInputs)
-  const secret = Option.isNone(inputs) ? "" : (inputs.value.secrets.PREVIEW_PASS_SECRET ?? "").trim()
+  const secret = try passSecret()
   if (secret === "") return page(request, url, unwired)
   const cell = try projectNamed(host.name)
   if (cell === undefined) return page(request, url, notAnswering)

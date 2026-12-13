@@ -11,8 +11,10 @@ Why: [PRD, Preview, publish and domains](../product/prd.md#preview-publish-and-d
 The preview answers at `<name>--preview.slop.tech` and the published app at
 `<name>.slop.tech`. Each version is served from the files its build made;
 nothing here offers a database, a long-running service or a secret to set.
-Storage and sign-in for a built app's own users, which the PRD asks for, are
-not built yet: a version is its files and nothing else. Every page of the
+Each address also keeps what its app's users save and who of them signed in,
+on slop.tech, behind the address's own `/_slop/`, as [Keep what my app's
+users save](#story-keep-what-my-apps-users-save) says; nothing about it is
+offered to set up or choose. Every page of the
 preview and of the published app ends in slop.tech's slim bar naming the app,
 its maker and its address, with "Report this page"; what a report does is in
 [Sharing](../review/index.md#story-take-down-what-breaks-the-rules).
@@ -217,7 +219,7 @@ pure def alwaysOnlyCheckedVersionsArePublished(a: App): bool =
 ### Go back makes the version published before live again, in one press
 
 It changes the app, not what the app's users have saved: their data stays
-as it is. There is one version to go back to, so going back again needs a
+as it is, and the preview's data never reaches the published app. There is one version to go back to, so going back again needs a
 newer publish first. It is not offered for a published app staff took down.
 
 ```quint
@@ -330,7 +332,8 @@ pure def sometimesWithdrawnWhilePublished(a: App): bool = a.withdrawn and a.onli
 ### Purging the project takes its preview and published app away for good
 
 Both stop for good and their addresses go: what ran them is deleted, and
-nothing brings them back.
+nothing brings them back. What both parts' users saved, the users
+themselves and their sign-ins are erased with them, within 15 minutes.
 
 ```quint
 pure def canForget(a: App, by: Sender): bool = by == Projects and a.withdrawn and not(a.gone)
@@ -390,6 +393,160 @@ pure def hearDomain(a: App, by: Sender): App = a
 
 pure def stepHearingADomainChangesNothing(before: App, via: str, after: App): bool =
   via == "hearDomain" implies after == before
+```
+
+## Story: Keep what my app's users save
+
+> As a person making an app, I want my app to keep what its users save and
+> let them sign in, without my choosing or setting up anything, so that what
+> I made works like a real app.
+
+### Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them
+
+The preview keeps its own records and users and the published app its own:
+publishing copies nothing, so the published app starts empty, and what
+people try on the preview never reaches the published app. A new version at
+either address keeps what was saved there. Renaming the app keeps them too,
+though its users sign in again at the new address. The app reaches what it
+keeps only through `/_slop/` on its own address, never a database, server,
+key or sign-in of its own. Who reads and changes each record, how a user
+signs in and what limits hold are the rules below.
+
+```quint
+pure def keepsData(a: App, part: Part): bool = not(a.gone)
+
+pure def stepOnlyThePurgeErasesWhatUsersSaved(before: App, via: str, after: App): bool =
+  ((keepsData(before, ThePreview) and not(keepsData(after, ThePreview))) or
+   (keepsData(before, ThePublished) and not(keepsData(after, ThePublished)))) implies via == "forget"
+
+pure def alwaysAGoneAppKeepsNothing(a: App): bool =
+  a.gone implies (not(keepsData(a, ThePreview)) and not(keepsData(a, ThePublished)))
+```
+
+### A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it
+
+Every record sits on one of four shelves, named in its address. Mine is a
+user's own: only they and the app's makers see it. Shared is seen by anyone
+who can open the app and added to by anyone signed in, as a guestbook or
+comments are. Site is what the makers put up for everyone, a menu or a list
+of products. Inbox takes a record from anyone, signed in or not, as a
+contact form does, and only the makers read it. Only a record's owner and
+the makers change or remove it, and on Site and Inbox only the makers.
+
+```quint
+type AppShelf = MineShelf | SharedShelf | SiteShelf | InboxShelf
+type AppVisitor = { appUser: str, appMaker: bool }
+
+pure def appUserSignedIn(v: AppVisitor): bool = v.appUser != ""
+pure def ownsRecord(v: AppVisitor, owner: str): bool = v.appUser != "" and v.appUser == owner
+
+pure def mayReadRecord(s: AppShelf, v: AppVisitor, owner: str): bool =
+  v.appMaker or (if (s == MineShelf) ownsRecord(v, owner) else s != InboxShelf)
+pure def mayAddRecord(s: AppShelf, v: AppVisitor): bool =
+  v.appMaker or (if (s == InboxShelf) true else if (s == SiteShelf) false else appUserSignedIn(v))
+pure def mayChangeRecord(s: AppShelf, v: AppVisitor, owner: str): bool =
+  v.appMaker or (s != InboxShelf and s != SiteShelf and ownsRecord(v, owner))
+
+pure def lawSomeoneSignedOutChangesNothing(s: AppShelf, owner: str): bool =
+  not(mayChangeRecord(s, { appUser: "", appMaker: false }, owner))
+pure def lawSomeoneSignedOutAddsOnlyToAnInbox(s: AppShelf): bool =
+  mayAddRecord(s, { appUser: "", appMaker: false }) iff s == InboxShelf
+pure def lawWhoMayChangeMayRead(s: AppShelf, v: AppVisitor, owner: str): bool =
+  mayChangeRecord(s, v, owner) implies mayReadRecord(s, v, owner)
+pure def lawAMineRecordIsSeenOnlyByItsOwnerAndMakers(v: AppVisitor, owner: str): bool =
+  mayReadRecord(MineShelf, v, owner) iff (v.appMaker or ownsRecord(v, owner))
+pure def lawAnInboxIsReadOnlyByMakers(v: AppVisitor, owner: str): bool =
+  mayReadRecord(InboxShelf, v, owner) iff v.appMaker
+pure val vValues = Set(
+  { appUser: "", appMaker: false }, { appUser: "", appMaker: true },
+  { appUser: "u1", appMaker: false }, { appUser: "u2", appMaker: false }, { appUser: "u1", appMaker: true }
+)
+pure val ownerValues = Set("", "u1", "u2")
+pure val someoneValues = Set("", "u1")
+
+pure def lawAMakerMayDoAnything(s: AppShelf, someone: str, owner: str): bool =
+  val v = { appUser: someone, appMaker: true }
+  mayReadRecord(s, v, owner) and mayAddRecord(s, v) and mayChangeRecord(s, v, owner)
+```
+
+### A maker is someone whose slop.tech account may build the project: its owner and its editors
+
+A maker opens the app's `/_slop/maker` once at an address, which asks
+slop.tech, as an invited preview does, and comes back seeing and tidying
+every record there. Who stops being able to build stops being a maker when
+they next open a page of the app after ten minutes.
+
+```quint
+pure def isMaker(r: I::Role): bool = I::may(r, I::Build)
+
+pure def lawMakersAreTheOwnerAndEditors(r: I::Role): bool = isMaker(r) iff (r == I::Owner or r == I::Editor)
+```
+
+### A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out
+
+A user of the app signs in with an emailed link. Signing out ends the
+session at once, and a user can delete themselves, their sessions and
+everything they own at that address.
+
+```quint
+type SignInLink = { linkHost: str, linkSentMs: int, linkUsed: bool }
+type AppSession = { sessionStartedMs: int, sessionEnded: bool }
+
+pure val linkMs = 900000
+pure val sessionMs = 2592000000
+
+pure def linkWorks(l: SignInLink, host: str, nowMs: int): bool =
+  not(l.linkUsed) and l.linkHost == host and l.linkSentMs <= nowMs and nowMs < l.linkSentMs + linkMs
+pure def sessionWorks(ses: AppSession, nowMs: int): bool =
+  not(ses.sessionEnded) and ses.sessionStartedMs <= nowMs and nowMs < ses.sessionStartedMs + sessionMs
+
+pure def lawALinkWorksOnce(l: SignInLink, host: str, nowMs: int): bool =
+  not(linkWorks({ ...l, linkUsed: true }, host, nowMs))
+pure def lawALinkWorksOnlyAtItsAddress(l: SignInLink, host: str, nowMs: int): bool =
+  linkWorks(l, host, nowMs) implies host == l.linkHost
+pure def lawAnEndedSessionNeverWorks(ses: AppSession, nowMs: int): bool =
+  not(sessionWorks({ ...ses, sessionEnded: true }, nowMs))
+
+pure val lValues = Set(
+  { linkHost: "a.slop.tech", linkSentMs: 0, linkUsed: false },
+  { linkHost: "a.slop.tech", linkSentMs: 0, linkUsed: true },
+  { linkHost: "b.slop.tech", linkSentMs: 5, linkUsed: false }
+)
+pure val hostValues = Set("a.slop.tech", "b.slop.tech")
+pure val nowMsValues = Set(-1, 0, 4, 899999, 900000, 900005)
+pure val sesValues = Set(
+  { sessionStartedMs: 0, sessionEnded: false },
+  { sessionStartedMs: 0, sessionEnded: true },
+  { sessionStartedMs: 5, sessionEnded: false }
+)
+```
+
+### Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email and 200 a day per address
+
+Its subject is "Sign in to" and the address, and its text says the link
+works once for 15 minutes, to ignore it if you did not ask, and how to
+report the app. Asking to sign in answers the same whether or not a mail
+went, except when the limit is reached.
+
+```quint
+pure val mailsPerEmailHour = 5
+pure val mailsPerAddressDay = 200
+
+pure def mayMail(toEmailThisHour: int, fromAddressToday: int): bool =
+  toEmailThisHour < mailsPerEmailHour and fromAddressToday < mailsPerAddressDay
+
+pure def lawMailStopsAtEitherLimit(toEmailThisHour: int, fromAddressToday: int): bool =
+  mayMail(toEmailThisHour, fromAddressToday) implies (toEmailThisHour < 5 and fromAddressToday < 200)
+```
+
+### A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place
+
+```quint
+pure val recordBytes = 65536
+pure val addressBytes = 1073741824
+pure val inboxAddsPerMinute = 30
+
+pure def recordFits(bytes: int, kept: int): bool = bytes <= recordBytes and kept + bytes <= addressBytes
 ```
 
 ## Story: Wire and tool bindings for hosting

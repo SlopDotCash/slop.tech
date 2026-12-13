@@ -180,7 +180,7 @@
       if (!p) return notHere("This project is not here any more.");
       if (!mine(p)) return notHere("Only the owner can delete this project.");
       const stops = stopping(p);
-      const kept = `You can bring it back from Deleted for ${KEEP_DAYS} days.${p.domain ? `<br>${esc(p.domain.name)} stays yours.` : ""}`;
+      const kept = `You can bring it back from Deleted for ${KEEP_DAYS} days. What your app's users saved is deleted with it after ${KEEP_DAYS} days.${p.domain ? `<br>${esc(p.domain.name)} stays yours.` : ""}`;
       return `<div class="stack loose">
         ${stops.length ? `<div class="stack"><p>These stop working straight away:</p>
           <ul class="card flush list pstops">${stops.map(([what, where]) => `<li><span class="nowrap">${what}</span><span class="grow clip quiet">${esc(where)}</span></li>`).join("")}</ul>

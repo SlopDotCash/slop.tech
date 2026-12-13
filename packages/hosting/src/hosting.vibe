@@ -60,6 +60,7 @@ export const routeKeys = {
   named: (app: string) => `named:${app}`,
   domain: (host: string) => `domain:${host.toLowerCase()}`,
   forwards: (app: string) => `forwards:${app}`,
+  erase: (app: string) => `erase:${app}`,
 }
 
 export service HostingProvider {
@@ -476,7 +477,9 @@ const hostingJobs = [
         if (cell.kind !== "project") return [] as ReadonlyArray<HostingEvent>
         const provider = try HostingProvider
         const scripts = try scriptsOf(cell.org, cell.project)
-        try provider.deleteRoute(routeKeys.app(appKey(cell.org, cell.project)))
+        const app = appKey(cell.org, cell.project)
+        try provider.putRoute(routeKeys.erase(app), { app, at: try nowHere() })
+        try provider.deleteRoute(routeKeys.app(app))
         try provider.deleteScript(scripts.preview)
         try provider.deleteScript(scripts.published)
         try provider.dropBuiltApps(cell)

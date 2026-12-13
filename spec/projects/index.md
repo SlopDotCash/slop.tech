@@ -326,7 +326,10 @@ pure def stepOnlyTheOwnerBringsItBack(before: Project, via: str, after: Project)
 The purge forgets the project's model calls
 ([Models](../models/index.md#a-deleted-projects-calls-are-forgotten)), lets
 its app's name go ([Hosting](../hosting/names.md#a-purged-projects-name-is-released))
-and its app's two addresses stop for good, and disconnects its domain
+and its app's two addresses stop for good, with what its app's users saved
+and the users themselves
+([Hosting](../hosting/index.md#each-address-keeps-its-own-saved-data-and-users-publishing-going-back-stopping-a-pause-a-takedown-deleting-restoring-and-renaming-keep-them-only-the-purge-erases-them)),
+and disconnects its domain
 ([Domains](../hosting/domains.md#disconnecting-a-domain-stops-the-app-answering-on-it-once-the-platform-has-let-it-go-a-connected-domain-is-gone-and-a-bought-one-is-kept-for-its-buyer)),
 which the person can then connect to another of their apps. Its build
 helpers' logs are erased within a day. Its design and every version of it,
