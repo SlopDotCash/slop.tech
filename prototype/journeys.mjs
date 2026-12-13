@@ -558,7 +558,7 @@ const JOURNEYS = [
     await press("Close support view");
     const northlight = async () => {
       await press("Open Northlight Labs read-only");
-      await see("$175.00", "$149.20", "$324.20");
+      await see("$175.00", "$9.20", "$184.20");
       await press("Close support view");
     };
     at("another organization's charges stay the same when staff switch to a trial");

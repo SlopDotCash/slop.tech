@@ -2153,7 +2153,8 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const lateRestore = try editProject("restore", {}, `session:${owner}`, "past-retention")
     try Effect.try(() => assert.strictEqual(lateRestore.status, 409))
     const afterPurge = try gitStatus("git-upload-pack")
-    try Effect.try(() => assert.strictEqual(afterPurge, 404))
+    const writeAfterPurge = try gitStatus("git-receive-pack")
+    try Effect.try(() => assert.deepStrictEqual([afterPurge, writeAfterPurge], [403, 403]))
     try cells.close()
     try Effect.try(() => mem.close())
     try Effect.try(() => {

@@ -122,7 +122,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   expect([page.status, bar.replace(/<[^>]*>/g, "|").split("|").filter((part) => part !== ""), bar.match(/href="([^"]*)"/)?.[1]]).toEqual([
     200,
     ["Recipes &lt;3", "by Ada", "recipe.apps.example.net", "Report this page"],
-    "https://slop.tech/report?page=recipe.apps.example.net",
+    "https://control.example.net/report?page=recipe.apps.example.net",
   ]);
   expect(page.headers.get("cache-control")).toBe("private, no-store");
   for (const name of ["etag", "last-modified", "digest", "content-digest", "repr-digest", "cdn-cache-control"]) expect(page.headers.has(name)).toBe(false);
@@ -150,7 +150,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   expect(customJson.slopEnv).toBe("production");
   const unavailable = yield* visit(url, "recipes.acme.example", "/page", navigation);
   const fallback = yield* Effect.promise(() => unavailable.text());
-  expect(fallback.match(/href="([^"]*)"/)?.[1]).toBe("https://slop.tech/report?page=recipes.acme.example");
+  expect(fallback.match(/href="([^"]*)"/)?.[1]).toBe("https://control.example.net/report?page=recipes.acme.example");
   expect(fallback).not.toContain("by Ada");
 
   const telemetry = yield* Effect.promise(() =>

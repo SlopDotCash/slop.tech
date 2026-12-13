@@ -135,7 +135,7 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "f9b51f8c21052076d937736c802367ad1e45b9704847c6064c1e174b1e8efcf0",
+      "contractHash": "dfcfe19574c6237cc46f55cdeedd18f5ac033c326d3370f7e16fdffdfad0eb2d",
       "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire (at the expires_at asked, 30 minutes to 24 hours out), PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and puts off a move to a cheaper plan to the period end through a subscription schedule when that configuration says so, Checkout Session, invoice payment and subscription schedule reads, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {

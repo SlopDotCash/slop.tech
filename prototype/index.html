@@ -2876,21 +2876,22 @@ const VC_DERIVE = (o) => {
 
   const TABS = [["organizations", "Organizations"], ["keys", "Keys"], ["cleanup", "Cleanup"]];
   const { planCents, planIncludedCents, markup } = VC_SEED.billing;
-  const SAMPLE = { plan: planCents, provider: 25000, markup: 5000, included: planIncludedCents };
+  const SAMPLE = { plan: planCents, provider: 25000, markup: Math.round(25000 * markup), included: planIncludedCents };
   const usd = ui.usd;
   const discount = (k) => (k.kind === "unlimited" ? `Free usage to ${ui.dollars(k.capCents)} a month` : `${k.percent}% off`);
   const later = (months) => new Date(Date.UTC(2026, 11 + months, 2)).toISOString().slice(0, 10);
   const ends = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 
   /* An organization's month as its own Billing would bill it: plan fees for each builder, usage at provider price plus markup, less the usage the plan includes, all under its deal key. A trial pays nothing. */
+  const revenue = ({ plan, total }) => plan + Math.ceil((total - plan) / 1.5);
   const month = (s, t, workspace) => {
-    if (workspace) { const b = VC.bill(workspace); return { revenue: b.total, cost: b.provider, plan: b.plan }; }
+    if (workspace) { const b = VC.bill(workspace); return { revenue: revenue(b), cost: b.provider, plan: b.plan }; }
     if (t.settled) return t.settled;
     if (t.costCents == null) return null;
     if (t.plan === "Trial") return { revenue: 0, cost: t.costCents, plan: 0 };
     const key = s.keys.find((k) => k.code === t.key) || null;
     const bill = VC.applyKey(key, { plan: planCents * t.builders, provider: t.costCents, markup: Math.round(t.costCents * markup), included: planIncludedCents * t.builders });
-    return { revenue: bill.total, cost: t.costCents, plan: bill.plan };
+    return { revenue: revenue(bill), cost: t.costCents, plan: bill.plan };
   };
   const organization = (s, t) => {
     const workspace = [s, ...s.orgs].find((o) => o.org.slug === t.slug);
@@ -3026,8 +3027,8 @@ const VC_DERIVE = (o) => {
 
   const size = (k) => (k.kind === "percent" ? `${k.percent}% off the plan and markup` : `${ui.dollars(k.capCents)} a month`);
   const sample = (k) => {
-    const before = VC.applyKey(null, SAMPLE).total;
-    const after = VC.applyKey(k, SAMPLE).total;
+    const before = revenue(VC.applyKey(null, SAMPLE));
+    const after = revenue(VC.applyKey(k, SAMPLE));
     return `Sample bill ${usd(before)} → ${usd(after)}`;
   };
   VC.on("admin-new-key", () => {
