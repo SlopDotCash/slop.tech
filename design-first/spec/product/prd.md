@@ -1058,6 +1058,7 @@ Read from surplusintelligence.ai's documents and public catalog on
 | surplusintelligence.ai: an account, a chat key and a build key with ceilings, a funded balance with automatic top-up, the reseller agreement | Every real model call | Sends and builds run against the model twin; nothing about the real gateway is verified |
 | Stripe: live and test keys, the webhook secret, three products with monthly prices of $20, $100 and $200, a configured Customer Portal | Plans and domain payments | Billing is built and tested against the Stripe twin only |
 | Cloudflare: Workers for Platforms and Cloudflare for SaaS on the account, an API token, the slop.tech zone with its wildcard addresses | Previews, published apps, connected domains, deploying the product itself | Hosting is verified offline only |
+| Cloudflare R2 with an S3 endpoint in `VC_ENDPOINTS.r2`, the existing bucket in `R2_CACHE_BUCKET` and bucket credentials in `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` | Keeping build results, app bundles and source downloads | Before upgrading, set the previous bucket name explicitly (formerly `vibecloud-cache` by default). The previous `R2_TOKEN` alone cannot sign S3 requests. |
 | A domain registrar reseller account with an API and confirmed resale terms | Buying a domain | Connecting a domain ships; buying stops at its tested twin |
 | Boat: an API key and webhook secret | Real builds | Builds run against the sandbox twin |
 | A sending address for email on slop.tech | Sign-in links, build notices, reminders | Email is tested against its twin |
