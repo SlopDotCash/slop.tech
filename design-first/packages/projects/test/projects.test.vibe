@@ -7,6 +7,7 @@ import {
   ProjectsProvider,
   hmacSha256Hex,
   makeProjectsProviderLayer,
+  sanitizeRepoName,
   projects,
 } from "../src/index.ts"
 import type { Project } from "../gen/projects.effect.vibe"
@@ -49,8 +50,10 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
       )
       try Effect.try(() => assert.strictEqual(artTokenRes.status, 200))
 
+      const namespace = `proj-step4-${ids.make("IdemKey")}`
       const bucketCache = try Effect.tryPromise(() =>
         sendHttp("POST", `${cells.endpoints.r2}/__control/buckets`, {
+          namespace,
           body: { name: "vc-cache", account: accountId },
         }),
       )
@@ -98,8 +101,9 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
 
       const pCells = try inCells([projects], {
         schedule: "eager",
-        namespace: `proj-step4-${ids.make("IdemKey")}`,
+        namespace,
         secrets: {
+          TWIN_NAMESPACE: namespace,
           CLOUDFLARE_ACCOUNT_ID: accountId,
           ARTIFACTS_API_TOKEN: artToken,
           ARTIFACTS_NAMESPACE: "vibecloud",
@@ -112,9 +116,13 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         try pCells.transport(owner).tool("projects_create", { org, project: p2, origin: "Prompted", name: "Recipes" }, ids.make("IdemKey"))
         try pCells.settle()
         const activeProj = try readProject(pCells, ref2, p2)
+        const cache = try Effect.tryPromise(() =>
+          sendHttp("GET", `${pCells.endpoints.r2}/vc-cache/namespaces/${sanitizeRepoName(p2)}/.ready`, { namespace }),
+        )
         try Effect.try(() => {
           assert.strictEqual(activeProj.phase, "Active")
           assert.strictEqual(activeProj.provisioned, 4)
+          assert.deepStrictEqual(cache.json, { project: p2, ready: true })
         })
 
         try pCells.transport(editor).tool("projects_rename", { org, project: p2, newName: "Recipe box" }, ids.make("IdemKey"))
