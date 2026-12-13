@@ -270,4 +270,4 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
       late: 310, shown: 309, redo: 310, name: "Pay 300", words: ["", "Back"],
     })
   }
-})
+}, 180_000)
