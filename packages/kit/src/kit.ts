@@ -75,7 +75,8 @@ export interface BoatMeter {
 }
 export interface ActiveBuilds {
   readonly boatMeter?: BoatMeter
-  readonly recoverPush: (publication: EditorPublication) => BuildEffect<EditorReceipt | undefined>
+  readonly recoverPush: (publication: EditorPublication) => BuildEffect<EditorReceipt | "changed" | undefined>
+  readonly declineEditor: (reservation: BuildReservation) => BuildEffect<void>
   readonly recordPush: (publication: EditorPublication, receipt: EditorReceipt) => BuildEffect<void>
   readonly reserve: (request: BuildRequest) => BuildEffect<BuildReservation>
   readonly attach: (reservation: BuildReservation, sandbox: { readonly id: string; readonly name: string; readonly labels?: { readonly slop?: string } }) => BuildEffect<void>

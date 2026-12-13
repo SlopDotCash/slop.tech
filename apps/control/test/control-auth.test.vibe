@@ -1113,7 +1113,8 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
         files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Weekly planner</main> }" }],
       }))
       assert.isTrue(edited.pushed)
-      assert.isFalse((await Effect.runPromise(replayed.executeWorkspace(first))).pushed)
+      const obsolete = await Effect.runPromise(replayed.executeWorkspace(first))
+      assert.isTrue(!obsolete.pushed && obsolete.changed)
       assert.deepStrictEqual(await seats(), twoBuilders)
       assert.strictEqual((await role("admin")).status, 200)
       assert.strictEqual((await getTeam(`get-invitation?id=${builderInvite.invitationId}`, colleagueCookie)).status, 200)
@@ -3160,7 +3161,19 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     assert.notStrictEqual(retry, resumeBuild)
     assert.strictEqual(try refs, originalRefs)
     try paidOrders(1)
-    const resume = () => tool("chat_answer", "e2e-resume-todo", { ...target, resumeBuild: retry })
+    try promise(() => twinJson(`${new URL(endpoints.boat).origin}/__control/fault`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method: "POST", path: "/boat/sandboxes", status: 402, count: 1 }),
+    }))
+    const declined = try tool("chat_answer", "e2e-declined-todo", { ...target, resumeBuild: retry })
+    assert.strictEqual(declined.status, 200)
+    try settled
+    const approved = try held()
+    assert.notStrictEqual(approved, retry)
+    assert.strictEqual(try refs, originalRefs)
+    try paidOrders(1)
+    try promise(() => mem.db.prepare("UPDATE control_active_build SET expires = unixepoch() - 1 WHERE sandbox IS NULL AND kind = 'editor'").run())
+    const resume = () => tool("chat_answer", "e2e-resume-todo", { ...target, resumeBuild: approved })
     const resumed = try resume()
     assert.strictEqual(resumed.status, 200)
     try settled

@@ -241,9 +241,16 @@ export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvi
       if (!git || !org || !project || Option.isNone(receipt) || receipt.value.fingerprint !== (try fingerprint(publication))) throw denied
       const { sha, sandbox } = receipt.value
       const live = try query(() => advertisedShaOf(git, { org, project }, `build:${project}`, publication.ref))
-      if (live !== sha) throw denied
+      if (!live) throw retryLater
       if (!(try query(() => db.prepare(authorized).bind(...who).first()))) throw denied
+      if (live !== sha) return "changed" as const
       return { sandboxId: sandbox, sha }
+    },
+    declineEditor: (reservation) => effect {
+      try query(() => db.prepare(`UPDATE control_active_build SET revoked = 1, deleted = 1
+        WHERE ${editor} AND marker = ? AND sandbox IS NULL AND deleted = 0
+          AND NOT EXISTS (SELECT 1 FROM control_editor_receipt r WHERE r.marker = control_active_build.marker)`)
+        .bind(...identityOf(reservation), reservation.operation, reservation.idempotencyKey).run())
     },
     recordPush: (publication, receipt) => effect {
       const who = identityOf(publication)

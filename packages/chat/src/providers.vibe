@@ -468,10 +468,13 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
       }
     }
     const headers = { ...boatHeaders, "idempotency-key": reservation?.idempotencyKey ?? `${reading ? "snapshot" : "editor"}:${input.operationId}` }
-    const raw = try editorRequest(postJson(sandboxes, headers, {
+    const raw = editorRequest(postJson(sandboxes, headers, {
       name, type: "default", ttlSeconds, noEnv: true,
       ...(reservation ? { labels: { slop: reservation.idempotencyKey } } : {}),
-    }))
+    })) catch effect (failure) => {
+      if ("paymentRequired" in failure && failure.paymentRequired && activeBuilds && reservation) try activeBuilds.declineEditor(reservation)
+      throw failure
+    }
     const reply = Schema.decodeUnknownEffect(BoatSandboxReply)(raw) catch effect () => { throw terminal }
     if (reply.type !== "sandbox.created" || reply.sandbox.name !== name) throw terminal
     if (activeBuilds && reservation) {
@@ -699,6 +702,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (activeBuilds && publication) {
       const replay = try Effect.result(activeBuilds.recoverPush(publication))
       if (Result.isFailure(replay)) return blocked
+      if (replay.success === "changed") return { pushed: false, changed: true, message: "The published branch changed. Review the latest version." }
       if (replay.success) {
         if (!(try input.canPublish)) return blocked
         return { pushed: true, ...replay.success }

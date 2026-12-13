@@ -560,6 +560,10 @@ repeated attempt uses the same publication identity and Git base. A
 verified push receipt recovers the existing commit. Only after the
 failed editor is confirmed deleted without a receipt may a resumed
 publication for that builder and project start another machine.
+A machine provider’s explicit payment refusal closes an unfilled
+reservation. A lost connection does not prove the machine was refused.
+If the recorded commit is no longer the branch head, stop and request
+fresh instructions instead of repeatedly offering the saved build.
 A resume cannot include new text, a model change or attachments. If there
 are draft files, keep them and ask the builder to remove them or send a
 new instruction.
