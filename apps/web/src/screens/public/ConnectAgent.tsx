@@ -3,7 +3,7 @@ import { Button } from "@repo/ui"
 import { useState } from "react"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import type { Kept } from "../../location.ts"
+import { href } from "../../routes.ts"
 import { productionAgentOrigin, trustedAgentOrigin } from "./agentLinks.ts"
 import { type Vendor, vendors } from "./catalog.ts"
 import { browserOrigin } from "./code.ts"
@@ -49,13 +49,13 @@ export function Command({ text }: { readonly text: string }) {
   )
 }
 
-export function OnYourComputer({ vendor, back, kept }: { readonly vendor: Vendor; readonly back: string; readonly kept?: Kept }) {
+export function OnYourComputer({ vendor, back, org }: { readonly vendor: Vendor; readonly back: "/start" | "/connect"; readonly org?: string }) {
   const origin = trustedAgentOrigin(browserOrigin())
   if (!origin) {
     return <Button asChild><a href={`${productionAgentOrigin}/connect?agent=${vendor}`}>Open connection steps on slop.tech</a></Button>
   }
   const target = origin.includes("[") ? `'${origin}'` : origin
-  const resume = back === "/connect" && vendor === "claude" ? back : `${back}?agent=${vendor}`
+  const resume = back === "/connect" && vendor === "claude" ? back : href(back, {}, { agent: vendor, org })
   return (
     <div className="flex flex-col gap-3 rounded-lg bg-muted p-4">
       <span>Add Slop as an HTTP MCP server in {vendors[vendor].harness}</span>
@@ -66,7 +66,7 @@ export function OnYourComputer({ vendor, back, kept }: { readonly vendor: Vendor
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm text-muted-foreground">Confirm the code from your terminal.</span>
         <Button asChild variant="outline" size="sm">
-          <Link to={`/signin?device=1&back=${encodeURIComponent(resume)}`} kept={kept}>Enter the code</Link>
+          <Link to={`/signin?device=1&back=${encodeURIComponent(resume)}`}>Enter the code</Link>
         </Button>
       </div>
       <span>Then configure {vendors[vendor].harness} in your project folder</span>

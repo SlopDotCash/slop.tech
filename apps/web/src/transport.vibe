@@ -1,5 +1,5 @@
 // spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/projects/index.md, "Story: Keep my work mine"
-import { SourceResult, type SourceRequest, type PersonId, type OrgId, type ProjectId, type AskId, type CellRef, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
+import { SourceResult, type SourceRequest, type PersonId, type OrgId, type ProjectId, type AskId, type CellRef, type CellTarget, type WatchUpdate, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
 import { refreshViewer } from "./session.vibe"
 import { browserRedirect, defaultFetch, isBrowserOffline, openBodyReader, readCsrfCookie } from "./shell/browser.ts"
 
@@ -111,12 +111,146 @@ function parseSseChunk(buffer: string): { readonly events: ReadonlyArray<SseEven
   return { events, rest }
 }
 
-export function makeHttpTransport(options: HttpTransportOptions = {}) {
+function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets: ReadonlyArray<T>) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
   const initialBackoffMs = options.initialBackoffMs ?? 250
   const maxBackoffMs = options.maxBackoffMs ?? 8_000
   const maxAttempts = options.maxAttempts ?? Number.POSITIVE_INFINITY
+  const channels = new Map<string, T>(targets.map((target) => [`${cellName(target.cell)}/${target.area}/${target.key}`, target] as const))
+  const single = channels.size === 1 ? channels.keys().next().value : undefined
+  const url = `${baseUrl}/api/v1/watch?${[...channels.keys()].map((sub) => "sub=" + encodeURIComponent(sub)).join("&")}`
+  return Stream.callback<WatchUpdate<T>, { readonly kind: "Forbidden" }>((queue) => effect {
+    let closed = false
+    let controller: AbortController | undefined
+    const fiber = try Effect.forkDetach(effect {
+      let attempt = 0
+      while (!closed) {
+        controller = new AbortController()
+        const signal = controller.signal
+        const response = Effect.tryPromise({
+          try: () => fetcher(url, {
+            method: "GET",
+            credentials: "include",
+            headers: { accept: "text/event-stream" },
+            signal,
+          }),
+          catch: () => "network" as const,
+        }) catch () => "network" as const
+
+        if (response === "network") {
+          if (closed) break
+          attempt += 1
+          const offline = Effect.try(() => isBrowserOffline()) catch () => false
+          setConnectionState(offline ? "offline" : "reconnecting")
+          if (attempt > maxAttempts) {
+            try Queue.fail(queue, { kind: "Forbidden" as const })
+            break
+          }
+          const delay = Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6)))
+          try Effect.sleep(Duration.millis(delay))
+          continue
+        }
+
+        if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) {
+          try Queue.fail(queue, { kind: "Forbidden" as const })
+          break
+        }
+
+        const reader = Effect.try(() => openBodyReader(response)) catch () => undefined
+        if (!response.ok || reader === undefined) {
+          if (closed) break
+          attempt += 1
+          setConnectionState("reconnecting")
+          if (attempt > maxAttempts) {
+            try Queue.fail(queue, { kind: "Forbidden" as const })
+            break
+          }
+          const delay = Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6)))
+          try Effect.sleep(Duration.millis(delay))
+          continue
+        }
+
+        attempt = 0
+        setConnectionState("connected")
+        const decoder = new TextDecoder()
+        let buffer = ""
+        let forbidden = false
+        let received = false
+
+        while (!closed) {
+          const chunk = Effect.tryPromise({
+            try: () => reader.read(),
+            catch: () => "dropped" as const,
+          }) catch () => "dropped" as const
+          if (chunk === "dropped" || chunk.done) break
+          buffer += decoder.decode(chunk.value, { stream: true })
+          const parsed = parseSseChunk(buffer)
+          buffer = parsed.rest
+          for (const item of parsed.events) {
+            const decoded = Effect.try(() => JSON.parse(item.data) as unknown) catch () => undefined
+            const sub = isRecord(decoded) && typeof decoded.sub === "string" ? decoded.sub : single
+            const target = sub === undefined ? undefined : channels.get(sub)
+            if (sub === undefined || !target) continue
+            if (item.event === "forbidden") {
+              if (single !== undefined) {
+                forbidden = true
+                try Queue.fail(queue, { kind: "Forbidden" as const })
+                break
+              }
+              try Queue.offer(queue, { kind: "missing", target })
+            }
+            if (item.event === "list_invalidated") notifyInvalidation(`list:${sub}`)
+            if (item.event !== "frame") continue
+            const frame = isRecord(decoded) && isFrame(decoded.frame) ? decoded.frame : isFrame(decoded) ? decoded : undefined
+            if (frame === undefined) {
+              try Queue.offer(queue, { kind: "broken", target })
+              continue
+            }
+            received = true
+            try Queue.offer(queue, { kind: "frame", target, frame })
+            options.onFrame?.(sub, frame)
+            notifyInvalidation(`watch:${sub}`)
+          }
+          if (forbidden) break
+        }
+
+        if (received && !closed && !forbidden) {
+          for (const target of targets) try Queue.offer(queue, { kind: "disconnected", target })
+        }
+        Effect.tryPromise({ try: () => reader.cancel(), catch: () => undefined }) catch () => undefined
+        if (closed || forbidden) break
+        attempt += 1
+        setConnectionState("reconnecting")
+        if (attempt > maxAttempts) break
+        const delay = Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6)))
+        try Effect.sleep(Duration.millis(delay))
+      }
+    })
+
+    try Effect.addFinalizer(() =>
+      effect {
+        closed = true
+        controller?.abort()
+        try Fiber.interrupt(fiber)
+      },
+    )
+  })
+}
+
+export function watchCells<T extends CellTarget>(targets: ReadonlyArray<T>) {
+  return Stream.unwrap(Transport.use((transport) => {
+    if (transport.watchMany) return succeed(transport.watchMany(targets))
+    const streams = targets.map((target) => transport.watch(target.cell, target.area, target.key)
+      |> Stream.map(%, (frame): WatchUpdate<T> => ({ kind: "frame", target, frame }))
+      |> Stream.catch(%, () => Stream.make({ kind: "missing" as const, target })))
+    return succeed(Stream.mergeAll(streams, { concurrency: "unbounded" }))
+  }))
+}
+
+export function makeHttpTransport(options: HttpTransportOptions = {}) {
+  const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
+  const fetcher = options.fetch ?? defaultFetch
   const onStepUp = options.onStepUp ?? browserRedirect
 
   return Layer.merge(Layer.succeed(HttpApi, options), Layer.succeed(Transport, {
@@ -153,118 +287,11 @@ export function makeHttpTransport(options: HttpTransportOptions = {}) {
       if (reply.kind === "done") notifyInvalidation(`tool:${fullName}`)
       return reply
     },
-    watch: (cell: CellRef, area: string, key: InstanceKey) => {
-      const sub = `${cellName(cell)}/${area}/${key}`
-      const url = `${baseUrl}/api/v1/watch?sub=${encodeURIComponent(sub)}`
-      return Stream.callback<Frame, { readonly kind: "Forbidden" }>((queue) => effect {
-        let closed = false
-        let controller: AbortController | undefined
-        const fiber = try Effect.forkDetach(effect {
-          let attempt = 0
-          while (!closed) {
-            controller = new AbortController()
-            const signal = controller.signal
-            const response = Effect.tryPromise({
-              try: () => fetcher(url, {
-                method: "GET",
-                credentials: "include",
-                headers: { accept: "text/event-stream" },
-                signal,
-              }),
-              catch: () => "network" as const,
-            }) catch () => "network" as const
-
-            if (response === "network") {
-              if (closed) break
-              attempt += 1
-              const offline = Effect.try(() => isBrowserOffline()) catch () => false
-              setConnectionState(offline ? "offline" : "reconnecting")
-              if (attempt > maxAttempts) {
-                try Queue.fail(queue, { kind: "Forbidden" as const })
-                break
-              }
-              const delay = Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6)))
-              try Effect.sleep(Duration.millis(delay))
-              continue
-            }
-
-            if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) {
-              try Queue.fail(queue, { kind: "Forbidden" as const })
-              break
-            }
-
-            const reader = Effect.try(() => openBodyReader(response)) catch () => undefined
-            if (!response.ok || reader === undefined) {
-              if (closed) break
-              attempt += 1
-              setConnectionState("reconnecting")
-              if (attempt > maxAttempts) {
-                try Queue.fail(queue, { kind: "Forbidden" as const })
-                break
-              }
-              const delay = Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6)))
-              try Effect.sleep(Duration.millis(delay))
-              continue
-            }
-
-            attempt = 0
-            setConnectionState("connected")
-            const decoder = new TextDecoder()
-            let buffer = ""
-            let forbidden = false
-
-            while (!closed) {
-              const chunk = Effect.tryPromise({
-                try: () => reader.read(),
-                catch: () => "dropped" as const,
-              }) catch () => "dropped" as const
-              if (chunk === "dropped" || chunk.done) break
-              buffer += decoder.decode(chunk.value, { stream: true })
-              const parsed = parseSseChunk(buffer)
-              buffer = parsed.rest
-              for (const item of parsed.events) {
-                if (item.event === "forbidden") {
-                  forbidden = true
-                  try Queue.fail(queue, { kind: "Forbidden" as const })
-                  break
-                }
-                if (item.event === "list_invalidated") {
-                  const decoded = Effect.try(() => JSON.parse(item.data) as unknown) catch () => undefined
-                  const topic = isRecord(decoded) && typeof decoded.sub === "string" ? `list:${decoded.sub}` : `list:${sub}`
-                  notifyInvalidation(topic)
-                }
-                if (item.event === "frame") {
-                  const decoded = Effect.try(() => JSON.parse(item.data) as unknown) catch () => undefined
-                  const frame = isRecord(decoded) && isFrame(decoded.frame) ? decoded.frame : isFrame(decoded) ? decoded : undefined
-                  if (frame !== undefined) {
-                    try Queue.offer(queue, frame)
-                    options.onFrame?.(sub, frame)
-                    notifyInvalidation(`watch:${sub}`)
-                  }
-                }
-              }
-              if (forbidden) break
-            }
-
-            Effect.tryPromise({ try: () => reader.cancel(), catch: () => undefined }) catch () => undefined
-            if (closed || forbidden) break
-            attempt += 1
-            setConnectionState("reconnecting")
-            if (attempt > maxAttempts) break
-            const delay = Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6)))
-            try Effect.sleep(Duration.millis(delay))
-          }
-        })
-
-        try Effect.addFinalizer(() =>
-          effect {
-            closed = true
-            controller?.abort()
-            try Fiber.interrupt(fiber)
-          },
-        )
-      })
-    },
+    watchMany: (targets) => watchGroup(options, targets),
+    watch: (cell: CellRef, area: string, key: InstanceKey) =>
+      watchGroup(options, [{ cell, area, key }])
+        |> Stream.filter(%, (event) => event.kind === "frame")
+        |> Stream.map(%, (event) => event.frame),
   }))
 }
 

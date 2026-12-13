@@ -46,7 +46,7 @@ export function RemoveWithPasskey({ where, name, active, target }: {
     if (!viewer) return go("/signin?mode=in")
     if (viewer.id !== where.viewer.id || window.location.href !== address) return
     const others = viewer.orgs.map(({ id }) => id).filter((id) => id !== org)
-    const next = await attempt(where.runtime, firstOpenWorkspace(viewer.id, others))
+    const next = await attempt(where.runtime, firstOpenWorkspace(viewer.id, others, "open"))
     if (next.kind === "failed" || next.value.kind === "unavailable") return go(href("/account/closed"))
     if (next.value.kind === "open") return go(to.org(next.value.org))
     if (window.location.href !== address) return

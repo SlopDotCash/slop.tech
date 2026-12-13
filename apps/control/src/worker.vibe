@@ -7,7 +7,7 @@
 import { parseProject } from "@vc/projects"
 import { mayReviewApproval, parseAsk, type Ask } from "@vc/approvals"
 import { StripeBilling, WalletCheckoutIntent, cashBasisWallet, stripeBillingLayer, stripePlanMode } from "@vc/billing"
-import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, parseCellName, publicGitHubRepo, releaseActivities, suspensionActivity } from "@vc/kit"
+import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, mostSubscriptions, parseCellName, publicGitHubRepo, releaseActivities, suspensionActivity } from "@vc/kit"
 import { Schemas as BillingSchemas, generationIncluded, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
@@ -67,7 +67,6 @@ export error SharedVendor { vendors: string }
 
 const listedSurfaces: ReadonlyArray<Surface> = ["Web", "Cli", "Agent"]
 const mcpVersions = ["2025-06-18", "2025-03-26"]
-const mostSubscriptions = 32
 
 const statusOf = (why: ToolError): number => match (why) {
   when { kind: "NotAnInput" }: 400;

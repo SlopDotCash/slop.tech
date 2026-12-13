@@ -1,13 +1,17 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"
-import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from "react"
-import { type HomeDraft, homeDraftUnsaved, loadHomeDraft, readBrowserFiles, releaseDraftFiles, reserveHomeDraftEdit, resolveHomeDraft, saveHomeDraft, validateAttachmentBatch } from "../../attachments.ts"
+import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState, useSyncExternalStore } from "react"
+import { type HomeDraft, homeDraftUnsaved, loadHomeDraft, readBrowserFiles, releaseDraftFiles, reserveHomeDraftEdit, resolveHomeDraft, saveHomeDraft, subscribeHomeDraft, validateAttachmentBatch } from "../../attachments.ts"
 import { storageWarning, storeFiles } from "../../drafts.vibe"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
 
-export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitting: boolean) {
-  const [draft, setDraft] = useState(initial)
-  if (draft.person !== initial.person) setDraft(initial)
+export function useHomeDraft(person?: string): HomeDraft {
+  const current = useSyncExternalStore(subscribeHomeDraft, loadHomeDraft, loadHomeDraft)
+  return current.person && current.person !== person ? { person, prompt: "", attachments: [] } : { ...current, person }
+}
+
+export function useProjectDraft(runtime: AppRuntime, person: string | undefined, submitting: boolean) {
+  const draft = useHomeDraft(person)
   const [problem, setProblem] = useState<string>()
   const error = problem ?? (homeDraftUnsaved() ? "This browser could not save your draft. Keep this tab open." : undefined)
   const [dragging, setDragging] = useState(false)
@@ -16,20 +20,19 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const update = (next: HomeDraft) => {
-    setDraft(next)
     saveHomeDraft(next)
     setProblem(undefined)
   }
-  const updateTier = (tier: NonNullable<HomeDraft["tier"]>) => update({ ...draft, person: initial.person, tier })
-  const updatePrompt = (prompt: string) => update({ ...draft, person: initial.person, prompt })
+  const updateTier = (tier: NonNullable<HomeDraft["tier"]>) => update({ ...draft, tier })
+  const updatePrompt = (prompt: string) => update({ ...draft, prompt })
   const chooseDraft = (choice: "restore" | "keep") => {
     if (busy || !draft.person) return
-    setDraft(resolveHomeDraft(draft.person, choice))
+    resolveHomeDraft(draft.person, choice)
     setProblem(undefined)
     fieldRef.current?.focus()
   }
   const removeAttachment = (id: string) => {
-    if (!busy) update({ ...draft, person: initial.person, attachments: draft.attachments.filter((file) => file.id !== id) })
+    if (!busy) update({ ...draft, attachments: draft.attachments.filter((file) => file.id !== id) })
   }
   const addFiles = async (files: ReadonlyArray<File>) => {
     if (!files.length || busy) return

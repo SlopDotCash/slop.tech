@@ -52,7 +52,7 @@ export function studioFocus({ route }: Where): StudioFocus {
 
 export const to = {
   org: (org: OrgId) => href("/:org", { org }),
-  home: (viewer: Viewer) => (viewer.orgs[0] === undefined ? href("/start") : href("/:org", { org: viewer.orgs[0].id })),
+  home: (viewer: Viewer) => viewer.orgs.length ? "/signin?mode=in" : href("/start"),
   chat: (org: OrgId, project: string, thread?: string, query: Record<string, string | undefined> = {}) => href("/:org/:project/chat/:thread?", { org, project, thread }, query),
   waiting: (org: OrgId, row: WaitRow): string | undefined => {
     if (row.release) return href("/:org/:project/ship/:target?", { org, project: row.release.project, target: "web" }, releaseQuery(row.release))

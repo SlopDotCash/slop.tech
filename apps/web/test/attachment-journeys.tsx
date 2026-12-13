@@ -421,7 +421,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await page.close()
   }, timeout)
 
-  it(`Keep large files through sign-in and block missing files (spec/chat/index.md, "Story: Attach files to a prompt or message")`, async () => {
+  it(`Keep large files through sign-in and block missing files (spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
     const body = "\ufeff" + "draft".repeat(1_250_000)
     const page = mountApp("/", { signedIn: false })
     await page.shows("What do you want to build?")
@@ -474,13 +474,24 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.isEmpty(loadHomeDraft().attachments)
     await start.close()
 
-    const setup = mountApp("/start?step=project", { signedIn: true })
+    const setup = mountApp("/", { signedIn: true })
+    await setup.shows("Open workspace")
+    const earlier = "Start a recipe blog"
+    setTextarea(document.querySelector("textarea") ?? assert.fail("No prompt"), earlier)
+    act(() => navigate("/start?step=project", { kept: { prompt: earlier, tier: "Normal" } }))
     await setup.shows("Start your first project")
     setTextarea(document.querySelector("textarea") ?? assert.fail("No prompt"), "Start a reading journal")
     selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [makeSampleFiles().markdown])
     await setup.shows("spec.md")
     selectHigh()
+    act(() => navigate("/"))
+    await setup.shows("Open workspace")
+    act(() => window.history.back())
+    await setup.lands("/start?step=project")
+    await setup.shows("Start your first project")
     clickButton("Connect your coding agent instead")
+    await setup.shows("Start a reading journal")
+    assert.notInclude(setup.text(), earlier)
     clickButton("Start in browser")
     await vi.waitFor(() => assert.isTrue(setup.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
     const switched = setup.server.toolCalls.find(({ tool }) => tool === "chat_startThread")
@@ -696,6 +707,30 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.notInclude(switched.text(), "notes.txt")
     assert.notInclude(switched.text(), "Personal journal")
     await switched.close()
+
+    for (const [path, edited] of [["/examples", ""], ["/", ""], ["/", "A second brief"]] as const) {
+      const sent = Promise.withResolvers<Response>()
+      const exploring = mountApp("/start?step=project", { pendingLaunch: { tool: "chat_startThread", reply: sent.promise } })
+      await exploring.shows("Start your first project")
+      setTextarea(field(), "A calendar for the marina")
+      clickButton("Start project")
+      await vi.waitFor(() => assert.isTrue(exploring.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
+      act(() => navigate(path))
+      assert.strictEqual(loadHomeDraft().prompt, "A calendar for the marina")
+      if (path === "/") {
+        await exploring.shows("Open workspace")
+        assert.strictEqual(field().value, loadHomeDraft().prompt)
+        if (edited) setTextarea(field(), edited)
+      }
+      await act(async () => {
+        sent.resolve(jsonResponse({ kind: "done", value: { ok: true }, seq: 2 }))
+        await sent.promise
+      })
+      await vi.waitFor(() => assert.strictEqual(loadHomeDraft().prompt, edited))
+      assert.strictEqual(window.location.pathname, path)
+      if (path === "/") assert.strictEqual(field().value, edited)
+      await exploring.close()
+    }
 
     for (const tool of ["projects_create", "chat_startThread"] as const) {
       const pending = Promise.withResolvers<Response>()

@@ -22,11 +22,12 @@ import { ids, type OrgId, type SurplusTier } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
-import { clearSubmittedDraft, loadHomeDraft, type PromptAttachment, saveHomeDraft } from "../../attachments.ts"
+import { clearSubmittedDraft, saveHomeDraft } from "../../attachments.ts"
+import { useHomeDraft } from "../public/useProjectDraft.tsx"
 import type { ProjectRow, Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { waitingKey } from "../../lists.vibe"
-import { navigate } from "../../location.ts"
+import { navigate, trackVisit } from "../../location.ts"
 import { agoText } from "../../money.ts"
 import { createProjectAndThread, type CreateSource } from "../../projects.ts"
 import { attempt } from "../../run.ts"
@@ -170,9 +171,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const waiting = valueOf(useFrame(where.runtime, waitingOf(where.org, where.viewer.id)))?.waiting ?? []
   const trash = useFrame(where.runtime, canManage ? deletedOf(where.org) : undefined, "missing")
   const deleted = trash.kind === "value" && "deleted" in trash.value ? trash.value.deleted : []
-  const [quickPrompt, setQuickPrompt] = useState(() => loadHomeDraft().prompt)
-  const [quickAttachments, setQuickAttachments] = useState<ReadonlyArray<PromptAttachment>>(() => loadHomeDraft().attachments)
-  const [quickTier, setQuickTier] = useState<SurplusTier>(() => loadHomeDraft().tier ?? "Normal")
+  const { prompt: quickPrompt, attachments: quickAttachments, tier: quickTier = "Normal" } = useHomeDraft(where.viewer.id)
   const [quickBusy, setQuickBusy] = useState(false)
   const [modal, setModal] = useState<{ readonly open: boolean; readonly source: CreateSource }>({ open: false, source: "prompt" })
   const [restoring, setRestoring] = useState<string>()
@@ -193,6 +192,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     const trimmed = quickPrompt.trim()
     if ((!trimmed && quickAttachments.length === 0) || blocked) return
     setQuickBusy(true)
+    const stillHere = trackVisit()
     const carried = quickAttachments
     const outcome = await createProjectAndThread(where.runtime, {
       person: where.viewer.id,
@@ -203,6 +203,8 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       attachments: carried,
     })
     setQuickBusy(false)
+    if (outcome.ok && outcome.threadStarted) clearSubmittedDraft({ person: where.viewer.id, prompt: trimmed, tier: quickTier, attachments: carried })
+    if (!stillHere()) return
     if (!outcome.ok) {
       toast({ title: outcome.message, variant: "danger" })
       return
@@ -211,9 +213,6 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       ? { text: trimmed, tier: quickTier, attachments: carried }
       : undefined
     if (outcome.threadStarted) {
-      setQuickPrompt("")
-      setQuickAttachments([])
-      clearSubmittedDraft({ person: where.viewer.id, prompt: trimmed, tier: quickTier, attachments: carried })
       toast({ title: `Started ${outcome.name}`, variant: "success" })
     }
     navigate(
@@ -270,13 +269,11 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
               value={quickPrompt}
               disabled={blocked || quickBusy}
               onChange={(e) => {
-                setQuickPrompt(e.target.value)
                 saveHomeDraft({ person: where.viewer.id, prompt: e.target.value, tier: quickTier, attachments: quickAttachments })
               }}
               className="min-w-44 flex-1"
             />
             <ModelPicker runtime={where.runtime} tier={quickTier} disabled={blocked || quickBusy} side="bottom" onChange={(tier) => {
-              setQuickTier(tier)
               saveHomeDraft({ person: where.viewer.id, prompt: quickPrompt, tier, attachments: quickAttachments })
             }} />
             <Button type="submit" disabled={blocked || quickBusy} loading={quickBusy}>Start</Button>
@@ -292,7 +289,6 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
             attachments={quickAttachments}
             onRemove={(id) => {
               const next = quickAttachments.filter((item) => item.id !== id)
-              setQuickAttachments(next)
               saveHomeDraft({ person: where.viewer.id, prompt: quickPrompt, tier: quickTier, attachments: next })
             }}
           />

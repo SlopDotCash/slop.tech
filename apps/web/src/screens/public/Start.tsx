@@ -7,11 +7,12 @@ import {
   ALLOWED_ATTACHMENT_ACCEPT,
   clearSubmittedDraft,
   draftOwner,
-  loadHomeDraft,
   saveHomeDraft,
   submittedDraft,
 } from "../../attachments.ts"
+import { firstOpenWorkspace, rotatesMemberships, workspaceChoices } from "../../frames.vibe"
 import { Icon } from "../../Icon.tsx"
+import { useLive } from "../../live.ts"
 import { Link } from "../../Link.tsx"
 import { type Kept, navigate, trackVisit } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
@@ -21,7 +22,9 @@ import { createOrganization, type OrgLink, type Viewer } from "../../session.vib
 import type { AppRuntime } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
 import { isVendor, type Vendor, vendors } from "./catalog.ts"
+import { Recovery } from "./Closed.tsx"
 import { OnYourComputer, VendorPicker } from "./ConnectAgent.tsx"
+import { PageLoading } from "./PublicLayout.tsx"
 import { Said } from "./Said.tsx"
 import { useProjectDraft } from "./useProjectDraft.tsx"
 
@@ -69,7 +72,7 @@ function FirstOrganization({ runtime, viewer, kept, onCreated }: FirstOrganizati
     setBusy(true)
     setError(undefined)
     const first = viewer.orgs.length === 0
-    if (first) navigate("/start?step=project", { replace: true, kept })
+    if (first) navigate("/start?step=project", { replace: true })
     const stillHere = trackVisit()
     const outcome = await attempt(runtime, createOrganization({ name: trimmed, slug }))
     if (!stillHere() || draftOwner() !== viewer.id) {
@@ -81,7 +84,7 @@ function FirstOrganization({ runtime, viewer, kept, onCreated }: FirstOrganizati
       setError(outcome.error?.reason ?? "Could not create your organization.")
       return
     }
-    if (!first) navigate(href("/start", {}, { step: "project", org: outcome.value.id }), { replace: true, kept })
+    if (!first) navigate(href("/start", {}, { step: "project", org: outcome.value.id }), { replace: true })
     await onCreated(outcome.value)
   }
 
@@ -251,22 +254,15 @@ interface StartProps {
   readonly viewer: Viewer
   readonly agent: string | null
   readonly step?: string | null
-  readonly org?: string | null
-  readonly kept: Kept
+  readonly org: string | null
 }
 
-export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
+export function Start({ runtime, viewer, agent, step, org }: StartProps) {
   const [picked, setPicked] = useState<Vendor | undefined>(undefined)
   const [starting, setStarting] = useState(false)
   const [showAgent, setShowAgent] = useState(false)
   const [justCreated, setJustCreated] = useState(false)
-  const stored = loadHomeDraft()
-  const draft = useProjectDraft(runtime, {
-    person: viewer.id,
-    prompt: kept.prompt ?? stored.prompt,
-    tier: kept.tier ?? stored.tier ?? "Normal",
-    attachments: kept.attachments?.length ? kept.attachments : stored.attachments,
-  }, starting)
+  const draft = useProjectDraft(runtime, viewer.id, starting)
   const { tier = "Normal", prompt, attachments, error, setError, updateTier } = draft
   const promptText = prompt || undefined
   const effectiveKept: Kept = {
@@ -275,8 +271,12 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
     ...(attachments.length > 0 ? { attachments } : {}),
   }
   const vendor = picked ?? (isVendor(agent) ? agent : named(promptText) ?? "claude")
-  const homeOrg = step === "organization" ? undefined : org ? viewer.orgs.find((item) => item.id === org) : viewer.orgs[0]
-  const canStartInBrowser = homeOrg !== undefined && (Boolean(promptText?.trim()) || attachments.length > 0)
+  const setup = step === "organization" || (org === null && viewer.orgs.length === 0)
+  const targets = setup ? [] : viewer.orgs.filter((item) => org === null || item.id === org)
+  const ids = targets.map((item) => item.id)
+  const [revision, setRevision] = useState(0)
+  const target = useLive(runtime, `start/${viewer.id}/${ids.join("/")}/${revision}`, () => workspaceChoices(viewer.id, ids, "build"))
+  const canStartInBrowser = Boolean(promptText?.trim()) || attachments.length > 0
 
   const launchFromPrompt = async (org: OrgLink) => {
     if (draft.busy) return
@@ -289,6 +289,20 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
     saveHomeDraft({ person: viewer.id, prompt: text, tier, attachments })
     setStarting(true)
     setError(undefined)
+    const stillHere = trackVisit()
+    if (rotatesMemberships(ids)) {
+      const fresh = await attempt(runtime, firstOpenWorkspace(viewer.id, ids, "build"))
+      if (!stillHere() || draftOwner() !== viewer.id || !submittedDraft({ person: viewer.id, prompt: text, tier, attachments })) {
+        setStarting(false)
+        return
+      }
+      if (fresh.kind !== "ok" || fresh.value.kind !== "open" || fresh.value.org !== org.id) {
+        setStarting(false)
+        setRevision((current) => current + 1)
+        setError("Your organization access changed. Check the workspace before starting.")
+        return
+      }
+    }
     const outcome = await createProjectAndThread(runtime, {
       person: viewer.id,
       org: org.id,
@@ -298,12 +312,15 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
       attachments,
     })
     setStarting(false)
+    if (outcome.ok && outcome.threadStarted) {
+      clearSubmittedDraft({ person: viewer.id, prompt: text, tier, attachments })
+    }
+    if (!stillHere()) return
     if (!outcome.ok) {
       setError(outcome.message)
       return
     }
     if (outcome.threadStarted) {
-      clearSubmittedDraft({ person: viewer.id, prompt: text, tier, attachments })
       navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, tier, attachments } } })
       return
     }
@@ -319,13 +336,40 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
   const handleOrgCreated = async (org: OrgLink) => {
     setJustCreated(true)
     setShowAgent(false)
-    if ((prompt.trim() || attachments.length) && submittedDraft({ person: viewer.id, prompt, tier, attachments })) {
-      await launchFromPrompt(org)
-    }
+    if (!prompt.trim() && !attachments.length) return
+    const stillHere = trackVisit()
+    setStarting(true)
+    const checked = await attempt(runtime, firstOpenWorkspace(viewer.id, [org.id], "build"))
+    setStarting(false)
+    if (!stillHere() || draftOwner() !== viewer.id || checked.kind !== "ok" || checked.value.kind !== "open") return
+    if (submittedDraft({ person: viewer.id, prompt, tier, attachments })) await launchFromPrompt(org)
   }
 
-  if (homeOrg === undefined) {
-    return <FirstOrganization runtime={runtime} viewer={viewer} kept={effectiveKept} onCreated={handleOrgCreated} />
+  if (setup) return <FirstOrganization runtime={runtime} viewer={viewer} kept={effectiveKept} onCreated={handleOrgCreated} />
+  const choice = target.kind === "value" ? target.value : target
+  if (choice.kind === "waiting") return <PageLoading>Checking organizations…</PageLoading>
+  if (choice.kind === "failed" || choice.kind === "unavailable") {
+    return (
+      <div className="mx-auto flex max-w-md flex-col gap-4 pt-8">
+        <h1 role="alert" className="font-semibold text-destructive">Could not check your organizations.</h1>
+        <Button onClick={() => setRevision(revision + 1)}>Try again</Button>
+        <Link to="/account/closed">Organization recovery</Link>
+      </div>
+    )
+  }
+  if (choice.kind === "closed") return <Recovery runtime={runtime} viewer={viewer} closedOrg={org ?? undefined} targets={targets} members={choice.members} />
+  const homeOrg = targets.find((item) => item.id === choice.org)
+  if (!homeOrg) return <h1 role="alert" className="font-semibold text-destructive">Could not check your organizations.</h1>
+  if (choice.kind === "billing") {
+    return (
+      <div className="mx-auto flex max-w-md flex-col gap-4 pt-8">
+        <h1 className="text-2xl font-semibold tracking-tight">Builder access needed</h1>
+        <Said text={promptText} attachments={attachments} />
+        <p>Billing members can manage payments. Ask an Owner or Admin for a builder role, or create your own organization.</p>
+        <Button asChild><Link to="/start?step=organization">Create organization</Link></Button>
+        <Link to={to.org(homeOrg.id)}>Open {homeOrg.name}</Link>
+      </div>
+    )
   }
 
   if (canStartInBrowser && !showAgent && !agent && step !== "project") {
@@ -360,7 +404,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
       <h1 className="text-2xl font-semibold tracking-tight">Connect your agent</h1>
       <Said text={promptText} attachments={attachments} />
       <VendorPicker vendor={vendor} onPick={setPicked} />
-      <OnYourComputer vendor={vendor} back="/start" kept={effectiveKept} />
+      <OnYourComputer vendor={vendor} back="/start" org={org === null ? undefined : homeOrg.id} />
       {error ? <Alert variant="destructive">{error}</Alert> : null}
       {canStartInBrowser ? (
         <div className="flex items-center justify-between gap-3 border-t border-border pt-4">

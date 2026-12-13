@@ -1,5 +1,6 @@
-import { ids, isReservedSlug, type ProjectId, ReleasePin, type ReservedSlug, type ThreadId } from "@vc/kit"
+import { ids, isReservedSlug, type OrgId, type ProjectId, ReleasePin, type ReservedSlug, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
+import { isVendor, type Vendor } from "./screens/public/catalog.ts"
 
 export type Place =
   | "home" | "example" | "build" | "pricing" | "connect" | "start" | "signin" | "closed" | "review" | "reviewStop" | "approve"
@@ -136,6 +137,7 @@ interface Hash {
   readonly raw: string
   readonly name: string
   readonly segs: ReadonlyArray<string>
+  readonly query: URLSearchParams
   readonly params: Record<string, string>
 }
 
@@ -147,7 +149,8 @@ const parseHash = (hash: string): Hash | undefined => {
   const [name = "", ...rest] = (q < 0 ? raw : raw.slice(0, q)).split("/")
   const segs = rest.filter(Boolean).map(decodeSegment)
   if (segs.some(dotSegment)) return undefined
-  return { raw, name, segs, params: Object.fromEntries(new URLSearchParams(q < 0 ? "" : raw.slice(q + 1))) }
+  const query = new URLSearchParams(q < 0 ? "" : raw.slice(q + 1))
+  return { raw, name, segs, query, params: Object.fromEntries(query) }
 }
 
 const deviceTarget: ReadonlyMap<string, string> = new Map([["ios", "ios"], ["android", "android"], ["browser", "web"], ["desktop", "macos"]])
@@ -204,7 +207,7 @@ const aliases: Readonly<Record<string, Resolve>> = {
   home: top("/"),
   pricing: top("/pricing"),
   connect: top("/connect"),
-  start: top("/start"),
+  start: (h) => href("/start", {}, h.query),
   signin: top("/signin"),
   review: (h, at, facts) => (h.segs[0] ? href("/r/:link", { link: h.segs[0] }) : inProject("design", () => [], () => ({}))(h, at, facts)),
   projects: (_h, at) => (at.org ? href("/:org", { org: at.org }) : undefined),
@@ -249,6 +252,7 @@ export function awaited(route: Route | undefined, hash: string): Awaited | undef
 export function canonical(url: Address, facts: AliasFacts = {}): string | undefined {
   const route = match(url.pathname, url.search)
   if (route?.place === "example" || route?.place === "reviewStop") return undefined
+  if (route?.place === "start" && route.query.has("org")) return undefined
   const segments = segmentsOf(url.pathname)
   const bareProject = route === undefined && segments.length === 2 && !isReservedSlug(segments[0]) && !reservedProjectNames.has(segments[1]) && !segments.some(dotSegment)
   const at: Where = bareProject
@@ -266,6 +270,29 @@ export function approvalTarget(route: Route) {
   const key = ids.parse("AskId", route.params.ask)
   const org = ids.parse("OrgId", route.query.get("org"))
   return key && org ? { org, key } : undefined
+}
+
+// spec/projects/index.md, "Story: Start a project from a prompt"
+export type StartReturn = { readonly place: "start"; readonly agent?: Vendor } & (
+  | { readonly step: "organization"; readonly org?: never }
+  | { readonly step?: "project"; readonly org?: OrgId }
+)
+
+export function startReturn(route: Route): StartReturn | undefined {
+  if (route.place !== "start") return { place: "start" }
+  const orgs = route.query.getAll("org")
+  const org = ids.parse("OrgId", orgs[0])
+  if (orgs.length > 1 || (orgs.length > 0 && !org)) return undefined
+  const agents = route.query.getAll("agent")
+  const agent = agents.length === 1 && isVendor(agents[0]) ? agents[0] : undefined
+  const steps = route.query.getAll("step")
+  const step = steps.length === 1 ? steps[0] : undefined
+  if (step === "organization") return org ? undefined : { place: "start", step, agent }
+  return { place: "start", org, agent, step: step === "project" ? step : undefined }
+}
+
+export function startHref({ org, agent, step }: StartReturn) {
+  return href("/start", {}, { org, agent, step })
 }
 
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/identity/index.md, "Story: Sign in and stay signed in"

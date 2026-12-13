@@ -46,12 +46,18 @@ function OrganizationRecovery({ member, org, pending, restore }: {
 }
 
 export function Closed({ runtime, viewer, closedOrg }: ClosedProps) {
-  const [pending, setPending] = useState<string>()
-  const [error, setError] = useState<string>()
   const targets = closedOrg === undefined ? viewer.orgs : viewer.orgs.filter((item) => item.id === closedOrg)
   const ids = targets.map(({ id }) => id)
   const frames = useLive(runtime, `recovery/${viewer.id}/${ids.join("/")}`, () => recoveryFrames(viewer.id, ids))
-  const members = frames.kind === "value" ? frames.value : []
+  return <Recovery runtime={runtime} viewer={viewer} closedOrg={closedOrg} targets={targets} members={frames.kind === "value" ? frames.value : []} />
+}
+
+export function Recovery({ runtime, viewer, closedOrg, targets, members }: ClosedProps & {
+  readonly targets: ReadonlyArray<OrgLink>
+  readonly members: ReadonlyArray<Frame<OrgFrame>>
+}) {
+  const [pending, setPending] = useState<string>()
+  const [error, setError] = useState<string>()
   const allClosed = members.length > 0 && members.every((member) => member.kind === "value" && member.value.phase !== "Active")
 
   const restore = async (org: OrgLink) => {

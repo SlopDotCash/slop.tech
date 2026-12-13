@@ -59,7 +59,11 @@ files never restore just the text of that message.
 Submitting a brief clears only the submitted work, including its model
 choice. Switching from the first project form to agent setup keeps the
 current prompt, files and model together. A late reply cannot erase a change
-of model. Signing out or confirming a different account removes the previous
+of model. If I leave Start while a project is launching, confirmation
+clears the submitted brief without taking me away from the page I chose.
+That change is visible in any open Home, Start or Projects form. If I
+already edited the brief, the new version stays in the form.
+Signing out or confirming a different account removes the previous
 account's drafts and files. A pending launch cannot send another request,
 open a project or restore the previous person's brief after that change.
 When another tab changes the signed-in account, project creation and the
@@ -68,8 +72,23 @@ can act on behalf of the new account, even in the same organization.
 If I leave organization setup or change my saved brief before setup
 finishes, my organization can still be created. My earlier brief must
 not overwrite the new one or launch a project automatically.
-Opening the workspace or submitting the brief resolves the first available
-organization, setup or recovery.
+Opening the workspace resolves the first active, unsuspended membership,
+including Billing. Starting a project from Home or continuing after sign-in
+uses the first such membership allowed to Build. A launch addressed to an
+organization stays there. A closed or suspended organization offers
+recovery. If I only have Billing access, I can open my workspace or create
+an organization to build in. If the memberships cannot be checked, I can
+retry before any project is created. Check a newly created organization
+before starting from the saved brief. When the membership changes while
+Start is open, update the available actions. An unreadable membership
+never causes a brief to be submitted to a later workspace. Belonging to
+many organizations cannot block a launch. Memberships are considered in
+workspace order even when their checks return in a different order.
+
+Home, sign-in and Start restore the current person’s whole draft. An old
+browser history entry cannot replace the text, attach newer files to an
+older prompt or bring back a cleared brief. Returning from terminal
+approval or sign-in keeps the organization I explicitly chose.
 
 On screen, a prompt typed on the home page before sign-up is kept through
 sign-up and never asked for again: once the person has connected their
