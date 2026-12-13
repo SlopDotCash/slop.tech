@@ -239,8 +239,9 @@ module node {
 
   /** @throws {never} */
   export function answerOf(given: { readonly puzzle: string; readonly zeros: number }, worked = true): string {
+    const prefix = given.puzzle + "."
     for (let answer = 0; ; answer++) {
-      if ((leadingZeros(createHash("sha256").update(`${given.puzzle}.${answer}`).digest()) >= given.zeros) === worked) return `${given.puzzle}.${answer}`
+      if ((leadingZeros(createHash("sha256").update(prefix + answer).digest()) >= given.zeros) === worked) return prefix + answer
     }
   }
 
@@ -1005,6 +1006,8 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     const pressedAgain = try pressed(published, ada.seen.form)
     const solvedByTheGuide = try promise(() => guideSolver(puzzleSolver))
     const malloryPuzzle = try puzzleAt(published)
+    const impossible = try Effect.result(Effect.tryPromise(() => solvedByTheGuide({ ...malloryPuzzle, zeros: 257 })))
+    try Effect.try(() => assert.isTrue(Result.isFailure(impossible)))
     const csrf = try json(published, "POST", "/_slop/sign-in", "", { email: "mallory@diner.test", proof: try promise(() => solvedByTheGuide(malloryPuzzle)) })
     const malloryLink = new URL(linkIn((try promise(() => mailedTo(endpoints.email, "mallory@diner.test"))).at(-1)))
     const mallorys = try opened(published, malloryLink)
@@ -1190,10 +1193,15 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     const fromOnePlace: Array<number> = []
     for (let i = 0; i < 21; i++) fromOnePlace.push((try ask(published, { email: `walk${i}@diner.test` }, { ...own, "cf-connecting-ip": "203.0.113.9" })).status)
     const sentToday = 3 + 1 + 1 + 5 + 20
-    const crowdProofs: Array<string> = []
-    for (let k = 0; k < 200 - sentToday + 10; k++) crowdProofs.push(answerOf(try puzzleAt(published)))
-    const together = try promise(() => Promise.all(crowdProofs.map((proof, k) =>
-      dispatchWorker.fetch(makeAppRequest(`https://${published}/_slop/sign-in`, "POST", { ...own, "cf-connecting-ip": `2001:db8:${(k + 16).toString(16)}::1` }, { email: `crowd${k}@diner.test`, proof }), env).then((answered) => answered.status))))
+    const overLimit = 10
+    const currentClients: Array<string> = []
+    for (let k = 0; k <= overLimit; k++) currentClients.push(answerOf(try puzzleAt(published)))
+    const together = try promise(() => Promise.all(Array.from({ length: 200 - sentToday + overLimit }, (_, k) => {
+      const headers = { ...own, "cf-connecting-ip": `2001:db8:${(k + 16).toString(16)}::1` }
+      const request = makeAppRequest(`https://${published}/_slop/sign-in`, "POST", headers, { email: `crowd${k}@diner.test`, proof: currentClients[k] })
+      return dispatchWorker.fetch(request, env).then((answered) => answered.status)
+    })))
+    const full = try ask(published, { email: "full@diner.test" }, { ...own, "cf-connecting-ip": "198.51.100.8" })
     const userAfterCrowd = try ask(published, { email: "ada@diner.test" }, { ...own, "cf-connecting-ip": "198.51.100.7" })
     const kept = try puzzleAt(published)
     now = now + 24 * 3_600_000
@@ -1222,7 +1230,12 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     const unworked = [unworkedFromOnePlace, unworkedAtThePreview.status, unworkedToOneEmail.map(errorOf)]
     const eveMailed = (try promise(() => mailedTo(endpoints.email, "eve@diner.test"))).length
     const fromOneNetworkMail: Array<number> = []
-    for (let i = 0; i < 61; i++) fromOneNetworkMail.push((try ask(published, { email: `net${i}@diner.test` }, { ...own, "cf-connecting-ip": `2001:db8:9:${i.toString(16)}::1` })).status)
+    for (let i = 0; i < 61; i++) {
+      const email = `net${i}@diner.test`
+      const ip = `2001:db8:9:${i.toString(16)}::1`
+      const sent = i < 59 ? try unworkedAsk(published, email, ip) : try ask(published, { email }, { ...own, "cf-connecting-ip": ip })
+      fromOneNetworkMail.push(sent.status)
+    }
     const joined: Array<number> = []
     for (let i = 0; i < 11; i++) {
       const newcomer = try signIn(published, `join${i}@diner.test`)
@@ -1314,7 +1327,7 @@ it.live(`Keep what my app's users save: the published app and the preview each k
         userShare: [beaBurst.filter((status) => status === 201).length, beaBurst.at(-1), errorOf(beaFull), adaStillAdds.status],
         leave: [beaNote.status, beaLeaves.status, beaGone.body.user, recordsOf(guestbookAfter).length],
         signOut: [adaOut.status, setCookies(adaOut)[0]?.includes("Max-Age=0"), adaAfterOut.body.user],
-        limits: [perEmail, fromOnePlace.filter((status) => status === 202).length, fromOnePlace.at(-1), together.filter((status) => status === 202).length, together.filter((status) => status === 429).length, nextDay.status],
+        limits: [perEmail, fromOnePlace.filter((status) => status === 202).length, fromOnePlace.at(-1), together.filter((status) => status === 202).length, together.filter((status) => status === 429).length, full.status, nextDay.status],
         sweep: [recordsOf(beforeSweep).length, tooSoon, swept, routes.keys(), afterSweep.map(errorOf)],
         dataPage: [
           strangerData.status, strangerData.html.includes("Open it as a maker"), strangerData.html.includes("todos"),
@@ -1359,7 +1372,7 @@ it.live(`Keep what my app's users save: the published app and the preview each k
         userShare: [60, 429, [507, "user_full"], 201],
         leave: [201, 200, null, 0],
         signOut: [200, true, null],
-        limits: [[202, 202, 202, 202, 202, 429], 20, 429, 200 - sentToday, 10, 202],
+        limits: [[202, 202, 202, 202, 202, 429], 20, 429, 200 - sentToday, 10, 429, 202],
         sweep: [2, [], [appKey(org, "prj_diner")], [routeKeys.erase(appKey(org, "prj_broken"))], [[404, "not_found"], [404, "not_found"], [404, "not_found"]]],
         dataPage: [
           200, true, false,

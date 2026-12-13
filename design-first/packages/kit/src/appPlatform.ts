@@ -4,6 +4,34 @@ import type { AppFile } from "./bundles.ts"
 
 export const appDataRoot = "/_slop/"
 
+/** @throws {never} */
+function hextets(address: string): ReadonlyArray<string> | undefined {
+  const [head = "", tail, ...extra] = address.split("::")
+  if (extra.length > 0) return undefined
+  const front = head === "" ? [] : head.split(":")
+  const back = tail === undefined || tail === "" ? [] : tail.split(":")
+  const gap = tail === undefined ? 0 : 8 - front.length - back.length
+  const all = [...front, ...Array.from({ length: Math.max(0, gap) }, () => "0"), ...back]
+  return all.length === 8 && all.every((part) => /^[0-9a-f]{1,4}$/.test(part)) ? all.map((part) => part.padStart(4, "0")) : undefined
+}
+
+/** @throws {never} */
+function prefixOf(ip: string, kept: number): string {
+  const address = ip.trim().toLowerCase()
+  if (!address.includes(":")) return address
+  return hextets(address)?.slice(0, kept).join(":") ?? address
+}
+
+/** @throws {never} */
+export function placeOf(ip: string): string {
+  return prefixOf(ip, 4)
+}
+
+/** @throws {never} */
+export function networkOf(ip: string): string {
+  return prefixOf(ip, 3)
+}
+
 export const callsAppData = (files: ReadonlyArray<AppFile>): boolean =>
   files.some((file) => {
     if (/\.(?:md|txt|map)$/i.test(file.path)) return false
@@ -18,7 +46,13 @@ export const collectionPattern = /^[a-z][a-z0-9_-]{0,39}$/
 export const recordIdPattern = /^[a-f0-9]{32}$/
 
 export const SignInAsked = Schema.Struct({ email: Schema.String, next: Schema.optional(Schema.String), proof: Schema.optional(Schema.String) })
-export const PuzzleGiven = Schema.Struct({ puzzle: Schema.String, zeros: Schema.Int })
+const maxPuzzleLength = 2048
+const maxPuzzleZeros = 16
+const maxPuzzleAttempts = 32 * 2 ** maxPuzzleZeros
+export const PuzzleGiven = Schema.Struct({
+  puzzle: Schema.NonEmptyString.check(Schema.isMaxLength(maxPuzzleLength)),
+  zeros: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxPuzzleZeros })),
+})
 export type PuzzleGiven = typeof PuzzleGiven.Type
 export const RecordSent = Schema.Struct({ data: Schema.Unknown })
 
@@ -93,16 +127,20 @@ export const leadingZeros = (hash: Uint8Array): number => {
 }
 
 export async function solvePuzzle(given: PuzzleGiven): Promise<string> {
+  if (!Schema.is(PuzzleGiven)(given)) throw new Error("Invalid sign-in or report puzzle")
   const text = new TextEncoder()
-  for (let tried = 0; ; tried += 256) {
+  for (let tried = 0; tried < maxPuzzleAttempts; tried += 256) {
     const hashes = await Promise.all(Array.from({ length: 256 }, (_, at) => crypto.subtle.digest("SHA-256", text.encode(`${given.puzzle}.${tried + at}`))))
     const found = hashes.findIndex((hash) => leadingZeros(new Uint8Array(hash)) >= given.zeros)
     if (found >= 0) return `${given.puzzle}.${tried + found}`
   }
+  throw new Error("Request a new puzzle")
 }
 
 export const puzzleSolver = [
   "export async function solvePuzzle(given: { readonly puzzle: string; readonly zeros: number }): Promise<string> {",
+  `  if (typeof given?.puzzle !== "string" || !given.puzzle || given.puzzle.length > ${maxPuzzleLength} ||`,
+  `      !Number.isInteger(given.zeros) || given.zeros < 1 || given.zeros > ${maxPuzzleZeros}) throw new Error("Invalid sign-in puzzle")`,
   "  const text = new TextEncoder()",
   "  const zerosOf = (hash: ArrayBuffer): number => {",
   "    let zeros = 0",
@@ -112,11 +150,12 @@ export const puzzleSolver = [
   "    }",
   "    return zeros",
   "  }",
-  "  for (let tried = 0; ; tried += 256) {",
+  `  for (let tried = 0; tried < ${maxPuzzleAttempts}; tried += 256) {`,
   "    const hashes = await Promise.all(Array.from({ length: 256 }, (_, at) => crypto.subtle.digest(\"SHA-256\", text.encode(`${given.puzzle}.${tried + at}`))))",
   "    const found = hashes.findIndex((hash) => zerosOf(hash) >= given.zeros)",
   "    if (found >= 0) return `${given.puzzle}.${tried + found}`",
   "  }",
+  "  throw new Error(\"Request a new puzzle\")",
   "}",
 ].join("\n")
 

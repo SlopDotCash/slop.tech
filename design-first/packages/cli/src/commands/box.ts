@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import * as Schema from "effect/Schema";
 import { defineCommand, type CliContext, type CommandResult } from "../runner.ts";
 
 const ON_BOAT = `
@@ -181,28 +182,17 @@ async function probeImage(ctx: CliContext, boat: BoatTarget, image: string): Pro
   return found ? { ok: true, data, lines } : { ok: false, message: lines.join("\n"), exitCode: 1, data };
 }
 
-function controlConfig(): Readonly<Record<string, unknown>> {
-  try {
-    const parsed: unknown = JSON.parse(process.env.SLOP_CONTROL_CONFIG ?? "{}");
-    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function configured(config: Readonly<Record<string, unknown>>, name: string): string {
-  const value = process.env[name] ?? config[name];
-  return typeof value === "string" ? value.trim() : "";
-}
+const workerConfig = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 
 export async function imageRefusingDeploy(ctx: CliContext): Promise<CommandResult | undefined> {
-  const config = controlConfig();
-  const key = configured(config, "BOAT_API_KEY");
+  const config = Schema.decodeUnknownOption(workerConfig)(process.env.SLOP_CONTROL_CONFIG?.trim() ?? "{}");
+  if (config._tag === "None") return { ok: false, message: "SLOP_CONTROL_CONFIG must be a JSON object of string settings.", exitCode: 1 };
+  const key = process.env.BOAT_API_KEY?.trim() || config.value.BOAT_API_KEY || "";
   if (key === "") return undefined;
-  const image = configured(config, "BOAT_TASK_IMAGE");
+  if (key !== key.trim()) return { ok: false, message: "Remove surrounding whitespace from BOAT_API_KEY in SLOP_CONTROL_CONFIG.", exitCode: 1 };
+  const image = config.value.BOAT_TASK_IMAGE?.trim() ?? "";
   if (image === "") return { ok: false, message: "refusing to deploy: Boat is wired but no BOAT_TASK_IMAGE is named; run pnpm cli box image and set it in SLOP_CONTROL_CONFIG", exitCode: 1 };
-  const url = (process.env.BOAT_API_URL ?? "https://boat.dev/api/v1").trim().replace(/\/+$/, "");
-  const probed = await probeImage(ctx, { url, key }, image);
+  const probed = await probeImage(ctx, { url: "https://boat.dev/api/v1", key }, image);
   return probed.ok ? undefined : { ...probed, message: `refusing to deploy: ${probed.message}` };
 }
 
