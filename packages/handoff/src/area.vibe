@@ -269,7 +269,8 @@ const handoffTools = bindTools(
           computerId: record.computerId, name: record.name,
           status: state.access === "CodeShown" ? "pending" : "paired",
           ...(live ? { checkpointVersion: 1, ...(checkpoint ? { checkpoint } : {}) } : {}),
-          ...(disconnected(acting, record) ? { disconnected: true } : { agent: acting.computerAdmission?.agent }),
+          ...(disconnected(acting, record) ? { disconnected: true }
+            : acting.principal.kind === "person" ? { agent: acting.computerAdmission?.agent } : {}),
         } : undefined
         const replaceable = state.access === "SignedIn" && record && acting.computerAdmission?.id === record.computerId &&
           !acting.computerAdmission.agent
