@@ -5,7 +5,7 @@ import { beginLaunch, finishLaunch, resolveFiles } from "./drafts.vibe"
 import { seedProject } from "./lists.vibe"
 import { attempt, type Outcome } from "./run.ts"
 import type { AppRuntime } from "./shell/watches.ts"
-import { callTool, launchTool } from "./transport.vibe"
+import { launchTool } from "./transport.vibe"
 
 export type CreateSource = "prompt" | "github"
 export type ProjectOrigin = "Prompted" | "Named" | "Imported"
@@ -137,10 +137,10 @@ export async function createProjectAndThread(
   return { ok: true, id: project, name: cleanName, threadStarted, ...(threadError === undefined ? {} : { threadError }) }
 }
 
-export async function approvePlan(runtime: AppRuntime, target: { readonly org: OrgId; readonly project: ProjectId; readonly thread: string; readonly tier?: SurplusTier; readonly expectedPlan?: string }) {
+export async function approvePlan(runtime: AppRuntime, person: PersonId, target: { readonly org: OrgId; readonly project: ProjectId; readonly thread: string; readonly tier?: SurplusTier; readonly expectedPlan?: string }) {
   if (!target.expectedPlan?.trim()) return "Review a plan before building."
   const message = "Approved — proceed with building this plan."
-  const answer = await attempt(runtime, callTool("chat_answer", { ...target, approvePlan: true, answer: message, message, attachments: [] }))
+  const answer = await attempt(runtime, launchTool(person, "chat_answer", { ...target, approvePlan: true, answer: message, message, attachments: [] }, ids.make("IdemKey")))
   if (answer.kind !== "ok" || answer.value.kind !== "done") return replyFailureMessage(answer, "Could not start the build") ?? "Check Chat before trying again"
   return undefined
 }

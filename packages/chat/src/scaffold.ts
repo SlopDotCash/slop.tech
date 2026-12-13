@@ -79,7 +79,7 @@ export interface ThreadBuildState {
   readonly updatedAt: number
 }
 
-const AppFile = Schema.Struct({ path: Schema.NonEmptyString, content: Schema.String })
+export const AppFile = Schema.Struct({ path: Schema.NonEmptyString, content: Schema.String })
 const GeneratedApp = Schema.fromJsonString(Schema.Struct({
   summary: Schema.optional(Schema.String),
   question: Schema.optional(Schema.String),

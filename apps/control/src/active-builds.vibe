@@ -264,13 +264,22 @@ export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvi
         if (admit) try admit(request.org, request.project, request.owner.person)
       }
       const who = identityOf(request)
-      const row = try query(() => db.prepare(`INSERT INTO control_active_build
+      const reserve = db.prepare(`INSERT INTO control_active_build
           (org, person, tenure, kind, operation, name, marker, expires)
         SELECT ?, ?, ?, ?, ?, 'slop-' || lower(hex(randomblob(16))), lower(hex(randomblob(16))), unixepoch() + ?
         WHERE EXISTS (${authorized})
         ON CONFLICT(org, person, tenure, kind, operation) DO UPDATE SET operation = excluded.operation
           WHERE revoked = 0 AND expires > unixepoch()
-        RETURNING ${fields}`).bind(...who, kind, operation, ttlSeconds, ...who).first())
+        RETURNING ${fields}`).bind(...who, kind, operation, ttlSeconds, ...who)
+      const row = request.resumePublication && kind === "editor" && request.project
+        ? (try query(() => db.batch([
+            db.prepare(`DELETE FROM control_active_build WHERE ${editor} AND revoked = 1 AND deleted = 1
+              AND marker IN (SELECT marker FROM control_editor_project WHERE project = ?)
+              AND NOT EXISTS (SELECT 1 FROM control_editor_receipt r WHERE r.marker = control_active_build.marker)
+              AND EXISTS (${authorized})`).bind(...who, operation, request.project, ...who),
+            reserve,
+          ])))[1].results[0]
+        : try query(() => reserve.first())
       if (!row) throw denied
       const build = Schema.decodeUnknownEffect(Build)(row) catch effect () => { throw retryLater }
       if (kind === "editor" && request.project) {

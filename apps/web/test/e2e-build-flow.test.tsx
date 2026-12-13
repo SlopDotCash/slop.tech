@@ -55,7 +55,7 @@ const corsHeaders = (req: IncomingMessage): Record<string, string> => ({
   "access-control-allow-origin": req.headers.origin ?? "*",
   "access-control-allow-credentials": "true",
   "access-control-allow-methods": "GET, POST, OPTIONS",
-  "access-control-allow-headers": "content-type, idempotency-key, x-csrf-token, x-vibecloud-ask, accept",
+  "access-control-allow-headers": "content-type, idempotency-key, x-csrf-token, x-vibecloud-ask, x-slop-person, accept",
 })
 
 const writeJson = (req: IncomingMessage, res: ServerResponse, status: number, body: unknown) => {
@@ -76,6 +76,7 @@ interface CellSnapshot {
 async function startRealShapeServer() {
   const orgId = ids.make("OrgId")
   const personId = ids.make("PersonId")
+  const generation = { org: orgId, person: personId, kind: "trial" }
   const containerId = ids.make("ContainerId")
   const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown> }> = []
   const watchRequests: Array<string> = []
@@ -125,6 +126,9 @@ async function startRealShapeServer() {
     }
     if (path === "/auth/organization/list") {
       return writeJson(req, res, 200, [{ id: orgId, slug: "todo-studio", name: "Todo Studio" }])
+    }
+    if (path === "/api/v1/generation" && req.headers["x-slop-person"] === personId && url.searchParams.get("org") === orgId) {
+      return writeJson(req, res, 200, generation)
     }
     if (path === "/api/v1/lists/projects") {
       return writeJson(req, res, 200, { kind: "projects", org: orgId, items: projects, limit: 50, offset: 0 })
@@ -188,6 +192,8 @@ async function startRealShapeServer() {
       const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
       const input = await readJsonBody(req)
       if (!webRequest(req.method, tool, input)) return writeJson(req, res, 400, {})
+      const message = ["chat_setMode", "chat_startThread", "chat_steer", "chat_answer", "chat_addToGoal", "chat_attachFile", "chat_clearAttachments"]
+      if (message.includes(tool) && req.headers["x-slop-person"] !== personId) return writeJson(req, res, 403, {})
       toolCalls.push({ tool, input })
       if (tool === "projects_exportProject") {
         const value = { sha: input.selected, digest: "b".repeat(64), size: 1024, expires: Date.now() + 600_000, filename: "todo.tar.gz", href: "/api/v1/git/archive?grant=todo" }
@@ -291,7 +297,7 @@ async function startRealShapeServer() {
     }
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
-  return { orgId, personId, containerId, baseUrl, projects, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, watchRequests, historyRequests, publish, invalidateList, close }
+  return { orgId, personId, generation, containerId, baseUrl, projects, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, watchRequests, historyRequests, publish, invalidateList, close }
 }
 
 const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -884,6 +890,18 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await page.shows("The checked version moved in Git.")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => /^Retry( build)?$/.test(button.textContent.trim())))
   const requirements = "## Assignments\n### Share a task\nOnly an assignee can edit a shared task."
+  const saved = { ...waitingPlan, mode: "Build" }
+  const summary = "Added an assignment filter to the task list."
+  const turnId = "turn_7"
+  const meta = {
+    kind: "chat_meta", title: "Todo Pro", savedBuild: { turnId },
+    turns: [{ id: turnId, role: "assistant", kind: "summary", mode: "Build", text: summary, createdAt: 7 }],
+    buildState: { phase: "waiting", requirements, steps: [] },
+  }
+  const savedLink = () => vi.waitFor(() => assert.strictEqual(document.querySelector('article [role="status"] a')?.getAttribute("href"),
+    `/${srv.orgId}/${projectId}/chat/${threadId}`))
+  const prdSub = `project:${srv.orgId}/${projectId}/prd/`
+  srv.publish(prdSub, {}, [])
   act(() => srv.publish(chatSub, {
     stage: "Waiting", need: "Question", mode: "Plan", agents: 0, subagents: 0, commands: 0, failures: 0, steers: 1, merged: false,
   }, [{ kind: "chat_meta", title: "Todo Pro", turns: [{ id: "a3", role: "assistant", kind: "question", mode: "Plan", text: requirements, createdAt: 5 }],
@@ -895,13 +913,38 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   setInput(editor, "An owner can edit a shared task.")
   const approve = [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Approve plan & build")
   assert.isTrue(approve?.disabled)
+  act(() => srv.publish(chatSub, saved, [meta]))
+  await savedLink()
+  assert.isTrue(editor.isConnected)
+  assert.strictEqual(editor.value, "An owner can edit a shared task.")
+  assert.isTrue(editor.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
+  act(() => { editor.form?.requestSubmit() })
   const revised = "## Roles\nOwners invite members.\n" + requirements
-  act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
+  const publishRevised = () => act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
     buildState: { phase: "waiting", requirements: revised, currentStep: "Waiting for plan confirmation", steps: [] } }]))
+  publishRevised()
   await page.shows("This section changed")
   assert.strictEqual(editor.value, "An owner can edit a shared task.")
   assert.isTrue(editor.isConnected)
   await clickButton("Cancel")
+  act(() => {
+    srv.publish(chatSub, saved, [{ ...meta, savedBuild: {} }])
+    srv.publish(prdSub, {}, [{ kind: "section", id: "access", title: "Access", body: "Only owners invite.", stories: [], version: 2 }])
+  })
+  await savedLink()
+  await page.shows("Only owners invite.")
+  assert.isNotNull(document.querySelector("#prd-plan-assignments"))
+  assert.isNull(document.querySelector("#prd-plan-assignments button"))
+  await clickButton("Edit")
+  const linked = document.querySelector<HTMLTextAreaElement>("#prd-edit-access") ?? assert.fail("No linked section editor")
+  setInput(linked, "Admins can invite members.")
+  await clickButton("Save")
+  await vi.waitFor(() => assert.isFalse(linked.isConnected))
+  assert.deepStrictEqual(srv.toolCalls.find((c) => c.tool === "prd_editPrd")?.input, {
+    org: srv.orgId, project: projectId, section: "access", body: "Admins can invite members.", expectedVersion: 2,
+  })
+  assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 2)
+  publishRevised()
   await clickButton("Approve plan & build")
   await vi.waitFor(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 3))
   assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedPlan, revised)
@@ -913,6 +956,54 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     buildState: { phase: "writing", currentStep: "Repairing failed checks", sha, runKey, steps: [] } }]
   act(() => srv.publish(chatSub, running, writing))
   visit("Chat")
+  const unavailable = () => assert.isFalse([...document.querySelectorAll("button")].some((button) =>
+    /^(Resume saved build|Retry( build)?|Approve plan & build)$/.test(button.textContent.trim())))
+  act(() => srv.publish(chatSub, saved, [{ ...meta, savedBuild: {} }]))
+  await page.shows(summary)
+  await page.shows("Only the original builder")
+  unavailable()
+  act(() => srv.publish(chatSub, { ...saved, paused: true }, [meta]))
+  await page.shows("Builds are paused")
+  unavailable()
+  srv.generation.kind = "paused"
+  act(() => { window.dispatchEvent(new Event("pageshow")) })
+  await page.shows("Generation is paused")
+  const file = { id: "note", name: "follow-up.txt", kind: "Text", mimeType: "text/plain", bytes: 5, content: "later" }
+  act(() => srv.publish(chatSub, saved, [{ ...meta, draftAttachments: [file] }]))
+  await page.shows(file.name)
+  unavailable()
+  const draft = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer")
+  setInput(draft, "Follow up after the build")
+  srv.generation.kind = "trial"
+  await clickButton("Check again")
+  await page.shows("Remove your draft files to resume")
+  unavailable()
+  assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 3)
+  assert.strictEqual(draft.value, "Follow up after the build")
+  const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove follow-up.txt"]') ?? assert.fail("No draft file")
+  act(() => remove.click())
+  await vi.waitFor(() => assert.deepStrictEqual(srv.toolCalls.find((c) => c.tool === "chat_clearAttachments")?.input.expectedIds, [file.id]))
+  act(() => srv.publish(chatSub, waitingPlan, [{ ...meta, draftAttachments: [] }]))
+  await vi.waitFor(() => assert.notInclude(document.body.textContent ?? "", file.name))
+  const switchBack = await clickButton("Switch to Build")
+  assert.isTrue(switchBack.disabled)
+  unavailable()
+  await vi.waitFor(() => {
+    assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_setMode").at(-1)?.input, {
+      org: srv.orgId, project: projectId, thread: threadId, mode: "Build",
+    })
+    assert.isFalse(draft.disabled)
+  })
+  unavailable()
+  act(() => srv.publish(chatSub, saved, [{ ...meta, draftAttachments: [] }]))
+  await clickButton("Resume saved build")
+  await vi.waitFor(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").slice(3), [
+    { tool: "chat_answer", input: { org: srv.orgId, project: projectId, thread: threadId, resumeBuild: turnId } },
+  ]))
+  act(() => srv.publish(chatSub, running, writing))
+  await vi.waitFor(() => assert.isNotNull(document.querySelector('[aria-label="Build progress"]')))
+  assert.isTrue(draft.isConnected)
+  assert.strictEqual(draft.value, "Follow up after the build")
   await clickButton("Stop")
   await vi.waitFor(() => assert.strictEqual(srv.toolCalls.find((c) => c.tool === "chat_stopAgent")?.input.thread, threadId))
   act(() => srv.publish(chatSub, { ...running, stopped: true, agents: 0 }, writing))
@@ -931,6 +1022,28 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await vi.waitFor(() => {
     assert.strictEqual(srv.toolCalls.find((c) => c.tool === "chat_steer")?.input.thread, threadId)
     assert.isNotNull(document.querySelector('[aria-label="Build progress"]'))
+  })
+  const later = { ...meta.turns[0], id: "turn_12", createdAt: 12, text: "Changed the assignment filter." }
+  act(() => srv.publish(chatSub, saved, [{ ...meta, savedBuild: {}, turns: [...meta.turns, later] }]))
+  await page.shows(later.text)
+  await vi.waitFor(() => assert.isFalse(composer.disabled))
+  unavailable()
+  const replacement = "Replace the filter with a team selector"
+  setInput(composer, replacement)
+  const fileInput = document.querySelector<HTMLInputElement>('input[aria-label="Add files"]') ?? assert.fail("Missing file picker")
+  const notes = new File(["Team owners first"], "order.txt", { type: "text/plain" })
+  Object.defineProperty(fileInput, "files", { value: [notes], configurable: true })
+  act(() => { fileInput.dispatchEvent(new Event("change", { bubbles: true })) })
+  await page.shows(notes.name)
+  const attachment = srv.toolCalls.find((c) => c.tool === "chat_attachFile")?.input ?? assert.fail("Missing draft attachment")
+  assert.deepInclude(attachment, { org: srv.orgId, project: projectId, thread: threadId, name: notes.name })
+  await clickButton("Send answer")
+  await vi.waitFor(() => {
+    const answer = srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input ?? assert.fail("Missing replacement")
+    assert.deepInclude(answer, { org: srv.orgId, project: projectId, thread: threadId, answer: replacement, replaceBuild: later.id })
+    assert.deepStrictEqual(answer.attachments, [{ id: attachment.id, name: notes.name, bytes: notes.size, mimeType: notes.type, content: "Team owners first", encoding: "utf8" }])
+    assert.isUndefined(answer.resumeBuild)
+    assert.strictEqual(composer.value, "")
   })
   assert.strictEqual(connectionState(), "connected")
 })

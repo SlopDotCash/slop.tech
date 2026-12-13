@@ -45,6 +45,7 @@ export interface BuildIdentity {
   readonly owner: BuildOwner
 }
 export interface BuildRequest extends BuildIdentity {
+  readonly resumePublication?: true
   readonly project?: string
   readonly kind: "editor" | "revision"
   readonly operation: string

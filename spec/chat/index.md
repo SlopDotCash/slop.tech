@@ -539,6 +539,27 @@ can still read that reply. Delivery rechecks the project, organization,
 builder access and current turn. It cannot start another generation,
 write to the repository or launch a build until spending is allowed again.
 
+If a managed Build finishes generating files just as spending stops, keep
+those files private to the waiting turn. Show the summary and let the
+original builder choose Resume saved build once spending is allowed. A
+top-up alone does not publish anything. Resuming answers that exact turn
+without ordering another generation. Recheck the builder’s uninterrupted
+membership, current seat, project, spending limits and Git base. A stale
+answer, a plain retry or a delayed approval cannot reuse the files or
+start a new order. If the branch changed, require a fresh instruction.
+A new instruction identifies the saved turn it replaces. A delayed message
+cannot replace a newer turn. Previous files and preview marks stay behind.
+Closing the thread discards the saved work. When the trial ends or
+publication fails temporarily, keep eligible saved files under a fresh
+confirmation, including a failure on the first attempt to publish. A
+repeated attempt uses the same publication identity and Git base. A
+verified push receipt recovers the existing commit. Only after the
+failed editor is confirmed deleted without a receipt may a resumed
+publication for that builder and project start another machine.
+A resume cannot include new text, a model change or attachments. If there
+are draft files, keep them and ask the builder to remove them or send a
+new instruction.
+
 ```quint
 pure def canAsk(t: Thread, what: Need, by: Actor): bool =
   by == Agent and t.stage == Working and t.agents > 0 and (what == Question or what == Approval)
