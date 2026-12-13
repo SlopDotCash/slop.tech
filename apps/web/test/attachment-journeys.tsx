@@ -369,7 +369,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     if (!totalTooBig.ok) assert.strictEqual(totalTooBig.reason, "total-size-exceeded")
   }, timeout)
 
-  it(`Home prompt attaches all 5 allowed kinds, rejects unsupported and oversized files without clearing draft, removes chips, and carries files through sign-up (spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Talk to one chat per project")`, async () => {
+  it(`Keep the Home draft through picker dismissal, invalid files and sign-up (spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Talk to one chat per project")`, async () => {
     const page = mountApp("/", { signedIn: false })
     await page.shows("What do you want to build?")
 
