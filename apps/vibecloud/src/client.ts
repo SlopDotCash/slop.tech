@@ -7,9 +7,13 @@ export function defaultSleep(ms: number): Promise<void> {
   return Effect.runPromise(Effect.sleep(`${ms} millis`));
 }
 
-export async function loadIds() {
+export async function loadKit() {
   await import("vibelang/register");
-  return (await import("@vc/kit")).ids;
+  return import("@vc/kit");
+}
+
+export async function loadIds() {
+  return (await loadKit()).ids;
 }
 
 export interface DeviceCodeResponse {

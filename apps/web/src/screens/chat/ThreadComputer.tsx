@@ -1,9 +1,9 @@
-// spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"
+// spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Only the paired computer can offer edits for its owner to review"
 import {
   Alert, Button, Dialog, DialogContent, DialogDescription, DialogTitle, DropdownMenu, DropdownMenuContent,
   DropdownMenuItem, DropdownMenuTrigger, Input, Label, Spinner,
 } from "@repo/ui"
-import type { OrgId, ProjectId, ThreadId } from "@vc/kit"
+import { CheckpointSchema, checkpointId, ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useReducer, useState } from "react"
 import { Icon } from "../../Icon.tsx"
@@ -11,10 +11,11 @@ import { useLive } from "../../live.ts"
 import { replyFailureMessage, toolErrorMessage } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import type { Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { trustedAgentOrigin } from "../public/agentLinks.ts"
 import { browserOrigin } from "../public/code.ts"
 import { Command } from "../public/ConnectAgent.tsx"
+import { CheckpointFiles } from "./CheckpointFiles.tsx"
 
 interface ThreadTarget {
   readonly org: OrgId
@@ -26,6 +27,7 @@ interface PairingProps {
   readonly where: Where
   readonly target: ThreadTarget
   readonly canPair: boolean
+  readonly checkpointBase?: string
 }
 
 const Pairing = Schema.Struct({
@@ -34,7 +36,12 @@ const Pairing = Schema.Struct({
   name: Schema.NonEmptyString,
   disconnected: Schema.optional(Schema.Boolean),
   agent: Schema.optional(Schema.Struct({ name: Schema.NonEmptyString, clientId: Schema.NonEmptyString })),
+  checkpointVersion: Schema.optional(Schema.Number),
+  checkpoint: Schema.optional(Schema.Unknown),
 })
+const idle = Schema.is(Schema.Struct({
+  driver: Schema.Literal("Nobody"), turn: Schema.Literal(false), paused: Schema.Literal(false),
+}))
 const isHandoff = Schema.is(Schema.Struct({
   org: Schema.String, project: Schema.String, thread: Schema.String, key: Schema.Literal(""),
   state: Schema.Struct({ access: Schema.Literals(["SignedOut", "CodeShown", "SignedIn"]) }),
@@ -43,17 +50,42 @@ const isHandoff = Schema.is(Schema.Struct({
 }))
 
 type Change =
-  | { readonly kind: "remove" | "saving" }
+  | { readonly kind: "remove" | "saving" | "queued" }
   | { readonly kind: "failed"; readonly reason: string }
   | { readonly kind: "checking"; readonly computerId: string; readonly paired: boolean }
 
-function PairingControls({ where, target, canPair }: PairingProps) {
+function CheckpointReview({ pairing, thread, base, saving, apply }: {
+  readonly pairing: typeof Pairing.Type
+  readonly thread: ThreadId
+  readonly base?: string
+  readonly saving: boolean
+  readonly apply: (id: string) => void
+}) {
+  const { checkpoint } = pairing
+  if (!base) return <p className="text-sm">Use a checked Build in review with no pending work, no draft and automatic merge off.</p>
+  if (checkpoint === undefined) return (
+    <div className="flex min-w-0 flex-col gap-2 rounded-lg bg-muted p-3 text-sm">
+      In the project’s Git clone, check out this thread separately.
+      <Command text="slop handoff --target local" />
+      Edit tracked app files there, then preview the changes.
+      <Command text="slop handoff --note 'Describe the changes'" />
+      <p>Repeat with <code>--confirm</code> and the digest from the preview. Refresh here to review.</p>
+    </div>
+  )
+  if (!Schema.is(CheckpointSchema)(checkpoint) || checkpointId(pairing.computerId, checkpoint) !== checkpoint.id) {
+    return <Alert variant="warn">Could not verify these changes. Send them again from the paired computer.</Alert>
+  }
+  if (checkpoint.baseSha !== base) return <Alert variant="warn">These changes are for an older revision. Start from the latest checked Build.</Alert>
+  return <CheckpointFiles branch={`thread/${thread}`} revision={base} edits={checkpoint} saving={saving} apply={() => apply(checkpoint.id)} />
+}
+
+function PairingControls({ where, target, canPair, checkpointBase }: PairingProps) {
   const [revision, refresh] = useReducer((value: boolean) => !value, false)
   const [code, setCode] = useState("")
   const [change, setChange] = useState<Change>()
   const { org, project, thread } = target
   const live = useLive(where.runtime, `computer/${where.viewer.id}/${org}/${project}/${thread}/${revision}`,
-    () => Stream.fromEffect(callTool("handoff_readHandoff", target)))
+    () => Stream.fromEffect(launchTool(where.viewer.id, "handoff_readHandoff", target, ids.make("IdemKey"))))
   if (live.kind === "waiting") return <Spinner aria-label="Checking this thread’s computer" />
   const reply = live.kind === "value" ? live.value : undefined
   const value = reply?.kind === "done" ? reply.value : undefined
@@ -80,8 +112,8 @@ function PairingControls({ where, target, canPair }: PairingProps) {
     setChange({ kind: "saving" })
     setCode("")
     const action = paired
-      ? callTool("handoff_confirmCode", { ...target, computerId, code: code.trim().replace("-", "").toUpperCase() })
-      : callTool("handoff_forgetComputer", { ...target, computerId })
+      ? launchTool(where.viewer.id, "handoff_confirmCode", { ...target, computerId, code: code.trim().replace("-", "").toUpperCase() }, ids.make("IdemKey"))
+      : launchTool(where.viewer.id, "handoff_forgetComputer", { ...target, computerId }, ids.make("IdemKey"))
     const result = await attempt(where.runtime, action)
     const receipt = result.kind === "ok" && result.value.kind === "done" ? result.value.value : undefined
     const confirmed = paired
@@ -96,6 +128,24 @@ function PairingControls({ where, target, canPair }: PairingProps) {
   const removing = change?.kind === "remove"
   const pending = canPair && pairing?.status === "pending" && !pairing.disconnected
   const paired = pairing?.status === "paired" && !pairing.disconnected
+  const apply = async (id: string) => {
+    if (saving || !paired || !canPair || !checkpointBase) return
+    const { computerId } = pairing
+    setChange({ kind: "saving" })
+    const result = await attempt(where.runtime, launchTool(where.viewer.id, "chat_applyCheckpoint",
+      { ...target, computerId, id }, ids.make("IdemKey")))
+    const queued = Schema.is(Schema.Struct({
+      org: Schema.Literal(org), project: Schema.Literal(project), thread: Schema.Literal(thread),
+      computerId: Schema.Literal(computerId), id: Schema.Literal(id), queued: Schema.Literal(true),
+    }))
+    if (result.kind === "ok" && result.value.kind === "done" && queued(result.value.value)) {
+      setChange({ kind: "queued" })
+      return
+    }
+    const fallback = "Could not confirm the checkpoint. Check Chat and refresh before trying again."
+    setChange({ kind: "failed", reason: replyFailureMessage(result, fallback) ?? fallback })
+    refresh()
+  }
   const verified = change?.kind === "checking" && (change.paired
     ? paired && change.computerId === pairing?.computerId : pairing === undefined)
   return (
@@ -120,6 +170,10 @@ function PairingControls({ where, target, canPair }: PairingProps) {
       {pairing?.disconnected ? <Alert variant="warn">{pairing.status === "pending"
         ? "This authorization was removed. The request expires 15 minutes after creation."
         : "This authorization was removed. Disconnect the computer to clear its pairing."}</Alert> : null}
+      {change?.kind === "queued" ? <p role="status">Checkpoint queued. Follow progress in Chat.</p>
+        : paired && canPair && !removing && pairing.checkpointVersion === 1 && idle(value.state) ? (
+          <CheckpointReview pairing={pairing} thread={thread} base={checkpointBase} saving={saving} apply={(id) => void apply(id)} />
+        ) : null}
       {pending ? (
         <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void submit(pairing) }}>
           <Label htmlFor="thread-pairing-code">Pairing code</Label>
@@ -145,7 +199,7 @@ function PairingControls({ where, target, canPair }: PairingProps) {
   )
 }
 
-export function ThreadComputer({ where, target, title, canPair }: PairingProps & { readonly title: string }) {
+export function ThreadComputer({ where, target, title, canPair, checkpointBase }: PairingProps & { readonly title: string }) {
   const [open, setOpen] = useState(false)
   return (
     <>
@@ -164,7 +218,7 @@ export function ThreadComputer({ where, target, title, canPair }: PairingProps &
             {where.orgFrame?.name ?? target.org} / {where.project?.name ?? target.project} / {title}<br />
             {where.viewer.email}
           </DialogDescription>
-          {open ? <PairingControls where={where} target={target} canPair={canPair} /> : null}
+          {open ? <PairingControls where={where} target={target} canPair={canPair} checkpointBase={checkpointBase} /> : null}
         </DialogContent>
       </Dialog>
     </>

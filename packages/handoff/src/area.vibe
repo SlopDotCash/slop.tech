@@ -1,14 +1,24 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"
 import {
   CellStore,
+  CheckpointInput,
+  CheckpointSchema,
+  ListingSchema,
   accept,
   bindTools,
+  changedViews,
+  checkpointId,
+  checksRunKey,
+  computerCredential,
   defineArea,
   emit,
   host,
   ids,
+  liveComputer,
+  readCheckpoint,
   wholeState,
   type Acting,
+  type ComputerCredential,
   type SendIn,
   type SqlDriver,
   type CellRef,
@@ -38,6 +48,7 @@ import {
   toolConfirmCode,
   toolForgetComputerHandoff,
   toolHandOff,
+  toolOfferCheckpoint,
   toolReadHandoff,
   toolReleaseComputer,
   toolRemoveVendorLogin,
@@ -68,16 +79,6 @@ const workMachine: GenMachine<Work, Event, Sender<Actor>, Work> = {
 const terminal = "" as InstanceKey
 const work = wholeState<Work, Work>(decodeState, initial)
 
-schema Credential {
-  computerId: string
-  name: string
-  person: string
-  grant: string
-  tenure?: string
-  proof: string
-  code?: string
-}
-
 const denied = fail({ kind: "NotPermitted" as const, needs: "The paired computer or its owner" })
 
 effect function credentials() {
@@ -86,26 +87,21 @@ effect function credentials() {
   return store.value
 }
 
-function credential(store: SqlDriver) {
-  const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'handoff' and kind = 'computer' and id = ''")
-  return Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(Credential))(row?.body))
-}
-
-function belongsTo(acting: Acting, record: Credential, proof?: string) {
+function belongsTo(acting: Acting, record: ComputerCredential, proof?: string) {
   const by = acting.principal
   if (by.kind === "person") return by.person === record.person
   return by.kind === "agent" && by.person === record.person && by.grantId === record.grant &&
     acting.owner?.tenure === record.tenure && record.proof === proof
 }
 
-function disconnected(acting: Acting, record: Credential) {
+function disconnected(acting: Acting, record: ComputerCredential) {
   if (acting.owner?.tenure !== record.tenure) return true
   return acting.principal.kind === "person" && record.tenure !== undefined &&
     (acting.computerAdmission?.id !== record.computerId || !acting.computerAdmission.agent)
 }
 
 effect function removePairing(acting: Acting, input: { readonly computerId: string; readonly proof?: string }, send: SendIn) {
-  const record = credential(try credentials())
+  const record = computerCredential(try credentials())
   if (!record || record.computerId !== input.computerId || !belongsTo(acting, record, input.proof)) return try denied
   try send(terminal, { type: "forgetComputer" }, acting.principal.kind === "agent" ? asVibeCloud() : asPerson(), { person: record.person })
   return { computerId: record.computerId, forgotten: true }
@@ -113,6 +109,33 @@ effect function removePairing(acting: Acting, input: { readonly computerId: stri
 
 const target = { org: Schema.NonEmptyString, project: Schema.NonEmptyString, thread: Schema.NonEmptyString }
 const computer = { ...target, computerId: Schema.NonEmptyString }
+
+// spec/handoff/index.md, "Only the paired computer can offer edits for its owner to review"
+const OfferCheckpoint = Schema.Struct({
+  ...computer, proof: Schema.NonEmptyString, replaces: Schema.NullOr(CheckpointSchema.fields.id), ...CheckpointInput.fields,
+}).check(Schema.makeFilter(Schema.is(CheckpointInput)))
+
+const CheckedBuild = Schema.fromJsonString(Schema.Struct({
+  requirements: Schema.optionalKey(Schema.String), listing: Schema.optionalKey(ListingSchema),
+}))
+
+function checkedEdits(store: SqlDriver, input: typeof OfferCheckpoint.Type) {
+  const { thread, baseSha } = input
+  const [row] = store.rows<{ readonly files: string; readonly build: string }>(`select f.body as files, b.body as build from machine m
+    join row b on b.area = m.area and b.id = m.key and b.kind = 'build_state'
+    join row f on f.area = m.area and f.id = m.key and f.kind = 'files'
+    where m.area = 'chat' and m.key = ? and json_extract(m.state, '$.mode') = 'Build'
+    and json_extract(m.state, '$.stage') = 'Review' and json_extract(m.state, '$.checksPassed') = 1
+    and json_extract(m.state, '$.autoMerge') = 0 and json_extract(m.state, '$.merging') = 0
+    and json_extract(b.body, '$.branch') = ? and json_extract(b.body, '$.sha') = ?
+    and coalesce(json_extract(b.body, '$.threadSha'), json_extract(b.body, '$.sha')) = ?
+    and json_extract(b.body, '$.runKey') = ?`,
+    thread, `thread/${thread}`, baseSha, baseSha, checksRunKey(`refs/heads/thread/${thread}`, baseSha))
+  const previous = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(row?.files))
+  const build = Option.getOrUndefined(Schema.decodeUnknownOption(CheckedBuild)(row?.build))
+  return previous && build && changedViews(input, previous, build)
+}
+
 schema ThreadTargetInput { org: string; project: string; thread: string; key?: string }
 schema PlaceInput { org: string; project: string; thread: string; key?: string; place: "Nobody" | "Local" | "Cloud" }
 schema HandOffInput {
@@ -208,6 +231,7 @@ const handoffTools = bindTools(
     removeVendorLogin: toolRemoveVendorLogin.instance,
     forgetComputer: toolForgetComputerHandoff.instance,
     releaseComputer: toolReleaseComputer.instance,
+    offerCheckpoint: toolOfferCheckpoint.instance,
     handOff: toolHandOff.instance,
     runHeavyCommand: toolRunHeavyCommand.instance,
   },
@@ -221,6 +245,7 @@ const handoffTools = bindTools(
     removeVendorLogin: PlaceInput,
     forgetComputer: Schema.Struct(computer),
     releaseComputer: Schema.Struct({ ...computer, proof: Schema.NonEmptyString }),
+    offerCheckpoint: OfferCheckpoint,
     handOff: HandOffInput,
     runHeavyCommand: HeavyCommandInput,
   },
@@ -229,17 +254,23 @@ const handoffTools = bindTools(
       at: threadAt,
       run: (acting, input, _send, read) => effect {
         const { org, project, thread, proof } = input
-        const record = credential(try credentials())
+        const store = try credentials()
+        const record = computerCredential(store)
         if (acting.principal.kind === "service" && acting.principal.service === "platform") {
           if (!record) return {}
           const { computerId, person, grant, tenure } = record
           return { computerId, person, grant, tenure }
         }
         const state = try orDie(decodeState((try read).state))
+        const live = record && state.access === "SignedIn" && liveComputer(acting, record, proof)
+        const offered = live ? readCheckpoint(store, record.computerId) : undefined
+        const checkpoint = offered && acting.principal.kind === "agent" ? { id: offered.id } : offered
         const pairing = record && state.access !== "SignedOut" && belongsTo(acting, record, proof) ? {
           computerId: record.computerId, name: record.name,
           status: state.access === "CodeShown" ? "pending" : "paired",
-          ...(disconnected(acting, record) ? { disconnected: true } : { agent: acting.computerAdmission?.agent }),
+          ...(live ? { checkpointVersion: 1, ...(checkpoint ? { checkpoint } : {}) } : {}),
+          ...(disconnected(acting, record) ? { disconnected: true }
+            : acting.principal.kind === "person" ? { agent: acting.computerAdmission?.agent } : {}),
         } : undefined
         const replaceable = state.access === "SignedIn" && record && acting.computerAdmission?.id === record.computerId &&
           !acting.computerAdmission.agent
@@ -256,13 +287,13 @@ const handoffTools = bindTools(
           throw { kind: "NotAnInput" as const, issues: "Choose a computer name with up to 80 visible characters." }
         }
         const store = try credentials()
-        const prior = credential(store)
+        const prior = computerCredential(store)
         const checked = acting.computerAdmission
         if (prior && checked?.id === prior.computerId && !checked.agent && !prior.code) {
           try send(terminal, { type: "forgetComputer" }, asVibeCloud(), { person: prior.person })
         }
         const computerId = ids.make("ComputerId")
-        const record: Credential = { name, code, proof, computerId, grant: by.grantId, person: by.person, tenure: acting.owner?.tenure }
+        const record: ComputerCredential = { name, code, proof, computerId, grant: by.grantId, person: by.person, tenure: acting.owner?.tenure }
         try send(terminal, { type: "requestCode" }, asLocalHarness())
         store.run("insert or replace into row (area, kind, id, body) values ('handoff', 'computer', '', ?)", JSON.stringify(record))
         return { org, project, thread, computerId, status: "pending" }
@@ -272,7 +303,7 @@ const handoffTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const store = try credentials()
-        const record = credential(store)
+        const record = computerCredential(store)
         if (acting.principal.kind !== "person" || !record || !belongsTo(acting, record) || disconnected(acting, record) ||
             record.computerId !== input.computerId || record.code !== input.code) return try denied
         try send(terminal, { type: "confirmCode" }, asPerson(), { person: record.person })
@@ -298,11 +329,30 @@ const handoffTools = bindTools(
     },
     forgetComputer: { at: threadAt, run: removePairing },
     releaseComputer: { at: threadAt, run: removePairing },
+    offerCheckpoint: {
+      at: threadAt,
+      run: (acting, input, send) => effect {
+        const { org, project, thread, computerId, proof, baseSha, note, files } = input
+        const store = try credentials()
+        const record = computerCredential(store)
+        if (acting.principal.kind !== "agent" || record?.computerId !== computerId || !liveComputer(acting, record, proof)) return try denied
+        if (!checkedEdits(store, input)) throw { kind: "Rejected" as const, event: "offerCheckpoint" }
+        const edits = { baseSha, note, files }
+        const id = checkpointId(computerId, edits)
+        const prior = readCheckpoint(store, computerId)?.id ?? null
+        if (prior !== id) {
+          if (prior !== input.replaces) throw { kind: "Rejected" as const, event: "offerCheckpoint" }
+          try send(terminal, { type: "offerCheckpoint" }, asLocalHarness())
+          store.run("insert or replace into row (area, kind, id, body) values ('handoff', 'checkpoint', ?, ?)", computerId, JSON.stringify(edits))
+        }
+        return { org, project, thread, computerId, id, baseSha, offered: true }
+      },
+    },
     handOff: {
       at: threadAt,
       run: (acting, input, send) => effect {
         const store = try credentials()
-        const record = credential(store)
+        const record = computerCredential(store)
         if (!record || !belongsTo(acting, record) || disconnected(acting, record) || input.key) return try denied
         return try send(terminal, { type: "handOff", target: input.target as Driver }, asPerson(), input)
       },
@@ -332,7 +382,7 @@ export const handoff = defineArea({
         write: (key: InstanceKey, state: Work) => effect {
           try work.write(key, state, undefined)
           if (key === terminal && state.access === "SignedOut") {
-            (try CellStore).run("delete from row where area = 'handoff' and kind = 'computer' and id = ''")
+            (try CellStore).run("delete from row where area = 'handoff' and kind in ('computer', 'checkpoint')")
           }
         },
       },

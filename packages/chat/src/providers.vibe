@@ -1,9 +1,9 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"
-import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, SourceRevisionSchema, artifactsRepoName, ids, generateSurplus, type Generation } from "@vc/kit"
+import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, SourceRevisionSchema, artifactsRepoName, ids, generateSurplus, viewPath, type Generation } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, SourceRecovery } from "@vc/kit"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
-import { entryWithListing, viewPath, type GeneratedAppFile } from "./scaffold.ts"
+import { entryWithListing, type GeneratedAppFile } from "./scaffold.ts"
 import starter from "./starter.json" with { type: "json" }
 
 export interface LlmReply {
@@ -64,7 +64,7 @@ export interface WorkspaceExecInput extends Workspace {
 
 export type WorkspaceExecResult =
   | { readonly pushed: true; readonly sandboxId: string; readonly sha: string; readonly diff?: string; readonly stats?: string }
-  | { readonly pushed: false; readonly message: string; readonly conflict?: boolean; readonly changed?: boolean }
+  | { readonly pushed: false; readonly message: string; readonly conflict?: boolean; readonly changed?: boolean; readonly invalid?: true }
 
 export interface WorkspaceMergeInput extends Workspace {
   readonly sha: string
@@ -660,7 +660,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
       if (!success && writing && stderr?.includes("SLOP_INVALID_EDIT")) {
         return { pushed: false, message: "No new edit was ready to publish. Describe a different change." }
       }
-      if (!success && stderr?.includes("SLOP_CAPACITY")) return { pushed: false, message: projectCapacity }
+      if (!success && stderr?.includes("SLOP_CAPACITY")) return { pushed: false, invalid: true, message: projectCapacity }
       if (!success && stderr?.includes("SLOP_FOREIGN_PROJECT")) {
         return { pushed: false, message: unsupportedProject }
       }

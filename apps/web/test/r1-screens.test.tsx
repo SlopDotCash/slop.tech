@@ -1,7 +1,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/keys/index.md, "Story: Redeem a key"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
-import { type IdemKey, type InstanceKey, type OrgId, ids, threadNumberOf, Transport } from "@vc/kit"
+import { type Checkpoint, checkpointId, type IdemKey, type InstanceKey, type OrgId, ids, threadNumberOf, Transport } from "@vc/kit"
 import { Layer, ManagedRuntime, Option, Stream } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
@@ -11,6 +11,7 @@ import { App } from "../src/App.tsx"
 import { Lists } from "../src/frames.vibe"
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
+import type { ChatFrame } from "../src/screens/chat/chatFrames.ts"
 import { acceptInvite, askOf, makeHttpSession, respondToDevice, reviewInvite, signIn, signOut, viewer } from "../src/session.vibe"
 import type { AppRuntime } from "../src/shell/watches.ts"
 import { connectionState, makeHttpTransport, setConnectionState } from "../src/transport.vibe"
@@ -63,6 +64,7 @@ interface FakeServerOptions {
   readonly membership?: Readonly<Record<string, unknown>>
   readonly authResponse?: (path: string) => Response | Promise<Response> | undefined
   readonly handoffResponse?: (tool: string) => Response | undefined
+  readonly chatFrame?: ChatFrame
   readonly setAside?: boolean
   readonly getAssertion?: () => Promise<Credential>
   readonly role?: Role
@@ -128,7 +130,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     [`project:${chatOrg}/${chatProject}/projects/${chatProject}`]: { phase: "Active", name: "Harbor Booking" },
     [chatHosting]: { pushed: 1, production: 0, paused: false, stopped: false },
     [chatChecks]: { trigger: "Push", position: 10, result: "Passed" },
-    [`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`]: {
+    [`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`]: options.chatFrame ?? {
       autoMerge: false,
       goal: { id: "g1", title: "Ship berth deposits", done: 2, total: 3, running: true },
       threads: [
@@ -256,8 +258,11 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       const headers = new Headers(init?.headers)
       if (!webRequest(init?.method, tool, parsed)) return jsonResponse({}, 400)
       toolCalls.push({ tool, input: parsed, idem: headers.get("idempotency-key") })
-      const handoff = tool.startsWith("handoff_") ? options.handoffResponse?.(tool) : undefined
-      if (handoff) return handoff
+      if (tool.startsWith("handoff_") || tool === "chat_applyCheckpoint") {
+        if (tool !== "handoff_handOff" && headers.get("x-slop-person") !== mara.id) return jsonResponse({}, 403)
+        const handoff = options.handoffResponse?.(tool)
+        if (handoff) return handoff
+      }
       if (options.stepUpTools?.has(tool)) {
         return jsonResponse({ kind: "refused", why: { kind: "NeedsBrowser", url: "/approve/ask-1" } }, 403)
       }
@@ -672,14 +677,19 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   let replaceable = false
   let handoffAfter = { driver: "Local", pending: "Nobody" }
   let pairing: { status: "pending" | "paired"; disconnected?: boolean } | undefined
+  let checkpoint: Checkpoint | undefined
+  const decisions: Response[] = []
   const done = (value: unknown) => jsonResponse({ kind: "done", seq: 1, value })
   const options = {
     handoffResponse: (tool: string) => {
       if (tool === "handoff_readHandoff") return done({
         ...target, thread: readThread, key: "", replaceable,
-        state: { access: pairing?.status === "pending" ? "CodeShown" : pairing || occupied ? "SignedIn" : "SignedOut" },
-        pairing: pairing && { ...computer, ...pairing, agent: pairing.disconnected ? undefined : { name: "Slop CLI", clientId: "founder" } },
+        state: { access: pairing?.status === "pending" ? "CodeShown" : pairing || occupied ? "SignedIn" : "SignedOut",
+          driver: "Nobody", paused: false, turn: false },
+        pairing: pairing && { ...computer, ...pairing, agent: pairing.disconnected ? undefined : { name: "Slop CLI", clientId: "founder" },
+          checkpointVersion: 1, checkpoint },
       })
+      if (tool === "chat_applyCheckpoint") return decisions.shift()
       if (tool === "handoff_handOff") return done({ after: handoffAfter })
       if (tool === "handoff_confirmCode") {
         pairing = { status: "paired" }
@@ -755,8 +765,11 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   assert.deepEqual(page.server.toolCalls.find((call) => call.tool === "handoff_forgetComputer")?.input, {
     ...target, computerId: computer.computerId,
   })
-  const close = document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]') ?? assert.fail("No close button")
-  act(() => close.click())
+  const closeDialog = () => {
+    const close = document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]') ?? assert.fail("No close button")
+    act(() => close.click())
+  }
+  closeDialog()
   clickByText("Inspect changes")
   await page.shows("src/deposits.ts")
   await page.shows("Done (1)")
@@ -803,6 +816,68 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await vi.waitFor(() => assert.strictEqual(window.location.pathname, route))
   await page.shows("Deposit refund flow")
   await page.close()
+
+  const checked = mountApp(route, { ...options, chatFrame: { autoMerge: false, threads: [{
+    id: chatThread, title: "Deposit refund flow", state: "review", mode: "build", checksPassed: true,
+    buildState: { phase: "ready", currentStep: "Ready", branch: `thread/${chatThread}`, runKey: chatRun, sha: chatSha, steps: [] },
+  }] } })
+  pairing = { status: "paired" }
+  await computers()
+  await checked.shows("slop handoff --target local")
+  const offer = (baseSha: string, note: string): Checkpoint => {
+    const files = [
+      { path: "src/App.tsx", content: "export default function App() { return <main>Refunds</main> }" },
+      { path: "src/styles.css", content: "main { margin: 0 }" },
+    ]
+    const edits = { baseSha, note, files }
+    return { ...edits, id: checkpointId(computer.computerId, edits) }
+  }
+  const applied = () => checked.server.toolCalls.filter((call) => call.tool === "chat_applyCheckpoint")
+  checkpoint = offer("a".repeat(40), "Prior revision")
+  await pairAction("Refresh")
+  await checked.shows("older revision")
+  assert.notInclude(checked.text(), "Apply and check")
+  checkpoint = { ...offer(chatSha, "This note changed after confirmation"), id: checkpoint.id }
+  await pairAction("Refresh")
+  await checked.shows("Could not verify these changes")
+  assert.notInclude(checked.text(), "Apply and check")
+  closeDialog()
+  checkpoint = offer(chatSha, "Review the refund layout")
+  const reviewDraft = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no review composer")
+  setInputValue(reviewDraft, "Initial draft")
+  await computers()
+  await checked.shows("no draft")
+  assert.notInclude(checked.text(), "Apply and check")
+  closeDialog()
+  assert.strictEqual(reviewDraft.value, "Initial draft")
+  setInputValue(reviewDraft, "")
+  await computers()
+  await checked.shows(checkpoint.note)
+  await checked.shows(chatSha)
+  assert.deepEqual([...document.querySelectorAll('[role="dialog"] pre')].map((node) => node.textContent), checkpoint.files.map((file) => file.content))
+  assert.isEmpty(applied())
+  const first = { ...target, computerId: computer.computerId, id: checkpoint.id }
+  checkpoint = offer(chatSha, "Review the updated layout")
+  decisions.push(jsonResponse({ kind: "refused", why: { kind: "NotAnInput", issues: "Offer replaced" } }, 409))
+  await pairAction("Apply and check")
+  await checked.shows(checkpoint.note)
+  assert.deepEqual(applied().map((call) => call.input), [first])
+  assert.notInclude(checked.text(), "Checkpoint queued")
+  const latest = { ...first, id: checkpoint.id }
+  decisions.push(done({ ...first, queued: true }), done({ ...latest, queued: true }))
+  await pairAction("Apply and check")
+  await checked.shows("Could not confirm the checkpoint")
+  assert.notInclude(checked.text(), "Checkpoint queued")
+  await pairAction("Apply and check")
+  await checked.shows("Checkpoint queued")
+  assert.deepEqual(applied().map((call) => call.input), [first, latest, latest])
+  assert.notInclude(checked.text(), "Apply and check")
+  pairing = { status: "paired", disconnected: true }
+  await pairAction("Refresh")
+  await checked.shows("authorization was removed")
+  assert.notInclude(checked.text(), checkpoint.note)
+  assert.notInclude(checked.text(), "Apply and check")
+  await checked.close()
 
   const archived = mountApp(route, { ...options, setAside: true })
   pairing = { status: "pending" }

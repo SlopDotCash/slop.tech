@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 import { Effect, Exit, Schema } from "effect"
+import type { CheckpointInput } from "./source-revision.ts"
 import type { AskId, CellRef, SqlDriver } from "./kit.ts"
 import { cellName, ids } from "./ids.ts"
 
@@ -79,6 +80,12 @@ const hex = (bytes: ArrayBuffer | Uint8Array): string => Array.from(new Uint8Arr
 /** @throws {never} */
 export function fingerprint(parts: readonly string[]): string {
   return hex(sha256(new TextEncoder().encode(JSON.stringify(parts))))
+}
+
+/** @throws {never} */
+export function checkpointId(computerId: string, input: typeof CheckpointInput.Type) {
+  const { baseSha, note, files } = input
+  return fingerprint([computerId, baseSha, note, ...files.flatMap(({ path, content }) => [path, content])])
 }
 
 /** @throws {never} */

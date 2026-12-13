@@ -305,9 +305,10 @@ async function verifyThreadPairing({ page, origin, address, clientId, accessToke
   expect(computer.id).not.toBe(computerId);
   const savedProof = loadSession(config.path)?.pairingProof;
   if (!savedProof) throw new Error("The CLI did not save its approved installation");
-  expect(await read(accessToken, savedProof)).toMatchObject({
-    ok: true, value: { ...target, state: { access: "SignedIn" }, pairing: { status: "paired", computerId: computer.id, name } },
-  });
+  const paired = await read(accessToken, savedProof);
+  if (!paired.ok) throw new Error(paired.error);
+  expect(paired.value).toMatchObject({ ...target, state: { access: "SignedIn" } });
+  expect(paired.value.pairing).toEqual({ status: "paired", computerId: computer.id, name, checkpointVersion: 1 });
   return async () => {
     expect((await release(accessToken, computer.id, savedProof)).status).toBe(401);
     expect(await (await browser("handoff_readHandoff")).json()).toMatchObject({
@@ -577,8 +578,8 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
           result: Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString })) }),
         }))(inventory.body);
         const names = result.tools.map((tool) => tool.name);
-        expect(names).toEqual(expect.arrayContaining(["billing_readWallet", "projects_create", "projects_readProject", "handoff_requestCode", "handoff_readHandoff", "handoff_releaseComputer"]));
-        for (const restricted of ["billing_topUp", "identity_pairComputer", "handoff_confirmCode", "handoff_forgetComputer", "handoff_handOff", "projects_exportProject"]) expect(names).not.toContain(restricted);
+        expect(names).toEqual(expect.arrayContaining(["billing_readWallet", "projects_create", "projects_readProject", "handoff_requestCode", "handoff_readHandoff", "handoff_releaseComputer", "handoff_offerCheckpoint"]));
+        for (const restricted of ["billing_topUp", "identity_pairComputer", "handoff_confirmCode", "handoff_forgetComputer", "handoff_handOff", "chat_applyCheckpoint", "projects_exportProject"]) expect(names).not.toContain(restricted);
         const tool = (name: string, input: object) => rpc("tools/call", { name, arguments: input }, sessionHeaders);
         const done = (value: object) => ({
           status: 200, body: { result: { isError: false, structuredContent: { kind: "done", value } } },

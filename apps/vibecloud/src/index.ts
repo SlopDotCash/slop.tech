@@ -23,11 +23,5 @@ export { getContainerLogs, getContainerStatus, runInContainer } from "./containe
 export type { ContainerLogsOptions, ContainerRunOptions, ContainerStatusOptions } from "./containers.ts";
 export { formatGitCredentialOutput, handleGitCredential, parseGitCredentialInput, pushRepository, runGit, slugifyName } from "./git.ts";
 export type { GitCredentialFields, GitRunResult, PushOptions, PushResult } from "./git.ts";
-export {
-  captureLocalWork,
-  DEFAULT_HEARTBEAT_INTERVAL_MS,
-  DEFAULT_QUIET_THRESHOLD_MS,
-  handoffWork,
-  runHandoffDaemon,
-} from "./handoff.ts";
-export type { CapturedLocalWork, DaemonOptions, DaemonSummary, HandoffOptions, HandoffResult, HeartbeatEvent } from "./handoff.ts";
+export { handoffWork } from "./handoff.ts";
+export type { HandoffOptions, HandoffResult } from "./handoff.ts";

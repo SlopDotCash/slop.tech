@@ -1331,8 +1331,8 @@
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can steer a thread that is working or ready for review, and it goes back to work": [
-        "84f54ed7de9c",
-        "4c9dd7f57b76",
+        "3b632c3c3b7a",
+        "fcbd59a58b37",
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
@@ -1452,7 +1452,7 @@
         "08a75e89b8d0"
       ],
       "Story: Decide what waits on me / Failing checks send a thread back to work, and an agent starts on it": [
-        "3503a0e2f183",
+        "3836bcc5d8f6",
         "9aa3c5a2554e",
         "39d527e405bc"
       ],
@@ -1568,7 +1568,7 @@
       ],
       "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "ecef216a866c",
+        "e05a7ba7ac38",
         "678a048cc563"
       ]
     },
@@ -2277,6 +2277,11 @@
       "## Story: Start on my computer, continue in the browser": [
         "e573af90a60d"
       ],
+      "Story: Start on my computer, continue in the browser / Only the paired computer can offer edits for its owner to review": [
+        "9fdd258349cd",
+        "326cef350a35",
+        "be47d0135fc9"
+      ],
       "Story: Start on my computer, continue in the browser / Only the thread's one driver takes a turn or commits": [
         "b70118bbe69f",
         "5d693eb18bba",
@@ -2352,7 +2357,7 @@
       ],
       "Story: Wire and tool bindings for handoff / Handoff declares its cross-area wires and external tools": [
         "4f958d7dd07d",
-        "c46e5e11c321",
+        "bac7207c42f0",
         "678a048cc563"
       ]
     },

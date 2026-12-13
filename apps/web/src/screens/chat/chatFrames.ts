@@ -93,7 +93,7 @@ export const MessageSchema = Schema.Struct({
 
 export const TurnSchema = Schema.Struct({
   seq: Schema.Number,
-  action: Schema.Literals(["startThread", "steer", "answer", "addToGoal"]),
+  action: Schema.Literals(["startThread", "steer", "answer", "addToGoal", "applyCheckpoint"]),
   mode: Schema.Literals(["Plan", "Build", "plan", "build"]),
   tier: Schema.optional(SurplusTier),
   text: Schema.optional(Schema.String),
@@ -126,7 +126,11 @@ export const ThreadSchema = Schema.Struct({
   failures: Schema.optional(Schema.Number),
   steers: Schema.optional(Schema.Number),
   stopped: Schema.optional(Schema.Boolean),
-  savedBuild: Schema.optional(Schema.Struct({ turnId: Schema.optional(Schema.NonEmptyString) })),
+  applyingCheckpoint: Schema.optional(Schema.Literal(true)),
+  savedBuild: Schema.optional(Schema.Struct({
+    turnId: Schema.optional(Schema.NonEmptyString),
+    checkpoint: Schema.optional(Schema.Literal(true)),
+  })),
   requiresFreshInstruction: Schema.optional(Schema.Boolean),
   restarted: Schema.optional(Schema.Boolean),
   paused: Schema.optional(Schema.Boolean),

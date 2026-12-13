@@ -6,12 +6,19 @@ import brand from "../../apps/web/public/icon.svg?inline"
 import { spine } from "../../apps/web/src/routes.ts"
 import { modelName, previewLocation, type PreviewPoint, resolveChecks, type CheckStage, type DiffFile, type ResolvedPreview } from "../../apps/web/src/screens/chat/chatFrames.ts"
 import { InspectionPanel, type InspectionTab } from "../../apps/web/src/screens/chat/InspectionPanel.tsx"
+import { CheckpointFiles } from "../../apps/web/src/screens/chat/CheckpointFiles.tsx"
 import Guest from "../../apps/web/src/screens/guest/Guest.tsx"
 import { Assembly } from "../../apps/web/src/screens/public/Assembly.tsx"
 import { Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
 import "../../apps/web/src/main.css"
 
 export { modelName, spine }
+
+declare const VC: { act: (action: string, data: Record<string, string>) => void; render: () => void }
+export const sampleEdits = {
+  note: "Keep table headings visible while scrolling",
+  files: [{ path: "src/styles.css", content: "thead { position: sticky; top: 0; }" }],
+}
 
 interface Run {
   stages: readonly (readonly [string, CheckStage["state"], number, string?])[]
@@ -80,6 +87,15 @@ class Studio extends HTMLElement {
     shadow.adoptedStyleSheets = [shared]
     this.root = createRoot(shadow)
     switch (this.getAttribute("view")) {
+      case "checkpoint": {
+        const { branch, revision, thread } = this.dataset
+        if (!branch || !revision || !thread) return
+        return this.root.render(<CheckpointFiles branch={branch} revision={revision} edits={sampleEdits} saving={false}
+          apply={() => {
+            VC.act("thread-apply-edits", { thread, revision })
+            VC.render()
+          }} />)
+      }
       case "model": return this.renderModel()
       case "brand": return this.root.render(<img src={brand} width={32} height={32} alt="" />)
       case "assembly": return this.root.render(<Assembly />)

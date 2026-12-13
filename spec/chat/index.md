@@ -247,10 +247,29 @@ If the branch changes during generation, the edit can only be published
 as a direct child of the checked commit while that commit is still the
 branch head. A deleted or rewound branch stays as the builder left it.
 
+A builder can also steer from a checked Build by applying the checkpoint
+reviewed in Connect computer. Only the person who paired the computer
+can do this, while the same grant and membership are active. The thread
+must still be on the checked revision with automatic merge off and no
+draft attachments or saved build in the way. Applying consumes the exact
+offer once. It submits the reviewed files for the usual branch and
+infrastructure checks without asking a model to write or repair them.
+Only a verified push changes the thread revision. A newer branch head
+prevents a stale publication. The commit changes only the reviewed views
+and preserves project metadata byte for byte. A checkpoint note has no
+model tier. While its publication is pending, including after resuming,
+another instruction, a mode switch or enabling automatic merge must wait.
+Stop remains available. A stopped transfer leaves the local files intact.
+A held checkpoint resumes with infrastructure access alone. A checkpoint
+that exceeds the editor limit requires a smaller change.
+
 ```quint
 pure def canSteer(t: Thread, by: Actor): bool =
   by == Person and not(t.merging) and (t.stage == Working or (t.stage == Review and t.room)) and mayStartWork(t) and
     hasAStarter(t)
+pure def mayApplyCheckpoint(t: Thread, by: Actor): bool =
+  canSteer(t, by) and t.mode == Build and t.stage == Review and t.checksPassed and
+    not(t.autoMerge) and not(t.cantMerge) and t.draftAttachments == 0
 pure def steer(t: Thread, by: Actor): Thread =
   { ...t, stage: Working, steers: t.steers + 1, checksPassed: false, checksFailed: false, agents: 1,
     stopped: false, restarted: false, setAside: false,
@@ -695,9 +714,12 @@ pure def alwaysChecksAreOfHandedInWork(t: Thread): bool = t.checksPassed implies
 
 A failed check on the submitted revision returns a short diagnosis to the
 conversation. For a [source failure](../checks/index.md#only-failures-in-editable-source-can-trigger-a-repair),
-the coordinator repairs the changed files and resubmits them through the
-same checks. Other failures leave the diagnosis in the thread and wait
+the coordinator repairs generated changes and resubmits them through the
+same checks. Failures on edits from a paired computer and other failures
+leave the diagnosis in the thread and wait
 for direction without spending a repair attempt or calling the model.
+After local edits fail, a blank answer or “Retry” cannot turn the transfer
+into a model request. The builder supplies a new instruction first.
 After three unsuccessful repairs in a row the coordinator asks for
 direction before using more credit. A new user instruction starts a new
 attempt. A superseded result cannot start work on a newer revision.
@@ -1323,6 +1345,10 @@ pure val toolStartThread: T::Tool = {
 pure val toolSteer: T::Tool = {
   name: "steer", fullName: "chat_steer", does: T::Sends("steer"),
   as: Set("Person"), needs: "Build", surfaces: Set(T::Web, T::Agent), stepUp: T::NoStepUp, machine: reflected
+}
+pure val toolApplyCheckpoint: T::Tool = {
+  name: "applyCheckpoint", fullName: "chat_applyCheckpoint", does: T::Sends("steer"),
+  as: Set("Person"), needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolDiscardThread: T::Tool = {
   name: "discard", fullName: "chat_discard", does: T::Sends("discard"),

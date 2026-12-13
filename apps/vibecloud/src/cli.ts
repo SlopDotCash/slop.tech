@@ -4,7 +4,7 @@ import { loadSession, resolveControlUrl } from "./config.ts";
 import { connectAgents, isAgentName, SUPPORTED_AGENTS, type AgentName } from "./connect.ts";
 import { getContainerLogs, getContainerStatus, runInContainer } from "./containers.ts";
 import { handleGitCredential, pushRepository } from "./git.ts";
-import { DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_QUIET_THRESHOLD_MS, handoffWork, runHandoffDaemon } from "./handoff.ts";
+import { handoffWork } from "./handoff.ts";
 
 export interface CliIo {
   readonly writeOut: (text: string) => void;
@@ -21,8 +21,6 @@ export interface RunCliOptions {
   readonly fetchImpl?: FetchLike;
   readonly nowImpl?: () => number;
   readonly sleepImpl?: (ms: number) => Promise<void>;
-  readonly isActiveImpl?: (beat: number) => boolean | Promise<boolean>;
-  readonly signal?: AbortSignal;
 }
 
 interface ParsedFlags {
@@ -33,7 +31,7 @@ interface ParsedFlags {
 const VALUE_FLAGS = new Set([
   "--dir", "--url", "--org", "--project", "--name", "--branch", "--remote",
   "--thread", "--container", "--note", "--target", "--computer", "--cwd", "--run", "--tail",
-  "--interval", "--quiet", "--max-beats", "--poll-interval",
+  "--confirm", "--poll-interval",
 ]);
 
 function parseCommandArgs(args: readonly string[], stopAtFirstPositional = false): ParsedFlags {
@@ -102,17 +100,17 @@ function usageText(): string {
     "  logout",
     "  whoami",
     "  pair --project <id> --thread <id> [--org <id>] [--name <computer>] [--url <url>]",
+    "  handoff --target local [--dir <project-repository>]",
+    "  handoff --note <message> [--confirm <digest>] [--dir <thread-checkout>]",
     "  unpair [--org <id>] [--project <id>] [--thread <id>] [--url <url>]",
     "  push [--org <id>] [--project <id>] [--name <name>] [--branch <branch>] [--remote <name>] [--dir <path>]",
     "  git-credential <get|store|erase>",
     "  status [--org <id>] [--project <id>]",
     "  logs [--org <id>] [--project <id>] [--run <id>] [--tail <n>]",
     "",
-    "Additional tools for servers that enable work transfers and remote commands:",
+    "Additional tools for servers that enable remote commands:",
     "  run [--org <id>] [--project <id>] [--thread <id>] [--watch] <command...>",
     "  exec [--org <id>] [--project <id>] [--thread <id>] <command...>",
-    "  handoff [--thread <id>] [--note <msg>] [--target <cloud|local>] [--dir <path>]",
-    "  daemon [--thread <id>] [--interval <ms>] [--quiet <ms>] [--max-beats <n>] [--dir <path>]",
   ].join("\n");
 }
 
@@ -337,51 +335,41 @@ async function handleContainerCommands(cmd: string, rest: readonly string[], opt
 }
 
 async function handleHandoffCommands(cmd: string, rest: readonly string[], options: RunCliOptions): Promise<number> {
-  const { flags } = parseCommandArgs(rest);
-  const jsonMode = boolFlag(flags, "json");
-  if (cmd === "handoff") {
-    const target = flags.target ?? "cloud";
-    if (target !== "local" && target !== "cloud") throw new Error("Choose --target local or --target cloud.");
-    const result = await handoffWork({
-      controlUrl: strFlag(flags, "url"),
-      dir: strFlag(flags, "dir") ?? options.cwd,
-      threadId: strFlag(flags, "thread"),
-      note: strFlag(flags, "note"),
-      org: strFlag(flags, "org"),
-      project: strFlag(flags, "project"),
-      target,
-      configDir: options.configDir,
-      env: options.env,
-      fetchImpl: options.fetchImpl,
-    });
-    printResult(options.io, jsonMode, result, [
-      `Handoff request accepted for thread ${result.threadId} (${result.target}). Keep your local changes until you verify the destination.`,
-      ...(result.note === "" ? [] : [`Note: ${result.note}`]),
-      ...(result.url === undefined ? [] : [`Thread: ${result.url}`]),
-    ]);
-    return 0;
+  if (cmd === "daemon") throw new Error("Automatic transfers are unavailable. To review changes before sharing them, use `slop handoff --note <message>`.");
+  const { flags, positionals } = parseCommandArgs(rest);
+  const allowed = ["json", "target", "dir", "url", "org", "project", "thread", "note", "confirm"];
+  if (positionals.length || Object.keys(flags).some((key) => !allowed.includes(key))) throw new Error("Check the options for `slop handoff`.");
+  for (const [key, value] of Object.entries(flags)) {
+    if (key !== "json" && (typeof value !== "string" || !value.trim() || value.startsWith("--"))) throw new Error(`Supply a value for --${key}.`);
   }
-
-  const summary = await runHandoffDaemon({
+  const target = flags.target ?? "cloud";
+  if (target !== "local" && target !== "cloud") throw new Error("Choose --target local or --target cloud.");
+  const result = await handoffWork({
     controlUrl: strFlag(flags, "url"),
     dir: strFlag(flags, "dir") ?? options.cwd,
+    threadId: strFlag(flags, "thread"),
+    note: strFlag(flags, "note"),
+    confirm: strFlag(flags, "confirm"),
     org: strFlag(flags, "org"),
     project: strFlag(flags, "project"),
-    threadId: strFlag(flags, "thread"),
-    intervalMs: numFlag(flags, "interval") ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
-    quietThresholdMs: numFlag(flags, "quiet") ?? DEFAULT_QUIET_THRESHOLD_MS,
-    maxBeats: numFlag(flags, "max-beats"),
+    target,
     configDir: options.configDir,
     env: options.env,
     fetchImpl: options.fetchImpl,
-    nowImpl: options.nowImpl,
-    sleepImpl: options.sleepImpl,
-    isActiveImpl: options.isActiveImpl,
-    signal: options.signal,
   });
-  printResult(options.io, jsonMode, summary, [
-    `Heartbeat daemon finished: ${summary.beatsSent} beat(s), quiet=${String(summary.wentQuiet)}`,
-  ]);
+  const lines = [`${result.branch} @ ${result.baseSha}`, result.url];
+  if (result.kind === "checkout") {
+    lines.push(`Checked out in ${JSON.stringify(result.directory)}. Your original checkout is unchanged.`);
+  } else {
+    lines.push(...result.paths);
+    if (result.kind === "preview") {
+      if (result.replacing) lines.push("This will replace the previous checkpoint waiting for review.");
+      lines.push("No edits sent. Review these files for secrets and repeat the same command with", `  --confirm ${result.digest}`);
+    } else {
+      lines.push("Checkpoint offered. Open Connect computer in Studio to review and apply it. Keep your local files.");
+    }
+  }
+  printResult(options.io, boolFlag(flags, "json"), result, lines);
   return 0;
 }
 

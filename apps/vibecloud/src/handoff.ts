@@ -1,267 +1,203 @@
 import fs from "node:fs";
 import path from "node:path";
-import { requireTransfers } from "./auth.ts";
-import { Effect } from "effect";
-import { asRecord, asString, callControlTool, type FetchLike } from "./client.ts";
-import { loadSession, resolveControlUrl, type SessionData } from "./config.ts";
-import { runGit } from "./git.ts";
+import { hash } from "node:crypto";
+import { Schema } from "effect";
+import { checkpointPairing, type AuthDeps } from "./auth.ts";
+import { callControlTool, loadKit } from "./client.ts";
+import { loadSession, resolveControlUrl, type ComputerTarget, type SessionData } from "./config.ts";
+import { gitEndpoint, isolatedGit, mintRepoToken } from "./git.ts";
 
-export const DEFAULT_QUIET_THRESHOLD_MS = 120_000;
-export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
-
-export interface CapturedLocalWork {
-  readonly repoRoot: string;
-  readonly branch: string;
-  readonly commitSha: string;
-  readonly trackedDiff: string;
-  readonly untrackedFiles: readonly string[];
-  readonly uncommittedFiles: readonly string[];
-  readonly patch: string;
-}
-
-export interface HandoffOptions {
+export interface HandoffOptions extends AuthDeps {
   readonly dir: string;
   readonly controlUrl?: string;
   readonly threadId?: string;
   readonly note?: string;
+  readonly confirm?: string;
   readonly org?: string;
   readonly project?: string;
   readonly target?: "cloud" | "local";
-  readonly configDir?: string;
-  readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly fetchImpl?: FetchLike;
 }
 
-export interface HandoffResult {
-  readonly threadId: string;
-  readonly target: "cloud" | "local";
-  readonly branch: string;
-  readonly commitSha: string;
-  readonly uncommittedFiles: readonly string[];
-  readonly patchBytes: number;
-  readonly note: string;
-  readonly url?: string;
-}
+type Target = typeof ComputerTarget.Type;
+type Revision = { readonly branch: string; readonly baseSha: string };
+type Paths = { readonly paths: readonly string[] };
+export type HandoffResult = Revision & { readonly threadId: string; readonly url: string } & (
+  | { readonly kind: "checkout"; readonly target: "local"; readonly directory: string }
+  | (Paths & { readonly kind: "preview"; readonly target: "cloud"; readonly digest: string; readonly replacing: boolean })
+  | (Paths & { readonly kind: "offered"; readonly target: "cloud"; readonly id: string })
+);
 
-export interface HeartbeatEvent {
-  readonly beat: number;
-  readonly timestamp: string;
-  readonly quiet: boolean;
-  readonly quietMs: number;
-  readonly branch: string;
-  readonly uncommittedCount: number;
-}
-
-export interface DaemonOptions {
-  readonly dir: string;
-  readonly controlUrl?: string;
-  readonly org?: string;
-  readonly project?: string;
-  readonly threadId?: string;
-  readonly intervalMs?: number;
-  readonly quietThresholdMs?: number;
-  readonly maxBeats?: number;
-  readonly configDir?: string;
-  readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly fetchImpl?: FetchLike;
-  readonly nowImpl?: () => number;
-  readonly sleepImpl?: (ms: number) => Promise<void>;
-  readonly isActiveImpl?: (beat: number) => boolean | Promise<boolean>;
-  readonly onBeat?: (event: HeartbeatEvent) => void;
-  readonly signal?: AbortSignal;
-}
-
-export interface DaemonSummary {
-  readonly beatsSent: number;
-  readonly wentQuiet: boolean;
-  readonly quietAtBeat: number | null;
-  readonly events: readonly HeartbeatEvent[];
-}
-
-const recentBeats = 120;
-
-async function transferTarget(session: SessionData, options: HandoffOptions | DaemonOptions) {
-  if (session.controlUrl !== resolveControlUrl(options.controlUrl, session, options.env)) {
-    throw new Error("Use the server where this computer was paired.");
+async function checkedRevision(session: SessionData, target: Target, deps: HandoffOptions): Promise<Revision> {
+  const result = await callControlTool<unknown>(session.controlUrl, session.accessToken, "chat_readThread", target,
+    { fetchImpl: deps.fetchImpl, signal: AbortSignal.timeout(15_000) });
+  const { SourceRevisionSchema, checksRunKey } = await loadKit();
+  const branch = `thread/${target.thread}`;
+  const checked = Schema.is(Schema.Struct({
+    state: Schema.Struct({
+      stage: Schema.Literal("Review"), checksPassed: Schema.Literal(true), checksFailed: Schema.Literal(false),
+      setAside: Schema.Literal(false), merging: Schema.Literal(false), merged: Schema.Literal(false),
+      mode: Schema.Literals(["Build", "Plan"]), autoMerge: Schema.Boolean,
+    }),
+    buildState: Schema.Struct({
+      branch: Schema.Literal(branch), sha: SourceRevisionSchema.fields.sha, threadSha: Schema.optional(SourceRevisionSchema.fields.sha),
+      runKey: Schema.NonEmptyString,
+    }),
+  }));
+  if (!result.ok || !checked(result.value)) throw new Error("Choose an open thread with a passing Build in Review.");
+  if (deps.target !== "local" && (result.value.state.mode !== "Build" || result.value.state.autoMerge)) {
+    throw new Error("Switch to Build and turn off automatic merging before offering local changes.");
   }
-  const target = await requireTransfers(session, { org: options.org, project: options.project, thread: options.threadId }, options);
-  const repo = `${session.controlUrl}/git/${target.org}/${target.project}.git`;
-  const remotes = await runGit(["config", "--local", "--null", "--get-regexp", "^remote\\..*\\.url$"], options.dir);
-  if (remotes.code !== 0 || !remotes.stdout.split("\0").some((entry) => entry.slice(entry.indexOf("\n") + 1) === repo)) {
+  const { sha, threadSha, runKey } = result.value.buildState;
+  if ((threadSha ?? sha) !== sha || runKey !== checksRunKey(`refs/heads/${branch}`, sha)) {
+    throw new Error("Review the latest checked thread revision in Studio before continuing.");
+  }
+  return { branch, baseSha: sha };
+}
+
+async function projectRoot(dir: string, remote: string) {
+  const root = fs.realpathSync((await isolatedGit(dir, ["rev-parse", "--show-toplevel"])).replace(/\n$/, ""));
+  const config = (await isolatedGit(root, ["config", "--null", "--local", "--no-includes", "--list"])).split("\0");
+  if (!config.some((setting) => /^remote\..+\.url\n/.test(setting) && setting.slice(setting.indexOf("\n") + 1) === remote)) {
     throw new Error("The repository does not match the paired Slop project. Check the Git remote.");
   }
-  return target;
+  const settings = (await isolatedGit(root, ["config", "--null", "--list"])).split("\0");
+  if (settings.some((entry) => /^url\..+\.(?:push)?insteadof\n/i.test(entry) && remote.startsWith(entry.slice(entry.indexOf("\n") + 1)))) {
+    throw new Error("Remove the Git URL rewrite for the paired repository before handing off.");
+  }
+  if (settings.some((entry) => /^filter\..+\.(?:process|clean)\n/i.test(entry))) {
+    throw new Error("Use a separate Slop checkout without Git filters.");
+  }
+  return root;
 }
 
-export async function captureLocalWork(dir: string): Promise<CapturedLocalWork> {
-  const top = await runGit(["rev-parse", "--show-toplevel"], dir);
-  if (top.code !== 0) throw new Error(`Not a git repository: ${dir}`);
-  const repoRoot = top.stdout.trim();
-
-  const branchRes = await runGit(["rev-parse", "--abbrev-ref", "HEAD"], repoRoot);
-  const branch = branchRes.code === 0 ? branchRes.stdout.trim() : "HEAD";
-
-  const shaRes = await runGit(["rev-parse", "HEAD"], repoRoot);
-  if (shaRes.code !== 0) throw new Error("Repository has no HEAD commit.");
-  const commitSha = shaRes.stdout.trim();
-
-  const trackedNamesRes = await runGit(["diff", "--name-only", "-z", "HEAD"], repoRoot);
-  const trackedDiffRes = await runGit(["diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD"], repoRoot);
-  const untrackedRes = await runGit(["ls-files", "-z", "--others", "--exclude-standard"], repoRoot);
-  if (trackedNamesRes.code || trackedDiffRes.code || untrackedRes.code) throw new Error("Could not capture all local changes.");
-  const trackedFiles = trackedNamesRes.stdout.split("\0").filter(Boolean);
-  const trackedDiff = trackedDiffRes.stdout;
-  const untrackedFiles = untrackedRes.stdout.split("\0").filter(Boolean);
-  let patch = trackedDiff;
-  for (const file of untrackedFiles) {
-    if (!fs.lstatSync(path.join(repoRoot, file)).isFile()) throw new Error("Only regular untracked files can be handed off.");
-    const diff = await runGit(["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", file], repoRoot);
-    if (diff.code !== 1 || !diff.stdout) throw new Error("Could not capture an untracked file.");
-    patch += diff.stdout;
+async function checkout(root: string, session: SessionData, target: Target, remote: string, revision: Revision, options: HandoffOptions) {
+  const credential = await mintRepoToken(session.controlUrl, session.accessToken, target, options.fetchImpl);
+  if (!credential || credential.remote !== remote || !/^slopgit\.[A-Za-z0-9_-]+$/.test(credential.token)) {
+    throw new Error("Control did not authorize this repository.");
   }
-  const uncommittedFiles = [...new Set([...trackedFiles, ...untrackedFiles])].sort();
+  const { branch, baseSha } = revision;
+  const directory = fs.mkdtempSync(path.join(path.dirname(root), "slop-thread-"));
+  try {
+    await isolatedGit(directory, ["init", "--quiet", "--template="]);
+    await isolatedGit(directory, ["remote", "add", "origin", remote]);
+    await isolatedGit(directory, ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", remote, `refs/heads/${branch}`], credential);
+    if ((await isolatedGit(directory, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).trim() !== baseSha) {
+      throw new Error("The thread branch moved. Wait for its checks and retry.");
+    }
+    const tree = await isolatedGit(directory, ["ls-tree", "-rz", baseSha]);
+    if (tree.split("\0").some((entry) => entry && !/^100(?:644|755) blob /.test(entry))) {
+      throw new Error("Only regular files can be checked out. This revision contains links or submodules.");
+    }
+    await isolatedGit(directory, ["checkout", "--quiet", "--no-recurse-submodules", "-b", branch, baseSha]);
+    const head = (await isolatedGit(directory, ["rev-parse", "HEAD"])).trim();
+    const current = await checkedRevision(session, target, options);
+    await checkpointPairing(session, target, options);
+    if (head !== baseSha || current.baseSha !== baseSha) throw new Error("The checked thread revision changed. Refresh Studio and retry.");
+    return directory;
+  } catch (error) {
+    fs.rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
 
-  return { repoRoot, branch, commitSha, trackedDiff, untrackedFiles, uncommittedFiles, patch };
+const invalidFile = "Use regular UTF-8 files without links, binary data or empty content. A checkpoint must fit in 128 KiB.";
+function fileContent(root: string, name: string) {
+  const absolute = path.join(root, name);
+  if (fs.realpathSync(absolute) !== absolute || !fs.lstatSync(absolute).isFile()) throw new Error(invalidFile);
+  const fd = fs.openSync(absolute, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size > 128 * 1024) throw new Error(invalidFile);
+    const bytes = Buffer.alloc(stat.size + 1);
+    if (fs.readSync(fd, bytes) !== stat.size) throw new Error(invalidFile);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, stat.size));
+  } catch {
+    throw new Error(invalidFile);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function captureLocalWork(root: string, { branch, baseSha }: Revision, note: string) {
+  const { CheckpointInput, viewPath } = await loadKit();
+  const current = (await isolatedGit(root, ["symbolic-ref", "HEAD"])).trim();
+  const head = (await isolatedGit(root, ["rev-parse", "HEAD"])).trim();
+  if (current !== `refs/heads/${branch}` || head !== baseSha) {
+    throw new Error("Start from the checked thread revision. Use `slop handoff --target local` in this repository.");
+  }
+  const status = await isolatedGit(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal", "--ignore-submodules=none"]);
+  const entries = status.split("\0").filter(Boolean);
+  if (!entries.length) throw new Error("Edit a tracked app view before offering a checkpoint.");
+  if (entries.length > 100 || entries.some((entry) => !/^(?: M|M ) /.test(entry) || !viewPath.test(entry.slice(3)))) {
+    throw new Error("Nothing sent. Offer up to 100 modified tracked app views. Leave out added, untracked, deleted, renamed, partially staged and unsupported files.");
+  }
+  const paths = entries.map((entry) => entry.slice(3)).sort();
+  const tracked = (await isolatedGit(root, ["ls-tree", "-z", baseSha, "--", ...paths])).split("\0").filter(Boolean);
+  const files = paths.map((name, i) => {
+    const row = tracked[i];
+    if (!row || !/^100(?:644|755) blob /.test(row) || !row.endsWith("\t" + name)) throw new Error(invalidFile);
+    const content = fileContent(root, name);
+    if (row.includes(` blob ${hash("sha1", `blob ${Buffer.byteLength(content)}\0${content}`)}\t`)) {
+      throw new Error("A checkpoint can only change file contents. Check your pending file permissions.");
+    }
+    return { path: name, content };
+  });
+  const input = { baseSha, note, files };
+  if (!Schema.is(CheckpointInput)(input)) throw new Error(invalidFile);
+  return input;
 }
 
 export async function handoffWork(options: HandoffOptions): Promise<HandoffResult> {
   const session = loadSession(options.configDir, options.env);
-  if (session === undefined) throw new Error("Not signed in. Run `slop login` first.");
-
-  const { org, project, thread } = await transferTarget(session, options);
-  const work = await captureLocalWork(options.dir);
-  const target = options.target ?? "cloud";
-  const note = options.note?.trim() ?? "";
-  const wireTarget = target === "local" ? "Local" : "Cloud";
-
-  const outcome = await callControlTool<Record<string, unknown>>(
-    session.controlUrl,
-    session.accessToken,
-    "handoff_handOff",
-    {
-      org,
-      project,
-      thread,
-      computerId: session.computer?.id,
-      target: wireTarget,
-      branch: work.branch,
-      commitSha: work.commitSha,
-      patch: work.patch,
-      uncommittedFiles: work.uncommittedFiles,
-      uncommittedCount: work.uncommittedFiles.length,
-      note,
-    },
-    { fetchImpl: options.fetchImpl },
-  );
-  if (!outcome.ok) throw new Error(`Handoff failed: ${outcome.error}`);
-  const val = asRecord(outcome.value);
-  const threadId = asString(val?.threadId) ?? asString(val?.thread);
-  if (val?.ok !== true || val.error !== undefined || threadId !== thread || val.org !== org
-    || val.project !== project || val.target !== wireTarget) {
-    throw new Error("Control did not confirm the requested handoff. Keep your local changes.");
+  if (!session) throw new Error("Not signed in. Run `slop login` first.");
+  const { controlUrl } = session;
+  if (controlUrl !== resolveControlUrl(options.controlUrl, session, options.env) || gitEndpoint(controlUrl)?.origin !== controlUrl) {
+    throw new Error("Use the server where this computer was paired.");
   }
-  return {
-    threadId,
-    target,
-    branch: work.branch,
-    commitSha: work.commitSha,
-    uncommittedFiles: work.uncommittedFiles,
-    patchBytes: Buffer.byteLength(work.patch, "utf8"),
-    note,
-    url: asString(val.url),
+  const requested = { org: options.org, project: options.project, thread: options.threadId };
+  const { target, computerId, proof, pending } = await checkpointPairing(session, requested, options);
+  const { org, project, thread } = target;
+  const remote = `${controlUrl}/git/${org}/${project}.git`;
+  const root = await projectRoot(options.dir, remote);
+  const { CheckpointInput, checkpointId, fingerprint } = await loadKit();
+  const { note, confirm } = options;
+  if (options.target === "local" && (note !== undefined || confirm !== undefined)) {
+    throw new Error("A local checkout cannot include a note or confirmation.");
+  }
+  const revision = await checkedRevision(session, target, options);
+  const link = { ...revision, threadId: thread, url: `${controlUrl}/${org}/${project}/chat/${thread}` };
+  if (options.target === "local") {
+    const directory = await checkout(root, session, target, remote, revision, options);
+    return { ...link, kind: "checkout", target: "local", directory };
+  }
+
+  if (!Schema.is(CheckpointInput.fields.note)(note)) throw new Error("Describe your changes with --note using 1 to 500 printable characters.");
+  const change = await captureLocalWork(root, revision, note);
+  const paths = change.files.map(({ path }) => path);
+  const id = checkpointId(computerId, change);
+  const unconfirmed = "Control did not confirm this checkpoint. Keep your files and check the paired thread before retrying.";
+  const verifiedOffer = async () => {
+    if ((await checkpointPairing(session, target, options)).pending !== id) throw new Error(unconfirmed);
+    return { ...link, kind: "offered", target: "cloud", id, paths } as const;
   };
-}
-
-export async function runHandoffDaemon(options: DaemonOptions): Promise<DaemonSummary> {
-  const session = loadSession(options.configDir, options.env);
-  if (session === undefined) throw new Error("Not signed in. Run `slop login` first.");
-
-  const now = options.nowImpl ?? Date.now;
-  const sleep = options.sleepImpl ?? ((ms: number) => Effect.runPromise(Effect.sleep(`${ms} millis`)));
-  const intervalMs = Math.max(10, options.intervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS);
-  const quietThresholdMs = Math.max(100, options.quietThresholdMs ?? DEFAULT_QUIET_THRESHOLD_MS);
-  const maxBeats = options.maxBeats ?? Number.POSITIVE_INFINITY;
-
-  let lastActivityAt = now();
-  let lastSnapshotKey = "";
-  let quietNotified = false;
-  let quietAtBeat: number | null = null;
-  let beatsSent = 0;
-  const events: HeartbeatEvent[] = [];
-
-  for (let beat = 1; beat <= maxBeats; beat += 1) {
-    if (options.signal?.aborted) break;
-    const { org, project, thread } = await transferTarget(session, options);
-    const work = await captureLocalWork(options.dir);
-    const snapshotKey = `${work.branch}:${work.commitSha}:${work.patch}`;
-    const currentNow = now();
-    const explicitActive = options.isActiveImpl === undefined
-      ? (beat === 1 || snapshotKey !== lastSnapshotKey)
-      : await options.isActiveImpl(beat);
-    lastSnapshotKey = snapshotKey;
-    if (explicitActive) {
-      lastActivityAt = currentNow;
-      quietNotified = false;
-    }
-
-    const quietMs = Math.max(0, currentNow - lastActivityAt);
-    const quiet = quietMs >= quietThresholdMs;
-    const timestamp = new Date(currentNow).toISOString();
-
-    const beatOutcome = await callControlTool<Record<string, unknown>>(
-      session.controlUrl,
-      session.accessToken,
-      "handoff_readHandoff",
-      {
-        org,
-        project,
-        thread,
-        computerId: session.computer?.id,
-        branch: work.branch,
-        commitSha: work.commitSha,
-        uncommittedCount: work.uncommittedFiles.length,
-        quiet,
-        quietMs,
-        quietThresholdMs,
-        timestamp,
-      },
-      { fetchImpl: options.fetchImpl },
-    );
-    if (!beatOutcome.ok) throw new Error(`Heartbeat failed: ${beatOutcome.error}`);
-    if (asRecord(beatOutcome.value)?.ok !== true) throw new Error("Control did not acknowledge the heartbeat.");
-
-    if (quiet && !quietNotified) {
-      const offer = await callControlTool<Record<string, unknown>>(
-        session.controlUrl,
-        session.accessToken,
-        "handoff_handOff",
-        {
-          org,
-          project,
-          thread,
-          target: "Cloud",
-          computerId: session.computer?.id,
-          branch: work.branch,
-          commitSha: work.commitSha,
-          quietMs,
-          timestamp,
-        },
-        { fetchImpl: options.fetchImpl },
-      );
-      if (!offer.ok) throw new Error(`Cloud handoff offer failed: ${offer.error}`);
-      if (asRecord(offer.value)?.offeredCloud !== true) throw new Error("Control did not confirm the cloud handoff offer.");
-      quietNotified = true;
-      quietAtBeat ??= beat;
-    }
-
-    const event: HeartbeatEvent = { beat, timestamp, quiet, quietMs, branch: work.branch, uncommittedCount: work.uncommittedFiles.length };
-    beatsSent = beat;
-    if (events.length === recentBeats) events.shift();
-    events.push(event);
-    options.onBeat?.(event);
-
-    if (beat < maxBeats && !options.signal?.aborted) await sleep(intervalMs);
+  if (pending === id) return verifiedOffer();
+  const replaces = pending ?? null;
+  const digest = fingerprint([controlUrl, org, project, thread, id, JSON.stringify(replaces)]);
+  if (confirm === undefined) {
+    return { ...link, kind: "preview", target: "cloud", paths, digest, replacing: !!pending };
   }
-
-  return { beatsSent, wentQuiet: quietAtBeat !== null, quietAtBeat, events };
+  if (confirm !== digest) throw new Error("The preview no longer matches. Repeat without --confirm to review the current changes.");
+  const current = await checkedRevision(session, target, options);
+  if (revision.baseSha !== current.baseSha || (await checkpointPairing(session, target, options)).pending !== pending) {
+    throw new Error("This thread changed. Review the latest build and preview your changes again.");
+  }
+  const result = await callControlTool<unknown>(controlUrl, session.accessToken, "handoff_offerCheckpoint",
+    { ...target, computerId, proof, replaces, ...change },
+    { fetchImpl: options.fetchImpl, signal: AbortSignal.timeout(30_000) }).catch(() => undefined);
+  const confirmed = Schema.is(Schema.Struct({
+    org: Schema.Literal(org), project: Schema.Literal(project), thread: Schema.Literal(thread), computerId: Schema.Literal(computerId),
+    id: Schema.Literal(id), baseSha: Schema.Literal(change.baseSha), offered: Schema.Literal(true),
+  }));
+  if (!result?.ok || !confirmed(result.value)) throw new Error(unconfirmed);
+  return verifiedOffer();
 }

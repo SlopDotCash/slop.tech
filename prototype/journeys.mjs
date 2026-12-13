@@ -821,6 +821,61 @@ const JOURNEYS = [
       server.close();
     }
   }],
+  ["Review edits from a paired computer", "chat", async ({ at, thread, tap, press, fill, dialog, page, open, wait, offlinePicker }) => {
+    at("pair a computer on the checked report");
+    const chooseModel = await offlinePicker();
+    await thread("t4");
+    await chooseModel("Normal", "High");
+    await tap('[data-act="menu"][data-id="thread-t4"]');
+    await tap('[data-act="thread-computer"]');
+    await press("Refresh", dialog());
+    await fill("#thread-pair-code", "AE721-DB894");
+    await press("Approve pairing", dialog());
+    at("review a local edit without starting work");
+    const runs = await page.evaluate(() => VC.state.runs.length);
+    const previous = await page.evaluate(() => ({
+      id: VC.state.runs.find((run) => run.thread === "t4").id,
+      path: VC.state.repo.changeFiles.t4[0][0],
+    }));
+    await press("Refresh", dialog());
+    await page.getByRole("region", { name: "Proposed file contents" }).waitFor({ timeout: 3000 });
+    if (await page.evaluate(() => VC.state.runs.length) !== runs) throw new Error("Review started work without confirmation");
+    at("apply those edits to just this thread");
+    await page.getByRole("button", { name: "Apply and check" }).click({ timeout: 3000 });
+    if (!await page.evaluate((before) => VC.state.runs.length === before + 1 && VC.state.runs[0].thread === "t4" &&
+      VC.state.messages.t4.some((message) => message.from === "me" && message.text === Studio.sampleEdits.note), runs)) {
+      throw new Error("The confirmed offer did not start one check on the report");
+    }
+    const { id, path, content, duration } = await page.evaluate(() => {
+      const note = VC.state.messages.t4.findLast((message) => message.from === "me");
+      if (note.tier || VC.chatDraft(VC.state, "t4").draft.tier !== "High" || VC.state.activity.some((item) => item.thread === "t4")) {
+        throw new Error("Applying local edits started an agent or changed the next model choice");
+      }
+      const run = VC.state.runs[0];
+      return { id: run.id, duration: run.plan.reduce((seconds, step) => seconds + step.secs, 0), ...Studio.sampleEdits.files[0] };
+    });
+    at("inspect the exact edit in Chat and in its completed build");
+    await open("chat/t4?panel=changes");
+    await page.getByLabel("Lines changed in " + path).filter({ hasText: content }).waitFor({ timeout: 3000 });
+    await wait(duration);
+    if (!await page.evaluate((run) => VC.state.runs.find((item) => item.id === run)?.state === "ok", id)) throw new Error("The paired edits did not pass checks");
+    const search = page.getByRole("searchbox", { name: "Search changed files" });
+    const lines = page.locator('[data-diff-type="add"]');
+    const inspect = async (run, file) => {
+      await open("build?run=" + run);
+      await page.getByRole("tab", { name: "Changes" }).click({ timeout: 3000 });
+      await search.fill(file);
+      await lines.first().waitFor({ timeout: 3000 });
+    };
+    await inspect(id, path);
+    await lines.filter({ hasText: content }).waitFor({ timeout: 3000 });
+    await search.fill(previous.path);
+    if (await lines.count()) throw new Error("The paired run also showed the old report diff");
+    at("reopen the original report without importing the later edit");
+    await inspect(previous.id, previous.path);
+    await search.fill(path);
+    if (await lines.count()) throw new Error("The original report acquired the paired changes");
+  }],
 ];
 
 const browser = await chromium.launch();

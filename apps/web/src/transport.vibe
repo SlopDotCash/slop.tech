@@ -331,7 +331,8 @@ export effect function callTool(fullName: string, input: unknown, idem?: IdemKey
 }
 
 type LaunchTool = "projects_create" | "chat_startThread" | "chat_answer" | "chat_steer" | "chat_addToGoal"
-  | "chat_setMode" | "chat_attachFile" | "chat_clearAttachments"
+  | "chat_setMode" | "chat_attachFile" | "chat_clearAttachments" | "chat_applyCheckpoint"
+  | "handoff_readHandoff" | "handoff_confirmCode" | "handoff_forgetComputer"
 
 export effect function launchTool(person: PersonId, name: LaunchTool, input: unknown, idem: IdemKey) {
   provide ExpectedPerson = person {

@@ -468,6 +468,30 @@ strip is the pause strip instead, with Billing's one action, unless the
 vendor's own handoff takes the thread. The thread's ⋯ menu offers the
 move back to my computer.
 
+### Only the paired computer can offer edits for its owner to review
+
+For a manual transfer, the paired terminal uses `slop handoff --target local`
+to get the checked thread revision in a separate checkout. The original
+checkout stays intact. After editing tracked app views, the builder previews
+the paths with `slop handoff --note "What changed"`. A second invocation
+confirms that exact selection and note. Unsupported changes stay local. The changed files and note must fit in
+128 KiB and the full editor snapshot including project metadata must fit
+in 192 KiB.
+The terminal never sends a raw patch, Git configuration or login.
+
+Only a signed-in, idle installation with no driver can offer a checkpoint.
+The history counts each offer. The private record holds the revision, note
+and replacement text for the changed views. Only the same browser owner
+with the original membership and a live client grant can review and apply
+it. A replacement invalidates the earlier confirmation. Disconnecting
+discards the offer. Offering work never changes the branch or starts a job.
+
+```quint
+pure def canOfferCheckpoint(w: Work, by: Actor): bool =
+  by == LocalHarness and w.access == SignedIn and w.driver == Nobody and not(w.turn) and not(w.paused)
+pure def offerCheckpoint(w: Work, by: Actor): Work = { ...w, entries: w.entries + 1 }
+```
+
 ### Only the thread's one driver takes a turn or commits
 
 A turn starts, runs and ends; one turn runs at a time, and none starts while
@@ -856,6 +880,10 @@ pure val toolForgetComputerHandoff: T::Tool = {
 pure val toolReleaseComputer: T::Tool = {
   name: "releaseComputer", fullName: "handoff_releaseComputer", does: T::Sends("forgetComputer"),
   as: Set("VibeCloud"), needs: "Build", surfaces: Set(T::Cli, T::Agent), stepUp: T::NoStepUp, machine: reflected
+}
+pure val toolOfferCheckpoint: T::Tool = {
+  name: "offerCheckpoint", fullName: "handoff_offerCheckpoint", does: T::Sends("offerCheckpoint"),
+  as: Set("LocalHarness"), needs: "Build", surfaces: Set(T::Cli, T::Agent), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolHandOff: T::Tool = {
   name: "handOff", fullName: "handoff_handOff", does: T::Sends("handOff"),

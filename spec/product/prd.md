@@ -634,9 +634,8 @@ vendor logins and Slop's metered generation stay in place.
   its preview. The checks run on it as on any push.
 - Sign-in from a terminal is a device code: a short code, a link, and a
   confirmation page showing the registered client. A device code expires
-  after 15 minutes. Signing in authorizes the CLI. Pairing a computer to
-  drive a thread, remote commands and patch transfer remain prototype
-  capabilities until Control can confirm each operation.
+  after 15 minutes. Signing in authorizes the CLI. Pairing and applying
+  edits each require their own confirmation in Studio.
 - From the agent the user can create a project, edit the PRD, start and stop
   threads, read checks, open a preview, ask for production and read usage;
   approvals, payments, keys, member changes and settings open the browser.
@@ -653,8 +652,14 @@ Spec: [handoff](../handoff/). Prototype: `#chat`.
   thread's `slop pair` command, then enters the terminal code in Studio.
   The code lasts 15 minutes. The same person can forget the computer in
   Studio or run `slop unpair` on that installation. Hosted pairing grants
-  no access to local files. Moving work and driving a thread from a local
-  harness remain prototype journeys until a transfer can be verified.
+  no access to local files.
+- From a project clone, `slop handoff --target local` opens a separate
+  checkout of the checked thread. Edit tracked app views there, preview
+  the changes with `slop handoff --note "What changed"`, then confirm
+  the exact files in the terminal. The owner reviews the files in Connect
+  computer before applying them to the same checked Build. Checks can
+  use infrastructure credit. A new offer replaces the previous one.
+  Automatic driver changes and remote commands remain prototype journeys.
 - A thread has exactly one driver at a time: a harness on a paired computer,
   or a harness in the cloud.
 - A computer is quiet after 2 minutes without a heartbeat from its harness,

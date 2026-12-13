@@ -180,6 +180,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const chatProjectedTools: ReadonlyMap<string, string> = new Map([
   ["chat_startThread", "Started a thread"],
+  ["chat_applyCheckpoint", "Queued changes from a paired computer"],
   ["chat_steer", "Updated a thread"],
   ["chat_answer", "Answered a question"],
   ["chat_setMode", "Changed thread mode"],
@@ -274,7 +275,7 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
       actor,
       requestedBy: actor,
       eventKind: name,
-      summary: `${name.replace(/^chat_/, "")} on ${title}`,
+      summary: `${name === "chat_applyCheckpoint" ? chatProjectedTools.get(name) : name.replace(/^chat_/, "")} on ${title}`,
       data,
     }))
     return
@@ -407,7 +408,9 @@ effect function verifyPublicImport(url: string) {
 const StaffMargin = Schema.Struct({ margin: BillingSchemas.OrgMargin, netMargin: Schema.Int })
 const FeeReceipt = Schema.Struct({ fee: Schema.Literals(["Quoted", "Accepted"]), feeCost: Schema.Int })
 
-const pairingTools = new Set(["handoff_requestCode", "handoff_readHandoff", "handoff_confirmCode", "handoff_releaseComputer", "handoff_forgetComputer", "handoff_handOff"])
+// spec/handoff/index.md, "Only the paired computer can offer edits for its owner to review"
+const activePairingTools = new Set(["handoff_requestCode", "handoff_confirmCode", "handoff_handOff", "handoff_offerCheckpoint", "chat_applyCheckpoint"])
+const pairingTools = new Set([...activePairingTools, "handoff_readHandoff", "handoff_releaseComputer", "handoff_forgetComputer"])
 
 schema ComputerBinding {
   computerId: string
@@ -417,8 +420,7 @@ schema ComputerBinding {
 }
 
 effect function checkComputer(cell: Extract<CellRef, { kind: "thread" }>, viewer: Acting, name: string) {
-  if (!viewer.owner || name === "handoff_forgetComputer" || name === "handoff_releaseComputer" ||
-      (name === "handoff_readHandoff" && viewer.principal.kind === "agent")) return viewer
+  if (!viewer.owner || name === "handoff_forgetComputer" || name === "handoff_releaseComputer") return viewer
   const verify = Option.getOrUndefined(try Effect.serviceOption(AuthService))?.computerAgent
   if (!verify) return viewer
   const { org, project, thread } = cell
@@ -429,7 +431,7 @@ effect function checkComputer(cell: Extract<CellRef, { kind: "thread" }>, viewer
   const binding = Option.getOrUndefined(Schema.decodeUnknownOption(ComputerBinding)(reply.value))
   if (!binding) return viewer
   const agent = try promise(() => verify({ ...binding, org }))
-  return { ...viewer, computerAdmission: { id: binding.computerId, agent } }
+  return { ...viewer, computerAdmission: { id: binding.computerId, grant: binding.grant, agent } }
 }
 
 effect function pairingCommand(name: string, cell: CellRef, viewer: Acting, input: unknown) {
@@ -441,7 +443,7 @@ effect function pairingCommand(name: string, cell: CellRef, viewer: Acting, inpu
   if (name === "handoff_handOff" && viewer.owner && Object.keys(input).some((field) => !["org", "project", "thread", "target"].includes(field))) {
     throw { kind: "NotAnInput" as const, issues: "Use the paired thread's existing destination." }
   }
-  if (name === "handoff_requestCode" || name === "handoff_confirmCode" || name === "handoff_handOff") {
+  if (activePairingTools.has(name)) {
     const cells = try Cells
     const frame = try cells.read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
     const chat = try cells.read(cell, "chat", thread as unknown as InstanceKey, viewer)
