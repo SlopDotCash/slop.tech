@@ -648,7 +648,8 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.isDefined(next)
     assert.notStrictEqual(next.input.project, previous.input.project)
     assert.notStrictEqual(next.idem, previous.idem)
-    await second.lands(`/${orgId}/${next.input.project}/chat`)
+    const nextId = ids.parse("ProjectId", next.input.project) ?? assert.fail("No created project")
+    await second.lands(`/${orgId}/${nextId}/chat`)
     await second.close()
 
     for (const tool of ["projects_create", "chat_startThread"] as const) {
@@ -668,6 +669,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         pending.resolve(tool === "projects_create"
           ? jsonResponse({ kind: "done", value: { ok: true }, seq: 1 })
           : jsonResponse({ kind: "refused", why: { kind: "NotPermitted", needs: "a session" } }, 401))
+        await pending.promise
       })
       assert.strictEqual(window.location.pathname, "/signin")
       assert.notInclude(page.text(), "Private client proposal")
