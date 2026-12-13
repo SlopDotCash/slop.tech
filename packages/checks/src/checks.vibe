@@ -20,7 +20,6 @@ import {
   emitChecksResultChat,
   emitChecksStoreCache,
   canReuseStage,
-  stageCount,
   toolReadChecks,
   upNext,
 } from "../gen/checks.ts"
@@ -1109,20 +1108,4 @@ export const checks = checksArea()
 export const leasedChecks = checksArea(() => true)
 export function checksForRevision(allowed: (source: SourceRevision) => boolean, actions?: ExternalChecks): AreaModule<"checks"> {
   return checksArea(allowed, actions)
-}
-
-export const box = {
-  run: (version: number): ("passed" | "failed")!! =>
-    effect {
-      if (!Number.isSafeInteger(version) || version <= 0) return "failed" as const
-      const started = (applyGen(initial, { type: "arrive", trigger: "Push" }) catch () => undefined) as Run | undefined
-      if (started === undefined) return "failed" as const
-      let state: Run = started
-      for (let i = 0; i < stageCount; i++) {
-        const next = (applyGen(state, { type: "runStage", seconds: 1 }) catch () => undefined) as Run | undefined
-        if (next === undefined) return "failed" as const
-        state = next
-      }
-      return state.result === "Passed" ? ("passed" as const) : ("failed" as const)
-    },
 }

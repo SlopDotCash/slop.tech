@@ -474,6 +474,7 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   assert.deepStrictEqual([copy.person, copy.projects.map((p) => p.design.doc.stories.map((story) => story.title))], ["mara@example.com", [["Join"]]])
   await click("button", "Add a passkey")
   await shows("Passkey added. You can sign in with it on this device")
+  await find("button:not(:disabled)", "Add a passkey")
   assert.isNull(document.querySelector('button[aria-label^="Remove the passkey"]'))
   twin.passkey("ada@example.com", "pk_ada")
   presented = "pk_ada"
@@ -488,7 +489,8 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   await shows("Passkey added. You can sign in with it on this device")
   await click("button", "Remove")
   await shows("Passkey removed. It can no longer sign in")
-  await find("button", "Add a passkey")
+  await find("button:not(:disabled)", "Add a passkey")
+  assert.lengthOf(await (await twin.fetch("/auth/passkey/list-user-passkeys")).json(), 1)
   assert.isNull(document.querySelector('button[aria-label^="Remove the passkey"]'))
   twin.staffRead("mara@example.com", "openedRecord", "To answer your question about a build", 205)
   await shows("To answer your question about a build")
@@ -556,8 +558,8 @@ const firstShop = (then: Helper = () => ({ kind: "fail", why: "Unreachable" })):
 
 const screenFor = (name: string) => ({ name, html: `<main data-el="main"><h1 data-el="title">${name}</h1></main>` })
 
-async function startShop(email: string, helper?: Helper, redirect?: (url: string) => void) {
-  const twin = makeControlTwin({ helper: firstShop(helper), buildByHand: true, staff: ["sam@slop.tech"] })
+async function startShop(email: string, helper?: Helper, redirect?: (url: string) => void, now = Date.now) {
+  const twin = makeControlTwin({ helper: firstShop(helper), buildByHand: true, staff: ["sam@slop.tech"], now })
   await twin.fetch("/auth/sign-in/magic-link", { method: "POST", body: JSON.stringify({ email }) })
   twin.openLink(email)
   const close = open(twin, "/projects", redirect)
@@ -1204,7 +1206,8 @@ async function advanced(on: boolean) {
 
 it(`Create the app, follow its build, publish it and go back (spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so"; spec/builds/index.md, "Story: Download the app's code"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong"; spec/review/index.md, "A report sent while nobody is signed in carries a puzzle the reporter's browser worked out for that page, taken once")`, async () => {
   const left: Array<string> = []
-  const { twin, close, at } = await startShop("ines@example.com", ({ turn, design }) => changed(turn.text, design, { screens: design.screens.map((s) => (s.name === "Home" ? { ...s, html: s.html.replace(/Fresh plants every week|Hello, plant lover/, turn.text) } : s)) }), (url) => left.push(url))
+  let elapsed = 0
+  const { twin, close, at } = await startShop("ines@example.com", ({ turn, design }) => changed(turn.text, design, { screens: design.screens.map((s) => (s.name === "Home" ? { ...s, html: s.html.replace(/Fresh plants every week|Hello, plant lover/, turn.text) } : s)) }), (url) => left.push(url), () => Date.now() + elapsed)
   const project = at.split("/")[2] ?? ""
   const app = at.replace(/design$/, "app")
   await showsInCanvas("Plant shop")
@@ -1592,31 +1595,65 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   assert.notInclude(text(), "This page changed while you were writing.")
   await priorAudience()
 
-  const previewReport = open(twin, `/report?page=${preview}`)
+  const submits: Array<{ status: number; key: string }> = []
+  const previewReport = open({
+    ...twin,
+    fetch: async (input, init) => {
+      const response = await twin.fetch(input, init)
+      if (typeof input === "string" && input.includes("/api/v1/page/puzzle?") && submits.length < 3) elapsed += 5 * 60_000
+      if (typeof input === "string" && input.endsWith("/api/v1/page/report")) {
+        submits.push({ status: response.status, key: new Headers(init?.headers).get("idempotency-key") ?? assert.fail("missing report key") })
+      }
+      return response
+    },
+  }, `/report?page=${preview}`)
   await type("#page-report-why", "The preview impersonates another shop")
+  await click('button[type="submit"]', "Send report")
+  await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#page-report-why")?.disabled, false), wait)
+  assert.deepStrictEqual(submits.map((submit) => submit.status), [400, 400])
   await click('button[type="submit"]', "Send report")
   await shows("Thank you. slop.tech will look at it.")
   await previewReport()
+  assert.deepStrictEqual(submits.map((submit) => submit.status), [400, 400, 400, 200])
+  assert.strictEqual(new Set(submits.map((submit) => submit.key)).size, 1)
   await enter(twin, "lee@example.com")
-  const lapsed = open(twin, `/report?page=${preview}`)
+  let attempts = 0
+  const lapsed = open({
+    ...twin,
+    fetch: (input, init) => {
+      if (typeof input === "string" && input.endsWith("/api/v1/page/report")) {
+        attempts += 1
+        if (attempts === 1) return twin.fetch(input, { ...init, body: JSON.stringify({ host: preview, why: "" }) })
+        const headers = new Headers(init?.headers)
+        headers.set("cf-connecting-ip", "2001:db8:90:1::1")
+        return twin.fetch(input, { ...init, headers })
+      }
+      return twin.fetch(input, init)
+    },
+  }, `/report?page=${preview}`)
   await type("#page-report-why", "Its sign-in ended while I wrote this")
+  await click('button[type="submit"]', "Send report")
+  await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#page-report-why")?.disabled, false), wait)
+  assert.strictEqual(attempts, 1)
   await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
   await click('button[type="submit"]', "Send report")
   await shows("Thank you. slop.tech will look at it.")
   await lapsed()
   const card: unknown = await (await twin.fetch(`/api/v1/page?host=${preview}`)).json()
   const receipt = typeof card === "object" && card !== null && "receipt" in card ? card.receipt : assert.fail("no preview receipt")
-  const proofFor = async () => solvePuzzle(Schema.decodeUnknownSync(PuzzleGiven)(await (await twin.fetch(`/api/v1/page/puzzle?host=${preview}`)).json()))
-  const reportWith = (why: string, proof: string | undefined) => twin.fetch("/api/v1/page/report", {
+  const proofFor = async (host = preview) => solvePuzzle(Schema.decodeUnknownSync(PuzzleGiven)(await (await twin.fetch(`/api/v1/page/puzzle?host=${host}`)).json()))
+  const reportWith = (why: string, proof: string | undefined, ip = "2001:db8:90:1::2") => twin.fetch("/api/v1/page/report", {
     method: "POST",
-    headers: { "idempotency-key": ids.make("IdemKey") },
+    headers: { "idempotency-key": ids.make("IdemKey"), "cf-connecting-ip": ip },
     body: JSON.stringify({ host: preview, receipt, why, ...(proof === undefined ? {} : { proof }) }),
   })
   assert.strictEqual((await reportWith("No puzzle worked out", undefined)).status, 400)
+  assert.strictEqual((await reportWith("Puzzle for another page", await proofFor("plant-shop.slop.tech"))).status, 400)
+  assert.isTrue((await reportWith("Same place with another address and reason", await proofFor())).ok)
   let proof = ""
   for (let n = 1; n <= 199; n++) {
     proof = await proofFor()
-    assert.isTrue((await reportWith(`Another preview report ${n}`, proof)).ok)
+    assert.isTrue((await reportWith(`Another preview report ${n}`, proof, `192.0.2.${n}`)).ok)
   }
   assert.strictEqual((await reportWith("The same puzzle again", proof)).status, 400)
   await enter(twin, "sam@slop.tech")

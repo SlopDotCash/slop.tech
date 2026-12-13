@@ -946,7 +946,7 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
     },
     complete,
   }
-  const isMarginProjection = Schema.is(Schema.Struct({ now: Schema.Int, cashSpent: Schema.Int }))
+  const isMarginProjection = Schema.is(Schema.Struct({ now: Schema.Int, cashSpent: Schema.Int, spent: Schema.optionalKey(Schema.Int) }))
   const projection: Job<unknown, unknown> = {
     name: "staff_margin",
     when: () => true,
@@ -954,13 +954,13 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
       const wallet = parseWallet(accepted)
       if (key !== "" || !wallet?.made) return { kind: "skip" as const }
       const prior = parseWallet(before)
-      if (prior?.made && !(typeof event === "object" && event !== null && "type" in event && event.type === "newMonth")) {
+      if (prior?.made && !(typeof event === "object" && event !== null && "type" in event && (event.type === "newMonth" || event.type === "releaseDomain"))) {
         const a = orgMargin(prior)
         const b = orgMargin(wallet)
         if (a.revenue === b.revenue && a.providerCost === b.providerCost) return { kind: "skip" as const }
       }
-      const { cashSpent } = cashBasisWallet(wallet, [try readWalletBonus(key)])
-      return { kind: "run" as const, input: { now, cashSpent } }
+      const { cashSpent, spent } = cashBasisWallet(wallet, [try readWalletBonus(key)])
+      return { kind: "run" as const, input: { now, cashSpent, spent } }
     },
     perform: (_key, accepted, idem, { cell, input, lastAttempt }) => effect {
       const wallet = parseWallet(accepted)
@@ -968,7 +968,7 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
       const snapshot = isMarginProjection(input) ? input : undefined
       const updatedAt = snapshot?.now ?? input
       if (cell.kind !== "org" || !wallet || typeof updatedAt !== "number" || !Number.isSafeInteger(seq)) throw { retryable: false }
-      const cash = snapshot ? { ...wallet, cashSpent: snapshot.cashSpent } : wallet
+      const cash = snapshot ? { ...wallet, cashSpent: snapshot.cashSpent, spent: snapshot.spent ?? wallet.spent } : wallet
       const { revenue, providerCost } = orgMargin(cash)
       return try project({
         kind: "margins", op: "upsert", orgId: cell.org, period: currentMonth(updatedAt),

@@ -1,10 +1,11 @@
-// spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"
+// spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 import { CellStore, ids, type SqlDriver, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
 import { emitBillingPauseBuilds, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { StripeBilling, StripePaymentIntentId, StripeRefundId, WalletAdjustment } from "./providers.vibe"
 import { recordUsage } from "./usage.vibe"
 import { creditGrant, price, reversedGrant } from "../gen/billing__prices.effect.vibe"
 import { decodeWallet, recordDevicePause, recordMachineCharge } from "./wallet.vibe"
+import { ReserveDomainInput } from "./domain-order.ts"
 
 const RefundableCents = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(99_999_999))
 export schema DomainUsage {
@@ -19,6 +20,11 @@ const DomainReading = Schema.Struct({
 const refundStatusSchema = Schema.Literals(["succeeded", "pending", "review"])
 const Leg = Schema.Struct({ paymentIntent: StripePaymentIntentId, amount: RefundableCents })
 const RequestId = Schema.String.check(Schema.makeFilter((value) => ids.parse("IdemKey", value) !== undefined))
+const DomainPayment = Schema.Struct({ ...Leg.fields, credits: ReserveDomainInput.fields.holdCredits })
+const Allocation = Schema.Struct({
+  orderId: RequestId, registrationCents: RefundableCents, holdCredits: ReserveDomainInput.fields.holdCredits,
+})
+const Reservation = Schema.fromJsonString(Schema.Struct({ ...Allocation.fields, legs: Schema.Array(DomainPayment) }))
 const Plan = Schema.Struct({
   id: RequestId,
   createdAt: Schema.Int,
@@ -95,6 +101,69 @@ effect function cashFor(credits: number, paid: number, granted: number, notices:
   const reversed = reversedCash(paid, notices, true)
   const unspent = credits + reversedGrant(granted, paid, reversed)
   return try orDie(Effect.try(() => Number(BigInt(unspent) * BigInt(paid) / BigInt(granted)) - reversed))
+}
+
+type Payment = { paymentIntent: string; available: number; paid: number; granted: number; credits: number }
+type DomainSource = Payment & { reversed: number }
+
+export effect function domainPayments(db: SqlDriver, key: InstanceKey) {
+  const columns = db.rows<{ name: string }>("pragma table_info(billing_checkout_payment)")
+  if (!columns.length) return { payments: [], backedCredits: 0 }
+  const amounts = columns.some(({ name }) => name === "credits")
+    ? "paid, granted, credits" : "available as paid, available as granted, available as credits"
+  const rows = db.rows<Payment & { changes: string | null }>(
+    `select payment_intent as paymentIntent, available, ${amounts}, r.body as changes
+       from billing_checkout_payment as p left join row as r
+       on r.area = 'billing' and r.kind = 'checkoutAdjustments' and r.id = p.payment_intent
+      where wallet = ? and credits > 0 order by p.rowid`, key)
+  const payments: DomainSource[] = []
+  for (const { changes, ...payment } of rows) {
+    const history = changes ? try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Changes))(changes)) : undefined
+    payments.push({ ...payment, reversed: history ? reversedCash(payment.paid, history.notices, true) : 0 })
+  }
+  return { payments, backedCredits: payments.reduce((sum, payment) => sum + payment.credits, 0) }
+}
+
+export function domainFunding({ payments, backedCredits }: { payments: ReadonlyArray<DomainSource>; backedCredits: number }, registrationCents: number) {
+  let missing = registrationCents
+  let holdCredits = 0
+  const legs: Array<typeof DomainPayment.Type> = []
+  for (const { paymentIntent, available, credits, granted, paid, reversed } of payments) {
+    if (!missing) break
+    const amount = Math.min(missing, available)
+    if (amount <= 0) continue
+    const left = reversedGrant(granted, paid, available - amount + reversed) - reversedGrant(granted, paid, reversed)
+    const debit = credits - left
+    legs.push({ paymentIntent, amount, credits: debit })
+    holdCredits += debit
+    missing -= amount
+  }
+  return { holdCredits: holdCredits + creditGrant(missing), backedCredits, legs, missing }
+}
+
+effect function reservation(db: SqlDriver, key: InstanceKey) {
+  const [row] = db.rows<{ body: string }>("select body from row where area='billing' and kind='domainReservation' and id=?", key)
+  return row ? try orDie(Schema.decodeUnknownEffect(Reservation)(row.body)) : undefined
+}
+
+effect function applyDomainPayment(db: SqlDriver, key: InstanceKey, leg: typeof DomainPayment.Type, release: boolean) {
+  const [source] = db.rows<Omit<Payment, "paymentIntent">>(
+    "select paid, granted, credits, available from billing_checkout_payment where wallet=? and payment_intent=?", key, leg.paymentIntent)
+  if (!source) throw { kind: "NotAnInput" as const, issues: "Missing original domain payment" }
+  const credits = source.credits + (release ? leg.credits : -leg.credits)
+  const { notices } = try recordedChanges(db, leg.paymentIntent)
+  const available = try cashFor(credits, source.paid, source.granted, notices)
+  if (credits < 0 || credits > source.granted || available < 0 || (!release && source.available - available !== leg.amount)) {
+    throw { kind: "NotAnInput" as const, issues: "The refundable amount changed. Check the price again." }
+  }
+  db.run("update billing_checkout_payment set credits=?, available=? where wallet=? and payment_intent=?", credits, available, key, leg.paymentIntent)
+  if (release) trackBonus(db, key, "cashBonusSpent", available - source.available - leg.amount)
+}
+
+function trackBonus(db: SqlDriver, key: InstanceKey, kind: "cashBonusSpent" | "domainBonusSpent", amount: number) {
+  if (amount === 0) return
+  db.run(`insert into row (area, kind, id, body) values ('billing', ?, ?, ?)
+    on conflict (area, kind, id) do update set body = cast(body as integer) + excluded.body`, kind, key, String(amount))
 }
 
 effect function reconcileCheckout(db: SqlDriver, notice: Adjustment) {
@@ -179,6 +248,9 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       if (!notice || context.cell.kind !== "org" || context.cell.org !== notice.orgId || key !== "" ||
           event.amount !== notice.amount || notice.affectedAmount > notice.amount) throw { kind: "Rejected" as const, event: event.type }
       const db = try ledger()
+      if (accepted.domainHold && (try reservation(db, key))?.legs.some((leg) => leg.paymentIntent === notice.paymentIntent)) {
+        throw { kind: "Rejected" as const, event: event.type }
+      }
       const { history, availableChange, payment } = try reconcileCheckout(db, notice)
       if (event.availableChange !== availableChange) throw { kind: "Rejected" as const, event: event.type }
       saveChanges(db, notice.paymentIntent, history)
@@ -213,7 +285,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
     }
     if (event.type === "newMonth") {
       const store = try CellStore
-      store.run("delete from row where area = 'billing' and kind = 'cashBonusSpent' and id = ?", key)
+      store.run("delete from row where area = 'billing' and kind in ('cashBonusSpent','domainBonusSpent') and id = ?", key)
     }
     const prior = try orDie(decodeWallet(before))
     if (key === "" && prior.projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
@@ -234,21 +306,49 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       store.run("insert into row (area, kind, id, body) values ('billing', 'domainCharge', ?, ?)", id,
         JSON.stringify({ project: source.project, hostname, period, quotedMonthlyCents, chargedCents, absorbedCents: quotedMonthlyCents - chargedCents, at: now }))
     }
+    if (event.type === "reserveDomain") {
+      const order = Option.getOrUndefined(Schema.decodeUnknownOption(Allocation)(detail))
+      const db = try ledger()
+      if (!order || key !== "" || order.holdCredits !== event.amount || (try reservation(db, key))) {
+        throw { kind: "NotAnInput" as const, issues: "Missing or conflicting wallet approval" }
+      }
+      const funding = domainFunding(try domainPayments(db, key), order.registrationCents)
+      if (funding.backedCredits !== prior.balance || funding.missing || funding.holdCredits !== event.amount ||
+          !funding.legs.every(Schema.is(DomainPayment))) {
+        throw { kind: "NotAnInput" as const, issues: "The paid credits or original Checkout payments changed. Check the price again." }
+      }
+      for (const leg of funding.legs) try applyDomainPayment(db, key, leg, false)
+      db.run("insert into row (area,kind,id,body) values ('billing','domainReservation',?,?)", key, JSON.stringify({ ...order, legs: funding.legs }))
+      return skip
+    }
+    if (event.type === "settleDomain" || event.type === "releaseDomain") {
+      const db = try ledger()
+      const held = try reservation(db, key)
+      const order = Option.getOrUndefined(Schema.decodeUnknownOption(Allocation)(detail))
+      if (order || held) {
+        if (!held || !order || held.holdCredits !== prior.domainHold || !Schema.toEquivalence(Allocation)(order, held)) {
+          throw { kind: "Rejected" as const, event: event.type }
+        }
+        if (event.type === "releaseDomain") {
+          for (const leg of held.legs) try applyDomainPayment(db, key, leg, true)
+        } else {
+          const bonus = held.holdCredits - held.registrationCents
+          trackBonus(db, key, "domainBonusSpent", bonus)
+          trackBonus(db, key, "cashBonusSpent", bonus)
+        }
+        db.run("delete from row where area='billing' and kind='domainReservation' and id=?", key)
+        return skip
+      }
+    }
     const spent = event.type === "settleDomain" ? prior.domainHold : prior.balance - accepted.balance
     if (spent <= 0) return skip
 
     const db = try ledger()
-    const available = db.rows<{ readonly paymentIntent: string; readonly available: number; readonly paid: number; readonly granted: number; readonly credits: number }>(
+    const available = db.rows<Payment>(
       "select payment_intent as paymentIntent, available, paid, granted, credits from billing_checkout_payment where wallet = ? and credits > 0 order by rowid", key,
     )
     const tracked = available.reduce((sum, payment) => sum + payment.credits, 0)
     const refundable = available.reduce((sum, payment) => sum + payment.available, 0)
-    if (event.type === "reserveDomain") {
-      if (tracked < prior.balance) {
-        throw { kind: "NotAnInput" as const, issues: "Verify the wallet's original Checkout payments before buying a domain" }
-      }
-      return skip
-    }
     if (event.type === "refund") {
       const requested = Schema.decodeUnknownOption(RequestedRefund)(detail)
       if (!Option.isSome(requested) || requested.value.amount !== refundable) {
@@ -272,9 +372,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       if (remaining === 0) break
     }
     if (!isRefund(event)) {
-      const bonus = spent - remaining - cash
-      db.run(`insert into row (area, kind, id, body) values ('billing', 'cashBonusSpent', ?, ?)
-        on conflict (area, kind, id) do update set body = cast(body as integer) + excluded.body`, key, String(bonus))
+      trackBonus(db, key, "cashBonusSpent", spent - remaining - cash)
       return skip
     }
     if (cash + remaining === 0) return skip
@@ -324,19 +422,21 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
   },
 }
 
-const isCashBasis = Schema.is(Schema.Struct({ kind: Schema.Literal("walletRefunds"), cashBonusSpent: Schema.Int }))
+const isCashBasis = Schema.is(Schema.Struct({ kind: Schema.Literal("walletRefunds"), cashBonusSpent: Schema.Int, domainBonusSpent: Schema.optional(Schema.Int) }))
 
 export function cashBasisWallet(wallet: Wallet, rows: ReadonlyArray<unknown> = []) {
-  const spent = rows.find(isCashBasis)?.cashBonusSpent ?? 0
-  return { ...wallet, cashSpent: wallet.cashSpent - spent }
+  const bonus = rows.find(isCashBasis)
+  return { ...wallet, cashSpent: wallet.cashSpent - (bonus?.cashBonusSpent ?? 0), spent: wallet.spent - (bonus?.domainBonusSpent ?? 0) }
 }
 
 export effect function readWalletBonus(key: InstanceKey) {
   const db = try CellStore
-  const [discount] = db.rows<{ readonly amount: number }>(
-    "select cast(body as integer) as amount from row where area = 'billing' and kind = 'cashBonusSpent' and id = ?", key,
+  const discounts = db.rows<{ kind: string; amount: number }>(
+    "select kind, cast(body as integer) as amount from row where area = 'billing' and kind in ('cashBonusSpent','domainBonusSpent') and id = ?", key,
   )
-  return { kind: "walletRefunds" as const, cashBonusSpent: discount?.amount ?? 0 }
+  const domainBonusSpent = discounts.find((row) => row.kind === "domainBonusSpent")?.amount
+  return { kind: "walletRefunds" as const, cashBonusSpent: discounts.find((row) => row.kind === "cashBonusSpent")?.amount ?? 0,
+    ...(domainBonusSpent ? { domainBonusSpent } : {}) }
 }
 
 export effect function walletRefundRows(key: InstanceKey) {

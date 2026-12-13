@@ -793,6 +793,23 @@ One order at a time can hold this wallet's money. New quotes wait while
 an order holds funds. The full amount has to fit the paid balance and
 both caps. Before asking for a top-up or a passkey, check that the original
 Stripe payments cover the paid balance and that the price fits both caps.
+Registration and renewal quotes use USD cents. The wallet balance, hold
+and caps use hundredths of a credit. Show the buyer both amounts and
+bind approval to both. Recompute the hold before reserving any money.
+Use the oldest payments first, at each payment's original grant rate.
+For each payment, leave the smallest credit balance that preserves its
+remaining refundable cash after reversals, using the same rounding as
+`reversedGrant`. The decrease in refundable cash must equal the quote.
+For example, a $10 deposit that granted 15 credits pays $8.20 for a name
+by reserving 12.30 credits. That leaves 2.70 credits worth $1.80 in cash.
+
+Reserve each payment's share with the wallet. Usage may spend only the
+remainder. Stripe adjustments against a reserved payment wait until its
+release or settlement, even when no free credit remains on that payment.
+Release returns credits to the same payments. If usage continued during
+the hold, recompute refundable cents from the reunited credits and book
+any rounding difference in the release month. Settlement never takes the
+reserved credits a second time.
 Adding funds cannot repair a missing payment record or raise a cap.
 Trial credit, included usage and automatic
 top-ups cannot fund the order. Only the provider's confirmed registration
@@ -1203,6 +1220,8 @@ prepaid balance, excluding trial credit, included usage and top-up bonuses.
 The wallet's compatible `cashSpent` field counts paid credit units. The
 payment ledger separately accumulates the bonus portion consumed this month;
 Staff margin subtracts that portion before evaluating `cashRevenueOf`.
+For registrations it also subtracts the domain's bonus portion from
+spend before evaluating provider cost. Registration at cost has zero margin.
 A calendar month clears both counters. Legacy allocations have no bonus.
 Provider cost is variable-price spend minus its markup, plus the total
 provider cost of accepted machine seconds rounded down to cents and the

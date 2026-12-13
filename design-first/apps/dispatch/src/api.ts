@@ -7,6 +7,8 @@ import {
   appDataRoutes,
   collectionPattern,
   emailConfigFrom,
+  networkOf,
+  placeOf,
   recordIdPattern,
   sendTransactionalEmail,
   type AppDataError,
@@ -527,34 +529,6 @@ function sameOrigin(request: Request, host: string, sent: BodyKind): boolean {
   const origin = request.headers.get("origin")
   const typed = sent === "none" || type === (sent === "json" ? "application/json" : "application/x-www-form-urlencoded")
   return typed && (site === "same-origin" || origin === `https://${host}`)
-}
-
-/** @throws {never} */
-function hextets(address: string): ReadonlyArray<string> | undefined {
-  const [head = "", tail, ...extra] = address.split("::")
-  if (extra.length > 0) return undefined
-  const front = head === "" ? [] : head.split(":")
-  const back = tail === undefined || tail === "" ? [] : tail.split(":")
-  const gap = tail === undefined ? 0 : 8 - front.length - back.length
-  const all = [...front, ...Array.from({ length: Math.max(0, gap) }, () => "0"), ...back]
-  return all.length === 8 && all.every((part) => /^[0-9a-f]{1,4}$/.test(part)) ? all.map((part) => part.padStart(4, "0")) : undefined
-}
-
-/** @throws {never} */
-function prefixOf(ip: string, kept: number): string {
-  const address = ip.trim().toLowerCase()
-  if (!address.includes(":")) return address
-  return hextets(address)?.slice(0, kept).join(":") ?? address
-}
-
-/** @throws {never} */
-export function placeOf(ip: string): string {
-  return prefixOf(ip, 4)
-}
-
-/** @throws {never} */
-export function networkOf(ip: string): string {
-  return prefixOf(ip, 3)
 }
 
 /** @throws {never} */

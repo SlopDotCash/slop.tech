@@ -1,6 +1,5 @@
 // spec/hosting/index.md, "Story: Preview every change"
 export {
-  box,
   buildPreviewBundle,
   buildPreviewHtml,
   hosting,

@@ -1,6 +1,7 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
-import { CellStore, type InstanceKey, type Job } from "@vc/kit"
+import { CellStore, Clock, type InstanceKey, type Job } from "@vc/kit"
 import type { Event, Wallet } from "../gen/billing.effect.vibe"
+import { domainPayments, domainFunding } from "./refunds.vibe"
 import {
   BuyDomainInput, DomainOrderSchema, Held, Offer, QuoteJob, QuoteResult, Target, liveRegistrationLimitCents,
   type DomainRequest, type HeldRegistration,
@@ -40,9 +41,19 @@ export effect function registrationRows(key: InstanceKey) {
   const records = db.rows<{ readonly body: string }>(`select body from row where area = 'billing' and kind = 'registration'
     order by json_extract(body,'$.status') in ('reserved','checking','review') desc,
       (${livePurchase}) desc, rowid desc limit 50`)
-  return records.flatMap(({ body }) => {
+  const orders = records.flatMap(({ body }) => {
     const record = Schema.decodeUnknownOption(Stored)(body)
     return Option.isSome(record) ? [{ kind: "domainOrder" as const, ...record.value }] : []
+  })
+  const clock = try Effect.serviceOption(Clock)
+  const now = Option.isSome(clock) ? (try clock.value.now) : Date.now()
+  const active = (entry: typeof DomainOrderSchema.Type) => entry.status === "quoted" && (entry.expiresAt ?? 0) > now
+  if (!orders.some(active)) return orders
+  const payments = try domainPayments(db, key)
+  return orders.map((entry) => {
+    if (!active(entry) || !entry.registrationCents) return entry
+    const { holdCredits, backedCredits } = domainFunding(payments, entry.registrationCents)
+    return { ...entry, holdCredits, backedCredits }
   })
 }
 
@@ -72,7 +83,7 @@ export function registrationJob(registrar?: Registrar): Job<Event, Wallet> {
       if (Option.isNone(previous) || previous.value.status !== "quoted" || Option.isNone(offer) ||
           cell.org !== requested.org || requested.sandbox !== registrar.sandbox || requested.expiresAt <= now ||
           (!requested.sandbox && requested.registrationCents > liveRegistrationLimitCents) ||
-          requested.registrationCents !== event.amount || !Schema.toEquivalence(Offer)(offer.value, requested)) {
+          requested.holdCredits !== event.amount || !Schema.toEquivalence(Offer)(offer.value, requested)) {
         throw { kind: "NotAnInput" as const, issues: "The offer expired or changed. Check the name and price again." }
       }
       const held = { ...requested, approvedAt: now }

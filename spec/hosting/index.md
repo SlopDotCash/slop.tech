@@ -84,6 +84,12 @@ for another thread's version or for main's stays as it was, so one thread's
 pass never cancels another's way to production. A push leaves its thread's
 Can't merge mark as it was.
 
+For a managed preview, the project accepts a pass only from its own
+Checks run for the pending thread and commit. The report must include
+all ten successful stages and the uploaded revision's Worker name and
+ETag. A version number, HTML or a report for an older push cannot stand
+in for the upload. Keep the last good preview while a new check runs.
+
 ```quint
 pure val threadValues = Set(1, 2)
 pure val eval_refuse_canPush = { thread: 0 }

@@ -127,22 +127,15 @@ const reported = Schema.is(Schema.Struct({ reported: Schema.Literal(true) }))
 effect function workedPuzzleFor(card: PageCard) {
   const given = try Stream.runHead(listed(`/api/v1/page/puzzle?host=${encodeURIComponent(card.address)}`, { areas: [] }))
   const puzzle = try Effect.mapError(Schema.decodeUnknownEffect(PuzzleGiven)(Option.getOrUndefined(given)), () => ({ kind: "Unavailable" as const, status: 502 }))
-  return try Effect.promise(() => solvePuzzle(puzzle))
+  return try Effect.tryPromise({ try: () => solvePuzzle(puzzle), catch: () => ({ kind: "Unavailable" as const, status: 502 }) })
 }
 
-const sentReport = (card: PageCard, why: string, idem: IdemKey, proof: string | undefined) =>
-  posted("/api/v1/page/report", { host: card.address, receipt: card.receipt, why, ...(proof === undefined ? {} : { proof }) }, idem)
-
-effect function workedReport(card: PageCard, why: string, idem: IdemKey) {
-  return try sentReport(card, why, idem, try workedPuzzleFor(card))
-}
-
-const puzzleNeeded = (failed: NotLoaded) => failed.kind === "Unavailable" && failed.status === 400
+const puzzleNeeded = (failed: NotLoaded) => failed.kind === "Unavailable" && failed.status === 400 && failed.code === "puzzle_needed"
 
 export effect function reportPage(card: PageCard, why: string, idem: IdemKey, signedIn: boolean) {
-  const reply = signedIn
-    ? try (sentReport(card, why, idem, undefined) |> Effect.catchIf(%, puzzleNeeded, () => workedReport(card, why, idem)))
-    : try workedReport(card, why, idem)
+  const send = (proof: string | undefined) => posted("/api/v1/page/report", { host: card.address, receipt: card.receipt, why, proof }, idem)
+  const first = signedIn ? undefined : try workedPuzzleFor(card)
+  const reply = try Effect.catchIf(send(first), puzzleNeeded, () => Effect.flatMap(workedPuzzleFor(card), send))
   if (!reported(reply)) throw { kind: "Unavailable" as const, status: 502 }
 }
 
