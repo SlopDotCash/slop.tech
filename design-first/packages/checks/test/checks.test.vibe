@@ -1,9 +1,9 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { bundleStoreOf, getBundle, headOf, ids, runBundle, runIn, taskBranch } from "@vc/kit"
+import { bundleStoreOf, cellName, getBundle, headOf, ids, runBundle, runIn, taskBranch } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
 import { cache } from "@vc/cache"
-import { inCells, makeRepo, pushBranch, sendHttp } from "@vc/harness"
+import { inCells, makeRepo, openDatabase, pushBranch, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, r2TwinSecrets, startTwins } from "@vc/twins"
 import {
   appOf,
@@ -323,7 +323,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
   },
 )
 
-it.live(`${storyStale} — all ten declared stages run, repeat from cache and stop for a newer push; suspending the organization cancels work and bills only the elapsed seconds`, () =>
+it.live(`${storyStale} — all ten declared stages run, repeat from cache and stop for a newer push, including after reopening runs saved before stage skipping; suspending the organization cancels work and bills only the elapsed seconds`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
@@ -336,7 +336,8 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
       const branch = taskBranch("build-1", 0)
       const store = bundleStoreOf(secretsFor(namespace), endpoints)
       if (store.kind === "unwired") throw new StageCacheUnwired({ missing: store.missing })
-      const active = try inCells([checks], { namespace, webhooks: false, secrets: secretsFor(namespace) })
+      const dir = scratchDir()
+      const active = try inCells([checks], { dir, namespace, webhooks: false, secrets: secretsFor(namespace) })
       const scripts = { ...Object.fromEntries(Object.values(stageScripts).map((name) => [name, "node -e 0"])), generate: "test ! -e generated.html && cp index.html generated.html", model: "test -s generated.html", build: "mkdir -p dist && cp generated.html dist/index.html" }
       const manifest = JSON.stringify({ name: "kayaks", private: true, scripts })
       const files = { "package.json": manifest, "index.html": "<h1>Kayaks</h1>" }
@@ -350,11 +351,21 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
       const cached = (try callReadChecks(active, org, project, "build-1/task-0-1")).run
       try same([cached.result, cached.reused, cached.billed, cached.reusedUntrusted], ["Passed", 10, 0, true])
       try startRun(active, ref, "build-1/task-0-2", "Push")
+      const legacy = "build-1/task-0-3"
+      try startRun(active, ref, legacy, "Push")
       try (try active.at(ref)).pump
+      const saved = openDatabase(`${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`)
+      saved.run("update machine set state = json_remove(state, '$.skipped') where area = 'checks' and key in (?, ?)", "build-1/task-0-0", legacy)
+      saved.run("update row set kind = 'commit', body = json_extract(body, '$.sha') where area = 'checks' and kind = 'pin' and id = ?", legacy)
+      saved.run("update outbox set body = json_remove(body, '$.skipped') where kind = 'job' and json_extract(target, '$.key') = ?", legacy)
+      saved.close()
+      try active.crash(ref)
       try pushBranch(repos, ref, branch, { "index.html": "<h1>Later</h1>" }, false)
       try active.settle()
       const superseded = (try callReadChecks(active, org, project, "build-1/task-0-2")).run
       try same([superseded.result, superseded.position, superseded.billed], ["Cancelled", 1, 0])
+      try same((try callReadChecks(active, org, project, legacy)).run, superseded)
+      try same(try callReadChecks(active, org, project, "build-1/task-0-0"), all)
 
       try pushBranch(repos, ref, "main", files, false)
       const sha = try Effect.tryPromise(() => headOf(repos, ref, "refs/heads/main"))

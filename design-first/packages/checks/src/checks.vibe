@@ -140,6 +140,11 @@ export function summarizeRun(run: Run, found?: Found): ChecksSummary {
   return found === undefined || run.result !== "Failed" ? { run, nextStage: upNext(run), stages } : { run, nextStage: upNext(run), stages, found }
 }
 
+function decodeRun(raw: unknown) {
+  const legacy = typeof raw === "object" && raw !== null && !Object.hasOwn(raw, "skipped")
+  return decodeState(legacy ? { ...raw, skipped: initial.skipped } : raw)
+}
+
 effect function readChecksState(key: InstanceKey): Run!! {
   const store = try Effect.serviceOption(CellStore)
   if (Option.isNone(store)) return initial
@@ -151,7 +156,7 @@ effect function readChecksState(key: InstanceKey): Run!! {
   if (row === undefined) return initial
   const decoded = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
   if (decoded === undefined) return initial
-  return decodeState(decoded) catch () => initial
+  return decodeRun(decoded) catch () => initial
 }
 
 effect function pinned(key: InstanceKey): (Pin | undefined)!! {
@@ -204,7 +209,7 @@ const checksMachine: GenMachine<Run, ChecksEvent, unknown, Run> = {
       |> Effect.map(%, (next) => next as Run)
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent,
-  decodeState,
+  decodeState: decodeRun,
 }
 
 export function refOfRun(runKey: string, trigger: Trigger): string | undefined {
@@ -349,11 +354,16 @@ function repoOf(cell: CellRef): RepoAt | undefined {
   return cell.kind === "project" ? { org: cell.org, project: cell.project } : undefined
 }
 
-effect function pinFor(key: InstanceKey, trigger: Trigger, repo: RepoAt): (Pin | undefined)!{ retryable: boolean }!ChecksRunner {
+effect function pinFor(key: InstanceKey, trigger: Trigger, repo: RepoAt): (Pin | "superseded" | undefined)!{ retryable: boolean }!ChecksRunner {
   const kept = try pinned(key)
   if (kept !== undefined) return kept
   const runner = try ChecksRunner
   const found = runner.pin(key, trigger, repo) catch effect (err) => { throw { retryable: err.retryable } }
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isSome(store)) {
+    const [legacy] = store.value.rows<{ readonly body: string }>("select body from row where area = 'checks' and kind = 'commit' and id = ?", key)
+    if (legacy !== undefined && legacy.body !== found?.sha) return "superseded"
+  }
   if (found !== undefined) try keepPin(key, found)
   return found
 }
@@ -380,6 +390,7 @@ const runStageJob = {
       const runner = try ChecksRunner
       const stage = upNext(accepted)
       const pin = try pinFor(key, accepted.trigger, repo)
+      if (pin === "superseded") return [{ type: "supersede" as const, spent: 0 }]
       if (pin === undefined) {
         try keepFound(key, stage, `${refOfRun(key, accepted.trigger) ?? "The branch"} is not in the app's repository: nothing was handed in on it.`)
         return [{ type: "failStage" as const, seconds: 1 }]

@@ -1159,6 +1159,14 @@ interface AccountView {
   readonly calls: number
 }
 
+effect function reopenLegacyAccount(env: FullStack, person: PersonId) {
+  const cell = { kind: "person", person } as const
+  const db = openDatabase(dbPathFor(env.dir, cell))
+  db.run("update machine set state = json_remove(state, '$.reminder.failed', '$.heardAt', '$.freeFrom', '$.back', '$.owed') where area = 'billing'")
+  db.close()
+  try env.stack.cells.crash(cell)
+}
+
 it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free's calls come back on the same day next month and Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, two Checkouts asked for at once for different plans show only the one for the plan last chosen, Checkout gives 300 calls at every size and lands back on Plan and billing, a second subscription paid beside the first is cancelled and refunded, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, a smaller one waits for the end of the month and Keep my plan stops it, cancelling from Plan and billing asks Stripe to end the plan at the end of the paid month, once, and an older change Stripe delivers late neither takes the ending back nor sets a smaller plan, while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan chosen from the project resumes it and lands back in the project (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
@@ -1210,6 +1218,9 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const free = try account()
       const freeLarge = try sent("Large")
       const freeMedium = try sent("Medium")
+      try reopenLegacyAccount(env, owner)
+      const reopened = try account()
+      try same([reopened.calls, reopened.account.freeFrom, reopened.account.periodEnds], [9, free.account.periodStarts, free.account.periodEnds])
 
       const monthStart = Math.floor(env.stack.clockNow() / 1000)
       const monthEnd = monthStart + 30 * 86400
@@ -1583,11 +1594,10 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const onFree = try env.apiTool("hosting_connectDomain", session, { ...at, host: "free.example" })
       try tool("billing_startCheckout", { person: owner, plan: "P20" })
       try pay((try account()).checkout)
-      const savedAccount = openDatabase(dbPathFor(env.dir, { kind: "person", person: owner }))
-      savedAccount.run("update machine set state = json_remove(state, '$.reminder.failed') where area = 'billing'")
-      savedAccount.close()
-      try env.stack.cells.crash({ kind: "person", person: owner })
-      try same((try account()).plan, "P20")
+      const paid = try account()
+      try reopenLegacyAccount(env, owner)
+      const restored = try account()
+      try same([restored.plan, restored.subscription, restored.customer, restored.periodEnds], ["P20", paid.subscription, paid.customer, paid.periodEnds])
       try expectStatus(try env.apiTool("projects_create", session, { ...at, origin: "Prompted", name: "Shopfront", prompt: "A shop front" }), 200, "domains projects_create")
       const projRef: CellRef = { kind: "project", org, project }
       try builtFromMain(env, at, "main-1", "<h1>Shopfront</h1>")

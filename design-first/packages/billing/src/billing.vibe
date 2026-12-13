@@ -85,9 +85,11 @@ const platform: Party = "Platform"
 function decodeAccount(raw: unknown) {
   if (typeof raw !== "object" || raw === null || !("reminder" in raw)) return decodeState(raw)
   const reminder = raw.reminder
-  return decodeState(typeof reminder === "object" && reminder !== null && !("failed" in reminder)
+  const state = typeof reminder === "object" && reminder !== null && !("failed" in reminder)
     ? { ...raw, reminder: { ...reminder, failed: false } }
-    : raw)
+    : raw
+  if (!("periodStarts" in raw) || "heardAt" in raw || "freeFrom" in raw || "back" in raw || "owed" in raw) return decodeState(state)
+  return decodeState({ ...state, heardAt: initial.heardAt, freeFrom: raw.periodStarts, back: initial.back, owed: initial.owed })
 }
 
 export const billingMachine: GenMachine<Account, Event, Sender<Party>, Account> = {
@@ -187,7 +189,8 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
       const closed = accepted.session === "" || (try (providers.closeCheckout(accepted.session) |> Effect.mapError(%, retryableOf)))
       if (!closed) return []
       const price = try (providers.planPrice(asked) |> Effect.mapError(%, retryableOf))
-      const opened = try (providers.openCheckout({ person, price, customer: accepted.customer, back: accepted.back, idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
+      const back = Object.hasOwn(accepted, "back") ? accepted.back : initial.back
+      const opened = try (providers.openCheckout({ person, price, customer: accepted.customer, back, idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
       return [{ type: "opened" as const, session: opened.session, url: opened.url, replacing: accepted.session, plan: asked }]
     },
   },
@@ -237,9 +240,11 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
     when: (accepted, event) => event.type === "closeAccount" && accepted.session !== "",
     perform: (_key, accepted) => effect {
       const providers = try BillingProviders
-      try (providers.closeCheckout(accepted.session) |> Effect.mapError(%, retryableOf))
+      if (!Object.hasOwn(accepted, "owed") && accepted.subscription !== "") try (providers.cancelSubscription(accepted.subscription) |> Effect.mapError(%, retryableOf))
+      if (accepted.session !== "") try (providers.closeCheckout(accepted.session) |> Effect.mapError(%, retryableOf))
       return []
     },
+    keepsTrying: true,
   },
   {
     name: "billing_undo",
