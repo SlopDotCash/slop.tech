@@ -1,8 +1,6 @@
 // spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use credits"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Pay for a domain"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Wire and tool bindings for billing"
-import { boatOf, boatCostMicro,
+import {
   CellStore,
-  settledCost,
-  gatewayBase,
   cellName,
   Clock,
   Projector,
@@ -69,6 +67,7 @@ import {
   legacyFace,
   legacyUnits,
   canRetryUsage,
+  awaitingReceipt,
   retryUsage,
   toolCancelPlan,
   toolOpenPortal,
@@ -138,7 +137,7 @@ export function billingClock(state: Account, _last: Instant, now: Instant): { re
   }
   const lapsed = s.lapsedAt >= 0 && !s.appsPaused
   const due = [
-    s.usages.some((u) => u.pending) ? s.reconcileAt : undefined,
+    awaitingReceipt(s) ? s.reconcileAt : undefined,
     s.subscription === "" ? s.periodEnds : undefined,
     lapsed && s.reminded < 3 ? reminderDue(s) : undefined,
     lapsed && s.reminded === 3 ? s.lapsedAt + grace : undefined,
@@ -197,23 +196,14 @@ const projectedOn: ReadonlySet<Event["type"]> = new Set(["subscribed", "changed"
 
 const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projector>> = [
   { name: "reconcile_usage", when: (_account, event) => event.type === "retryUsage",
-    perform: (_key, accepted) => effect {
-      const inputs = try Effect.serviceOption(ProviderInputs)
-      if (Option.isNone(inputs)) return []
+    perform: (_key, accepted, _idem, cell) => effect {
+      if (cell.kind !== "person") return []
+      const providers = try BillingProviders
       const events: Array<Event> = []
-      for (const usage of accepted.usages.filter((u) => u.pending && u.request !== "")) {
-        if (usage.kind === "Compute") {
-          const boat = boatOf(inputs.value.secrets, inputs.value.endpoints.boat)
-          if (boat === undefined) continue
-          const receipt = usage.request.split("|")
-          const cost = Effect.tryPromise(() => boatCostMicro(boat, receipt[0] ?? "")) catch () => undefined
-          if (cost !== undefined) events.push({ type: "settleUsage", operation: usage.id, source: usage.source, buyerMicro: Math.max(0, cost - Number(receipt[1] ?? "0")), request: usage.request, final: true })
-          continue
-        }
-        const key = inputs.value.secrets[usage.kind === "SurplusChat" ? "GATEWAY_CHAT_KEY" : "GATEWAY_BUILD_KEY"] ?? ""
-        if (key === "") continue
-        const cost = try settledCost(gatewayBase(inputs.value.endpoints), key, usage.request)
-        if (cost !== undefined) events.push({ type: "settleUsage", operation: usage.id, source: usage.source, buyerMicro: cost, request: usage.request, final: true })
+      for (const usage of accepted.usages) {
+        if (usage.final || (!usage.pending && (usage.kind !== "Compute" || usage.request))) continue
+        const receipt = try providers.resolveReceipt(cell.person, accepted, usage)
+        if (receipt) events.push({ type: "settleUsage", operation: usage.id, source: usage.source, ...receipt })
       }
       return events
     },
@@ -908,7 +898,7 @@ export const billing = defineArea({
   ],
   listens: billingListens,
   webhooks: [stripeWebhook],
-  secrets: ["BOAT_API_KEY", "GATEWAY_CHAT_KEY", "GATEWAY_BUILD_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "VC_ORIGIN", "CF_ACCOUNT_ID", "CF_EMAIL_TOKEN", "CF_API_TOKEN", "EMAIL_FROM", "TWIN_NAMESPACE"],
+  secrets: ["RUNNERS_URL", "RUNNERS_API_TOKEN", "BOAT_API_KEY", "GATEWAY_CHAT_KEY", "GATEWAY_BUILD_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "VC_ORIGIN", "CF_ACCOUNT_ID", "CF_EMAIL_TOKEN", "CF_API_TOKEN", "EMAIL_FROM", "TWIN_NAMESPACE"],
   providers: (secrets, endpoints) => billingProvidersLayer(secrets, endpoints),
 })
 

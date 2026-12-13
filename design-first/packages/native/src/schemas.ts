@@ -42,6 +42,7 @@ const price = (action: NativeAction) => Schema.Struct({
   reserveUnits: Schema.Literal(nativePrices[action].reserveUnits),
   maxSeconds: Schema.Literal(nativePrices[action].maxSeconds),
 });
+const metered = Schema.Struct({ operation: Schema.NonEmptyString, requestId: sha256, buyerMicro: positive, maxSeconds: positive });
 export const NativePricing = Schema.Struct({
   tariff: Schema.Literal(nativePrices.tariff), build: price("build"), preview: price("preview"), submit: price("submit"),
 });
@@ -216,6 +217,7 @@ export function nativeClient(config: { readonly runners: string; readonly device
   };
   return {
     pricing: () => read(NativePricing, config.runners.replace(/\/$/, "") + "/v1/pricing"),
+    metered: (requestId: string) => read(metered, config.runners.replace(/\/$/, "") + "/v1/metering/" + encodeURIComponent(requestId)),
     async history(org: string, project: string, target: NativeJob["target"]) {
       const query = new URLSearchParams({ org, project, target });
       const response = await read(history, jobs + "?" + query.toString());

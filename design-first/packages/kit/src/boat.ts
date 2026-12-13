@@ -72,13 +72,14 @@ function sandboxOf(data: Record<string, unknown>): Record<string, unknown> {
 
 /** @throws {BoatRefused} */
 export async function makeOneOff(boat: BoatAt, oneOff: BoatOneOff): Promise<string> {
+  const { billingOperation, billingPerson } = oneOff.labels
   const made = sandboxOf(await asked(boat, "POST", "/sandboxes", "a machine", {
     name: oneOff.name,
     type: "default",
     ttlSeconds: oneOff.ttlSeconds,
     labels: oneOff.labels,
     ...(oneOff.reaches === undefined ? {} : { network: { mode: "allowlist", allow: [...oneOff.reaches] } }),
-  }, { "idempotency-key": oneOff.labels.billingOperation ?? oneOff.name }))
+  }, { "idempotency-key": billingPerson && billingOperation ? `${billingPerson}/${billingOperation}` : billingOperation ?? oneOff.name }))
   if (typeof made.id !== "string" || made.id === "") throw new BoatRefused("Boat made a machine with no id", true)
   return made.id
 }
@@ -130,4 +131,29 @@ export async function boatCostMicro(boat: BoatAt, sandbox: string): Promise<numb
   await asked(boat, "POST", `/sandboxes/${encodeURIComponent(sandbox)}/stop`, "stopping the meter")
   const usage = boatUsage(sandbox, await asked(boat, "GET", `/sandboxes/${encodeURIComponent(sandbox)}/usage`, "the usage receipt"))
   return usage?.running === false ? usage.buyerMicro : undefined
+}
+
+const MeterPage = Schema.Struct({
+  sandboxes: Schema.Array(Schema.Struct({
+    id: Schema.NonEmptyString,
+    labels: Schema.Struct({
+      billingPerson: Schema.String,
+      billingOperation: Schema.String,
+      billingBaseMicro: Schema.optional(Schema.String),
+      role: Schema.optional(Schema.String),
+    }),
+  })),
+  pageInfo: Schema.Struct({ nextCursor: Schema.NullOr(Schema.String), hasMore: Schema.Boolean }),
+})
+
+/** @throws {BoatRefused} */
+export async function findBoatMeter(boat: BoatAt, person: string, operation: string, expected?: string) {
+  const query = new URLSearchParams([["limit", "2"], ["label", `billingPerson=${person}`], ["label", `billingOperation=${operation}`]])
+  const page = await asked(boat, "GET", `/sandboxes?${query.toString()}`, "the lost machine receipt")
+  if (!Schema.is(MeterPage)(page) || page.pageInfo.hasMore || page.pageInfo.nextCursor || page.sandboxes.length !== 1) return undefined
+  const found = page.sandboxes[0]
+  if (!found || (expected && expected !== found.id) || found.labels.billingPerson !== person || found.labels.billingOperation !== operation) return undefined
+  const baseline = found.labels.billingBaseMicro ?? "0"
+  if (!/^\d+$/.test(baseline) || !Number.isSafeInteger(Number(baseline))) return undefined
+  return found.labels.role === "check" || found.labels.role === "merge" ? found.id : `${found.id}|${baseline}`
 }

@@ -62,7 +62,11 @@ function nativeLedger(config: Settings) {
   db.exec("UPDATE request SET result=json_set(result,'$.status','failed') WHERE json_extract(result,'$.status')='running'");
   db.exec("CREATE TABLE IF NOT EXISTS submission(id TEXT PRIMARY KEY, jobId TEXT NOT NULL, track TEXT NOT NULL, sha256 TEXT NOT NULL, idempotencyKey TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS metering(operation TEXT PRIMARY KEY, requestId TEXT NOT NULL, buyerMicro INTEGER NOT NULL, maxSeconds INTEGER NOT NULL, startedAt INTEGER NOT NULL)");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS metering_request ON metering(requestId)");
   const meter = db.prepare("INSERT INTO metering(operation,requestId,buyerMicro,maxSeconds,startedAt) VALUES (?,?,?,?,?)");
+  const accepted = db.prepare(`SELECT m.operation, m.requestId, m.buyerMicro, m.maxSeconds
+    FROM metering m JOIN request r ON m.requestId=r.id
+    WHERE m.requestId=? AND (r.result IS NOT NULL OR EXISTS(SELECT 1 FROM submission s WHERE s.id=r.id))`);
   const record = db.prepare("INSERT INTO submission(id,jobId,track,sha256,idempotencyKey) VALUES (?,?,?,?,?)");
   const submissions = db.prepare("SELECT id,track,sha256,idempotencyKey FROM submission WHERE jobId=? ORDER BY rowid DESC");
   const history = db.prepare("SELECT id FROM request WHERE json_extract(result,'$.org')=? AND json_extract(result,'$.project')=? AND json_extract(result,'$.target')=? ORDER BY rowid DESC");
@@ -95,13 +99,17 @@ function nativeLedger(config: Settings) {
   };
   const find = (id: string) => Schema.decodeUnknownOption(Schema.fromJsonString(job))(lookup.get(id)?.result);
   const result = (id: string) => Schema.decodeUnknownOption(Schema.fromJsonString(receipt))(lookup.get(id)?.result);
-  return { db, meter, record, submissions, history, save, lookup, register, authorized, decline, find, result };
+  const receipts = (jobId: string) => submissions.all(jobId).map((row) => {
+    const prior = result(String(row.id));
+    return { jobId, ...row, ...(prior._tag === "Some" ? prior.value : { status: "unconfirmed" }) };
+  });
+  return { db, meter, accepted, record, submissions, receipts, history, save, lookup, register, authorized, decline, find, result };
 }
 
 export async function nativeHost(config: Settings, token: string, webhookKey = "", callback?: string) {
   if (token.length < 32) throw new Error("A private runner token is required");
   await mkdir(config.directory, { recursive: true, mode: 0o700 });
-  const { db, meter, record, submissions, history, save, lookup, register, authorized, decline, find, result } = nativeLedger(config);
+  const { db, meter, accepted, record, submissions, receipts, history, save, lookup, register, authorized, decline, find, result } = nativeLedger(config);
   const submitting = new Set<string>();
   const running = new Map<string, AbortController>();
   const sessions = devices(config);
@@ -134,6 +142,11 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
         return respond(401, { error: "Runner authentication required" });
       }
       if (req.method === "GET" && path === "/v1/pricing") return respond(200, nativePrices);
+      const charge = /^\/v1\/metering\/([a-f0-9]{64})$/.exec(path);
+      if (req.method === "GET" && charge) {
+        const stored = accepted.get(charge[1]);
+        return stored ? respond(200, stored) : respond(404, {});
+      }
       const post = req.method === "POST";
       if (post && path === "/v1/release-status") {
         const raw = await rawBody(req);
@@ -244,13 +257,7 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
       if (stored._tag === "None") return respond(404, {});
       const current = stored.value;
       if (req.method === "GET" && !action) return respond(200, { ...current, preview: sessions.current(jobId) });
-      if (req.method === "GET" && action === "releases" && !name) {
-        const receipts = submissions.all(jobId).map((row) => {
-          const prior = result(String(row.id));
-          return { jobId, ...row, ...(prior._tag === "Some" ? prior.value : { status: "unconfirmed" }) };
-        });
-        return respond(200, { receipts });
-      }
+      if (req.method === "GET" && action === "releases" && !name) return respond(200, { receipts: receipts(jobId) });
       if (post && action === "cancel" && !name) {
         running.get(jobId)?.abort();
         if (current.status === "running") {
@@ -295,8 +302,8 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
         const prior = previous.find((row) => row.id === reference) ?? previous.find((row) => row.track === input.track);
         if (prior) {
           const known = result(String(prior.id));
-          if (known._tag === "None") return respond(202, { id: prior.id, status: "unconfirmed" });
-          if (prior.id === reference || known.value.status !== "rejected") return respond(200, known.value);
+          if (prior.id === reference) return known._tag === "None" ? respond(202, { id: prior.id, status: "unconfirmed" }) : respond(200, known.value);
+          if (known._tag === "None" || known.value.status !== "rejected") return respond(409, { error: "Submission already pending or complete" });
         }
         const testing = input.track === "AppStore" ? "TestFlightExternal" : input.track === "GooglePlay" ? "PlayClosedTesting" : input.track === "SnapStore" ? "SnapCandidate" : undefined;
         const attempt = previous.find((row) => row.track === testing);

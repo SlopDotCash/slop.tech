@@ -13,7 +13,8 @@ export effect function startPaidMachine<A>(work: string | { readonly allocation:
   const granted = try wallet.authorize({ person: wallet.owner, operation, kind: "Compute", reserveUnits: boatReserveUnits(seconds) })
   const replay = typeof work !== "string" && !granted.final && !granted.pending && granted.reserved === boatReserveUnits(seconds)
   if (!granted.granted && !replay) throw { retryable: false }
-  const sandbox = start({ billingOperation: operation, billingPerson: wallet.owner }) catch effect (reason) => {
+  const pending = () => Effect.orDie(wallet.settle({ person: wallet.owner, operation, buyerMicro: -1, request: "", final: false }))
+  const sandbox = Effect.onInterrupt(start({ billingOperation: operation, billingPerson: wallet.owner }), pending) catch effect (reason) => {
     const refused = Boolean(reason.refusalId)
     try wallet.settle({ person: wallet.owner, operation, buyerMicro: refused ? 0 : -1, request: reason.refusalId ?? "", final: refused })
     throw { retryable: refused && reason.retryable }

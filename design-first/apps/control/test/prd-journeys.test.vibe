@@ -539,6 +539,12 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
       try same(runnerStatus.json, { runner: "slop", jobs: [] })
       try expectStatus(try native({ ...draft, runner: "github" }), 409, "GitHub request must never fall back to a paid Slop host")
       try same((try balance).used, beforeNative)
+      try expectStatus(try runner("loseAcknowledgement", { id: "build" }), 200, "lose accepted build response")
+      try expectStatus(try native(draft), 502, "build acceptance is uncertain")
+      try env.stack.advanceClock(61_000)
+      try env.stack.cells.settle()
+      const recoveredBuild = try balance
+      try same([recoveredBuild.used - beforeNative, recoveredBuild.held], [nativePrices.build.reserveUnits, 0])
       const initial = (try details(draft)).job
       try same((try balance).used - beforeNative, nativePrices.build.reserveUnits)
       try same((try details(draft)).job.id, initial.id)
@@ -568,7 +574,15 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
         if (!preview || !store) return try die(new Error("missing " + target + " package"))
         const previewRequest = { ...choice, action: "preview", checksum: preview.sha256 } as const
         const previewIdem = ids.make("IdemKey")
-        const session = (try details(previewRequest, previewIdem)).job.preview
+        const beforePreview = try balance
+        if (target === "android") {
+          try expectStatus(try runner("loseAcknowledgement", { id: "preview" }), 200, "lose accepted preview response")
+          try expectStatus(try native(previewRequest, owner, previewIdem), 502, "device acceptance is uncertain")
+          try expectStatus(try native({ org, project, target, action: "runner" }), 200, "reopen project without the preview key")
+        }
+        const session = (try details(previewRequest, target === "android" ? ids.make("IdemKey") : previewIdem)).job.preview
+        const recoveredPreview = try balance
+        try same([recoveredPreview.used - beforePreview.used, recoveredPreview.held], [nativePrices.preview.reserveUnits, 0])
         if (!session) return try die(new Error("missing device preview"))
         try same(session.artifactUrl, preview.url)
         const history = try native({ org, project, target, action: "history" })
@@ -601,7 +615,12 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
           try same([declined.used, declined.held], [beforePromotion.used, beforePromotion.held])
           try expectStatus(try runner("review", { id: receipt.id, status: "rejected", reason: "Listing incomplete" }), 200, "listing rejected")
           const corrected = { ...submit, rejected: receipt.id }
-          const next = (try details(corrected)).receipts?.[0]
+          const beforeCorrection = try balance
+          try expectStatus(try runner("loseAcknowledgement", { id: "submit" }), 200, "lose replacement acknowledgement")
+          try expectStatus(try native(corrected), 502, "replacement acceptance is uncertain")
+          const next = (try details({ ...choice, action: "refresh" })).receipts?.[0]
+          const recoveredApproval = try balance
+          try same([recoveredApproval.used - beforeCorrection.used, recoveredApproval.held], [nativePrices.submit.reserveUnits, 0])
           if (!next || next.id === receipt.id) return try die(new Error("missing resubmission"))
           try expectStatus(try native(corrected), 409, "stale rejection must not resubmit")
           try expectStatus(try runner("review", { id: next.id, status: "released" }), 200, "release confirmed")

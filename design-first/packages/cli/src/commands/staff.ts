@@ -179,15 +179,39 @@ async function listOrphans(baseUrl: string, token: string | undefined): Promise<
   return { ok: true, data: { orphans }, lines };
 }
 
+async function reconcile(baseUrl: string, token: string | undefined, person: string | undefined, reason: string | undefined, operation: string | undefined, request: string | undefined): Promise<CommandResult> {
+  if (!token || !person || !reason?.trim() || Boolean(operation) !== Boolean(request)) {
+    return { ok: false, message: "Use a staff token with pnpm cli staff reconcile <person> --reason <reason> [--operation <operation> --request <provider-id>]", exitCode: 2 };
+  }
+  const response = await requestControl(baseUrl, token, "/api/v1/billing/reconcile", {
+    method: "POST", body: { person, reason, operation, request },
+  });
+  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
+  if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, "Reconcile credits"), exitCode: 1 };
+  const data = asRecord(response.res.json);
+  if (!data) return { ok: false, message: "Missing reconciliation response", exitCode: 1 };
+  if (operation && data.operation === operation && typeof data.buyerMicro === "number") {
+    return { ok: true, data, lines: [`Settled ${operation} with ${textOf(data.request)} at ${data.buyerMicro} provider microdollars`] };
+  }
+  if (operation || !Array.isArray(data.pending)) return { ok: false, message: "Invalid reconciliation response", exitCode: 1 };
+  const pending = asArray(data.pending);
+  return { ok: true, data, lines: [`Pending charges (${pending.length})`, ...pending.map((row) => {
+    const item = asRecord(row);
+    return `  ${textOf(item?.operation)}  ${textOf(item?.kind)}  ${textOf(item?.request) || "Awaiting receipt ID"}`;
+  })] };
+}
+
 export const staffCommand = defineCommand({
   name: "staff",
-  summary: "Staff operator console: orgs, suspend/reinstate an account, margins, and orphan listing",
-  usage: "pnpm cli staff <orgs|suspend <person>|reinstate <person>|margins [--person <person>]|cleanup orphans> [--url <url>] [--token <token>] [--person <person>] [--json]",
+  summary: "Staff console for organizations, accounts, margins, credit reconciliation and orphan listing",
+  usage: "pnpm cli staff <orgs|suspend <person>|reinstate <person>|margins [--person <person>]|reconcile <person> --reason <reason> [--operation <operation> --request <provider-id>]|cleanup orphans> [--url <url>] [--token <token>] [--person <person>] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
     token: { kind: "string", short: "t", description: "Staff Bearer token (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
     person: { kind: "string", short: "p", description: "Person whose margins to show" },
-    reason: { kind: "string", short: "r", description: "Optional audit reason for suspend or reinstate" },
+    reason: { kind: "string", short: "r", description: "Audit reason, required for credit reconciliation" },
+    operation: { kind: "string", description: "Full pending operation from the person's wallet" },
+    request: { kind: "string", description: "Original Surplus request ID or Boat sandbox ID" },
   },
   run: async ({ flags, positionals }) => {
     const baseUrl = resolveUrl(flags.url);
@@ -198,6 +222,7 @@ export const staffCommand = defineCommand({
     const [action, sub] = positionals;
 
     if (action === "orgs") return listOrgs(baseUrl, token);
+    if (action === "reconcile") return reconcile(baseUrl, token, sub ?? flags.person, flags.reason, flags.operation, flags.request);
     if (action === "suspend") return toggleAccount(baseUrl, token, "suspend", sub, flags.reason);
     if (action === "reinstate") return toggleAccount(baseUrl, token, "reinstate", sub, flags.reason);
     if (action === "margins") return showMargins(baseUrl, token, flags.person ?? sub);
@@ -210,7 +235,7 @@ export const staffCommand = defineCommand({
 
     return {
       ok: false,
-      message: "Usage: pnpm cli staff <orgs|suspend <person>|reinstate <person>|margins|cleanup orphans>",
+      message: "Usage: pnpm cli staff <orgs|suspend <person>|reinstate <person>|margins|reconcile <person>|cleanup orphans>",
       exitCode: 2,
     };
   },

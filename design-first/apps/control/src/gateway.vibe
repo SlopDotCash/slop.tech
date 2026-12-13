@@ -1,6 +1,6 @@
 // spec/models/index.md, "Story: Record every model call"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
 import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId, Tally } from "@vc/kit"
-import { generationQuote, Clock, ProviderInputs, creditsFor, settledCost, attemptOf, gatewayBase, storageReady, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart } from "@vc/kit"
+import { generationQuote, Clock, ProviderInputs, creditsFor, settledCost, surplusAttempt, attemptOf, gatewayBase, storageReady, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart } from "@vc/kit"
 import type { Call, CallPlace, Size } from "@vc/models"
 import { CallRecords, makeCallRecords, mayReadRecord, modelOf, modelsMachine, parts, sizeNamed, whole } from "@vc/models"
 import { buildsKey, buildsMachine, goalOf } from "@vc/builds"
@@ -71,8 +71,9 @@ effect function command(proxied: Proxied, tool: string, input: Record<string, un
 }
 
 effect function settle(proxied: Proxied, ending: Ending, tally: Tally) {
-  const cost = tally.usage.buyerCostMicro ?? (try settledCost(proxied.base, proxied.key, tally.requestId ?? tally.id))
-  try Effect.orDie(proxied.wallet.settle({ person: proxied.whose, operation: proxied.operation, buyerMicro: cost ?? -1, request: tally.requestId ?? tally.id, final: true }))
+  const request = tally.requestId || tally.id
+  const cost = tally.usage.buyerCostMicro ?? (try settledCost(proxied.base, proxied.key, request))
+  try Effect.orDie(proxied.wallet.settle({ person: proxied.whose, operation: proxied.operation, buyerMicro: cost ?? -1, request, final: true }))
   const settled = try command(proxied, "models_settle", { ending, response: replyOf({ ...tally, usage: { ...tally.usage, buyerCostMicro: cost } }), ...tally.usage }, try (try Clock).now)
   if (settled === undefined) try (Effect.logWarning("the proxy could not settle a call") |> Effect.annotateLogs(%, { call: proxied.call, ending }))
 }
@@ -158,7 +159,8 @@ export effect function proxyCompletion(request: Request) {
     const ended = tallyEnd(try Ref.get(answering.tally))
     try settle(answering, endingOf(exit, ended), ended)
   })
-  return try forwarded(answering, gatewayRequest(gatewayBase(inputs.value.endpoints), key, attemptOf(call, opened.attempts), sent), body.stream === true)
+  const attempt = try surplusAttempt(whose, `${wallet.source}/${operation}`)
+  return try forwarded(answering, gatewayRequest(gatewayBase(inputs.value.endpoints), key, attempt, sent), body.stream === true)
 }
 
 effect function settleNow(answering: Answering, ending: Ending, ended: Tally) {

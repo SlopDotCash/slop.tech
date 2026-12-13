@@ -32,6 +32,8 @@ export const runners: Twin = {
     const receipts = new Map<string, Submission>()
     const sessions = new Map<string, { jobId: string; session: NativeSession }>()
     const tokens = new Set<string>()
+    const metering = new Map<string, NativeBudget>()
+    let lostFor = ""
     const releases = (id: string) => [...receipts.values()].filter((item) => item.jobId === id).reverse()
     const bytes = (job: NativeJob, name: string) => new TextEncoder().encode(JSON.stringify([job.id, job.ref, job.appId, name]))
     const missing = () => reply({ error: "Not found" }, 404)
@@ -44,6 +46,10 @@ export const runners: Twin = {
           return try reply({ ok: true }, 201)
         }
         if (typeof body.id !== "string") return try missing()
+        if (action === "loseAcknowledgement" && ["build", "preview", "submit"].includes(body.id)) {
+          lostFor = body.id
+          return try reply({ ok: true })
+        }
         if (action === "review") {
           const item = receipts.get(body.id)
           if (!item || !["submitted", "in_review"].includes(item.status)) return try conflict()
@@ -69,6 +75,10 @@ export const runners: Twin = {
         if (!token || ![...tokens].some((trusted) => sameText(token, trusted))) return try reply({ error: "Unauthorized" }, 401)
         const base = origin(request) + "/runners"
         if (request.method === "GET" && resource === "pricing") return try reply(nativePrices)
+        if (request.method === "GET" && resource === "metering" && id) {
+          const charge = metering.get(id)
+          return charge ? try reply({ ...charge, requestId: id }) : try missing()
+        }
         if (request.method === "GET" && resource === "jobs") {
           if (!id) {
             const scope = query(request)
@@ -85,11 +95,20 @@ export const runners: Twin = {
         const key = header(request, "idempotency-key")
         if (request.method !== "POST" || !key) return try missing()
         const body = try bodyJson(request)
-        const attempt = sha256Hex(path + "\n" + key)
+        const attempt = action === "releases"
+          ? sha256Hex(JSON.stringify([id, body.sha256, body.track, key]))
+          : sha256Hex(path + "\n" + key)
         const paidAction = resource === "jobs" && !id ? "build" : resource === "sessions" && !id ? "preview" : action === "releases" ? "submit" : undefined
-        if (paidAction) {
-          const budget = Schema.decodeUnknownOption(NativeBudget)(body.budget)
-          if (Option.isNone(budget) || budget.value.action !== paidAction || budget.value.operation !== JSON.stringify([nativePrices.tariff, paidAction, key])) return try conflict()
+        const budget = Schema.decodeUnknownOption(NativeBudget)(body.budget)
+        if (paidAction && (Option.isNone(budget) || budget.value.action !== paidAction || budget.value.operation !== JSON.stringify([nativePrices.tariff, paidAction, key]))) return try conflict()
+        const accepted = (result: unknown, status: number) => effect {
+          if (Option.isNone(budget)) return try conflict()
+          metering.set(attempt, budget.value)
+          if (lostFor === budget.value.action) {
+            lostFor = ""
+            return try reply({ error: "Response lost after acceptance" }, 502)
+          }
+          return try reply(result, status)
         }
         if (resource === "jobs" && !id) {
           const parsed = Schema.decodeUnknownOption(NativeJob)({ ...body, id: attempt, artifacts: [], status: "running", billedSeconds: 0, secretReleased: false })
@@ -100,7 +119,7 @@ export const runners: Twin = {
           if (jobs.has(attempt)) return fingerprints.get(attempt) === fingerprint ? try reply(jobs.get(attempt)) : try conflict()
           jobs.set(attempt, job)
           fingerprints.set(attempt, fingerprint)
-          return try reply(job, 202)
+          return try accepted(job, 202)
         }
         if (resource === "sessions" && id && action === "end") {
           const active = sessions.get(id)
@@ -124,20 +143,21 @@ export const runners: Twin = {
           sessions.set(attempt, { jobId: job.id, session })
           fingerprints.set(attempt, fingerprint)
           jobs.set(job.id, { ...job, preview: session })
-          return try reply(session)
+          return try accepted(session, 200)
         }
         if (resource !== "jobs" || action !== "releases" || !Schema.is(NativeTrack)(body.track)) return try missing()
         const track = body.track
         const file = job.artifacts.find((item) => item.name === store)
         if (!file || body.appId !== job.appId || body.name !== store || file.sha256 !== body.sha256 || destinations[track] !== job.target) return try conflict()
         const receipt = receipts.get(attempt) ?? releases(job.id).find((item) => item.track === track)
-        if (receipt && (receipt.id === attempt || receipt.status !== "rejected")) return try reply(receipt)
+        if (receipt && receipt.id === attempt) return try reply(receipt)
+        if (receipt && receipt.status !== "rejected") return try conflict()
         const testing = track === "AppStore" ? "TestFlightExternal" : track === "GooglePlay" ? "PlayClosedTesting" : track === "SnapStore" ? "SnapCandidate" : undefined
         const prior = testing ? releases(job.id).find((item) => item.track === testing) : undefined
         if (prior && prior.status !== "released") return try conflict()
         const submitted: Submission = { id: attempt, jobId: job.id, track, status: "submitted" }
         receipts.set(attempt, submitted)
-        return try reply(submitted, 202)
+        return try accepted(submitted, 202)
       },
       snapshot: () => succeed({ jobs: [...jobs.values()], receipts: [...receipts.values()] }),
     }

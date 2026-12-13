@@ -513,6 +513,13 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
     plan.
 18. The product shows credits and estimates before work, never charges another person's wallet, and never hides charges until after the
     button is pressed.
+19. When a provider disconnects, the reservation stays open. Billing checks the original request again without repeating the work.
+    A missing Boat ID is recovered from the payer and operation labels. Only a unique match and a stopped meter can settle it.
+    For a missing Surplus ID, staff check the provider log against the operation and name their reason.
+    `pnpm cli staff reconcile <person> --reason <reason> --json` lists unresolved charges.
+    Adding `--operation <operation> --request <provider-id>` verifies that receipt with the provider.
+    Staff cannot enter a price. Surplus must confirm the original payer and operation through the idempotency key.
+    An absent, conflicting, unlinked or unpriced receipt leaves the reservation in place.
 
 ### Models and records
 

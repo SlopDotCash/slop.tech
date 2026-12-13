@@ -87,4 +87,9 @@ it('grants only paid top-ups and preserves purchased credits across trial renewa
   const account = await driver.observe("wallet");
   expect(account.trialRemaining).toBe(20_000_000);
   expect(account.granted - account.used - account.held).toBe(95_000_000);
+  await driver.dispatch("wallet", { type: "topUp", order: "late" }, "Person");
+  await driver.dispatch("wallet", { type: "closeAccount" }, "Platform");
+  await driver.dispatch("wallet", { type: "orderPaid", eventId: "evt_late", order: "late", payment: "pi_late" }, "Stripe");
+  const closed = await driver.observe("wallet");
+  expect([closed.granted, closed.orders.at(-1)?.stage]).toEqual([account.granted, "Refunding"]);
 });

@@ -1,10 +1,11 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "The design offers its reads and direct edits as tools"
 import type { Acting, AreaModule, BoundTool, CellRef, Clock, Evidence, IdemKey, InstanceKey, OrgId, Reply, ReservedSlug, ToolError } from "@vc/kit"
-import { ProviderInputs, Reason, answeredOutside, cellName, ids, parseCellName, spaceOf, unwiredEndpoints } from "@vc/kit"
+import { ProviderInputs, Reason, answeredOutside, cellName, creditsFor, ids, parseCellName, spaceOf, unwiredEndpoints } from "@vc/kit"
+import { decodeAccount, recoverCharge } from "@vc/billing"
 import { mayReadRecord } from "@vc/models"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
-import { Credentials, Invites, MisnamedNeeds, TakedownNotice, acting, openSupport, supportOpens, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, paysToEdit, permits, readByReasonOnly } from "./edge.auth.vibe"
+import { Credentials, Invites, MisnamedNeeds, StaffAudit, TakedownNotice, acting, openSupport, supportOpens, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, orgOf, ownSpaceTaken, paysToEdit, permits, readByReasonOnly } from "./edge.auth.vibe"
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall, readModelPrices } from "./gateway.vibe"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp } from "./git.vibe"
@@ -192,6 +193,46 @@ effect function signedIn(edge: Edge) {
 
 effect function body(edge: Edge) {
   return edge.request.json catch () => undefined
+}
+
+const Recovery = Schema.Struct({
+  person: Schema.String,
+  reason: Schema.String.check(Schema.isMaxLength(500)),
+  operation: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(512))),
+  request: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,254}$/))),
+})
+
+effect function reconcileCredits(edge: Edge) {
+  const evidence = try signedIn(edge)
+  if (evidence?.kind !== "access" || evidence.opening) return json({ error: "Staff access required" }, 403)
+  const decoded = Schema.decodeUnknownOption(Recovery, { onExcessProperty: "error" })(try body(edge))
+  if (Option.isNone(decoded)) return json({ error: "Invalid reconciliation request" }, 400)
+  const { operation, request, reason } = decoded.value
+  const person = ids.parse("PersonId", decoded.value.person)
+  if (!person || !reason.trim() || Boolean(operation) !== Boolean(request)) return json({ error: "Provide a person and reason, and both operation and request when settling" }, 400)
+  const cell = { kind: "person" as const, person }
+  const viewer = try Effect.option(acting(evidence, cell, "write", "billing", true))
+  if (Option.isNone(viewer) || viewer.value.role !== "Staff") return json({ error: "Staff access required" }, 403)
+  if (Option.isNone(try Effect.serviceOption(StaffAudit))) return json({ error: "Audit service unavailable" }, 503)
+  const action = operation ? `Reconcile ${operation} with ${request}` : "Inspect pending credits"
+  try openSupport(evidence.person, spaceOf(person), "Record", `${action}. ${reason.trim()}`, ids.make("IdemKey"))
+  const cells = try Cells
+  const frame = try cells.read(cell, "billing", "" as InstanceKey, viewer.value)
+  if (!frame) return json({ error: "Missing billing account" }, 404)
+  const account = decodeAccount(frame.state) catch () => undefined
+  if (!account) return json({ error: "Could not verify billing account" }, 503)
+  if (!operation) return json({ pending: account.usages.filter((u) => u.pending).map((u) => ({ operation: u.id, kind: u.kind, request: u.request })) })
+  const usage = account.usages.find((u) => u.id === operation)
+  const source = usage && parseCellName(usage.source)
+  if (!usage || !source || usage.request || !usage.pending) return json({ error: "No matching reservation awaits a request ID" }, 409)
+  const inputs = try Effect.serviceOption(ProviderInputs)
+  if (Option.isNone(inputs)) return json({ error: "Providers unavailable" }, 503)
+  const receipt = try recoverCharge(person, account, usage, inputs.value, request)
+  if (!receipt) return json({ error: "The provider did not confirm this operation and cost" }, 409)
+  const wallet = creditsFor(cells.command, source, person)
+  const paid = wallet.settle({ person, operation: operation.slice(usage.source.length + 1), ...receipt }) catch () => undefined
+  if (!paid?.final) return json({ error: "Settlement was not confirmed" }, 409)
+  return json({ operation, request: receipt.request, buyerMicro: receipt.buyerMicro })
 }
 
 effect function health() {
@@ -423,6 +464,7 @@ export const routes: ReadonlyArray<Route> = [
     return try nativeDelivery(evidence, try body(edge), edge.request.headers["idempotency-key"])
   } },
   { method: "GET", under: "api", path: /^\/v1\/health$/, answer: () => health() },
+  { method: "POST", under: "api", path: /^\/v1\/billing\/reconcile$/, answer: (edge) => reconcileCredits(edge) },
   { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
   { method: "POST", under: "api", path: /^\/v1\/tools\/([^/]+)$/, answer: (edge, matched) => runTool(edge, matched) },
   { method: "GET", under: "api", path: /^\/v1\/lists\/([^/]+)$/, answer: (edge, matched) => listReadModel(edge, matched) },

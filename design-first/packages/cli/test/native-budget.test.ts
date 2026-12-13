@@ -77,6 +77,12 @@ it('requires a bounded fixed-price authorization and durably replays the same ho
     const repeated = await request(server, "/v1/jobs", input);
     expect(repeated.status).toBe(200);
     expect(repeated.value).toMatchObject({ id: job.id, status: "failed", budget });
+    const receipt = "/v1/metering/" + job.id;
+    expect((await request(server, receipt, undefined, key, "invalid")).status).toBe(401);
+    expect((await request(server, "/v1/metering/" + digest("missing"))).status).toBe(404);
+    expect(await request(server, receipt)).toEqual({ status: 200, value: {
+      operation: budget.operation, requestId: job.id, buyerMicro: budget.buyerMicro, maxSeconds: budget.maxSeconds,
+    } });
     expect((await request(server, "/v1/jobs?org=org&project=project&target=" + target)).value).toMatchObject({ jobs: [{ id: job.id }] });
     const ledger = new DatabaseSync(join(config.directory, "runner.sqlite"), { readOnly: true });
     try {

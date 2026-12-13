@@ -8,7 +8,7 @@ export { ChangeScreen, ChangeStep, ChangeStory, DesignChange, HelperChange, Help
 export type { Shown } from "./change.vibe";
 export { describe, sanitise, scan, stamp, without, withWords, wordsOf } from "./page.ts";
 export type { Attr, Described, Found, Part } from "./page.ts";
-export { BoatRefused, boatOf, boatCostMicro, boatUsage, dropOneOff, makeOneOff, runIn } from "./boat.ts";
+export { BoatRefused, boatOf, boatCostMicro, boatUsage, findBoatMeter, dropOneOff, makeOneOff, runIn } from "./boat.ts";
 export { readied } from "./ready.vibe";
 export type { BoatAt, BoatCommand, BoatOneOff, BoatRan } from "./boat.ts";
 export { RepoRefused, dropRepo, makeRepo, openRepo, readRepoFile, repoStoreOf, repoStoreSecrets } from "./artifacts.ts";
@@ -19,7 +19,7 @@ export { nativeClient, nativeArtifact, NativeArtifact, NativeJob, NativeReceipt,
 export type { NativeStart, NativeRelease } from "@repo/native";
 export { nativeDestinations, nativePrices, nativeBudget, NativeBudget, NativePricing, NativeRequest, NativeResponse } from "@repo/native";
 
-export { Credits, creditsFor } from "./credits.vibe";
+export { Credits, creditsFor, surplusAttempt } from "./credits.vibe";
 export type { CreditKind, CreditOperation, CreditReceipt } from "./credits.vibe";
 
 export { startPaidMachine, openPaidMachine, closePaidMachine } from "./compute.vibe";
@@ -29,3 +29,5 @@ export { boatReserveUnits } from "../gen/delivery.effect.vibe";
 export type { NativeAction } from "@repo/native";
 
 export { nativeDigest, githubNativeClient, githubNativeArchive, githubNativeLedger, GitHubNativeBinding, GitHubNativeOperation, RunnerError, type NativeGitHubAuthority, type GitHubNativeSource } from "@repo/native";
+
+export { nativeHost, nativeKey, nativeSettlement } from "./native-meter.vibe";

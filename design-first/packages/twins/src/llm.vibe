@@ -451,6 +451,7 @@ interface LlmWorld {
   readonly allowedKeys: Set<string>
   readonly storedResponses: Map<string, Json>
   readonly replays: Map<string, ScriptedLlmReply | undefined>
+  readonly receipts: Map<string, { readonly key: string; readonly attempt?: string; readonly buyerMicro?: number }>
   readonly recorded: Array<RecordedCall>
   readonly totals: TokenMeter
   readonly byVendor: Map<string, TokenMeter>
@@ -480,6 +481,7 @@ function makeLlmWorld(controls: Controls): LlmWorld {
     allowedKeys: new Set<string>(Object.values(llmTwinKeys)),
     storedResponses: new Map(),
     replays: new Map(),
+    receipts: new Map(),
     recorded: [],
     totals: emptyMeter(),
     byVendor: new Map(),
@@ -921,6 +923,7 @@ effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "me
     if (buyerCostMicro !== undefined) {
       world.seq += 1
       const id = `req_failed_${world.seq}`
+      world.receipts.set(id, { key: bearer(request) ?? "", attempt: replayKey, buyerMicro: buyerCostMicro })
       world.recorded.push({ seq: world.seq, id, vendor, buyerCostMicro, path: fullPath, model, stream, store: false, prompt: lastUserText, tools, stopReason: "error", inputTokens: 0, outputTokens: 0, cachedTokens: 0, at: iso(try world.controls.now) })
       if (resolved.scripted.inBody === true) {
         return sseResponse(formatCannedSseStream([{ data: { error: { message: resolved.scripted.message, type: resolved.scripted.errorType ?? "api_error", code } } }]), id)
@@ -940,6 +943,7 @@ effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "me
   const created = Math.floor(nowMs / 1000)
   const id = `chatcmpl_${vendor}_${String(world.seq).padStart(4, "0")}`
   const buyerCostMicro = vendor === "gateway" ? resolved.scripted?.usage?.buyerCostMicro ?? (turn.inputTokens * 2 + turn.outputTokens * 10) : undefined
+  if (vendor === "gateway") world.receipts.set(id, { key: bearer(request) ?? "", attempt: replayKey, buyerMicro: buyerCostMicro })
   recordUsage(world, vendor, model, turn)
   world.recorded.push({ seq: world.seq, id, vendor, buyerCostMicro, path: fullPath, model, stream, store: false, prompt: lastUserText, tools, stopReason, ...usage, at: iso(nowMs) })
   if (stream) return sseResponse(openaiChatSse(id, model, created, turn, buyerCostMicro), vendor === "gateway" ? id : undefined)
@@ -996,8 +1000,8 @@ effect function handleGateway(world: LlmWorld, request: HttpServerRequest.HttpSe
     return try reply({ object: "list", data: models.map((m) => ({ id: m.id, object: "model", created: m.createdUnix, owned_by: "surplus", pricing: { prompt: "0.000002", completion: "0.00001" } })) })
   }
   if (rest[0] === "requests" && rest.length === 2 && request.method === "GET") {
-    const found = world.recorded.find((call) => call.id === rest[1] && call.vendor === "gateway")
-    return found === undefined ? try openaiError(404, "not_found", "not_found", "No request") : try reply({ buyer_cost_micro: found.buyerCostMicro })
+    const found = world.receipts.get(rest[1] ?? "")
+    return !found || found.key !== bearer(request) ? try openaiError(404, "not_found", "not_found", "No request") : try reply({ request_id: rest[1], idempotency_key: found.attempt, buyer_cost_micro: found.buyerMicro })
   }
   if (rest[0] === "chat" && rest[1] === "completions" && rest.length === 2 && request.method === "POST") {
     return try handleOpenAiChat(world, "gateway", request, fullPath, models.map((m) => m.id))

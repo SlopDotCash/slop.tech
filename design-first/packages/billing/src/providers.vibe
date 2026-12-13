@@ -1,5 +1,6 @@
 // spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Pay for a domain"
-import type { Endpoints } from "@vc/kit"
+import { boatOf, boatCostMicro, findBoatMeter, buyerCost, nativeSettlement, surplusAttempt, settledCost, gatewayBase, type Endpoints, type ProviderInputsShape } from "@vc/kit"
+import type { Account } from "../gen/billing.effect.vibe"
 import { isPaid, plans, priceOf, type PaidPlan } from "../gen/billing__prices.effect.vibe"
 import { encodeForm } from "./crypto.ts"
 
@@ -51,7 +52,44 @@ const RevenueDisputes = Schema.Struct({
 })
 type Adjustment = { readonly person: string; readonly payment: string; readonly cents: number }
 
+type Charge = Account["usages"][number]
+
+effect function machineReceipt(person: string, usage: Charge, inputs: ProviderInputsShape, supplied?: string) {
+  const boat = boatOf(inputs.secrets, inputs.endpoints.boat)
+  if (!boat) return undefined
+  const operation = usage.id.slice(usage.source.length + 1)
+  const request = usage.request || (Effect.tryPromise(() => findBoatMeter(boat, person, operation, supplied)) catch () => undefined)
+  if (!request) return undefined
+  const [sandbox, baseline = "0", extra] = request.split("|")
+  if (!sandbox || extra !== undefined || !/^\d+$/.test(baseline) || !Number.isSafeInteger(Number(baseline))) return undefined
+  const cost = Effect.tryPromise(() => boatCostMicro(boat, sandbox)) catch () => undefined
+  const buyerMicro = cost === undefined ? undefined : buyerCost(cost - Number(baseline))
+  return buyerMicro === undefined ? undefined : { request, buyerMicro }
+}
+
+effect function generationReceipt(person: string, usage: Charge, inputs: ProviderInputsShape, supplied?: string) {
+  const request = usage.request || supplied
+  const key = inputs.secrets[usage.kind === "SurplusChat" ? "GATEWAY_CHAT_KEY" : "GATEWAY_BUILD_KEY"]
+  if (!key || !request) return undefined
+  const binding = usage.request ? undefined : try surplusAttempt(person, usage.id)
+  const buyerMicro = try settledCost(gatewayBase(inputs.endpoints), key, request, binding)
+  return buyerMicro === undefined ? undefined : { request, buyerMicro }
+}
+
+export effect function recoverCharge(person: string, account: Account, usage: Charge, inputs: ProviderInputsShape, supplied?: string) {
+  if (usage.final || !usage.id.startsWith(usage.source + "/")) return undefined
+  if (usage.kind === "Compute" && !usage.request && usage.id.startsWith(usage.source + "/[\"native-fixed-v1\",")) {
+    return supplied ? undefined : try nativeSettlement(usage, person, inputs)
+  }
+  if (!usage.pending || (supplied && usage.request)) return undefined
+  const receipt = usage.kind === "Compute" ? try machineReceipt(person, usage, inputs, supplied) : try generationReceipt(person, usage, inputs, supplied)
+  if (!receipt || receipt.buyerMicro < usage.buyerMicro) return undefined
+  if (usage.kind !== "Compute" && account.usages.some((other) => other.id !== usage.id && other.request === receipt.request)) return undefined
+  return { ...receipt, final: true as const }
+}
+
 export service BillingProviders {
+  resolveReceipt(person: string, account: Account, usage: Charge): ({ readonly request: string; readonly buyerMicro: number; readonly final: true } | undefined)!never
   creditAdjustment(chargeId: string, intent: string): (Adjustment | undefined)!BillingProviderError
   static readonly key = "@vc/billing/BillingProviders"
   planPrice(plan: PaidPlan): string!BillingProviderError
@@ -189,6 +227,7 @@ export function billingProvidersLayer(
 
       return {
         planPrice,
+        resolveReceipt: (person, account, usage) => recoverCharge(person, account, usage, { secrets, endpoints }),
         effect creditAdjustment(chargeId, intent) {
           const invalid = new BillingProviderError({ message: "Could not verify a Stripe credit adjustment", retryable: true })
           const raw = try stripe<unknown>("GET", `/v1/charges/${encodeURIComponent(chargeId)}`)

@@ -1,5 +1,6 @@
 // spec/billing/index.md, "Story: Settle provider usage in credits"
 import { cellName, ids, verifiedFrom } from "./kit.ts"
+import { nativeDigest } from "@repo/native"
 import type { CellRef, Command, IdemKey, InstanceKey, Reply } from "./kit.ts"
 
 export type CreditKind = "SurplusChat" | "SurplusBuild" | "Compute"
@@ -20,6 +21,7 @@ export interface CreditReceipt {
 
 export service Credits {
   readonly owner: string
+  readonly source: string
   readonly attempt?: string
   authorize(input: CreditOperation): CreditReceipt!{ readonly retryable: boolean }
   settle(input: { readonly person: string; readonly operation: string; readonly buyerMicro: number; readonly request: string; readonly final: boolean }): CreditReceipt!{ readonly retryable: boolean }
@@ -42,5 +44,9 @@ export function creditsFor(command: ((cell: CellRef, command: Command) => Reply!
     if (Option.isNone(decoded)) throw { retryable: false }
     return decoded.value
   }
-  return { attempt, owner: owner.startsWith("person:") ? owner.slice(7) : owner, authorize: (input) => call("authorizeUsage", input), settle: (input) => call("settleUsage", input) }
+  return { attempt, source: cellName(source), owner: owner.startsWith("person:") ? owner.slice(7) : owner, authorize: (input) => call("authorizeUsage", input), settle: (input) => call("settleUsage", input) }
+}
+
+export function surplusAttempt(person: string, fullOperation: string) {
+  return Effect.promise(() => nativeDigest(JSON.stringify([person, fullOperation])))
 }

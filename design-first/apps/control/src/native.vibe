@@ -4,9 +4,10 @@
 import { SourceControl, DisconnectedSource } from "./source.vibe"
 import { sourceBinding } from "./github.platform.ts"
 import { nativeGitHub } from "./native-github.platform.ts"
-import { nativeDigest, RunnerError, type NativeBudget, type Credits, NativeRequest, creditsFor, nativeBudget, nativePrices, type NativeAction, bundleStoreOf, getBundle, ids, nativeArtifact, nativeClient, nativeDestinations, ProviderInputs, versionBundle, type Evidence, type InstanceKey, type NativeJob } from "@vc/kit"
+import { Schemas as BillingSchemas } from "@vc/billing"
+import { cellName, nativeHost, nativeKey, nativeSettlement, RunnerError, type NativeBudget, type Credits, NativeRequest, creditsFor, nativeBudget, nativePrices, type NativeAction, bundleStoreOf, getBundle, ids, nativeArtifact, type nativeClient, nativeDestinations, ProviderInputs, versionBundle, type Evidence, type InstanceKey, type NativeJob } from "@vc/kit"
 import { Cells } from "./cells.vibe"
-import { acting, permits } from "./edge.auth.vibe"
+import { acting, edgeViewer, permits } from "./edge.auth.vibe"
 
 const live = Schema.Struct({
   preview: Schema.Int, live: Schema.Int, previewDown: Schema.String, publishedDown: Schema.String,
@@ -42,7 +43,7 @@ export effect function nativeStoreStatus(id: string, envelope: unknown) {
 }
 
 function paidRunner(wallet: Credits.Shape, client: ReturnType<typeof nativeClient>) {
-  effect function execute<A>(action: NativeAction, key: string, launch: (budget: NativeBudget) => Promise<A>, recovered = false) {
+  effect function execute<A>(action: NativeAction, key: string, launch: (budget: NativeBudget) => Promise<A>) {
     const pricing = Effect.tryPromise(() => client.pricing()) catch () => undefined
     if (!pricing) return { kind: "unavailable" as const }
     const identity = JSON.stringify([nativePrices.tariff, action, key])
@@ -57,10 +58,10 @@ function paidRunner(wallet: Credits.Shape, client: ReturnType<typeof nativeClien
         attempt += 1
         continue
       }
-      if (!recovered && held.final && action === "preview") return { kind: "ended" as const }
+      if (held.final && action === "preview") return { kind: "ended" as const }
       const result = try Effect.result(Effect.tryPromise({ try: () => launch(budget), catch: (error) => error instanceof RunnerError && error.refused }))
       if (Result.isFailure(result)) {
-        if (result.failure && !held.final) {
+        if (result.failure && held.granted) {
           const released = wallet.settle({ person, operation, buyerMicro: 0, request: "native-refused", final: true }) catch () => undefined
           if (!released?.final) return { kind: "pending" as const }
         }
@@ -79,7 +80,7 @@ const runnerFailure = (kind: "unavailable" | "unpaid" | "pending" | "ended" | "r
   : kind === "refused" ? fail("The host declined this operation. Check the signing profile, device availability and prior store approvals.")
   : kind === "unpaid"
   ? fail("This action needs available credits. Check billing and try again.", 402)
-  : kind === "pending" ? fail("The runner has not confirmed the result. Retry the same request to reconcile its reserved credits.", 502)
+  : kind === "pending" ? fail("The runner has not confirmed the result. Check build history to recover the reserved credits.", 502)
   : unavailable()
 const githubFailure = () => fail("Check GitHub Actions, the native workflow and the publisher approval settings on main. No Slop runner was started.", 409)
 
@@ -111,10 +112,24 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
   if (!dependencies) return unavailable()
   const { secrets, endpoints } = dependencies
   const { host, device, tracks } = nativeDestinations[target]
-  const servers = secrets.RUNNERS_URL ?? ""
-  const map = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(servers)
-  const runners = Option.isSome(map) ? map.value[host] : servers
-  const token = secrets.RUNNERS_API_TOKEN
+  const person = evidence.person
+  const wallet = creditsFor(cells.command, cell, person)
+  const recovered = new Set<string>()
+  if (input.action === "runner" || input.action === "history" || input.action === "refresh" || input.action === "preview" || input.action === "submit") {
+    const account = try cells.read({ kind: "person", person }, "billing", "" as InstanceKey, edgeViewer)
+    const view = Schema.decodeUnknownOption(BillingSchemas.Account)(account?.state)
+    if (Option.isSome(view)) {
+      const source = cellName(cell)
+      for (const usage of view.value.usages) {
+        if (usage.source !== source || usage.final) continue
+        const charge = try nativeSettlement(usage, person, dependencies)
+        if (charge) {
+          const settled = wallet.settle({ person, operation: charge.request, ...charge }) catch () => undefined
+          if (settled?.final) recovered.add(charge.request)
+        }
+      }
+    }
+  }
   const control = Option.getOrUndefined(try Effect.serviceOption(SourceControl))
   const db = control?.github.db ?? Option.getOrUndefined(try Effect.serviceOption(DisconnectedSource))?.db
   const binding = db ? try Effect.result(Effect.tryPromise(() => sourceBinding(db, cell))) : undefined
@@ -124,12 +139,12 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
   if (input.action !== "history" && input.runner && input.runner !== runner) return fail("The project's runner changed. Check build history before continuing.")
   if ("jobId" in input && input.jobId.startsWith("gha-") !== (runner === "github")) return stale()
   const github = runner === "github" ? try externalRunner() : undefined
-  const hostClient = runners && token ? Effect.try(() => nativeClient({ runners, devices: runners, token, namespace: secrets.TWIN_NAMESPACE })) catch () => undefined : undefined
+  const hostClient = Effect.try(() => nativeHost(dependencies, host)) catch () => undefined
   if (runner === "github" && !github) return githubFailure()
   if (input.action === "runner") return HttpServerResponse.jsonUnsafe({ runner, jobs: [] }, { headers })
   const client = github ?? hostClient
   if (!client) return unavailable()
-  const pay = hostClient ? paidRunner(creditsFor(cells.command, cell, evidence.person), hostClient) : undefined
+  const pay = hostClient ? paidRunner(wallet, hostClient) : undefined
   const reference = (appId: string, version: number, ref: string) => JSON.stringify([org, project, target, appId, version, ref])
   const belongs = (job: NativeJob) => job.org === org && job.project === project && job.target === target && job.platform === host &&
     !job.unsigned && !job.secretReleased && job.clientReference === reference(job.appId, job.build, job.ref)
@@ -149,7 +164,8 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
     if (!bundle || !ref || !/^[0-9a-f]{40}$/.test(ref)) return fail("Update the app to create a checked package.")
     if ((prior && prior.ref !== ref) || (try permitted()) !== version) return stale()
     const clientReference = reference(appId, version, ref)
-    const key = prior ? JSON.stringify([clientReference, prior.id]) : clientReference
+    const key = github ? (prior ? JSON.stringify([clientReference, prior.id]) : clientReference)
+      : nativeKey({ person, clientReference, action: "build", retry: prior?.id ?? "" })
     const build = { org, project, target, platform: host, clientReference, files: bundle.files, ref, build: version, appId, version: releaseVersion, unsigned: false }
     if (github) {
       const started = Effect.tryPromise(() => github.start(build, key, { org, project, id: String(version), sha: ref, ref: "refs/heads/main" })) catch () => undefined
@@ -189,17 +205,9 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
     } })
   }
   if (input.action === "preview") {
-    const key = JSON.stringify([job.clientReference, job.id, file.sha256, idem])
+    const key = nativeKey({ person, clientReference: job.clientReference, action: "preview", jobId: job.id, checksum: file.sha256, idem })
     if (!hostClient || !pay) return unavailable()
-    const currentSession = job.preview
-    if (currentSession) {
-      const same = Effect.tryPromise(() => nativeDigest("/v1/sessions\n" + key)) catch () => undefined
-      if (currentSession.id === same) {
-        const paid = try pay("preview", key, () => Promise.resolve(currentSession), true)
-        if (paid.kind !== "accepted") return runnerFailure(paid.kind)
-      }
-      return HttpServerResponse.jsonUnsafe({ job }, { headers })
-    }
+    if (job.preview) return HttpServerResponse.jsonUnsafe({ job }, { headers })
     const request = {
       target, platform: device, clientReference: job.clientReference, jobId: job.id, artifactName: file.name,
       artifactUrl: file.url, sha256: file.sha256, idleTimeoutSeconds: 600,
@@ -213,15 +221,21 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
   }
   if (input.action !== "submit" || !tracks.some((item) => item === input.track)) return fail("Select the matching store or test audience.")
   const { track, rejected } = input
-  const key = [job.clientReference, track, file.sha256]
+  const operation = github
+    ? JSON.stringify([job.clientReference, track, file.sha256, ...(rejected ? [rejected] : [])])
+    : nativeKey({ person, clientReference: job.clientReference, action: "submit", jobId: job.id, checksum: file.sha256, track, rejected: rejected ?? "" })
   if (rejected) {
     const history = Effect.tryPromise(() => client.receipts(job.id)) catch () => undefined
     const previous = history?.find((item) => item.track === track)
-    if (!previous || previous.status !== "rejected" || previous.id !== rejected || (try permitted()) !== version) return stale()
-    key.push(rejected)
+    if (!previous || (try permitted()) !== version) return stale()
+    if (previous.status !== "rejected" || previous.id !== rejected) {
+      if (!github && recovered.has(JSON.stringify([nativePrices.tariff, "submit", operation]))) {
+        return HttpServerResponse.jsonUnsafe({ job, receipts: history }, { headers })
+      }
+      return stale()
+    }
   }
   const approval = { clientReference: job.clientReference, name: file.name, sha256: file.sha256, track, appId, version: releaseVersion }
-  const operation = JSON.stringify(key)
   let submitted: string
   if (github) {
     const receipt = Effect.tryPromise(() => github.release(job.id, approval, operation)) catch () => undefined

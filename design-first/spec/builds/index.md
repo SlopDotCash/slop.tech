@@ -818,10 +818,14 @@ a device preview 0.45 for up to 10 minutes, and submission 0.45 for up to
 five minutes. Prices include the provider markup. The host enforces the
 deadline even if a preview remains active. A retry after a confirmed failure
 is a new attempt. Recovering an acknowledged job uses the same operation,
-including organization, project, platform, application and source commit.
-A refusal before work releases the hold. An uncertain outcome stays reserved
-until the same request receives confirmation. Reading status, history and
-artifacts costs no credits.
+including payer, organization, project, platform, application and source
+commit. A refusal before work releases the hold. After a lost response, the
+wallet's scheduled check and reopening the project both read the authenticated
+host's durable acceptance for that request. This also recovers a preview
+after a reload and a corrected submission after an earlier rejection.
+Only an exact match for the reservation and price settles it. Missing or
+contradictory evidence keeps the hold. Recovery never starts more work.
+Reading status, history and artifacts costs no credits.
 
 ### GitHub native execution keeps its authority and costs no Slop credits
 
