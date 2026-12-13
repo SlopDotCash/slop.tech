@@ -402,7 +402,7 @@ pure val toolReport: T::Tool = {
 }
 pure val toolReportApp: T::Tool = {
   name: "reportApp", fullName: "review_reportApp", does: T::Sends("reportApp"),
-  as: Set("Viewer", "Editor", "Visitor"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
+  as: Set("Viewer", "Editor", "Visitor"), needs: "Comment", surfaces: Set(T::Page), machine: reflected
 }
 pure val toolTakeDown: T::Tool = {
   name: "takeDown", fullName: "review_takeDown", does: T::Sends("takeDown"),

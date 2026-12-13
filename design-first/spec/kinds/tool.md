@@ -1,7 +1,7 @@
 # Tool
 
-An external entry point into a VibeCloud area: an action or read offered to a
-person in the web app, or to the build that runs on their behalf. Every tool is
+An external entry point into a VibeCloud area is an action or read offered
+through the web app, a build or the report page. Every tool is
 declared beside the machine it drives and checked against that machine's
 steps, admitted senders and identity permissions before any code is generated
 (SPEC.md, "Kinds and instances").
@@ -11,19 +11,20 @@ steps, admitted senders and identity permissions before any code is generated
 ### A tool names its action, admitted senders, required permission and surfaces
 
 `name` is the area-local key passed to `bindTools`; `fullName` is the globally
-unique `<area>_<name>` identifier served over HTTP and MCP. `does` is
+unique `<area>_<name>` identifier used to dispatch the command. `does` is
 `Sends(step)` for a machine transition, `Reads` for a read-only query, or
 `Unmodeled(why)` for an explicit boundary debt. `as` lists the machine senders
 that may drive `step` (empty when the machine names no sender or the tool only
 reads). `needs` names either `"Nothing"` or a `Permission` from
 [Identity](../identity/index.md). `surfaces` lists where the tool is offered:
-`Web` to a signed-in person in the web app, `Run` to a build holding a run
-token.
+`Web` and `Run` appear in the general tool list for the web app and for
+builds holding a run token. `Page` is available only through the report page
+after checking the address, the reader's access and the page receipt.
 
 ```quint
 import machine as M from "../machine"
 
-type Surface = Web | Run
+type Surface = Web | Run | Page
 type ToolAction = Sends(str) | Reads | Unmodeled(str)
 type Tool = {
   name: str,

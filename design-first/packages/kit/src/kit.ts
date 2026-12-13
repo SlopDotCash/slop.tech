@@ -166,7 +166,7 @@ export interface Listener<Ev, By, Detail, Outside> {
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>
 }
 
-export type Surface = "Web" | "Run"
+export type Surface = "Web" | "Run" | "Page"
 
 export interface ToolInstance {
   readonly name: string
