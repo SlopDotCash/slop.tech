@@ -747,7 +747,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await goal.close()
   }, timeout)
 
-  it(`Drag-and-drop on Home and Start-in-browser flow carry prompt and attachments cleanly, with graceful sessionStorage fallback (spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
+  it(`Drag-and-drop privately across sign-in when storage fills (spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
     const { image, markdown, html } = makeSampleFiles()
     const page = mountApp("/", { signedIn: false })
     await page.shows("What do you want to build?")
