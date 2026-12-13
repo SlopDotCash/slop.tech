@@ -2,7 +2,7 @@
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Input, Label, Textarea } from "@repo/ui"
 import { type FormEvent, type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { includedCreditCents, sizeAllowed, weightOf } from "../../../gen/billing__prices.ts"
+import { includedCreditCents, sizeAllowed } from "../../../gen/billing__prices.ts"
 import { type Conversation, initial as quiet, type Turn } from "../../../gen/chat.ts"
 import type { Comment } from "../../../gen/design.effect.vibe"
 import { nameOf, sizes, type Size } from "../../../gen/models__sizes.ts"
@@ -12,11 +12,13 @@ import { cancelSend, sendMessage, stopSend } from "../../chat.vibe"
 import { dismissComment, rewordComment, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
+import { modelPrices } from "../../account.vibe"
+import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { dayText } from "../account/words.ts"
 import { acted, type Place, sent } from "./acting.tsx"
-import { authorSaid, capital, elementIn, endedSaid, offerSaid, partName, type Person, senderSaid, sizeHints, usesSaid } from "./words.ts"
+import { authorSaid, capital, elementIn, endedSaid, offerSaid, partName, type Person, senderSaid, sizeHints } from "./words.ts"
 
 interface ComposerProps {
   readonly place: Place
@@ -151,7 +153,6 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, v
     await sent(place, sendMessage(place.org, place.project, size, chipsWaiting.map((c) => c.id)))
   }
   const stop = (turn: Turn) => void sent(place, stopSend(place.org, place.project, turn.id))
-  const weight = weightOf(size)
   return (
     <div className="flex flex-col gap-2 border-t border-border p-3">
       {shown !== undefined && chipsWaiting.length > 0 ? (
@@ -182,7 +183,7 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, v
             {running === undefined ? null : <Button type="button" variant="ghost" size="sm" onClick={() => stop(running)}><Icon name="close" />Stop</Button>}
             {blocked ? null : (
               <Button type="submit" size="sm" loading={asking === "AskingMessage"} disabled={!canSend}>
-                <Icon name="arrow" />{weight === weightOf("Normal") ? "Send" : `Send · ${usesSaid(weight)}`}
+                <Icon name="arrow" />Send
               </Button>
             )}
           </span>
@@ -213,6 +214,7 @@ function OutOfCalls({ account, offer, size }: { readonly account: Account; reado
 function SizePicker({ place, account, size }: { readonly place: Place; readonly account: Account | undefined; readonly size: Size }) {
   const { send } = useMachine(place.runtime)
   const plan = account?.plan ?? "Free"
+  const prices = useLive(place.runtime, "generation-prices", modelPrices)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger aria-label={`Size: ${size}. ${sizeHints[size]}`} className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
@@ -221,15 +223,20 @@ function SizePicker({ place, account, size }: { readonly place: Place; readonly 
       <DropdownMenuContent align="start" aria-label="Size" className="w-72">
         {sizes.map((each) => {
           const ok = sizeAllowed(plan, each)
+          const price = prices.kind === "value" ? prices.value.find((row) => row.size === each) : undefined
+          const discount = 1 - (price?.discount ?? 0) / 100
+          const input = ((price?.inputNano ?? 0) * 0.0025 * discount).toFixed(2)
+          const output = ((price?.outputNano ?? 0) * 0.0025 * discount).toFixed(2)
           return (
             <DropdownMenuItem key={each} role="menuitemradio" aria-checked={each === size} disabled={!ok} onSelect={() => void send({ type: "chooseSize", modelSize: each })}>
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1 font-medium">{each}{each === size ? <Icon name="check" /> : null}</span>
-                  <span className="text-xs whitespace-nowrap text-muted-foreground">{ok ? capital(usesSaid(weightOf(each))) : "On paid plans"}</span>
+                  <span className="text-xs whitespace-nowrap text-muted-foreground">{ok ? "Usage billed" : "On paid plans"}</span>
                 </span>
                 <span className="text-xs">{sizeHints[each]}</span>
                 <span className="text-xs text-muted-foreground">{nameOf(each)}</span>
+                {ok ? <span className="text-xs text-muted-foreground">{price === undefined ? "Current estimate unavailable" : `${price.discount === undefined ? "Catalog ceiling" : "Estimated"}: ${input} input / ${output} output credits per 1M tokens`}</span> : null}
               </span>
             </DropdownMenuItem>
           )

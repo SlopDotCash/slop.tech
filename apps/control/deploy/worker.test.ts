@@ -641,7 +641,7 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
   });
 }
 
-test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/agents/index.md, \"Story: Bring my own subscriptions\"; spec/keys/index.md, \"Story: Redeem a key\"; spec/billing/index.md, \"Each paid builder includes generation and shared infrastructure credit\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Start a project from a prompt\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
+test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps exactly 15 credits after Stripe retries a $10 payment, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/agents/index.md, \"Story: Bring my own subscriptions\"; spec/keys/index.md, \"Story: Redeem a key\"; spec/billing/index.md, \"Each paid builder includes generation and shared infrastructure credit\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Start a project from a prompt\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
   const { control: url } = yield* urls;
   const origin = new URL(url).origin;
   const post = (route: string, body: unknown, headers: Record<string, string> = {}) => Effect.promise(() => fetch(`${url}${route}`, {
@@ -722,9 +722,9 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
     return yield* post("/hooks/stripe", body, { "stripe-signature": `t=${time},v1=${signature}` });
   });
   expect((yield* deliver("evt_workerd_checkout")).status).toBe(200);
-  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1500, trialGranted: true });
   expect((yield* deliver("evt_workerd_checkout_replay")).status).toBe(200);
-  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1500, trialGranted: true });
 
   const sessionReply = yield* Effect.promise(() => fetch(`${url}/auth/get-session`, { headers: { cookie: ownerCookie } }));
   expect(sessionReply.status).toBe(200);
@@ -825,7 +825,7 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
   expect((yield* post("/auth/organization/remove-member", { organizationId: org, memberIdOrEmail: member.id }, { cookie: ownerCookie })).status).toBe(200);
   expect(yield* Effect.promise(cloneStatus)).toBe(403);
   yield* Effect.promise(replacement);
-  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1500, trialGranted: true });
   const address = { org, project: todoProject, thread: rootThread };
   const guest = yield* post("/api/v1/tools/chat_startThread", { ...address, mode: "Plan", prompt: "Generate a guest app" });
   expect(guest.status).toBe(401);

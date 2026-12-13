@@ -260,3 +260,17 @@ export effect function keepHelperLog(request: Request) {
     return kept ? json({ kept: true }) : json({ error: "the log could not be stored; send it again" }, 503)
   }
 }
+
+export effect function readModelPrices(request: Request) {
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence?.kind !== "session" && evidence?.kind !== "access") return gatewayError(401, "sign_in_required", "Sign in to read current estimates.")
+  const inputs = Option.getOrUndefined(try Effect.serviceOption(ProviderInputs))
+  const key = inputs?.secrets.GATEWAY_CHAT_KEY ?? ""
+  if (inputs === undefined || key === "") return gatewayError(503, "pricing_unavailable", "Current estimates are unavailable.")
+  const prices = []
+  for (const size of ["Normal", "High"] as const) {
+    const quote = generationQuote(gatewayBase(inputs.endpoints), key, modelOf(size), { max_tokens: 1000 }) catch () => undefined
+    if (quote !== undefined) prices.push({ size, inputNano: quote.inputNano, outputNano: quote.outputNano, discount: quote.discount })
+  }
+  return json({ prices }, 200, { "cache-control": "private, max-age=60" })
+}

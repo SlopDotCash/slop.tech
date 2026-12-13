@@ -111,7 +111,7 @@ const ChargeId = Schema.String.check(Schema.isPattern(/^ch_[a-zA-Z0-9_]+$/))
 const DisputeId = Schema.String.check(Schema.isPattern(/^dp_[a-zA-Z0-9_]+$/))
 schema AttemptedInvoice { readonly attempt_count: Positive }
 export const TopUpAmount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minimumTopUp), Schema.isLessThanOrEqualTo(99_999_999))
-export const PaidCheckout = Schema.Struct({
+const PaidCheckout = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^cs_(test|live)_[a-zA-Z0-9_]+$/)),
   object: Schema.Literal("checkout.session"),
   livemode: Schema.Boolean,
@@ -124,6 +124,14 @@ export const PaidCheckout = Schema.Struct({
   payment_intent: StripePaymentIntentId,
   metadata: Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(walletCheckoutPurpose), amount: Schema.String }),
 })
+
+export function paidWalletNotice(value: unknown, live: boolean) {
+  if (!Schema.is(PaidCheckout)(value) || value.livemode !== live || !value.id.startsWith(live ? "cs_live_" : "cs_test_") ||
+      value.amount_subtotal !== value.amount_total || String(value.amount_total) !== value.metadata.amount) return undefined
+  const orgId = ids.parse("OrgId", value.metadata.orgId)
+  if (!orgId) return undefined
+  return { orgId, id: value.id, paymentIntent: value.payment_intent, amount: value.amount_total }
+}
 
 export const WalletAdjustment = Schema.Struct({
   kind: Schema.Literal("checkout"), orgId: Schema.String, paymentIntent: StripePaymentIntentId,
@@ -338,16 +346,10 @@ const RefundReceipt = Schema.Struct({
 const PlanRefund = Schema.Struct({
   ...RefundReceipt.fields, object: Schema.Literal("refund"), charge: ChargeId, currency: Schema.Literal("usd"), amount: Positive,
   status: Schema.Literals(["pending", "requires_action", "succeeded", "failed", "canceled"]),
+  metadata: Schema.optional(Schema.Struct({ walletRefund: Schema.optional(Schema.String), orgId: Schema.optional(Schema.String) })),
 })
 const WalletPaymentList = Schema.Struct({
   object: Schema.Literal("list"), has_more: Schema.Literal(false), data: Schema.Array(Schema.Unknown),
-})
-const WalletRefundList = Schema.Struct({
-  object: Schema.Literal("list"), has_more: Schema.Boolean, data: Schema.Array(Schema.Struct({
-    ...PlanRefund.fields, metadata: Schema.optional(Schema.Struct({
-      walletRefund: Schema.optional(Schema.String), orgId: Schema.optional(Schema.String),
-    })),
-  })),
 })
 const ChargeNotice = Schema.Struct({ object: Schema.Literal("charge"), id: ChargeId, payment_intent: StripePaymentIntentId, amount: Positive })
 const RefundList = Schema.Struct({
@@ -516,6 +518,38 @@ function disputeStatus(status: PlanContract["PlanDispute"]["Type"]["status"]) {
   return won ? "won" as const : status === "lost" ? "lost" as const : "paused" as const
 }
 
+effect function verifiedRefundTotals(request: PlanRequest, paymentIntent: string, charge: string, notice?: typeof PlanRefund.Type, wallet?: OrgId) {
+  const path = `/v1/refunds?payment_intent=${paymentIntent}&limit=100`
+  const seen = new Set<string>()
+  let cursor = ""
+  let succeeded = 0
+  let pending = 0
+  let local = 0
+  for (let page = 0; page < 10; page++) {
+    const raw = try request(path + cursor)
+    const refunds = Schema.decodeUnknownEffect(RefundList)(raw) catch effect () => { throw invalidPlan }
+    for (const refund of refunds.data) {
+      if (seen.has(refund.id) || refund.payment_intent !== paymentIntent || refund.charge !== charge) throw invalidPlan
+      seen.add(refund.id)
+      if (notice?.id === refund.id && (notice.amount !== refund.amount || notice.charge !== charge ||
+          (notice.status === "succeeded" && refund.status !== "succeeded"))) throw invalidPlan
+      if (refund.status === "succeeded") {
+        succeeded += refund.amount
+        if (wallet && refund.metadata?.orgId === wallet && ids.parse("IdemKey", refund.metadata.walletRefund ?? "")) {
+          local += refund.amount
+        }
+      }
+      if (refund.status === "pending" || refund.status === "requires_action") pending += refund.amount
+    }
+    if (!refunds.has_more) break
+    const last = refunds.data.at(-1)
+    if (!last || page === 9) throw invalidPlan
+    cursor = `&starting_after=${last.id}`
+  }
+  if (notice && !seen.has(notice.id)) throw invalidPlan
+  return { succeeded, pending, local }
+}
+
 effect function checkoutReversal(request: PlanRequest, contract: PlanContract, type: string, object: unknown): (VerifiedWalletAdjustment | undefined)!StripeProviderError {
   const event = type === "charge.refunded" ? Option.getOrUndefined(Schema.decodeUnknownOption(ChargeNotice)(object)) :
     type.startsWith("charge.dispute.") ? Option.getOrUndefined(Schema.decodeUnknownOption(contract.PlanDispute)(object)) :
@@ -524,13 +558,10 @@ effect function checkoutReversal(request: PlanRequest, contract: PlanContract, t
   const paymentIntent = event.payment_intent
   const sessions = try request(`/v1/checkout/sessions?payment_intent=${paymentIntent}&limit=2`)
   if (!Schema.is(WalletPaymentList)(sessions)) throw invalidCheckout
-  const paid = sessions.data[0]
-  if (!Schema.is(PaidCheckout)(paid)) return undefined
-  const orgId = ids.parse("OrgId", paid.metadata.orgId)
-  const amount = paid.amount_total
-  if (sessions.data.length !== 1 || !orgId || paid.payment_intent !== paymentIntent || paid.livemode !== contract.live ||
-      !paid.id.startsWith(contract.live ? "cs_live_" : "cs_test_") || paid.amount_subtotal !== amount ||
-      String(amount) !== paid.metadata.amount) throw invalidCheckout
+  const paid = paidWalletNotice(sessions.data[0], contract.live)
+  if (!paid) return undefined
+  if (sessions.data.length !== 1 || paid.paymentIntent !== paymentIntent) throw invalidCheckout
+  const { orgId, amount } = paid
   const source = { kind: "checkout" as const, orgId, paymentIntent, amount }
   if (event.object === "dispute") {
     const dispute = try request(`/v1/disputes/${event.id}`)
@@ -540,25 +571,9 @@ effect function checkoutReversal(request: PlanRequest, contract: PlanContract, t
   }
   if (event.object === "charge" && event.amount !== amount) throw invalidCheckout
   const reference = event.object === "charge" ? event.id : event.charge
-  const seen = new Set<string>()
-  let affectedAmount = 0
-  let cursor = ""
-  for (let page = 0; page < 10; page++) {
-    const refunds = try request(`/v1/refunds?payment_intent=${paymentIntent}&limit=100${cursor}`)
-    if (!Schema.is(WalletRefundList)(refunds)) throw invalidCheckout
-    for (const refund of refunds.data) {
-      if (seen.has(refund.id) || refund.payment_intent !== paymentIntent || refund.charge !== reference) throw invalidCheckout
-      seen.add(refund.id)
-      if (refund.status !== "succeeded") continue
-      if (refund.metadata?.orgId === orgId && ids.parse("IdemKey", refund.metadata.walletRefund ?? "")) continue
-      affectedAmount += refund.amount
-    }
-    if (!refunds.has_more) break
-    const last = refunds.data.at(-1)
-    if (!last || page === 9) throw invalidCheckout
-    cursor = `&starting_after=${last.id}`
-  }
-  if (affectedAmount > amount || event.object === "refund" && !seen.has(event.id)) throw invalidCheckout
+  const totals = try verifiedRefundTotals(request, paymentIntent, reference, event.object === "refund" ? event : undefined, orgId)
+  if (totals.succeeded + totals.pending > amount) throw invalidCheckout
+  const affectedAmount = totals.succeeded - totals.local
   return affectedAmount > 0 ? { ...source, reference, affectedAmount, status: "refunded" as const } : undefined
 }
 
@@ -647,29 +662,9 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
 
   effect function verifiedRefund(terms: PlanBill["terms"], charge: PlanCharge, notice?: typeof PlanRefund.Type): (VerifiedPlanAdjustment | undefined)!StripeProviderError {
     if (!charge.amount_refunded && !notice) return undefined
-    const path = `/v1/refunds?payment_intent=${charge.payment_intent}&limit=100`
-    const seen = new Set<string>()
-    let cursor = ""
-    let succeeded = 0
-    let pending = 0
-    for (let page = 0; page < 10; page++) {
-      const raw = try planRequest(path + cursor)
-      const refunds = Schema.decodeUnknownEffect(RefundList)(raw) catch effect () => { throw invalidPlan }
-      for (const refund of refunds.data) {
-        if (seen.has(refund.id) || refund.payment_intent !== charge.payment_intent || refund.charge !== charge.id) throw invalidPlan
-        seen.add(refund.id)
-        if (notice?.id === refund.id && (notice.amount !== refund.amount || notice.charge !== charge.id ||
-            (notice.status === "succeeded" && refund.status !== "succeeded"))) throw invalidPlan
-        if (refund.status === "succeeded") succeeded += refund.amount
-        if (refund.status === "pending" || refund.status === "requires_action") pending += refund.amount
-      }
-      if (!refunds.has_more) break
-      const last = refunds.data.at(-1)
-      if (!last || page === 9) throw invalidPlan
-      cursor = `&starting_after=${last.id}`
-    }
-    if ((notice && !seen.has(notice.id)) || succeeded > charge.amount_refunded ||
-        charge.amount_refunded > succeeded + pending || succeeded + pending > terms.amount) throw invalidPlan
+    const { succeeded, pending } = try verifiedRefundTotals(planRequest, charge.payment_intent, charge.id, notice)
+    if (succeeded > charge.amount_refunded || charge.amount_refunded > succeeded + pending ||
+        succeeded + pending > terms.amount) throw invalidPlan
     if (!succeeded) return undefined
     return {
       ...paymentReference(terms, charge), kind: "refund", reference: charge.id, affectedAmount: succeeded,

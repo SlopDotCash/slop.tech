@@ -828,7 +828,9 @@ artifacts costs no credits.
 When an owner connects GitHub Actions, signing and submission run on the
 project's own workflow. The private repository, installation, main commit,
 workflow, protected environment and Ed25519 publisher key are verified before
-dispatch. Missing configuration, a suspended connection or conflicting
+dispatch. An explicit GitHub refusal releases only the unchanged reservation
+for retry. Reconcile an uncertain response by the unique operation name
+without dispatching twice. Missing configuration, a suspended connection or conflicting
 evidence must stop work. Slop cannot silently replace the selected runner.
 The workflow receives a short-lived link to the checked client. Slop
 verifies the signed run receipt and exact package digest before a download,

@@ -12,8 +12,10 @@
   },
   "dependencies": {
     "@repo/design-system": "workspace:*",
+    "@repo/native": "workspace:*",
     "@repo/ui": "workspace:*",
     "@vc/billing": "workspace:*",
+    "@vc/checks": "workspace:*",
     "@vc/kit": "workspace:*",
     "effect": "catalog:",
     "marked": "18.2.0",

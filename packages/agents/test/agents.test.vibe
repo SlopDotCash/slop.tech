@@ -102,9 +102,9 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
       const inject = (method: string, path: string, body: unknown, count = 1) => tryPromise(() => sendHttp("POST", `${origin}/__control/fault`, {
         body: { method, path: `/llm/${path}`, status: 200, body, count },
       }))
-      const offer = { healthy: true, available: true, discount_pct: 91, effective_input_per_1m: 10_000, effective_output_per_1m: 70_000 }
+      const offer = { trusted: true, healthy: true, available: true, discount_pct: 91, effective_input_per_1m: 10_000, effective_output_per_1m: 70_000 }
       try inject("GET", "api/markets/gpt-6.3-astra", {
-        model: hidden.model, offers: [{ ...offer, rank: 1, healthy: false }, { ...offer, rank: 2, available: false }, { ...offer, rank: 3, discount_pct: 49.99 }],
+        model: hidden.model, offers: [{ ...offer, rank: 1, healthy: false }, { ...offer, rank: 2, available: false }, { ...offer, rank: 3, discount_pct: 49.99 }, { ...offer, rank: 4, trusted: false }],
       })
       const unavailable = provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals") catch () => undefined
       assert.isUndefined(unavailable)

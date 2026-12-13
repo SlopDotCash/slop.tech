@@ -112,9 +112,14 @@ it('Keep my work mine: OAuth discovers only selected installations and repositor
     expect((await h.request("/github/repos/acme/hidden", { headers: scoped })).status).toBe(404);
     expect((await h.json("/github/app/installations/7001/access_tokens", { repositories: ["hidden"] }, h.appHeaders())).status).toBe(422);
     expect((await h.json("/github/app/installations/7001/access_tokens", { permissions: { actions: "admin" } }, h.appHeaders())).status).toBe(422);
-    expect((await h.json("/__control/github/oauth", { client_id: "local-app", client_secret: "local-secret", redirect_uri: "http://localhost/callback", login: "builder", installations: [7001, 7002, 7003], admin_installations: [7003] })).status).toBe(201);
+    expect((await h.json("/__control/github/oauth", { client_id: "local-app", client_secret: "local-secret", redirect_uri: "http://localhost/callback", login: "builder", installations: [7001, 7002, 7003], admin_installations: [7003], setup_installation: 7001 })).status).toBe(201);
     expect((await h.request("/github/login/oauth/authorize?client_id=local-app&redirect_uri=https://example.test/callback")).status).toBe(400);
-    const authorize = await h.request("/github/login/oauth/authorize?client_id=local-app&state=state-1");
+    const setup = await h.request("/github/apps/app-4242/installations/new?state=state-1&installation_id=999&redirect_uri=https://example.test/callback");
+    expect(setup.status).toBe(302);
+    const callback = new URL(setup.headers.get("location")!);
+    expect(callback.origin + callback.pathname).toBe("http://localhost/callback");
+    expect(Object.fromEntries(callback.searchParams)).toEqual({ state: "state-1", installation_id: "7001", setup_action: "install" });
+    const authorize = await h.request("/github/login/oauth/authorize?client_id=local-app&state=" + callback.searchParams.get("state"));
     expect(authorize.status).toBe(302);
     const location = new URL(authorize.headers.get("location")!);
     expect(location.searchParams.get("state")).toBe("state-1");
@@ -153,6 +158,8 @@ it('Keep my work mine: OAuth discovers only selected installations and repositor
     expect(await (await h.request("/github/user/installations/7001/repositories", { headers: user })).json()).toMatchObject({ total_count: 0 });
     const removed = await (await h.request("/__control/github/webhooks")).json() as { deliveries: Array<{ event: string; payload: unknown }> };
     expect(removed.deliveries.at(-1)).toMatchObject({ event: "installation_repositories", payload: { action: "removed", repositories_removed: [{ name: "app" }] } });
+    await h.json("/__control/github/installation", { id: 7001, app_id: 4242, suspended: true });
+    expect((await h.request("/github/apps/app-4242/installations/new?state=stale")).status).toBe(403);
     h.advance(28_800_001);
     expect((await h.request("/github/user/installations", { headers: user })).status).toBe(401);
   } finally { await h.close(); }

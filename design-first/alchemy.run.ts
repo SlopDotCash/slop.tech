@@ -24,13 +24,27 @@ const WorkerConfig = Schema.fromJsonString(Schema.Record(Schema.String, Schema.S
 function runtimeConfig(required: boolean) {
   const raw = process.env.SLOP_CONTROL_CONFIG?.trim();
   if (!required && !raw) return {};
-  const config = Schema.decodeUnknownSync(WorkerConfig)(raw ?? "{}");
+  const config = { ...Schema.decodeUnknownSync(WorkerConfig)(raw ?? "{}") };
+  const buyerKey = process.env.SURPLUS_API_KEY?.trim();
+  if (buyerKey) {
+    if (!/^inf_(?!admin_)\S+$/.test(buyerKey)) throw new Error("SURPLUS_API_KEY must be a Surplus Intelligence buyer key.");
+    config.GATEWAY_CHAT_KEY ??= buyerKey;
+    config.GATEWAY_BUILD_KEY ??= buyerKey;
+  }
+  for (const name of ["BOAT_API_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"]) {
+    const value = process.env[name]?.trim();
+    if (value) config[name] = value;
+  }
   if (!config.AUTH_SECRET?.trim() || !config.VC_ORIGIN?.trim()) {
     throw new Error("SLOP_CONTROL_CONFIG requires AUTH_SECRET and VC_ORIGIN for the design-first worker.");
   }
   const endpoints = { ...Schema.decodeUnknownSync(WorkerConfig)(config.VC_ENDPOINTS ?? "{}") };
   if (config.GATEWAY_CHAT_KEY || config.GATEWAY_BUILD_KEY) endpoints.llm = "https://api.surplusintelligence.ai";
   if (config.BOAT_API_KEY) endpoints.boat = "https://boat.dev/api/v1";
+  if (config.STRIPE_SECRET_KEY) endpoints.stripe = "https://api.stripe.com";
+  if (config.ARTIFACTS_API_TOKEN || config.CLOUDFLARE_API_TOKEN) endpoints.artifacts = "https://api.cloudflare.com";
+  if (config.CF_API_TOKEN || config.CLOUDFLARE_API_TOKEN) endpoints.cloudflare = "https://api.cloudflare.com";
+  if (config.CF_EMAIL_TOKEN) endpoints.email = "https://api.cloudflare.com";
   return Object.fromEntries(Object.entries({ ...config, VC_ENDPOINTS: JSON.stringify(endpoints) })
     .map(([key, value]) => [key, Redacted.make(value)]));
 }

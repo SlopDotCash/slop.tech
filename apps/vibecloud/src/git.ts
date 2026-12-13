@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import type { ids as kitIds, OrgId, ProjectId } from "@vc/kit";
 import { Effect, Schedule, Schema } from "effect";
 import { asRecord, asString, callControlTool, loadIds, type FetchLike } from "./client.ts";
-import { allowedGitHosts, hostKeyOf, loadSession, type SessionData } from "./config.ts";
+import { allowedGitHosts, loadSession, type SessionData } from "./config.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -114,6 +114,13 @@ function parseGitRepoPath(ids: typeof kitIds, rawPath: string | undefined, fallb
   return { org: fallbackOrg, project: parts[0] };
 }
 
+function gitEndpoint(raw: string): URL | undefined {
+  const url = URL.parse(raw);
+  if (!url || url.username || url.password || url.search || url.hash) return undefined;
+  const local = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  return url.protocol === "https:" || local ? url : undefined;
+}
+
 async function mintRepoToken(
   controlUrl: string,
   accessToken: string,
@@ -123,7 +130,7 @@ async function mintRepoToken(
   const fetcher = fetchImpl ?? fetch;
   try {
     const response = await fetcher(`${controlUrl}/api/v1/git/repo-token`, {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: {
         "content-type": "application/json",
         accept: "application/json",
@@ -166,18 +173,20 @@ export async function handleGitCredential(
   if (!allowed.has(request.host.toLowerCase())) return "";
 
   const host = request.host.toLowerCase();
-  const controlHost = hostKeyOf(session.controlUrl);
-  const minted = host === controlHost ? undefined : await mintRepoToken(
+  const control = gitEndpoint(session.controlUrl);
+  if (!control || request.protocol + ":" !== control.protocol) return "";
+  const minted = host === control.host ? undefined : await mintRepoToken(
     session.controlUrl, session.accessToken, parseGitRepoPath(await loadIds(), request.path, session.defaultOrg), options.fetchImpl,
   );
   const expectedRemote = request.path === undefined ? undefined : `/${request.path.replace(/^\/+/, "")}`;
-  const token = host === controlHost ? session.accessToken
-    : minted !== undefined && hostKeyOf(minted.remote) === host && new URL(minted.remote).pathname === expectedRemote
+  const remote = minted && gitEndpoint(minted.remote);
+  const token = host === control.host ? session.accessToken
+    : minted && remote && remote.protocol === control.protocol && remote.host === host && remote.pathname === expectedRemote
       ? minted.token.split("?expires=", 1)[0]
     : undefined;
   if (token === undefined) return "";
   return formatGitCredentialOutput({
-    protocol: request.protocol ?? "https",
+    protocol: request.protocol,
     host: request.host,
     username: "slop",
     password: token,
@@ -238,6 +247,7 @@ export async function pushRepository(options: PushOptions): Promise<PushResult> 
   const session = loadSession(options.configDir, env);
   if (session === undefined) throw new Error("Not signed in. Run `slop login` first.");
 
+  if (!gitEndpoint(session.controlUrl)) throw new Error("Choose an HTTPS Slop server to push this project.");
   const [top, branchRes, shaRes] = await Promise.all([
     runGit(["rev-parse", "--show-toplevel"], options.dir),
     runGit(["symbolic-ref", "--quiet", "HEAD"], options.dir),

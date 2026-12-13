@@ -108,9 +108,9 @@
         "packages/twins/src/github.vibe"
       ],
       "status": "unverified",
-      "contractHash": "3cfdc1cbce60de5dd3d38d6f862dc062266b393fdaac730e5168774ee9a8e95d",
+      "contractHash": "89b83fee32cfd47510e7bd649a3b13788b535d1c42f5638fc42fa96aaada9936",
       "capturesDir": "emulators/captures/github",
-      "notes": "Real smart HTTP Git and RS256 App authentication at /github. OAuth App-user installation discovery; selected repositories and permission narrowing; signed push and replay. Actions workflows are registered with /__control/github/workflow and must exist in real Git on the default and selected refs. Dispatch snapshots the workflow ref SHA, independent of inputs.sha/request/branch; 2026-03-10 returns 200 with workflow_run_id, legacy returns 204. /__control/github/workflow-run completes an exact run_attempt; /__control/github/artifact builds immutable ZIP bytes from files for that attempt. Artifact downloads use authenticated 302 redirects valid for 60 seconds and return 410 on expiry. Releases require contents permission. The two historical GitHub captures remain in capturesDir; expanded behavior is not live-provider verified. pnpm cli twin parity github executes @emulators/github@0.15.0 as an independent REST oracle. Vercel implements legacy 204 dispatch and does not replace the real smart Git backend."
+      "notes": "Real smart HTTP Git and RS256 App authentication at /github. OAuth App-user installation discovery and state-preserving setup redirect via setup_installation in the OAuth control fixture; selected repositories and permission narrowing; signed push and replay. Actions workflows are registered with /__control/github/workflow and must exist in real Git on the default and selected refs. Dispatch snapshots the workflow ref SHA, independent of inputs.sha/request/branch; 2026-03-10 returns 200 with workflow_run_id, legacy returns 204. /__control/github/workflow-run completes an exact run_attempt; /__control/github/artifact builds immutable ZIP bytes from files for that attempt. Artifact downloads use authenticated 302 redirects valid for 60 seconds and return 410 on expiry. Releases require contents permission. The two historical GitHub captures remain in capturesDir; expanded behavior is not live-provider verified. pnpm cli twin parity github executes @emulators/github@0.15.0 as an independent REST oracle. Vercel implements legacy 204 dispatch and does not replace the real smart Git backend."
     },
     {
       "service": "harness",
@@ -122,7 +122,7 @@
         "packages/twins/src/harness.vibe"
       ],
       "status": "unverified",
-      "contractHash": "841830c2abb8abfea3fd6beec095a7a7a2f804adecce51cd073c53d451b0e413",
+      "contractHash": "fcf7aedb3ebed02861558f5944853ab131eecee98409645e9f72d8cefc88e266",
       "notes": "Coding agent harness emulator covering device-code auth, Streamable HTTP MCP pairing, git push, and usage limits (mounted at /harness)."
     },
     {
@@ -135,7 +135,7 @@
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
-      "contractHash": "b91e052530aa057ae15793c45a56f9f4b1b952192abae92350311bdd00c64cce",
+      "contractHash": "cd5b45a04bac43d924e1726da774b05c586c586808e2c6c5be6537a5c636073c",
       "notes": "Surplus Intelligence Messages at /anthropic/v1/messages, plus OpenAI Responses/Chat, Gemini generateContent, SSE streaming, token usage, and strict QA mode (mounted at /llm)."
     },
     {
@@ -227,7 +227,7 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "c7f6ccf31fc40dd05267b99a29d51b95b3feb4164e013907e28ca20b3a5e4436",
+      "contractHash": "1e0d954ca3cabd78053143202e6e8f16d1348713cc9cebb2c54e2f5230fbb8a2",
       "notes": "Stripe Billing, Checkout Sessions, PaymentIntents, SetupIntents, Refunds, Customer Portal, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {

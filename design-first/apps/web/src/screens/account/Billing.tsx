@@ -99,7 +99,7 @@ function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; read
               <li key={usage.id} className="flex items-center justify-between gap-3 p-3 text-sm">
                 <span>{usage.kind === "Compute" ? "Compute" : usage.kind === "SurplusBuild" ? "Build generation" : "Design generation"}</span>
                 <span className="text-muted-foreground">{usage.pending ? "Receipt pending" : usage.final ? "Settled" : "Running"}</span>
-                <span className="tabular-nums">{(usage.debited / 2000000).toLocaleString("en-US", { maximumFractionDigits: 6 })} credits</span>
+                <span className="tabular-nums">{(usage.debited / 2000000).toLocaleString("en-US", { maximumFractionDigits: 7 })} credits</span>
               </li>
             ))}
           </ul>

@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { snapshotHost } from "@repo/cli";
+import { nativeWorkflow } from "@vc/builds";
+import { checksWorkflow } from "@vc/checks";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { assert, expect, vi } from "vitest";
@@ -265,6 +267,7 @@ export function stubBoatRevision(
     beforeMergePush?: () => void;
     oauthExchanges: number;
     githubAdmin: boolean;
+    changedWorkflow?: string;
     githubInstallation: number;
     githubExists: boolean;
     githubRepositoryId: number;
@@ -364,6 +367,13 @@ export function stubBoatRevision(
       }
       if (request.headers.get("authorization") === "Bearer github_actions") {
         assert.equal(request.method, "GET");
+        if (path === "/repos/tidewater/exit-app/git/ref/heads/main") return Response.json({ object: { sha: repository.workspace.mirrorMain() } });
+        const file = /^\/repos\/tidewater\/exit-app\/contents\/\.github\/workflows\/(slop-checks|slop-native)\.yml$/.exec(path);
+        if (file) {
+          assert.equal(new URL(request.url).searchParams.get("ref"), repository.workspace.mirrorMain());
+          const yaml = file[1] === observations.changedWorkflow ? "name: unexpected\n" : file[1] === "slop-checks" ? checksWorkflow : nativeWorkflow;
+          return Response.json({ type: "file", encoding: "base64", content: Buffer.from(yaml).toString("base64") });
+        }
         if (path === "/repos/tidewater/exit-app/environments/ship") return Response.json({ protection_rules: [{ type: "required_reviewers" }] });
         if (path === "/repos/tidewater/exit-app/environments/unprotected") return Response.json({ protection_rules: [] });
         const workflow = /^\/repos\/tidewater\/exit-app\/actions\/workflows\/(slop-checks|slop-native)\.yml$/.exec(path);

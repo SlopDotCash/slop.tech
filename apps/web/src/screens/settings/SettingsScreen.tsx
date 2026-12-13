@@ -29,6 +29,8 @@ import {
   TabsTrigger,
   useToast,
 } from "@repo/ui"
+import nativeWorkflow from "@repo/native/slop-native.json" with { type: "json" }
+import checksWorkflow from "@vc/checks/slop-checks.json" with { type: "json" }
 import { type AskId, cellName, type IdemKey, ids, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
@@ -45,6 +47,11 @@ import { connectGitHub, callTool } from "../../transport.vibe"
 import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
 import { releaseAsk } from "../ship/release.vibe"
 import { SourceHistoryPanel } from "./SourceHistoryPanel.tsx"
+
+const workflows = [
+  { name: "slop-checks.yml", source: checksWorkflow },
+  { name: "slop-native.yml", source: nativeWorkflow },
+].map(({ name, source }) => ({ name, href: "data:application/yaml;charset=utf-8," + encodeURIComponent(source.join("\n")) }))
 
 const SecretNames = Schema.Struct({
   productionSecrets: Schema.Array(Schema.String),
@@ -550,9 +557,13 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
                         <details className="group">
                           <summary className="cursor-pointer text-sm font-medium">{live?.githubCI ? "Configure GitHub Actions" : "Use GitHub Actions"}</summary>
                           <div className="mt-3 flex flex-col gap-3 text-sm">
-                            <p>From the Slop CLI checkout, install the workflow in your connected repository. Commit it to main and enable Actions.</p>
-                            <code className="break-all rounded-md bg-muted p-3">pnpm cli github-actions --directory &lt;project&gt; --json</code>
-                            <p>For native releases, add <code>--native</code>, set up the publisher secrets on GitHub and require reviewers on the release environment. Leave both fields empty for checks only.</p>
+                            <p>Commit <code>slop-checks.yml</code> to <code>.github/workflows/</code> on main and enable GitHub Actions. Add <code>slop-native.yml</code> for native builds.</p>
+                            <div className="flex flex-wrap gap-2">
+                              {workflows.map(({ name, href }) => (
+                                <Button key={name} asChild variant="outline" size="sm"><a href={href} download={name}>Download {name}</a></Button>
+                              ))}
+                            </div>
+                            <p>For native builds, configure the publisher secrets and require reviewers on the GitHub release environment. Leave both fields empty for checks only.</p>
                             <Label htmlFor="ci-environment">GitHub release environment</Label>
                             <Input id="ci-environment" autoComplete="off" value={releaseEnvironment ?? live?.environment ?? ""} onChange={(e) => setReleaseEnvironment(e.target.value)} />
                             <Label htmlFor="ci-key">Ed25519 public key in base64</Label>
@@ -568,11 +579,18 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
                   </>
                 ) : <p className="text-sm text-muted-foreground">Connect GitHub to run checks with GitHub Actions.</p>}
               </div>
-              {!githubSync ? <div className="flex flex-wrap gap-2">
-                <Button variant="outline" disabled={!active || busy || !githubRepo.trim()} onClick={() => void runTool("projects_startMirror", { repo: githubRepo.trim() }, "GitHub is the source of truth")}>Retry authorized synchronization</Button>
-                <Button variant="ghost" disabled={!active || busy} onClick={() => void runTool("projects_stopMirror", {}, "Pending connection canceled")}>Cancel pending connection</Button>
-              </div> : null}
-              <span className="text-xs text-muted-foreground">New repositories are private with main as the default branch. Choose repository access on GitHub, then authorize the App. If access is removed, synchronization stops; reconnect or move the retained copy back to Slop.</span>
+              {!githubSync ? (
+                <details>
+                  <summary className="cursor-pointer text-sm font-medium">Resume or cancel an unfinished connection</summary>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Button variant="outline" disabled={!active || busy || !githubRepo.trim()} onClick={() => void runTool("projects_startMirror", { repo: githubRepo.trim() }, "GitHub is the source of truth")}>Retry authorized synchronization</Button>
+                    <Button variant="ghost" disabled={!active || busy} onClick={() => void runTool("projects_stopMirror", {}, "Pending connection canceled")}>Cancel pending connection</Button>
+                  </div>
+                </details>
+              ) : null}
+              <span className="text-xs text-muted-foreground">{githubSync
+                ? "Moving back syncs accessible branches and tags. If access was revoked, Slop retains the last synchronized copy. Future internal checks use credits."
+                : "New repositories are private with main as the default branch. Choose repository access on GitHub, then authorize the App."}</span>
             </Card>
           ) : null}
           {active && (canBuild || role === "Billing") ? (

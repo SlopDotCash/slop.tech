@@ -51,8 +51,9 @@ and `nativeWorkflowId`. Server-authorized installation access expires within
 one hour. The binding also pins the protected signing environment and its
 publisher receipt public key. Each operation records this binding, the exact
 checked main SHA, app, version, build number, target and platform before
-workflow dispatch. Dispatch uncertainty is reconciled by the unique operation
-name; it never authorizes a second dispatch or a paid runner fallback. Changing
+workflow dispatch. An explicit GitHub refusal releases only the unchanged
+dispatch reservation, allowing a retry. Reconcile an uncertain response by
+the unique operation name without another dispatch or paid fallback. Changing
 an authority epoch, repository, installation, workflow, environment or publisher
 key invalidates prior authority. A re-run attempt is not the approved run.
 

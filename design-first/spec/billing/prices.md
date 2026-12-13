@@ -43,9 +43,7 @@ pure def lawShownCallsAreWholeAndRoundedDown(q: int): bool =
 
 ### Reservations are estimates; the provider receipt determines the charge
 
-Normal reserves up to one credit and High up to three per request. Build
-buttons show an estimate rather than a fixed charge. Each repair, retry and
-helper request reserves separately. No paid request starts with no available
+Generation reserves its full current model catalog quote for the bounded request, and the picker estimates current market rates from `GET /api/markets`. The historical one/three-credit weights are illustrative prototype fixtures, never production charges or admission thresholds. Build buttons show an estimate rather than a fixed charge. Each repair, retry and helper request reserves separately. No paid request starts with no available
 credits, an unresolved prior charge or a reached spending cap.
 
 ```quint

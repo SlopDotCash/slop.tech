@@ -7,7 +7,7 @@ export { BuildVault, buildsVault, clearBuildsWebhookSecrets, configureBuildsWebh
 export type { OrgSigningKey, SigningVault, TargetMetadata, TargetMetadataView } from "./vault.ts";
 export { buildsWebhooks } from "./webhooks.ts";
 
-export { GitHubNativeBinding, GitHubNativeBuild, GitHubNativeOperation, GitHubNativeReceipt, GitHubNativeRecord, githubNativeClient, verifyNativeGitHubReceipt } from "./github-native.ts";
+export { GitHubNativeBinding, GitHubNativeBuild, GitHubNativeOperation, GitHubNativeReceipt, GitHubNativeRecord, githubNativeClient, nativeWorkflow, verifyNativeGitHubReceipt } from "./github-native.ts";
 export type { NativeGitHubAuthority, GitHubNativeAccess, GitHubNativeLedger } from "./github-native.ts";
 export { githubNativeLedger, type NativeGitHubDatabase } from "./github-ledger.ts";
 export { githubNativeArchive } from "@repo/native";

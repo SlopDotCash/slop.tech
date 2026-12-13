@@ -226,7 +226,9 @@ pure val eval_witness_sometimesRefusedThenApplied = (
 The lease has a fixed provider TTL. Renewing requires a new reservation;
 a running machine is never extended for free. The provider's cumulative
 usage receipt, read after stopping, settles the operation. Missing receipts
-keep the reservation and are reconciled before more paid work.
+keep the reservation and are reconciled before more paid work. A failed create is recovered by its billing labels when the provider lists it; otherwise the unknown reservation remains pending.
+
+The current native runner contract exposes billed seconds but no authoritative price or enforceable credit budget. Native build, retry, preview and submission requests therefore refuse paid execution until that contract exists. History, refresh, stopping and existing desktop downloads remain available. This is a delivery blocker for the all-OS requirement, not a free native tier.
 
 ```quint
 pure def boatReserveUnits(seconds: int): int = if (seconds <= 0) 0 else (seconds * 36000 * 18 + 17999) / 18000

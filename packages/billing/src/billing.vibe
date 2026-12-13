@@ -103,7 +103,7 @@ import {
   type Meter,
 } from "../gen/billing__prices.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
-import { paidPlanNotice, stripePlanMode, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, PaidCheckout, TopUpAmount, WalletAdjustment } from "./providers.vibe"
+import { paidPlanNotice, stripePlanMode, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, paidWalletNotice, TopUpAmount, WalletAdjustment } from "./providers.vibe"
 import { DomainUsage, RefundAmount, StripeRefundNotice, checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { ApprovePlanInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
 import { adjustmentEvents, builderPlan, invoiceEvents, invoiceRows, planReceipt, planRows } from "./builder-plans.vibe"
@@ -868,15 +868,12 @@ const stripeWebhook = {
       }]
     }
     if (notice.type === "checkout.session.completed") {
-      const paid = Schema.decodeUnknownEffect(PaidCheckout)(notice.data.object) catch () => undefined
-      if (paid === undefined || paid.livemode !== livemode || !paid.id.startsWith(livemode ? "cs_live_" : "cs_test_") ||
-          paid.amount_subtotal !== paid.amount_total || String(paid.amount_total) !== paid.metadata.amount) return []
-      const org = ids.parse("OrgId", paid.metadata.orgId)
-      if (org === undefined) return []
+      const paid = paidWalletNotice(notice.data.object, livemode)
+      if (!paid) return []
       return [{
-        cell: { kind: "org", org } as CellRef,
+        cell: { kind: "org", org: paid.orgId } as CellRef,
         type: "stripe.checkout.session.completed",
-        body: { amount: paid.amount_total, paymentIntent: paid.payment_intent },
+        body: { amount: paid.amount, paymentIntent: paid.paymentIntent },
         receipt: `stripe:wallet-top-up:${paid.id}`,
       }]
     }

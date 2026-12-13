@@ -39,6 +39,7 @@ async function github() {
   const artifacts = new Map<number, { id: number; name: string; expired: boolean; workflow_run: { id: number; repository_id: number; head_repository_id: number; head_sha: string }; zip: Buffer }>();
   const requests: { method: string; path: string; body: string; authorization: string | undefined }[] = [];
   let dropDispatch = false;
+  let refuseDispatch = false;
   let protectedEnvironment = true;
   let workflow = nativeWorkflow.join("\n");
   const server = createServer(async (req, res) => {
@@ -52,6 +53,10 @@ async function github() {
     if (path === "/git/ref/heads/main") return send({ object: { sha: source.sha } });
     if (path.startsWith("/environments/")) return send({ protection_rules: protectedEnvironment ? [{ type: "required_reviewers" }] : [] });
     if (path === "/actions/workflows/13/dispatches") {
+      if (refuseDispatch) {
+        refuseDispatch = false;
+        return send({ message: "Workflow unavailable" }, 422);
+      }
       const dispatch = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ inputs: Schema.Struct({ operation: Schema.String }) })))(body);
       const op = Schema.decodeUnknownSync(Schema.fromJsonString(GitHubNativeOperation))(dispatch.inputs.operation);
       const id = runs.size + 100;
@@ -107,6 +112,7 @@ async function github() {
   return { client, input, source, authority, ledger, runs, operations, requests, artifacts, complete, envelope,
     changeWorkflow: () => { workflow += "unexpected-workflow"; },
     changeBinding: () => { binding = { ...binding, mirrorAuthority: { epoch: "two" } }; },
+    refuseDispatch: () => { refuseDispatch = true; },
     dropDispatch: () => { dropDispatch = true; }, unprotect: () => { protectedEnvironment = false; } };
 }
 
@@ -131,6 +137,9 @@ it('Build, approve, submit and reconcile without Slop charges (spec/builds/index
   await expect(g.client.release(built.id, { ...approved, track: "AppStore" }, "wrong")).rejects.toThrow("destination");
   await expect(g.client.release(built.id, { ...approved, sha256: "b".repeat(64) }, "wrong")).rejects.toThrow("destination");
   g.source.sha = "d".repeat(40);
+  g.refuseDispatch();
+  await expect(g.client.release(built.id, approved, "passkey")).rejects.toThrow("422");
+  expect(await g.client.receipts(built.id)).toEqual([]);
   const pending = await g.client.release(built.id, approved, "passkey");
   expect(pending.status).toBe("unconfirmed");
   expect(g.operations.get(101)?.build.ref).toBe(built.ref);
@@ -147,7 +156,8 @@ it('Build, approve, submit and reconcile without Slop charges (spec/builds/index
   await expect(g.client.acceptReceipt(pending.id, g.envelope(receipt))).rejects.toThrow("Stale");
   await expect(g.client.acceptReceipt(pending.id, g.envelope({ ...released, sequence: 3, status: "rejected" }))).rejects.toThrow("Stale");
   await expect(g.client.expire(built.id)).rejects.toThrow("submitted");
-  expect(g.requests.filter((item) => item.path.endsWith("/dispatches"))).toHaveLength(2);
+  expect(g.requests.filter((item) => item.path.endsWith("/dispatches"))).toHaveLength(3);
+  expect(g.runs.size).toBe(2);
   expect(g.requests.every((item) => item.authorization === "Bearer installation-only")).toBe(true);
   expect(JSON.stringify(g.requests)).not.toContain("signingSecrets");
 });

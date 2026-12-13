@@ -20,6 +20,7 @@ export type GitHubNativeRecord = typeof GitHubNativeRecord.Type;
 export interface GitHubNativeLedger {
   read(id: string): Promise<GitHubNativeRecord | undefined>;
   create(record: GitHubNativeRecord): Promise<boolean>;
+  refused(operation: GitHubNativeOperation): Promise<void>;
   replace(before: GitHubNativeRecord, after: GitHubNativeRecord): Promise<boolean>;
   releases(jobId: string): Promise<readonly GitHubNativeRecord[]>;
 }
@@ -158,6 +159,9 @@ export function githubNativeClient(authority: NativeGitHubAuthority, archive: Na
     }
     const response = await call(grant, "/actions/workflows/" + op.binding.nativeWorkflowId + "/dispatches", "POST", {
       ref: "main", inputs: { operation: JSON.stringify(op), target: op.build.target },
+    }).catch(async (error: unknown) => {
+      if (error instanceof RunnerError && [400, 401, 403, 404, 422, 429].includes(error.status)) await authority.ledger.refused(op);
+      throw error;
     });
     const result = decode(Schema.Struct({ workflow_run_id: positive }), await response.json());
     return save(initial, { ...initial, runId: result.workflow_run_id });

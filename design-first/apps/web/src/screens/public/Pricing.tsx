@@ -2,7 +2,7 @@
 import { Alert, Button, useToast } from "@repo/ui"
 import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { allowed, includedCreditCents, costOf, type PaidPlan, type Plan, plans, creditUnits, weightOf } from "../../../gen/billing__prices.ts"
+import { allowed, includedCreditCents, costOf, type PaidPlan, type Plan, plans, creditUnits } from "../../../gen/billing__prices.ts"
 import { sizes } from "../../../gen/models__sizes.ts"
 import { choiceOn, type PlanChoice } from "../../../gen/web.effect.vibe"
 import { accountOf, choosePlan, openPortal } from "../../account.vibe"
@@ -37,7 +37,6 @@ const answers: ReadonlyArray<readonly [string, string]> = [
   ["How do I cancel?", "In Plan and billing, choose Cancel plan. Your access lasts through the paid period."],
 ]
 
-const usesText = (weight: number) => `Est. ${weight / creditUnits} credits; actual usage billed`
 
 function useStripe(runtime: AppRuntime, viewer: Viewer | undefined, plan: Plan, choice: PlanChoice) {
   const { toast } = useToast()
@@ -133,7 +132,7 @@ function Plans({ runtime, viewer, account, notice }: { readonly runtime: AppRunt
             {sizes.map((size) => (
               <li key={size} className="flex items-center gap-3 p-3">
                 <span className="flex grow flex-col"><strong>{size}</strong><span className="text-sm text-muted-foreground">{sizeHints[size]}</span><span className="text-xs text-muted-foreground">{allowed("Free", "Send", size) ? "On every plan" : "On paid plans"}</span></span>
-                <span className="text-sm whitespace-nowrap tabular-nums">{usesText(weightOf(size))}</span>
+                <span className="text-sm whitespace-nowrap tabular-nums">Actual provider cost × 2.5</span>
               </li>
             ))}
             {(["CreateApp", "UpdateApp"] as const).map((work) => (

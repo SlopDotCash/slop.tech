@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { nativeHost, reconcile } from "../src/commands/native.ts";
 import { devices } from "../src/native-device.ts";
-import { nativeBudget, nativePrices } from "@repo/native";
-import { Option } from "effect";
+import { NativeJob, nativeBudget, nativePrices } from "@repo/native";
+import { Option, Schema } from "effect";
 import { Socket } from "node:net";
 import { checkSettings, digest, host, stageClient, type Build } from "../src/native-host.ts";
 import fs from "node:fs";
@@ -628,7 +628,9 @@ it('Run an authenticated packaging host and replay one immutable job (spec/build
     expect((await runner.call("jobs", { ...input, budget: { ...input.budget, operation: "another" } })).status).toBe(400);
     const created = await runner.call("jobs", input);
     expect(created.status).toBe(202);
-    const createdJob = await created.json();
+    const createdJob = Schema.decodeUnknownSync(Schema.Struct({
+      ...NativeJob.fields, version: Schema.String, startedAt: Schema.Int, deadlineAt: Schema.Int,
+    }))(await created.json());
     expect(createdJob).toMatchObject({ ...identity, id, platform: host, clientReference: input.clientReference,
       ref: input.ref, build: 2, unsigned: true, version: input.version, billedSeconds: 0, secretReleased: false,
       artifacts: [], status: "running", budget: input.budget });

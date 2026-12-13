@@ -942,7 +942,7 @@ effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "me
   const buyerCostMicro = vendor === "gateway" ? resolved.scripted?.usage?.buyerCostMicro ?? (turn.inputTokens * 2 + turn.outputTokens * 10) : undefined
   recordUsage(world, vendor, model, turn)
   world.recorded.push({ seq: world.seq, id, vendor, buyerCostMicro, path: fullPath, model, stream, store: false, prompt: lastUserText, tools, stopReason, ...usage, at: iso(nowMs) })
-  if (stream) return sseResponse(openaiChatSse(id, model, created, turn, buyerCostMicro))
+  if (stream) return sseResponse(openaiChatSse(id, model, created, turn, buyerCostMicro), vendor === "gateway" ? id : undefined)
   const textParts = blocks.filter((b): b is { readonly type: "text"; readonly text: string } => b.type === "text").map((b) => b.text)
   const toolCalls = blocks
     .filter((b): b is { readonly type: "tool_use"; readonly id: string; readonly name: string; readonly input: Readonly<Record<string, unknown>> } => b.type === "tool_use")
@@ -955,7 +955,7 @@ effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "me
     model,
     choices: [{ index: 0, message: { role: "assistant", content: textParts.length > 0 ? textParts.join("\n") : null, ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}) }, finish_reason: finishReason }],
     usage: { ...(buyerCostMicro === undefined ? {} : { buyer_cost_micro: buyerCostMicro }), prompt_tokens: turn.inputTokens, completion_tokens: turn.outputTokens, total_tokens: turn.inputTokens + turn.outputTokens, prompt_tokens_details: { cached_tokens: turn.cachedTokens } },
-  })
+  }, 200, vendor === "gateway" ? { "x-request-id": id } : {})
 }
 
 effect function handleOpenAiLike(world: LlmWorld, vendor: "openai" | "xai" | "meta", request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {

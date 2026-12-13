@@ -492,7 +492,9 @@ person, project and current connection epoch. An invalid workflow or repository
 does not reserve the binding. Connecting, disconnecting or revoking rotates
 the epoch, so older OAuth callbacks and in-flight transfers cannot restore
 a discarded connection. GitHub must confirm that the person administers the
-repository and that the installation grants them access to it. The installation
+private repository and that the installation grants them access to it.
+Control checks visibility again on every token grant. A public repository
+cannot receive Slop source or authorize checks. The installation
 ID is discovered with the configured App credential; the person never supplies
 an installation token or installation ID. The connection view links to that
 App's verified installation page. OAuth returns to the same project's App tab. The App signs
@@ -589,8 +591,10 @@ SHA-256 digest, with creation time at or after the current attempt's start.
 An owner can download an artifact only after refreshing its run provenance;
 the server accepts only GitHub's signed HTTPS object-storage redirect without
 forwarding its installation token, verifies the complete archive's digest and
-size, and rechecks revocation before returning it. Artifact metadata and the authenticated GitHub run link are
-shown together. No external artifact is automatically published, executed,
+size, and rechecks revocation before returning it. Offline tests use a
+configured loopback GitHub twin and accept its expiring download URL only
+on the same local origin and download path. Artifact metadata and the
+authenticated GitHub run link are shown together. No external artifact is automatically published, executed,
 used for native signing, or treated as a Slop checked preview.
 
 ```quint

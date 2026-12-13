@@ -310,6 +310,7 @@ interface OAuthClient {
   readonly user: Account
   readonly installations: ReadonlyArray<number>
   readonly administrators: ReadonlyArray<number>
+  readonly setupInstallation: number | undefined
 }
 
 interface UserToken {
@@ -1718,6 +1719,7 @@ effect function handleControl(state: GithubState, request: HttpServerRequest.Htt
       id: input.client_id, secret: input.client_secret, redirectUri: input.redirect_uri,
       user: { id: ++state.counters.account, login: input.login, type: "User" },
       installations: ids(input.installations), administrators: ids(input.admin_installations),
+      setupInstallation: typeof input.setup_installation === "number" ? input.setup_installation : undefined,
     }
     state.oauthClients.set(client.id, client)
     return try reply({ ok: true }, 201)
@@ -1981,6 +1983,20 @@ effect function answerGithub(state: GithubState, request: HttpServerRequest.Http
   const method = request.method.toUpperCase()
   const now = try state.controls.now
 
+  if (parts[0] === "apps" && parts[2] === "installations" && parts[3] === "new" && parts.length === 4 && method === "GET") {
+    const app = [...state.apps.values()].find((item) => item.slug === parts[1])
+    if (!app) return try ghError(404, "Not Found")
+    const selected = [...state.oauthClients.values()].filter((client) =>
+      installedFor(state, client).some((item) => item.appId === app.id && item.id === client.setupInstallation))
+    const client = selected[0]
+    if (selected.length !== 1 || !client) return try ghError(403, "Select one installed account in the OAuth fixture.")
+    const redirect = new URL(client.redirectUri)
+    redirect.searchParams.set("installation_id", String(client.setupInstallation))
+    redirect.searchParams.set("setup_action", "install")
+    const opaque = query(request).get("state")
+    if (opaque !== null) redirect.searchParams.set("state", opaque)
+    return HttpServerResponse.empty({ status: 302, headers: { location: redirect.href, "cache-control": "no-store" } })
+  }
   if (parts[0] === "login") return try handleOAuth(state, request, parts, now)
   if (parts[0] === "user" && (parts.length === 1 || parts[1] === "installations")) return try handleUserInstallations(state, request, parts, base, now)
   if (parts[0] === "downloads" && parts.length === 2 && method === "GET") {

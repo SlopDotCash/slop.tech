@@ -587,7 +587,7 @@ function pendingContext(turns: ReadonlyArray<StoredTurn>) {
   return {
     attachments,
     expectedSha,
-    latest: meaningful.findLast((turn) => turn.role === "user")?.text,
+    latest: meaningful.findLast((turn) => turn.role === "user"),
     history: meaningful.slice(Math.min(start, Math.max(0, meaningful.length - 8))).map(({ role, text }) => ({ role, text })),
   }
 }
@@ -900,7 +900,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         reportOnly: checking && !repairing,
         latestText: repairing
           ? `The submitted change failed verification. ${buildState.error ?? ""} Explain the cause in plain language in the summary. Correct the files and resubmit. Do not weaken tests. If blocked, ask one specific question.`
-          : latest ?? "",
+          : latest?.text ?? "",
         requirements: buildState.requirements,
         listing: buildState.listing,
         ...pending,

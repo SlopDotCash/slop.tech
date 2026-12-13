@@ -316,6 +316,13 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const cards = ["Card 4242 4242 4242 4242 12/28", "card 4242 4242 4242 4242 123", "4242424242424242 1", "order 1 4242 4242 4242 4242", "card4242424242424242", "key sk-live-abcdefghijklmnop", "4242424242424242sk-abcdefghij"].join(", ")
     const long = ids.make("Call")
     const refused = ids.make("Call")
+    const pricePath = "/api/v1/gateway/prices"
+    const anonymous = try ask(handler, pricePath)
+    const prices = try ask(handler, pricePath, { as: `session:${owner}` })
+    try Effect.try(() => assert.deepStrictEqual([anonymous.status, prices.status, prices.body], [401, 200, { prices: [
+      { size: "Normal", inputNano: 2000, outputNano: 10000, discount: 90 },
+      { size: "High", inputNano: 2000, outputNano: 10000, discount: 75.06 },
+    ] }]))
     const gateway = "/api/v1/gateway/chat/completions"
     const show = (call: string) => cli(["calls", "show", call, "--reason", "explain a result", "--url", loopback.url, "--token", staff, "--json"])
 

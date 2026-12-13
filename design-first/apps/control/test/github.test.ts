@@ -174,6 +174,9 @@ it('App authorization is bound to the person, project, installation and immutabl
   userSelected = false
   await assert.rejects(authorize(), /installation/)
   userSelected = true
+  privateRepo = false
+  await assert.rejects(authorize(), /private GitHub repository/)
+  privateRepo = true
   const typo = new URL(await service.begin(project, "person-a", { ...target, workflow: "misspelled.yml" })).searchParams.get("state")!
   await assert.rejects(service.connect(typo, "person-a", "code"), /404/)
   assert.equal(await service.binding(project), undefined)
@@ -286,6 +289,7 @@ it('migration back to internal and signed installation revocation retain source 
   await assert.rejects(native.access(project.org, project.project, access.binding))
   protectedSigning = true
   privateRepo = false
+  await assert.rejects(service.actions(project, true), /private GitHub repository/)
   await assert.rejects(native.access(project.org, project.project, access.binding))
   privateRepo = true
   assert.deepEqual(minted.at(-1), { repository_ids: [91], permissions: { actions: "write", contents: "read" } })
@@ -294,7 +298,6 @@ it('migration back to internal and signed installation revocation retain source 
   const pending = new URL(await service.begin(project, "person-a", target)).searchParams.get("state")!
   await service.disconnect(project)
   await assert.rejects(service.connect(pending, "person-a", "code"), /expired/)
-
   await assert.rejects(native.access(project.org, project.project, access.binding))
   assert.equal((await service.binding(project))?.active, 0)
   await assert.rejects(service.actions(project, true), /Connect GitHub/)

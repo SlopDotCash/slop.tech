@@ -368,6 +368,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       return (at === undefined ? undefined : projectWatch(url.searchParams.get("sub") ?? "", [at], visitor, signal, () => false)) ?? json({ error: "forbidden" }, 403)
     }
     if (who === undefined) return json({ error: "unauthorized" }, 401)
+    if (path === "/api/v1/gateway/prices") return json({ prices: [{ size: "Normal", inputNano: 2000, outputNano: 10000, discount: 90 }, { size: "High", inputNano: 8000, outputNano: 40000, discount: 75 }] })
     if (path === "/auth/passkey/generate-register-options") return passkeyOptions(who)
     if (method === "POST") return staff.posted(path, body, who, headers) ?? passkeyChange(path, body, who) ?? revoke(path, body, who) ?? json({ error: "not found" }, 404)
     const supported = staff.lists(url, who, headers)

@@ -117,7 +117,7 @@ const Catalog = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
 const Market = Schema.Struct({ markets: Schema.Array(Schema.Unknown) })
 const Offer = Schema.Struct({ model: Schema.String, best_trusted_offer_discount_pct: Schema.Number.check(Schema.isBetween({ minimum: 50, maximum: 100 })) })
 
-export effect function generationQuote(base: string, key: string, model: string, body: Readonly<Record<string, unknown>>): { readonly reserved: number; readonly estimate: number; readonly minimumDiscount: number }!{ readonly retryable: boolean } {
+export effect function generationQuote(base: string, key: string, model: string, body: Readonly<Record<string, unknown>>): { readonly reserved: number; readonly estimate: number; readonly inputNano: number; readonly outputNano: number; readonly discount: number; readonly minimumDiscount: number }!{ readonly retryable: boolean } {
   provide FetchHttpClient.layer {
     const catalog = HttpClient.execute(HttpClientRequest.get(`${base}/v1/models`) |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${key}`)) catch effect () => { throw { retryable: false } }
     const raw = catalog.json catch () => undefined
@@ -128,6 +128,7 @@ export effect function generationQuote(base: string, key: string, model: string,
     const outputNano = Math.ceil(Number(entry.pricing.completion) * 1000000000)
     const output = body.max_completion_tokens ?? body.max_tokens
     if (!Number.isSafeInteger(inputNano) || inputNano < 0 || !Number.isSafeInteger(outputNano) || outputNano < 0 || typeof output !== "number" || !Number.isSafeInteger(output) || output <= 0 || output > 32000) throw { retryable: false }
+    if (body.n !== undefined && body.n !== 1) throw { retryable: false }
     const reserved = generationReserveUnits(new TextEncoder().encode(JSON.stringify(body)).length, output, inputNano, outputNano)
     if (!Number.isSafeInteger(reserved) || reserved <= 0) throw { retryable: false }
     const market = HttpClient.execute(HttpClientRequest.get(`${base}/api/markets`)) catch () => undefined
@@ -136,7 +137,7 @@ export effect function generationQuote(base: string, key: string, model: string,
     const offer = marketBody.markets.filter(Schema.is(Offer)).find((row) => row.model === model)
     if (!offer) throw { retryable: false }
     const discount = offer.best_trusted_offer_discount_pct
-    return { reserved, minimumDiscount: Math.min(80, Math.floor(discount)), estimate: reserved * (100 - discount) / 100 }
+    return { reserved, inputNano, outputNano, discount, minimumDiscount: Math.min(80, Math.floor(discount)), estimate: reserved * (100 - discount) / 100 }
   }
 }
 
@@ -256,7 +257,10 @@ export effect function ask(base: string, key: string, attempt: string, model: st
     if (wallet === undefined || !(try wallet.authorize({ ...charge, reserveUnits: quote.reserved })).granted) throw { retryable: false }
   }
   let last = tallyStart
-  const watch = (tally: Tally) => effect { last = tally; try seen(tally) }
+  const watch = (tally: Tally) => effect {
+    last = tally
+    if (tally.streamed || tally.text || tally.failed) try seen(tally)
+  }
   const perform = effect {
     const answered = try Effect.timeoutOption(streamed(base, key, attempt, gatewayBody(model, body, quote?.minimumDiscount ?? 50), watch), answerWithin)
     if (Option.isNone(answered)) throw { retryable: false }

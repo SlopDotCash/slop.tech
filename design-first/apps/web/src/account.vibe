@@ -297,3 +297,7 @@ export interface Passkey {
 const passkeyOf = (item: unknown): ReadonlyArray<Passkey> => (isRecord(item) && typeof item.id === "string" ? [{ id: item.id, added: timeOf(item.createdAt) }] : [])
 
 export const passkeysOf = () => listed("/auth/passkey/list-user-passkeys", { areas: ["passkeys"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(passkeyOf))
+
+const ModelPrices = Schema.Struct({ prices: Schema.Array(Schema.Struct({ size: Schema.Literals(["Normal", "High"]), inputNano: Schema.Number, outputNano: Schema.Number, discount: Schema.optionalKey(Schema.Number) })) })
+
+export const modelPrices = () => listed("/api/v1/gateway/prices", { areas: ["billing"] }) |> Stream.map(%, (payload) => Option.getOrUndefined(Schema.decodeUnknownOption(ModelPrices)(payload))?.prices ?? [])

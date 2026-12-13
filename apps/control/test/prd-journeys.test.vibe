@@ -3180,7 +3180,7 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
   },
 )
 
-effect function exerciseNativeGitHub(env: Effect.Success<ReturnType<typeof openFullStack>>, org: OrgId, project: ProjectId, owner: PersonId, sha: string) {
+effect function exerciseNativeGitHub(env: Effect.Success<ReturnType<typeof openFullStack>>, org: OrgId, project: ProjectId, owner: PersonId, sha: string, observations: { changedWorkflow?: string }) {
   const { git, providerInputs: inputs, at, membershipCeiling } = env.local
   if (!git?.exportDb || !inputs) return try Effect.die("GitHub native release database missing")
   const db = git.exportDb
@@ -3192,6 +3192,11 @@ effect function exerciseNativeGitHub(env: Effect.Success<ReturnType<typeof openF
   const runner = reopen()
   const publisherKey = "egFDgBpG8I6PPWlhTNt9wXpBQnVQIlR5uWUxZwc6S1E="
   const choose = (settings: object) => env.apiTool("projects_chooseRunner", "session:" + owner, { org, project, githubCI: true, ...settings })
+  observations.changedWorkflow = "slop-checks"
+  try expectStatus(try choose({}), 409, "Refuse a changed checks workflow")
+  observations.changedWorkflow = "slop-native"
+  try expectStatus(try choose({ environment: "ship", publisherKey }), 409, "Refuse a changed native workflow")
+  delete observations.changedWorkflow
   try expectStatus(try choose({ environment: "unprotected", publisherKey }), 409, "GitHub signing requires reviewers")
   try expectStatus(try choose({}), 200, "GitHub checks without native signing")
   try same(Result.isFailure(try Effect.result(Effect.tryPromise(() => runner.authorize(org, project)))), true)
@@ -3274,7 +3279,7 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try expectStatus(connected.response, 303, "j13 self-service GitHub takeover")
         try expectStatus(try env.stack.fetchControl(connected.callback, { headers: connected.headers }), 303, "duplicate OAuth callback")
         try same(observations.oauthExchanges, 2)
-        try exerciseNativeGitHub(env, org, project, owner, workspace.head)
+        try exerciseNativeGitHub(env, org, project, owner, workspace.head, observations)
         try expectStatus(try env.stack.fetchControl(connected.callback, { headers: { authorization: "Bearer session:" + ids.make("PersonId") } }), 409, "OAuth state belongs to the initiating person")
         const oldWrite = try env.stack.fetchControl("/git/" + org + "/" + project + ".git/info/refs?service=git-receive-pack", { headers: { authorization: "Bearer " + credential.token } })
         try expectStatus(oldWrite, 409, "takeover rejects a previously issued gateway credential")
@@ -3760,6 +3765,10 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     try same((try request(callback + "&code=once")).status, 409)
     try same(boundary.observations.oauthExchanges, 1)
     boundary.observations.githubAdmin = true
+    const canceled = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" }))
+    try same((try tool("projects_stopMirror")).status, 200)
+    try same((try request("/api/v1/github/callback?code=canceled&state=" + new URL(canceled.href).searchParams.get("state"))).status, 409)
+    try same(boundary.observations.oauthExchanges, 1)
     const pending = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" }))
     const staleCallback = "/api/v1/github/callback?code=stale&state=" + new URL(pending.href).searchParams.get("state")
     const again = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" }))

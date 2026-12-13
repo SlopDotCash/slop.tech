@@ -1,11 +1,12 @@
 // spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"
 import { Schema } from "effect";
-import nativeWorkflow from "@repo/native/slop-native.json" with { type: "json" };
+import nativeTemplate from "@repo/native/slop-native.json" with { type: "json" };
 import { GitHubNativeBinding, GitHubNativeBuild, GitHubNativeOperation, GitHubNativeReceipt } from "@repo/native";
 export { GitHubNativeBinding, GitHubNativeBuild, GitHubNativeOperation, GitHubNativeReceipt };
 import { sha256Hex } from "./crypto.ts";
 import { type NativeArtifact, NativeJob, NativeReceipt, RunnerError, nativeArtifact, type NativeStart, type NativeRelease, type NativeStream, type NativePreview } from "./native.ts";
 
+export const nativeWorkflow = nativeTemplate.join("\n");
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 const sha = NativeJob.fields.ref;
 const text = Schema.NonEmptyString;
@@ -17,6 +18,7 @@ export type GitHubNativeRecord = typeof GitHubNativeRecord.Type;
 export interface GitHubNativeLedger {
   read(id: string): Promise<GitHubNativeRecord | undefined>;
   create(record: GitHubNativeRecord): Promise<boolean>;
+  refused(operation: GitHubNativeOperation): Promise<void>;
   replace(before: GitHubNativeRecord, after: GitHubNativeRecord): Promise<boolean>;
   releases(jobId: string): Promise<readonly GitHubNativeRecord[]>;
 }
@@ -142,7 +144,7 @@ export function githubNativeClient(authority: NativeGitHubAuthority, archive: Na
     const template = await json(grant, "/contents/" + workflow.path + "?ref=" + op.workflowSha,
       Schema.Struct({ encoding: Schema.Literal("base64"), content: text }));
     const installed = new TextDecoder().decode(bytes(template.content));
-    if (installed.replaceAll("\r\n", "\n") !== nativeWorkflow.join("\n")) fail("Update the native workflow on main before dispatching");
+    if (installed.replaceAll("\r\n", "\n") !== nativeWorkflow) fail("Update the native workflow on main before dispatching");
     const environment = await json(grant, "/environments/" + encodeURIComponent(op.binding.environment), Schema.Struct({
       protection_rules: Schema.Array(Schema.Struct({ type: text })),
     }));
@@ -155,6 +157,9 @@ export function githubNativeClient(authority: NativeGitHubAuthority, archive: Na
     }
     const response = await call(grant, "/actions/workflows/" + op.binding.nativeWorkflowId + "/dispatches", "POST", {
       ref: "main", inputs: { operation: JSON.stringify(op), target: op.build.target },
+    }).catch(async (error: unknown) => {
+      if (error instanceof RunnerError && [400, 401, 403, 404, 422, 429].includes(error.status)) await authority.ledger.refused(op);
+      throw error;
     });
     const result = decode(Schema.Struct({ workflow_run_id: positive }), await response.json());
     return save(initial, { ...initial, runId: result.workflow_run_id });

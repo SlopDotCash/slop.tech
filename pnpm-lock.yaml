@@ -536,12 +536,18 @@ importers:
       '@repo/design-system':
         specifier: workspace:*
         version: link:../../packages/design-system
+      '@repo/native':
+        specifier: workspace:*
+        version: link:../../packages/native
       '@repo/ui':
         specifier: workspace:*
         version: link:../../packages/ui
       '@vc/billing':
         specifier: workspace:*
         version: link:../../packages/billing
+      '@vc/checks':
+        specifier: workspace:*
+        version: link:../../packages/checks
       '@vc/kit':
         specifier: workspace:*
         version: link:../../packages/kit

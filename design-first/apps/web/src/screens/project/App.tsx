@@ -252,7 +252,7 @@ function Track({ place, view, canEdit }: { readonly place: Place; readonly view:
         ) : (
           <>
             <strong>{app.published > 0 ? "Not published" : "Not published yet"}</strong>
-            <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.answers}. It uses no calls.`}</p>
+            <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.answers}. Publishing has no separate credit charge.`}</p>
             {canEdit ? (
               <div className="flex flex-wrap gap-2">
                 {canRepublish(app, "Owner") ? publishAgain : null}

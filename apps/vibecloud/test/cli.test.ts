@@ -581,7 +581,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     }
   });
 
-  it(`git-credential serves Control only on its own host and push uploads to a real bare git repository (spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
+  it(`git-credential serves Control only on its own origin and Git pushes, clones and fetches a real bare repository (spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "A member can clone the repository from the moment it is set up until the project is purged")`, async () => {
     const configDir = makeTempDir("git-cfg");
     const repoDir = makeTempDir("git-repo");
     const bareRoot = makeTempDir("git-bare");
@@ -589,7 +589,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     const project = ids.make("ProjectId");
     const bareRepo = path.join(bareRoot, org, `${project}.git`);
     fs.mkdirSync(bareRepo, { recursive: true });
-    await runGit(["init", "--bare", bareRepo], bareRoot);
+    await runGit(["init", "--bare", "-b", "main", bareRepo], bareRoot);
 
     const headSha = await initTempGitRepo(repoDir, "main");
     const sessionToken = "vc_session_tok";
@@ -608,7 +608,9 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
           res.writeHead(403).end();
           return;
         }
-        if (req.headers.authorization !== `Bearer ${sessionToken}`) {
+        const read = parsed.searchParams.get("service") === "git-upload-pack" || parsed.pathname.endsWith("/git-upload-pack");
+        const basic = "Basic " + Buffer.from("slop:" + sessionToken).toString("base64");
+        if (req.headers.authorization !== (read ? basic : `Bearer ${sessionToken}`)) {
           res.writeHead(401, { "www-authenticate": "Basic realm=\"slop.tech\"" }).end();
           return;
         }
@@ -666,6 +668,10 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(ghCred.code).toBe(0);
       expect(ghCred.stdout).toBe("");
 
+      const wrongTransport = await execCli(["git-credential", "get"], {
+        cwd: repoDir, configDir, stdin: `protocol=https\nhost=${server.host}\npath=git/${org}/${project}.git\n\n`,
+      });
+      expect(wrongTransport.stdout).toBe("");
       const previous = `${server.url}/git/${org}/${ids.make("ProjectId")}.git`;
       await runGit(["remote", "add", "slop", previous], repoDir);
       const push = ["push", "--org", org, "--project", project, "--name", "Recipe Box", "--dir", repoDir, "--json"];
@@ -740,6 +746,21 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       const remoteUrl = (await runGit(["remote", "get-url", "slop"], repoDir)).stdout.trim();
       expect(remoteUrl).toBe(`${server.url}/git/${org}/${project}.git`);
       expect(remoteUrl).not.toContain(sessionToken);
+
+      const checkout = makeTempDir("git-member");
+      const helper = { SLOP_CONFIG_DIR: configDir, SLOP_NODE: process.execPath, SLOP_ENTRY: path.resolve(import.meta.dirname, "../src/main.ts") };
+      const cloned = await runGit(["clone", remoteUrl, "--config", "credential.helper=", "--config", 'credential.helper=!"$SLOP_NODE" "$SLOP_ENTRY" git-credential'], checkout, helper);
+      expect(cloned.code, cloned.stderr).toBe(0);
+      const copy = path.join(checkout, project);
+      expect((await runGit(["rev-parse", "HEAD"], copy)).stdout.trim()).toBe(headSha);
+      expect((await runGit(["rev-parse", "origin/review"], copy)).stdout.trim()).toBe(headSha);
+      expect(fs.readFileSync(path.join(copy, ".git", "config"), "utf8")).not.toContain(sessionToken);
+      allowGit = false;
+      const removed = await runGit(["fetch", "origin"], copy, helper);
+      expect(removed.code).not.toBe(0);
+      expect(removed.stderr).not.toContain(sessionToken);
+      allowGit = true;
+      expect((await runGit(["fetch", "origin"], copy, helper)).code).toBe(0);
 
       await runGit(["checkout", "--detach", headSha], repoDir);
       creation = created;

@@ -30,9 +30,9 @@ the person's published apps are paused and which apps were, the
 subscriptions that have ended, the Stripe events it has taken, whether
 the person deleted their account, the one-off orders it was asked to
 pay for domains, and the last domain renewal it was asked to remind the
-person of. Each holding of calls
+person of. Each entitlement reservation
 names who holds it and the month it was made in. The person sends to their
-own account; a chat send and a build hold and settle calls on the account
+own account; provider operations reserve and settle credits on the account
 of the person who pressed the button; Hosting asks for a domain's
 payments, refunds and reminders on its buyer's account; Stripe's events
 arrive as Stripe's; and the passing of time is the platform's.
@@ -286,7 +286,7 @@ pure def stepEachStripeEventIsKept(before: Account, via: str, after: Account): b
   before.taken.subseteq(after.taken) and (isStripes(via) or after.taken.subseteq(before.taken))
 ```
 
-### Only Stripe's events change the plan, and only a new month starts the calls again
+### Only Stripe's events change the paid plan; confirmed payments grant credits and purchased balances carry forward
 
 ```quint
 pure def stepOnlyStripeChangesThePlan(before: Account, via: str, after: Account): bool =
@@ -320,7 +320,7 @@ Deleting a person's account
 ([Identity](../identity/index.md#story-delete-my-account)) closes their
 account here: the platform tells Stripe to cancel the subscription now and
 to expire a Checkout still open, and Stripe's event that it ended lapses the
-plan as any ending does. A closed account holds no new calls, opens no
+plan as any ending does. A closed account authorizes no new spending, opens no
 Checkout and begins no Free month; a subscription Stripe starts for it anyway
 is cancelled at once.
 
@@ -348,15 +348,11 @@ pure val eval_witness_sometimesClosedOnAPaidPlan = (
 
 ### A send or a build checks access before its individual paid operations reserve credits
 
-The chat holds what a send uses at its size, and a build what Create app or
-Update app uses. A send at a size Free does not allow, a build on Free, or
-work that would use more than the month has left is refused and holds
-nothing, as is anything asked of a closed account; the one who asked is
-told either way.
+Access requires a permitted tier, a positive available balance and no pending receipt. Each individual provider request then reserves its current conservative quote before execution. A closed account, a tier Free does not allow, or a build on Free is refused before work starts. There is no fixed one-credit or three-credit generation charge or admission threshold.
 
 ```quint
 pure def grants(a: Account, work: Work, modelSize: Size): bool =
-  not(a.closed) and not(a.usages.some(u => u.pending)) and allowed(a.plan, work, modelSize) and weightOf(modelSize) <= left(a)
+  not(a.closed) and not(a.usages.some(u => u.pending)) and allowed(a.plan, work, modelSize) and left(a) > 0
 
 pure def canReserve(a: Account, hold: str, work: Work, modelSize: Size, by: Party): bool =
   (by == Chat or by == Builds) and hold != "" and not(holding(a, hold))
@@ -405,8 +401,7 @@ pure def stepOnlyFinishedWorkUsesCalls(before: Account, via: str, after: Account
 
 ### A build's end is told by email to the person who started it, at the address Stripe holds for them
 
-A build that reaches its preview or fails is told to the person whose calls
-it held. Only someone who has paid builds, so Stripe holds their address;
+A build that reaches its preview or fails is told to the person who authorized its spending. Only someone who has paid builds, so Stripe holds their address;
 an account with no Stripe customer, or a closed one, is told nothing.
 Telling changes nothing in the account.
 
@@ -417,12 +412,12 @@ pure def tell(a: Account, ready: bool, by: Party): Account = a
 
 ### At zero credits sending stops, and nothing made is hidden
 
-Running out of calls changes nothing a person made, shared or published:
+Running out of credits changes nothing a person made, shared or published:
 only a lapsed plan's grace ending pauses published apps.
 
 ```quint
 pure def lawNothingIsSentAtZero(a: Account, modelSize: Size): bool =
-  left(a) < weightOf(modelSize) implies not(grants(a, Send, modelSize))
+  left(a) <= 0 implies not(grants(a, Send, modelSize))
 
 pure def stepOnlyALapsedGracePausesApps(before: Account, via: str, after: Account): bool =
   (after.appsPaused and not(before.appsPaused)) implies via == "graceEnded"
@@ -519,7 +514,7 @@ pure val eval_witness_sometimesResumedOnANewPlan = (
 The existing billing account remains the single wallet for its personal
 organization. A caller cannot select another wallet or forge an operation:
 the runtime binds the source cell and operation id to a platform principal.
-The source includes the project and, for native work, the immutable build SHA.
+The source includes the project and, for native work, the immutable build SHA. Background jobs without an acting person use the owner of the project's personal organization; the source organization is taken from the runtime cell, never a client request. Interactive sends retain this product's existing payer: the person who pressed the button.
 Run tokens do not carry billing authority. A replay cannot change its owner,
 kind or source. Operations keep their ledger entry after settlement.
 Entitlement holds for chat and builds have no fixed fee; each provider
@@ -626,8 +621,7 @@ who registers it; a renewal is charged to that card under the same name. Only so
 that they have paid Stripe before, and a closed account pays for nothing:
 an order that cannot be paid ends at once and Domains is told. So does an
 order Stripe could not be asked to pay, such as a renewal after the buyer
-removed their card. An order never changes the plan, its month or its
-calls.
+removed their card. A domain order never changes the plan, its month or its credits. A confirmed credit top-up grants its purchased balance separately.
 
 ```quint
 pure def ordered(a: Account, order: str): bool = a.orders.some(o => o.id == order)

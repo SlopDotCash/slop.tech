@@ -631,7 +631,7 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
       try same(try read, [2, 1, 0])
       try expectStatus(try native(draft), 403, "superseded preview")
       const older = try details({ ...selected(retried), action: "refresh" })
-      try same(older.receipts?.map((item) => item.status), ["released", "rejected"])
+      try same(older.receipts?.map((item) => item.status), ["submitted", "released", "rejected"])
       try expectStatus(try env.apiTool("hosting_publish", `session:${owner}`, { org, project }), 200, "j2 second publish")
       try same(try read, [2, 2, 1])
       try expectStatus(try env.apiTool("hosting_goBack", `session:${owner}`, { org, project }), 200, "j2 go back")
@@ -1864,10 +1864,7 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"; sp
         const keptByName = [afterRename.screens.map((screen) => screen.html), afterRename.doc.stories[0]?.title]
         const spentVersions = (try read<DocumentView>("design_readDocument", at)).versions
         const now = try read<Download>("design_download", at)
-        const remainder = try calls
-        const history = (try read<AccountView>("billing_readAccount", { person: owner })).account
-        try Effect.try(() => assert.strictEqual(remainder, 8.2, JSON.stringify([history.used, history.held, history.usages.map((usage) => [usage.buyerMicro, usage.reserved, usage.pending, usage.final])])))
-
+        try same(try calls, 8.2)
         const expensive = try chatted(env, as, at, { text: "Think through the remaining questions" }, [{ kind: "text", text: "Which details should I use?", usage: { buyerCostMicro: 3280000 } }])
         try same(expensive.phase, "AskedBack")
         const eleventh = try chatted(env, as, at, { text: "One more" }, [changeReply("One more.", keptChange(now, (html) => html))])

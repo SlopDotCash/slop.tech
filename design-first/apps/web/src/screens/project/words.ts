@@ -1,7 +1,7 @@
 // spec/web/index.md, "Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Undo, redo and restore"
 import type { Comment } from "../../../gen/design.effect.vibe"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { creditUnits, weightOf } from "../../../gen/billing__prices.ts"
+import { creditUnits } from "../../../gen/billing__prices.ts"
 import type { Turn, Why } from "../../../gen/chat.ts"
 import type { Size } from "../../../gen/models__sizes.ts"
 import { creditsLeft, type DomainSaid, type Offer, unreached } from "../../../gen/web.effect.vibe"
@@ -99,7 +99,7 @@ export const usesSaid = (units: number): string => `Est. ${(units / creditUnits)
 
 export const leftSaid = (cents: number): string => `${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} credits left`
 
-export function offerSaid(offer: Offer, account: Account, size: Size): string | undefined {
+export function offerSaid(offer: Offer, account: Account, _size: Size): string | undefined {
   switch (offer) {
     case "SendIt":
       return undefined
@@ -109,7 +109,7 @@ export function offerSaid(offer: Offer, account: Account, size: Size): string | 
       return "Your account is closed, so nothing can be sent"
     case "TooFewAtThisSize":
     case "NoCallsLeft":
-      return `Needs ${usesSaid(weightOf(size))}. ${capital(leftSaid(creditsLeft(account)))}.`
+      return `${capital(leftSaid(creditsLeft(account)))}. Each request needs enough credit for its current provider quote.`
   }
 }
 

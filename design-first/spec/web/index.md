@@ -750,11 +750,9 @@ pure val leadsValues = Set(List(), List({ from: 1, to: 6 }), List({ from: 6, to:
 > compare the four plans, pay for one on Stripe's page and come back to my
 > new credits, so that I always know what I can still do and what more costs.
 
-The top bar of every signed-in page says "N credits left", a whole number, and
+The top bar of every signed-in page says "N credits left", to two decimal places, and
 leads to Plan and billing. Pricing shows the four plans by their price, the
-credits each gives a month, what one message at each size uses and what Create
-app and Update app use. Plan and billing shows the plan, the credits left of the
-plan's number and the day they return, and a waiting change: a plan that ends
+credits each paid invoice grants, the actual-cost markup and Create app and Update app estimates. The composer shows current provider rate estimates for each tier. Plan and billing shows the plan, available credits, usage and pending reservations, the next renewal and a waiting change: a plan that ends
 or moves at the end of the paid month, or a payment that failed, with Keep
 my plan beside a plan that ends or moves. Change plan opens Pricing. Card and
 receipts and Keep my plan open Stripe's portal. Cancel plan takes two clicks
@@ -768,7 +766,7 @@ told it did not open. If the account cannot be read, Pricing and Plan and
 billing say so and offer to try again. The account's rules are in
 [Billing](../billing/).
 
-### The credits left are shown as a whole number, never below zero and never above what the plan gives
+### Available credits are shown to two decimal places, never below zero or above total grants
 
 ```quint
 import billing as B from "../billing"
@@ -1009,9 +1007,7 @@ pure def lawTheSizeSentIsOneThePlanAllows(plan: Pr::Plan, chosen: Sz::Size): boo
 
 ### Send is offered only when billing would hold what it uses, and otherwise the composer says why
 
-The calls in use by a running send or build count as used until it ends.
-When no size the plan allows can be sent, the one prompt says the calls are
-used up; when a smaller size still can, it says so.
+Reserved credits are unavailable until settlement. Pending receipts block new paid operations. The picker shows current trusted-market estimates in credits per million input and output tokens, or explicitly labels the catalog ceiling when the market is unavailable. No fixed per-send price is shown. The server re-quotes each attempt and refuses a quote exceeding the available balance.
 
 ```quint
 type Offer = SendIt | CallsInUse | TooFewAtThisSize | NoCallsLeft | AccountClosed
@@ -1019,7 +1015,7 @@ type Offer = SendIt | CallsInUse | TooFewAtThisSize | NoCallsLeft | AccountClose
 pure def offerOf(account: B::Account, chosenSize: Sz::Size): Offer =
   if (account.closed) AccountClosed
   else if (B::grants(account, Pr::Send, chosenSize)) SendIt
-  else if (Pr::sizeAllowed(account.plan, chosenSize) and Pr::allowanceOf(account.plan) - account.used >= Pr::weightOf(chosenSize)) CallsInUse
+  else if (Pr::sizeAllowed(account.plan, chosenSize) and (account.granted - account.used > 0 or account.usages.some(u => u.pending))) CallsInUse
   else if (Sz::sizes.some(z => B::grants(account, Pr::Send, z))) TooFewAtThisSize
   else NoCallsLeft
 
@@ -1027,7 +1023,7 @@ pure def lawSendOnlyWhenBillingHoldsIt(account: B::Account, chosenSize: Sz::Size
   offerOf(account, chosenSize) == SendIt implies B::grants(account, Pr::Send, chosenSize)
 
 pure def lawNoSendAtZero(account: B::Account, chosenSize: Sz::Size): bool =
-  B::left(account) < Pr::weightOf(chosenSize) implies offerOf(account, chosenSize) != SendIt
+  B::left(account) <= 0 implies offerOf(account, chosenSize) != SendIt
 
 pure def lawASmallerSizeIsOfferedOnlyWhenOneWorks(account: B::Account, chosenSize: Sz::Size): bool =
   offerOf(account, chosenSize) == TooFewAtThisSize implies Sz::sizes.some(z => B::grants(account, Pr::Send, z))
@@ -2006,7 +2002,7 @@ pure def lawCreateAppIsNamedOnlyBeforeTheFirstBuild(bs: Bu::Builds, storyId: int
 ## Story: Look after slop.tech as staff
 
 > As slop.tech staff, I want one console, apart from the product people use,
-> where I find a person or a project, see their plan, calls used and builds,
+> where I find a person or a project, see their plan, credits used and builds,
 > open the records of one send or build for a reason they will see, watch
 > revenue against cost, follow the builds that failed, act on what was
 > reported, pause an account and keep the reserved names, so that I help
@@ -2030,7 +2026,7 @@ answered: the control plane refuses it to an opening of an account or a
 project. Which builds ended how, and what was reported, are slop.tech's
 own lists, which staff read across every project without an opening, as
 Failed builds does; a build's calls are not. A person shows their name and email, whether their account is
-paused and why, their plan, calls used this month, revenue against cost,
+paused and why, their plan, credits used, revenue against cost,
 their projects and each build with its project and outcome, with Suspend
 account, which asks why, tells the person, and says what it does: nothing
 new starts for them, no send, build or publishing, while their published
@@ -2038,7 +2034,7 @@ apps stay up until staff take one down from its project; or Reinstate. A
 project shows its name, its owner, its preview and published addresses and
 its domain, as its owner sees it and, when it needs attention, what to do,
 each build with its outcome and a way to its record, each send with who
-sent it, its size, its outcome and the calls it used, and a way to its
+sent it, its size, its outcome and the credits it used, and a way to its
 record, what of it is shared, and what was reported about it, with Take
 down, which asks first, and Put back. A record lists the build's outcome
 and, when it failed, why, and the calls of the send or build with their
@@ -2048,7 +2044,7 @@ person's month by name and email; what hosting costs is not recorded yet,
 and Cost says so. Failed builds lists each build that ended in "Something
 went wrong", newest first, with its trace, its project and whose build it
 was. Staff never send a message,
-publish or spend calls as a customer: the console offers none of that. Who reads a record is in
+publish or spend credits as a customer: the console offers none of that. Who reads a record is in
 [Models](../models/index.md#story-read-a-calls-record), suspending in
 [Identity](../identity/index.md#story-suspend-an-account), cost in
 [Billing](../billing/index.md#story-watch-each-persons-margin), takedowns in

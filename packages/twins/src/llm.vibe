@@ -1095,7 +1095,7 @@ export const llm: Twin = {
         if (parts[0] === "api" && parts[1] === "markets" && request.method === "GET") {
           const model = parts[2] ?? ""
           const offer = surplusMarkets.get(model)
-          return try reply({ model, offers: offer ? [{ ...offer, rank: 1, available: true, healthy: true }] : [] })
+          return try reply({ model, offers: offer ? [{ ...offer, rank: 1, available: true, healthy: true, trusted: true }] : [] })
         }
         const vendor = parts[0] ?? ""
         const rest = parts.slice(1)

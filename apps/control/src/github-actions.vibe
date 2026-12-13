@@ -42,6 +42,13 @@ schema Commit { sha: commitSha }
 schema Ref { object: Commit }
 schema Dispatch { workflow_run_id: positive }
 schema WorkflowFile { type: "file"; encoding: "base64"; content: string }
+
+export function matchesWorkflow(value: unknown, expected: string) {
+  if (!Schema.is(WorkflowFile)(value)) return false
+  const bytes = fromBase64Url(value.content.replace(/\s/g, ""))
+  return !!bytes && new TextDecoder().decode(bytes) === expected
+}
+
 schema RunSummary { id: positive; workflow_id: positive; display_title: string }
 schema Recent { workflow_runs: RunSummary[] }
 const Run = Schema.Struct({
@@ -134,8 +141,7 @@ export function githubActions(dispatch: DispatchConfig, storage: unknown, author
       if (selected.object.sha !== source.sha) throw invalid
       const mainSha = branch === "main" ? source.sha : (try api.json("/git/ref/heads/main", Ref)).object.sha
       const workflow = try api.json("/contents/.github/workflows/slop-checks.yml?ref=" + mainSha, WorkflowFile)
-      const definition = fromBase64Url(workflow.content.replace(/\s/g, ""))
-      if (!definition || new TextDecoder().decode(definition) !== checksWorkflow) throw invalid
+      if (!matchesWorkflow(workflow, checksWorkflow)) throw invalid
       const endpoint = "/actions/workflows/" + binding.workflowId
       const recent = try api.json(endpoint + "/runs?event=workflow_dispatch&branch=main&per_page=100&head_sha=" + mainSha, Recent)
       const existing = recent.workflow_runs.filter((item) => item.workflow_id === binding.workflowId && item.display_title === "Slop checks " + request)

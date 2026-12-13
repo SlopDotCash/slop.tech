@@ -2,6 +2,7 @@
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { IncomingMessage, ServerResponse, type Server } from "node:http";
 import { Socket } from "node:net";
+import { Readable } from "node:stream";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -112,7 +113,7 @@ it('ends a real preview at its absolute budget even while the device is active (
   const input = { budget: { ...nativeBudget("preview", "operation"), maxSeconds: 3 }, target, platform: "desktop", clientReference: "checked", jobId: "job", artifactName: name, sha256, idleTimeoutSeconds: 600 };
   try {
     const imported = { ...input, jobId: "gha-" + "d".repeat(64) };
-    const upload = (payload: string) => ({ bytes: (async function* () { yield Buffer.from(payload); })(), size: Buffer.byteLength(payload) });
+    const upload = (payload: string) => ({ bytes: Readable.from([Buffer.from(payload)]), size: Buffer.byteLength(payload) });
     await expect(sessions.open("bad", imported, () => Option.some(job), upload("altered"))).rejects.toThrow();
     const external = await sessions.open("external", imported, () => Option.some(job), upload("checked package"));
     expect(external.status).toBe("running");

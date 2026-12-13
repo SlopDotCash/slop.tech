@@ -95,7 +95,7 @@
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
-      "contractHash": "293f69c486d70009d242c9fd664e23f9183d80496b66da769ca81601726a7524",
+      "contractHash": "8e1265383729cd3afd693aa5973f4b3fe1791f783a0b3ba05ec63403c18ce78b",
       "notes": "Deterministic LLM emulator covering Anthropic Messages, OpenAI Responses/Chat, Gemini generateContent, the model gateway's OpenAI-compatible chat completions (an Idempotency-Key replays its first answer per key) and model list at its root (/v1), SSE streaming, token usage, and strict QA mode (mounted at /llm)."
     },
     {
@@ -135,7 +135,7 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "538232f9598b93513e0cd7919388cb3d745a57a840559e2ee8b39d61901733b7",
+      "contractHash": "12dfb46d411e879068795f1f1dc652ae1519d62d8e233ac723063569db645d5c",
       "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire (at the expires_at asked, 30 minutes to 24 hours out), PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
@@ -179,7 +179,7 @@
         "packages/twins/src/runners.vibe"
       ],
       "status": "unverified",
-      "contractHash": "75233226801d2051050e5a94cfeaea890716ec5cf53017c3d10bfd02ca101c1c",
+      "contractHash": "07d04f8771bff36fd0b7a1879c8d39a512f12617947d10301787768472c29e2d",
       "notes": "Native packaging jobs, device sessions, release receipts and retained artifacts at /runners."
     },
     {

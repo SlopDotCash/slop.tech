@@ -357,7 +357,9 @@ Git over HTTPS proves who the person is with their VibeCloud sign-in, through
 the `slop` CLI's git credential helper, which signs in by a device code
 as an agent's computer does
 ([Handoff](../handoff/index.md#sign-in-from-a-terminal-shows-a-device-code-and-only-the-person-confirms-it)).
-No password or token is shown or typed. The credential works only while its
+No password or token is shown or typed. Git credentials are scoped to the
+configured host and protocol. Outside a configured loopback development
+origin, pushes and credential requests require HTTPS. The credential works only while its
 person is a member whose role may clone, and ends when they are removed,
 leave, lose that role or delete their account. A push from the CLI goes
 through the same credential, and only a builder's is taken.
@@ -378,10 +380,14 @@ pure def alwaysCloneWindow(p: Project): bool =
 ### A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there
 
 The default is Slop's private Git, checks, artifact hosting and releases.
-After connection, an Owner or Admin can select GitHub Actions in Code settings
-for subsequent revisions. The server verifies the installation, private
-repository, active workflow on main, and current connection before recording
-the runner selection against that connection. Native builds additionally
+After connection, an Owner or Admin can download the same checks and
+native workflow files offered by the CLI from Code settings, commit the
+selected files to .github/workflows on main and choose GitHub Actions for
+subsequent revisions. The server verifies the installation, private
+repository, active workflow, and current connection before recording
+the runner selection against that connection. At selection and dispatch,
+each selected workflow at the current main SHA must match the file
+supplied by Slop. Native builds additionally
 require a protected GitHub environment and a publisher verification key.
 Missing native setup blocks those builds. Revocation, changed bindings and
 unavailable workflows stop external runs without silently starting paid work.
@@ -424,8 +430,9 @@ immutable repository ID, installation, connection epoch and builder proof in D1.
 A repository cannot be active in two projects. Duplicate successful callbacks
 return to settings without exchanging the code or copying refs twice. A failed
 or concurrent callback cannot replay the OAuth code; retry an authorized copy
-from Code settings. Canceling a pending connection clears its setup reservation
-and rotates the gateway epoch, without deleting either repository. API and emulator origins come only from trusted provider
+from Code settings. Canceling a pending connection invalidates unfinished OAuth callbacks,
+clears its setup reservation and rotates any reserved gateway epoch,
+without deleting either repository. API and emulator origins come only from trusted provider
 configuration. Repository renames, deletion and recreation cannot substitute a
 repository under an existing binding.
 

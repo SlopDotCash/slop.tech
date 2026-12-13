@@ -3,6 +3,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
+import nativeWorkflow from "@repo/native/slop-native.json" with { type: "json" }
+import checksWorkflow from "@vc/checks/slop-checks.json" with { type: "json" }
 import { BuyDomainInput, initial as initialWallet, PlanQuoteSchema, QuoteDomainInput, StopRenewalInput } from "@vc/billing"
 import { ids, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime, Schema } from "effect"
@@ -2761,7 +2763,6 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   }
   await page.shows("Fieldnotes")
   assert.include(page.text(), "harbor-export.tar.gz")
-
   page.srv.publish("org:tidewater/identity/", { phase: "Deleted", suspended: false, daysDeleted: 1 })
   page.srv.publish("org:tidewater/identity/mara", { name: "Tidewater Studio", role: "Owner", phase: "Deleted", suspended: false, daysDeleted: 1 })
   act(() => navigate("/#closed"))
@@ -2838,6 +2839,28 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   const project = owner.srv.domainProject
   const settings = `/${org}/${project}/settings`
   await owner.shows("Domain project")
+  act(() => navigate(`${settings}/code`))
+  await owner.shows("Connect GitHub App")
+  const mirror = (githubCI: boolean) => owner.srv.publish(`project:${org}/${project}/projects/${project}`, {
+    phase: "Active", name: "Domain project", provisioned: 4, mirrored: true,
+  }, [{ kind: "project_meta", githubRepo: "tidewater/harbor", githubCI }])
+  act(() => mirror(false))
+  await owner.shows("Use GitHub Actions")
+  for (const [name, lines] of [["slop-checks.yml", checksWorkflow], ["slop-native.yml", nativeWorkflow]] as const) {
+    const link = document.querySelector<HTMLAnchorElement>(`a[download="${name}"]`) ?? assert.fail("Missing workflow download")
+    const downloaded = await fetch(link.href)
+    assert.strictEqual(await downloaded.text(), lines.join("\n"))
+  }
+  const selections = () => owner.srv.toolCalls.filter(call => call.tool === "projects_chooseRunner").map(call => call.input)
+  await clickButton("Verify and use GitHub Actions")
+  const scope = { org, project }
+  await vi.waitFor(() => assert.deepStrictEqual(selections(), [{ ...scope, githubCI: true }]))
+  act(() => mirror(true))
+  await clickButton("Use Slop runners and spend credits")
+  await vi.waitFor(() => assert.deepStrictEqual(selections(), [{ ...scope, githubCI: true }, { ...scope, githubCI: false }]))
+  await clickButton("Move back to Slop")
+  await vi.waitFor(() => assert.deepStrictEqual(owner.srv.toolCalls.find(call => call.tool === "projects_stopMirror")?.input, scope))
+
   act(() => navigate(`${settings}/general`))
   await owner.shows("Project name")
   const name = document.querySelector<HTMLInputElement>("#settings-project-name") ?? assert.fail("missing project name")

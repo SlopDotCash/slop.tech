@@ -77,6 +77,10 @@ function repository(value: unknown): Repository {
   const permissions = r.permissions === undefined ? undefined : record(r.permissions)
   return { id: integer(r.id), full_name: string(r.full_name), permissions: permissions === undefined ? undefined : { admin: permissions.admin === true } }
 }
+function privateRepository(value: unknown): Repository {
+  if (record(value).private !== true) throw new SourceRefused("Choose a private GitHub repository for your project.", 403)
+  return repository(value)
+}
 export function sourceTarget(value: unknown): { repo: string; branch: string; workflow: string } {
   const r = record(value)
   const repo = string(r.repo)
@@ -241,7 +245,7 @@ export class GitHubSource {
     }))
     const result: Token = { token: string(raw.token), expires_at: string(raw.expires_at) }
     if (Date.parse(result.expires_at) <= Date.now() || !Number.isFinite(Date.parse(result.expires_at))) throw new SourceRefused("Installation token expired.", 403)
-    const repo = repository(await this.request(result.token, "/repos/" + binding.repo))
+    const repo = privateRepository(await this.request(result.token, "/repos/" + binding.repo))
     if (repo.id !== binding.repository || !sameRepo(repo.full_name, binding.repo)) throw new SourceRefused("Repository identity changed.", 403)
     return result
   }
@@ -255,7 +259,7 @@ export class GitHubSource {
     })
     if (!response.ok) throw new SourceRefused("GitHub could not verify this connection.", 403)
     const userToken = string(record(await response.json()).access_token)
-    const repo = repository(await this.request(userToken, "/repos/" + grant.repo))
+    const repo = privateRepository(await this.request(userToken, "/repos/" + grant.repo))
     if (!repo.permissions?.admin || !sameRepo(repo.full_name, grant.repo)) throw new SourceRefused("Connect a repository you administer.", 403)
     const installation = integer(record(await this.request(await this.assertion(), `/repos/${grant.repo}/installation`)).id)
     let selected = false

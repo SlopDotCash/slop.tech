@@ -109,7 +109,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
     ...(grantees.kind === "value" ? grantees.value.map((g) => ({ key: g.grantee, name: g.name || g.address })) : []),
   ]
   const unloaded = chat.kind === "failed" ? <LoadFailed why={chat.error} retry={chat.retry} subject="The conversation" />
-    : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your calls left" />
+    : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your credit balance" />
     : null
   const waiting = state?.waiting ?? false
   const undoTo = shown?.view.undo

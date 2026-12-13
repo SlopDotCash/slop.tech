@@ -108,6 +108,8 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       balanceCents: 4200,
       month: "December",
       includedCents: 1000,
+      trialCreditCents: 125,
+      refunds: { kind: "walletRefunds", refundableCents: 2800 },
       lines: [
         { line: "Machines", providerCents: 900, markupCents: 180 },
         { line: "Hosting", providerCents: 12850, markupCents: 2570 },
@@ -116,7 +118,8 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         { id: "harbor", name: "Harbor Booking", spentCents: 1200, capCents: 5000 },
       ],
       invoices: [
-        { month: "November", totalCents: 3800, providerCents: 3100, status: "Paid" },
+        { kind: "planInvoice", id: "in_november", periodStart: Date.UTC(2026, 10, 1), periodEnd: Date.UTC(2026, 11, 1),
+          totalCents: 3800, refundedCents: 0, creditHundredths: 5700, status: "paid" },
       ],
     },
     "org:tidewater/identity/": status,
@@ -768,7 +771,7 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await archived.close()
 
   const billing = mountApp(route + "?panel=preview", { ...options, role: "Billing" })
-  await vi.waitFor(() => assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "$42.00"))
+  await vi.waitFor(() => assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "42.00 credits"))
   assert.isNull(document.querySelector('button[aria-label="Thread options"]'))
   assert.notInclude(billing.text(), "Deposit refund flow")
   assert.isFalse(billing.server.watchCounts.has(`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`))
@@ -851,7 +854,7 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   await page.shows("Woke harbor-1")
   const awake = [...document.querySelectorAll('table[aria-label="Awake machines"] tbody tr')]
   const workspace = awake.find((row) => row.textContent?.includes("harbor-1"))
-  assert.include(workspace?.textContent ?? "", "$0.05")
+  assert.include(workspace?.textContent ?? "", "0.05 credits")
 
   await act(() => Promise.resolve(clickByText("Code")))
   await page.shows("git clone https://slop.example/tidewater/harbor.git")
@@ -928,12 +931,12 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
 
 it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice, and blocks Developer role (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/keys/index.md, "Story: Redeem a key")`, async () => {
   const page = mountApp("/tidewater/billing")
-  await page.shows("$165.00")
+  await page.shows("165.00 credits")
   await page.shows("80% alert")
   await page.shows("Top up")
   await page.shows("Machines")
   await page.shows("November")
-  await page.shows("$12.00 / $50.00")
+  await page.shows("12.00 credits / 50.00 credits")
   assert.isFalse(page.server.watchCounts.has("org:tidewater/billing/detail"))
   assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Edit", "Email"].includes(button.textContent?.trim() ?? "")))
 
@@ -942,10 +945,29 @@ it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice,
   assert.notInclude(page.text(), "Free hosting")
   assert.notInclude(page.text(), "$90.00")
   assert.notInclude(page.text(), "Remove key")
-  assert.include(page.text(), "Included usage remaining$10.00")
+  assert.include(page.text(), "Included credits remaining10.00 credits")
   assert.isFalse(page.server.toolCalls.some(({ tool }) => tool.startsWith("keys_")))
 
-  clickByText("Cap $200.00")
+  assert.strictEqual(document.querySelector('[aria-label="Total credits remaining"]')?.textContent, "53.25 credits")
+  assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "42.00 credits")
+  clickByText("Top up")
+  const topUp = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up input"))
+  setInputValue(topUp, "25")
+  await page.shows("37.50 credits added after Stripe confirms payment")
+  setInputValue(topUp, "12.34")
+  await page.shows("18.51 credits added after Stripe confirms payment")
+  setInputValue(topUp, "9.99")
+  assert.isTrue(topUp.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
+  assert.isFalse(page.server.toolCalls.some(({ tool }) => tool === "billing_topUp"))
+  assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "42.00 credits")
+  clickByText("Cancel")
+  clickByText("Request refund")
+  await page.shows("Stripe will return $28.00")
+  assert.notInclude(document.querySelector('[role="dialog"]')?.textContent ?? "", "$42.00")
+  clickByText("Cancel")
+
+
+  clickByText("Cap 200.00 credits")
   const cap = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no cap input"))
   setInputValue(cap, "99.999")
   clickByText("Save cap")
@@ -955,13 +977,13 @@ it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice,
   clickByText("Save cap")
   await page.shows("Could not confirm the new organization cap.")
   assert.strictEqual(document.querySelector<HTMLInputElement>("#cap-amount")?.value, "99.99")
-  assert.include(page.text(), "Cap $200.00")
+  assert.include(page.text(), "Cap 200.00 credits")
   await page.close()
 
   const admin = mountApp("/tidewater/billing", { role: "Admin" })
   await admin.shows("November")
-  await admin.shows("$165.00 of $200.00")
-  assert.notInclude(admin.text(), "Cap $200.00")
+  await admin.shows("165.00 credits of 200.00 credits")
+  assert.notInclude(admin.text(), "Cap 200.00 credits")
   assert.notInclude(admin.text(), "Top up")
   assert.notInclude(admin.text(), "Redeem key")
   assert.notInclude(admin.text(), "deal key on record")

@@ -839,7 +839,8 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   A refund returns only unused principal. Bonus credits have no cash value.
 - **Surplus** offers Normal (GPT-6.2 Sol) and High (GPT-6.3 Astra). Read
   offers per model from [the market](https://api.surplusintelligence.ai/api/markets).
-  Decline offers below 50% off. Request an 80% minimum discount when available,
+  Use a trusted-only Surplus buyer key. Quote healthy, available, trusted
+  offers at least 50% off. Request an 80% minimum discount when available,
   otherwise the best eligible whole percentage. Never switch tiers silently.
   Estimates follow offers. Settle 2.5 credits per dollar of actual
   `usage.buyer_cost_micro` including the 150% markup. A $0.004 receipt
@@ -1355,13 +1356,24 @@ endpoints; client requests never select a GitHub API host.
 
 With no GitHub connection, the project uses its internal Git repository,
 checks, retained artifacts, previews and releases. A connected project can
-keep Slop CI. To switch, run
-`pnpm cli github-actions --directory <checkout> --json` from the Slop checkout.
-Add `--native` for the five native targets. Review the generated workflows,
-commit to the repository's main branch, and run the command with `--check`
-to verify the files. Under Settings → Code, an Owner or Admin selects
+keep Slop CI. Download `slop-checks.yml` from **Settings → Code** and add
+`slop-native.yml` for native delivery. Place them in `.github/workflows/`.
+The Slop CLI writes the same files with
+`pnpm cli github-actions --directory <checkout> --json` and the optional
+`--native` argument. Review them, commit to the connected repository's
+main branch and use `--check` to verify a checkout. Under Settings → Code, an Owner or Admin selects
 GitHub Actions and verifies the active workflow against the connected
 repository. A missing or revoked workflow never falls back to a paid runner.
+
+Run `pnpm cli twin parity github --json` to compare the local GitHub
+emulator with [Vercel Emulate](https://github.com/vercel-labs/emulate).
+`matchesContracts` checks the documented expectations, while `agrees`
+reports whether both emulators returned the same statuses. The pinned
+Vercel version returns 403 for an unselected private repository and lacks
+installation repository discovery. It also uses legacy workflow dispatch.
+The Slop journeys cover signed webhooks, smart Git, artifact downloads and
+modern workflow dispatch. A live App installation and an Actions run on
+the connected repository remain separate deployment checks.
 
 Checks dispatch on trusted main with the requested branch and commit.
 Match the workflow, run attempt, repository, requested SHA, artifact digest

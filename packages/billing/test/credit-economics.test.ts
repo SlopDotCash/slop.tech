@@ -85,6 +85,13 @@ it("Credits preserve USD payments, caps and refundable original cash through SQL
       return [wallet.balance, wallet.spent, receipt?.refundableCents, wallet.buildsPaused, wallet.projectPaused];
     };
     assert.deepEqual(await reconcile("pi_bonus", "ch_bonus", "refunded", 666), [1500, 0, 1000, false, false]);
+    await account.dispatch({ type: "reserveDomain", amount: 300 });
+    account.db.run("insert into machine values ('billing', '', ?)", JSON.stringify(account.wallet()));
+    await assert.rejects(reconcile("pi_next", "ch_next", "refunded", 101));
+    assert.equal(account.wallet().balance, 1200);
+    assert.equal((await account.run(walletRefundRows(account.key)))[0]?.refundableCents, 0);
+    await account.dispatch({ type: "releaseDomain" }, undefined, "Staff");
+    account.db.run("update machine set state = ?", JSON.stringify(account.wallet()));
     await account.dispatch({ type: "charge", cost: 100, meter: "MeteredInference", inProject: true }, undefined, "Staff");
     assert.deepEqual(await reconcile("pi_next", "ch_next", "refunded", 101), [1098, 250, 732, false, false]);
     assert.deepEqual(await reconcile("pi_next", "ch_next", "refunded", 101), [1098, 250, 732, false, false]);

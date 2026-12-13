@@ -60,7 +60,7 @@ const nonToolSnakeTokens = new Set([
 it(`Web tool names and watch targets match the deployed Web surface and area hosts (spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, () => {
   const tools = new Set(areas.flatMap((area) => area.tools.map(({ instance }) => instance.fullName)))
   const hostPairs = new Set(webAreas.flatMap((area) => area.hosts.map((host) => `${host.cell}:${host.module}`)))
-  assert.strictEqual(tools.size, 196)
+  assert.strictEqual(tools.size, 197)
   assert.isTrue(webTools.has("projects_chooseRunner"))
   assert.isTrue(webTools.has("review_stopEmail"))
   assert.isAtLeast(hostPairs.size, 16)

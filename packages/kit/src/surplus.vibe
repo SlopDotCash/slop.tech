@@ -24,6 +24,7 @@ const Offer = Schema.Struct({
   rank: nonnegative,
   available: Schema.Boolean,
   healthy: Schema.Boolean,
+  trusted: Schema.Literal(true),
   discount_pct: Schema.Number.check(Schema.isBetween({ minimum: 50, maximum: 100 })),
   effective_input_per_1m: nonnegative,
   effective_output_per_1m: nonnegative,

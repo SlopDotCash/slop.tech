@@ -224,8 +224,8 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   const signedOut = open(twin, "/pricing")
   await shows("No Slop usage charge")
   await shows("Surplus Normal")
-  await shows("Est. 25 credits")
-  await shows("In Plan and billing, choose Cancel plan.")
+  await shows("Est. 25 credits; actual usage billed")
+  await shows("In Plan and billing, choose Cancel plan. Your access lasts through the paid period.")
   await click("a", "Choose $25")
   await vi.waitFor(() => assert.strictEqual(address(), "/signin?plan=Builder"), wait)
   await shows("Then you go on to pay for $25 a month on Stripe's page.")
@@ -691,7 +691,7 @@ it('Edit a story and the design follows (spec/web/index.md, "Story: Write the st
   await click("button", "Edit Join")
   await click("button", "Add a step")
   await type('form[aria-label="Edit story"] li:last-child input', "Get a welcome email")
-  await find('button[type="submit"]', "Save and update design · Est. 1 credit")
+  await find('button[type="submit"]', "Save and update design · actual usage")
   await click("button", "Save only")
   await shows('Edited the story "Join"')
   await shows("Design not updated yet")
@@ -725,7 +725,7 @@ it('Edit a story and the design follows (spec/web/index.md, "Story: Write the st
   await vi.waitFor(async () => assert.include(await popover(), "Step 3 of 3: Get a welcome email"), wait)
 
   await click("a", "Stories")
-  await click("button", "Update design · Est. 1 credit")
+  await click("button", "Update design · actual usage")
   await shows("Updated the design for Join")
   await hides("Design not updated yet")
   await shows("8.00 credits left")
@@ -740,7 +740,7 @@ it('Edit a story and the design follows (spec/web/index.md, "Story: Write the st
   await clickInCanvas("Plant shop")
   await click("button", "Done")
   await lands(/\/stories$/)
-  await click('button[type="submit"]', "Save and update design · Est. 1 credit")
+  await click('button[type="submit"]', "Save and update design · actual usage")
   await shows("Added a Reviews screen for Join")
   await vi.waitFor(() => assert.isNull(document.querySelector('form[aria-label="Edit story"]')), wait)
   assert.include((await stepRow("Leave a review")).textContent, "Reviews")
@@ -847,7 +847,7 @@ it('First design from the home prompt (spec/web/index.md, "Story: Send from the 
   assert.deepStrictEqual(twin.tools(), ["projects_create"])
 }, 30_000)
 
-it('Run out of free calls and choose a plan (spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/billing/index.md, "Story: Use credits"; spec/billing/index.md, "Story: Choose a plan")', async () => {
+it('Run out of trial credits and choose a plan (spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/billing/index.md, "Story: Use credits"; spec/billing/index.md, "Story: Choose a plan")', async () => {
   const left: Array<string> = []
   const { twin, at } = await startShop("noor@example.com", ({ turn, design }) => changed(`Added the ${turn.text} screen`, design, { screens: [...design.screens, screenFor(turn.text)] }), (url) => left.push(url))
   await showsInCanvas("Plant shop")
@@ -879,9 +879,10 @@ it('Run out of free calls and choose a plan (spec/web/index.md, "Story: Send fro
   await click("button", "Normal")
   const sizes = await vi.waitFor(() => [...document.querySelectorAll('[role="menuitemradio"]')].map((item) => [item.textContent?.match(/^(Normal|High)/)?.[0], item.hasAttribute("data-disabled")]), wait)
   assert.deepStrictEqual(sizes, [["Normal", false], ["High", false]])
+  await shows("Estimated: 0.50 input / 2.50 output credits per 1M tokens")
   const large = await vi.waitFor(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((item) => item.textContent?.startsWith("High")) ?? assert.fail("no High size"), wait)
   act(() => large.click())
-  await sendPage("Send · Est. 3 credits", "Checkout")
+  await sendPage("Send", "Checkout")
   await shows("Added the Checkout screen")
   await shows("34.50 credits left")
   assert.deepStrictEqual(twin.tools().filter((tool) => !tool.startsWith("chat_")), ["projects_create", "billing_startCheckout"])
@@ -1008,7 +1009,7 @@ async function choosePlan(twin: ControlTwin, left: ReadonlyArray<string>) {
   await click("button", "Choose $25")
   await vi.waitFor(() => assert.lengthOf(left, 1), wait)
   act(() => navigate(twin.stripe(left[0] ?? "")))
-  await shows("46.50 credits left")
+  await shows("credits available of 47.5 granted")
 }
 
 async function advanced(on: boolean) {
