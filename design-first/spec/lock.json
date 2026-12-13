@@ -13,7 +13,7 @@
         "a3881bbb9d84"
       ],
       "Story: Ask for a size, not a model / Each size is one model of the gateway": [
-        "7abef809cd3b",
+        "a63a891dcb88",
         "5b83cc0be952",
         "c3e11f8f1215"
       ],
@@ -64,8 +64,8 @@
         "5b6e6fab5334"
       ],
       "Story: Count what the models cost / A call costs its input, output and cached tokens at its size's rate, in millionths of a cent": [
-        "87af71d2a2c9",
-        "cc33aa4a41cb",
+        "29f50a0683c8",
+        "c05d3403200b",
         "c3e11f8f1215"
       ]
     },
@@ -119,45 +119,45 @@
     },
     "spec/kinds/tool.md": {
       "@document": [
-        "8ce7baef6f71"
+        "e9fc8e78a6aa"
       ],
       "## A tool on a machine": [
         "e3b0c44298fc"
       ],
       "A tool on a machine / A tool names its action, admitted senders, required permission and surfaces": [
-        "32b3b131fca4",
-        "893d866d6037",
+        "8cd2d70592fc",
+        "fa6bf11191d4",
         "d7b24eda66f2"
       ],
       "A tool on a machine / Every tool has a non-empty name, fullName and at least one surface": [
         "e3b0c44298fc",
         "47dad0b70af9",
-        "38203efca232"
+        "24b7c6a4a274"
       ],
       "A tool on a machine / Every tool's permission is Nothing or a permission of identity's table": [
         "e3b0c44298fc",
         "e0cedd28eb76",
-        "38203efca232"
+        "24b7c6a4a274"
       ],
       "A tool on a machine / A mutating tool drives a step of its machine, and an unmodeled tool states why": [
         "e3b0c44298fc",
         "e85514ddbde6",
-        "38203efca232"
+        "24b7c6a4a274"
       ],
       "A tool on a machine / Every sender named by a mutating tool is admitted by its step's guard": [
         "c2725054c418",
         "88fbc57b3106",
-        "38203efca232"
+        "24b7c6a4a274"
       ],
       "A tool on a machine / No two tools in the project share a fullName": [
         "e3b0c44298fc",
         "83c5a40e721e",
-        "38203efca232"
+        "24b7c6a4a274"
       ],
       "A tool on a machine / No two tools on the same machine share a local name": [
         "e3b0c44298fc",
         "d0d932373415",
-        "38203efca232"
+        "24b7c6a4a274"
       ]
     },
     "spec/billing/index.md": {
@@ -168,64 +168,74 @@
         "d175e8c5ee46"
       ],
       "Story: Choose a plan / An account holds its plan, its Stripe subscription, its month, and the calls used and held in it": [
-        "1b13e375f197",
-        "3b7c3a06cc81",
-        "691041162b05"
+        "1e6eec78fc4f",
+        "34288f945148",
+        "9cf6a1147e38"
       ],
       "Story: Choose a plan / A person starts their first paid plan on Stripe's Checkout": [
-        "4974220ebc55",
-        "b3decac5210e",
-        "075566588c87"
+        "8b218c195319",
+        "9eadba1fc9c5",
+        "941807fffdd5"
       ],
       "Story: Choose a plan / Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal": [
         "5fb64b5f9886",
         "aec5f2c47bc5",
-        "075566588c87"
+        "941807fffdd5"
       ],
       "Story: Choose a plan / A person cancels their paid plan from Plan and billing, and Stripe ends it at the end of the paid month": [
         "07b00891bdfa",
         "44e4b1f6faf5",
-        "075566588c87"
+        "941807fffdd5"
       ],
       "Story: Choose a plan / A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is": [
-        "b0da5928ba9d",
-        "fc76b6a76509",
-        "bcaa13de4f6b"
+        "54a28edc5594",
+        "4ce077f838b5",
+        "8cfdd46d3e98"
       ],
       "Story: Choose a plan / A larger plan takes effect at once, and a smaller one at the end of the paid month": [
         "2ae307405a2a",
-        "eb0cad9a271b",
-        "b0ac54e6b69f"
+        "179a28ead33b",
+        "3f88cecc74c9"
       ],
       "Story: Choose a plan / Calls return to the plan's full number each month, and unused calls do not carry over": [
-        "0773d5e7ef5d",
-        "1779bdce0f34",
-        "4123304a2613"
+        "fde2d61082ed",
+        "1dfa54eb8af1",
+        "61a05439f932"
       ],
       "Story: Choose a plan / A failed monthly payment keeps the plan while Stripe retries": [
-        "1d32a021d448",
-        "9f2a6ca79d27",
-        "e0abdb7525e5"
+        "5c1db85c2351",
+        "410c0c23722d",
+        "42a91e250a63"
       ],
       "Story: Choose a plan / When a subscription ends, the plan lapses to Free with Free's month": [
-        "9fe69d9f83ca",
-        "c94b4f0f7b41",
-        "49c59f11c5ae"
+        "697b8a34e852",
+        "02c3964a0077",
+        "00768c1ed91f"
+      ],
+      "Story: Choose a plan / A second subscription Stripe starts beside the one the account holds is cancelled and refunded": [
+        "cf2be607734f",
+        "bfa647526b8b",
+        "941807fffdd5"
       ],
       "Story: Choose a plan / A Stripe event is taken once": [
         "8da0e342c4ef",
-        "701f27f842fd",
-        "d6d1acbfd95e"
+        "2dce5cf04b49",
+        "c62db6741241"
       ],
       "Story: Choose a plan / Only Stripe's events change the plan, and only a new month starts the calls again": [
         "e3b0c44298fc",
-        "698fe0b77177",
-        "2d307d5aad4e"
+        "d8e99305f602",
+        "580ec485c9de"
       ],
       "Story: Choose a plan / Deleting the account cancels its subscription at once, and nothing new is held, bought or begun": [
-        "c8f39900bd5b",
-        "59888c6ad2ad",
-        "075566588c87"
+        "ec53287dcf5e",
+        "e386abea6f05",
+        "941807fffdd5"
+      ],
+      "Story: Choose a plan / Each cancel the platform owes Stripe is tried until Stripe takes it": [
+        "a1acfa618eb4",
+        "f495e409c99f",
+        "941807fffdd5"
       ],
       "## Story: Use calls": [
         "770ee9f569e4"
@@ -233,74 +243,74 @@
       "Story: Use calls / A send or a build holds its calls before it starts, only if the plan allows it and they are left": [
         "76e656a061f8",
         "fc033008bb75",
-        "075566588c87"
+        "941807fffdd5"
       ],
       "Story: Use calls / Calls held and used this month never come to more than the plan gives": [
         "e3b0c44298fc",
         "75adda6c3142",
-        "075566588c87"
+        "941807fffdd5"
       ],
       "Story: Use calls / Finished work uses what it held, and failed or stopped work gives it back at no cost": [
         "a32b401dd049",
         "685c17c560b9",
-        "075566588c87"
+        "941807fffdd5"
       ],
-      "Story: Use calls / A build's end is told by email to the person who started it, at the address Stripe holds for them": [
-        "62c8f58ffbe2",
-        "02210f12cbb0",
-        "075566588c87"
+      "Story: Use calls / A build's end is told by email to the person who started it, at the address Stripe holds for them, with a link that opens its project's App tab": [
+        "2575327349f9",
+        "afa1e60eeac9",
+        "941807fffdd5"
       ],
       "Story: Use calls / At zero calls sending stops, and nothing made is hidden": [
         "82700de69b26",
         "02bf548ae939",
-        "27dc4e94587a"
+        "95836c66bc27"
       ],
       "## Story: Keep published apps up after cancelling": [
         "8b57b95bd88a"
       ],
       "Story: Keep published apps up after cancelling / After a paid plan lapses, a reminder goes by email at once, at 14 days left and at 3 days left": [
-        "e3b0c44298fc",
-        "8f240c2b681e",
-        "075566588c87"
+        "ad09b3859fb4",
+        "7f2db8958e56",
+        "941807fffdd5"
       ],
       "Story: Keep published apps up after cancelling / Published apps are paused 30 days after the paid month ends, after the three reminders, and never while a paid plan runs": [
         "6834e902b212",
-        "9fec19a34798",
-        "cd0b2d4aba1d"
+        "b74080377ef6",
+        "015a9c65b346"
       ],
       "Story: Keep published apps up after cancelling / The apps paused are each of the person's own published apps, and a new plan resumes the same ones": [
         "0cd368ee95aa",
-        "8baacbb34c7d",
-        "075566588c87"
+        "2a3f755a5c41",
+        "941807fffdd5"
       ],
       "## Story: Pay for a domain": [
         "e2917820c768"
       ],
       "Story: Pay for a domain / A domain is paid for on its own Checkout, apart from the plan": [
         "dd966a41d99c",
-        "912d4f384e32",
-        "075566588c87"
+        "68b089d803c7",
+        "5997584170fe"
       ],
       "Story: Pay for a domain / Only Stripe says an order was paid or went unpaid, and a payment for an order that already ended is refunded in full": [
         "ec13fd50476c",
         "790a89fc56b8",
-        "9c2f4ab0e928"
+        "941807fffdd5"
       ],
       "Story: Pay for a domain / A paid order is refunded in full when Domains asks, and only a paid order": [
-        "9b3c07457db9",
-        "3012ef441a0c",
-        "9c2f4ab0e928"
+        "0d30908b5d4a",
+        "431e91b216a4",
+        "2d0a965dd139"
       ],
       "Story: Pay for a domain / A domain's renewal reminder goes by email to its buyer, at the address Stripe holds for them, with the amount": [
         "beb8639269e1",
-        "87ab37f0bcfe",
-        "075566588c87"
+        "10d8c77d493a",
+        "941807fffdd5"
       ],
       "## Story: Watch each person's margin": [
-        "05b3c831e9ff"
+        "d30390a8d0cf"
       ],
       "Story: Watch each person's margin / Staff see each person's plan revenue against their calls' cost, lowest margin first": [
-        "ecffa066d1d3",
+        "16fdd96c2b5d",
         "bdc6cd147b61"
       ],
       "## Story: Wire and tool bindings for billing": [
@@ -309,7 +319,7 @@
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and tools": [
         "e3b0c44298fc",
         "73086ddd8def",
-        "e42744123992"
+        "a15a689da579"
       ]
     },
     "spec/builds/index.md": {
@@ -427,24 +437,32 @@
         "cba3e5237720",
         "64aafb7d0902"
       ],
+      "## Story: Download the app's code": [
+        "134db4d112db"
+      ],
+      "Story: Download the app's code / Download app code is offered once the app was first built, to anyone who may build it, whatever their plan": [
+        "8add74ef93fc",
+        "cfa94b9b0a7e",
+        "64aafb7d0902"
+      ],
       "## Story: Wire and tool bindings for builds": [
         "2997bab50809"
       ],
       "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
-        "ac7b51a2e9bc",
-        "617e585fe6f2",
-        "e42744123992"
+        "821ddc799861",
+        "3bbcb734aa2e",
+        "a15a689da579"
       ]
     },
     "spec/cache/index.md": {
       "@document": [
-        "911c10ef9f5f"
+        "7feb9f49b3fb"
       ],
       "## Story: Never install twice": [
         "6e85f8344a48"
       ],
       "Story: Never install twice / An entry is absent, cached, expired or evicted": [
-        "fb2ef90591a7",
+        "cfed064e33d3",
         "3014a2106abb"
       ],
       "Story: Never install twice / A cached entry's content always matches the hash recorded when it was written": [
@@ -475,30 +493,30 @@
       "## Story: Keep my cache mine": [
         "dedee0eab09c"
       ],
-      "Story: Keep my cache mine / VibeCloud itself writes only public packages and toolchains, and the project's own runs write every kind": [
+      "Story: Keep my cache mine / slop.tech itself writes only public packages and toolchains, and the project's own runs write every kind": [
         "5bbc33ddf3c9",
         "52820c14aad8",
         "d72c8f096c2b"
       ],
       "Story: Keep my cache mine / A writer stores an entry that is not cached, when its content matches its hash and it fits in the quota": [
-        "3c39d5439a8a",
+        "8edc6991575e",
         "dc1708a8c906",
-        "ae0a7220eee3"
+        "1dddb6a46067"
       ],
       "Story: Keep my cache mine / The project restores its own entries, a check on a merged change only trusted ones, and any other project only shared ones": [
         "8d81fc4019b2",
         "447ddd3129de",
-        "857b14f62e75"
+        "de6bde07cb75"
       ],
-      "Story: Keep my cache mine / A shared entry is a public package or toolchain that VibeCloud fetched, and nothing else is shared": [
+      "Story: Keep my cache mine / A shared entry is a public package or toolchain that slop.tech fetched, and nothing else is shared": [
         "e3b0c44298fc",
         "33b6a4d31cce",
-        "3bf36cb160df"
+        "b1c1382aca84"
       ],
       "Story: Keep my cache mine / An entry another project restored is shared": [
         "e3b0c44298fc",
         "cde8ccd6b2b8",
-        "857b14f62e75"
+        "de6bde07cb75"
       ],
       "Story: Keep my cache mine / A trusted run's proof result is restored by a later check on a merged change": [
         "e3b0c44298fc",
@@ -510,7 +528,7 @@
         "3d3fa90a8b0b",
         "d72c8f096c2b"
       ],
-      "Story: Keep my cache mine / Another project restores a toolchain VibeCloud fetched": [
+      "Story: Keep my cache mine / Another project restores a toolchain slop.tech fetched": [
         "e3b0c44298fc",
         "f0701d81f14c",
         "d72c8f096c2b"
@@ -541,27 +559,27 @@
       "Story: Forget what nobody uses / An organization holds at most 20 GB: making room for an entry evicts just enough": [
         "85b9f356a08a",
         "b4255c47b765",
-        "857b14f62e75"
+        "de6bde07cb75"
       ],
       "Story: Forget what nobody uses / The organization is billed for the gigabytes its quota counts, and a shared entry for nothing": [
-        "c7f4ddde4929",
+        "219d4a9ae537",
         "4fd39895c6f4",
-        "ddefdb752078"
+        "9f9b974b0bfb"
       ],
       "Story: Forget what nobody uses / The sweeper evicts an entry only to make room, and only when no other entry has gone unused longer": [
         "c2f5827dfbb4",
         "fea8dc929093",
-        "ddefdb752078"
+        "9f9b974b0bfb"
       ],
       "Story: Forget what nobody uses / The organization's other entries are stored and expired within the same quota": [
         "bee26423da5c",
         "4d3a4605a6bf",
-        "ddefdb752078"
+        "9f9b974b0bfb"
       ],
       "Story: Forget what nobody uses / A cached entry ends only by expiry at its limit or by an eviction that frees room": [
         "e3b0c44298fc",
         "674189cf904b",
-        "e6c5ec98ee3f"
+        "b6fcf4423507"
       ],
       "Story: Forget what nobody uses / The sweeper can forget an entry nobody restored": [
         "e3b0c44298fc",
@@ -576,7 +594,7 @@
       "Story: Forget what nobody uses / An organization can hold exactly its quota, this entry and others together": [
         "e3b0c44298fc",
         "1b6664474221",
-        "ddefdb752078"
+        "9f9b974b0bfb"
       ],
       "Story: Forget what nobody uses / An expired entry can be produced and cached again": [
         "e3b0c44298fc",
@@ -587,9 +605,9 @@
         "57a224e1f9a8"
       ],
       "Story: Wire and tool bindings for cache / Cache declares its cross-area wires and external tools": [
-        "e3b0c44298fc",
-        "978b58535094",
-        "e42744123992"
+        "d611454b7706",
+        "17550dd942e1",
+        "a15a689da579"
       ]
     },
     "spec/chat/index.md": {
@@ -655,9 +673,9 @@
         "084cae7e25b5"
       ],
       "Story: Design by chatting / The helper's change goes to the design as the turn's one change, carrying exactly the turn's comments": [
-        "29bc15bf9896",
-        "2cee4a41a243",
-        "b18010179878"
+        "3c3df991665b",
+        "b9f2cd79cd80",
+        "53165300e8eb"
       ],
       "Story: Design by chatting / An applied turn uses its calls and names exactly one version": [
         "d785f21f22b7",
@@ -678,11 +696,16 @@
         "084cae7e25b5"
       ],
       "## Story: A send that changes nothing uses nothing": [
-        "da4ff7885053"
+        "5e52678ae22e"
       ],
       "Story: A send that changes nothing uses nothing / A reply that only asks a question changes nothing and gives its calls back": [
         "e3b0c44298fc",
         "c2d0a9b39c41",
+        "084cae7e25b5"
+      ],
+      "Story: A send that changes nothing uses nothing / A change that leaves the design as it was goes back as a reply, so it makes no version and uses no call": [
+        "3a1686e5647a",
+        "c2b523f80fb4",
         "084cae7e25b5"
       ],
       "Story: A send that changes nothing uses nothing / A send fails when the helper cannot be reached or is busy, or its repaired answer is refused again, and then it gives its calls back": [
@@ -694,162 +717,172 @@
         "6de7739d5060"
       ],
       "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and tools": [
-        "322af61819b1",
+        "6af6ac9fb744",
         "0dd84978b428",
-        "e42744123992"
+        "a15a689da579"
       ]
     },
     "spec/checks/index.md": {
       "@document": [
-        "c5ae6d699028"
+        "2f1890f7b766"
       ],
       "## Story: Check every change": [
-        "41585ed24e8a"
+        "ac2a5305d1ae"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
-        "87b929ddd118",
-        "85a4f51631f3"
+        "87f1206060b5",
+        "df7e3111f616"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
         "4f7cf7f07589",
         "1726cac15e80",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A stage that fails ends the run where it stands": [
         "2dae5b4380e0",
         "6551c1b03125",
-        "cfedbbb1f671"
+        "4d7be904901a"
+      ],
+      "Story: Check every change / A stage the app declares nothing for is skipped: it passes without running, bills nothing and checks no rule": [
+        "c41c2319e6ae",
+        "517de6ee85c9",
+        "4d7be904901a"
+      ],
+      "Story: Check every change / A run can skip what its app does not declare and still pass": [
+        "e3b0c44298fc",
+        "f11c095e75fa",
+        "4d7be904901a"
       ],
       "Story: Check every change / A run passes only when all ten stages passed": [
         "e3b0c44298fc",
         "b90891f7bcc9",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / The position only advances, one stage at a time, and never past the last stage": [
         "e3b0c44298fc",
         "0b2d558ee760",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / Every run ends: it passes, fails or is cancelled": [
         "02994bcf0232",
         "faee84d0adfc",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A run can pass all ten stages": [
         "e3b0c44298fc",
         "8f653cf888ad",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A run can fail at its proofs, with the six stages before them passed": [
         "e3b0c44298fc",
         "d331e38d4600",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A failed run is opened once, at the stage that failed: a push's on its task, a merge's on main": [
         "5ec3e91af146",
         "bf84d4d2a842",
-        "3f7fbdcb38e5"
+        "4a2befba5d51"
       ],
       "Story: Check every change / A failure carries what its stage found": [
-        "9989f6b477a3",
+        "0cedb67e12c9",
         "0a50ec56e0af",
-        "563c41b3b728"
+        "1fbbc28751d1"
       ],
       "Story: Check every change / Every failed run is opened": [
         "c1ccfb9aabd6",
         "106f29f411d8",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A run that failed at its proofs can be opened there": [
         "e3b0c44298fc",
         "7ab387e9a324",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Check every change / A failed run on main can be opened on main": [
         "e3b0c44298fc",
         "9561b99df1c0",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "## Story: Stop paying for stale runs": [
-        "f966e40945a0"
+        "c2476ec6f830"
       ],
       "Story: Stop paying for stale runs / A newer push to the same branch, or a newer merge to main, cancels a run that is still running": [
         "2f559033ab4c",
-        "3de233f128dd",
-        "cfedbbb1f671"
+        "428428167854",
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / Ending its task, deleting its project or suspending its organization cancels a run that is still running": [
-        "695f045937e2",
-        "3da91929cfee",
-        "cfedbbb1f671"
+        "4171f86a4dde",
+        "1e089d217588",
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / Only a cancelled run has a stage cut off": [
         "e3b0c44298fc",
         "fd4694bddb05",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
-        "b37e7b970183",
+        "d9d47171329f",
         "c1f7133c5edf",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A run on main reuses its model and proof results only when a trusted run wrote them": [
-        "b1e5f8137f39",
+        "80fff3a8795d",
         "bcd3efe1b04a",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / Seconds are billed only for stages that really ran": [
-        "bc1560c1e784",
-        "c2b31db09a48",
-        "cfedbbb1f671"
+        "a70c09631a37",
+        "6e8a090d95e4",
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A finished run never changes, except that a failed one is opened": [
-        "9fd95b6f78c2",
+        "b8d57c6aad07",
         "e2f946665576",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / Nothing happens to a passed or cancelled run": [
-        "9218cbfc1c28",
-        "21e6f96e6570",
-        "84f3e2a43d47"
+        "a80e4a8b5ab4",
+        "7aa041e28f95",
+        "321a3b6c2ad7"
       ],
       "Story: Stop paying for stale runs / A run can be cancelled part way, with stages still to run": [
         "e3b0c44298fc",
         "ac61c2f863c2",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A cancel can cut a stage off, and can land before anything was billed": [
         "e3b0c44298fc",
         "7fa6fe5c8682",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A run whose inputs did not change passes and bills nothing": [
         "e3b0c44298fc",
         "75380b2c773f",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A push may reuse a model or proof result an ordinary run wrote": [
         "e3b0c44298fc",
         "d9b3826a37c4",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A run on main can reuse every stage but its preview deploy when trusted runs wrote their results": [
         "e3b0c44298fc",
         "1133b0337975",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "Story: Stop paying for stale runs / A run on main always builds its preview": [
         "e3b0c44298fc",
         "f0e010240c45",
-        "cfedbbb1f671"
+        "4d7be904901a"
       ],
       "## Story: Wire and tool bindings for checks": [
         "f4cf23a06a23"
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "9782935bf247",
-        "e42744123992"
+        "32181c61bc8b",
+        "a15a689da579"
       ]
     },
     "spec/containers/index.md": {
@@ -1045,7 +1078,7 @@
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
         "4a93fbe57615",
-        "e42744123992"
+        "a15a689da579"
       ]
     },
     "spec/containers/pool.md": {
@@ -1159,7 +1192,7 @@
       "Story: Wire and tool bindings for the container pool / Container pool declares its cross-area wires and read tool": [
         "e3b0c44298fc",
         "f6fb189a4c11",
-        "e42744123992"
+        "a15a689da579"
       ]
     },
     "spec/delivery/index.md": {
@@ -1255,7 +1288,7 @@
         "def9ec52e938"
       ],
       "Story: Change the design and its stories together / The design is its versions, the version it shows, what Redo would bring back, its comments and an id counter": [
-        "23715e5d1af3",
+        "47e2b964b39d",
         "a78a5302e833",
         "bbeff52a5c05"
       ],
@@ -1370,7 +1403,7 @@
         "b91182abf932"
       ],
       "Story: Undo, redo and restore / A restore is a new version holding an earlier version's document, so it loses nothing and Undo takes it back": [
-        "bc02755a2469",
+        "d5d67ebdd83a",
         "f561ae2a1898",
         "b91182abf932"
       ],
@@ -1388,7 +1421,7 @@
       "Story: Reach the design from the web / The design offers its reads and direct edits as tools": [
         "fee0b70e50ab",
         "d250cc504ff0",
-        "e42744123992"
+        "a15a689da579"
       ]
     },
     "spec/identity/index.md": {
@@ -1399,8 +1432,8 @@
         "d7ab2e69de4a"
       ],
       "Story: Sign in and stay signed in / The first sign-in by Google, Apple or an emailed link makes the account, and every later one signs in to it": [
-        "6f4d1af8ab08",
-        "2484e334bd3c",
+        "b1b061fba288",
+        "c28c346e42d9",
         "9e82b9a080ad"
       ],
       "Story: Sign in and stay signed in / An emailed link signs in once, and only within 15 minutes of being sent": [
@@ -1420,18 +1453,18 @@
       ],
       "Story: Sign in and stay signed in / A signed-in person adds a passkey, and nothing else changes": [
         "572aecb75402",
-        "20d95f728cbf",
-        "9510c46296f7"
+        "253181da1093",
+        "54e00595a102"
       ],
       "Story: Sign in and stay signed in / A signed-in person removes one of their passkeys, never the last": [
         "0aba262d466b",
-        "a2b3c7847f30",
-        "9510c46296f7"
+        "5b36fd0cef1c",
+        "54e00595a102"
       ],
       "Story: Sign in and stay signed in / Advanced mode is a switch on the person's account, off until they turn it on": [
         "0cff710d0ed6",
-        "08c83a4e33f9",
-        "9510c46296f7"
+        "7a5125d603da",
+        "54e00595a102"
       ],
       "## Story: Work as a team": [
         "aa9b735058a0"
@@ -1457,8 +1490,8 @@
       ],
       "Story: Work as a team / An owner adds a person to a team by email, and they join when they accept": [
         "ba9db7b60dad",
-        "92d8c263134c",
-        "0277d5823776"
+        "c5de8bbe3b49",
+        "87aba259cf20"
       ],
       "Story: Work as a team / An invited person is not in the team until they accept": [
         "dca39a26fe3b",
@@ -1478,12 +1511,12 @@
       "Story: Work as a team / An owner names another owner, or makes an owner a member": [
         "2b41042e5adf",
         "ca5d871347cc",
-        "ed6030ab800a"
+        "2cd48d5fbbf8"
       ],
       "Story: Work as a team / A team that still has other members always has an owner: its last owner cannot leave, step down or delete their account": [
         "433a77bf3d6f",
         "37abf2e035ee",
-        "a2fff74296e8"
+        "e4e654d4b4f5"
       ],
       "Story: Work as a team / A team is named by its maker, and only an owner renames it": [
         "5797a3dbfee8",
@@ -1511,7 +1544,7 @@
       "Story: Leave or remove someone from a team / An owner removes someone from a team, and anyone but its last owner may leave": [
         "80de511863d1",
         "1661d66facb4",
-        "a2fff74296e8"
+        "e4e654d4b4f5"
       ],
       "Story: Leave or remove someone from a team / Removing someone from a team, or deleting the team, ends the access that came through it and nothing else": [
         "b876f1cd7cf1",
@@ -1555,14 +1588,14 @@
         "de59d5aa9263"
       ],
       "Story: Delete my account / Deleting my account leaves every team, closes my own space with its projects, cancels my plan and signs me out everywhere": [
-        "edee32bc4675",
+        "41dcfa6892cf",
         "627f45890b50",
-        "5783022d4c39"
+        "5bbecc4c8d53"
       ],
       "Story: Delete my account / Deleting my account is refused while I am the last owner of a team that has other members": [
         "fef1672fa2ad",
-        "054d6d4c641a",
-        "a2fff74296e8"
+        "d22c8d9ec332",
+        "ae283ca103c3"
       ],
       "Story: Delete my account / Deleting an account is recorded in each team it left": [
         "e3b0c44298fc",
@@ -1583,7 +1616,7 @@
         "b9e45d0ea907"
       ],
       "Story: Suspend an account / Only staff suspend or reinstate an account, and a suspension always says why": [
-        "29ca858816e5",
+        "8848c1a7492a",
         "cb09cdcfb35a",
         "9e82b9a080ad"
       ],
@@ -1603,7 +1636,7 @@
         "9e82b9a080ad"
       ],
       "## Story: Answer a support question": [
-        "82cbcbc9d62a"
+        "237646d91544"
       ],
       "Story: Answer a support question / Staff open a space only in a read-only support view, and every opening is recorded": [
         "37c77d944bca",
@@ -1620,8 +1653,8 @@
       ],
       "Story: Wire and tool bindings for identity / Identity declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "0c4159d3f26d",
-        "e42744123992"
+        "9bf852da9083",
+        "a15a689da579"
       ]
     },
     "spec/hosting/domains.md": {
@@ -1632,7 +1665,7 @@
         "3822cdf27c3d"
       ],
       "Story: Use a domain I own / Each domain is held by at most one app: which app, where it stands, and what needs doing when it needs attention": [
-        "72e9b63674b0",
+        "191ad9ba01c3",
         "eed7c78750e9",
         "9e82b9a080ad"
       ],
@@ -1662,8 +1695,8 @@
         "52994f04cc53"
       ],
       "Story: Use a domain I own / A domain whose record goes missing or wrong, or that the provider refuses, needs attention, and says what to do": [
-        "7723c38b9b12",
-        "59fd5fbf769b",
+        "211b488d88fa",
+        "b76928a95d9f",
         "ce381dc154a4"
       ],
       "Story: Use a domain I own / A domain the person owns that has needed attention for a day is let go, so that whoever owns it can connect it": [
@@ -1714,6 +1747,11 @@
         "b2b15f42fef1",
         "4c1969284a71"
       ],
+      "Story: Buy a domain / When its buyer deletes their account, a bought domain stops renewing and its transfer code is emailed to them": [
+        "73bdad2725ac",
+        "a5e9e0ed30c1",
+        "4c1969284a71"
+      ],
       "Story: Buy a domain / A bought domain renews five days before it ends, and tries again three days and one day before when a try does not go through, at the registrar's renewal price then, unless its buyer switched renewal off; a reminder with that price goes 30 days and 7 days before": [
         "cb23f463a71b",
         "4f914bff7bd7",
@@ -1734,8 +1772,8 @@
       ],
       "Story: Wire and tool bindings for domains / Domains declares its tools": [
         "ef87f96b3673",
-        "397817cc5c53",
-        "e42744123992"
+        "f68cfec116a9",
+        "a15a689da579"
       ],
       "Story: Wire and tool bindings for domains / Domains asks Billing for each payment and refund, for each reminder and to tell the buyer when a renewal fails, and hears back when a payment clears or does not": [
         "e3b0c44298fc",
@@ -1744,13 +1782,13 @@
       ],
       "Story: Wire and tool bindings for domains / Domains tells the app that holds a domain each time the domain moves": [
         "68ce618ad21e",
-        "b7f20df6fc55",
+        "2dd726eeeaa7",
         "fc966a5e5039"
       ]
     },
     "spec/hosting/index.md": {
       "@document": [
-        "f9ff1c91e8ca"
+        "b5bd6992cce0"
       ],
       "## Story: Open the preview": [
         "b91551c0ff8d"
@@ -1862,7 +1900,7 @@
         "cc077ac8f14b"
       ],
       "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back": [
-        "6c2bca8c07bd",
+        "c2aa4d737cdc",
         "c7100fc5a5a8",
         "cc077ac8f14b"
       ],
@@ -1876,8 +1914,8 @@
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "7576212bc60c",
-        "e42744123992"
+        "7aeaed05a01a",
+        "a15a689da579"
       ]
     },
     "spec/hosting/names.md": {
@@ -1888,7 +1926,7 @@
         "fc1be1be66ed"
       ],
       "Story: Name my app / The platform keeps each app's one name and the names staff reserved": [
-        "603d134392e8",
+        "d60e6787c706",
         "8b6313bf3cbc"
       ],
       "Story: Name my app / A name is refused when it is not an address, is reserved, is another app's, or imitates a known brand": [
@@ -1932,12 +1970,12 @@
       "Story: Wire and tool bindings for names / Names declares its tools": [
         "650d236ad992",
         "d0c36edf7f97",
-        "e42744123992"
+        "a15a689da579"
       ]
     },
     "spec/index.md": {
       "@document": [
-        "adb4a767f1d1"
+        "aa03e7aa3f5c"
       ]
     },
     "spec/models/index.md": {
@@ -1993,7 +2031,7 @@
         "94d7aa518433"
       ],
       "Story: Record every model call / A deleted project's calls are forgotten": [
-        "9afb8d3e7e6c",
+        "5c9374ff1b1d",
         "fd357edbe699",
         "94d7aa518433"
       ],
@@ -2043,7 +2081,7 @@
         "94d7aa518433"
       ],
       "## Story: Read a call's record": [
-        "9af469fbb3a4"
+        "a9bcca77f936"
       ],
       "Story: Read a call's record / Only staff read a record, and each opening of one is recorded once": [
         "8951a924142d",
@@ -2055,7 +2093,7 @@
       "Story: Tools for models / Models declares its tools": [
         "c1a3bd5c8c8a",
         "199c276b694d",
-        "e42744123992"
+        "a15a689da579"
       ]
     },
     "spec/projects/index.md": {
@@ -2086,9 +2124,9 @@
         "67cfd60c28f1"
       ],
       "Story: Start a project from a prompt / Provisioning never waits on the member": [
-        "49e8894697ed",
-        "4d16e84abdd2",
-        "67cfd60c28f1"
+        "eb31b0af25c4",
+        "0d861a8090b1",
+        "d21187164f30"
       ],
       "Story: Start a project from a prompt / A project still provisioning has a part yet to set up, an active or deleted one has had all four set up, and an absent one has none": [
         "6133704e23dd",
@@ -2154,7 +2192,7 @@
         "67cfd60c28f1"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever": [
-        "040b973360a3",
+        "a4938edc35fd",
         "71fb6bf2ef6e",
         "ee95c02ad5c4"
       ],
@@ -2169,77 +2207,87 @@
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
         "c2a00862a592",
-        "e42744123992"
+        "a15a689da579"
       ]
     },
     "spec/review/index.md": {
       "@document": [
-        "9be6aa8b4973"
+        "626e82b02622"
       ],
       "## Story: Share the design": [
         "f440daeca70a"
       ],
       "Story: Share the design / Each part says who may open it, its link, who is invited to it as a viewer or an editor, and what staff took down": [
-        "ca39a8a4d4b6",
-        "edfff57f4e02"
+        "04482ce527ad",
+        "a3bb10c64763"
       ],
       "Story: Share the design / A project is private until it is shared: at first only its owner opens either part": [
         "e3b0c44298fc",
-        "10e0276718d8",
-        "760654e1ae4a"
+        "8f1db858cf02",
+        "83717f1f75b8"
       ],
       "Story: Share the design / A part set to Only me opens to nobody but its owner; one set to People I invite opens to the people and teams invited; one set to Anyone with the link also opens to whoever has its link": [
         "b4745b779aae",
         "a7e336e80761",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "Story: Share the design / Someone invited to edit the design edits the whole project while they have a paid plan, and otherwise views and comments": [
         "476958beb688",
         "36057bbae39f",
-        "be9aadab5ef6"
+        "78d7d187ba21"
       ],
       "Story: Share the design / The owner chooses who may open each part, and choosing for one part leaves the other as it was": [
         "4d0ff9d926da",
         "cad579ebc67d",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "Story: Share the design / A part's link is made the first time the part is chosen or someone is invited to it, and stays the same however often it is switched off and on": [
         "8f8c80bc77dc",
         "3d269feb6243",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "Story: Share the design / The owner invites a person or a team to view either part or to edit the design; someone who can edit invites only viewers": [
         "526bf1935c50",
         "c740b9d938d5",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "Story: Share the design / The owner removes anyone invited; someone who can edit removes only viewers": [
         "9d1b88d605db",
         "c70e5afe433d",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "Story: Share the design / A design can be open to anyone with its link, edited by a person and viewed by a team, while its app preview is open to people invited": [
         "e3b0c44298fc",
         "40fee67c399b",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "## Story: Take down what breaks the rules": [
-        "625915a15016"
+        "9227b0a9098f"
       ],
       "Story: Take down what breaks the rules / Anyone who opens a shared part may report it to staff, saying what is wrong": [
         "9520464455e1",
-        "29607831d031",
-        "760654e1ae4a"
+        "939170f3eed3",
+        "83717f1f75b8"
+      ],
+      "Story: Take down what breaks the rules / Anyone who opens the published app may report it to staff, saying what is wrong": [
+        "f46d7d8f91b4",
+        "d2d554cece0c",
+        "83717f1f75b8"
       ],
       "Story: Take down what breaks the rules / Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back": [
-        "83a7182157d4",
+        "c84b889fd9a4",
         "3f86be83ff2d",
-        "2cd184572304"
+        "9de539ed714f"
+      ],
+      "Story: Take down what breaks the rules / A published app can be reported": [
+        "e3b0c44298fc",
+        "b2df2f3c7582",
+        "83717f1f75b8"
       ],
       "Story: Take down what breaks the rules / A reported design can be taken down": [
         "e3b0c44298fc",
         "12957baf5d36",
-        "760654e1ae4a"
+        "83717f1f75b8"
       ],
       "## Story: Wire and tool bindings for sharing": [
         "2975192971f2"
@@ -2247,12 +2295,12 @@
       "Story: Wire and tool bindings for sharing / Every change to who may open the parts tells hosting whether the app preview opens to anyone": [
         "96f4222b68cf",
         "8c952efc742c",
-        "f0f05ffb8e1e"
+        "14ca1705f528"
       ],
       "Story: Wire and tool bindings for sharing / Sharing declares its tools": [
-        "3663c8257766",
-        "8625961fa427",
-        "019f3def6d9c"
+        "13a555834970",
+        "8bc1ba8926dd",
+        "b2181ffa8409"
       ]
     },
     "spec/swarm/index.md": {
@@ -2297,8 +2345,8 @@
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / A task that fails is repaired at most twice, and a third failure fails the goal": [
-        "276d7eead780",
-        "408fa84cc653",
+        "33e3c6b5ecc3",
+        "4cddf7117152",
         "3513155d7d94"
       ],
       "Story: Give a goal and let it run / A helper that cannot work at all gives its task up, and the goal fails at once": [
@@ -2309,7 +2357,7 @@
       "Story: Give a goal and let it run / A goal is done only when every task is merged and the checks on the result pass": [
         "9aaf2e89a2f6",
         "d794853bac08",
-        "910fcab77f54"
+        "fb572934ea46"
       ],
       "Story: Give a goal and let it run / A task starts only after every task it needs is merged": [
         "e3b0c44298fc",
@@ -2322,7 +2370,7 @@
         "037f8543ba0d"
       ],
       "Story: Give a goal and let it run / The build stops a goal, and slop.tech ends each task that was still at work": [
-        "816ad9922834",
+        "b2bcd2b904cb",
         "8d078639e19c",
         "037f8543ba0d"
       ],
@@ -2356,6 +2404,11 @@
         "42124252f239",
         "037f8543ba0d"
       ],
+      "Story: Give a goal and let it run / A task whose container was lost while it was merged is merged without a repair": [
+        "e3b0c44298fc",
+        "e818cecdbee3",
+        "037f8543ba0d"
+      ],
       "Story: Give a goal and let it run / A task whose container was lost can start again in a new one": [
         "e3b0c44298fc",
         "7e29ef5ae30b",
@@ -2380,14 +2433,14 @@
         "cb8ebc97eb6c"
       ],
       "Story: Work in parallel, always / slop.tech starts a task once every task it needs is merged, in a container of its own": [
-        "514f53aa324f",
-        "d566bc28cd6e",
+        "f2185186961d",
+        "35fb31ef6a5f",
         "5af4915a60b7"
       ],
       "Story: Work in parallel, always / A task that can start does not wait for another to finish": [
         "e3b0c44298fc",
         "6ca70993d440",
-        "846d0d48cd13"
+        "86a8409146fe"
       ],
       "Story: Work in parallel, always / Tasks that need nothing work at the same time": [
         "e3b0c44298fc",
@@ -2400,7 +2453,7 @@
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
         "eeae1d89dc45",
-        "e42744123992"
+        "a15a689da579"
       ]
     },
     "spec/system/index.md": {
@@ -2488,13 +2541,13 @@
     },
     "spec/web/index.md": {
       "@document": [
-        "e23a7760c67e"
+        "6be5bbd4e0d5"
       ],
       "## Story: Find and manage my projects": [
-        "ed874fb97d7f"
+        "531741defc3c"
       ],
       "Story: Find and manage my projects / A card shows its project's name, when it last changed and where it is in its life": [
-        "1cabe5db4462",
+        "5ca38cd12dd3",
         "6b452671222f",
         "67cfd60c28f1"
       ],
@@ -2514,7 +2567,7 @@
         "ee95c02ad5c4"
       ],
       "Story: Find and manage my projects / New project asks only what to make, so every new project is made from a prompt": [
-        "224c62c84923",
+        "6104435200e4",
         "67ce87218c3f",
         "67cfd60c28f1"
       ],
@@ -2557,7 +2610,7 @@
         "b8a876c0f0f0"
       ],
       "Story: Work on the design on its canvas / On a phone the project shows the chat or the tab's canvas, one at a time": [
-        "2c0abd6b809a",
+        "893f48693b1a",
         "37983841bfe2",
         "b8a876c0f0f0"
       ],
@@ -2612,11 +2665,11 @@
       "Story: Write the stories and link them to the design / Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design": [
         "ed0af8c5712c",
         "7cb67a03fa6d",
-        "f93fb888dc44"
+        "5aa8b457db41"
       ],
       "Story: Write the stories and link them to the design / A draft saves what the design still holds, and as new what went while it was open": [
         "c206b856f38c",
-        "26f11589829b",
+        "3e30f2e0f3b3",
         "9e07eb2dfd4c"
       ],
       "Story: Write the stories and link them to the design / A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to": [
@@ -2625,29 +2678,34 @@
         "901adcb7b10b"
       ],
       "## Story: Choose a plan and know what is left": [
-        "b8a9da1d6af0"
+        "9af5298ce7dd"
       ],
       "Story: Choose a plan and know what is left / The calls left are shown as a whole number, never below zero and never above what the plan gives": [
         "e3b0c44298fc",
-        "b13b77c7291c",
-        "075566588c87"
+        "6c06b56915d3",
+        "941807fffdd5"
+      ],
+      "Story: Choose a plan and know what is left / The calls come back on the day the month ends only while the plan renews, and as many as the plan it moves to gives": [
+        "252ead50692a",
+        "7283c9ce43d5",
+        "e1aae3948fe8"
       ],
       "Story: Choose a plan and know what is left / A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal": [
         "c8284308b8f3",
-        "32e9f291688c",
-        "353ed4343cf0"
+        "65be93b09733",
+        "5528ccd35a4c"
       ],
       "Story: Choose a plan and know what is left / Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves": [
         "f52da8ee0fb1",
         "65f8f78bca07",
-        "c71b2a830e13"
+        "95fb086952e1"
       ],
       "## Story: Send from the workspace": [
-        "b1f125d90c9b"
+        "e28e93d5bbf4"
       ],
       "Story: Send from the workspace / Nothing is sent until Send, and only one send at a time waits for the server to take it": [
         "09294976a911",
-        "1a161e45e4e8",
+        "2615a7d322e2",
         "4e5557ae37ee"
       ],
       "Story: Send from the workspace / A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer": [
@@ -2663,15 +2721,15 @@
       "Story: Send from the workspace / Send is offered only when billing would hold what it uses, and otherwise the composer says why": [
         "4217bcaf2aef",
         "f50b8397e92c",
-        "27dc4e94587a"
+        "95836c66bc27"
       ],
       "## Story: Work with my teams": [
-        "1d891e843a5c"
+        "6893172ed708"
       ],
       "Story: Work with my teams / A team offers its owner Rename, Add and Delete, offers Leave to anyone in it but the last owner of others, and offers Join to someone invited": [
         "e3b0c44298fc",
         "55039042971e",
-        "5783022d4c39"
+        "5bbecc4c8d53"
       ],
       "Story: Work with my teams / An owner removes a member or makes them an owner, removes another owner while one stays, and cancels an invite": [
         "e3b0c44298fc",
@@ -2694,22 +2752,22 @@
         "282bae782ea4"
       ],
       "## Story: Share a project and open what is shared": [
-        "246279c897e4"
+        "356126ae92e9"
       ],
       "Story: Share a project and open what is shared / The Share dialog lets the owner choose who may open each part, invite to view either part or to edit the design, and remove anyone; someone who can edit invites and removes only viewers; someone who can view shares nothing": [
         "c0f621f19008",
         "e4e6484ddbaf",
-        "cbf1abb783ac"
+        "56fe3856e95f"
       ],
       "Story: Share a project and open what is shared / A part shows its link to copy only while anyone with the link may open it, and the app preview's link is its address once the app has one": [
         "48532bfc34c3",
         "546b5c6406cc",
-        "bdd90201023e"
+        "d9dce87e274f"
       ],
       "Story: Share a project and open what is shared / Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan": [
-        "b244502fc5c6",
+        "f8fc2e0cfd46",
         "f2128fad1f73",
-        "8cbde9701f34"
+        "19dc1a809774"
       ],
       "Story: Share a project and open what is shared / The owner and anyone who can edit download a copy of the design and its stories; someone who can view does not": [
         "e3b0c44298fc",
@@ -2727,7 +2785,7 @@
         "b91182abf932"
       ],
       "## Story: Create the app, follow its build and publish it": [
-        "b9226cc5293f"
+        "70a46b89664c"
       ],
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",
@@ -2737,7 +2795,7 @@
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "f15d6537f730",
-        "fae13d97fbb9"
+        "e985cee1430e"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
@@ -2759,9 +2817,9 @@
         "796f0d45e90f",
         "9f932c1c7588"
       ],
-      "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from": [
-        "e3b0c44298fc",
-        "81b1a7b8dbdf"
+      "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from, leaving out those undone": [
+        "ce8cc80176cf",
+        "ce0782bf6059"
       ],
       "Story: Create the app, follow its build and publish it / Create app and a change of name take a name Names finds free, and a name refused comes with its reason and a free name to use instead": [
         "e3b0c44298fc",
@@ -2788,7 +2846,7 @@
       "Story: Give the app a domain / Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none": [
         "f5a77f20f4f7",
         "5ac9aa8965ea",
-        "cf6033c3ad2f"
+        "18eacca2f8c7"
       ],
       "Story: Give the app a domain / The one record to add is shown only for a domain the person connected themselves, until it is disconnecting": [
         "e3b0c44298fc",
@@ -2798,12 +2856,12 @@
       "Story: Give the app a domain / A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan": [
         "87dedc26ec52",
         "1219411eacdc",
-        "d6d1acbfd95e"
+        "3bfb8c1837e9"
       ],
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
         "ad3014ead766",
-        "781aee0f0a4f"
+        "dc51d4a7bd33"
       ],
       "## Story: Choose what I see": [
         "eed7ad7f9c15"
@@ -2814,7 +2872,7 @@
         "b8a876c0f0f0"
       ],
       "Story: Choose what I see / With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand": [
-        "ed27047cc463",
+        "ec60b29b48ea",
         "a3d3875b2151",
         "b8a876c0f0f0"
       ],
@@ -2824,7 +2882,7 @@
         "a682e29003e2"
       ],
       "## Story: Look after slop.tech as staff": [
-        "1cf65dea779a"
+        "c1e4a47455d9"
       ],
       "Story: Look after slop.tech as staff / Staff open a person, a project or the records of a send or a build only once they name a reason, and each opening is recorded once": [
         "fc1d5fba1815",
@@ -2853,7 +2911,7 @@
       "Story: Look after slop.tech as staff / Staff take down a reported link, preview or published app only with the reason its owner is told, and put back only what is down": [
         "e9637ba6a91b",
         "6380c0fb7fc1",
-        "3ab3364d61f4"
+        "7605a2ac126b"
       ],
       "Story: Look after slop.tech as staff / Staff reserve a name that could be an app's address, is not an app's and is not reserved yet, and free a reserved one": [
         "53cfedf206c4",
