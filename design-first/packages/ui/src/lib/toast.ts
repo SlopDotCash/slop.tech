@@ -8,9 +8,10 @@ export type ToastItem = {
   description?: ReactNode;
   variant?: ToastVariant;
   action?: ReactNode;
+  scope?: string;
 };
 
-export type ToastInput = Omit<ToastItem, "id"> & { id?: string };
+export type ToastInput = Omit<ToastItem, "id" | "scope"> & { id?: string; local?: boolean };
 
 export type ToastContextValue = {
   toasts: readonly ToastItem[];

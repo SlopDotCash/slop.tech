@@ -98,45 +98,6 @@
         "ALCHEMY_TEST_STAGE"
       ]
     },
-    "deploy": {
-      "dependsOn": [
-        "build",
-        "typecheck",
-        "test"
-      ],
-      "cache": false,
-      "passThroughEnv": [
-        "CLOUDFLARE_*",
-        "ALCHEMY_*",
-        "R2_STATE_*",
-        "APP_DOMAIN",
-        "VIBESTACK_PREBUILT",
-        "CI",
-        "USER",
-        "BETTER_AUTH_SECRET",
-        "GITHUB_CLIENT_SECRET",
-        "GOOGLE_CLIENT_SECRET",
-        "APPLE_PRIVATE_KEY",
-        "SERVICE_SIGNING_KEY",
-        "ORG_KEK_V1",
-        "STRIPE_SECRET_KEY",
-        "STRIPE_WEBHOOK_SECRET",
-        "BOAT_API_KEY",
-        "BOAT_WEBHOOK_SECRET",
-        "BOAT_PLAN",
-        "CF_DEPLOYER_TOKEN",
-        "CF_METER_TOKEN",
-        "ARTIFACTS_API_TOKEN",
-        "ARTIFACTS_NAMESPACE",
-        "GITHUB_APP_KEY",
-        "GITHUB_WEBHOOK_SECRET",
-        "KEY_PEPPER",
-        "MANIFEST_SIGNING_KEY",
-        "SERVICE_PUBLIC_KEY",
-        "R2_ACCESS_KEY_ID",
-        "R2_SECRET_ACCESS_KEY"
-      ]
-    },
     "check": {
       "dependsOn": [
         "build",

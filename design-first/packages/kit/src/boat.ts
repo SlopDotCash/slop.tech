@@ -4,6 +4,15 @@ export interface BoatAt {
   readonly namespace?: string
 }
 
+export const PACKAGE_SOURCES: ReadonlyArray<string> = [
+  "registry.npmjs.org",
+  "registry.yarnpkg.com",
+  "pypi.org",
+  "files.pythonhosted.org",
+  "crates.io",
+  "static.crates.io",
+]
+
 export interface BoatOneOff {
   readonly name: string
   readonly labels: Readonly<Record<string, string>>

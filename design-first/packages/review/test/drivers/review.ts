@@ -36,7 +36,7 @@ interface Run {
 }
 
 type Seen = Omit<Share, "link"> & { readonly linked: boolean };
-type View = { readonly design: Seen; readonly preview: Seen };
+type View = { readonly design: Seen; readonly preview: Seen; readonly appReports: number };
 
 const dummyEndpoints = Object.fromEntries(Object.keys(unwiredEndpoints).map((name) => [name, "http://127.0.0.1:1"])) as unknown as Endpoints;
 
@@ -71,6 +71,7 @@ function actingOf(run: Run, by: unknown): Acting {
 }
 
 function toolFor(run: Run, event: Event): { readonly tool: string; readonly input: Record<string, unknown> } {
+  if (event.type === "reportApp") return { tool: "review_reportApp", input: { org: run.org, project: run.project, why: event.why } };
   const base = { org: run.org, project: run.project, part: event.part };
   switch (event.type) {
     case "choose": return { tool: "review_choose", input: { ...base, audience: event.audience } };
@@ -131,12 +132,12 @@ export const driver: Driver<View> = {
     const reply = await command(run, "review_readSharing", personAs(run.org, "Owner"), { org: run.org, project: run.project });
     if (reply.kind !== "done") throw new Error("review_readSharing failed");
     const sharing = reply.value as Sharing;
-    return { design: seen(sharing.design), preview: seen(sharing.preview) };
+    return { design: seen(sharing.design), preview: seen(sharing.preview), appReports: sharing.appReports };
   },
 };
 
 export const options: Options<View> = {
-  view: (sharing: Sharing) => ({ design: seen(sharing.design), preview: seen(sharing.preview) }),
+  view: (sharing: Sharing) => ({ design: seen(sharing.design), preview: seen(sharing.preview), appReports: sharing.appReports }),
   keys: ["sharing"],
   walks: 40,
 };

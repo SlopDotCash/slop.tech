@@ -1,38 +1,33 @@
 // spec/web/index.md, "Story: Share a project and open what is shared"; spec/hosting/index.md, "Story: Publish and go back"; spec/design/index.md, "Story: Undo, redo and restore"
 import { Alert, Button, Dialog, DialogContent, DialogTitle, Label, Select, SelectOption } from "@repo/ui"
-import type { AppFile } from "@vc/kit"
-import { strToU8, zipSync } from "fflate"
+import { strToU8 } from "fflate"
 import { useState } from "react"
 import { type App, mayExportVersion } from "../../../gen/hosting.ts"
 import { sourceOf } from "../../building.vibe"
 import { Icon } from "../../Icon.tsx"
 import { attempt } from "../../run.ts"
 import { downloadOf } from "../../sharing.vibe"
-import { SaveBlob, SavedCopy } from "../../shell/SavedCopy.tsx"
+import { type Copy, archiveFiles, jsonCopy, zipCopy } from "../../shell/copies.ts"
+import { SavedCopy } from "../../shell/SavedCopy.tsx"
 import type { Place } from "./acting.tsx"
 
 export function DownloadDesign({ place, version }: { readonly place: Place; readonly version: number }) {
   const [busy, setBusy] = useState(false)
-  const [copy, setCopy] = useState<{ readonly value: unknown }>()
+  const [copy, setCopy] = useState<Copy>()
   const download = async () => {
     setBusy(true)
     const outcome = await attempt(place.runtime, downloadOf(place.org, place.project, version))
     setBusy(false)
     if (outcome.kind === "failed") place.toast({ id: "design", title: "The design did not download. Try again.", variant: "danger" })
-    else setCopy({ value: outcome.value })
+    else setCopy(jsonCopy(outcome.value, `design-${version}`))
   }
   return (
     <>
       <Button variant="outline" loading={busy} disabled={busy} onClick={() => void download()}><Icon name="download" />Download design and stories</Button>
-      {copy === undefined ? null : <SavedCopy copy={copy} name={`design-${version}`} />}
+      {copy === undefined ? null : <SavedCopy copy={copy} />}
     </>
   )
 }
-
-const entries = (folder: string, files: ReadonlyArray<AppFile>) => files.map(({ path, base64 }) => {
-  if (/[\\:\p{Cc}]/u.test(path) || path.split("/").some((part) => part === "" || part === "." || part === "..")) throw new Error("Invalid archive path")
-  return [`${folder}/${path}`, Uint8Array.from(atob(base64), (byte) => byte.charCodeAt(0))] as const
-})
 
 const json = (value: unknown) => strToU8(JSON.stringify(value, null, 2))
 
@@ -49,7 +44,7 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
   const versions = app === undefined ? [] : [...new Set([app.live, ...app.released])].filter((version) => mayExportVersion(app, version, "Editor")).sort((a, b) => b - a)
   const [picked, setPicked] = useState<number>()
   const version = versions.find((v) => v === picked) ?? versions[0]
-  const [copy, setCopy] = useState<{ readonly name: string; readonly archive: Blob }>()
+  const [copy, setCopy] = useState<Copy>()
   const [busy, setBusy] = useState<"source" | "project">()
   const [problem, setProblem] = useState<string>()
   const download = async (kind: "source" | "project") => {
@@ -63,7 +58,7 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
         return
       }
       const { source, files, commit, customerData } = built.value
-      const archive = Object.fromEntries(entries("source", source))
+      const archive = archiveFiles("source", source)
       const manifest = { format: "slop.tech/v1", project: place.project, name, appVersion: version, commit }
       if (kind === "project") {
         const result = await attempt(place.runtime, downloadOf(place.org, place.project, design))
@@ -71,7 +66,7 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
           setProblem("The design could not be read. Try the download again.")
           return
         }
-        Object.assign(archive, Object.fromEntries(entries("site", files)))
+        Object.assign(archive, archiveFiles("site", files))
         archive["design.json"] = json(result.value)
         archive["stories.json"] = json(result.value.doc.stories)
         for (const screen of result.value.screens) archive[`screens/${screen.id}.html`] = strToU8(screen.html)
@@ -79,7 +74,7 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
       } else {
         archive["manifest.json"] = json(manifest)
       }
-      setCopy({ name: `${name}-${kind}-v${version}`, archive: new Blob([new Uint8Array(zipSync(archive, { level: 0 }))], { type: "application/zip" }) })
+      setCopy(zipCopy(`${name}-${kind}-v${version}`, archive))
     } catch {
       setProblem("The archive could not be created. Try a different version.")
     } finally {
@@ -115,7 +110,7 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
             </div>
           </div>
         )}
-        {copy === undefined ? null : <SaveBlob file={copy.archive} name={`${copy.name}.zip`} />}
+        {copy === undefined ? null : <SavedCopy copy={copy} />}
       </DialogContent>
     </Dialog>
   )

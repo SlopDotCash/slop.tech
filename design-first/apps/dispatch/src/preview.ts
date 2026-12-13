@@ -46,7 +46,7 @@ const reloadPreview: RefusalSpec = {
   detail: "This page has been open a long time or who may open the preview changed. Reload the page to keep going.",
 }
 
-const nonceLifeS = 300
+const nonceLifeS = 30 * 60
 
 const serve: Admission = { kind: "serve" }
 

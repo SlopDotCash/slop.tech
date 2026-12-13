@@ -3,22 +3,20 @@ import type { ComponentMeta } from "vibestack/stories";
 import type { CodeBlockProps } from "./CodeBlock.tsx";
 
 const sampleCode = [
-  "export async function deploy(env: string) {",
-  "  const target = `https://${env}.slop.tech`;",
-  "  return { status: \"live\", target };",
-  "}",
+  "pure def canBook(table: Table, guests: int): bool =",
+  "  guests > 0 and guests <= table.seats and not(table.booked)",
 ].join("\n");
 
 export const meta: ComponentMeta<CodeBlockProps> = {
   args: {
     code: sampleCode,
-    filename: "apps/web/deploy.ts",
-    language: "ts",
+    filename: "Formal model",
+    language: undefined,
     showLineNumbers: true,
   },
   examples: {
     Command: {
-      code: "git clone https://slop.tech/acme/beacon.git",
+      code: "pure def lawABookingFits(table: Table): bool = table.guests <= table.seats",
       filename: undefined,
       language: undefined,
       showLineNumbers: false,
@@ -28,7 +26,7 @@ export const meta: ComponentMeta<CodeBlockProps> = {
   play: {
     Default: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       const canvas = within(canvasElement);
-      await expect(canvas.getByText("apps/web/deploy.ts")).toBeTruthy();
+      await expect(canvas.getByText("Formal model")).toBeTruthy();
       const copy = canvas.getByRole("button", { name: "Copy code" });
       await userEvent.click(copy);
       await expect(copy.getAttribute("data-copied")).toBe("true");

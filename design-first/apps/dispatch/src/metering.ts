@@ -118,10 +118,7 @@ export function buildLogEntry(event: UsageEvent, message?: string): LogEntry {
 }
 
 /** @throws {never} */
-export function analyticsEngineSink(
-  dataset: AnalyticsEngineLike,
-  logSink?: (entry: LogEntry) => Promise<void> | void,
-): MeteringSink {
+export function analyticsEngineSink(dataset: AnalyticsEngineLike): MeteringSink {
   return {
     recordUsage: (event) => {
       dataset.writeDataPoint({
@@ -130,26 +127,7 @@ export function analyticsEngineSink(
         doubles: [1, event.status, event.durationMs, event.estimatedCpuMs, event.egressBytes, event.websocket ? 1 : 0],
       })
     },
-    recordLog: async (entry) => {
-      if (logSink !== undefined) await logSink(entry)
-    },
-  }
-}
-
-/** @throws {never} */
-export function httpMeteringSink(endpoint: string, fetcher: typeof fetch = fetch, authToken?: string): MeteringSink {
-  const base = endpoint.replace(/\/+$/, "")
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    ...(authToken !== undefined && authToken !== "" ? { authorization: `Bearer ${authToken}` } : {}),
-  }
-  return {
-    recordUsage: async (event) => {
-      await fetcher(`${base}/usage`, { method: "POST", headers, body: JSON.stringify(event) })
-    },
-    recordLog: async (entry) => {
-      await fetcher(`${base}/logs`, { method: "POST", headers, body: JSON.stringify(entry) })
-    },
+    recordLog: () => undefined,
   }
 }
 

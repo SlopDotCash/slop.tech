@@ -166,7 +166,7 @@ function makeTempSqliteCell(dir: string, filename: string, cellName: string, opt
 }
 
 describe("Ops CLI commands: cells, seed, and staff", () => {
-  it('cells: health, list, inspect, replay over HTTP and local SQLite (spec/identity/index.md, "Story: Work as a team")', async () => {
+  it('cells: health over HTTP; list, inspect and replay of local SQLite (spec/identity/index.md, "Story: Work as a team")', async () => {
     const server = await startServer((call, _req, res) => {
       if (call.path === "/api/v1/health") {
         sendJson(res, 200, { ok: true, region: "local" });
@@ -178,23 +178,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
       }
       if (call.headers.authorization !== "Bearer staff_secret") {
         sendJson(res, 401, { error: "unauthorized" });
-        return;
-      }
-      if (call.path === "/api/v1/lists/cells") {
-        sendJson(res, 200, {
-          cells: [
-            { cell: "org:org_01", status: "active", machines: 3, outboxPending: 1 },
-            { cell: "platform", status: "active", machines: 2, outboxPending: 0 },
-          ],
-        });
-        return;
-      }
-      if (call.path.startsWith("/api/v1/lists/cells?")) {
-        sendJson(res, 200, {
-          cell: "org:org_01",
-          machines: [{ area: "identity", key: "main", seq: 4 }],
-          outbox: [{ id: "out_1", kind: "wire", attempts: 0 }],
-        });
         return;
       }
       sendJson(res, 404, { error: "not found" });
@@ -212,19 +195,11 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(healthData.healthy).toBe(true);
     expect(healthData.toolCount).toBe(2);
 
-    const unauth = await execCli(["cells", "list", "--url", server.url, "--json"]);
-    expect(unauth.code).toBe(1);
+    const listedOverHttp = await execCli(["cells", "list", "--url", server.url, "--token", "staff_secret", "--json"]);
+    expect(listedOverHttp.code).toBe(2);
 
-    const listed = await execCli(["cells", "list", "--url", server.url, "--token", "staff_secret", "--json"]);
-    expect(listed.code).toBe(0);
-    const listData = (listed.json as { readonly data: { readonly cells: readonly unknown[] } }).data;
-    expect(listData.cells).toHaveLength(2);
-
-    const inspected = await execCli(["cells", "inspect", "--url", server.url, "--token", "staff_secret", "--cell", "org:org_01", "--json"]);
-    expect(inspected.code).toBe(0);
-    const inspectData = (inspected.json as { readonly data: { readonly cell: string; readonly machines: readonly unknown[] } }).data;
-    expect(inspectData.cell).toBe("org:org_01");
-    expect(inspectData.machines).toHaveLength(1);
+    const inspectedOverHttp = await execCli(["cells", "inspect", "--url", server.url, "--token", "staff_secret", "--cell", "org:org_01", "--json"]);
+    expect(inspectedOverHttp.code).toBe(2);
 
     const replayedOverHttp = await execCli(["cells", "replay", "org:org_01", "--url", server.url, "--token", "staff_secret", "--area", "identity", "--from-seq", "1", "--json"]);
     expect(replayedOverHttp.code).toBe(2);
@@ -237,6 +212,13 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     const sqliteList = await execCli(["cells", "list", "--sqlite", dir, "--json"]);
     expect(sqliteList.code).toBe(0);
     expect((sqliteList.json as { readonly data: { readonly cells: readonly unknown[] } }).data.cells).toHaveLength(2);
+    const listedExactly = [await execCli(["cells", "list", "--sqlite", dir, "--cell", "org:org_01", "--json"]), await execCli(["cells", "list", "--sqlite", dir, "--cell", "org", "--json"])]
+      .map((listed) => (listed.json as { readonly data: { readonly cells: ReadonlyArray<{ readonly cell: string }> } }).data.cells.map((cell) => cell.cell));
+    expect(listedExactly).toEqual([["org:org_01"], []]);
+    const unnamedOfMany = await execCli(["cells", "inspect", "--sqlite", dir, "--json"]);
+    const mistyped = await execCli(["cells", "inspect", "project:org_01/prj_01", "--sqlite", dir, "--json"]);
+    const mistypedReplay = await execCli(["cells", "replay", "--cell", "project:org_01/prj_01", "--sqlite", dir, "--json"]);
+    expect([unnamedOfMany.code, mistyped.code, mistypedReplay.code, (mistyped.json as { readonly data?: { readonly cells?: readonly string[] } }).data?.cells?.slice().sort()]).toEqual([2, 1, 1, ["org:org_01", "org:org_bad"]]);
 
     const sqliteInspect = await execCli(["cells", "inspect", "--sqlite", goodDb, "--json"]);
     expect(sqliteInspect.code).toBe(0);
@@ -254,30 +236,9 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
   });
 
   it('seed: resets and seeds twins, a demo team with invited people, and projects in the token\'s own space, the same ones on every run (spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team")', async () => {
-    let nsExists = false;
     const twins = await startServer((call, _req, res) => {
       if (call.method === "POST" && call.path === "/__control/reset") {
-        nsExists = false;
         sendJson(res, 200, { ok: true, reset: true });
-        return;
-      }
-      if (call.method === "POST" && call.path === "/stripe/v1/customers") {
-        expect(call.headers.authorization).toMatch(/^Bearer sk_test_/);
-        sendJson(res, 200, { id: "cus_seed_01", object: "customer" });
-        return;
-      }
-      if (call.method === "POST" && call.path.endsWith("/artifacts/namespaces")) {
-        expect(call.headers.authorization).toBe("Bearer cf_twin_token");
-        if (nsExists) {
-          sendJson(res, 409, { success: false, errors: [{ code: 10201, message: "already exists" }] });
-          return;
-        }
-        nsExists = true;
-        sendJson(res, 200, { success: true, result: { name: "acme-builders" } });
-        return;
-      }
-      if (call.method === "POST" && call.path.endsWith("/repos")) {
-        sendJson(res, 200, { success: true, result: { name: "recipe-box" } });
         return;
       }
       sendJson(res, 404, { error: `unexpected twin route ${call.method} ${call.path}` });
@@ -343,16 +304,17 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     const data = (seeded.json as {
       readonly data: {
         readonly reset: boolean;
-        readonly twins: { readonly stripeCustomerId: string };
+        readonly twins: { readonly reset: boolean };
         readonly control: { readonly members: readonly unknown[]; readonly projects: readonly unknown[] };
       };
     }).data;
     expect(data.reset).toBe(true);
-    expect(data.twins.stripeCustomerId).toBe("cus_seed_01");
+    expect(data.twins).toEqual({ reset: true });
     expect(data.control.members).toHaveLength(3);
     expect(data.control.projects).toHaveLength(2);
     expect(twins.calls[0]?.path).toBe("/__control/reset");
     expect(twins.calls[0]?.headers["x-vibestack-namespace"]).toBe("seed-ns");
+    expect(twins.calls).toHaveLength(1);
 
     const idempotent = await execCli([
       "seed",
@@ -372,19 +334,10 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(new Set(created.map((project) => project.project)).size).toBe(2);
   });
 
-  it(`staff: manages orgs, suspend/reinstate, each person's margins (lowest first), and the orphan list (spec/identity/index.md, "Story: Suspend an account"; spec/billing/index.md, "Story: Watch each person's margin"; spec/containers/index.md, "Story: Clean up after me")`, async () => {
+  it(`staff: suspend with a reason, reinstate, and each person's margins (lowest first) (spec/identity/index.md, "Story: Suspend an account"; spec/billing/index.md, "Story: Watch each person's margin")`, async () => {
     const server = await startServer((call, _req, res) => {
       if (call.headers.authorization !== "Bearer staff_secret") {
         sendJson(res, 403, { kind: "refused", why: { kind: "NotPermitted", needs: "Staff" } });
-        return;
-      }
-      if (call.method === "GET" && call.path === "/api/v1/lists/orgs") {
-        sendJson(res, 200, {
-          orgs: [
-            { id: "org_01", name: "Acme", suspended: false },
-            { id: "org_02", name: "AbuseCo", suspended: true },
-          ],
-        });
         return;
       }
       if (call.method === "POST" && call.path === "/api/v1/tools/identity_suspend") {
@@ -406,12 +359,6 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
         });
         return;
       }
-      if (call.method === "GET" && call.path === "/api/v1/lists/orphans") {
-        sendJson(res, 200, {
-          orphans: [{ id: "sb_orphan_9", provider: "boat", kind: "sandbox", costCents: 340 }],
-        });
-        return;
-      }
       sendJson(res, 404, { error: "not found" });
     });
 
@@ -420,13 +367,14 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
     expect(help.out).toContain("--url");
     expect(help.out).toContain("--token");
 
-    const forbidden = await execCli(["staff", "orgs", "--url", server.url, "--token", "wrong", "--json"]);
+    const forbidden = await execCli(["staff", "margins", "--url", server.url, "--token", "wrong", "--json"]);
     expect(forbidden.code).toBe(1);
     expect(forbidden.out).toContain("NotPermitted");
 
-    const orgs = await execCli(["staff", "orgs", "--url", server.url, "--token", "staff_secret", "--json"]);
-    expect(orgs.code).toBe(0);
-    expect((orgs.json as { readonly data: { readonly orgs: readonly unknown[] } }).data.orgs).toHaveLength(2);
+    const unexplained = await execCli(["staff", "suspend", "person_02", "--url", server.url, "--token", "staff_secret", "--json"]);
+    expect(unexplained.code).toBe(2);
+    expect(unexplained.out).toContain("--reason <text>");
+    expect(server.calls.some((c) => c.path === "/api/v1/tools/identity_suspend")).toBe(false);
 
     const suspended = await execCli(["staff", "suspend", "person_02", "--reason", "abuse", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(suspended.code).toBe(0);
@@ -438,14 +386,10 @@ describe("Ops CLI commands: cells, seed, and staff", () => {
 
     const margins = await execCli(["staff", "margins", "--person", "person_01", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(margins.code).toBe(0);
-    const marginCall = server.calls.find((c) => c.path.startsWith("/api/v1/lists/margins"));
+    const marginCall = server.calls.find((c) => c.path.startsWith("/api/v1/lists/margins?"));
     expect(marginCall?.path).toBe("/api/v1/lists/margins?person=person_01");
     const marginRows = (margins.json as { readonly data: { readonly margins: readonly { readonly person: string }[] } }).data.margins;
     expect(marginRows.map((row) => row.person)).toEqual(["person_underwater", "person_tight", "person_healthy"]);
-
-    const orphans = await execCli(["staff", "cleanup", "orphans", "--url", server.url, "--token", "staff_secret", "--json"]);
-    expect(orphans.code).toBe(0);
-    expect((orphans.json as { readonly data: { readonly orphans: readonly unknown[] } }).data.orphans).toHaveLength(1);
 
   });
 

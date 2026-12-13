@@ -1,6 +1,6 @@
-// spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/builds/index.md, "Story: Wire and tool bindings for builds"
-import { CellStore, Clock, Peers, Progress, Projector, accept, ask, attemptOf, bindTools, defineArea, emit, functionTool, gatewayBase, host, ids, replyOf, shownBy } from "@vc/kit"
-import type { Acting, BuildRow, CellRef, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
+// spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/builds/index.md, "Story: Download the app's code"; spec/builds/index.md, "Story: Wire and tool bindings for builds"
+import { CellStore, Clock, Peers, Progress, Projector, ProviderInputs, accept, ask, attemptOf, bindTools, bundleStoreOf, bundleStoreSecrets, cardMoved, defineArea, emit, endedLog, functionTool, gatewayBase, getBundle, host, ids, replyOf, s3KeysOf, shownBy, versionBundle } from "@vc/kit"
+import type { Acting, AppFile, BuildRow, CellRef, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Builds from "../gen/builds.effect.vibe"
 import type { Build, Builds as State, Event, Mark, Rule, Sender, Stage } from "../gen/builds.effect.vibe"
@@ -232,7 +232,18 @@ const endedStages: ReadonlyArray<Stage> = ["PreviewReady", "Failed", "Stopped", 
 
 const endingEvents: ReadonlyArray<Event["type"]> = ["decide", "giveUp", "ready", "finish", "expire", "stop", "withdraw"]
 
+const cardEvents: ReadonlyArray<Event["type"]> = ["create", "update", "decide", "giveUp", "ready", "finish", "expire", "dismiss", "stop", "withdraw"]
+
 const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Clock | Progress | Projector>> = [
+  {
+    name: "builds_card",
+    when: (_proof, event) => cardEvents.includes(event.type),
+    perform: (_key, _proof, _idem, cell) => effect {
+      const at = projectOf(cell)
+      if (at !== undefined) try (try Projector).project(cardMoved(at.org, at.project, try (try Clock).now))
+      return []
+    },
+  },
   {
     name: "plan",
     when: (proof, event) => event.type === "decide" && Builds.planning(proof.state, event.number) && proof.state.current.call === "",
@@ -285,7 +296,7 @@ const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Cl
       const build = proof.state.current
       if (at === undefined) return []
       const trace = goalOf(build.number)
-      const row: BuildRow = { kind: "builds", op: "add", entry: `${at.org}/${at.project}/${trace}`, orgId: at.org, projectId: at.project, trace, outcome: build.stage, why: build.why, who: build.who, at: try (try Clock).now }
+      const row: BuildRow = { kind: "builds", op: "add", entry: `${at.org}/${at.project}/${trace}`, orgId: at.org, projectId: at.project, trace, outcome: build.stage, why: build.why, who: build.who, at: try (try Clock).now, ...endedLog(build) }
       try (try Projector).project(row)
       return []
     },
@@ -500,6 +511,15 @@ effect function holderOf(goal: string, task: number): (string | undefined)!never
   return container === "" ? undefined : container
 }
 
+const LivePreview = Schema.Struct({ live: Schema.Int.check(Schema.isGreaterThan(0)) })
+const CodeRequest = Schema.Struct({ app: Schema.String, ...LivePreview.fields })
+const unavailable = { kind: "Rejected", event: "download" } satisfies ToolError
+
+export interface AppCode {
+  readonly app: string
+  readonly files: ReadonlyArray<AppFile>
+}
+
 export interface BuildView {
   readonly builds: State
   readonly outOfDate: boolean
@@ -525,9 +545,10 @@ const buildsTools = bindTools(
     stop: Builds.toolStop.instance,
     dismiss: Builds.toolDismiss.instance,
     readBuild: Builds.toolReadBuild.instance,
+    download: Builds.toolDownload.instance,
     readBrief: Builds.toolReadBrief.instance,
   },
-  { create: ProjectAt, update: ProjectAt, stop: ProjectAt, dismiss: ProjectAt, readBuild: ProjectAt, readBrief: TaskAt },
+  { create: ProjectAt, update: ProjectAt, stop: ProjectAt, dismiss: ProjectAt, readBuild: ProjectAt, download: ProjectAt, readBrief: TaskAt },
   {
     create: { at: onProject, run: (acting, _input, send) => started(acting, send, "create") },
     update: { at: onProject, run: (acting, _input, send) => started(acting, send, "update") },
@@ -552,6 +573,29 @@ const buildsTools = bindTools(
         const builds = Option.isSome(store) ? liveIn(store.value) : Builds.initial
         const shown = try shownNow()
         return { builds, outOfDate: Builds.outOfDate(builds, wholeOf(shown)) } satisfies BuildView
+      },
+    },
+    download: {
+      at: onProject,
+      run: () => effect {
+        const store = try Effect.serviceOption(CellStore)
+        const builds = Option.isSome(store) ? liveIn(store.value) : Builds.initial
+        const peers = try Effect.serviceOption(Peers)
+        if (!Builds.codeOffered(builds) || Option.isNone(peers)) throw unavailable
+        const preview = Schema.decodeUnknownOption(LivePreview)(try peers.value.view("hosting", "" as InstanceKey))
+        if (Option.isNone(preview)) throw unavailable
+        return { app: builds.app, live: preview.value.live }
+      },
+      outside: (decided, input) => effect {
+        const request = Schema.decodeUnknownOption(CodeRequest)(decided)
+        const { secrets, endpoints } = try ProviderInputs
+        const bundles = bundleStoreOf(secrets, endpoints)
+        if (Option.isNone(request) || bundles.kind === "unwired") throw unavailable
+        const { app, live } = request.value
+        const version = versionBundle(onProject(input).cell, live)
+        const bundle = Effect.tryPromise(() => getBundle(bundles.store, version)) catch () => undefined
+        if (!bundle?.commit || !bundle.source?.length) throw unavailable
+        return { app, files: bundle.source } satisfies AppCode
       },
     },
     readBrief: {
@@ -605,7 +649,7 @@ export const builds = defineArea({
   accepts: buildsAccepts,
   listens: [],
   webhooks: [],
-  secrets: ["GATEWAY_BUILD_KEY"],
+  secrets: ["GATEWAY_BUILD_KEY", ...bundleStoreSecrets],
   providers: (secrets, endpoints) =>
-    Layer.succeed(BuildsGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_BUILD_KEY ?? "", kept: endpoints.r2 !== "" }) }),
+    Layer.succeed(BuildsGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_BUILD_KEY ?? "", kept: endpoints.r2 !== "" && s3KeysOf(secrets) !== undefined }) }),
 })

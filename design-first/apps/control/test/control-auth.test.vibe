@@ -1,11 +1,12 @@
 // spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Delete a team"; spec/review/index.md, "Story: Share the design"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/hosting/index.md, "Story: Open the preview"
 import { assert, it } from "@effect/vitest"
-import { cellName, ids, ownerOfSpace, putBundle, recordRow, runBundle, spaceOf, type CellRef, type Command, type ContainerId, type Instant, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
+import { cellName, ids, ownerOfSpace, putBundle, recordRow, runBundle, spaceOf, type CellRef, type CellRuntime, type Command, type ContainerId, type Instant, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import type { Account } from "@vc/billing"
-import { mintRunToken } from "@vc/containers"
-import { Twins, startTwins } from "@vc/twins"
+import { mintRunToken, poolMachine } from "@vc/containers"
+import { Twins, r2TwinKeys, r2TwinSecrets, startTwins } from "@vc/twins"
 import {
+  controlCrons,
   controlSchedules,
   d1ListsStore,
   d1PermitStore,
@@ -19,6 +20,7 @@ import {
   listStaffOpenings,
   makeAuth,
   mintStaffToken,
+  personSignedInWith,
   policiesFor,
   productionAuthBundle,
   productionCredentials,
@@ -44,6 +46,7 @@ import {
   owner,
   payer,
   project,
+  sameDayNextMonth,
   stubAreas,
   stubCredentials,
 } from "./stub.vibe"
@@ -55,6 +58,7 @@ module node {
   import { tmpdir } from "node:os"
   import path from "node:path"
   import { promisify } from "node:util"
+  import { commands, runCli } from "@repo/cli"
   import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
 
   const runFile = promisify(execFile)
@@ -68,6 +72,7 @@ module node {
     readonly routes: string
     readonly secret: string
     readonly control: string
+    readonly controlled: (request: Request) => Promise<Response>
     readonly now: () => number
     readonly seen: Array<string | null>
   }
@@ -94,6 +99,7 @@ module node {
       },
       ROUTES_DB: wiring.db,
       CONTROL_ORIGIN: wiring.control,
+      CONTROL: { fetch: wiring.controlled },
       PREVIEW_PASS_SECRET: wiring.secret,
       CLOCK_NOW: wiring.now,
     }
@@ -192,20 +198,20 @@ module node {
     }
   }
 
-  export async function gitPushAndClone(remoteUrl: string, token: string): Promise<{ readonly sha: string; readonly clonedContent: string }> {
+  export async function gitPushAndClone(remoteUrl: string, token: string, branch: string): Promise<{ readonly sha: string; readonly clonedContent: string }> {
     const dir = mkdtempSync(path.join(tmpdir(), "vc-git-edge-"))
     const work = path.join(dir, "work")
     const clone = path.join(dir, "clone")
     const authHeader = `Authorization: Bearer ${token}`
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_AUTHOR_NAME: "Ada", GIT_AUTHOR_EMAIL: "ada@vibecloud.test", GIT_COMMITTER_NAME: "Ada", GIT_COMMITTER_EMAIL: "ada@vibecloud.test" }
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_AUTHOR_NAME: "Ada", GIT_AUTHOR_EMAIL: "ada@sloptech.test", GIT_COMMITTER_NAME: "Ada", GIT_COMMITTER_EMAIL: "ada@sloptech.test" }
     try {
       await runFile("git", ["init", "-b", "main", work], { env })
       writeFileSync(path.join(work, "hello.txt"), "from production git edge\n")
       await runFile("git", ["-C", work, "add", "hello.txt"], { env })
       await runFile("git", ["-C", work, "commit", "-m", "initial"], { env })
       const sha = (await runFile("git", ["-C", work, "rev-parse", "HEAD"], { env })).stdout.trim()
-      await runFile("git", ["-C", work, "-c", `http.extraHeader=${authHeader}`, "push", remoteUrl, "HEAD:refs/heads/main"], { env })
-      await runFile("git", ["-c", `http.extraHeader=${authHeader}`, "clone", remoteUrl, clone], { env })
+      await runFile("git", ["-C", work, "-c", `http.extraHeader=${authHeader}`, "push", remoteUrl, `HEAD:refs/heads/${branch}`], { env })
+      await runFile("git", ["-c", `http.extraHeader=${authHeader}`, "clone", "-b", branch, remoteUrl, clone], { env })
       const clonedContent = (await runFile("git", ["-C", clone, "show", "HEAD:hello.txt"], { env })).stdout
       return { sha, clonedContent }
     } finally {
@@ -245,12 +251,23 @@ module node {
     const res = await handler(req)
     return { status: res.status, connection: res.headers.get("connection") }
   }
-}
-import { authHandleGet, gitPushAndClone, httpCall, openSse, passBody, pktLine, postChunkedBytes, previewDispatch, twinJson, withHttpBridge } from node
 
-const base = "https://vibecloud.test"
+  export async function staffTokenByCli(person: string, secret: string): Promise<{ readonly unsigned: number; readonly code: number; readonly data: { readonly token: string; readonly person: string } }> {
+    const out: Array<string> = []
+    const ran = (argv: ReadonlyArray<string>) => runCli({ argv, commands, rootDir: process.cwd(), cwd: process.cwd(), io: { writeOut: (text) => { out.push(text) }, writeErr: () => undefined } })
+    const unsigned = await ran(["staff", "token", "--person", person, "--json"])
+    process.env.STAFF_SECRET = secret
+    out.length = 0
+    const code = await ran(["staff", "token", "--person", person, "--ttl", "5", "--json"]).finally(() => { delete process.env.STAFF_SECRET })
+    return { unsigned, code, data: (JSON.parse(out.join("")) as { readonly data: { readonly token: string; readonly person: string } }).data }
+  }
+}
+import { authHandleGet, staffTokenByCli, gitPushAndClone, httpCall, openSse, passBody, pktLine, postChunkedBytes, previewDispatch, twinJson, withHttpBridge } from node
+
+const base = "https://sloptech.test"
 const authSecret = "test-control-auth-secret-0123456789abcdef0123456789abcdef"
 const staffSecret = "test-control-staff-secret-0123456789abcdef0123456789abcdef"
+const appleClient = "tech.slop.web"
 const emailTwinToken = "cf_twin_token"
 const previewPassSecret = "test-preview-pass-secret-0123456789abcdef"
 
@@ -258,7 +275,7 @@ function cookiePair(setCookies: ReadonlyArray<string>): string {
   return setCookies.map((c) => c.split(";")[0] ?? "").filter((c) => c !== "").join("; ")
 }
 
-it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, delivers magic-link mail via Cloudflare Email twin, rate-limits per email, makes no organization beside the teams identity keeps, wires social OAuth to the OAuth twin, lets Apple's sign-in post its return from Apple's own address, and authenticates real session cookies on control routes (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
+it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, delivers magic-link mail via Cloudflare Email twin, keeps one sign-in link per address alive for 15 minutes, rate-limits per email, takes a stray review cookie or query beside a session as the person, makes no organization beside the teams identity keeps, wires social OAuth to the OAuth twin, lets Apple's sign-in post its return from Apple's own address, and authenticates real session cookies on control routes (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "oauth"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -298,17 +315,17 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const noTurnstile = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+      body: JSON.stringify({ email: "ada@sloptech.test" }),
     }))
     const failTurnstile = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.FAIL.XXXX" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+      body: JSON.stringify({ email: "ada@sloptech.test" }),
     }))
     const sent = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+      body: JSON.stringify({ email: "ada@sloptech.test" }),
     }))
 
     const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
@@ -324,6 +341,11 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       headers: { "content-type": "application/json", cookie },
       body: JSON.stringify({ org: spaceOf(userId), project, text: "signed in by real cookie" }),
     }))
+    const strayReviewEvidence = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_add?review_token=planted`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: `${cookie}; vc_review=planted` },
+      body: JSON.stringify({ org: spaceOf(userId), project, text: "still me" }),
+    }))
 
     const mintTs = () => promise(async () => {
       const res = await twinJson(`${endpoints.turnstile}/__twin/tokens`, {
@@ -336,25 +358,33 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const tsReplay = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX", "cf-connecting-ip": "10.0.0.9" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+      body: JSON.stringify({ email: "ada@sloptech.test" }),
     }))
     const tok2 = try mintTs()
     const rate2 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": tok2, "cf-connecting-ip": "10.0.0.2" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+      body: JSON.stringify({ email: "ada@sloptech.test" }),
     }))
     const tok3 = try mintTs()
     const rate3 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": tok3, "cf-connecting-ip": "10.0.0.3" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+      body: JSON.stringify({ email: "ada@sloptech.test" }),
     }))
+    const linksTo = effect {
+      const kept = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
+      return ((kept.messages ?? []) as ReadonlyArray<{ readonly links: ReadonlyArray<string> }>).map((message) => message.links.find((l) => l.includes("/auth/magic-link/verify")) ?? "")
+    }
+    const [, earlierLink = "", newestLink = ""] = try linksTo
+    const linkLives = try promise(async () => (await mem.db.prepare("SELECT expiresAt, createdAt FROM verification WHERE identifier LIKE 'magic-link:%'").all<{ readonly expiresAt: string | number; readonly createdAt: string | number }>()).results.map((row) => Math.round((new Date(row.expiresAt).getTime() - new Date(row.createdAt).getTime()) / 60_000)))
+    const earlierOpened = cookiePair((try promise(() => httpCall(handler, earlierLink, { method: "GET" }))).setCookies)
+    const newestOpened = cookiePair((try promise(() => httpCall(handler, newestLink, { method: "GET" }))).setCookies)
     const tok4 = try mintTs()
     const rate4 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": tok4, "cf-connecting-ip": "10.0.0.4" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+      body: JSON.stringify({ email: "ada@sloptech.test" }),
     }))
 
     const authOrg = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
@@ -388,6 +418,8 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       assert.deepStrictEqual((calledWithSession.body as { readonly value?: { readonly notes: ReadonlyArray<string> } }).value, { notes: ["signed in by real cookie"] })
       assert.strictEqual(tsReplay.status, 403)
       assert.deepStrictEqual([rate2.status, rate3.status, rate4.status], [200, 200, 429])
+      assert.deepStrictEqual([linkLives, earlierOpened === "", newestOpened === ""], [[15], true, false])
+      assert.deepStrictEqual([strayReviewEvidence.status, (strayReviewEvidence.body as { readonly value?: { readonly notes: ReadonlyArray<string> } }).value], [200, { notes: ["signed in by real cookie", "still me"] }])
       assert.strictEqual(authOrg.status, 404)
       assert.deepStrictEqual([appleReturns.status, appleReturns.headers.location], [302, `${base}/auth/callback/apple?code=c1&state=s1`])
       const socialUrl = (socialInit.body as { readonly url?: string })?.url ?? ""
@@ -409,7 +441,8 @@ it.live(`Answer a support question: HMAC runTokens enforce scope and clock expir
     const lease = ids.make("LeaseId")
     const runTok = try promise(() => mintRunToken({ org, project, container, lease, trusted: true, exp: now + 30_000 }, authSecret))
     const staffPerson = ids.make("PersonId")
-    const staffTok = try promise(() => mintStaffToken({ person: staffPerson, exp: now + 60_000 }, staffSecret))
+    const minted = try promise(() => staffTokenByCli(staffPerson, staffSecret))
+    const staffTok = minted.data.token
 
     const creds = productionCredentials({
       auth: () => Promise.reject(new Error("no session needed")),
@@ -462,10 +495,10 @@ it.live(`Answer a support question: HMAC runTokens enforce scope and clock expir
     const noWhy = try promise(() => openAs("   "))
     const opened = try promise(() => openAs("Dana asked about her plan"))
     const opening = (opened.body as { readonly opening?: string }).opening ?? ""
-    const staffWatch = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${orgSub}`, { authorization: `Bearer ${staffTok}`, "x-vibecloud-opening": opening }))
+    const staffWatch = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${orgSub}`, { authorization: `Bearer ${staffTok}`, "x-slop-opening": opening }))
     const firstStaffEvent = try promise(() => staffWatch.next())
     try promise(() => staffWatch.close())
-    const otherOrgWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "org", org: ids.make("OrgId") })}/identity/`)}`, { headers: { authorization: `Bearer ${staffTok}`, "x-vibecloud-opening": opening } }))
+    const otherOrgWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName({ kind: "org", org: ids.make("OrgId") })}/identity/`)}`, { headers: { authorization: `Bearer ${staffTok}`, "x-slop-opening": opening } }))
     const openings = try promise(() => listStaffOpenings(mem.db, org))
     const recorded = try promise(() => listsStore.query({ kind: "record", orgId: org, area: "Staff", limit: 50, offset: 0 }))
 
@@ -482,6 +515,7 @@ it.live(`Answer a support question: HMAC runTokens enforce scope and clock expir
 
     try Effect.try(() => mem.close())
     try Effect.try(() => {
+      assert.deepStrictEqual([minted.unsigned, minted.code, minted.data.person], [2, 0, staffPerson])
       assert.deepStrictEqual([runOwn.status, runOrgDenied.status, runTampered.status, runExpired.status], [200, 403, 401, 401])
       assert.deepStrictEqual([staffWriteTenantDenied.status, staffPlatformOk.status, unopenedWatch.status, noWhy.status, opened.status, staffWatch.status, otherOrgWatch.status], [403, 200, 403, 400, 200, 200, 403])
       assert.strictEqual(firstStaffEvent?.[0], "frame")
@@ -491,14 +525,14 @@ it.live(`Answer a support question: HMAC runTokens enforce scope and clock expir
   }
 })
 
-it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rules, body limits, permit throttling, direct repo tokens, and delivers repo.pushed to ProjectCell (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else")`, () => effect {
+it.live(`Keep my work mine: the git edge serves only a helper's run token, to its own task branch, with pkt-line rules, body limits and permit throttling, and offers people no repository token (spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else")`, () => effect {
   provide startTwins(["clock", "artifacts"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     const mem = memoryD1()
     const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
     const accountId = "00000000000000000000000000000001"
-    const namespace = "vibecloud"
+    const namespace = "slop"
     const artifactsToken = "cf_twin_token"
     const repoSlug = `${org}--${project}`
     try promise(() => twinJson(
@@ -510,17 +544,9 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
       { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ name: repoSlug }) },
     ))
 
-    const pushedEvents: Array<Command> = []
-    const wrappedAt = (ref: CellRef) => effect {
-      const rt = try cells.at(ref)
-      return {
-        ...rt,
-        command: (cmd: Command) => effect {
-          if (cmd.kind === "outside" && cmd.type === "repo.pushed") pushedEvents.push(cmd)
-          return try rt.command(cmd)
-        },
-      }
-    }
+    const goal = "build-1"
+    const helper = `run:${org}:${project}:${container}`
+    const wrappedAt = holdingTask(cells.at, goal)
 
     const handler = try serveLocal(stubAreas, {
       at: wrappedAt,
@@ -539,29 +565,37 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
     })
 
     const unauth = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-upload-pack`))
-    const billingPush = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-receive-pack`, {
-      headers: { authorization: `Bearer session:${payer}` },
+    const ownerRead = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-upload-pack`, {
+      headers: { authorization: `Bearer session:${owner}` },
+    }))
+    const ownerPush = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/info/refs?service=git-receive-pack`, {
+      headers: { authorization: `Bearer session:${owner}` },
     }))
     const pushCertBody = `${pktLine("push-cert\n")}0000`
     const badCert = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/git-receive-pack`, {
       method: "POST",
-      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/x-git-receive-pack-request" },
+      headers: { authorization: `Bearer ${helper}`, "content-type": "application/x-git-receive-pack-request" },
       body: pushCertBody,
     }))
-    const noReportBody = `${pktLine(`${"0".repeat(40)} ${"1".repeat(40)} refs/heads/main\0side-band-64k\n`)}0000`
+    const noReportBody = `${pktLine(`${"0".repeat(40)} ${"1".repeat(40)} refs/heads/task/${goal}/0\0side-band-64k\n`)}0000`
     const missingReport = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/git-receive-pack`, {
       method: "POST",
-      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/x-git-receive-pack-request" },
+      headers: { authorization: `Bearer ${helper}`, "content-type": "application/x-git-receive-pack-request" },
       body: noReportBody,
+    }))
+    const otherTask = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/git-receive-pack`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${helper}`, "content-type": "application/x-git-receive-pack-request" },
+      body: `${pktLine(`${"0".repeat(40)} ${"1".repeat(40)} refs/heads/task/${goal}/1\0report-status\n`)}0000`,
     }))
     const oversized = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/git-receive-pack`, {
       method: "POST",
-      headers: { authorization: `Bearer session:${owner}`, "content-length": "999999" },
+      headers: { authorization: `Bearer ${helper}`, "content-length": "999999" },
       body: "0000",
     }))
 
     const gitResult = try promise(() => withHttpBridge(handler, async (origin) =>
-      gitPushAndClone(`${origin}/git/${org}/${project}.git`, `session:${owner}`),
+      gitPushAndClone(`${origin}/git/${org}/${project}.git`, helper, `task/${goal}/0`),
     ))
 
     const directTok = try promise(() => httpCall(handler, `${base}/api/v1/git/repo-token`, {
@@ -595,32 +629,26 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
       `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/${namespace}/repos`,
       { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ name: `${org}--${freshProject}` }) },
     ))
-    const firstPermit = try promise(() => httpCall(throttledHandler, `${base}/api/v1/git/repo-token`, {
-      method: "POST",
-      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
-      body: JSON.stringify({ org, project: freshProject }),
+    const freshHelper = `run:${org}:${freshProject}:${container}`
+    const firstPermit = try promise(() => httpCall(throttledHandler, `${base}/git/${org}/${freshProject}.git/info/refs?service=git-upload-pack`, {
+      headers: { authorization: `Bearer ${freshHelper}` },
     }))
-    const secondPermit = try promise(() => httpCall(throttledHandler, `${base}/api/v1/git/repo-token`, {
-      method: "POST",
-      headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
-      body: JSON.stringify({ org, project: freshProject }),
+    const secondPermit = try promise(() => httpCall(throttledHandler, `${base}/git/${org}/${freshProject}.git/info/refs?service=git-upload-pack`, {
+      headers: { authorization: `Bearer ${freshHelper}` },
     }))
 
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.strictEqual(unauth.status, 401)
       assert.ok(unauth.headers["www-authenticate"]?.includes("Basic"))
-      assert.strictEqual(billingPush.status, 403)
+      assert.deepStrictEqual([ownerRead.status, ownerPush.status], [403, 403])
       assert.strictEqual(badCert.status, 400)
       assert.strictEqual(missingReport.status, 400)
+      assert.strictEqual(otherTask.status, 403)
       assert.strictEqual(oversized.status, 413)
       assert.strictEqual(gitResult.clonedContent, "from production git edge\n")
-      assert.ok(pushedEvents.length >= 1)
-      assert.strictEqual((pushedEvents[0] as { readonly type?: string }).type, "repo.pushed")
-      assert.strictEqual(directTok.status, 200)
-      assert.ok(typeof (directTok.body as { readonly token?: string })?.token === "string")
-      assert.strictEqual(directConfirm.status, 200)
-      assert.strictEqual((directConfirm.body as { readonly confirmed?: boolean })?.confirmed, true)
+      assert.strictEqual(directTok.status, 404)
+      assert.strictEqual(directConfirm.status, 404)
       assert.strictEqual(firstPermit.status, 503)
       assert.strictEqual(secondPermit.status, 503)
       assert.ok(Number(secondPermit.headers["retry-after"]) >= 1)
@@ -628,7 +656,7 @@ it.live(`Keep my work mine: production git edge enforces org roles, pkt-line rul
   }
 })
 
-it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists read models project every table idempotently, list each person's plan revenue against the cost of the calls recorded in that month, a deleted project's calls included and a paid month that began before the Free month ended carrying the calls made since, lowest margin first for staff, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists read models project every table idempotently, list each person's plan revenue against the cost of the calls recorded in that month, a deleted project's calls included, cached input tokens priced once at the cached rate, and a paid month that began before the Free month ended carrying the calls made since, lowest margin first for staff, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -638,9 +666,6 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const staffAudit = d1StaffAudit(mem.db)
     const now = try clock.now
 
-    try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v2", slug: "alpha", status: "active", seq: 2, updatedAt: now }))
-    try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Stale v1", slug: "alpha", status: "draft", seq: 1, updatedAt: now - 1000 }))
-    try promise(() => lists.project({ kind: "activity", op: "upsert", orgId: org, projectId: project, eventId: "ev_1", actor: owner, eventKind: "push", summary: "pushed main", occurredAt: now }))
     const loser = ids.make("PersonId")
     const convert = ids.make("PersonId")
     try promise(() => lists.project({ kind: "margins", op: "upsert", personId: owner, period: 1, plan: "P20", revenueCents: 2000, startsAt: now - 1000, endsAt: now + 1000 }))
@@ -652,8 +677,10 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_margin", trace: "t1", phase: "Answered", size: "Large", whose: loser, origin: "Turn", attempts: 1, input: 1_000_000, output: 100_000, cached: 0, openedAt: now, ended: now + 10, kept: true, seq: 1 }))
     try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_deleted", trace: "t2", phase: "Answered", size: "Medium", whose: loser, origin: "Turn", attempts: 1, input: 1_000_000, output: 0, cached: 0, openedAt: now - 10, ended: now, kept: true, seq: 1 }))
     try promise(() => lists.project({ kind: "calls", op: "forget", orgId: org, projectId: project, callId: "call_deleted", trace: "", phase: "Forgotten", size: "Tiny", whose: "", origin: "", attempts: 0, input: 0, output: 0, cached: 0, openedAt: 0, ended: 0, kept: false, seq: 2 }))
+    try promise(() => lists.project({ kind: "calls", op: "forget", orgId: org, projectId: project, callId: "call_deleted", trace: "", phase: "Forgotten", size: "Tiny", whose: "", origin: "", attempts: 0, input: 0, output: 0, cached: 0, openedAt: 0, ended: 0, kept: false, seq: 2 }))
+    const forgottenKept = try promise(() => mem.db.prepare("SELECT trace, size, whose, opened_at, data_json FROM lists_calls WHERE call_id = 'call_deleted'").all())
+    try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_cached", trace: "t6", phase: "Answered", size: "Medium", whose: owner, origin: "Turn", attempts: 1, input: 1_000_000, output: 0, cached: 900_000, openedAt: now, ended: now + 10, kept: true, seq: 1 }))
     try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_lastmonth", trace: "t3", phase: "Answered", size: "Large", whose: owner, origin: "Turn", attempts: 1, input: 1_000_000, output: 0, cached: 0, openedAt: now + 2000, ended: now + 2010, kept: true, seq: 1 }))
-    try promise(() => lists.project({ kind: "orphans", op: "upsert", orphanId: "orp_1", resourceKind: "worker", resourceRef: "preview-stale-1", orgId: org, status: "detected", detectedAt: now, seq: 1, updatedAt: now }))
 
     const handler = try serveLocal(stubAreas, {
       at: cells.at,
@@ -664,7 +691,6 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
       staffAudit,
     })
 
-    const ownerProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
     const devMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${developer}` } }))
     const billingMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${payer}` } }))
     const ownerMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
@@ -672,30 +698,13 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const unopenedMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const opened = try promise(() => httpCall(handler, `${base}/api/v1/support/openings`, { method: "POST", headers: { authorization: `Bearer staff:${owner}`, "content-type": "application/json" }, body: JSON.stringify({ org, seen: "Account", why: "Checking a margin" }) }))
     const opening = (opened.body as { readonly opening?: string }).opening ?? ""
-    const staffMarginsOrg = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
-    const callsOnAnAccountOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
+    const staffMarginsOrg = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-slop-opening": opening } }))
+    const callsOnAnAccountOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-slop-opening": opening } }))
     const recordOpened = try promise(() => httpCall(handler, `${base}/api/v1/support/openings`, { method: "POST", headers: { authorization: `Bearer staff:${owner}`, "content-type": "application/json" }, body: JSON.stringify({ org, seen: "Record", why: "Explaining a margin" }) }))
     const recordOpening = (recordOpened.body as { readonly opening?: string }).opening ?? ""
-    const callsOnARecordOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": recordOpening } }))
+    const callsOnARecordOpening = try promise(() => httpCall(handler, `${base}/api/v1/lists/calls?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-slop-opening": recordOpening } }))
     const marginRows = (staffMarginsAll.body as { readonly items: ReadonlyArray<{ readonly person: string; readonly revenueCents: number; readonly costCents: number; readonly marginCents: number }> }).items.map(({ person, revenueCents, costCents, marginCents }) => ({ person, revenueCents, costCents, marginCents }))
-    const ownerActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
-    const devActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${developer}` } }))
-    const billingActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?org=${org}`, { headers: { authorization: `Bearer session:${payer}` } }))
-    const billingProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer session:${payer}` } }))
-    const ownerOrphans = try promise(() => httpCall(handler, `${base}/api/v1/lists/orphans`, { headers: { authorization: `Bearer session:${owner}` } }))
-    const staffOrphans = try promise(() => httpCall(handler, `${base}/api/v1/lists/orphans`, { headers: { authorization: `Bearer staff:${owner}` } }))
-    const staffOrgProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer staff:${owner}`, "x-vibecloud-opening": opening } }))
-    const outsiderProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer session:${outsider}` } }))
     const badKind = try promise(() => httpCall(handler, `${base}/api/v1/lists/unknown?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
-
-    try promise(() => lists.project({ kind: "cells", op: "upsert", cellName: cellName({ kind: "org", org }), cellKind: "org", orgId: org, status: "active", machines: 4, outboxPending: 0, seq: 1, updatedAt: now }))
-    try promise(() => lists.project({ kind: "orgs", op: "upsert", orgId: org, name: "Acme", slug: "acme", status: "active", suspended: false, seq: 1, updatedAt: now }))
-
-    const ownerCells = try promise(() => httpCall(handler, `${base}/api/v1/lists/cells`, { headers: { authorization: `Bearer session:${owner}` } }))
-    const staffCells = try promise(() => httpCall(handler, `${base}/api/v1/lists/cells?cell=${encodeURIComponent(cellName({ kind: "org", org }))}`, { headers: { authorization: `Bearer staff:${owner}` } }))
-    const ownerOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer session:${owner}` } }))
-    const staffOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer staff:${owner}` } }))
-
 
     const shared = ids.make("ProjectId")
     const purged = ids.make("ProjectId")
@@ -704,6 +713,9 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     try promise(() => lists.project({ kind: "mine", op: "project", orgId: org, projectId: project, name: "Alpha v2", state: "Active", changedAt: now + 100, seq: 3 }))
     try promise(() => lists.project({ kind: "mine", op: "project", orgId: org, projectId: shared, name: "Beta", state: "Active", changedAt: now - 500, seq: 1 }))
     try promise(() => lists.project({ kind: "mine", op: "project", orgId: org, projectId: purged, name: "Gone", state: "Purged", changedAt: now, seq: 9 }))
+    const takerSpace = spaceOf(outsider)
+    try promise(() => lists.project({ kind: "mine", op: "project", orgId: takerSpace, projectId: project, name: "Taken", state: "Active", changedAt: now + 50, seq: 99 }))
+    const takerMine = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine`, { headers: { authorization: `Bearer session:${outsider}` } }))
     const ownerMine = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine`, { headers: { authorization: `Bearer session:${owner}` } }))
     const developerMine = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine?person=${owner}`, { headers: { authorization: `Bearer session:${developer}` } }))
     const ownerShared = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine?project=${shared}`, { headers: { authorization: `Bearer session:${owner}` } }))
@@ -717,50 +729,38 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const foundById = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const foundByProject = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?project=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const foundByName = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=ALPHA`, { headers: { authorization: `Bearer staff:${owner}` } }))
-
-    const sse = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:projects`)}`, { authorization: `Bearer session:${owner}` }))
-    try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v3", slug: "alpha", status: "active", seq: 3, updatedAt: now + 500 }))
-    const invalidation = try promise(() => sse.next())
-    try promise(() => sse.close())
     const openings = try promise(() => listStaffOpenings(mem.db, org))
 
     try Effect.try(() => mem.close())
     try Effect.try(() => {
-      assert.strictEqual(ownerProjects.status, 200)
-      const projItems = (ownerProjects.body as { readonly items: ReadonlyArray<{ readonly name: string }> }).items
-      assert.strictEqual(projItems[0]?.name, "Alpha v2")
       assert.deepStrictEqual([devMargins.status, billingMargins.status, ownerMargins.status, staffMarginsAll.status, unopenedMargins.status, opened.status, staffMarginsOrg.status], [403, 403, 403, 200, 403, 200, 200])
+      assert.deepStrictEqual(forgottenKept.results, [{ trace: "", size: "", whose: "", opened_at: 0, data_json: "{}" }])
       assert.deepStrictEqual(marginRows, [
         { person: loser, revenueCents: 0, costCents: 1050, marginCents: -1050 },
         { person: convert, revenueCents: 0, costCents: 300, marginCents: -300 },
         { person: convert, revenueCents: 2000, costCents: 500, marginCents: 1500 },
-        { person: owner, revenueCents: 2000, costCents: 0, marginCents: 2000 },
+        { person: owner, revenueCents: 2000, costCents: 57, marginCents: 1943 },
       ])
-      assert.deepStrictEqual([ownerActivity.status, devActivity.status, billingActivity.status, billingProjects.status], [200, 403, 403, 403])
-      assert.deepStrictEqual([ownerOrphans.status, staffOrphans.status, staffOrgProjects.status, outsiderProjects.status, badKind.status], [403, 200, 200, 403, 404])
-      assert.deepStrictEqual([ownerCells.status, staffCells.status, ownerOrgs.status, staffOrgs.status], [403, 200, 403, 200])
-      assert.strictEqual((staffCells.body as { readonly items: ReadonlyArray<{ readonly cell: string }> }).items[0]?.cell, cellName({ kind: "org", org }))
-      assert.strictEqual((staffOrgs.body as { readonly items: ReadonlyArray<{ readonly slug: string }> }).items[0]?.slug, "acme")
-      const alpha = { org, project, name: "Alpha v2", changedAt: now, state: "Active", access: "Owner" }
-      const beta = { org, project: shared, name: "Beta", changedAt: now - 500, state: "Active", access: "Owner" }
+      assert.strictEqual(badKind.status, 404)
+      const alpha = { org, project, name: "Alpha v2", changedAt: now, state: "Active", access: "Owner", appSeq: 0 }
+      const beta = { org, project: shared, name: "Beta", changedAt: now - 500, state: "Active", access: "Owner", appSeq: 0 }
       const items = (response: { readonly body: unknown }) => (response.body as { readonly items: unknown }).items
       assert.deepStrictEqual(
         [ownerMine.status, items(ownerMine), developerMine.status, items(developerMine), items(ownerShared), items(ownerPurged), otherMineWatch.status, mineSse.status, mineInvalidation?.[0], mineInvalidation?.[1]?.kind, items(ownerMineAfter)],
         [200, [alpha, beta], 200, [], [beta], [], 403, 200, "list_invalidated", "mine", [alpha]],
       )
-      assert.strictEqual(sse.status, 200)
-      assert.strictEqual(invalidation?.[0], "list_invalidated")
-      assert.strictEqual(invalidation?.[1]?.kind, "projects")
+      assert.deepStrictEqual(items(takerMine), [{ org: spaceOf(outsider), project, name: "Taken", changedAt: now + 50, state: "Active", access: "Owner", appSeq: 0 }])
       assert.deepStrictEqual(openings.map((each) => [each.id, each.seen, each.why]).toSorted(), [[opening, "Account", "Checking a margin"], [recordOpening, "Record", "Explaining a margin"]].toSorted())
       assert.deepStrictEqual([callsOnAnAccountOpening.status, recordOpened.status, callsOnARecordOpening.status], [403, 200, 200])
-      assert.deepStrictEqual((callsOnARecordOpening.body as { readonly items: ReadonlyArray<{ readonly call: string }> }).items.map((row) => row.call).toSorted(), ["call_lastmonth", "call_margin", "call_on_free", "call_on_p20"])
-      const projectsIn = (response: { readonly body: unknown }) => (response.body as { readonly items: ReadonlyArray<{ readonly kind: string; readonly project: string; readonly name: string }> }).items.filter((row) => row.kind === "Project").map((row) => [row.project, row.name])
-      assert.deepStrictEqual([projectsIn(foundById), projectsIn(foundByProject), projectsIn(foundByName)], [[[project, "Alpha v2"]], [[project, "Alpha v2"]], [[project, "Alpha v2"]]])
+      assert.deepStrictEqual((callsOnARecordOpening.body as { readonly items: ReadonlyArray<{ readonly call: string }> }).items.map((row) => row.call).toSorted(), ["call_cached", "call_lastmonth", "call_margin", "call_on_free", "call_on_p20"])
+      const projectsIn = (response: { readonly body: unknown }) => (response.body as { readonly items: ReadonlyArray<{ readonly kind: string; readonly org: string; readonly project: string; readonly name: string }> }).items.filter((row) => row.kind === "Project").map((row) => [row.org, row.project, row.name]).toSorted()
+      const bothWithThatId = [[org, project, "Alpha v2"], [spaceOf(outsider), project, "Taken"]].toSorted()
+      assert.deepStrictEqual([projectsIn(foundById), projectsIn(foundByProject), projectsIn(foundByName)], [bothWithThatId, bothWithThatId, [[org, project, "Alpha v2"]]])
     })
   }
 })
 
-it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the three platform sweeps and list projections idempotently (spec/identity/index.md, "Story: Delete a team")`, () => effect {
+it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the platform sweep and list projections idempotently (spec/identity/index.md, "Story: Delete a team")`, () => effect {
   const mem = memoryD1()
   const lists = d1ListsStore(mem.db)
   const sent: Array<{ readonly cell: string; readonly type: string; readonly id: string }> = []
@@ -787,17 +787,17 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
       retry: () => retriedIds.push(id),
     })
     const summary = try dispatchQueue([
-      msg("m1", { kind: "cron", sweep: "daily_orphan_sweep", now }),
-      msg("m2", { kind: "list_projection", update: { kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Queued Proj", slug: "queued", status: "active", seq: 1, updatedAt: now } }),
+      msg("m1", { kind: "cron", sweep: "thirty_day_purge", now }),
+      msg("m2", { kind: "list_projection", update: { kind: "mine", op: "project", orgId: spaceOf(owner), projectId: project, name: "Queued Proj", state: "Active", changedAt: now, seq: 1 } }),
       msg("m3", { kind: "cell_event", cell: { kind: "org", org } as CellRef, type: "billing.sync", body: { ok: true }, id: "ev-sync-1" }),
     ])
-    const rows = try promise(() => lists.query({ kind: "projects", orgId: org, limit: 10, offset: 0 }))
+    const rows = try promise(() => lists.query({ kind: "mine", personId: owner, limit: 10, offset: 0 }))
     try Effect.try(() => mem.close())
     try Effect.try(() => {
-      assert.strictEqual(results.length, 3)
+      assert.deepStrictEqual([controlCrons, results.length], [["15 3 * * *"], 1])
       assert.ok(results.every((r) => r !== undefined && r.delivered.length >= 1))
       const types = new Set(sent.map((e) => e.type))
-      for (const expected of ["cron.orphan_sweep", "cron.purge_30d", "cron.cache_sweep", "billing.sync"]) {
+      for (const expected of ["cron.purge_30d", "billing.sync"]) {
         assert.ok(types.has(expected), `missing dispatched event ${expected}`)
       }
       assert.deepStrictEqual(summary, { acked: 3, retried: 0 })
@@ -808,7 +808,7 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
   }
 })
 
-it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail closed with zero dev fallback, StaffTokenClaims validates PersonId, and chunked oversized git pushes abort incrementally with 413 Connection: close (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine")`, () => effect {
+it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail closed with zero dev fallback, StaffTokenClaims validates PersonId, and chunked oversized git pushes abort incrementally with 413 Connection: close (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/review/index.md, "Story: Take down what breaks the rules")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "artifacts"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -835,7 +835,7 @@ it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail close
       staffSecret,
     })
     const handler = try serveLocal(stubAreas, {
-      at: cells.at,
+      at: holdingTask(cells.at, "build-1"),
       settle: cells.settle(),
       clock,
       credentials: creds,
@@ -843,7 +843,7 @@ it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail close
       git: {
         apiUrl: endpoints.artifacts,
         accountId: "00000000000000000000000000000001",
-        namespace: "vibecloud",
+        namespace: "slop",
         token: "cf_twin_token",
         pushBodyLimit: 1024,
         permits: d1PermitStore(mem.db),
@@ -854,7 +854,7 @@ it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail close
     const sent = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX" },
-      body: JSON.stringify({ email: "stepup@vibecloud.test" }),
+      body: JSON.stringify({ email: "stepup@sloptech.test" }),
     }))
     const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
     const messages = (inbox.messages ?? []) as ReadonlyArray<{ readonly links: ReadonlyArray<string> }>
@@ -866,7 +866,7 @@ it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail close
     const now = try clock.now
     const unconfiguredBundle = productionAuthBundle({ db: mem.db, clock, endpoints, secrets: {}, welcome: () => Promise.resolve() })
     const unconfiguredAuthRes = try promise(() => authHandleGet(unconfiguredBundle.auth.handle, `${base}/auth/get-session`))
-    const forgedDevSecret = "vibecloud-dev-auth-secret-change-in-prod-0000"
+    const forgedDevSecret = "slop-dev-auth-secret-change-in-prod-0000"
     const forgedStaff = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp: now + 60_000 }, forgedDevSecret))
     const unconfiguredHandler = try serveLocal(stubAreas, {
       at: cells.at,
@@ -896,13 +896,26 @@ it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail close
       body: JSON.stringify({ cell: cellName({ kind: "platform" }), text: "fallback" }),
     }))
 
+    const staffAsListed = (listed: string) => effect {
+      const bundle = productionAuthBundle({ db: mem.db, clock, endpoints, secrets: { AUTH_SECRET: authSecret, STAFF_SECRET: staffSecret, VC_ORIGIN: base, STAFF_ALLOWLIST: listed }, welcome: () => Promise.resolve() })
+      const staffHandler = try serveLocal(stubAreas, { at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth })
+      const answered = try promise(() => httpCall(staffHandler, `${base}/api/v1/support/openings`, { method: "POST", headers: { cookie, "x-slop-support": "1", "content-type": "application/json" }, body: "{}" }))
+      const report = try promise(() => httpCall(staffHandler, `${base}/api/v1/page/report`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: "{}" }))
+      return [answered.status, report.status]
+    }
+    const staffByListing = [try staffAsListed(` ${signedIn} ,boss@slop.test`), try staffAsListed("STEPUP@SLOPTECH.TEST"), try staffAsListed("boss@slop.test")]
+    const pinned = productionAuthBundle({ db: mem.db, clock, endpoints, secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base }, welcome: () => Promise.resolve() })
+    const pinnedHandler = try serveLocal(stubAreas, { at: cells.at, settle: cells.settle(), clock, credentials: pinned.credentials, auth: pinned.auth })
+    try promise(() => httpCall(pinnedHandler, "https://control.slop.workers.dev/auth/get-session", { headers: { cookie } }))
+    const signOutHere = try promise(() => httpCall(pinnedHandler, `${base}/auth/sign-out`, { method: "POST", headers: { cookie, origin: base, "content-type": "application/json" }, body: "{}" }))
     const badPersonStaffToken = try promise(() => mintStaffToken({ person: "not-a-person-id" as PersonId, exp: now + 60_000 }, staffSecret))
     const badPersonClaims = try promise(() => verifyStaffToken(badPersonStaffToken, staffSecret, now))
 
+    const helperToken = try promise(() => mintRunToken({ org: spaceOf(signedIn), project, container, lease: ids.make("LeaseId"), trusted: true, exp: now + 60_000 }, authSecret))
     const chunkedRes = try promise(() => postChunkedBytes(
       handler,
       `${base}/git/${spaceOf(signedIn)}/${project}.git/git-receive-pack`,
-      { cookie, "content-type": "application/x-git-receive-pack-request" },
+      { authorization: `Bearer ${helperToken}`, "content-type": "application/x-git-receive-pack-request" },
       [600, 600],
     ))
 
@@ -913,11 +926,21 @@ it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail close
       assert.strictEqual(forgedStaffRes.status, 401)
       assert.strictEqual(staffFallbackDenied.status, 401)
       assert.strictEqual(badPersonClaims, undefined)
+      assert.deepStrictEqual(staffByListing, [[400, 403], [400, 403], [403, 400]])
+      assert.strictEqual(signOutHere.status, 200)
       assert.strictEqual(chunkedRes.status, 413)
       assert.strictEqual(chunkedRes.connection, "close")
     })
   }
 })
+
+function holdingTask(at: (ref: CellRef) => Effect.Effect<CellRuntime>, goal: string) {
+  const holding = { ...poolMachine().initial, held: [{ container, goal, task: 0, spare: "" }] }
+  return (ref: CellRef) => at(ref) |> Effect.map(%, (runtime): CellRuntime => ref.kind !== "project" ? runtime : {
+    ...runtime,
+    watch: (area, key, viewer) => area === "containers__pool" ? Stream.make({ seq: 1, state: holding }) : runtime.watch(area, key, viewer),
+  })
+}
 
 effect function wholeStack(tag: string) {
   const { endpoints } = try Twins
@@ -925,25 +948,27 @@ effect function wholeStack(tag: string) {
   const { db } = memoryD1()
   const lists = d1ListsStore(db)
   const namespace = `auth-${tag}-${ids.make("RunId")}`
-  const [accountId, bucket] = ["acc_vibecloud", "vibecloud-cache"]
-  try promise(() => sendHttp("POST", `${endpoints.cloudflare}/__control/zones`, { namespace, body: { id: "zone_vibecloud", name: "slop.tech", account: accountId } }))
+  const [accountId, bucket] = ["acc_slop", "slop-cache"]
+  try promise(() => sendHttp("POST", `${endpoints.cloudflare}/__control/zones`, { namespace, body: { id: "zone_slop", name: "slop.tech", account: accountId } }))
   try promise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { namespace, body: { account: accountId, name: bucket } }))
   const routesMade = try promise(() => sendHttp("POST", `${endpoints.cloudflare}/client/v4/accounts/${accountId}/storage/kv/namespaces`, { namespace, headers: { authorization: "Bearer cf_twin_token" }, body: { title: "DispatchRoutes" } }))
   const routes = (routesMade.json as { readonly result: { readonly id: string } }).result.id
-  const scripts = "vibecloud-apps"
+  const scripts = "slop-apps"
   const secrets = {
     STRIPE_SECRET_KEY: "sk_test_twin",
     STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
     CLOUDFLARE_API_TOKEN: "cf_twin_token",
     CLOUDFLARE_ACCOUNT_ID: accountId,
-    CLOUDFLARE_ZONE_ID: "zone_vibecloud",
+    CLOUDFLARE_ZONE_ID: "zone_slop",
     CLOUDFLARE_DISPATCH_NAMESPACE: scripts,
     CLOUDFLARE_ROUTES_NAMESPACE: routes,
     PREVIEW_PASS_SECRET: previewPassSecret,
     ARTIFACTS_API_TOKEN: "cf_twin_token",
     CACHE_BUCKET: bucket,
     R2_CACHE_BUCKET: bucket,
+    ...r2TwinSecrets,
     TWIN_NAMESPACE: namespace,
+    APPLE_CLIENT_ID: appleClient,
   }
   const stack = try inStack(areas, {
     dir,
@@ -963,7 +988,8 @@ effect function wholeStack(tag: string) {
   const auth = try makeAuth({ database: db as never, origin: base, secret: authSecret, clock, endpoints, secrets: mailing })
   try promise(() => ensureAuthSchema(auth, db))
   const invites = d1Invites(db, endpoints, mailing)
-  const served = { at: stack.cells.at, settle: stack.cells.settle(), clock, lists, shares: d1Shares(db), staffAudit: d1StaffAudit(db), invites, providerInputs: { secrets, endpoints } }
+  const signIns = { personOf: (provider: string, account: string) => promise(() => personSignedInWith(auth, provider, account)) }
+  const served = { at: stack.cells.at, settle: stack.cells.settle(), clock, lists, shares: d1Shares(db), staffAudit: d1StaffAudit(db), invites, providerInputs: { secrets, endpoints }, signIns }
   const handler = try serveLocal(areas, { ...served, credentials: stubCredentials })
   const production = try serveLocal(areas, { ...served, credentials: productionCredentials({ auth: () => Promise.resolve(auth), clock, secret: authSecret, staffSecret }) })
   const commands = { command: (ref: CellRef, command: Command) => effect { return try (try stack.cells.at(ref)).command(command) } }
@@ -995,7 +1021,7 @@ effect function wholeStack(tag: string) {
   effect function toolAs(credential: string, name: string, input: unknown, opening = "") {
     const answered = try promise(() => httpCall(handler, `${base}/api/v1/tools/${name}`, {
       method: "POST",
-      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json", ...(opening === "" ? {} : { "x-vibecloud-opening": opening }) },
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json", ...(opening === "" ? {} : { "x-slop-opening": opening }) },
       body: JSON.stringify(input),
     }))
     try stack.cells.settle()
@@ -1007,7 +1033,7 @@ effect function wholeStack(tag: string) {
   }
 
   effect function list(credential: string, kind: string, org?: OrgId, also = "", opening = "") {
-    const answered = try promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}${org === undefined ? "" : `?org=${org}${also}`}`, { headers: { authorization: `Bearer ${credential}`, ...(opening === "" ? {} : { "x-vibecloud-opening": opening }) } }))
+    const answered = try promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}${org === undefined ? "" : `?org=${org}${also}`}`, { headers: { authorization: `Bearer ${credential}`, ...(opening === "" ? {} : { "x-slop-opening": opening }) } }))
     const items = (answered.body as { readonly items?: ReadonlyArray<Record<string, unknown>> } | undefined)?.items
     return { status: answered.status, items: items ?? [] }
   }
@@ -1063,16 +1089,18 @@ effect function wholeStack(tag: string) {
     try stack.cells.settle()
   }
 
-  effect function appleSays(type: string, org: OrgId) {
+  effect function appleSays(type: string, person: PersonId) {
+    const sub = `apple.${person.toLowerCase()}`
+    try promise(async () => (await auth.$context).internalAdapter.linkAccount({ userId: person, providerId: "apple", accountId: sub }))
     const signed = try promise(() => twinJson(`${endpoints.oauth.replace(/\/oauth\/?$/, "")}/__control/oauth/webhook`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ type }),
+      body: JSON.stringify({ type, sub, aud: appleClient }),
     }))
     const answered = try promise(() => httpCall(handler, `${base}/hooks/apple-s2s`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ org, payload: signed.payload }),
+      body: JSON.stringify({ org: spaceOf(ids.make("PersonId")), payload: signed.payload }),
     }))
     try stack.cells.settle()
     return answered.status
@@ -1081,7 +1109,7 @@ effect function wholeStack(tag: string) {
   const recordOf = (org: OrgId) => promise(() => lists.query({ kind: "record", orgId: org, limit: 200, offset: 0 }))
 
   const appSeen: Array<string | null> = []
-  const preview = previewDispatch({ db, cloudflare: endpoints.cloudflare, namespace, account: accountId, scripts, routes, secret: previewPassSecret, control: base, now: () => stack.clockNow(), seen: appSeen })
+  const preview = previewDispatch({ db, cloudflare: endpoints.cloudflare, namespace, account: accountId, scripts, routes, secret: previewPassSecret, control: base, controlled: handler, now: () => stack.clockNow(), seen: appSeen })
 
   effect function sharesKept(org: OrgId) {
     const counted = try promise(() => db.prepare("SELECT (SELECT COUNT(*) FROM lists_shares WHERE org_id = ?) + (SELECT COUNT(*) FROM lists_share_grants WHERE org_id = ?) AS n").bind(org, org).first<{ readonly n: number }>())
@@ -1122,7 +1150,6 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     const joined: Array<number> = []
     for (const person of [bob, cy]) {
       joined.push(try env.status("identity_invite", ada, { org: team, email: ` ${env.mail(person).toUpperCase()} ` }))
-      joined.push(try env.status("identity_signIn", person, { org: team, key: person, door: "Google" }))
       joined.push(try env.status("identity_acceptInvite", person, { org: team, key: person }))
     }
     const newcomer = `dee-${team.toLowerCase()}@slop.test`
@@ -1131,10 +1158,7 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     const awaitedPeople = peopleOf(try env.list(`session:${ada}`, "members", team))
     const dee = try env.account(newcomer)
     const othersAccept = try env.status("identity_acceptInvite", cy, { org: team, key: dee })
-    const deeJoins = [
-      try env.status("identity_signIn", dee, { org: team, key: dee, door: "Google" }),
-      try env.status("identity_acceptInvite", dee, { org: team, key: dee }),
-    ]
+    const deeJoins = [try env.status("identity_acceptInvite", dee, { org: team, key: dee })]
     const mailed: Array<boolean> = []
     for (const email of [env.mail(bob), env.mail(cy), newcomer]) mailed.push((try env.mailsTo(email)).some((link) => link.includes(`#signin?invite=${team}`)))
     const full = try env.placeOf(team, ada)
@@ -1161,7 +1185,6 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     const sharing = [
       try env.status("identity_makeSpace", ada, { org: shared, space: "Team", name: "Shared" }),
       try env.status("identity_invite", ada, { org: shared, email: env.mail(bob) }),
-      try env.status("identity_signIn", bob, { org: shared, key: bob, door: "Google" }),
       try env.status("identity_acceptInvite", bob, { org: shared, key: bob }),
       try env.status("identity_changeRole", ada, { org: shared, key: bob, role: "Owner" }),
       try env.status("identity_invite", ada, { org: shared, email: env.mail(cy) }),
@@ -1269,16 +1292,16 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
 
     try Effect.try(() => {
       assert.deepStrictEqual(
-        [freshAccount?.plan, freshAccount?.periodStarts === signedUpAt || (freshAccount?.periodStarts ?? 0) > signedUpAt, (freshAccount?.periodEnds ?? 0) - (freshAccount?.periodStarts ?? 0)],
-        ["Free", true, 30 * 86_400_000],
+        [freshAccount?.plan, freshAccount?.periodStarts === signedUpAt || (freshAccount?.periodStarts ?? 0) > signedUpAt, freshAccount?.periodEnds],
+        ["Free", true, sameDayNextMonth(freshAccount?.periodStarts ?? 0)],
       )
       assert.deepStrictEqual([ownPlace?.watched, ownPlace?.space, ownInvite], ["Owner", "Own", 409])
       assert.deepStrictEqual([nameless, made, madeAgain, ownAsTeam, notAnAddress], [409, 200, 409, 400, 400])
       assert.deepStrictEqual([outsiderInvites, reservedByOutsider, eveInvited, evesPerson !== undefined], [403, undefined, 200, true])
       assert.deepStrictEqual([takenSpaces, eveSignsUp, evesOwn.space, evesOwn.watched], [[409, 409], evesPerson, "Own", "Owner"])
-      assert.deepStrictEqual(joined, [200, 200, 200, 200, 200, 200])
+      assert.deepStrictEqual(joined, [200, 200, 200, 200])
       assert.ok(![ada, bob, cy, fay].includes(dee))
-      assert.deepStrictEqual([awaited, othersAccept, ...deeJoins], [200, 403, 200, 200])
+      assert.deepStrictEqual([awaited, othersAccept, ...deeJoins], [200, 403, 200])
       assert.deepStrictEqual(mailed, [true, true, true])
       assert.deepStrictEqual([full?.owners, full?.members, full?.name], [1, 3, "Studio"])
       const invitedPeople = [["Owner", env.mail(ada)], ...[env.mail(bob), env.mail(cy)].sort().map((email) => ["Member", email]), ...[eve, newcomer].sort().map((email) => ["Invited", email])]
@@ -1290,7 +1313,7 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       assert.deepStrictEqual([created, memberReads], [200, 403])
       assert.deepStrictEqual(strangers, [403, 403, 403, 403])
       assert.deepStrictEqual(placesOf(bobsSpaces), [[spaceOf(bob), "Own", "", "Owner", "Active"], [team, "Team", "Studio", "Member", "Active"]].sort())
-      assert.deepStrictEqual([...sharing, closedByBob], [200, 200, 200, 200, 200, 200, 200])
+      assert.deepStrictEqual([...sharing, closedByBob], [200, 200, 200, 200, 200, 200])
       assert.deepStrictEqual([afterClose[0]?.phase, afterClose[0]?.watched, afterClose[1]?.watched, inviteInDeleted], ["Deleted", "Owner", "Outsider", 409])
       assert.deepStrictEqual([neverSeenInDeleted, fayAccepts, fayPlace.watched, fayPlace.members], [409, 403, undefined, 0])
       assert.deepStrictEqual(renamedWhileDeleted, 409)
@@ -1361,11 +1384,9 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
     const joining = [
       try env.status("identity_makeSpace", bob, { org: theirs, space: "Team", name: "Theirs" }),
       try env.status("identity_invite", bob, { org: theirs, email: env.mail(ada) }),
-      try env.status("identity_signIn", ada, { org: theirs, key: ada, door: "Google" }),
       try env.status("identity_acceptInvite", ada, { org: theirs, key: ada }),
       try env.status("identity_makeSpace", ada, { org: ours, space: "Team", name: "Ours" }),
       try env.status("identity_invite", ada, { org: ours, email: env.mail(bob) }),
-      try env.status("identity_signIn", bob, { org: ours, key: bob, door: "Google" }),
       try env.status("identity_acceptInvite", bob, { org: ours, key: bob }),
     ]
 
@@ -1374,9 +1395,8 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
     const paid = try env.stack.http.post(url, undefined, { raw: "card=4242424242424242", headers: { "content-type": "application/x-www-form-urlencoded" } })
     try env.stack.cells.settle()
     const subscription = (try env.accountOf(ada))?.subscription ?? ""
-    const signedIn = try env.status("identity_signIn", ada, { org, key: ada, door: "Google" })
     const lastOwnerGoes = try env.status("identity_deleteAccount", ada, { org, key: ada })
-    const appleDeletesLastOwner = try env.appleSays("account-delete", org)
+    const appleDeletesLastOwner = try env.appleSays("account-delete", ada)
     const keptWhileHeld = (try env.list(`session:${ada}`, "spaces")).status
     const handedOver = try env.status("identity_changeRole", ada, { org: ours, key: bob, role: "Owner" })
     try env.sweep(try env.clock.now)
@@ -1405,10 +1425,10 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
       const listed = (mine.body as { readonly items: ReadonlyArray<{ readonly project: string; readonly access: string }> }).items
       assert.deepStrictEqual(listed.map((item) => [item.project, item.access]).sort(), [[project, "Owner"], [copy, "Owner"]].sort())
       assert.deepStrictEqual([othersCopy, othersRemove, removed, deleted, othersRestore, restored, back], [403, 403, 200, "Deleted", 403, 200, "Active"])
-      assert.deepStrictEqual([checkout, paid.status < 400, subscription !== "", signedIn, gone], [200, true, true, 200, 403])
+      assert.deepStrictEqual([checkout, paid.status < 400, subscription !== "", gone], [200, true, true, 403])
       assert.deepStrictEqual([closed?.closed, atStripe.json.status], [true, "canceled"])
       assert.deepStrictEqual(afterwards, ["Deleted", "Deleted"])
-      assert.deepStrictEqual([joining, lastOwnerGoes, appleDeletesLastOwner, keptWhileHeld, handedOver], [[200, 200, 200, 200, 200, 200, 200, 200], 409, 202, 200, 200])
+      assert.deepStrictEqual([joining, lastOwnerGoes, appleDeletesLastOwner, keptWhileHeld, handedOver], [[200, 200, 200, 200, 200, 200], 409, 202, 200, 200])
       assert.deepStrictEqual(leftTeams.map((place) => [place.watched, place.owners, place.members]), [["Removed", 1, 0], ["Removed", 1, 0]])
       assert.strictEqual(deletedCreates, 403)
       assert.deepStrictEqual([sharedBeforeDeleting, sharesBeforePurge > 0, ownRecordKept, ownGone], [200, true, true, ["Purged", 0, 0]])
@@ -1417,7 +1437,7 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
   }
 })
 
-it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now and never someone whose watch was refused, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored, a team deleted ends the access that came through it, Shared with me names an owner by the name they gave, or by their address without its domain, an invite-only preview sends a visitor to slop.tech for a pass that only the owner and those invited get, once and bound to their browser, the app never sees it, a change to who is invited makes kept passes no good, a change from a tenant's address is refused, staff take the preview down with a reason of at most 500 characters that the owner reads and is emailed, as for each takedown, and put it back, and the space's record names which staff member did each and why, and a preview open to anyone gets a pass naming no one without signing in (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/design/index.md, "Story: Comment on an element"; spec/hosting/index.md, "Story: Open the preview")`, () => effect {
+it.live(`Share the design & Take down what breaks the rules: a project is private until shared, a link visitor reads, gives a name of at most 60 characters, in any script, before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now and never someone whose watch was refused, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored, a team deleted ends the access that came through it, Shared with me names an owner by the name they gave, or by their address without its domain, an invite-only preview sends a visitor to slop.tech for a pass that only the owner and those invited get, once and bound to their browser, the app never sees it, a change to who is invited makes kept passes no good, a change from a tenant's address is refused, staff take the preview down with a reason of at most 500 characters that the owner reads and is emailed, as for each takedown, and put it back, and the space's record names which staff member did each and why, and a preview open to anyone gets a pass naming no one without signing in, its pages and the published app's end in a bar naming the app, its maker and its address with Report this page, which anyone but the signed-in owner uses without signing in while the page answers, staff list those reports and take the published app down so that it answers nobody (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong"; spec/design/index.md, "Story: Comment on an element"; spec/hosting/index.md, "Story: Open the preview")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("share")
     const [ada, bea, cal, dan] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
@@ -1447,7 +1467,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const send = { ...at, size: "Medium", text: "Make it purple" }
     const commentKey = ids.make("IdemKey")
 
-    effect function visitWith(handler: (request: Request) => Promise<Response>, authorization: string, name: string, tool: string, input: unknown) {
+    effect function answerWith(handler: (request: Request) => Promise<Response>, authorization: string, name: string, tool: string, input: unknown) {
       const answered = try promise(() => httpCall(handler, `${base}/api/v1/tools/${tool}`, {
         method: "POST",
         headers: { authorization, "content-type": "application/json", ...(name === "" ? {} : { "x-reviewer-name": name }), ...(tool === "design_comment" ? { "idempotency-key": commentKey } : {}) },
@@ -1456,7 +1476,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       try env.stack.cells.settle()
       return answered
     }
-    const visit = (link: string, name: string, tool: string, input: unknown) => Effect.map(visitWith(env.handler, `Bearer review:${link}`, name, tool, input), (reply) => reply.status)
+    const visit = (link: string, name: string, tool: string, input: unknown) => Effect.map(answerWith(env.handler, `Bearer review:${link}`, name, tool, input), (reply) => reply.status)
     effect function designLink(audience: string) {
       const chosen = try env.tool("review_choose", ada, { ...at, part: "Design", audience })
       return [chosen.status, (chosen.body as { readonly value?: { readonly design: { readonly link: string } } }).value?.design.link ?? ""] as const
@@ -1476,10 +1496,11 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const privately = [try env.status("design_readDocument", bea, at), try visit("no-such-link", "Sam", "design_readDocument", at)]
     const [opened, link] = try designLink("Anyone")
     const usedBefore = (try env.accountOf(ada))?.used
+    const samComments = try answerWith(env.handler, `Bearer review:${link}`, "Sam", "design_comment", comment)
     const visiting = [
       try visit(link, "", "design_readDocument", at),
       try visit(link, "", "design_comment", comment),
-      try visit(link, "Sam", "design_comment", comment),
+      samComments.status,
       try visit(link, "Sam", "chat_send", send),
       try visit(link, "Sam", "hosting_readHosting", at),
       try visit(link, "Sam", "swarm_readGoal", { ...at, goal: "build-1" }),
@@ -1487,8 +1508,8 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       try visit(link, "Sam", "design_readDocument", { org, project: ids.make("ProjectId") }),
       try visit(link, "Sam", "design_readDocument", { org: ids.make("OrgId"), project }),
       try visit(link, "Sam", "review_report", { ...at, part: "AppPreview", why: "It copies a shop" }),
-      try visit(link, "Sam", "review_report", { ...at, part: "Design", why: "It copies a shop" }),
     ]
+    const samReports = try answerWith(env.handler, `Bearer review:${link}`, "Sam", "review_report", { ...at, part: "Design", why: "It copies a shop" })
     const authorization = `Bearer vc_rev_${link}`
     const designSub = `${cellName({ kind: "project", org, project })}/design/design`
     const designWatch = (sub: string) => promise(() => openSse(env.production, `${base}/api/v1/watch?sub=${encodeURIComponent(sub)}`, { authorization }))
@@ -1496,7 +1517,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     try promise(() => wrongKey.close())
     const shared = try designWatch(designSub)
     const firstDesign = try promise(() => shared.next())
-    const post = visitWith(env.production, authorization, "Lee", "design_comment", comment)
+    const post = answerWith(env.production, authorization, "Lee", "design_comment", comment)
     const lee = try post
     const repeated = try post
     const own = try Schema.decodeUnknownEffect(Schema.Struct({
@@ -1511,8 +1532,8 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const changedDesign = try promise(() => shared.next())
     const throughProduction = [
       lee.status,
-      (try visitWith(env.production, authorization, "L".repeat(61), "design_comment", comment)).status,
-      (try visitWith(env.production, authorization, "Lee", "design_readDocument", { org, project: ids.make("ProjectId") })).status,
+      (try answerWith(env.production, authorization, "L".repeat(61), "design_comment", comment)).status,
+      (try answerWith(env.production, authorization, "Lee", "design_readDocument", { org, project: ids.make("ProjectId") })).status,
     ]
     const usedAfter = (try env.accountOf(ada))?.used
     const commented = ((try env.tool("design_readDocument", ada, at)).body as { readonly value: { readonly comments: ReadonlyArray<{ readonly author: string; readonly visitor: boolean }> } }).value.comments
@@ -1534,6 +1555,9 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const newcomer = `newcomer-${project.toLowerCase()}@slop.test`
     const inviteNewcomer = try env.status("review_invite", ada, { ...at, part: "Design", email: newcomer, can: "CanView" })
     const beaMailed = (try env.mailsTo(env.mail(bea))).some((mailed) => mailed.includes("#signin?for="))
+    const sharedMails = (email: string) => effect { return (try env.inboxOf(email)).filter((message) => message.subject === "A project was shared with you on slop.tech").length }
+    const inviteBeaAgain = try env.status("review_invite", ada, { ...at, part: "Design", email: env.mail(bea), can: "CanEdit" })
+    const beaMailedOnce = try sharedMails(env.mail(bea))
     const beaOnFree = [try env.status("design_readDocument", bea, at), try env.status("design_comment", bea, comment), try env.status("chat_send", bea, send)]
     const namedOnFree = [try granteesAs(ada), (try granteesAs(bea))[0], (try granteesAs(dan))[0]]
     try env.status("billing_startCheckout", bea, { person: bea, plan: "P20" })
@@ -1543,7 +1567,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
 
     const projectRef: CellRef = { kind: "project", org, project }
     const appNamed = try env.status("hosting_claimName", ada, { ...at, name: "yoga" })
-    try Effect.tryPromise(async () => await putBundle({ bucket: `${env.endpoints.r2.replace(/\/+$/, "")}/vibecloud-cache`, token: "", namespace: env.stack.namespace }, runBundle({ org, project }, ""), { files: [{ path: "menu.html", base64: btoa("<h1>Menu</h1>") }] }))
+    try Effect.tryPromise(async () => await putBundle({ bucket: `${env.endpoints.r2.replace(/\/+$/, "")}/slop-cache`, keys: r2TwinKeys, namespace: env.stack.namespace }, runBundle({ org, project }, ""), { files: [{ path: "menu.html", base64: btoa("<h1>Menu</h1>") }] }))
     try (try env.stack.cells.at(projectRef)).command({ kind: "signal", signal: {
       id: `sig:checksPassMainHosting:${project}`,
       from: projectRef,
@@ -1577,6 +1601,14 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const keptAfterChange = (try openPreview("/menu", kept)).status
     const sentAgain = (try openPreview("/menu")).headers.location ?? ""
     const afterChange = [(try ticketAs(`Bearer session:${bea}`, sentAgain)).status, (try ticketAs(`Bearer session:${dan}`, sentAgain)).status]
+    const previewHost = "yoga--preview.slop.tech"
+    const beaAuth = `Bearer session:${bea}`
+    const cardAt = (host: string, authorization = "") => ticketAs(authorization, `${base}/api/v1/page?host=${encodeURIComponent(host)}`)
+    const receiptOf = (body: unknown) => Schema.decodeUnknownSync(Schema.Struct({ receipt: Schema.NonEmptyString }))(body).receipt
+    const hidden = try cardAt(previewHost)
+    const privateCard = try cardAt(previewHost, beaAuth)
+    const privateReceipt = receiptOf(privateCard.body)
+    const directReport = try env.status("review_reportApp", bea, { ...at, why: "No app was published" })
     const previewStaff = `staff:${ids.make("PersonId")}`
     const ownerTakesDown = try env.status("hosting_takeDown", ada, { ...at, part: "ThePreview", why: "mine" })
     const reasonTooLong = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "x".repeat(501) })).status
@@ -1597,6 +1629,37 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const anyoneReturns = try openPreview(anyoneBack)
     const anyoneServed = (try openPreview("/menu")).status
     const anyoneOpens = [openToAnyone, anyoneTicket.status, passBody(anyoneTicket.headers.location ?? ""), anyoneReturns.status, anyoneReturns.headers.location, anyoneServed, env.appSeen.length - seenBeforeOpen]
+    const pageBar = (answered: { readonly text: string }) => {
+      const bar = /<footer data-slop-bar=""[^>]*>(.*)<\/footer>$/.exec(answered.text)?.[1] ?? ""
+      return [answered.text.startsWith("<h1>Menu</h1><footer"), [...bar.matchAll(/>([^<]+)</g)].map((found) => found[1]), /href="([^"]+)"/.exec(bar)?.[1]]
+    }
+    const reportAt = (host: string, why: string, receipt: string, authorization = "") => promise(() => httpCall(env.handler, `${base}/api/v1/page/report`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "visitor-report-1", ...(authorization === "" ? {} : { authorization }) },
+      body: JSON.stringify({ host, why, receipt }),
+    }))
+    const openPublished = (path: string) => promise(() => httpCall(env.preview, `https://yoga.slop.tech${path}`))
+    const previewPage = try openPreview("/menu")
+    const previewCard = try cardAt("yoga--preview.slop.tech")
+    const previewReceipt = receiptOf(previewCard.body)
+    const reason = "It asks for card numbers"
+    const previewReports = [
+      (try reportAt(previewHost, reason, previewReceipt)).status,
+      (try reportAt(previewHost, reason, previewReceipt, `Bearer session:${ada}`)).status,
+      (try reportAt(previewHost, "   ", previewReceipt)).status,
+      (try reportAt("nobody.slop.tech", reason, previewReceipt)).status,
+    ]
+    const staleTarget = (try reportAt(previewHost, reason, privateReceipt, beaAuth)).status
+    const publishedFirst = try env.status("hosting_publish", ada, at)
+    const publishedPage = try openPublished("/menu")
+    const publishedReceipt = receiptOf((try cardAt("yoga.slop.tech")).body)
+    const publishedReported = (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status
+    const repeatedReport = (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status
+    const wrongPage = (try reportAt("yoga.slop.tech", reason, previewReceipt)).status
+    const byStaff = (try reportAt("yoga.slop.tech", reason, publishedReceipt, `Bearer ${previewStaff}`)).status
+    const pageReports = (try env.list(previewStaff, "reports")).items.filter((item) => item.why === "It asks for card numbers").map(({ part, who }) => [part, who])
+    const publishedDown = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePublished", why: "It asks for card numbers" })).status
+    const whilePublishedDown = [(try openPublished("/menu")).status, (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status, (try cardAt("yoga.slop.tech")).status]
     const invitedAgain = (try env.tool("review_choose", ada, { ...at, part: "AppPreview", audience: "Invited" })).status
 
     const team = ids.make("OrgId")
@@ -1605,10 +1668,10 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const notYetIn = [try env.status("design_readDocument", cal, at), try sharedWith(cal)]
     const joined = [
       try env.status("identity_invite", ada, { org: team, email: env.mail(cal) }),
-      try env.status("identity_signIn", cal, { org: team, key: cal, door: "Google" }),
       try env.status("identity_acceptInvite", cal, { org: team, key: cal }),
     ]
     const calIn = [try env.status("design_readDocument", cal, at), try env.status("design_comment", cal, comment), try env.status("chat_send", cal, send), try sharedWith(cal)]
+    const adaSeesHerTeamShare = try sharedWith(ada)
     const named = try granteesAs(ada)
 
     try designLink("Anyone")
@@ -1619,7 +1682,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const calHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${cal}` }))
     const calSees = hereIn(try promise(() => calHere.next()))
     const adaSeesCal = presenceOf(try promise(() => adaHere.next()))
-    const samHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer review:${link}`, "x-reviewer-name": "Sam" }))
+    const samHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer review:${link}`, "x-reviewer-name": encodeURIComponent("Sam O’Brien 李") }))
     const samSees = hereIn(try promise(() => samHere.next()))
     const adaSeesSam = presenceOf(try promise(() => adaHere.next()))
     try promise(() => samHere.close())
@@ -1630,6 +1693,8 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const danHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${dan}` }))
     try promise(() => danHere.close())
 
+    const newcomerId = String((try env.list(`session:${ada}`, "grantees", org, `&project=${project}`)).items.find((item) => item.address === newcomer)?.grantee ?? "")
+    const viewerRemoved = try env.status("review_uninvite", ada, { ...at, part: "Design", grantee: newcomerId })
     const staff = `staff:${ids.make("PersonId")}`
     const takenDown = (try env.toolAs(staff, "review_takeDown", { ...at, part: "Design", why: "It copies a shop" })).status
     const whileDown = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal), try env.status("design_readDocument", ada, at)]
@@ -1637,6 +1702,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const afterPutBack = [try visit(link, "Sam", "design_readDocument", at), try env.status("design_readDocument", cal, at), try sharedWith(cal)]
     const editorBefore = try env.status("hosting_readHosting", bea, at)
     const previewDown = (try env.toolAs(staff, "review_takeDown", { ...at, part: "AppPreview", why: "It copies a shop" })).status
+    const hiddenAgain = [(try cardAt(previewHost, beaAuth)).status, (try reportAt(previewHost, reason, previewReceipt, beaAuth)).status]
     const editorWhilePreviewDown = [try env.status("hosting_readHosting", bea, at), try env.status("design_readDocument", bea, at), try env.status("hosting_readHosting", ada, at)]
     const previewBack = (try env.toolAs(staff, "review_putBack", { ...at, part: "AppPreview" })).status
     const editorAfter = try env.status("hosting_readHosting", bea, at)
@@ -1662,14 +1728,32 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       try env.status("review_invite", bea, { ...beaAt, part: "Design", email: env.mail(dan), can: "CanView" }),
     ]
     const danSeesBeas = try sharedWith(dan)
+    const many = Array.from({ length: 20 }, (_, n) => `many-${n}-${project.toLowerCase()}@slop.test`)
+    const manyInvited = new Set<number>()
+    for (const email of many) manyInvited.add(try env.status("review_invite", bea, { ...beaAt, part: "Design", email, can: "CanView" }))
+    let manyMailed = 0
+    for (const email of many) manyMailed += try sharedMails(email)
 
     const adaToldWhy = (try env.inboxOf(env.mail(ada))).filter((mailed) => mailed.subject.endsWith("was taken down")).map((mailed) => [mailed.subject, mailed.text.split("\n")[2], mailed.links])
 
     const [adaName, beaAddress, calName] = ["Ada Lovelace", env.mail(bea), env.mail(cal)]
+    const sharingRecord = (try env.recordOf(org)).filter((entry) => entry.area === "Sharing").map((entry) => `${String(entry.what)}:${String(entry.who)}:${String(entry.about)}`)
     try Effect.try(() => {
+      assert.includeMembers(sharingRecord, [
+        `Design open to Anyone:person:${ada}:${project}`,
+        `Design editor invited:person:${ada}:${project} ${bea}`,
+        `AppPreview open to Invited:person:${ada}:${project}`,
+        `Design viewer invited:person:${ada}:${project} ${team}`,
+        `Design taken down:${staff}:${project} It copies a shop`,
+        `Design put back:${staff}:${project}`,
+        `AppPreview taken down:${staff}:${project} It copies a shop`,
+        `AppPreview put back:${staff}:${project}`,
+      ])
+      assert.deepStrictEqual([viewerRemoved, sharingRecord.filter((entry) => entry.includes(" removed:"))], [200, [`Design viewer removed:person:${ada}:${project} ${newcomerId}`]])
       assert.deepStrictEqual([created, privately], [200, [403, 403]])
       assert.deepStrictEqual([opened, link !== ""], [200, true])
-      assert.deepStrictEqual(visiting, [200, 409, 200, 403, 403, 403, 200, 403, 403, 403, 200])
+      assert.deepStrictEqual([...visiting, samReports.status], [200, 409, 200, 403, 403, 403, 200, 403, 403, 403, 200])
+      assert.deepStrictEqual([Object.keys(samComments.body as object).sort(), Object.keys(samReports.body as object).sort()], [["kind", "seq", "value"], ["kind", "seq", "value"]])
       assert.deepStrictEqual(throughProduction, [200, 409, 403])
       assert.deepStrictEqual([wrongKey.status, shared.status], [403, 200])
       assert.deepStrictEqual(firstDesign, ["frame", { sub: designSub, frame: { seq: own.seq - 1, state: null } }])
@@ -1681,6 +1765,8 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       assert.deepStrictEqual([closedStatus, closedLink, whileOff, reopenedStatus, reopenedLink, whileOn], [200, link, 403, 200, link, 200])
       assert.deepStrictEqual([invitedStatus, byLinkOnceInvited, unlisted], [200, 403, 403])
       assert.deepStrictEqual([inviteBea, inviteNewcomer, beaMailed, beaOnFree], [200, 200, true, [200, 200, 403]])
+      assert.deepStrictEqual([inviteBeaAgain, beaMailedOnce, [...manyInvited]], [200, 1, [200]])
+      assert.ok(manyMailed < many.length, `an hour mails at most 20 of one person's invitations, and ${manyMailed} of ${many.length} more were mailed`)
       assert.deepStrictEqual(namedOnFree, [
         [200, [["Design", "CanView", "Person", "", newcomer, false, false, 0], ["Design", "CanEdit", "Person", beaAddress, beaAddress, true, true, 0]]],
         403,
@@ -1688,14 +1774,14 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       ])
       assert.deepStrictEqual(beaOnAPlan, [true, "P20", 200])
       assert.deepStrictEqual([teamMade, teamInvited, notYetIn], [200, 200, [403, [200, []]]])
-      assert.deepStrictEqual([joined, calIn], [[200, 200, 200], [200, 200, 403, [200, [[project, adaName, "CanView"]]]]])
+      assert.deepStrictEqual([joined, calIn, adaSeesHerTeamShare], [[200, 200], [200, 200, 403, [200, [[project, adaName, "CanView"]]]], [200, [[project, adaName, "Owner"]]]])
       assert.deepStrictEqual(named, [200, [
         ["Design", "CanView", "Team", "Crew", "", false, false, 2],
         ["Design", "CanView", "Person", "", newcomer, false, false, 0],
         ["Design", "CanEdit", "Person", beaAddress, beaAddress, true, false, 0],
       ]])
       assert.deepStrictEqual([adaHere.status, adaAlone, beaRefused.text.startsWith("event: forbidden"), calHere.status, calSees, adaSeesCal], [200, [adaName], true, 200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }], [adaName, calName]])
-      assert.deepStrictEqual([samHere.status, samSees, adaSeesSam, adaSeesSamLeave, adaSeesCalLeave, danHere.status], [200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }, { kind: "Visitor", name: "Sam" }], [adaName, "Sam", calName], [adaName, calName], [adaName], 403])
+      assert.deepStrictEqual([samHere.status, samSees, adaSeesSam, adaSeesSamLeave, adaSeesCalLeave, danHere.status], [200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }, { kind: "Visitor", name: "Sam O’Brien 李" }], [adaName, "Sam O’Brien 李", calName], [adaName, calName], [adaName], 403])
       assert.deepStrictEqual([editorBefore, previewDown, editorWhilePreviewDown, previewBack, editorAfter], [200, 200, [403, 200, 200], 200, 200])
       assert.deepStrictEqual([takenDown, whileDown, putBack, afterPutBack], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
       assert.deepStrictEqual([removed, whileDeleted, restored, afterRestore], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
@@ -1711,9 +1797,17 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       assert.deepStrictEqual(staffActsRecorded, [["reinstate preview", `${org}/${project}`], ["takeDown preview: It copies a shop", `${org}/${project}`]])
       assert.deepStrictEqual(adaToldWhy, [
         ["The app preview of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/app`]],
+        ["The published app of Yoga was taken down", "Why: It asks for card numbers", [`${base}/p/${project}/app`]],
         ["The shared link to the design of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/design`]],
         ["The shared link to the app preview of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/app`]],
       ])
+      assert.deepStrictEqual([previewPage.status, pageBar(previewPage), previewCard.status, previewCard.body], [200, [true, ["Yoga", "by Ada Lovelace", "yoga--preview.slop.tech", "Report this page"], `${base}/report?page=yoga--preview.slop.tech`], 200, { app: "Yoga", maker: "Ada Lovelace", address: "yoga--preview.slop.tech", part: "preview", receipt: previewReceipt }])
+      assert.deepStrictEqual([hidden.status, hidden.body, privateCard.status, privateCard.headers["cache-control"]], [404, { error: "not_found", detail: "No app answers at this address right now." }, 200, "private, no-store"])
+      assert.deepStrictEqual([directReport, staleTarget, wrongPage, byStaff, repeatedReport, hiddenAgain], [404, 409, 409, 403, 200, [404, 403]])
+      assert.deepStrictEqual(previewReports, [200, 403, 400, 404])
+      assert.deepStrictEqual([publishedFirst, publishedPage.status, pageBar(publishedPage), publishedReported], [200, 200, [true, ["Yoga", "by Ada Lovelace", "yoga.slop.tech", "Report this page"], `${base}/report?page=yoga.slop.tech`], 200])
+      assert.deepStrictEqual(pageReports, [["PublishedApp", "reviewer:yoga.slop.tech"], ["AppPreview", "reviewer:yoga--preview.slop.tech"]])
+      assert.deepStrictEqual([publishedDown, whilePublishedDown], [200, [410, 404, 404]])
       assert.deepStrictEqual([anyoneOpens, invitedAgain], [[200, 302, { host: "yoga--preview.slop.tech", person: "" }, 302, "/menu", 200, 1], 200])
     })
     try env.stack.close()

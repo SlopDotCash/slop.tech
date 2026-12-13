@@ -3,8 +3,8 @@ import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
 import { RuntimeContext } from "alchemy/RuntimeContext"
-import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, PersonId, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
-import { CellStore, Clock, Courier, Projector, ProviderInputs, cellName, cellsOf, parseCellName, repoStoreOf, repoStoreSecrets, serveCell, unwiredEndpoints } from "@vc/kit"
+import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, PersonId, Policies, ProjectorShape, ProviderInputsShape, Reply, SignInsShape, Signal, SqlDriver } from "@vc/kit"
+import { CellStore, Clock, Courier, Projector, ProviderInputs, SignIns, cellName, cellsOf, parseCellName, repoStoreOf, repoStoreSecrets, serveCell, unwiredEndpoints } from "@vc/kit"
 import { Cells, firstFrame, sure } from "./cells.vibe"
 import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
 import { d1FromBridge, isD1Like, type D1DatabaseLike, type SqlOp } from "./db.vibe"
@@ -51,6 +51,7 @@ export interface AuthWorkerBundle {
   readonly staffAudit: StaffAudit.Shape
   readonly invites: Invites.Shape
   readonly forget: (person: PersonId) => Promise<void>
+  readonly signIns: SignInsShape
 }
 
 export type AuthWorkerFactory = (deps: AuthWorkerDeps) => AuthWorkerBundle
@@ -60,9 +61,9 @@ const refusedWatch = 4403
 const unwritten: SqlDriver = { rows: () => [], run: () => undefined, transaction: (body) => body(), setAlarm: () => undefined }
 
 schema Wired {
-  readonly stripe: string; readonly boat: string; readonly artifacts: string
-  readonly cloudflare: string
-  readonly oauth: string; readonly clock: string
+  readonly stripe?: string; readonly boat?: string; readonly artifacts?: string
+  readonly cloudflare?: string
+  readonly oauth?: string; readonly clock?: string
   readonly email?: string; readonly llm?: string; readonly turnstile?: string; readonly r2?: string
   readonly registrar?: string; readonly dns?: string
 }
@@ -265,7 +266,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
           if (name === undefined) return
           const runtime = try runtimeFor(name)
           try runtime.command({ kind: "alarm", now: try time.clock.now })
-          try runtime.pump
+          fork.detached runtime.pump
         },
         webSocketMessage: (socket: Cloudflare.WebSocket, message: string | ArrayBuffer) => effect {
           const name = try named()
@@ -448,6 +449,7 @@ export function controlWorker(
         Invites,
         authBundle.invites,
       )
+      handler = Effect.provideService(handler, SignIns, authBundle.signIns)
     }
     if (gitConfig !== undefined) {
       handler = Effect.provideService(handler, GitEdge, { config: gitConfig })

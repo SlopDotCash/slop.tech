@@ -1,9 +1,11 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "A prompt typed on Home is kept until it makes a project or the person lets it go"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose a plan and know what is left"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "A prompt typed on Home is kept until it makes a project or the person lets it go"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Share a project and open what is shared"
 import { Alert, Button, Input } from "@repo/ui"
 import { useState } from "react"
 import type { PaidPlan } from "../../../gen/billing__prices.ts"
 import { useMachine } from "../../../gen/web.react.ts"
 import { Icon } from "../../Icon.tsx"
+import { rememberProjectInvite } from "../../location.ts"
+import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import { type Door, type Provider, signIn } from "../../session.vibe"
@@ -24,11 +26,19 @@ export function SignIn({ runtime, invite, invitedAs, plan, back, onEntered }: { 
   const [email, setEmail] = useState(invitedAs ?? "")
   const [typo, setTypo] = useState(false)
   const enter = async (door: Door) => {
+    const shared = back === to.sharedWithMe ? invitedAs : undefined
+    if (shared !== undefined && door.kind === "email" && shared.toLowerCase() !== door.email.toLowerCase()) {
+      return setStep({ kind: "choose", note: `Use ${shared} to open what was shared with you.` })
+    }
+    const callback = shared !== undefined && door.kind === "provider" ? rememberProjectInvite(shared) : back
+    if (shared !== undefined && callback === undefined) {
+      return setStep({ kind: "choose", note: "This browser could not keep the invitation. Use a passkey or email link." })
+    }
     setStep({ kind: "busy" })
-    const outcome = await attempt(runtime, signIn(door, back))
+    const outcome = await attempt(runtime, signIn(door, callback))
     if (outcome.kind === "failed") return setStep({ kind: "choose", note: outcome.error?.reason ?? "Sign-in did not finish. Try again." })
     if (outcome.value.kind === "linkSent") return setStep({ kind: "sent", email: outcome.value.email })
-    onEntered()
+    if (shared === undefined) onEntered()
   }
   const busy = step.kind === "busy"
   return (

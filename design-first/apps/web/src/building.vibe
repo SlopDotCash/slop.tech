@@ -1,6 +1,6 @@
-// spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"
+// spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Download the app's code"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"
 import { AppBundle, type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
-import { Schemas as BuildSchemas, toolCreate, toolDismiss, toolReadBuild, toolStop, toolUpdate } from "../gen/builds.effect.vibe"
+import { Schemas as BuildSchemas, toolCreate, toolDismiss, toolDownload, toolReadBuild, toolStop, toolUpdate } from "../gen/builds.effect.vibe"
 import { Schemas as HostingSchemas, toolDownloadSource, toolRestoreRelease, toolGoBack, toolPublish, toolReadHosting, toolRepublish, toolStopPublishing } from "../gen/hosting.effect.vibe"
 import { Schemas as DomainSchemas, toolReadDomain } from "../gen/hosting__domains.effect.vibe"
 import { cardSaid, primaryOf } from "../gen/web.effect.vibe"
@@ -13,6 +13,11 @@ const HostingShape = Schema.Struct({
   app: HostingSchemas.App,
   takenDown: Schema.Struct({ preview: Schema.String, published: Schema.String }),
 })
+
+schema CodeShape {
+  readonly app: Schema.NonEmptyString
+  readonly files: AppBundle.fields.files
+}
 
 const RefusalShape = Schema.Literals(["Free", "Malformed", "Reserved", "Taken", "LooksLikeABrand"])
 
@@ -64,21 +69,20 @@ export const invalidations = (areas: ReadonlyArray<string>) =>
     try Effect.addFinalizer(() => sync(off))
   })
 
-const changes = (org: OrgId, project: ProjectId) =>
-  Stream.mergeAll([
-    watched(org, project, "builds", "builds") |> Stream.map(%, () => undefined),
-    watched(org, project, "hosting", "") |> Stream.map(%, () => undefined),
-    watched(org, project, "design", "design") |> Stream.map(%, () => undefined),
-    invalidations(["builds", "hosting"]),
-  ], { concurrency: "unbounded" })
+const merged = <E, R>(streams: ReadonlyArray<Stream.Stream<unknown, E, R>>, areas: ReadonlyArray<string>) =>
+  Stream.mergeAll([...streams.map((stream) => stream |> Stream.map(%, () => undefined)), invalidations(areas)], { concurrency: "unbounded" })
+
+const buildChanges = (org: OrgId, project: ProjectId) => merged([watched(org, project, "builds", "builds"), watched(org, project, "design", "design")], ["builds"])
+
+const hostingChanges = (org: OrgId, project: ProjectId) => merged([watched(org, project, "hosting", "")], ["hosting"])
 
 const buildNow = (org: OrgId, project: ProjectId) => read(toolReadBuild.instance.fullName, { org, project }, BuildShape)
 
 const hostingNow = (org: OrgId, project: ProjectId) => read(toolReadHosting.instance.fullName, { org, project }, HostingShape)
 
-effect function appNow(org: OrgId, project: ProjectId) {
-  const [build, hosting, name, held] = try Effect.all([buildNow(org, project), hostingNow(org, project), read("hosting_checkName", { org, project }, NameShape), read(toolReadDomain.instance.fullName, { org, project }, DomainShape)], { concurrency: 4 })
-  return { build, hosting, name, domain: held.domain } satisfies AppView
+effect function servedNow(org: OrgId, project: ProjectId) {
+  const [hosting, name, held] = try Effect.all([hostingNow(org, project), read("hosting_checkName", { org, project }, NameShape), read(toolReadDomain.instance.fullName, { org, project }, DomainShape)], { concurrency: 3 })
+  return { hosting, name, domain: held.domain }
 }
 
 effect function cardNow(org: OrgId, project: ProjectId) {
@@ -92,7 +96,11 @@ export const cardSaidNow = (view: CardView) => cardSaid(view.build.builds, view.
 
 export const latest = <E, R>(triggers: Stream.Stream<void, E, R>) => Stream.concat(Stream.make(undefined), triggers) |> Stream.buffer(%, { capacity: 1, strategy: "sliding" })
 
-export const appViewOf = (org: OrgId, project: ProjectId) => latest(changes(org, project)) |> Stream.mapEffect(%, () => appNow(org, project))
+export const appViewOf = (org: OrgId, project: ProjectId) =>
+  Stream.zipLatest(latest(buildChanges(org, project)) |> Stream.mapEffect(%, () => buildNow(org, project)), latest(hostingChanges(org, project)) |> Stream.mapEffect(%, () => servedNow(org, project)))
+    |> Stream.map(%, ([build, served]) => ({ build, ...served }) satisfies AppView)
+
+export const codeOf = (org: OrgId, project: ProjectId) => read(toolDownload.instance.fullName, { org, project }, CodeShape)
 
 export const cardViewOf = (org: OrgId, project: ProjectId) => latest(invalidations(["builds", "hosting"])) |> Stream.mapEffect(%, () => cardNow(org, project))
 

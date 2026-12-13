@@ -1,4 +1,4 @@
-// spec/web/index.md, "My projects lists the live projects and Deleted the deleted ones, each most recently changed first"; spec/web/index.md, "A part belongs to each story step linked to it or to a part it is inside"; spec/web/index.md, "The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal"; spec/web/index.md, "Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves"; spec/web/index.md, "The account menu offers Just me and each team the person is in, and only when they have a team"; spec/web/index.md, "An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them"; spec/web/index.md, "A deleted team leaves People and the account menu, and its invitation says it was deleted"; spec/web/index.md, "A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan"
+// spec/web/index.md, "My projects lists the live projects and Deleted the deleted ones, each most recently changed first"; spec/web/index.md, "A part belongs to each story step linked to it or to a part it is inside"; spec/web/index.md, "The composer's chips are the open comments in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal"; spec/web/index.md, "Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves"; spec/web/index.md, "The account menu offers Just me and each team the person is in, and only when they have a team"; spec/web/index.md, "An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them"; spec/web/index.md, "A deleted team leaves People and the account menu, and its invitation says it was deleted"; spec/web/index.md, "A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan"; spec/web/index.md, "Update app lists the versions of the design made since the one the app was built from, leaving out those undone"
 lemma lawShelvedNewestFirst_ensures(cards: seq<Card>, shelf: Shelf)
   ensures (lawShelvedNewestFirst(cards, shelf) == true)
 {
@@ -664,5 +664,84 @@ lemma lawEverySendThatAskedIsListed_ensures(conversation: chat_Conversation)
   ProofLib.FilterNone((t: chat_Turn) => (|t.calls| == 0), sends);
   if conversation.current.id > 0 {
     ProofLib.FilterAppend((t: chat_Turn) => (|t.calls| > 0), conversation.done, conversation.current);
+  }
+}
+
+lemma lawAnUndoneChangeIsNotListed_ensures(made: seq<Made>, cursor: int, built: int)
+  ensures (lawAnUndoneChangeIsNotListed(made, cursor, built) == true)
+{
+  if forall m :: m in made ==> m.parent < m.version {
+    var line := lineOf(made, cursor);
+    WalkKeepsChain(made, cursor, walkFrom(cursor), made, (walk: Walk, m: Made) => walkOn(made, walk));
+    var listed := changesSince(made, cursor, built);
+    forall v | v in listed && v != cursor
+      ensures exists w :: w in listed && w != v && parentIn(made, w) == v
+    {
+      ProofLib.FilterMember((v: int) => (v > built), line, v);
+      var j :| 0 <= j < |line| && line[j] == v;
+      assert j > 0;
+      var w := line[j - 1];
+      assert parentIn(made, w) == v;
+      ParentBelow(made, w);
+      ProofLib.FilterMember((v: int) => (v > built), line, w);
+      assert w in listed;
+    }
+  }
+}
+
+lemma WalkKeepsChain(made: seq<Made>, cursor: int, w: Walk, xs: seq<Made>, f: (Walk, Made) -> Walk)
+  requires forall a: Walk, m: Made :: f(a, m) == walkOn(made, a)
+  requires |w.line| == 0 ==> w.at == cursor
+  requires |w.line| > 0 ==> w.line[0] == cursor && w.at == parentIn(made, w.line[|w.line| - 1])
+  requires forall i :: 0 <= i < |w.line| ==> w.line[i] >= 0
+  requires forall i :: 0 < i < |w.line| ==> parentIn(made, w.line[i - 1]) == w.line[i]
+  ensures var r := Std.Collections.Seq.FoldLeft(f, w, xs);
+    (|r.line| > 0 ==> r.line[0] == cursor)
+    && (forall i :: 0 <= i < |r.line| ==> r.line[i] >= 0)
+    && (forall i :: 0 < i < |r.line| ==> parentIn(made, r.line[i - 1]) == r.line[i])
+  decreases |xs|
+{
+  if |xs| > 0 {
+    var next := f(w, xs[0]);
+    assert next == walkOn(made, w);
+    if w.at >= 0 {
+      assert next.line == w.line + [w.at];
+      forall i | 0 < i < |next.line| ensures parentIn(made, next.line[i - 1]) == next.line[i] {
+        if i < |w.line| {
+          assert next.line[i - 1] == w.line[i - 1] && next.line[i] == w.line[i];
+        }
+      }
+    }
+    WalkKeepsChain(made, cursor, next, xs[1..], f);
+  }
+}
+
+lemma ParentBelow(made: seq<Made>, x: int)
+  requires forall m :: m in made ==> m.parent < m.version
+  ensures parentIn(made, x) == -1 || parentIn(made, x) < x
+{
+  FoldParentBelow(made, x, -1, (found: int, m: Made) => (if (m.version == x) then m.parent else found));
+}
+
+lemma FoldParentBelow(xs: seq<Made>, x: int, init: int, f: (int, Made) -> int)
+  requires forall found: int, m: Made :: f(found, m) == (if m.version == x then m.parent else found)
+  requires forall m :: m in xs ==> m.parent < m.version
+  requires init == -1 || init < x
+  ensures Std.Collections.Seq.FoldLeft(f, init, xs) == -1 || Std.Collections.Seq.FoldLeft(f, init, xs) < x
+  decreases |xs|
+{
+  if |xs| > 0 {
+    FoldParentBelow(xs[1..], x, f(init, xs[0]), f);
+  }
+}
+
+// spec/web/index.md, "A draft saves what the design still holds, and as new what went while it was open"
+lemma lawADraftSavesOnlyWhatTheDesignHolds_ensures(doc: design_Doc, d: Draft)
+  ensures (lawADraftSavesOnlyWhatTheDesignHolds(doc, d) == true)
+{
+  forall p, e | p in d.steps && e in keptLinks(doc, p)
+    ensures exists x :: x in doc.elements && x.id == e
+  {
+    ProofLib.FilterMember((e: int) => design_hasElement(doc, e), p.links, e);
   }
 }

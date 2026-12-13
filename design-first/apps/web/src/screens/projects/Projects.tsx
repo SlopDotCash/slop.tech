@@ -1,4 +1,5 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"
+import { Invitations } from "../account/People.tsx"
 import {
   Alert,
   Button,
@@ -15,7 +16,7 @@ import {
 } from "@repo/ui"
 import { ids, type OrgId } from "@vc/kit"
 import { Stream } from "effect"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
 import { actionsOn, type CardSaid, daysLeft, dotOn, enoughToStart, sharedAccess, type Shelf, teamsOf } from "../../../gen/web.effect.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -25,6 +26,7 @@ import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { accountOf, spacesOf } from "../../account.vibe"
 import { cardSaidNow, cardViewOf, primaryNow } from "../../building.vibe"
+import { firstScreenOf } from "../../design.vibe"
 import { createProject, restoreProject, startKept } from "../../projects.vibe"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
@@ -33,6 +35,7 @@ import type { Viewer } from "../../session.vibe"
 import { sharedWithMe } from "../../sharing.vibe"
 import { LoadFailed, Notice } from "../../shell/Notices.tsx"
 import { Said } from "../public/Said.tsx"
+import { Thumb } from "../project/Thumb.tsx"
 import { DeleteProject, FormDialog, RenameProject } from "./ProjectDialogs.tsx"
 import { useDuplicate } from "./useDuplicate.ts"
 
@@ -96,7 +99,7 @@ function RestoreButton({ runtime, card }: { readonly runtime: AppRuntime; readon
   return <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void restore()} aria-label={`Restore ${card.name}`}>Restore</Button>
 }
 
-function Tile({ runtime, card, now, owner, onOpen }: { readonly runtime: AppRuntime; readonly card: ProjectCard; readonly now: number; readonly owner?: string; readonly onOpen: (open: Open) => void }) {
+function Tile({ runtime, card, now, owner, preview = true, onOpen }: { readonly runtime: AppRuntime; readonly card: ProjectCard; readonly now: number; readonly owner?: string; readonly preview?: boolean; readonly onOpen: (open: Open) => void }) {
   const duplicate = useDuplicate(runtime)
   const actions = actionsOn(card.access, card.phase)
   const menu = actions.filter((action) => action !== "Restore")
@@ -130,11 +133,15 @@ function Tile({ runtime, card, now, owner, onOpen }: { readonly runtime: AppRunt
           </div>
         ) : null}
       </div>
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm text-muted-foreground">{owner === undefined ? where : `${owner} · ${card.access === "Editor" ? "Can edit" : "Can view"}`}</span>
+      <div className="flex items-end justify-between gap-2">
+        <span className="flex min-w-0 flex-col text-sm text-muted-foreground">
+          {owner === undefined ? null : <span className="truncate">{`${owner} · ${card.access === "Editor" ? "Can edit" : "Can view"}`}</span>}
+          <span>{where}</span>
+        </span>
         {actions.includes("Restore") ? <div className="relative z-10"><RestoreButton runtime={runtime} card={card} /></div> : null}
-        {card.phase === "Active" ? <AppStatus runtime={runtime} card={card} /> : null}
+        {card.phase === "Active" && preview ? <AppStatus runtime={runtime} card={card} /> : null}
       </div>
+      <div className="order-first">{card.phase === "Active" ? <CardThumb runtime={runtime} card={card} /> : <Thumb view={undefined} className="h-32" />}</div>
     </li>
   )
 }
@@ -150,8 +157,13 @@ const cardWords: Readonly<Record<CardSaid, string>> = {
   SaysTakenDown: "Taken down",
 }
 
+function CardThumb({ runtime, card }: { readonly runtime: AppRuntime; readonly card: ProjectCard }) {
+  const first = useLive(runtime, `thumb/${card.org}/${card.project}/${card.changedAt}`, () => Stream.fromEffect(firstScreenOf(card.org, card.project)))
+  return first.kind === "waiting" ? <Skeleton className="h-32 rounded-sm" /> : <Thumb view={first.kind === "value" ? first.value : undefined} className="h-32" />
+}
+
 function AppStatus({ runtime, card }: { readonly runtime: AppRuntime; readonly card: ProjectCard }) {
-  const app = useLive(runtime, `app-card/${card.org}/${card.project}`, () => cardViewOf(card.org, card.project))
+  const app = useLive(runtime, `app-card/${card.org}/${card.project}/${card.appSeq}`, () => cardViewOf(card.org, card.project))
   if (app.kind !== "value") return null
   const said = cardWords[cardSaidNow(app.value)]
   if (said === "") return null
@@ -197,16 +209,26 @@ const shelves: ReadonlyArray<readonly [Shelf, string, string]> = [
 function TeamProjects({ runtime, viewer, team }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly team: string }) {
   const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
   const name = live.kind === "value" ? teamsOf([...live.value]).find((space) => space.org === team)?.name : undefined
+  const [open, setOpen] = useState<Open>(closed)
+  const close = () => setOpen(closed)
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <h1 className="text-2xl font-semibold tracking-tight">{name === undefined ? "Projects" : `Projects of ${name}`}</h1>
       {live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Your teams" /> : null}
-      {live.kind === "waiting" ? <Skeleton className="h-28 rounded-xl" /> : (
-        <EmptyState title={name === undefined ? "You are not in this team" : `Nothing is shared with ${name} yet`}>
-          <p className="text-sm text-muted-foreground">Projects shared with the team show here. A new project is private wherever you make it.</p>
+      {live.kind === "waiting" ? <Skeleton className="h-28 rounded-xl" /> : name === undefined ? (
+        <EmptyState title="You are not in this team">
           <Button asChild variant="outline"><Link to={to.projects}>Show my projects</Link></Button>
         </EmptyState>
+      ) : (
+        <SharedShelf runtime={runtime} viewer={viewer} team={team} label={`Shared with ${name}`} onOpen={setOpen} empty={(
+          <EmptyState title={`Nothing is shared with ${name} yet`}>
+            <p className="text-sm text-muted-foreground">Projects shared with the team show here. A new project is private wherever you make it.</p>
+            <Button asChild variant="outline"><Link to={to.projects}>Show my projects</Link></Button>
+          </EmptyState>
+        )} />
       )}
+      {open.kind === "rename" ? <RenameProject key={open.card.project} runtime={runtime} card={open.card} onClose={close} /> : null}
+      {open.kind === "delete" ? <DeleteProject key={open.card.project} runtime={runtime} card={open.card} onClose={close} /> : null}
     </div>
   )
 }
@@ -215,19 +237,24 @@ export function Projects({ runtime, viewer, shelf, team }: { readonly runtime: A
   return team === undefined ? <MyProjects runtime={runtime} viewer={viewer} shelf={shelf} /> : <TeamProjects runtime={runtime} viewer={viewer} team={team} />
 }
 
-function SharedShelf({ runtime, viewer, onOpen }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly onOpen: (open: Open) => void }) {
+const sharedEmpty = <EmptyState title="Nothing is shared with you yet"><p className="text-sm text-muted-foreground">Projects others share with you, or with your teams, show here.</p></EmptyState>
+
+function SharedShelf({ runtime, viewer, team, label, empty, onOpen }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly team?: string; readonly label: string; readonly empty: ReactNode; readonly onOpen: (open: Open) => void }) {
   const live = useLive(runtime, `shared/${viewer.id}`, () => sharedWithMe(viewer.id))
   const account = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="What is shared with you" />
   if (live.kind === "waiting" || account.kind === "waiting") return <Skeleton className="h-28 rounded-xl" />
   const plan = account.kind === "value" ? account.value.account.plan : "Free"
-  const rows = live.value.map((row) => ({ ...row, card: { ...row.card, access: sharedAccess(row.can, plan) } }))
-  const owners = new Map(rows.map((row) => [row.card.project, row.owner]))
-  const cards = onShelf(rows.map((row) => row.card), "SharedWithMe")
-  if (cards.length === 0) return <EmptyState title="Nothing is shared with you yet"><p className="text-sm text-muted-foreground">Projects others share with you, or with your teams, show here.</p></EmptyState>
+  const rows = live.value.rows.filter((row) => (team === undefined ? row.held !== "Own" : row.teams.includes(team)))
+  const byProject = new Map(rows.map((row) => [row.card.project, row]))
+  const cards = onShelf(rows.map((row) => ({ ...row.card, access: row.held === "Own" ? "Owner" as const : sharedAccess(row.held, plan) })), "SharedWithMe")
+  if (cards.length === 0) return empty
   return (
-    <ul aria-label="Shared with me" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {cards.map((card) => <Tile key={card.project} runtime={runtime} card={card} now={card.changedAt} owner={owners.get(card.project) ?? ""} onOpen={onOpen} />)}
+    <ul aria-label={label} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {cards.map((card) => {
+        const row = byProject.get(card.project)
+        return <Tile key={card.project} runtime={runtime} card={card} now={live.value.readAt} owner={row === undefined || row.held === "Own" ? undefined : row.owner} preview={row?.preview ?? false} onOpen={onOpen} />
+      })}
     </ul>
   )
 }
@@ -256,7 +283,7 @@ function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; 
           </Link>
         ))}
       </nav>
-      {shelf === "SharedWithMe" ? <SharedShelf runtime={runtime} viewer={viewer} onOpen={setOpen} /> : live.kind === "failed" ? (
+      {shelf === "SharedWithMe" ? <><Invitations runtime={runtime} viewer={viewer} /><SharedShelf runtime={runtime} viewer={viewer} label="Shared with me" empty={sharedEmpty} onOpen={setOpen} /></> : live.kind === "failed" ? (
         <LoadFailed why={live.error} retry={live.retry} />
       ) : cards === undefined ? (
         <ul aria-label="Loading projects" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

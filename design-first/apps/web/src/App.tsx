@@ -1,13 +1,15 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "Story: Share a project and open what is shared"
 import { EmptyState, Skeleton, Toaster, ToastProvider } from "@repo/ui"
+import { goTo } from "./account.vibe"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
 import { navigate, useHere } from "./location.ts"
 import { type Place, type Route, titleOf, to } from "./routes.ts"
+import { attempt } from "./run.ts"
 import type { AppRuntime } from "./runtime.vibe"
 import { Billing } from "./screens/account/Billing.tsx"
 import { Help } from "./screens/account/Help.tsx"
-import { Invitation } from "./screens/account/Invitation.tsx"
+import { Invitation, NotForYou } from "./screens/account/Invitation.tsx"
 import { People } from "./screens/account/People.tsx"
 import { Settings } from "./screens/account/Settings.tsx"
 import { ProjectFrame } from "./screens/project/ProjectFrame.tsx"
@@ -17,11 +19,20 @@ import { Pricing } from "./screens/public/Pricing.tsx"
 import { Privacy } from "./screens/public/Privacy.tsx"
 import { PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { SignIn } from "./screens/public/SignIn.tsx"
+import { ReportPage } from "./screens/shared/ReportPage.tsx"
 import { SharedView } from "./screens/shared/SharedView.tsx"
 import { Staff } from "./screens/staff/Staff.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
-import { LearnAdvanced, Redirect } from "./shell/Notices.tsx"
+import { LearnAdvanced, Leave, LoadFailed, Redirect } from "./shell/Notices.tsx"
 import { Shell } from "./shell/Shell.tsx"
+
+function Unreachable({ retry }: { readonly retry: () => void }) {
+  return (
+    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4">
+      <LoadFailed why={undefined} retry={retry} subject="slop.tech" />
+    </main>
+  )
+}
 
 function Loading() {
   return (
@@ -58,33 +69,42 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
   const invite = route.kind === "signin" ? route.invite : undefined
   const invitedAs = route.kind === "signin" ? route.invitedAs : undefined
   const plan = route.kind === "signin" ? route.plan : undefined
-  const back = invite !== undefined ? to.invite(invite) : plan !== undefined ? to.chosen(plan) : undefined
+  const next = route.kind === "signin" && invite === undefined && plan === undefined ? route.next : undefined
+  const back = invite !== undefined ? to.invite(invite) : plan !== undefined ? to.chosen(plan) : next ?? (invitedAs === undefined ? undefined : to.sharedWithMe)
+  const entered = () => (next !== undefined ? void attempt(runtime, goTo(next)) : navigate(invite !== undefined ? to.invite(invite, invitedAs) : back ?? to.projects, { replace: true }))
   const signIn = (
-    <PublicLayout viewer={undefined} signingIn>
-      <SignIn runtime={runtime} invite={invite} invitedAs={invitedAs} plan={plan} back={back} onEntered={() => navigate(invite !== undefined ? to.invite(invite, invitedAs) : back ?? to.projects, { replace: true })} />
+    <PublicLayout runtime={runtime} viewer={undefined} signingIn>
+      <SignIn runtime={runtime} invite={invite} invitedAs={invitedAs} plan={plan} back={back} onEntered={entered} />
     </PublicLayout>
   )
   switch (route.kind) {
     case "home":
-      return <PublicLayout viewer={viewer}><Home runtime={runtime} viewer={viewer} /></PublicLayout>
+      return <PublicLayout runtime={runtime} viewer={viewer}><Home runtime={runtime} viewer={viewer} /></PublicLayout>
     case "signin":
       if (viewer === undefined) return signIn
-      return route.invite === undefined ? <Redirect runtime={runtime} to={back ?? to.projects} /> : <Shell runtime={runtime} viewer={viewer}><Invitation runtime={runtime} viewer={viewer} org={route.invite} invitedAs={route.invitedAs} /></Shell>
+      if (next !== undefined) return <Leave runtime={runtime} to={next} />
+      if (route.invite !== undefined) return <Shell runtime={runtime} viewer={viewer}><Invitation runtime={runtime} viewer={viewer} org={route.invite} invitedAs={route.invitedAs} /></Shell>
+      if (invitedAs !== undefined && invitedAs.toLowerCase() !== viewer.email.toLowerCase()) {
+        return <Shell runtime={runtime} viewer={viewer}><div className="mx-auto flex max-w-md flex-col gap-4 pt-2 sm:pt-12"><NotForYou runtime={runtime} viewer={viewer} invitedAs={invitedAs} then={to.sharedAs(invitedAs)} doing="open what was shared with you" /></div></Shell>
+      }
+      return <Redirect runtime={runtime} to={back ?? to.projects} />
     case "projects":
       return viewer ? <Shell runtime={runtime} viewer={viewer}><Projects runtime={runtime} viewer={viewer} shelf={route.shelf} team={route.team} /></Shell> : signIn
     case "project":
       return viewer ? <ProjectFrame key={route.project} runtime={runtime} viewer={viewer} project={route.project} pane={route.pane} sharing={route.sharing} /> : signIn
     case "shared":
-      return <SharedView key={route.link} runtime={runtime} org={route.org} project={route.project} link={route.link} />
+      return <SharedView key={route.link} runtime={runtime} viewer={viewer} org={route.org} project={route.project} link={route.link} />
+    case "report":
+      return <ReportPage runtime={runtime} page={route.page} person={viewer?.id} />
     case "place":
-      if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} /></Shell> : <PublicLayout viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} /></PublicLayout>
-      if (route.place === "privacy") return <PublicLayout viewer={viewer}><Privacy viewer={viewer} /></PublicLayout>
+      if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} from={route.from} /></Shell> : <PublicLayout runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} from={undefined} /></PublicLayout>
+      if (route.place === "privacy") return <PublicLayout runtime={runtime} viewer={viewer}><Privacy viewer={viewer} /></PublicLayout>
       return viewer ? <Shell runtime={runtime} viewer={viewer}><AccountPlace runtime={runtime} viewer={viewer} place={route.place} /></Shell> : signIn
     case "staff":
       return viewer ? <Staff runtime={runtime} viewer={viewer} page={route.page} /> : signIn
     case "notFound":
       return viewer ? <Redirect runtime={runtime} to={to.projects} notice="Page not found" /> : (
-        <PublicLayout viewer={viewer}>
+        <PublicLayout runtime={runtime} viewer={viewer}>
           <h1 className="sr-only">Not found</h1>
           <EmptyState title="There is nothing at this address">
             <Link to={to.home}>Home</Link>
@@ -99,14 +119,14 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
 }
 
 export function App({ runtime }: { readonly runtime: AppRuntime }) {
-  const { route } = useHere()
+  const { href, route } = useHere()
   const viewer = useLive(runtime, "viewer", () => viewerStream)
   const title = titleOf(route)
   return (
-    <ToastProvider>
+    <ToastProvider scope={href.split("?")[0]}>
       <title>{title ? `${title} · slop.tech` : "slop.tech"}</title>
       <LearnAdvanced runtime={runtime} />
-      {viewer.kind === "waiting" ? <Loading /> : <Page runtime={runtime} viewer={viewer.kind === "value" ? viewer.value : undefined} route={route} />}
+      {viewer.kind === "waiting" ? <Loading /> : viewer.kind === "failed" ? <Unreachable retry={viewer.retry} /> : <Page runtime={runtime} viewer={viewer.value} route={route} />}
       <Toaster position="bottom-center" />
     </ToastProvider>
   )

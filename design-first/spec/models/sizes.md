@@ -22,7 +22,9 @@ pure val sizes: List[Size] = [Tiny, Small, Medium, Large]
 ### Each size is one model of the gateway
 
 Tiny is DeepSeek's fast model, Small Claude Haiku, Medium Claude Sonnet and
-Large Claude Opus. Each model also has the name a person reads.
+Large Claude Opus. Each model also has the name a person reads. A deploy
+stops when a model in this table is missing from the gateway's list, and when
+the gateway it would use cannot be asked.
 
 ```quint
 pure def modelOf(s: Size): str =

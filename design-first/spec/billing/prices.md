@@ -88,7 +88,9 @@ pure def lawAPlanThatBuildsHoldsACreateApp(p: Plan, s: Size): bool =
 ### A call costs its input, output and cached tokens at its size's rate, in millionths of a cent
 
 The rates are cents per million tokens, the gateway's list prices as
-defaults until measured cost replaces them.
+defaults until measured cost replaces them. The cached tokens are part of
+the input the gateway counts, so they are priced once, at the cached rate,
+and only the rest of the input at the input rate.
 
 ```quint
 type Rate = { input: int, output: int, cached: int }
@@ -97,14 +99,19 @@ pure def rateOf(s: Size): Rate =
   else if (s == Small) { input: 100, output: 500, cached: 10 }
   else if (s == Medium) { input: 300, output: 1500, cached: 30 }
   else { input: 500, output: 2500, cached: 50 }
+pure def cachedPart(input: int, cached: int): int = if (cached < input) cached else input
 pure def costOfTokens(s: Size, input: int, output: int, cached: int): int =
-  val r = rateOf(s)
-  input * r.input + output * r.output + cached * r.cached
+  (input - cachedPart(input, cached)) * rateOf(s).input + output * rateOf(s).output + cachedPart(input, cached) * rateOf(s).cached
 
 pure val inputValues = Set(0, 1, 1000)
 pure val outputValues = Set(0, 1, 500)
-pure val cachedValues = Set(0, 2000)
+pure val cachedValues = Set(0, 900, 2000)
 
 pure def lawACallCostsNothingNegative(s: Size, input: int, output: int, cached: int): bool =
   (input >= 0 and output >= 0 and cached >= 0) implies costOfTokens(s, input, output, cached) >= 0
+
+pure def lawCachedTokensCostNoMoreThanInput(s: Size, input: int, output: int, cached: int): bool =
+  (output >= 0 and 0 <= cached and cached <= input) implies
+    (costOfTokens(s, input, output, cached) <= costOfTokens(s, input, output, 0) and
+     costOfTokens(s, input, output, cached) == (input - cached) * rateOf(s).input + output * rateOf(s).output + cached * rateOf(s).cached)
 ```

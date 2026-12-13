@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react"
-import { canonical, match, type Route, visitedLink } from "./routes.ts"
+import { canonical, match, type Route, to, visitedLink } from "./routes.ts"
 
 export interface Here {
   readonly href: string
@@ -10,9 +10,36 @@ export interface Here {
 const listeners = new Set<() => void>()
 let here: Here | undefined
 
+const projectInvite = "slop.projectInvite"
+
+export function rememberProjectInvite(email: string): string | undefined {
+  const back = `${to.sharedWithMe}?invite=${crypto.randomUUID()}`
+  const expires = String(Date.now() + 10 * 60_000)
+  try {
+    window.sessionStorage.setItem(projectInvite, new URLSearchParams({ back, email, expires }).toString())
+    return back
+  } catch {
+    return undefined
+  }
+}
+
+function returningToInvite() {
+  const { pathname, search } = window.location
+  if (pathname !== to.sharedWithMe || !search.startsWith("?invite=")) return undefined
+  try {
+    const saved = new URLSearchParams(window.sessionStorage.getItem(projectInvite) ?? "")
+    if (saved.get("back") !== pathname + search) return to.sharedWithMe
+    window.sessionStorage.removeItem(projectInvite)
+    const email = saved.get("email")
+    return email && Number(saved.get("expires")) > Date.now() ? to.sharedAs(email) : to.sharedWithMe
+  } catch {
+    return to.sharedWithMe
+  }
+}
+
 function read(): Here {
-  const to = canonical(window.location.pathname, window.location.hash)
-  if (to !== undefined) window.history.replaceState(null, "", to)
+  const canonicalPath = returningToInvite() ?? canonical(window.location.pathname, window.location.hash)
+  if (canonicalPath !== undefined) window.history.replaceState(null, "", canonicalPath)
   const { pathname, search, hash } = window.location
   const state: unknown = window.history.state
   const notice = typeof state === "object" && state !== null && "notice" in state && typeof state.notice === "string" ? state.notice : undefined

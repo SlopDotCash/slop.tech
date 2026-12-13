@@ -107,7 +107,7 @@ test("Work as a team: in local workerd the control Worker answers its routes, re
     const reply = yield* Effect.promise(() => fetch(`${stub}/api/v1/tools/notes_jot`, { method: "POST", headers, body: JSON.stringify({ cell: cellName(cell), text: "booted" }) }).then((r) => r.json()));
     jotted.push([cell.kind, reply]);
   }
-  expect(jotted).toEqual(everyCell.map((cell) => [cell.kind, { kind: "done", value: { notes: ["booted"] }, before: { notes: [] }, after: { notes: ["booted"] }, seq: 1 }]));
+  expect(jotted).toEqual(everyCell.map((cell) => [cell.kind, { kind: "done", value: { notes: ["booted"] }, seq: 1 }]));
 }));
 
 test("Work runs only while the team may work: in workerd a box asks its team for a lease through the courier and works once granted (spec/system/index.md, \"Story: Work runs only while the team may work\")", Effect.gen(function* () {
@@ -127,7 +127,7 @@ test("Work as a team: in workerd a member's web session open in two tabs watches
   const add = (text: string, headers: Record<string, string> = session) =>
     Effect.promise(() => fetch(`${url}/api/v1/tools/notes_add`, { method: "POST", headers, body: note(text) }).then((r) => r.json()));
   const added = yield* add("first", { ...session, "idempotency-key": "k1" });
-  expect(added).toEqual({ kind: "done", value: { notes: ["first"] }, before: { notes: [] }, after: { notes: ["first"] }, seq: 1 });
+  expect(added).toEqual({ kind: "done", value: { notes: ["first"] }, seq: 1 });
 
   const controller = new AbortController();
   const open = (headers: Record<string, string>) =>

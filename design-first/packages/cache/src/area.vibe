@@ -1,8 +1,8 @@
-import { accept, bindTools, defineArea, host } from "@vc/kit"
+import { CellStore, accept, bindTools, bundleStoreSecrets, defineArea, host } from "@vc/kit"
 import type { Acting, CellRef, GenMachine, InstanceKey, Instant, Job, OrgId, ToolError } from "@vc/kit"
 import * as gen from "../gen/cache.effect.vibe"
 import type { Actor, Entry, Event, Kind } from "../gen/cache.effect.vibe"
-import { CacheR2, makeCacheR2Layer } from "./providers.ts"
+import { CacheR2, checksKey, makeCacheR2Layer, ownCacheKey } from "./providers.ts"
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -22,8 +22,9 @@ function cellForScope(scope: string): CellRef {
   return scope === "public" ? { kind: "cache", scope: "public" } : { kind: "cache", scope: scope as OrgId }
 }
 
-function resolveStoreActor(acting: Acting, scope: string, trustedFlag?: boolean): Actor | undefined {
+function resolveStoreActor(acting: Acting, scope: string): Actor | undefined {
   if (acting.principal.kind === "run") {
+    if (acting.principal.org !== scope) return undefined
     return acting.principal.trusted ? "TrustedRun" : "Run"
   }
   if (acting.principal.kind === "service") {
@@ -31,9 +32,6 @@ function resolveStoreActor(acting: Acting, scope: string, trustedFlag?: boolean)
   }
   if (acting.principal.kind === "staff") {
     return scope === "public" ? "Platform" : "TrustedRun"
-  }
-  if (acting.role === "Owner" || acting.role === "Editor") {
-    return trustedFlag === true ? "TrustedRun" : "Run"
   }
   return undefined
 }
@@ -80,7 +78,6 @@ const StoreCacheInput = Schema.Struct({
   recorded: Schema.Int,
   digest: Schema.Int,
   gb: Schema.Int,
-  trusted: Schema.optional(Schema.Boolean),
 })
 
 schema HitCacheInput {
@@ -100,23 +97,30 @@ const ChecksStoreCacheMsg = Schema.Struct({
   gb: Schema.Int,
 })
 
-schema CacheSweepOutside {
-  sweep: string
-  now: number
-  bucket: number
-  target: string
-  days?: number
-  evictIncoming?: number
-  oldestOther?: number
+schema ChecksHitCacheMsg { entry: string }
+
+function storedFromChecks(msg: typeof ChecksStoreCacheMsg.Type) {
+  return {
+    event: { type: "store" as const, kind: msg.kind as Kind, recorded: msg.recorded, digest: msg.digest, gb: msg.gb } satisfies Event,
+    detail: undefined,
+  }
 }
 
-const cacheJobs: ReadonlyArray<Job<Event, Entry, CacheR2>> = [
+const cacheJobs: ReadonlyArray<Job<Event, Entry, CacheR2 | CellStore>> = [
   {
     name: "remove_expired_or_evicted_blob",
     when: (_accepted, event) => event.type === "expire" || event.type === "evict",
-    perform: (key) => effect {
+    keepsTrying: true,
+    perform: (key, accepted, _idem, cell) => effect {
+      if (cell.kind !== "cache" || !(ownCacheKey(cell.scope, accepted.kind, key) || checksKey(cell.scope, key))) return []
+      const store = try CellStore
+      const [current] = store.rows(
+        "select 1 from machine where area = 'cache' and key = ? and json_extract(state, '$.phase') = ? and json_extract(state, '$.writes') = ?",
+        key, accepted.phase, accepted.writes,
+      )
+      if (current === undefined) return []
       const r2 = try CacheR2
-      try r2.remove(key as string)
+      try r2.remove(key)
       return []
     },
   },
@@ -148,8 +152,8 @@ const cacheTools = bindTools(
     store: {
       at: (input) => ({ cell: cellForScope(input.scope), key: input.key as InstanceKey }),
       run: (acting, input, send) => effect {
-        const actor = resolveStoreActor(acting, input.scope, input.trusted)
-        if (actor === undefined) {
+        const actor = resolveStoreActor(acting, input.scope)
+        if (actor === undefined || (input.key.includes("/") && !ownCacheKey(input.scope, input.kind, input.key))) {
           throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
         }
         const event: Event =
@@ -164,7 +168,7 @@ const cacheTools = bindTools(
       at: (input) => ({ cell: cellForScope(input.scope), key: input.key as InstanceKey }),
       run: (acting, input, send) => effect {
         const actor = resolveHitActor(acting, input.scope)
-        if (actor === undefined) {
+        if (actor === undefined || input.key.startsWith("checks/")) {
           throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
         }
         const event: Event = actor === "Outsider" ? { type: "hitShared" } : { type: "hit" }
@@ -176,7 +180,7 @@ const cacheTools = bindTools(
       at: (input) => ({ cell: cellForScope(input.scope), key: input.key as InstanceKey }),
       run: (acting, input, send) => effect {
         const actor = resolveTrustedHitActor(acting, input.scope)
-        if (actor === undefined) {
+        if (actor === undefined || input.key.startsWith("checks/")) {
           throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
         }
         const stepped = try send(input.key as InstanceKey, { type: "hitTrusted" } satisfies Event, actor)
@@ -208,49 +212,13 @@ export const cache = defineArea({
   tools: cacheTools,
   emits: [],
   accepts: [
-    accept(
-      gen.acceptChecksStoreCache.instance,
-      ChecksStoreCacheMsg,
-      (msg) => ({
-        event: {
-          type: "store" as const,
-          kind: msg.kind as Kind,
-          recorded: msg.recorded,
-          digest: msg.digest,
-          gb: msg.gb,
-        } satisfies Event,
-        detail: undefined,
-      }),
-      () => succeed("TrustedRun" as Actor),
-    ),
+    accept(gen.acceptChecksStoreCache.instance, ChecksStoreCacheMsg, storedFromChecks, () => succeed("Run" as Actor)),
+    accept(gen.acceptChecksStoreTrustedCache.instance, ChecksStoreCacheMsg, storedFromChecks, () => succeed("TrustedRun" as Actor)),
+    accept(gen.acceptChecksHitCache.instance, ChecksHitCacheMsg, () => ({ event: { type: "hit" as const } satisfies Event, detail: undefined }), () => succeed("Run" as Actor)),
+    accept(gen.acceptChecksHitTrustedCache.instance, ChecksHitCacheMsg, () => ({ event: { type: "hitTrusted" as const } satisfies Event, detail: undefined }), () => succeed("TrustedRun" as Actor)),
   ],
-  listens: [
-    {
-      type: "cron.cache_sweep",
-      decode: CacheSweepOutside,
-      event: (outside) => {
-        const events: Array<{ readonly event: Event; readonly detail: undefined }> = []
-        if (outside.days !== undefined && outside.days > 0) {
-          events.push({ event: { type: "elapse", days: outside.days }, detail: undefined })
-        }
-        if (outside.evictIncoming !== undefined && outside.evictIncoming > 0) {
-          events.push({
-            event: {
-              type: "evict",
-              incoming: outside.evictIncoming,
-              oldestOther: outside.oldestOther ?? 0,
-            },
-            detail: undefined,
-          })
-        } else {
-          events.push({ event: { type: "expire" }, detail: undefined })
-        }
-        return events
-      },
-      sender: () => succeed("Sweeper" as Actor),
-    },
-  ],
+  listens: [],
   webhooks: [],
-  secrets: ["R2_API_TOKEN", "CACHE_TRUSTED_PUBLIC_KEY", "CACHE_BUCKET"],
+  secrets: [...bundleStoreSecrets, "CACHE_TRUSTED_PUBLIC_KEY"],
   providers: (secrets, endpoints) => makeCacheR2Layer(secrets, endpoints),
 })

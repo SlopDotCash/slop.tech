@@ -54,7 +54,7 @@ const companies: ReadonlyArray<readonly [string, string]> = [
   ["GoDaddy", "My Products, then DNS beside the domain, then Add New Record"],
   ["Namecheap", "Domain List, then Manage, then Advanced DNS, then Add New Record"],
   ["Squarespace Domains", "the domain, then DNS, then Add record"],
-  ["Cloudflare", "the domain, then DNS, then Records, then Add record"],
+  ["Cloudflare", "the domain, then DNS, then Records, then Add record, with Proxy status set to DNS only"],
 ]
 
 function RecordToAdd({ view }: { readonly view: DomainView }) {
@@ -64,7 +64,7 @@ function RecordToAdd({ view }: { readonly view: DomainView }) {
   const forwardStep = forward === undefined ? "" : `Forward ${forward.from} to https://${forward.to}. ${forward.how}`
   const steps = [
     `To connect ${view.domain.host} to my app, please do this where the domain is managed:`,
-    `1. Add this record. Type: ${record.type}. Name, or Host: ${record.name}. Value, or Points to: ${record.value}`,
+    `1. Add this record. Type: ${record.type}. Name, or Host: ${record.name}. Value, or Points to: ${record.value}. At Cloudflare, set its Proxy status to DNS only.`,
     ...(forward === undefined ? [] : [`2. ${forwardStep}`]),
   ].join("\n")
   return (
@@ -193,7 +193,7 @@ function FindOne({ place, account, person }: { readonly place: Place; readonly a
             <li key={offer.name} className="flex flex-wrap items-center gap-3 py-2">
               <strong className="grow break-all">{offer.name}</strong>
               <span className="text-sm text-muted-foreground tabular-nums">{yearly(offer.price)}</span>
-              {buys ? <Button size="sm" aria-label={`Buy ${offer.name} for ${yearly(offer.price)}`} loading={busy === offer.name} disabled={busy !== ""} onClick={() => void buy(offer)}>Buy</Button> : <Button asChild size="sm" variant="outline"><Link to={to.place("pricing")}>See plans</Link></Button>}
+              {buys ? <Button size="sm" aria-label={`Buy ${offer.name} for ${yearly(offer.price)}`} loading={busy === offer.name} disabled={busy !== ""} onClick={() => void buy(offer)}>Buy</Button> : <Button asChild size="sm" variant="outline"><Link to={to.plansFrom(place.project)}>See plans</Link></Button>}
             </li>
           ))}
         </ul>
@@ -259,7 +259,7 @@ function Ways({ place, dom, access, hosted, account, viewer, paused }: { readonl
       return (
         <EmptyState title="A domain comes with the paid plans">
           <p className="text-sm text-muted-foreground">Connect one you own, or buy one here, on any paid plan.</p>
-          <Button asChild size="sm"><Link to={to.place("pricing")}>See plans</Link></Button>
+          <Button asChild size="sm"><Link to={to.plansFrom(place.project)}>See plans</Link></Button>
         </EmptyState>
       )
     case "NothingToOffer":
@@ -288,7 +288,7 @@ function Panel({ place, view, viewer, access, hosted, published, account, paused
             <Badge variant={tone} dot>{word}</Badge>
           </span>
         )}
-        {told === "" ? null : <p className="text-sm text-muted-foreground break-all">{told}</p>}
+        {told === "" ? null : <p className="text-sm text-muted-foreground wrap-anywhere">{told}</p>}
         {dom.standing === "NeedsAttention" && view.whatToDo !== "" ? <Alert variant="warn">{view.whatToDo}</Alert> : null}
         {recordShown(dom) && owner ? <RecordToAdd view={view} /> : null}
         {dom.purchase === "Registered" || dom.purchase === "Renewing" ? (

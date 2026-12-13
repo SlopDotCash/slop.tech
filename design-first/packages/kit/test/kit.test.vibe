@@ -104,6 +104,33 @@ it.effect(`A message between cells is applied once: a signal to a cell that cann
   try same(count(again, "outbox"), 0)
 })
 
+it.effect(`A message between cells is applied once: a message whose sending hangs holds back no job of its cell, and the cell does not wake again for it while it is in flight (${story}; ${kept})`, () => effect {
+  const made = makeWorld(scratchDir())
+  const at = refs(made)
+  const org = try serve(made, at.org)
+  const [started, gate] = [try Deferred.make<void>(), try Deferred.make<void>()]
+  const route = routeTo(made)
+  const project = try serve(made, at.project, {
+    deliver: (signal: Signal) => effect {
+      try Deferred.succeed(started, undefined)
+      try Deferred.await(gate)
+      return try route.deliver(signal)
+    },
+  })
+  const key = made.project as string
+  try callTool(project, "add", { key, note: "slow" })
+  const first = fork.detached project.runtime.pump
+  try Deferred.await(started)
+  try same(project.db.alarm(), made.time.now + 15 * 60 * 1000)
+  try callTool(project, "secret", { key, note: echoed })
+  try project.runtime.pump
+  try same(project.db.rows<{ readonly body: string }>("select body from row where area = '~kit' and kind = 'refused'"), [{ body: JSON.stringify({ job: "echo", event: "Leak", why: "not an event" }) }])
+  try same(try state(org, "toy__tally", "tally"), { total: 0 })
+  try Deferred.succeed(gate, undefined)
+  try Fiber.join(first)
+  try same([try state(org, "toy__tally", "tally"), count(project, "outbox")], [{ total: 1 }, 0])
+})
+
 it.effect(`Work runs only while the team may work: time passes by each cell's clock, so a timer a page's machine armed through its cell wakes the cell at that instant, a refused event or command leaves it waiting where it was, and it never runs a box past its lease, even when a command comes before the lease's end was handled (${leases}; ${timePasses}; ${awakeHeld})`, () => effect {
   const { made, org, project, container } = try world()
   const at = made.time.now + 5_000
@@ -314,7 +341,7 @@ it.effect(`Start working in seconds: a job takes a fresh permit for every provid
   try same(project.db.rows("select id from row where kind = 'stuck'"), [])
 })
 
-it.effect(`Nothing is lost and nothing is taken twice: the log keeps redacted events that still replay to the state the cell holds, an event or message the cell refuses is kept by its type alone, a job runs with its own area's providers and secrets and never the Worker's others, and a credential a tool returns reaches its caller once and is kept nowhere, not even for a repeat of the same request (${kept})`, () => effect {
+it.effect(`Nothing is lost and nothing is taken twice: the log keeps redacted events that still replay to the state the cell holds, an event or message the cell refuses is kept by its type alone and only its newest notes are kept, a job runs with its own area's providers and secrets and never the Worker's others, and a credential a tool returns reaches its caller once and is kept nowhere, not even for a repeat of the same request (${kept})`, () => effect {
   const { made, at, org, project } = try world()
   const key = made.project as string
   try callTool(project, "secret", { key, note: "hunter2" })
@@ -341,6 +368,10 @@ it.effect(`Nothing is lost and nothing is taken twice: the log keeps redacted ev
       { kind: "stuck", body: JSON.stringify({ wire: "ledgerToTally", key: "tally", why: "not a message of this wire" }) },
     ],
   )
+  for (let i = 0; i < 300; i++) try project.runtime.command({ kind: "outside", id: `leak-many-${i}`, type: "toy.leak", body: {} })
+  try project.runtime.command({ kind: "alarm", now: made.time.now as Instant })
+  const notes = project.db.rows<{ readonly id: string }>("select id from row where area = '~kit' and kind in ('refused', 'dropped', 'absorbed', 'stuck')").map((row) => row.id)
+  try same([notes.length, notes.includes("leak-many-299"), notes.includes("leak-1")], [256, true, false])
   const rang = rings.length
   try callTool(project, "request", { key: "ring" })
   try finish(made)
