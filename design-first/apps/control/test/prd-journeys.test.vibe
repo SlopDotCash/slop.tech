@@ -860,6 +860,12 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try expectStatus(try env.stack.deliverWebhook("stripe", paid, { "stripe-signature": signature }), 200, "the plan is paid")
         try env.settle
         const paidCalls = try calls
+        const member: CellRef = { kind: "person", person: owner }
+        const saved = openDatabase(dbPathFor(env.dir, member))
+        saved.run("update machine set state = json_remove(state, '$.told') where area = 'billing'")
+        saved.close()
+        try env.stack.cells.crash(member)
+        try same(try calls, paidCalls)
 
         try scripted(env, [
           { kind: "tool_use", name: "plan_app", input: { steps: [
@@ -1079,6 +1085,16 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const deleted = [(try kept).builds.current.stage, try calls]
         gate.open()
         const deletedGoal = try goalEnded("build-13")
+
+        const beforeRetry = try mails
+        const previous = wireSignal(projRef, member, "" as InstanceKey, "buildsTellBilling", { ready: false }, 9001)
+        const mailbox = try env.stack.cells.at(member)
+        for (const signal of [previous, previous]) {
+          try mailbox.command({ kind: "signal", signal })
+          try env.settle
+        }
+        try same(try mails, [...beforeRetry, ["Your app could not be built", [`${env.origin}/projects`]]])
+        try same(try calls, deleted[1])
 
         const used: Array<string> = []
         for (const goal of ["build-3", "build-4", "build-5", "build-6", "build-7", "build-8", "build-9", "build-12", "build-13"]) used.push(...(try containersOf(goal)))

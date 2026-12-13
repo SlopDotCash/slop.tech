@@ -536,8 +536,10 @@ A build that reaches its preview or fails is told to the person whose calls
 it held, in an email whose link opens the App tab of the build's project,
 where the preview or Try again is. Only someone who has paid builds, so
 Stripe holds their address; an account with no Stripe customer, or a closed
-one, is told nothing. Telling only notes the project as the last one told
-about.
+one, is told nothing. Each notification keeps its own project. Accounts
+stored before this field existed start with no last project and retain
+their plan and calls. A notification already queued without a project
+opens the person's projects list, even if another build has since ended.
 
 ```quint
 pure def canTell(a: Account, ready: bool, project: str, by: Party): bool = by == Builds and a.customer != "" and not(a.closed)

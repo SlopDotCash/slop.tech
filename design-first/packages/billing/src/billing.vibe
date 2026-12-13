@@ -167,7 +167,10 @@ const buildText = {
   failed: { subject: "Your app could not be built", text: "Something went wrong, and no calls were used: your preview and published app are as they were. Try again from your app on slop.tech:" },
 }
 
-const appTabOf = (project: string) => !project ? "/" : `/p/${encodeURIComponent(project)}/app`
+const appTabOf = (project: unknown) => {
+  const id = ids.parse("ProjectId", project)
+  return id ? `/p/${id}/app` : "/projects"
+}
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
