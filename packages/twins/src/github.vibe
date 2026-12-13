@@ -1517,16 +1517,16 @@ function environmentView(base: string, repo: Repo, environment: DeploymentEnviro
   }
 }
 
-effect function listBranches(state: GithubState, repo: Repo, base: string, bucket?: RateBucket) {
+effect function listRepoRefs(state: GithubState, request: HttpServerRequest.HttpServerRequest, repo: Repo, base: string, kind: "branches" | "tags", bucket?: RateBucket) {
   const refs = try readRefs(state, repo)
-  const branches = [...refs.entries()]
-    .filter(([r]) => r.startsWith("refs/heads/"))
-    .map(([r, info]) => ({
-      name: r.slice("refs/heads/".length),
-      commit: { sha: info.sha, url: `${base}/github/repos/${repo.owner.login}/${repo.name}/commits/${info.sha}` },
-      protected: false,
-    }))
-  return try ghReply(branches, 200, bucket)
+  const prefix = kind === "branches" ? "refs/heads/" : "refs/tags/"
+  const matching = [...refs.entries()].filter(([r]) => r.startsWith(prefix))
+  const items = pageItems(request, matching).map(([r, info]) => ({
+    name: r.slice(prefix.length),
+    commit: { sha: info.sha, url: `${base}/github/repos/${repo.owner.login}/${repo.name}/commits/${info.sha}` },
+    ...(kind === "branches" ? { protected: false } : {}),
+  }))
+  return try ghReply(items, 200, bucket)
 }
 
 effect function handleRepoRoutes(
@@ -1653,9 +1653,9 @@ effect function handleRepoRoutes(
     }
   }
 
-  if (rest[0] === "branches" && rest.length === 1 && method === "GET") {
+  if ((rest[0] === "branches" || rest[0] === "tags") && rest.length === 1 && method === "GET") {
     if (!hasPermission(auth.token, "contents", "read")) return try ghError(403, "Resource not accessible by integration", bucket)
-    return try listBranches(state, repo, base, bucket)
+    return try listRepoRefs(state, request, repo, base, rest[0], bucket)
   }
 
   if (rest[0] === "git" && (rest[1] === "refs" || rest[1] === "ref" || rest[1] === "matching-refs") && method === "GET") {
@@ -2066,7 +2066,7 @@ effect function answerGithub(state: GithubState, request: HttpServerRequest.Http
       if (!repo || !installed) return try ghError(404, "Not Found")
       const admin = administers(user.client, installed)
       if (parts.length === 3) return try ghReply({ ...repoView(base, repo), permissions: { admin, push: admin, pull: true } })
-      if (parts.length === 4 && parts[3] === "branches" && installed.permissions.contents) return try listBranches(state, repo, base)
+      if (parts.length === 4 && (parts[3] === "branches" || parts[3] === "tags") && installed.permissions.contents) return try listRepoRefs(state, request, repo, base, parts[3])
       return try ghError(404, "Not Found")
     }
   }

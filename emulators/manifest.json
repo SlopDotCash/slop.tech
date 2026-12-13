@@ -108,7 +108,7 @@
         "packages/twins/src/github.vibe"
       ],
       "status": "unverified",
-      "contractHash": "51de2fcd93e8e7db20d9952d603a72fb82cc1433c855cc04642c35b8bed393bf",
+      "contractHash": "1f268ba4fc599264d8f43a230698cf8e30ffbb719a19566e9596766dff822c6c",
       "capturesDir": "emulators/captures/github",
       "notes": "Real smart HTTP Git and RS256 App authentication at /github. OAuth App-user installation discovery and state-preserving setup redirect via setup_installation in the OAuth control fixture; selected repositories and permission narrowing; signed push and replay. Actions workflows are registered with /__control/github/workflow and must exist in real Git on the default and selected refs. Dispatch snapshots the workflow ref SHA, independent of inputs.sha/request/branch; 2026-03-10 returns 200 with workflow_run_id, legacy returns 204. /__control/github/workflow-run completes an exact run_attempt; /__control/github/artifact builds immutable ZIP bytes from files for that attempt. Artifact downloads use authenticated 302 redirects valid for 60 seconds and return 410 on expiry. Releases require contents permission. The two historical GitHub captures remain in capturesDir; expanded behavior is not live-provider verified. pnpm cli twin parity github executes @emulators/github@0.15.0 as an independent REST oracle. Vercel implements legacy 204 dispatch and does not replace the real smart Git backend."
     },
@@ -122,7 +122,7 @@
         "packages/twins/src/github.vibe"
       ],
       "status": "unverified",
-      "contractHash": "51de2fcd93e8e7db20d9952d603a72fb82cc1433c855cc04642c35b8bed393bf",
+      "contractHash": "1f268ba4fc599264d8f43a230698cf8e30ffbb719a19566e9596766dff822c6c",
       "notes": "GitHub Actions OIDC signing keys at /.well-known/jwks with isolated RSA key pairs per namespace. The control endpoint issues signed test claims. No live runner attestation."
     },
     {

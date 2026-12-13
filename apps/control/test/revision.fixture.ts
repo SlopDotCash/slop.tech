@@ -334,7 +334,14 @@ export function stubBoatRevision(
       }
       if (path === "/repos/tidewater/exit-app" && !observations.githubExists) return Response.json({ message: "Not Found" }, { status: 404 });
       if (request.headers.get("authorization") === "Bearer github_user") {
-        if (path.endsWith("/branches")) return Response.json(path.includes("/busy/") ? [{ name: "main" }] : []);
+        const name = path.split("/")[3];
+        const other = ["busy", "tagged", "unreadable"].indexOf(name);
+        if (path.endsWith("/branches")) return Response.json(name === "busy" || (name === "exit-app" && repository.workspace.mirrorExists()) ? [{ name: "main" }] : []);
+        if (path.endsWith("/tags")) {
+          if (name === "unreadable") return Response.json({}, { status: 403 });
+          return Response.json(name === "tagged" ? [{ name: "v1" }] : []);
+        }
+        if (other !== -1) return Response.json({ ...repo, full_name: "tidewater/" + name, id: 100 + other });
         return Response.json(repo);
       }
       if (request.headers.get("authorization") === "Bearer github_setup") {
