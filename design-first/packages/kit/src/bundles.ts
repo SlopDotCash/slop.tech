@@ -12,6 +12,8 @@ export const AppBundle = Schema.Struct({
 export type AppFile = typeof AppFile.Type
 export type AppBundle = typeof AppBundle.Type
 
+const KeptSource = Schema.Struct({ source: Schema.Array(AppFile) })
+
 type HttpStore = {
   readonly bucket: string
   readonly keys: S3Keys
@@ -77,6 +79,11 @@ export function versionBundle(app: AppAt, version: number): string {
 }
 
 /** @throws {never} */
+export function sourceOfBundle(key: string): string {
+  return key.replace(/\.json$/, ".source.json")
+}
+
+/** @throws {never} */
 export async function sendS3(store: HttpStore, method: string, url: string, body?: string | Uint8Array<ArrayBuffer>, extra: Readonly<Record<string, string>> = {}): Promise<Response> {
   const signed = await signS3(store.keys, method, url, body, extra)
   return fetch(signed.url, {
@@ -90,24 +97,56 @@ function refusedBy(status: number, what: string): BundleRefused {
   return new BundleRefused(`the app store refused ${what} (${status})`, status === 408 || status === 429 || status >= 500)
 }
 
-/** @throws {BundleRefused} */
-export async function putBundle(store: BundleStore, key: string, bundle: AppBundle): Promise<void> {
+async function putText(store: BundleStore, key: string, body: string): Promise<void> {
   if ("storage" in store) {
-    await store.storage.put(key, JSON.stringify(bundle))
+    await store.storage.put(key, body)
     return
   }
-  const response = await sendS3(store, "PUT", `${store.bucket}/${key}`, JSON.stringify(bundle), { "content-type": "application/json" })
+  const response = await sendS3(store, "PUT", `${store.bucket}/${key}`, body, { "content-type": "application/json" })
   if (!response.ok) throw refusedBy(response.status, "keeping the built app")
+}
+
+async function getText(store: BundleStore, key: string): Promise<string | undefined> {
+  const response = "storage" in store ? await store.storage.get(key) : await sendS3(store, "GET", `${store.bucket}/${key}`)
+  if (response === null || ("status" in response && response.status === 404)) return undefined
+  if ("ok" in response && !response.ok) throw refusedBy(response.status, "reading the built app")
+  return response.text()
+}
+
+/** @throws {BundleRefused} */
+export async function putBundle(store: BundleStore, key: string, bundle: AppBundle): Promise<void> {
+  const { source, ...site } = bundle
+  if (source !== undefined) await putText(store, sourceOfBundle(key), JSON.stringify({ source }))
+  await putText(store, key, JSON.stringify(site))
 }
 
 /** @throws {BundleRefused} */
 export async function getBundle(store: BundleStore, key: string): Promise<AppBundle | undefined> {
-  const response = "storage" in store ? await store.storage.get(key) : await sendS3(store, "GET", `${store.bucket}/${key}`)
-  if (response === null || ("status" in response && response.status === 404)) return undefined
-  if ("ok" in response && !response.ok) throw refusedBy(response.status, "reading the built app")
-  const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(AppBundle))(await response.text())
+  const text = await getText(store, key)
+  if (text === undefined) return undefined
+  const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(AppBundle))(text)
   if (Option.isNone(parsed)) throw new BundleRefused(`the built app at ${key} is not a bundle`, false)
-  return parsed.value
+  const { files, commit } = parsed.value
+  return commit === undefined ? { files } : { files, commit }
+}
+
+/** @throws {BundleRefused} */
+export async function getSource(store: BundleStore, key: string): Promise<ReadonlyArray<AppFile> | undefined> {
+  const text = await getText(store, sourceOfBundle(key))
+  if (text !== undefined) {
+    const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(KeptSource))(text)
+    if (Option.isNone(parsed)) throw new BundleRefused(`the app's code at ${key} is not code`, false)
+    return parsed.value.source
+  }
+  const whole = await getText(store, key)
+  const inline = whole === undefined ? undefined : Schema.decodeUnknownOption(Schema.fromJsonString(AppBundle))(whole)
+  return inline === undefined || Option.isNone(inline) ? undefined : inline.value.source
+}
+
+/** @throws {BundleRefused} */
+export async function keepSource(store: BundleStore, from: string, to: string): Promise<void> {
+  const source = await getSource(store, from)
+  if (source !== undefined) await putText(store, sourceOfBundle(to), JSON.stringify({ source }))
 }
 
 export async function* storagePages(storage: StorageBucket, prefix: string) {
@@ -141,16 +180,21 @@ async function dropUnder(store: BundleStore, prefix: string, keeps: ReadonlySet<
     if (!listed.ok) throw refusedBy(listed.status, "listing the built app")
     const keys = Array.from((await listed.text()).matchAll(/<Key>([^<]*)<\/Key>/g), (found) => found[1] ?? "").filter((key) => key !== "" && !keeps.has(key))
     if (keys.length === 0) return
-    for (const key of keys) await dropBundle(store, key)
+    for (const key of keys) await dropKey(store, key)
   }
   throw new BundleRefused(`the built app under ${prefix} is still listed after ${String(listRounds)} rounds of deleting it`, true)
 }
 
-/** @throws {BundleRefused} */
-export async function dropBundle(store: BundleStore, key: string): Promise<void> {
+async function dropKey(store: BundleStore, key: string): Promise<void> {
   if ("storage" in store) return store.storage.delete(key)
   const dropped = await sendS3(store, "DELETE", `${store.bucket}/${key}`)
   if (!dropped.ok && dropped.status !== 404) throw refusedBy(dropped.status, "deleting the built app")
+}
+
+/** @throws {BundleRefused} */
+export async function dropBundle(store: BundleStore, key: string): Promise<void> {
+  await dropKey(store, sourceOfBundle(key))
+  await dropKey(store, key)
 }
 
 /** @throws {BundleRefused} */
@@ -160,5 +204,5 @@ export async function dropBundles(store: BundleStore, app: AppAt): Promise<void>
 
 /** @throws {BundleRefused} */
 export async function dropVersionsBut(store: BundleStore, app: AppAt, kept: ReadonlyArray<number>): Promise<void> {
-  await dropUnder(store, `${folderOf(app)}versions/`, new Set(kept.map((version) => versionBundle(app, version))))
+  await dropUnder(store, `${folderOf(app)}versions/`, new Set(kept.flatMap((version) => [versionBundle(app, version), sourceOfBundle(versionBundle(app, version))])))
 }

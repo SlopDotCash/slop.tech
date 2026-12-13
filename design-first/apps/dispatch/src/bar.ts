@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 import * as Option from "effect/Option"
 import type { Part } from "./hostname.ts"
-import type { DispatchWorkerFetcher } from "./platform.ts"
+import type { CardCache, DispatchWorkerFetcher } from "./platform.ts"
 import { escapeHtml } from "./security.ts"
 
 const PageCard = Schema.Struct({ app: Schema.String, maker: Schema.String, address: Schema.String })
@@ -21,18 +21,48 @@ export function barred(request: Request, response: Response): boolean {
   return request.method.toUpperCase() === "GET" && opensAPage && response.status === 200 && html && !download
 }
 
-export async function cardOf(control: DispatchWorkerFetcher, origin: string, host: string, part: Part | undefined, signal: AbortSignal): Promise<PageCard | undefined> {
-  if (part === undefined) return undefined
-  const ask = new URL(pagePath, origin)
-  ask.searchParams.set("host", host)
-  const answered = await control.fetch(new Request(ask, { signal, redirect: "manual", credentials: "omit", headers: { accept: "application/json" } }))
-  if (!answered.ok) return undefined
+export interface CardAsking {
+  readonly control: DispatchWorkerFetcher
+  readonly cache: CardCache | undefined
+  readonly origin: string
+  readonly host: string
+  readonly app: string
+  readonly part: Part | undefined
+}
+
+const cardLifeS = 300
+const cardWaitMs = 1000
+
+async function cardFrom(answered: Response | undefined, asking: CardAsking): Promise<PageCard | undefined> {
+  if (answered === undefined || !answered.ok) return undefined
   const card = Option.getOrUndefined(Schema.decodeUnknownOption(PublicCard)(await answered.json()))
-  return card?.address === host && card.part === part ? card : undefined
+  return card?.address === asking.host && card.part === asking.part ? card : undefined
+}
+
+async function askedCard(asking: CardAsking): Promise<PageCard | undefined> {
+  if (asking.part === undefined) return undefined
+  const ask = new URL(pagePath, asking.origin)
+  ask.searchParams.set("host", asking.host)
+  const keyed = new URL(ask)
+  keyed.searchParams.set("app", asking.app)
+  const key = new Request(keyed)
+  const kept = await cardFrom(await asking.cache?.match(key).catch(() => undefined), asking)
+  if (kept !== undefined) return kept
+  const signal = AbortSignal.timeout(cardWaitMs)
+  const card = await cardFrom(await asking.control.fetch(new Request(ask, { signal, redirect: "manual", credentials: "omit", headers: { accept: "application/json" } })), asking)
+  if (card === undefined) return undefined
+  const keep = new Response(JSON.stringify({ ...card, part: asking.part }), { headers: { "content-type": "application/json", "cache-control": `public, max-age=${cardLifeS}` } })
+  await asking.cache?.put(key, keep).catch(() => undefined)
+  return card
 }
 
 /** @throws {never} */
-function reportUrl(origin: string, host: string): string {
+export function cardOf(asking: CardAsking): Promise<PageCard | undefined> {
+  return askedCard(asking).catch(() => undefined)
+}
+
+/** @throws {never} */
+export function reportUrl(origin: string, host: string): string {
   const report = new URL(reportPath, origin)
   report.searchParams.set("page", host)
   return report.toString()
@@ -59,9 +89,45 @@ function barHtml(card: PageCard, report: string): string {
 
 const closingBytes = 1024
 
+const unkept = [
+  "content-length", "content-encoding", "etag", "last-modified", "content-md5", "digest", "content-digest",
+  "repr-digest", "content-range", "accept-ranges", "expires", "age", "cdn-cache-control", "cloudflare-cdn-cache-control", "surrogate-control",
+]
+
+/** @throws {never} */
+function barredHeaders(response: Response, tag: string | undefined): Headers {
+  const headers = new Headers(response.headers)
+  for (const header of unkept) headers.delete(header)
+  headers.set("cache-control", "private, no-cache")
+  if (tag !== undefined) headers.set("etag", tag)
+  return headers
+}
+
+const encoder = new TextEncoder()
+
+async function tagOf(validator: string, bar: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`${validator}\n${bar}`)))
+  return `W/"${[...digest.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}"`
+}
+
+/** @throws {never} */
+function asksFor(request: Request, tag: string): boolean {
+  const asked = request.headers.get("if-none-match") ?? ""
+  return asked.trim() === "*" || asked.split(",").some((each) => each.trim().replace(/^W\//, "") === tag.replace(/^W\//, ""))
+}
+
+export async function barredPage(request: Request, response: Response, origin: string, host: string, card: Promise<PageCard | undefined>) {
+  const validator = response.headers.get("etag") ?? response.headers.get("last-modified")
+  if (validator === null) return withBar(response, origin, host, card, undefined)
+  const bar = barHtml((await card) ?? { app: "", maker: "", address: host }, reportUrl(origin, host))
+  const tag = await tagOf(validator, bar)
+  if (!asksFor(request, tag)) return withBar(response, origin, host, card, tag)
+  await response.body?.cancel().catch(() => undefined)
+  return { response: new Response(null, { status: 304, headers: barredHeaders(response, tag) }), readEgress: () => Promise.resolve(0) }
+}
+
 /** @throws {TypeError} */
-export function withBar(response: Response, origin: string, host: string, card?: PageCard) {
-  const bar = new TextEncoder().encode(barHtml(card ?? { app: "", maker: "", address: host }, reportUrl(origin, host)))
+function withBar(response: Response, origin: string, host: string, card: Promise<PageCard | undefined>, tag: string | undefined) {
   const reader = response.body?.getReader()
   const egress = Promise.withResolvers<number>()
   let sent = 0
@@ -81,7 +147,7 @@ export function withBar(response: Response, origin: string, host: string, card?:
             let end = tail.length
             for (const closing of String.fromCharCode(...tail).matchAll(/<\/body[\t\n\f\r ]*>/gi)) end = closing.index
             send(tail.subarray(0, end))
-            send(bar)
+            send(encoder.encode(barHtml((await card) ?? { app: "", maker: "", address: host }, reportUrl(origin, host))))
             send(tail.subarray(end))
             controller.close()
             egress.resolve(sent)
@@ -109,11 +175,5 @@ export function withBar(response: Response, origin: string, host: string, card?:
       return reader?.cancel(reason)
     },
   })
-  const headers = new Headers(response.headers)
-  for (const header of [
-    "content-length", "content-encoding", "etag", "last-modified", "content-md5", "digest", "content-digest",
-    "repr-digest", "content-range", "accept-ranges", "expires", "age", "cdn-cache-control", "cloudflare-cdn-cache-control", "surrogate-control",
-  ]) headers.delete(header)
-  headers.set("cache-control", "private, no-store")
-  return { response: new Response(body, { status: response.status, statusText: response.statusText, headers }), readEgress: () => egress.promise }
+  return { response: new Response(body, { status: response.status, statusText: response.statusText, headers: barredHeaders(response, tag) }), readEgress: () => egress.promise }
 }

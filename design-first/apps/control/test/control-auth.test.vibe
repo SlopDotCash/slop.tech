@@ -112,8 +112,8 @@ module node {
   export function passBody(location: string): unknown {
     try {
       const pass = new URL(location).searchParams.get("pass") ?? ""
-      const body: { readonly host?: unknown; readonly person?: unknown } = JSON.parse(Buffer.from(pass.split(".")[0] ?? "", "base64url").toString("utf8"))
-      return { host: body.host, person: body.person }
+      const body: { readonly app?: unknown; readonly host?: unknown; readonly person?: unknown } = JSON.parse(Buffer.from(pass.split(".")[0] ?? "", "base64url").toString("utf8"))
+      return { app: body.app, host: body.host, person: body.person }
     } catch {
       return undefined
     }
@@ -1014,6 +1014,10 @@ effect function wholeStack(tag: string) {
     return id
   }
 
+  effect function rename(person: PersonId, name: string) {
+    try promise(async () => (await auth.$context).internalAdapter.updateUser(person, { name }))
+  }
+
   effect function signUp(person: PersonId, name = mail(person)) {
     try account(mail(person), person, name)
     return spaceOf(person)
@@ -1127,7 +1131,7 @@ effect function wholeStack(tag: string) {
     return counted?.n ?? 0
   }
 
-  return { stack, handler, production, preview, appSeen, sharesKept, clock, endpoints, lists, mail, account, signUp, inboxOf, mailsTo, toolAs, tool, status, list, openSupport, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
+  return { stack, handler, production, preview, appSeen, sharesKept, clock, endpoints, lists, mail, account, rename, signUp, inboxOf, mailsTo, toolAs, tool, status, list, openSupport, stateOf, accountOf, placeOf, reservedFor, gatewayAs, sweep, unused, appleSays, recordOf }
 }
 
 // spec/identity/index.md, "Story: Wire and tool bindings for identity"
@@ -1451,7 +1455,7 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
 })
 
 // spec/review/index.md, "Story: Wire and tool bindings for sharing"; spec/design/index.md, "Story: Reach the design from the web"
-it.live(`Share the design & Take down what breaks the rules (spec/builds/index.md, "Story: Download the app's code"): a project is private until shared, a link visitor reads, gives a name of at most 60 characters, in any script, before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now and never someone whose watch was refused, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored, a team deleted ends the access that came through it, Shared with me names an owner by the name they gave, or by their address without its domain, an invite-only preview sends a visitor to slop.tech for a pass that only the owner and those invited get, once and bound to their browser, the app never sees it, a change to who is invited makes kept passes no good, a change from a tenant's address is refused, staff take the preview down with a reason of at most 500 characters that the owner reads and is emailed, as for each takedown, and put it back, and the space's record names which staff member did each and why, and a preview open to anyone gets a pass naming no one without signing in, its pages and the published app's end in a bar naming the app, its maker and its address with Report this page, which anyone but the signed-in owner uses without signing in while the page answers, staff list those reports and take the published app down so that it answers nobody (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong"; spec/design/index.md, "Story: Comment on an element"; spec/hosting/index.md, "Story: Open the preview")`, () => effect {
+it.live(`Share the design & Take down what breaks the rules (spec/builds/index.md, "Story: Download the app's code"): only the owner and editors are sent back from slop.tech as makers of the app, a project is private until shared, a link visitor reads, gives a name of at most 60 characters, in any script, before commenting, uses no call and reaches only what the design shows, never another project or team, also through the production review token, and reports only the part they opened, which staff then list, a link switched off and on keeps its address, a person nobody invited is refused, an editor invited by address on Free reads and comments and is refused a chat send until they take a plan, the Share dialog names each invitee, a pending address and a team with its people, a team invited to view gives a member added later the same access, listed as shared with them, until they are removed, the project shows who has it open now and never someone whose watch was refused, by address only to its owner and never with anyone's account to a link visitor, staff take the design down so that neither the link nor a team opens it and it leaves Shared with me while its owner still opens it, then put it back, and take the app preview down so that even an editor of the design no longer reaches it, and a deleted project opens to nobody but its owner until it is restored, a team deleted ends the access that came through it, Shared with me names an owner by the name they gave, or by their address without its domain, an invite-only preview sends a visitor to slop.tech for a pass that only the owner and those invited get, once and bound to their browser, the app never sees it, a change to who is invited makes kept passes no good, a change from a tenant's address is refused, staff take the preview down with a reason of at most 500 characters that the owner reads and is emailed, as for each takedown, and put it back, and the space's record names which staff member did each and why, and a preview open to anyone gets a pass naming no one without signing in, its pages and the published app's end in a bar naming the app, its maker only when they gave a name, and its address with Report this page, which anyone but the signed-in owner uses without signing in while the page answers and which tells the signed-in owner the page is their own, staff list those reports and take the published app down so that it answers nobody (spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong"; spec/design/index.md, "Story: Comment on an element"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "A maker is someone whose slop.tech account may build the project: its owner and its editors")`, () => effect {
   provide fullTwinLayer() {
     const env = try wholeStack("share")
     const [ada, bea, cal, dan] = [ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId"), ids.make("PersonId")]
@@ -1460,7 +1464,6 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const project = ids.make("ProjectId")
     const at = { org, project }
     const created = try env.status("projects_create", ada, { ...at, origin: "Named", name: "Yoga" })
-    const thread: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
     const change = {
       screens: [{ name: "Home", html: `<main data-el="m"><h1 data-el="t">Yoga</h1></main>` }],
       stories: [{ title: "Book a class", purpose: "A member books a class", behind: false, steps: [{ text: "Read the title", elements: ["t"] }] }],
@@ -1470,11 +1473,11 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     }
     try (try env.stack.cells.at({ kind: "project", org, project })).command({ kind: "signal", signal: {
       id: `sig:chatApplyDesign:${project}`,
-      from: thread,
+      from: { kind: "project", org, project },
       to: { kind: "project", org, project },
       key: "design" as InstanceKey,
       body: { kind: "wire", wire: "chatApplyDesign", msg: { turn: 1, who: "Chat", base: 0, change } },
-      cause: { cell: thread, area: "chat", key: "design" as InstanceKey, seq: 1 },
+      cause: { cell: { kind: "project", org, project }, area: "chat", key: "design" as InstanceKey, seq: 1 },
     } })
     try env.stack.cells.settle()
     const comment = { ...at, element: 3, text: "Make the title bigger" }
@@ -1605,6 +1608,30 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const kept = jarOf(exchanged)
     const served = try openPreview("/menu", `${kept}; theme=dark`)
     const seenWhenServed = [...env.appSeen]
+    const makerAsked = try openPreview("/_slop/maker?next=/menu", kept)
+    const makerSentTo = makerAsked.headers.location ?? ""
+    const [adaMaker, beaMaker, danMaker, signedOutMaker] = [try ticketAs(`Bearer session:${ada}`, makerSentTo), try ticketAs(`Bearer session:${bea}`, makerSentTo), try ticketAs(`Bearer session:${dan}`, makerSentTo), try ticketAs("", makerSentTo)]
+    const madeMaker = try openPreview((adaMaker.headers.location ?? "").slice(previewAt.length), `${kept}; ${jarOf(makerAsked)}`)
+    const makerBack = (answered: { readonly headers: { readonly location?: string } }) => {
+      const to = new URL(answered.headers.location ?? "", previewAt)
+      return [to.origin + to.pathname, to.searchParams.get("back"), to.searchParams.has("pass")]
+    }
+    const suspensionStaff = `staff:${ids.make("PersonId")}`
+    for (const person of [ada, bea]) {
+      const authorization = `Bearer session:${person}`
+      const suspended = try env.toolAs(suspensionStaff, "identity_suspend", { person, reason: "it sends spam" })
+      const readable = try ticketAs(authorization, sentTo)
+      const renewal = try openPreview("/_slop/maker?next=/menu", kept)
+      const denied = try ticketAs(authorization, renewal.headers.location ?? "")
+      const cleared = try openPreview((denied.headers.location ?? "").slice(previewAt.length), `${kept}; ${jarOf(madeMaker)}; ${jarOf(renewal)}`)
+      const reinstated = try env.toolAs(suspensionStaff, "identity_reinstate", { person })
+      const retry = try openPreview("/_slop/maker?next=/menu", kept)
+      const allowed = try ticketAs(authorization, retry.headers.location ?? "")
+      try Effect.try(() => assert.deepStrictEqual(
+        [suspended.status, makerBack(readable), makerBack(denied), cleared.status, cleared.headers.location, cleared.setCookies.some((cookie) => cookie.startsWith("__Host-slop_maker=;")), reinstated.status, makerBack(allowed)],
+        [200, [`${previewAt}/__slop/ticket`, "/menu", true], [`${previewAt}/_slop/maker/ticket`, "/menu", false], 302, "/menu", true, 200, [`${previewAt}/_slop/maker/ticket`, "/menu", true]],
+      ))
+    }
     const replayed = try openPreview(backWith, kept)
     const fromOrigin = (origin: string) => promise(() => httpCall(env.handler, `${base}/api/v1/tools/design_readDocument`, {
       method: "POST",
@@ -1627,8 +1654,10 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const previewStaff = `staff:${ids.make("PersonId")}`
     const support = try env.openSupport(previewStaff, org, "Account", "Explain the first build")
     const supportBuild = (try env.toolAs(previewStaff, "builds_readBuild", at, support.opening)).status
-    const supportCode = (try env.toolAs(previewStaff, "builds_download", at, support.opening)).status
-    const codeBeforeBuild = [try env.status("builds_download", ada, at), try env.status("builds_download", bea, at), try env.status("builds_download", dan, at)]
+    const firstSource = { ...at, version: 1, archive: "source" }
+    const supportCode = (try env.toolAs(previewStaff, "hosting_downloadSource", firstSource, support.opening)).status
+    const keptNoCode = try env.tool("hosting_downloadSource", ada, firstSource)
+    const codeOfAnOldVersion = [keptNoCode.status, "source" in ((keptNoCode.body as { readonly value: object }).value), try env.status("hosting_downloadSource", bea, firstSource), try env.status("hosting_downloadSource", dan, firstSource)]
     const ownerTakesDown = try env.status("hosting_takeDown", ada, { ...at, part: "ThePreview", why: "mine" })
     const reasonTooLong = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "x".repeat(501) })).status
     const previewTakenDown = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "It copies a shop" })).status
@@ -1652,14 +1681,15 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
       const bar = /<footer data-slop-bar=""[^>]*>(.*)<\/footer>$/.exec(answered.text)?.[1] ?? ""
       return [answered.text.startsWith("<h1>Menu</h1><footer"), [...bar.matchAll(/>([^<]+)</g)].map((found) => found[1]), /href="([^"]+)"/.exec(bar)?.[1]]
     }
-    const reportAt = (host: string, why: string, receipt: string, authorization = "") => promise(() => httpCall(env.handler, `${base}/api/v1/page/report`, {
+    const reportAt = (host: string, why: string, receipt: string, authorization = "", from: Readonly<Record<string, string>> = { "idempotency-key": "visitor-report-1" }) => promise(() => httpCall(env.handler, `${base}/api/v1/page/report`, {
       method: "POST",
-      headers: { "content-type": "application/json", "idempotency-key": "visitor-report-1", ...(authorization === "" ? {} : { authorization }) },
+      headers: { "content-type": "application/json", ...from, ...(authorization === "" ? {} : { authorization }) },
       body: JSON.stringify({ host, why, receipt }),
     }))
     const openPublished = (path: string) => promise(() => httpCall(env.preview, `https://yoga.apps.example.net${path}`))
     const previewPage = try openPreview("/menu")
     const previewCard = try cardAt("yoga--preview.apps.example.net")
+    const ownCard = try cardAt("yoga--preview.apps.example.net", `Bearer session:${ada}`)
     const previewReceipt = receiptOf(previewCard.body)
     const reason = "It asks for card numbers"
     const previewReports = [
@@ -1674,9 +1704,16 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const publishedReceipt = receiptOf((try cardAt("yoga.apps.example.net")).body)
     const publishedReported = (try reportAt("yoga.apps.example.net", reason, publishedReceipt)).status
     const repeatedReport = (try reportAt("yoga.apps.example.net", reason, publishedReceipt)).status
+    try env.rename(ada, "")
+    const namelessCard = try cardAt("yoga.apps.example.net")
+    try env.rename(ada, "Ada Lovelace")
+    const scripted: Array<number> = []
+    for (let i = 0; i < 3; i++) scripted.push((try reportAt("yoga.apps.example.net", `spam ${i}`, publishedReceipt, "", { "idempotency-key": `script-${i}`, "cf-connecting-ip": `2001:db8:7:7::${i + 1}` })).status)
+    const elsewhere = (try reportAt("yoga.apps.example.net", "spam from elsewhere", publishedReceipt, "", { "cf-connecting-ip": "2001:db8:7:8::1" })).status
     const wrongPage = (try reportAt("yoga.apps.example.net", reason, previewReceipt)).status
     const byStaff = (try reportAt("yoga.apps.example.net", reason, publishedReceipt, `Bearer ${previewStaff}`)).status
     const pageReports = (try env.list(previewStaff, "reports")).items.filter((item) => item.why === "It asks for card numbers").map(({ part, who }) => [part, who])
+    const spamReports = (try env.list(previewStaff, "reports")).items.filter((item) => String(item.why).startsWith("spam")).map((item) => item.why)
     const publishedDown = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePublished", why: "It asks for card numbers" })).status
     const whilePublishedDown = [(try openPublished("/menu")).status, (try reportAt("yoga.apps.example.net", reason, publishedReceipt)).status, (try cardAt("yoga.apps.example.net")).status]
     const invitedAgain = (try env.tool("review_choose", ada, { ...at, part: "AppPreview", audience: "Invited" })).status
@@ -1811,6 +1848,10 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
       assert.deepStrictEqual([appNamed, visitor.status, new URL(sentTo).pathname, new URL(sentTo).searchParams.get("back"), nonce !== ""], [200, 302, "/api/v1/preview-ticket", "/menu", true])
       assert.deepStrictEqual([signedOut.status, signedOut.headers.location?.startsWith("/signin?next="), danTicket.status, beaTicket.status, adaTicket.status], [302, true, 403, 302, 302])
       assert.deepStrictEqual([exchanged.status, exchanged.headers.location, served.status, seenWhenServed, replayed.status], [302, "/menu", 200, ["theme=dark"], 403])
+      assert.deepStrictEqual(
+        [new URL(makerSentTo).searchParams.get("purpose"), makerBack(adaMaker), makerBack(beaMaker), makerBack(danMaker), signedOutMaker.headers.location?.startsWith("/signin?next="), madeMaker.status, madeMaker.headers.location, madeMaker.setCookies.some((cookie) => cookie.startsWith("__Host-slop_maker=") && !cookie.startsWith("__Host-slop_maker=;"))],
+        ["maker", [`${previewAt}/_slop/maker/ticket`, "/menu", true], [`${previewAt}/_slop/maker/ticket`, "/menu", true], [`${previewAt}/_slop/maker/ticket`, "/menu", false], true, 302, "/menu", true],
+      )
       assert.deepStrictEqual(origins, [403, 403, 200])
       assert.deepStrictEqual([previewChosen, keptAfterChange, afterChange], [200, 302, [302, 403]])
       assert.deepStrictEqual([ownerTakesDown, reasonTooLong, previewTakenDown, ownerTold, whileTakenDown, previewReinstated, afterReinstated], [409, 400, 200, { preview: "It copies a shop", published: "" }, [410, 404, 409], 200, 302])
@@ -1821,15 +1862,18 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
         ["The shared link to the design of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/design`]],
         ["The shared link to the app preview of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/app`]],
       ])
-      assert.deepStrictEqual([previewPage.status, pageBar(previewPage), previewCard.status, previewCard.body], [200, [true, ["Yoga", "by Ada Lovelace", "yoga--preview.apps.example.net", "Report this page"], `${base}/report?page=yoga--preview.apps.example.net`], 200, { app: "Yoga", maker: "Ada Lovelace", address: "yoga--preview.apps.example.net", part: "preview", receipt: previewReceipt }])
+      assert.deepStrictEqual([previewPage.status, pageBar(previewPage), previewCard.status, previewCard.body], [200, [true, ["Yoga", "by Ada Lovelace", "yoga--preview.apps.example.net", "Report this page"], `${base}/report?page=yoga--preview.apps.example.net`], 200, { app: "Yoga", maker: "Ada Lovelace", address: "yoga--preview.apps.example.net", part: "preview", receipt: previewReceipt, own: false }])
+      assert.deepStrictEqual([ownCard.status, (ownCard.body as { readonly own?: boolean }).own], [200, true])
       assert.deepStrictEqual([hidden.status, hidden.body, privateCard.status, privateCard.headers["cache-control"]], [404, { error: "not_found", detail: "No app answers at this address right now." }, 200, "private, no-store"])
-      assert.deepStrictEqual([support.status, supportBuild, supportCode, codeBeforeBuild], [200, 200, 403, [409, 409, 403]])
+      assert.deepStrictEqual([support.status, supportBuild, supportCode, codeOfAnOldVersion], [200, 200, 403, [200, false, 200, 403]])
       assert.deepStrictEqual([directReport, staleTarget, wrongPage, byStaff, repeatedReport, hiddenAgain], [404, 409, 409, 403, 200, [404, 403]])
       assert.deepStrictEqual(previewReports, [200, 403, 400, 404])
       assert.deepStrictEqual([publishedFirst, publishedPage.status, pageBar(publishedPage), publishedReported], [200, 200, [true, ["Yoga", "by Ada Lovelace", "yoga.apps.example.net", "Report this page"], `${base}/report?page=yoga.apps.example.net`], 200])
+      assert.deepStrictEqual([namelessCard.status, (namelessCard.body as { readonly maker?: string }).maker, namelessCard.headers["cache-control"]], [200, "", "private, no-store"])
       assert.deepStrictEqual(pageReports, [["PublishedApp", "reviewer:yoga.apps.example.net"], ["AppPreview", "reviewer:yoga--preview.apps.example.net"]])
+      assert.deepStrictEqual([scripted, elsewhere, spamReports.length], [[200, 200, 200], 200, 2])
       assert.deepStrictEqual([publishedDown, whilePublishedDown], [200, [410, 404, 404]])
-      assert.deepStrictEqual([anyoneOpens, invitedAgain], [[200, 302, { host: "yoga--preview.apps.example.net", person: "" }, 302, "/menu", 200, 1], 200])
+      assert.deepStrictEqual([anyoneOpens, invitedAgain], [[200, 302, { app: `${org}/${project}`, host: "yoga--preview.apps.example.net", person: "" }, 302, "/menu", 200, 1], 200])
     })
     try env.stack.close()
   }

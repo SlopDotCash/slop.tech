@@ -161,6 +161,12 @@ async function publishImage(ctx: CliContext, boat: BoatTarget): Promise<CommandR
 }
 
 async function probeImage(ctx: CliContext, boat: BoatTarget, image: string): Promise<CommandResult> {
+  const built = await builtImage(ctx);
+  if (typeof built === "string") return { ok: false, message: built, exitCode: 1 };
+  if (built.image !== image) {
+    const message = `${image} is not the image this checkout builds (${built.image}): run pnpm cli box image and set BOAT_TASK_IMAGE=${built.image} on control before deploying it`;
+    return { ok: false, message, exitCode: 1, data: { url: boat.url, image, current: false, expected: built.image, found: false } };
+  }
   const result = await onBoat(ctx, boat, { action: "probe", image });
   const found = result.found === true;
   const lines = [
@@ -168,7 +174,7 @@ async function probeImage(ctx: CliContext, boat: BoatTarget, image: string): Pro
     `  machine  ${result.ready === true ? `ready from ${image}` : `not made from ${image}${result.failed === undefined ? "" : `: ${result.failed}`}`}`,
     `  vc-box   ${found ? "on the PATH of a new task machine" : `missing: ${(result.output ?? "").slice(0, 200) || "no output"}`}`,
   ];
-  const data = { url: boat.url, image, ...result, found };
+  const data = { url: boat.url, image, current: true, ...result, found };
   return found ? { ok: true, data, lines } : { ok: false, message: lines.join("\n"), exitCode: 1, data };
 }
 
@@ -176,7 +182,7 @@ const usage = "pnpm cli box image|probe [--url <boat base>] [--key <key>] [--ima
 
 export const boxCommand = defineCommand({
   name: "box",
-  summary: "Build and publish the helper image that task machines start from, or probe that a new task machine has vc-box on its PATH",
+  summary: "Build and publish the helper image that task machines start from, or probe that BOAT_TASK_IMAGE is the image this checkout builds and a new task machine has vc-box on its PATH",
   usage,
   flags: {
     url: { kind: "string", short: "u", description: "Boat API base URL (defaults to BOAT_API_URL)" },

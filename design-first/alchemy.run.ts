@@ -66,13 +66,16 @@ function runtimeConfig(required: boolean) {
   if (config.CF_EMAIL_TOKEN) endpoints.email = "https://api.cloudflare.com";
   const env = Object.fromEntries(Object.entries({ ...config, VC_ENDPOINTS: JSON.stringify(endpoints) })
     .map(([key, value]) => [key, Redacted.make(value)]));
+  const appMail = endpoints.email && config.CF_EMAIL_TOKEN
+    ? { EMAIL_API: Redacted.make(endpoints.email), CF_EMAIL_TOKEN: env.CF_EMAIL_TOKEN, ...Object.fromEntries(["CF_ACCOUNT_ID", "EMAIL_FROM"].filter((key) => config[key]).map((key) => [key, env[key]])) }
+    : {};
   return {
     env,
     controlDomain: required && !origin.hostname.endsWith(".workers.dev") ? origin.hostname : undefined,
     dispatch: {
       domain,
       zoneId: required ? zoneId : undefined,
-      env: { CONTROL_ORIGIN: config.VC_ORIGIN, ...(secret ? { PREVIEW_PASS_SECRET: env.PREVIEW_PASS_SECRET } : {}) },
+      env: { CONTROL_ORIGIN: config.VC_ORIGIN, ...(secret ? { PREVIEW_PASS_SECRET: env.PREVIEW_PASS_SECRET } : {}), ...appMail },
     },
   };
 }

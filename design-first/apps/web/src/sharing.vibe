@@ -114,6 +114,7 @@ const pageCard = (host: string) => Schema.Struct({
   address: Schema.Literal(host.trim().toLowerCase().replace(/:\d+$/, "")),
   part: Schema.Literals(["preview", "published"]),
   receipt: Schema.String.check(Schema.isPattern(/^\S{1,512}$/)),
+  own: Schema.Boolean,
 })
 
 export type PageCard = ReturnType<typeof pageCard>["Type"]

@@ -10,7 +10,7 @@ type AnyListener = AreaModule<string>["listens"][number]
 
 const unbuilt = { retryable: true } as const
 
-const cellKinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "person", "cache", "platform"]
+const cellKinds: ReadonlyArray<CellKind> = ["org", "project", "container", "person", "cache", "platform"]
 
 const listenerAreas = new WeakMap<AnyListener, string>()
 const areaJobs = new WeakSet<Job<unknown, unknown, Permits | ProviderInputs | Projector | CellStore | Progress | Clock | Peers>>()

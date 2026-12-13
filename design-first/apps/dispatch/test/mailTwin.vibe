@@ -1,0 +1,7 @@
+// spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"
+import { Twins, startTwins } from "@vc/twins"
+
+export effect function mailTwin(scope: Scope.Scope): string!! {
+  const twins = try Effect.orDie(Layer.buildWithScope(startTwins(["email"]), scope))
+  return Context.get(twins, Twins).endpoints.email
+}

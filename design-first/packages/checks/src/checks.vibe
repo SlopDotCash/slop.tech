@@ -130,7 +130,7 @@ function ended(run: Run): boolean {
 }
 
 function projectOrgOf(from: CellRef): OrgId {
-  return from.kind === "project" || from.kind === "thread" || from.kind === "container" || from.kind === "org"
+  return from.kind === "project" || from.kind === "container" || from.kind === "org"
     ? from.org
     : ("org_default" as OrgId)
 }

@@ -38,13 +38,15 @@ interface ExportProps {
   readonly owner: boolean
   readonly design: number | undefined
   readonly app: App | undefined
+  readonly advanced: boolean
+  readonly source: boolean
   readonly onClose: () => void
 }
 
-export function ExportProject({ place, name, owner, design, app, onClose }: ExportProps) {
+export function ExportProject({ place, name, owner, design, app, advanced, source, onClose }: ExportProps) {
   const versions = app === undefined ? [] : [...new Set([app.live, ...app.released])].filter((version) => mayExportVersion(app, version, "Editor")).sort((a, b) => b - a)
   const [picked, setPicked] = useState<number>()
-  const version = versions.find((v) => v === picked) ?? versions[0]
+  const version = versions.find((v) => v === picked) ?? versions.find((v) => v === app?.live) ?? versions[0]
   const [copy, setCopy] = useState<Copy>()
   const [busy, setBusy] = useState<"source" | "project">()
   const [problem, setProblem] = useState<string>()
@@ -54,13 +56,17 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
     setProblem(undefined)
     try {
       const built = await attempt(place.runtime, sourceOf(place.org, place.project, version, kind))
-      if (built.kind !== "ok" || built.value.source === undefined || built.value.commit === undefined) {
-        setProblem("Source unavailable for that version. Check your access or build a new preview.")
+      if (built.kind !== "ok") {
+        setProblem("That version could not be downloaded just now. Try again in a moment, or pick another version.")
         return
       }
       const { source, files, commit, customerData } = built.value
-      const archive = archiveFiles("source", source)
-      const manifest = { format: "slop.tech/v1", project: place.project, name, appVersion: version, commit }
+      if (source === undefined && kind === "source") {
+        setProblem(`Version ${version} was built before slop.tech kept its code, so it has none to download. Every version built from now on keeps it.`)
+        return
+      }
+      const archive: Record<string, Uint8Array> = source === undefined ? {} : archiveFiles("source", source)
+      const manifest = { format: "slop.tech/v1", project: place.project, name, appVersion: version, commit: commit ?? null, source: source === undefined ? "not-kept" : "source/" }
       if (kind === "project") {
         const result = await attempt(place.runtime, downloadOf(place.org, place.project, design))
         if (result.kind !== "ok") {
@@ -77,7 +83,7 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
       }
       setCopy(zipCopy(`${name}-${kind}-v${version}`, archive))
     } catch {
-      setProblem("The archive could not be created. Try a different version.")
+      setProblem("The download could not be made. Try a different version.")
     } finally {
       setBusy(undefined)
     }
@@ -89,29 +95,29 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
         {problem === undefined ? null : <Alert variant="destructive">{problem}</Alert>}
         {design === undefined ? null : (
           <div className="flex flex-col items-start gap-2">
-            <p className="text-sm">Design version {design} includes screens and stories in one JSON file.</p>
+            <p className="text-sm">Design version {design}, with its screens and stories.</p>
             <DownloadDesign place={place} version={design} />
           </div>
         )}
         {version === undefined || app === undefined ? (
-          <p className="text-sm text-muted-foreground">When a checked app is available, you can also download its source.</p>
+          <p className="text-sm text-muted-foreground">{app !== undefined && app.live > 0 ? "Every version of the app was taken down, so its code can’t be downloaded." : "Once the app is built, you can download it here too."}</p>
         ) : (
           <div className="flex flex-col gap-3 border-t border-border pt-4">
             <Label htmlFor="export-version">App version</Label>
             <Select id="export-version" value={String(version)} disabled={busy !== undefined} onValueChange={(next) => setPicked(Number(next))}>
               {versions.map((v) => <SelectOption key={v} value={String(v)}>Version {v}{v === app.live ? " · Preview" : ""}{v === app.published && app.online ? " · Live" : ""}</SelectOption>)}
             </Select>
-            {owner ? (
-              <p className="text-sm">The project ZIP combines this app’s source and website with the current design and stories. The design may have changed since the build.</p>
-            ) : <p className="text-sm">You can download the source. Only the owner can export the full project.</p>}
-            <p className="text-xs text-muted-foreground">This static site has no hosted customer database. Downloads exclude platform credentials, environment files and any data held by external services or browsers.</p>
+            <p className="text-sm">{owner
+              ? "The project download holds this version of the app with the current design and stories. The design may have changed since this version was built."
+              : advanced ? "You can download this version's app code. Only the owner can download the whole project." : "Only the owner can download the whole project."}</p>
+            <p className="text-xs text-muted-foreground">What your app's users saved, and their sign-ins, stay on slop.tech with the preview and the published app, and are not in this download: download them from See what your app keeps on the App tab. Passwords and keys for other services, and anything saved in a browser, are not in it either.</p>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" loading={busy === "source"} disabled={busy !== undefined} onClick={() => void download("source")}>Download source ZIP</Button>
-              {owner ? <Button loading={busy === "project"} disabled={busy !== undefined || design === undefined} onClick={() => void download("project")}>Download project ZIP</Button> : null}
+              {advanced ? <Button variant="outline" loading={busy === "source"} disabled={busy !== undefined} onClick={() => void download("source")}>Download app code</Button> : null}
+              {owner ? <Button loading={busy === "project"} disabled={busy !== undefined || design === undefined} onClick={() => void download("project")}>Download project</Button> : null}
             </div>
           </div>
         )}
-        {owner ? <GitHubSource key={`${place.org}/${place.project}`} place={place} /> : null}
+        {source ? <GitHubSource key={`${place.org}/${place.project}`} place={place} /> : null}
         {copy === undefined ? null : <SavedCopy copy={copy} />}
       </DialogContent>
     </Dialog>

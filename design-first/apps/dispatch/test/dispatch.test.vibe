@@ -1,9 +1,16 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"
 import { assert, it } from "@effect/vitest"
 import { appKey, appRoute, appScripts, routeKeys } from "@vc/hosting"
+import { Twins, startTwins } from "@vc/twins"
 import dispatchWorker, {
   LOG_RETENTION_MS,
+  appCookie,
+  makerCookie,
+  sqlAppStores,
+  sweep,
+  type Sql,
   escapeHtml,
+  keepPass,
   mintPass,
   nonceCookie,
   nonceCookieFor,
@@ -19,8 +26,13 @@ module node {
   import { DatabaseSync } from "node:sqlite"
   import {
     analyticsEngineSink,
+    type KvSweepable,
+    type Sql,
+    type SqlRow,
     kvRouteStore,
     type AnalyticsEngineDataPoint,
+    type AppStores,
+    type CardCache,
     type DispatchNamespaceBinding,
     type DispatchWorkerFetcher,
     type ExecutionContextLike,
@@ -172,6 +184,7 @@ module node {
           headers.append("set-cookie", "theme=dark; domain=.slop.tech; Path=/")
           if (new URL(request.url).pathname === "/menu") {
             headers.set("content-type", "text/html; charset=utf-8")
+            headers.set("etag", '"menu-1"')
             return new Response("<html><body>İstanbul</BoDy ></html>", { headers })
           }
           return new Response(`served:${scriptName}`, { status: 200, headers })
@@ -222,7 +235,7 @@ module node {
   }
 
   /** @throws {never} */
-  export function previewCard(address: string, part: "preview" | "published" | "stalled" = "preview"): DispatchWorkerFetcher {
+  export function previewCard(address: string, part: "preview" | "published" | "stalled" = "preview", maker = "Bea"): DispatchWorkerFetcher {
     return {
       fetch: async (request) => {
         if (request.headers.has("cookie") || request.headers.has("authorization")) return new Response(null, { status: 403 })
@@ -232,9 +245,70 @@ module node {
             request.signal.addEventListener("abort", () => controller.close(), { once: true })
           },
         }))
-        return Response.json({ app: "Menu", maker: "Bea", address, part })
+        return Response.json({ app: "Menu", maker, address, part })
       },
     }
+  }
+
+  export interface CountedControl extends DispatchWorkerFetcher {
+    /** @throws {never} */ readonly asked: () => number
+  }
+
+  /** @throws {never} */
+  export function countedCard(address: string): CountedControl {
+    let asked = 0
+    const card = previewCard(address)
+    return {
+      fetch: (request) => {
+        asked += 1
+        return card.fetch(request)
+      },
+      asked: () => asked,
+    }
+  }
+
+  /** @throws {never} */
+  export function memoryCardCache(): CardCache {
+    const kept = new Map<string, string>()
+    return {
+      match: async (request) => {
+        const body = kept.get(request.url)
+        return body === undefined ? undefined : new Response(body, { headers: { "content-type": "application/json" } })
+      },
+      put: async (request, response) => {
+        kept.set(request.url, await response.text())
+      },
+    }
+  }
+
+  /** @throws {never} */
+  export function breakingFor(stores: AppStores, app: string): AppStores {
+    return { at: (address) => address.startsWith(`${app}#`) ? { fetch: async () => new Response(null, { status: 500 }) } : stores.at(address) }
+  }
+
+  /** @throws {never} */
+  export function makeFormRequest(url: string, cookie: string, form: Readonly<Record<string, string>>, origin: string): Request {
+    return new Request(url, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", ...(cookie === "" ? {} : { cookie }) },
+      body: new URLSearchParams(form).toString(),
+    })
+  }
+
+  /** @throws {never} */
+  export function makeTidyRequest(url: string, cookie: string, pairs: ReadonlyArray<readonly [string, string]>, origin: string): Request {
+    return new Request(url, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", ...(cookie === "" ? {} : { cookie }) },
+      body: new URLSearchParams(pairs.map(([name, value]) => [name, value])).toString(),
+    })
+  }
+
+  /** @throws {never} */
+  export function formIn(html: string): Readonly<Record<string, string>> {
+    const fields: Record<string, string> = {}
+    for (const match of html.matchAll(/<input type="hidden" name="([a-z]+)" value="([^"]*)">/g)) fields[match[1] ?? ""] = (match[2] ?? "").replace(/&amp;/g, "&")
+    return fields
   }
 
   /** @throws {never} */
@@ -276,9 +350,98 @@ module node {
   export function readWsId(res: Response): string | undefined {
     return (res as unknown as { readonly webSocket?: { readonly id?: string } }).webSocket?.id
   }
+
+  /** @throws {never} */
+  export function makeAppRequest(url: string, method: string, headers: Readonly<Record<string, string>>, body: unknown): Request {
+    return new Request(url, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+  }
+
+  /** @throws {never} */
+  export function memorySql(): Sql {
+    const db = new DatabaseSync(":memory:")
+    return { exec: (query, ...binds) => db.prepare(query).all(...binds) as ReadonlyArray<SqlRow> }
+  }
+
+  export interface MemoryKv extends KvSweepable {
+    /** @throws {never} */ readonly put: (key: string, value: unknown) => void
+    /** @throws {never} */ readonly keys: () => ReadonlyArray<string>
+  }
+
+  /** @throws {never} */
+  export function memoryKv(): MemoryKv {
+    const entries = new Map<string, string>()
+    return {
+      get: async (key) => entries.get(key) ?? null,
+      list: async ({ prefix, cursor }) => {
+        const names = [...entries.keys()].filter((name) => name.startsWith(prefix)).sort()
+        const from = cursor === undefined ? 0 : Number(cursor)
+        const page = names.slice(from, from + 2)
+        const done = from + 2 >= names.length
+        return { keys: page.map((name) => ({ name })), list_complete: done, ...(done ? {} : { cursor: String(from + 2) }) }
+      },
+      delete: async (key) => {
+        entries.delete(key)
+      },
+      put: (key, value) => {
+        entries.set(key, JSON.stringify(value))
+      },
+      keys: () => [...entries.keys()],
+    }
+  }
+
+  export interface Mailed {
+    readonly to: ReadonlyArray<string>
+    readonly subject: string
+    readonly text: string
+  }
+
+  export async function raiseMailLimit(endpoint: string): Promise<void> {
+    await fetch(`${endpoint}/__twin/rate-limit`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ maxPerMinute: 1000 }) })
+  }
+
+  export async function mailedTo(endpoint: string, to: string): Promise<ReadonlyArray<Mailed>> {
+    const answered = await fetch(`${endpoint}/__twin/messages?to=${encodeURIComponent(to)}`)
+    const body = (await answered.json()) as { readonly messages?: ReadonlyArray<Mailed> }
+    return body.messages ?? []
+  }
+
+  /** @throws {never} */
+  export function linkIn(mail: Mailed | undefined): string {
+    return mail?.text.match(/https:\/\/\S+\/_slop\/sign-in\?\S+/)?.[0] ?? ""
+  }
+
+  /** @throws {never} */
+  export function makeForgingDispatcher(): MockDispatcher {
+    const calls: Array<DispatchedCall> = []
+    const binding: DispatchNamespaceBinding = {
+      get: (scriptName) => ({
+        fetch: async (request) => {
+          calls.push({ scriptName, request })
+          const headers = new Headers({ "content-type": "text/plain" })
+          headers.append("set-cookie", "__Host-slop_app=forged; Path=/; Secure; HttpOnly")
+          headers.append("set-cookie", "__Host-slop_maker=forged; Path=/; Secure; HttpOnly")
+          return new Response(`served:${scriptName}`, { status: 200, headers })
+        },
+      }),
+    }
+    return { binding, calls }
+  }
 }
 import {
+  breakingFor,
+  countedCard,
+  formIn,
   jar,
+  linkIn,
+  makeFormRequest,
+  makeTidyRequest,
+  memoryCardCache,
+  makeAppRequest,
+  mailedTo,
+  makeForgingDispatcher,
+  raiseMailLimit,
+  memoryKv,
+  memorySql,
   makeAeCapture,
   makeBrokenSink,
   makeCookieDispatcher,
@@ -597,7 +760,7 @@ it.live(`Use a domain I own: a connected domain shows Setting up until its recor
   )
 })
 
-it.live(`Open the preview: a visitor of a preview for the people invited is sent to slop.tech for a pass, comes back with one bound to their browser and is served, a replayed pass, a malformed one, one for another address and one from before the audience changed are refused, two pages sent for a pass at once each come back with theirs, opening a page checks again with slop.tech once the kept pass is ten minutes old while a page already open keeps its requests and form posts served for twelve hours and is then asked to reload, a request that is not opening a page is never sent away for a pass, a pass made after a change the address has not heard of yet is good, the app never sees the pass, not even once the preview is open to anyone, a way back that would leave the preview's address goes to its front page, and the app's cookies come back host-only (spec/hosting/index.md, "Story: Open the preview"; spec/review/index.md, "Story: Take down what breaks the rules")`, () => effect {
+it.live(`Open the preview: a visitor of a preview for the people invited is sent to slop.tech for a pass, comes back with one bound to their browser and is served, a replayed pass, a malformed one, one for another address, one for another app that held the address and one from before the audience changed are refused, two pages sent for a pass at once each come back with theirs, opening a page checks again with slop.tech once the kept pass is ten minutes old while a page already open keeps its requests and form posts served for twelve hours and is then asked to reload, a request that is not opening a page is never sent away for a pass, a pass made after a change the address has not heard of yet is good, the app never sees the pass, not even once the preview is open to anyone, a way back that would leave the preview's address goes to its front page, the app's cookies come back host-only, its pages may be framed only by itself and slop.tech and keep no stale copy, and the bar's card is fetched once and kept while the page streams without waiting for it, a page the app gave a validator is answered 304 until it or its card changes, and a card kept for an address is never shown for another app that takes the address (spec/hosting/index.md, "Story: Open the preview"; spec/review/index.md, "Story: Take down what breaks the rules")`, () => effect {
   const store = memoryRouteStore()
   const shop = try named(store, "shop", "prj_shop", { ...checkedApp, epoch: 3 })
   const dispatcher = makeCookieDispatcher()
@@ -617,8 +780,9 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
     const location = new URL(sent.headers.get("location") ?? "https://nowhere.invalid/")
     return { sent, location, nonce: jar(sent), digest: location.searchParams.get("nonce") ?? "" }
   }
-  effect function passFor(digest: string, epoch = 3, forHost = host) {
-    return try promise(() => mintPass(secret, { host: forHost, person: "per_bea", epoch, exp: now + 60_000, nonce: digest }))
+  const shopApp = appKey(org, "prj_shop")
+  effect function passFor(digest: string, epoch = 3, forHost = host, app = shopApp) {
+    return try promise(() => mintPass(secret, { app, host: forHost, person: "per_bea", epoch, exp: now + 60_000, nonce: digest }))
   }
   const ticket = (pass: string, back = "/menu?day=1") => `/__slop/ticket?pass=${encodeURIComponent(pass)}&back=${encodeURIComponent(back)}`
 
@@ -650,6 +814,10 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
   const replayedElsewhere = try visit(ticket(pass), (try sentForPass("/")).nonce)
   const second = try sentForPass("/")
   const otherHost = try visit(ticket(try passFor(second.digest, 3, "other--preview.slop.tech")), second.nonce)
+  const renamedAway = try sentForPass("/")
+  const otherApp = try visit(ticket(try passFor(renamedAway.digest, 9, host, appKey(org, "prj_renamed_away"))), renamedAway.nonce)
+  const keptForOtherApp = try promise(() => keepPass(secret, { app: appKey(org, "prj_renamed_away"), host, person: "per_bea", epoch: 9, checked: now }))
+  const openedWithOtherApps = try visit("/menu", `${passCookie}=${keptForOtherApp}`, "GET", env, navigation)
   const posted = try visit("/menu", "", "POST")
   const unwired = try visit("/menu", "", "GET", { ...env, PREVIEW_PASS_SECRET: undefined })
   const malformed = [try visit(ticket("A.B"), second.nonce), try visit("/menu", `${passCookie}=A.x`)]
@@ -681,7 +849,8 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
       halfADayOn: halfADayOn.map((answered) => [answered.status, setCookies(answered).length]),
       fetchedWithoutPass: [fetchedWithoutPass.status, setCookies(fetchedWithoutPass).length],
       raced: [racedB.status, racedB.headers.get("location"), racedA.status, racedA.headers.get("location")],
-      refused: [replayedAfterUse.status, replayedElsewhere.status, otherHost.status, posted.status, unwired.status],
+      refused: [replayedAfterUse.status, replayedElsewhere.status, otherHost.status, otherApp.status, posted.status, unwired.status],
+      otherApps: [openedWithOtherApps.status, new URL(openedWithOtherApps.headers.get("location") ?? "https://nowhere.invalid/").pathname],
       malformed: malformed.map((answered) => [answered.status, new URL(answered.headers.get("location") ?? "https://nowhere.invalid/").pathname]),
       afterChange: [keptAfterChange.status, olderEpoch.status],
       ahead: [newerEpoch.status, keptNewer.startsWith(`${passCookie}=`), servedAhead.status],
@@ -696,7 +865,8 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
       halfADayOn: [[401, 0], [401, 0], [401, 0]],
       fetchedWithoutPass: [403, 0],
       raced: [302, "/b", 302, "/a"],
-      refused: [403, 403, 403, 403, 403],
+      refused: [403, 403, 403, 403, 403, 403],
+      otherApps: [302, "/api/v1/preview-ticket"],
       malformed: [[403, "/"], [302, "/api/v1/preview-ticket"]],
       afterChange: [302, 403],
       ahead: [302, true, 200],
@@ -716,10 +886,407 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
   const seen = try promise(() => menu.receive(streamed))
   try same([seen.early, seen.intact, seen.ending], [true, true, publicPage.slice(publicPage.indexOf("<footer"))])
   try same([privatePage.includes("Menu"), privatePage.includes("by Bea"), publicPage.includes("Menu"), publicPage.includes("by Bea")], [false, false, true, true])
+  try same(
+    [keptBehindAnyone.headers.get("cache-control"), keptBehindAnyone.headers.get("content-security-policy")],
+    ["private, no-cache", "frame-ancestors 'self' https://slop.tech"],
+  )
+  const control = countedCard(host)
+  const cached = { ...env, CONTROL: control, CARD_CACHE: memoryCardCache() }
+  const opened = [try visit("/menu", keptNewer, "GET", cached, navigation), try visit("/menu", keptNewer, "GET", cached, navigation)]
+  const openedPages = [try promise(() => opened[0]?.text() ?? Promise.resolve("")), try promise(() => opened[1]?.text() ?? Promise.resolve(""))]
+  try same([openedPages.map((html) => html.includes("by Bea")), control.asked()], [[true, true], 1])
+  const tag = keptBehindAnyone.headers.get("etag") ?? ""
+  const revalidated = try visit("/menu", keptNewer, "GET", env, { ...navigation, "if-none-match": tag })
+  const makerRenamed = try visit("/menu", keptNewer, "GET", { ...env, CONTROL: previewCard(host, "preview", "Cy") }, { ...navigation, "if-none-match": tag })
+  try same(
+    [tag.startsWith('W/"'), revalidated.status, try promise(() => revalidated.text()), revalidated.headers.get("etag"), revalidated.headers.get("cache-control"), makerRenamed.status, makerRenamed.headers.get("etag") === tag],
+    [true, 304, "", tag, "private, no-cache", 200, false],
+  )
+  try named(store, "shop", "prj_taker", { ...checkedApp, audience: "Anyone", epoch: 1 })
+  const taken = try visit("/menu", "", "GET", { ...cached, CONTROL: previewCard(host, "preview", "Cy") }, navigation)
+  try same([(try promise(() => taken.text())).includes("by Cy"), dispatcher.calls.at(-1)?.scriptName], [true, (try scriptsOf("prj_taker")).preview])
   for (const CONTROL of [previewCard("other--preview.slop.tech"), previewCard(host, "published"), previewCard(host, "stalled")]) {
     const unavailable = try visit("/menu", keptNewer, "GET", { ...env, CONTROL }, navigation)
     try same([unavailable.status, try promise(() => unavailable.text())], [200, privatePage])
   }
   try promise(() => waits.flush())
   try same(metered.usage.map((event) => event.egressBytes), [seen.bytes])
+})
+
+it.live(`Keep what my app's users save: the published app and the preview each keep their own records and users behind /_slop/, a user signs in by pressing Sign in on the page a link from slop.tech opens, which works once, within 15 minutes and only at its address, and which a mail scanner opening it first does not use up, each shelf lets read, add and change whom its rule says, a page elsewhere cannot write or press Sign in, writes without a body need no content type, the app never sees or sets the sign-in, a maker sent back from slop.tech sees and tidies everything, counts as a maker for ten minutes and is checked again when they next open a page, while a maker pass for another app that held the address counts for nothing, a maker opens slop.tech's own page of what the address keeps, removes ticked records, a whole collection and a person with what they saved, downloads everything and copies the preview's Site to the published app while no one else may, a user adds at most 60 records a minute and keeps no more than their share of the address while others go on adding, all users together stop at half the address, a user deletes themselves, sign-in mail carries only the link's token, its page sends its own origin when Sign in is pressed, and it stops at 5 an hour per email however it is +tagged, 20 an hour from one place, 60 from one network and 200 a day per app for newcomers, the preview's mail included, also when asked for all at once, while the app's users still sign in, one place joins 10 new users a day, an inbox takes 30 records a minute and 200 a day from one IPv6 network, app data requests are metered, a body over 128 KiB is refused before it is read, and the sweep waits two minutes, erases both stores, keeps a tombstone whose erase failed without holding up the rest, and leaves an erased address answering that nothing is there (spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "A maker is someone whose slop.tech account may build the project: its owner and its editors"; spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room"; spec/hosting/index.md, "One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day")`, () => effect {
+  provide startTwins(["email"]) {
+    const { endpoints } = try Twins
+    try promise(() => raiseMailLimit(endpoints.email))
+    const store = memoryRouteStore()
+    try named(store, "diner", "prj_diner", { ...checkedApp, audience: "Anyone", epoch: 2 })
+    const dispatcher = makeForgingDispatcher()
+    const sqls = new Map<string, Sql>()
+    const start = Date.UTC(2026, 11, 7, 9)
+    let now = start
+    let copyLag = 0
+    const stores = sqlAppStores((address) => {
+      const kept = sqls.get(address) ?? memorySql()
+      sqls.set(address, kept)
+      return kept
+    }, { CLOCK_NOW: () => now + copyLag, EMAIL_API: endpoints.email, CF_EMAIL_TOKEN: "cf_twin_token", CF_ACCOUNT_ID: "00000000000000000000000000000001", EMAIL_FROM: "slop.tech <apps@slop.test>" })
+    const secret = "test-preview-pass-secret"
+    const routes = memoryKv()
+    const metered = memoryMeteringSink()
+    const env: DispatchEnv = { ...envOf(store, dispatcher), METERING_SINK: metered, APP_STORE_HOST: breakingFor(stores, appKey(org, "prj_broken")), ROUTES: routes, CONTROL_ORIGIN: "https://slop.tech", PREVIEW_PASS_SECRET: secret, CLOCK_NOW: () => now }
+    const published = "diner.slop.tech"
+    const preview = "diner--preview.slop.tech"
+    const own = { "content-type": "application/json", "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" }
+    const fetched = { "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" }
+    effect function call(host: string, method: string, path: string, cookie = "", body: unknown = undefined, headers: Readonly<Record<string, string>> = method === "GET" ? fetched : own) {
+      return try promise(() => dispatchWorker.fetch(makeAppRequest(`https://${host}${path}`, method, cookie === "" ? headers : { ...headers, cookie }, body), env))
+    }
+    effect function json(host: string, method: string, path: string, cookie = "", body: unknown = undefined, headers: Readonly<Record<string, string>> | undefined = undefined) {
+      const answered = try call(host, method, path, cookie, body, headers ?? (method === "GET" ? fetched : own))
+      const read = try promise(() => answered.json() as Promise<Record<string, unknown>>)
+      return { status: answered.status, body: read }
+    }
+    effect function opened(host: string, link: URL) {
+      const page = try call(host, "GET", `${link.pathname}${link.search}`, "", undefined, { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" })
+      const html = try promise(() => page.text())
+      return { page, html, form: formIn(html) }
+    }
+    effect function pressed(host: string, form: Readonly<Record<string, string>>, origin = `https://${host}`) {
+      return try promise(() => dispatchWorker.fetch(makeFormRequest(`https://${host}/_slop/sign-in/link`, "", form, origin), env))
+    }
+    effect function signIn(host: string, email: string, next = "/") {
+      const asked = try json(host, "POST", "/_slop/sign-in", "", { email, next })
+      const mails = try promise(() => mailedTo(endpoints.email, email))
+      const link = new URL(linkIn(mails.at(-1)))
+      const scanned = try opened(host, link)
+      const seen = try opened(host, link)
+      const used = try pressed(host, seen.form)
+      return { asked, mail: mails.at(-1), link, scanned, seen, used, cookie: jar(used) }
+    }
+    const recordsOf = (answered: { readonly body: Record<string, unknown> }): ReadonlyArray<Record<string, unknown>> =>
+      Array.isArray(answered.body.records) ? answered.body.records as ReadonlyArray<Record<string, unknown>> : [answered.body]
+    const errorOf = (answered: { readonly status: number; readonly body: Record<string, unknown> }) => [answered.status, answered.body.error]
+
+    const signedOut = try json(published, "GET", "/_slop/me")
+    const ada = try signIn(published, "Ada@Diner.test", "/orders")
+    const reused = try call(published, "GET", `${ada.link.pathname}${ada.link.search}`)
+    const pressedAgain = try pressed(published, ada.seen.form)
+    const csrf = try json(published, "POST", "/_slop/sign-in", "", { email: "mallory@diner.test" })
+    const malloryLink = new URL(linkIn((try promise(() => mailedTo(endpoints.email, "mallory@diner.test"))).at(-1)))
+    const mallorys = try opened(published, malloryLink)
+    const crossSitePress = try pressed(published, mallorys.form, "https://evil.slop.tech")
+    const confirmations = try Effect.all([pressed(published, mallorys.form), pressed(published, mallorys.form)], { concurrency: 2 })
+    const [malloryPresses, duplicate] = confirmations[0].status === 303 ? confirmations : [confirmations[1], confirmations[0]] as const
+    try same([duplicate.status, setCookies(duplicate)], [400, []])
+    const adaMe = try json(published, "GET", "/_slop/me", ada.cookie)
+    const todo = try json(published, "POST", "/_slop/mine/todos", ada.cookie, { data: { title: "Buy eggs" } })
+    const todoId = String(todo.body.id)
+    const adaTodos = try json(published, "GET", "/_slop/mine/todos", ada.cookie)
+
+    const late = try json(published, "POST", "/_slop/sign-in", "", { email: "bea@diner.test" })
+    const lateLink = new URL(linkIn((try promise(() => mailedTo(endpoints.email, "bea@diner.test"))).at(-1)))
+    now = start + 16 * 60_000
+    const expired = try call(published, "GET", `${lateLink.pathname}${lateLink.search}`)
+    const elsewhere = try call(preview, "GET", `${lateLink.pathname}${lateLink.search}`)
+    const bea = try signIn(published, "bea@diner.test")
+    const beaTodos = try json(published, "GET", "/_slop/mine/todos", bea.cookie)
+    const beaReadsAdas = try json(published, "GET", `/_slop/mine/todos/${todoId}`, bea.cookie)
+
+    const signed = try json(published, "POST", "/_slop/shared/guestbook", ada.cookie, { data: { says: "Lovely" } })
+    const signedId = String(signed.body.id)
+    const beaSees = try json(published, "GET", "/_slop/shared/guestbook", bea.cookie)
+    const anyoneSees = try json(published, "GET", "/_slop/shared/guestbook")
+    const beaChanges = try json(published, "PUT", `/_slop/shared/guestbook/${signedId}`, bea.cookie, { data: { says: "Mine now" } })
+    const anyoneChanges = try json(published, "PUT", `/_slop/shared/guestbook/${signedId}`, "", { data: { says: "Mine now" } })
+    const adaChanges = try json(published, "PUT", `/_slop/shared/guestbook/${signedId}`, ada.cookie, { data: { says: "Lovely, again" } })
+    const anyoneSigns = try json(published, "POST", "/_slop/shared/guestbook", "", { data: { says: "hi" } })
+    const adaPutsUpAMenu = try json(published, "POST", "/_slop/site/menu", ada.cookie, { data: { dish: "Soup" } })
+    const anyoneWrites = try json(published, "POST", "/_slop/inbox/contact", "", { data: { message: "Open on Sunday?" } })
+    const anyoneReadsInbox = try json(published, "GET", "/_slop/inbox/contact")
+    const adaReadsInbox = try json(published, "GET", "/_slop/inbox/contact", ada.cookie)
+    const tooBig = try json(published, "POST", "/_slop/mine/todos", ada.cookie, { data: "x".repeat(70_000) })
+    const wayTooBig = try json(published, "POST", "/_slop/inbox/contact", "", { data: "x".repeat(300_000) })
+    const fromOneNetwork: Array<number> = []
+    for (let i = 1; i <= 31; i++) fromOneNetwork.push((try json(published, "POST", "/_slop/inbox/orders", "", { data: { n: i } }, { ...own, "cf-connecting-ip": `2001:db8:1:1::${i.toString(16)}` })).status)
+    const lastLine = "Include the signed packing slip"
+    const fromAnotherNetwork = try json(published, "POST", "/_slop/inbox/orders", "", { data: { n: 0, notes: "x".repeat(4200) + lastLine } }, { ...own, "cf-connecting-ip": "2001:db8:1:2::1" })
+
+    const crossSite = [
+      try json(published, "POST", "/_slop/mine/todos", ada.cookie, { data: {} }, { "content-type": "application/json", "sec-fetch-site": "same-site" }),
+      try json(published, "POST", "/_slop/mine/todos", ada.cookie, { data: {} }, { "content-type": "application/json", origin: "https://evil.slop.tech" }),
+      try json(published, "POST", "/_slop/mine/todos", ada.cookie, { data: {} }, { "content-type": "text/plain", "sec-fetch-site": "same-origin" }),
+    ]
+    const byOrigin = try json(published, "POST", "/_slop/mine/todos", ada.cookie, { data: { title: "From the page" } }, { "content-type": "application/json", origin: `https://${published}` })
+
+    const previewMe = try json(preview, "GET", "/_slop/me", ada.cookie)
+    const previewTodos = try json(preview, "GET", "/_slop/mine/todos", ada.cookie)
+    const previewAda = try signIn(preview, "ada@diner.test")
+    const previewOwn = try json(preview, "GET", "/_slop/mine/todos", previewAda.cookie)
+
+    const page = try call(published, "GET", "/menu", `${ada.cookie}; theme=dark`, undefined, { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" })
+    const seenByApp = dispatcher.calls.at(-1)?.request.headers.get("cookie")
+
+    const askMaker = try call(published, "GET", "/_slop/maker?next=/admin")
+    const makerAsk = new URL(askMaker.headers.get("location") ?? "https://nowhere.invalid/")
+    const nonce = jar(askMaker)
+    const diner = appKey(org, "prj_diner")
+    const strangerAsk = try call(published, "GET", "/_slop/maker?next=/admin")
+    const strangerNonce = new URL(strangerAsk.headers.get("location") ?? "https://nowhere.invalid/").searchParams.get("nonce") ?? ""
+    const strangerPass = try promise(() => mintPass(secret, { app: appKey("org_old", "prj_old"), host: published, person: "per_old", epoch: 40, exp: now + 60_000, nonce: strangerNonce }, "maker"))
+    const stranger = jar(try call(published, "GET", `/_slop/maker/ticket?pass=${encodeURIComponent(strangerPass)}&back=/admin`, jar(strangerAsk)))
+    const strangerKept = try promise(() => keepPass(secret, { app: appKey("org_old", "prj_old"), host: published, person: "per_old", epoch: 40, checked: now }, "maker"))
+    const strangerInbox = try json(published, "GET", "/_slop/inbox/contact", `${makerCookie}=${strangerKept}`)
+    const approvedAt = now
+    const makerPass = try promise(() => mintPass(secret, { app: diner, host: published, person: "per_owner", epoch: 2, exp: approvedAt + 60_000, nonce: makerAsk.searchParams.get("nonce") ?? "" }, "maker"))
+    const previewPass = try promise(() => mintPass(secret, { app: diner, host: published, person: "per_owner", epoch: 2, exp: now + 60_000, nonce: makerAsk.searchParams.get("nonce") ?? "" }))
+    const wrongPurpose = try call(published, "GET", `/_slop/maker/ticket?pass=${encodeURIComponent(previewPass)}&back=/admin`, nonce)
+    const noPass = try call(published, "GET", "/_slop/maker/ticket?back=/admin", nonce)
+    now = approvedAt + 59_999
+    const madeMaker = try call(published, "GET", `/_slop/maker/ticket?pass=${encodeURIComponent(makerPass)}&back=/admin`, nonce)
+    const maker = jar(madeMaker)
+    const makerMe = try json(published, "GET", "/_slop/me", maker)
+    const makerTodos = try json(published, "GET", "/_slop/mine/todos", maker)
+    const makerInbox = try json(published, "GET", "/_slop/inbox/contact", maker)
+    const makerMenu = try json(published, "POST", "/_slop/site/menu", maker, { data: { dish: "Old soup" } })
+    const makerTidies = try json(published, "DELETE", `/_slop/shared/guestbook/${signedId}`, maker, undefined, fetched)
+
+    const navigating = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" }
+    effect function viewed(host: string, path: string, cookie: string) {
+      const answered = try call(host, "GET", path, cookie, undefined, navigating)
+      return { status: answered.status, html: try promise(() => answered.text()), headers: answered.headers }
+    }
+    effect function tidy(host: string, cookie: string, pairs: ReadonlyArray<readonly [string, string]>, origin = `https://${host}`) {
+      const answered = try promise(() => dispatchWorker.fetch(makeTidyRequest(`https://${host}/_slop/data`, cookie, pairs, origin), env))
+      return [answered.status, answered.headers.get("location")]
+    }
+    const strangerData = try viewed(published, "/_slop/data", ada.cookie)
+    const makerData = try viewed(published, "/_slop/data", maker)
+    const ordersSeen = try viewed(published, "/_slop/data?shelf=inbox&collection=orders", maker)
+    try same(ordersSeen.html.includes(lastLine), true)
+    const orderIds = [...ordersSeen.html.matchAll(/name="id" value="([a-f0-9]{32})"/g)].map((found) => found[1] ?? "")
+    const removedTwo = try tidy(published, maker, [["do", "remove"], ["shelf", "inbox"], ["collection", "orders"], ["id", orderIds[0] ?? ""], ["id", orderIds[1] ?? ""]])
+    const clearUnsure = try tidy(published, maker, [["do", "clear"], ["shelf", "inbox"], ["collection", "orders"]])
+    const tidyElsewhere = try tidy(published, maker, [["do", "clear"], ["shelf", "inbox"], ["collection", "orders"], ["sure", "yes"]], "https://evil.slop.tech")
+    const strangerTidies = try tidy(published, ada.cookie, [["do", "clear"], ["shelf", "inbox"], ["collection", "orders"], ["sure", "yes"]])
+    const cleared = try tidy(published, maker, [["do", "clear"], ["shelf", "inbox"], ["collection", "orders"], ["sure", "yes"]])
+    const ordersLeft = try json(published, "GET", "/_slop/inbox/orders", maker)
+    const mallory = jar(malloryPresses)
+    const malloryId = String(((try json(published, "GET", "/_slop/me", mallory)).body.user as { readonly id?: string } | null)?.id ?? "")
+    const malloryNote = try json(published, "POST", "/_slop/shared/notes", mallory, { data: { spam: true } })
+    const peopleSeen = try viewed(published, "/_slop/data?people=1", maker)
+    const forgotMallory = try tidy(published, maker, [["do", "forget"], ["person", malloryId], ["sure", "yes"]])
+    const malloryAfter = try json(published, "GET", "/_slop/me", mallory)
+    const notesAfter = try json(published, "GET", "/_slop/shared/notes")
+    const exported = try call(published, "GET", "/_slop/data/export", maker, undefined, navigating)
+    const exportedText = try promise(() => exported.text())
+    const everything = try Effect.try(() => JSON.parse(exportedText)) as { readonly people: ReadonlyArray<{ readonly email: string }>; readonly records: ReadonlyArray<{ readonly shelf: string; readonly data: unknown }> }
+    const strangerExports = try json(published, "GET", "/_slop/data/export", ada.cookie)
+
+    const previewAsk = try call(preview, "GET", "/_slop/maker?next=/_slop/data")
+    const previewNonce = new URL(previewAsk.headers.get("location") ?? "https://nowhere.invalid/").searchParams.get("nonce") ?? ""
+    const previewMakerPass = try promise(() => mintPass(secret, { app: diner, host: preview, person: "per_owner", epoch: 2, exp: now + 60_000, nonce: previewNonce }, "maker"))
+    const previewMaker = jar(try call(preview, "GET", `/_slop/maker/ticket?pass=${encodeURIComponent(previewMakerPass)}&back=/_slop/data`, jar(previewAsk)))
+    try json(preview, "POST", "/_slop/site/menu", previewMaker, { data: { dish: "Soup" } })
+    try json(preview, "POST", "/_slop/site/menu", previewMaker, { data: { dish: "Pie" } })
+    const previewData = try viewed(preview, "/_slop/data", previewMaker)
+    const copyFromPublished = try tidy(published, maker, [["do", "copy"], ["sure", "yes"]])
+    for (let i = 0; i < 100; i++) try json(preview, "POST", "/_slop/site/pages", previewMaker, { data: { page: i } })
+    const photo = "📷".repeat(12_500)
+    for (let i = 0; i < 3; i++) try json(preview, "POST", "/_slop/site/photos", previewMaker, { data: photo })
+    const dinerSql = sqls.get(`${appKey(org, "prj_diner")}#published`)
+    const roomBefore = try Effect.try(() => dinerSql?.exec("SELECT value FROM meta WHERE key = 'bytes'")[0]?.value ?? "0")
+    try Effect.try(() => dinerSql?.exec("UPDATE meta SET value = ? WHERE key = 'bytes'", String(1_073_730_000)))
+    const copyFull = try tidy(preview, previewMaker, [["do", "copy"], ["sure", "yes"]])
+    const menuAfterFull = try json(published, "GET", "/_slop/site/menu")
+    const pagesAfterFull = try json(published, "GET", "/_slop/site/pages")
+    try Effect.try(() => dinerSql?.exec("UPDATE meta SET value = ? WHERE key = 'bytes'", String(roomBefore)))
+    try Effect.try(() => dinerSql?.exec("CREATE TRIGGER interrupt_copy BEFORE INSERT ON records WHEN NEW.shelf = 'SiteShelf' AND NEW.collection = 'photos' BEGIN SELECT RAISE(ABORT, 'write failed'); END"))
+    const interrupted = try tidy(preview, previewMaker, [["do", "copy"], ["sure", "yes"]])
+    try Effect.try(() => dinerSql?.exec("DROP TRIGGER interrupt_copy"))
+    const menuAfterFailure = try json(published, "GET", "/_slop/site/menu")
+    const pagesAfterFailure = try json(published, "GET", "/_slop/site/pages")
+    copyLag = 10 * 60_000
+    const tooLate = try tidy(preview, previewMaker, [["do", "copy"], ["sure", "yes"]])
+    const keptMenu = try json(published, "GET", "/_slop/site/menu")
+    try same([tooLate[0], recordsOf(keptMenu).map((record) => record.data)], [503, [{ dish: "Old soup" }]])
+    copyLag = 0
+    const copied = try tidy(preview, previewMaker, [["do", "copy"], ["sure", "yes"]])
+    const publishedMenu = try json(published, "GET", "/_slop/site/menu")
+    const publishedPhotos = try json(published, "GET", "/_slop/site/photos")
+    const todosKept = try json(published, "GET", "/_slop/mine/todos", maker)
+    const makerElsewhere = try json(preview, "GET", "/_slop/me", maker)
+    now = approvedAt + 10 * 60_000 - 1
+    const beforeExpiry = try json(published, "GET", "/_slop/inbox/contact", maker)
+    now = approvedAt + 10 * 60_000
+    const atExpiry = try json(published, "GET", "/_slop/inbox/contact", maker)
+    try same([beforeExpiry.status, errorOf(atExpiry)], [200, [403, "not_allowed"]])
+    now = approvedAt + 11 * 60_000
+    const makerLater = try call(published, "GET", "/admin", maker, undefined, { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" })
+    const recheck = new URL(makerLater.headers.get("location") ?? "https://nowhere.invalid/")
+    const makerFetches = try json(published, "GET", "/_slop/me", maker)
+
+    now = now + 60_000
+    const beaBurst: Array<number> = []
+    for (let i = 0; i < 61; i++) beaBurst.push((try json(published, "POST", "/_slop/shared/notes", bea.cookie, { data: { n: i } })).status)
+    const beaId = String(((try json(published, "GET", "/_slop/me", bea.cookie)).body.user as { readonly id?: string } | null)?.id ?? "")
+    try Effect.try(() => dinerSql?.exec("UPDATE owners SET bytes = ? WHERE owner = ?", 67_108_000, beaId))
+    now = now + 60_000
+    const beaFull = try json(published, "POST", "/_slop/mine/notes", bea.cookie, { data: "x".repeat(1_000) })
+    const adaStillAdds = try json(published, "POST", "/_slop/shared/notes", ada.cookie, { data: { n: "ada" } })
+    const usersBefore = try Effect.try(() => dinerSql?.exec("SELECT value FROM meta WHERE key = 'usersBytes'")[0]?.value ?? "0")
+    try Effect.try(() => dinerSql?.exec("UPDATE meta SET value = ? WHERE key = 'usersBytes'", String(536_870_000)))
+    const usersFull = try json(published, "POST", "/_slop/shared/notes", ada.cookie, { data: "x".repeat(1_000) })
+    try Effect.try(() => dinerSql?.exec("UPDATE meta SET value = ? WHERE key = 'usersBytes'", String(usersBefore)))
+    const beaNote = try json(published, "POST", "/_slop/shared/guestbook", bea.cookie, { data: { says: "Bye" } })
+    const beaLeaves = try json(published, "DELETE", "/_slop/me", bea.cookie)
+    const beaGone = try json(published, "GET", "/_slop/me", bea.cookie)
+    const guestbookAfter = try json(published, "GET", "/_slop/shared/guestbook")
+    const adaOut = try call(published, "POST", "/_slop/sign-out", ada.cookie, undefined, fetched)
+    const adaAfterOut = try json(published, "GET", "/_slop/me", ada.cookie)
+
+    const perEmail: Array<number> = []
+    for (let i = 0; i < 6; i++) perEmail.push((try json(published, "POST", "/_slop/sign-in", "", { email: i === 0 ? "cy@diner.test" : `cy+${i}@diner.test` })).status)
+    const fromOnePlace: Array<number> = []
+    for (let i = 0; i < 21; i++) fromOnePlace.push((try json(published, "POST", "/_slop/sign-in", "", { email: `walk${i}@diner.test` }, { ...own, "cf-connecting-ip": "203.0.113.9" })).status)
+    const sentToday = 3 + 1 + 1 + 5 + 20
+    const together = try promise(() => Promise.all(Array.from({ length: 200 - sentToday + 10 }, (_, k) =>
+      dispatchWorker.fetch(makeAppRequest(`https://${published}/_slop/sign-in`, "POST", { ...own, "cf-connecting-ip": `2001:db8:${(k + 16).toString(16)}::1` }, { email: `crowd${k}@diner.test` }), env).then((answered) => answered.status))))
+    const userAfterCrowd = try json(published, "POST", "/_slop/sign-in", "", { email: "ada@diner.test" }, { ...own, "cf-connecting-ip": "198.51.100.7" })
+    now = now + 24 * 3_600_000
+    const nextDay = try json(published, "POST", "/_slop/sign-in", "", { email: "dee@diner.test" })
+    const fromOneNetworkMail: Array<number> = []
+    for (let i = 0; i < 61; i++) fromOneNetworkMail.push((try json(published, "POST", "/_slop/sign-in", "", { email: `net${i}@diner.test` }, { ...own, "cf-connecting-ip": `2001:db8:9:${i.toString(16)}::1` })).status)
+    const joined: Array<number> = []
+    for (let i = 0; i < 11; i++) {
+      const newcomer = try signIn(published, `join${i}@diner.test`)
+      joined.push(newcomer.used.status)
+    }
+    const crowdedLink = new URL(linkIn((try promise(() => mailedTo(endpoints.email, "join10@diner.test"))).at(-1)))
+    const crowdedPress = try pressed(published, (try opened(published, crowdedLink)).form)
+    const crowdedPage = try promise(() => crowdedPress.text())
+    const inboxDay: Array<number> = []
+    for (let minute = 0; minute < 7; minute++) {
+      for (let i = 0; i < 30; i++) inboxDay.push((try json(published, "POST", "/_slop/inbox/day", "", { data: { minute, i } }, { ...own, "cf-connecting-ip": "2001:db8:5:5::1" })).status)
+      now = now + 60_000
+    }
+
+    const adaAgain = try signIn(published, "ada@diner.test")
+    const beforeSweep = try json(published, "GET", "/_slop/mine/todos", adaAgain.cookie)
+    routes.put(routeKeys.erase(appKey(org, "prj_broken")), { app: appKey(org, "prj_broken"), at: now })
+    routes.put(routeKeys.erase(appKey(org, "prj_diner")), { app: appKey(org, "prj_diner"), at: now })
+    const tooSoon = try promise(() => sweep(env))
+    now = now + 3 * 60_000
+    const pending = routeKeys.erase(appKey(org, "prj_diner"))
+    for (const delayed of [null, { app: appKey(org, "prj_other"), at: start }]) {
+      routes.put(pending, delayed)
+      try same([try promise(() => sweep(env)), routes.keys().includes(pending)], [[], true])
+    }
+    routes.put(pending, { app: appKey(org, "prj_diner"), at: now - 3 * 60_000 })
+    const swept = try promise(() => sweep(env))
+    const afterSweep = [
+      try json(published, "GET", "/_slop/me", adaAgain.cookie),
+      try json(published, "GET", "/_slop/shared/guestbook"),
+      try json(preview, "GET", "/_slop/me", previewAda.cookie),
+    ]
+
+    try same(
+      {
+        signedOut: [signedOut.status, signedOut.body],
+        mail: [ada.asked.status, ada.asked.body, ada.mail?.subject, ada.mail?.text.includes("works once, for 15 minutes"), ada.mail?.text.includes("https://slop.tech/report?page=diner.slop.tech"), ada.link.host, [...ada.link.searchParams.keys()], ada.mail?.text.includes("/orders")],
+        signedIn: [ada.used.status, ada.used.headers.get("location"), ada.cookie.startsWith(`${appCookie}=`), setCookies(ada.used)[0]?.includes("HttpOnly; SameSite=Lax; Max-Age=2592000"), reused.status, pressedAgain.status],
+        confirm: [ada.scanned.page.status, setCookies(ada.scanned.page), ada.seen.html.includes("Sign in to diner.slop.tech"), ada.seen.html.includes("as ada@diner.test"), ada.seen.form.next, ada.seen.page.headers.get("content-security-policy")?.includes("frame-ancestors 'none'"), ada.seen.page.headers.get("referrer-policy")],
+        loginCsrf: [csrf.status, crossSitePress.status, setCookies(crossSitePress), malloryPresses.status],
+        adaMe: [adaMe.body.maker, (adaMe.body.user as { readonly email?: string } | null)?.email],
+        adaTodos: [todo.status, recordsOf(adaTodos).map((record) => [record.mine, record.data]), adaTodos.body.next],
+        links: [late.status, expired.status, elsewhere.status, bea.used.status],
+        mine: [recordsOf(beaTodos).length, errorOf(beaReadsAdas)],
+        shared: [
+          recordsOf(beaSees).map((record) => [record.mine, record.data]),
+          recordsOf(anyoneSees).length,
+          errorOf(beaChanges), errorOf(anyoneChanges), [adaChanges.status, adaChanges.body.data], errorOf(anyoneSigns),
+        ],
+        site: errorOf(adaPutsUpAMenu),
+        inbox: [anyoneWrites.status, errorOf(anyoneReadsInbox), errorOf(adaReadsInbox)],
+        tooBig: [errorOf(tooBig), errorOf(wayTooBig)],
+        inboxPlaces: [fromOneNetwork.filter((status) => status === 201).length, fromOneNetwork.at(-1), fromAnotherNetwork.status],
+        crossSite: crossSite.map(errorOf),
+        byOrigin: byOrigin.status,
+        apart: [previewMe.body.user, errorOf(previewTodos), recordsOf(previewOwn).length],
+        tenant: [page.status, seenByApp, setCookies(page)],
+        maker: [
+          askMaker.status, makerAsk.origin + makerAsk.pathname, makerAsk.searchParams.get("purpose"), makerAsk.searchParams.get("host"), makerAsk.searchParams.get("back"),
+          wrongPurpose.headers.get("location"), setCookies(wrongPurpose).some((cookie) => cookie.startsWith(`${makerCookie}=;`)), noPass.status, setCookies(noPass).some((cookie) => cookie.startsWith(`${makerCookie}=;`)),
+          madeMaker.status, madeMaker.headers.get("location"), maker.includes(`${makerCookie}=`),
+        ],
+        makerSees: [
+          makerMe.body, recordsOf(makerTodos).map((record) => record.data),
+          recordsOf(makerInbox).map((record) => record.data),
+          makerMenu.status, makerTidies.body, makerElsewhere.body.maker,
+        ],
+        stranger: [stranger.includes(`${makerCookie}=`), errorOf(strangerInbox)],
+        recheck: [makerLater.status, recheck.pathname, recheck.searchParams.get("purpose"), recheck.searchParams.get("quiet"), makerFetches.body.maker],
+        userShare: [beaBurst.filter((status) => status === 201).length, beaBurst.at(-1), errorOf(beaFull), adaStillAdds.status],
+        leave: [beaNote.status, beaLeaves.status, beaGone.body.user, recordsOf(guestbookAfter).length],
+        signOut: [adaOut.status, setCookies(adaOut)[0]?.includes("Max-Age=0"), adaAfterOut.body.user],
+        limits: [perEmail, fromOnePlace.filter((status) => status === 202).length, fromOnePlace.at(-1), together.filter((status) => status === 202).length, together.filter((status) => status === 429).length, nextDay.status],
+        sweep: [recordsOf(beforeSweep).length, tooSoon, swept, routes.keys(), afterSweep.map(errorOf)],
+        dataPage: [
+          strangerData.status, strangerData.html.includes("Open it as a maker"), strangerData.html.includes("todos"),
+          makerData.status, makerData.html.includes("What diner.slop.tech keeps"), makerData.html.includes("collection=todos"), makerData.html.includes("Copy the Site"), makerData.headers.get("content-security-policy")?.includes("frame-ancestors 'none'"),
+          orderIds.length, removedTwo, clearUnsure, tidyElsewhere, strangerTidies[0], cleared, recordsOf(ordersLeft).length,
+        ],
+        people: [malloryNote.status, peopleSeen.html.includes("mallory@diner.test"), forgotMallory, malloryAfter.body.user, recordsOf(notesAfter).some((record) => (record.data as { readonly spam?: boolean }).spam === true)],
+        exported: [exported.status, exported.headers.get("content-disposition")?.startsWith("attachment"), everything.people.map((person) => person.email).includes("ada@diner.test"), everything.records.some((record) => record.shelf === "MineShelf" && (record.data as { readonly title?: string }).title === "Buy eggs"), errorOf(strangerExports)],
+        copySite: [previewData.html.includes("Copy the Site"), copyFromPublished[0], copied, recordsOf(publishedMenu).map((record) => (record.data as { readonly dish: string }).dish).toSorted(), recordsOf(todosKept).length],
+        atomicCopy: [copyFull, recordsOf(menuAfterFull).map((record) => record.data), recordsOf(pagesAfterFull).length, interrupted[0], recordsOf(menuAfterFailure).map((record) => record.data), recordsOf(pagesAfterFailure).length, recordsOf(publishedPhotos).filter((record) => record.data === photo).length],
+        users: [errorOf(usersFull), userAfterCrowd.status],
+        network: [fromOneNetworkMail.filter((status) => status === 202).length, fromOneNetworkMail.at(-1)],
+        joins: [joined, crowdedPage.includes("Too many people signed up from here today")],
+        inboxDay: [inboxDay.filter((status) => status === 201).length, inboxDay.at(-1)],
+        metered: metered.usage.some((event) => event.path === "/_slop/data/export" && event.status === 200),
+      },
+      {
+        signedOut: [200, { user: null, maker: false }],
+        mail: [202, { sent: true }, "Sign in to diner.slop.tech", true, true, published, ["token"], false],
+        signedIn: [303, "/orders", true, true, 400, 400],
+        confirm: [200, [], true, true, "/orders", true, "same-origin"],
+        loginCsrf: [202, 403, [], 303],
+        adaMe: [false, "ada@diner.test"],
+        adaTodos: [201, [[true, { title: "Buy eggs" }]], null],
+        links: [202, 400, 400, 303],
+        mine: [0, [404, "not_found"]],
+        shared: [[[false, { says: "Lovely" }]], 1, [403, "not_allowed"], [401, "sign_in_needed"], [200, { says: "Lovely, again" }], [401, "sign_in_needed"]],
+        site: [403, "not_allowed"],
+        inbox: [201, [403, "not_allowed"], [403, "not_allowed"]],
+        tooBig: [[413, "too_large"], [413, "too_large"]],
+        inboxPlaces: [30, 429, 201],
+        crossSite: [[403, "cross_origin"], [403, "cross_origin"], [403, "cross_origin"]],
+        byOrigin: 201,
+        apart: [null, [401, "sign_in_needed"], 0],
+        tenant: [200, "theme=dark", []],
+        maker: [302, "https://slop.tech/api/v1/preview-ticket", "maker", published, "/admin", "/admin", true, 302, true, 302, "/admin", true],
+        makerSees: [{ user: null, maker: true }, [{ title: "From the page" }, { title: "Buy eggs" }], [{ message: "Open on Sunday?" }], 201, { removed: true }, false],
+        stranger: [false, [403, "not_allowed"]],
+        recheck: [302, "/api/v1/preview-ticket", "maker", "1", false],
+        userShare: [60, 429, [507, "user_full"], 201],
+        leave: [201, 200, null, 0],
+        signOut: [200, true, null],
+        limits: [[202, 202, 202, 202, 202, 429], 20, 429, 200 - sentToday, 10, 202],
+        sweep: [2, [], [appKey(org, "prj_diner")], [routeKeys.erase(appKey(org, "prj_broken"))], [[404, "not_found"], [404, "not_found"], [404, "not_found"]]],
+        dataPage: [
+          200, true, false,
+          200, true, true, false, true,
+          31, [303, "/_slop/data?shelf=inbox&collection=orders&done=removed&n=2"], [303, "/_slop/data?shelf=inbox&collection=orders&done=notSure"], [403, null], 200, [303, "/_slop/data?shelf=inbox&collection=orders&done=cleared&n=29"], 0,
+        ],
+        people: [201, true, [303, "/_slop/data?people=1&done=forgot"], null, false],
+        exported: [200, true, true, true, [403, "not_allowed"]],
+        copySite: [true, 403, [303, "/_slop/data?done=copied"], ["Pie", "Soup"], 2],
+        atomicCopy: [[303, "/_slop/data?done=copyFull"], [{ dish: "Old soup" }], 0, 503, [{ dish: "Old soup" }], 0, 3],
+        users: [[507, "full"], 202],
+        network: [60, 429],
+        joins: [[303, 303, 303, 303, 303, 303, 303, 303, 303, 303, 429], true],
+        inboxDay: [200, 429],
+        metered: true,
+      },
+    )
+  }
 })

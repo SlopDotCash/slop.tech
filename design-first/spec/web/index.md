@@ -43,7 +43,10 @@ its project, and a copy is a new private project of the person who made it;
 Delete asks once; Deleted lists what was deleted, each with Restore; Shared
 with me lists the projects others shared with the person, each with its
 owner. A prompt typed on Home before sign-in is kept through sign-in and
-makes the person's first project, with nothing asked again.
+makes the person's first project, with nothing asked again. One note at a
+time says what just happened, with its Undo where there is one: the next note
+replaces it, and it goes once the person has moved on from the page it
+led to.
 
 ### A card shows its project's name, when it last changed and where it is in its life
 
@@ -229,7 +232,7 @@ type Mode = Use | Comment
 type Side = Chat | Canvas
 type Gate = Unread | Off | On
 type Asking = NotAsking | AskingMessage | AskingStory | AskingUpdate
-type Draft = { story: int, title: str, purpose: str, steps: List[D::Step], fresh: int, dirty: bool, linking: int, sending: int }
+type Draft = { story: int, title: str, purpose: str, steps: List[D::Step], fresh: int, dirty: bool, linking: int, sending: int, replyTurn: int }
 type Web = {
   kept: str, making: str, switched: bool,
   project: str, seq: int, mode: Mode, screen: int, picked: int, waiting: bool,
@@ -237,7 +240,7 @@ type Web = {
   typed: str, modelSize: Sz::Size, asking: Asking, sent: List[int], visitor: str
 }
 
-pure val noDraft: Draft = { story: 0, title: "", purpose: "", steps: List(), fresh: 0, dirty: false, linking: 0, sending: 0 }
+pure val noDraft: Draft = { story: 0, title: "", purpose: "", steps: List(), fresh: 0, dirty: false, linking: 0, sending: 0, replyTurn: 0 }
 
 pure val initial: Web = {
   kept: "", making: "", switched: false,
@@ -604,8 +607,10 @@ A draft with no changes may be set aside for another story. Save only first
 goes to the design and waits for its answer; only then is the draft done.
 Save and update design goes out as a send, and the draft is done only once
 that send lands; one that fails, is stopped, is cancelled or is answered with
-a question leaves the draft open as it was typed. While its send runs, or the
-server has not yet taken it, the draft is neither saved nor set aside.
+a question leaves the draft open as it was typed. On a phone the draft shows
+the answer to its own send, even after switching tabs or another story edit.
+While its send runs, or the server has not yet taken it, the draft is neither
+saved nor set aside.
 
 ```quint
 pure val leaving: Set[str] = Set("draftSaved", "sendEnded", "discardDraft", "showDesign")
@@ -1026,7 +1031,7 @@ pure def canSendEnded(w: Web, project: str, turn: int, finish: C::Phase, text: s
 pure def sendEnded(w: Web, project: str, turn: int, finish: C::Phase, text: str): Web =
   if (w.sent.includes(turn)) { ...w, sent: w.sent.select(t => t != turn), typed: if (givesBack(finish) and w.typed == "") text else w.typed }
   else if (finish == C::Applied) { ...w, drafting: false, draft: noDraft }
-  else { ...w, draft: { ...w.draft, sending: 0 } }
+  else { ...w, draft: { ...w.draft, sending: 0, replyTurn: turn } }
 
 pure def lawAnEndedSendGivesBackItsWords(w: Web, turn: int, finish: C::Phase, text: str): bool =
   (canSendEnded(w, w.project, turn, finish, text) and w.sent.includes(turn) and givesBack(finish) and w.typed == "")
@@ -1051,6 +1056,9 @@ pure val eval_witness_sometimesWordsGivenBack = (
 ```
 
 ### The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Normal
+
+The picker opens above the composer, so every size it offers is on screen,
+on a phone as on a desktop, and moves with the arrow keys.
 
 ```quint
 pure def sizeFor(plan: Pr::Plan, chosen: Sz::Size): Sz::Size = if (Pr::sizeAllowed(plan, chosen)) chosen else Sz::Normal
@@ -1247,12 +1255,16 @@ and someone invited to edit without a paid plan sees one line saying what a
 plan adds. The project name's menu offers Download a copy of the design and
 its stories to the owner and to anyone who can edit. Version history lets
 them read a story and its steps and download any saved design without
-restoring it. After a build, the same menu and Export project on App
-offer the checked source ZIP. Only the owner can export the project ZIP,
+restoring it. After a build, the same menu and Export project on App open
+the export dialog, which offers the checked source ZIP only while Advanced
+mode is on. Only the owner can export the project ZIP,
 which adds the design, stories, rendered screens and built website. Its
 manifest names the app version, the source commit and the separate design
-revision. The static asset provider provisions no customer database. The
-dialog and manifest say so.
+revision; for a version built before slop.tech kept app code it holds no
+source and its manifest says so. What the app's users saved stays on
+slop.tech and is in no project download: the dialog and manifest say so,
+and the dialog points to See what your app keeps, where the makers download
+it. Advanced mode's Download app code opens the same dialog.
 They can pick a published release or the uploaded preview. The link opens the
 shared view without an account: the design to click through and comment
 on, beside its stories to read and the visitor's own comments, each sent to
@@ -1400,7 +1412,8 @@ pure val commentValues = Set(
 ### The owner can connect source and inspect external CI from Export
 
 Export retains its design, checked app version and source ZIP actions. Its
-Source and CI section starts with an explicit connection read. It offers the
+Source and CI section shows only while Advanced mode is on, and starts with
+an explicit connection read. It offers the
 GitHub App OAuth connection for a repository the owner administers, a branch,
 and an optional existing Actions workflow filename. It shows the bound
 repository and synchronized SHA, sync, sync-and-return-to-internal, and revoke.
@@ -1414,6 +1427,8 @@ publication or native release approval.
 ```quint
 pure def manageSource(access: Access, phase: P::Phase): bool =
   downloads(access) and access == Owner and phase == P::Active
+pure def sourceShown(access: Access, phase: P::Phase, gate: Gate): bool =
+  manageSource(access, phase) and buildDetailOn(gate, AppPage)
 pure def sourceRunLabel(bindingSha: str, runSha: str, runStatus: str, conclusion: str): str =
   val matches = bindingSha != "" and bindingSha == runSha
   if (P::sourcePassed(matches, runStatus == "completed", conclusion == "success")) "success"
@@ -1423,6 +1438,8 @@ pure def sourceRunLabel(bindingSha: str, runSha: str, runStatus: str, conclusion
   else runStatus
 pure def lawSourceRequiresAnActiveOwner(access: Access, phase: P::Phase): bool =
   manageSource(access, phase) implies (access == Owner and phase == P::Active)
+pure def lawSourceShowsOnlyWithAdvancedOn(access: Access, phase: P::Phase, gate: Gate): bool =
+  sourceShown(access, phase, gate) implies (gate == On and manageSource(access, phase))
 pure def lawSourceSuccessNeedsACompletedRun(bindingSha: str, runSha: str, runStatus: str, conclusion: str): bool =
   sourceRunLabel(bindingSha, runSha, runStatus, conclusion) == "success" implies
     (bindingSha != "" and bindingSha == runSha and runStatus == "completed" and conclusion == "success" and P::externalActionsCredits == 0)
@@ -1460,12 +1477,22 @@ and not what its users saved, and Stop publishing, whose Undo publishes it
 again; once stopped, it offers to publish that version again and, while the
 preview is newer, to publish the preview instead. A preview or published app staff took down says so, with the reason
 they gave, and offers nothing that opens it: a preview taken down answers
-nobody, its owner included. The app's name can be changed, after a warning that its old
-addresses stop working. The build's own rules are in [Builds](../builds/),
+nobody, its owner included. Under the preview and the published app the App
+tab says "Anything saved in the preview stays in the preview, and your
+published app keeps its own. What you put up on the preview's Site can be
+copied to it from See what your app keeps." Beside each address that
+answers, someone who may build sees "See what your app keeps", which opens
+slop.tech's own page of what that address keeps
+([Hosting](../hosting/index.md#makers-see-download-and-tidy-everything-an-address-keeps-on-sloptechs-own-page)). The app's name can be changed, after a warning that its old
+addresses stop working and "People signed in to your app sign in again."
+Deleting a project says "What your app's users saved is deleted with it after
+30 days". The build's own rules are in [Builds](../builds/),
 what is published in [Hosting](../hosting/) and names in
-[Names](../hosting/names.md). Published versions lets an editor make a
-retained release live again, including a newer one after going back. This
-leaves the preview, design, store releases and customer data unchanged.
+[Names](../hosting/names.md). Published versions lets an editor "Go back to
+version N" for an older retained version, or "Publish version N again" for
+a newer one after going back, and does not list the version the Previous
+row already offers. It says "Going back changes the published app. Your
+design, preview and what your app's users saved stay as they are."
 
 An owner can open Publish to stores on App, choose iOS, Android, macOS,
 Windows or Linux, and enter the application ID from their publisher account.
@@ -1795,18 +1822,24 @@ pure val freeValues = Set(true, false)
 ### A preview or published app staff took down says so on App, with the reason they gave, and offers nothing that opens it and no Go back
 
 The preview's Open and Share, and the finished build's Open preview, are
-offered only while the preview answers; the published app's Open only while
-it answers.
+offered only while the preview answers, and only to someone who may open it:
+the owner, an editor of the design, someone invited to the preview, or
+anyone while it is open to anyone with the link. Anyone else sees its
+address and that they can ask the owner to invite them. The published app's
+Open is offered only while it answers.
 
 ```quint
 pure def downSaid(a: H::App, part: H::Part): str = if (part == H::ThePreview) a.previewDown else a.publishedDown
 
-pure def previewOffered(a: H::App): bool = H::previewAnswers(a)
+pure def previewOffered(a: H::App, invited: bool): bool = H::mayOpenPreview(a, invited)
 
 pure def publishedOffered(a: H::App): bool = H::publishedAnswers(a)
 
-pure def lawATakenDownPartIsNotOffered(a: H::App, part: H::Part): bool =
-  H::isDown(a, part) implies (downSaid(a, part) != "" and not(if (part == H::ThePreview) previewOffered(a) else publishedOffered(a)))
+pure def lawATakenDownPartIsNotOffered(a: H::App, part: H::Part, invited: bool): bool =
+  H::isDown(a, part) implies (downSaid(a, part) != "" and not(if (part == H::ThePreview) previewOffered(a, invited) else publishedOffered(a)))
+
+pure def lawAPreviewForThePeopleInvitedIsOfferedOnlyToThem(a: H::App): bool =
+  a.audience == H::Invited implies not(previewOffered(a, false))
 
 pure def lawNoGoingBackFromATakedown(a: H::App): bool = H::isDown(a, H::ThePublished) implies not(H::canGoBack(a, H::Owner))
 ```
@@ -2077,8 +2110,8 @@ pure val eval_witness_sometimesTheGateOpen = ("knowAdvanced", true)
 ### With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand
 
 Each story's rules show inside the story on Stories, and each build's
-technical detail and Download app code on App, and only while the switch is
-on; while it is unread
+technical detail and Download app code on App and in Export project, and
+Export project's Source and CI section, and only while the switch is on; while it is unread
 they wait. No page, address or menu item of their own holds them, so neither
 a menu nor an address typed by hand reaches them.
 
@@ -2173,9 +2206,11 @@ went wrong", newest first, with its trace, its project and whose build it
 was. Reports lists each report, newest first, with its project, whether it
 was about the design, the preview or the published app, and why. The report
 page at `/report?page=<address>`, which the bar at the foot of every app
-preview and published app opens, names the app, its maker and its address,
-asks what is wrong and sends it, and asks no one to sign in. Staff never
-send a message, publish or spend credits as a customer. Who reads a record is in
+preview and published app opens, names the app, its maker when they have
+a name and its address, asks what is wrong and sends it, and asks no one to
+sign in. It tells the app's own owner that it is their app and offers no
+form, and a refused report keeps what was typed. Staff never send a message,
+publish or spend credits as a customer. Who reads a record is in
 [Models](../models/index.md#story-read-a-calls-record), suspending in
 [Identity](../identity/index.md#story-suspend-an-account), cost in
 [Billing](../billing/index.md#story-watch-each-persons-margin), takedowns in

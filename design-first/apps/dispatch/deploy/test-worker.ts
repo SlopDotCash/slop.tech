@@ -1,20 +1,30 @@
 import {
   handleDispatch,
   kvRouteStore,
+  sweep,
+  type DurableNamespaceLike,
   memoryMeteringSink,
   type DispatchEnv,
   type DispatchWorkerFetcher,
   type ExecutionContextLike,
 } from "../src/index.ts";
 
+export { AppStore } from "../src/index.ts";
+
 interface KvWritable {
   readonly get: (key: string, type: "text") => Promise<string | null>;
   readonly put: (key: string, value: string) => Promise<void>;
+  readonly list: (options: { readonly prefix: string; readonly cursor?: string }) => Promise<{ readonly keys: ReadonlyArray<{ readonly name: string }>; readonly list_complete: boolean; readonly cursor?: string }>;
+  readonly delete: (key: string) => Promise<void>;
 }
 
 interface TestDispatchEnv extends Pick<DispatchEnv, "ROUTES_DB" | "PREVIEW_PASS_SECRET" | "CONTROL_ORIGIN" | "DOMAIN"> {
   readonly ROUTES?: KvWritable;
   readonly TENANT?: DispatchWorkerFetcher;
+  readonly APP_STORES?: DurableNamespaceLike;
+  readonly EMAIL_API?: string;
+  readonly CF_EMAIL_TOKEN?: string;
+  readonly CF_ACCOUNT_ID?: string;
 }
 
 const telemetry = memoryMeteringSink();
@@ -26,7 +36,7 @@ export default {
   async fetch(request: Request, env: TestDispatchEnv, ctx?: ExecutionContextLike): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === "/__test/health" && request.method === "GET") {
-      return json({ ok: true, hasKv: Boolean(env.ROUTES), hasTenant: Boolean(env.TENANT) });
+      return json({ ok: true, hasKv: Boolean(env.ROUTES), hasTenant: Boolean(env.TENANT), hasStores: Boolean(env.APP_STORES) });
     }
     if (url.pathname === "/__test/telemetry" && request.method === "GET") {
       return json({ usage: telemetry.usage, logs: telemetry.logs });
@@ -36,6 +46,10 @@ export default {
       if (env.ROUTES === undefined) return json({ ok: false, error: "store_unavailable" }, 500);
       await env.ROUTES.put(body.key, JSON.stringify(body.record));
       return json({ ok: true, key: body.key });
+    }
+
+    if (url.pathname === "/__test/sweep" && request.method === "POST") {
+      return json({ erased: await sweep({ DISPATCHER: { get: () => ({ fetch: async () => new Response(null, { status: 404 }) }) }, ...(env.ROUTES === undefined ? {} : { ROUTES: env.ROUTES }), ...(env.APP_STORES === undefined ? {} : { APP_STORES: env.APP_STORES }) }) });
     }
 
     const testHost = request.headers.get("x-test-host");
@@ -70,6 +84,10 @@ export default {
       PREVIEW_PASS_SECRET: env.PREVIEW_PASS_SECRET,
       CONTROL_ORIGIN: env.CONTROL_ORIGIN,
       DOMAIN: env.DOMAIN,
+      ...(env.APP_STORES === undefined ? {} : { APP_STORES: env.APP_STORES }),
+      ...(env.EMAIL_API === undefined ? {} : { EMAIL_API: env.EMAIL_API }),
+      ...(env.CF_EMAIL_TOKEN === undefined ? {} : { CF_EMAIL_TOKEN: env.CF_EMAIL_TOKEN }),
+      ...(env.CF_ACCOUNT_ID === undefined ? {} : { CF_ACCOUNT_ID: env.CF_ACCOUNT_ID }),
       METERING_SINK: telemetry,
     };
 

@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"; spec/web/index.md, "The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Normal"
 import { actions, always, eventually } from "@antithesishq/bombadil"
 import { type ActionTemplate, extract } from "@antithesishq/bombadil/browser"
 
@@ -88,6 +88,15 @@ const advancedState = extract((state) => {
 export const noAdvancedDetailWithTheSwitchOff = always(() => advancedState.current.on || !advancedState.current.shown)
 
 const sidewaysState = extract((state) => state.document.documentElement.scrollWidth > state.window.innerWidth + 1)
+
+const offscreenMenuState = extract((state) =>
+  [...state.document.querySelectorAll('[role="menu"]')].some((menu) => {
+    const box = menu.getBoundingClientRect()
+    return box.height > 0 && (box.top < -1 || box.bottom > state.window.innerHeight + 1)
+  }),
+)
+
+export const anOpenMenuIsOnScreen = always(() => !offscreenMenuState.current)
 
 export const thePageNeverScrollsSideways = always(eventually(() => !sidewaysState.current).within(3, "seconds"))
 

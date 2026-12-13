@@ -407,7 +407,7 @@ pure def alwaysSleptBySweeperIsAsleepOrGone(c: Container): bool =
 
 ### Each day a sweep stops what no record has owned for 24 hours at a provider and lists it for staff with its cost so far
 
-A provider resource that no VibeCloud record owns, such as a machine left
+A provider resource that no slop.tech record owns, such as a machine left
 running at a provider after its project was deleted, is stopped by the daily
 sweep once it has gone unowned 24 hours, and listed in Staff console ›
 Cleanup with its provider, its age in hours and what it has cost so far, for

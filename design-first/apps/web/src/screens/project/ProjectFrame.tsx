@@ -2,7 +2,7 @@
 import { Alert, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Skeleton, useToast } from "@repo/ui"
 import { ids, type ProjectId } from "@vc/kit"
 import { useCallback, useMemo, useState } from "react"
-import { actionsOn, downloads, manageSource, planLine, sharedAccess, shareOffers, type Side } from "../../../gen/web.effect.vibe"
+import { actionsOn, buildDetailOn, downloads, manageSource, planLine, sourceShown, sharedAccess, shareOffers, type Side } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { accountOf, membersOf } from "../../account.vibe"
 import { appViewOf } from "../../building.vibe"
@@ -141,46 +141,6 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
     return () => window.removeEventListener("keydown", pressed)
   }, [canEdit, place, expected])
 
-  const title = (
-    <>
-      <h1 className="sr-only">{card.name}</h1>
-      {actions.length > 0 ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger aria-label={`${card.name}, project menu`} className="flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-base font-semibold tracking-tight hover:bg-muted">
-            <span className="truncate">{card.name}</span>
-            <Icon name="down" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            {actions.includes("Rename") ? <DropdownMenuItem onSelect={() => setOpen("rename")}>Rename</DropdownMenuItem> : null}
-            {actions.includes("Duplicate") ? <DropdownMenuItem onSelect={() => void duplicate(card)}>Duplicate</DropdownMenuItem> : null}
-            {canEdit ? <DropdownMenuItem onSelect={() => { toCanvas(); navigate(to.tab(project, "history")) }}><Icon name={paneIcons.history} />Version history</DropdownMenuItem> : null}
-            {downloads(card.access) ? <DropdownMenuItem onSelect={() => setOpen("export")}><Icon name="download" />Download a copy</DropdownMenuItem> : null}
-            {actions.includes("Delete") ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem variant="destructive" onSelect={() => setOpen("delete")}>Delete</DropdownMenuItem>
-              </>
-            ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : <span className="min-w-0 truncate px-2 text-base font-semibold tracking-tight">{card.name}</span>}
-    </>
-  )
-  const nav = (
-    <nav aria-label="Project" className="flex gap-1 rounded-lg bg-muted p-0.5">
-      {tabs.map(([id, label]) => (
-        <Link
-          key={id}
-          to={to.tab(project, id)}
-          onClick={toCanvas}
-          aria-current={pane === id || (pane === "domain" && id === "app") ? "page" : undefined}
-          className="rounded-md px-3 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline hover:text-foreground aria-[current=page]:bg-background aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:shadow-sm"
-        >
-          {label}
-        </Link>
-      ))}
-    </nav>
-  )
   const undo = canEdit ? (
     <div className="flex items-center">
       <button
@@ -205,12 +165,52 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       </button>
     </div>
   ) : null
+  const title = (
+    <>
+      <h1 className="sr-only">{card.name}</h1>
+      {actions.length > 0 ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger aria-label={`${card.name}, project menu`} className="flex min-w-16 items-center gap-1 rounded-md px-2 py-1 text-base font-semibold tracking-tight hover:bg-muted">
+            <span className="truncate">{card.name}</span>
+            <Icon name="down" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            {actions.includes("Rename") ? <DropdownMenuItem onSelect={() => setOpen("rename")}>Rename</DropdownMenuItem> : null}
+            {actions.includes("Duplicate") ? <DropdownMenuItem onSelect={() => void duplicate(card)}>Duplicate</DropdownMenuItem> : null}
+            {canEdit ? <DropdownMenuItem onSelect={() => { toCanvas(); navigate(to.tab(project, "history")) }}><Icon name={paneIcons.history} />Version history</DropdownMenuItem> : null}
+            {downloads(card.access) ? <DropdownMenuItem onSelect={() => setOpen("export")}><Icon name="download" />Download a copy</DropdownMenuItem> : null}
+            {actions.includes("Delete") ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={() => setOpen("delete")}>Delete</DropdownMenuItem>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : <span className="min-w-16 truncate px-2 text-base font-semibold tracking-tight">{card.name}</span>}
+      {undo}
+    </>
+  )
+  const nav = (
+    <nav aria-label="Project" className="flex gap-1 rounded-lg bg-muted p-0.5">
+      {tabs.map(([id, label]) => (
+        <Link
+          key={id}
+          to={to.tab(project, id)}
+          onClick={toCanvas}
+          aria-current={pane === id || (pane === "domain" && id === "app") ? "page" : undefined}
+          className="rounded-md px-3 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline hover:text-foreground aria-[current=page]:bg-background aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:shadow-sm"
+        >
+          {label}
+        </Link>
+      ))}
+    </nav>
+  )
   const shares = shareOffers(card.access, "Design").length > 0
   const history = (
     <div className="flex items-center gap-2">
       <Presence runtime={runtime} org={org} project={project} as={viewer.id} />
       {shares ? <Button asChild size="sm" variant="outline"><Link to={to.share(project, pane)}><Icon name="share" /><span className="sr-only sm:not-sr-only">Share</span></Link></Button> : null}
-      {undo}
       {canEdit && pane !== "app" && pane !== "domain" && view !== undefined ? <PrimaryAction place={place} view={view} account={account.kind === "value" ? account.value.account : undefined} shown={shown} onOpen={setAppDialog} /> : null}
     </div>
   )
@@ -278,7 +278,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
               <Link to={to.plansFrom(place.project)}>See plans</Link>
             </Alert>
           ) : null}
-          {canEdit && view !== undefined ? <BuildNotice place={place} view={view} onApp={pane === "app"} onOpen={setAppDialog} /> : null}
+          {canEdit && view !== undefined ? <BuildNotice place={place} view={view} onApp={pane === "app"} opensPreview={preview} onOpen={setAppDialog} /> : null}
           {canvas}
         </div>
       </div>
@@ -286,7 +286,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       {open === "delete" ? <DeleteProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
       {sharing && shares ? <ShareDialog runtime={runtime} viewer={viewer} card={card} owner={owner} first={pane === "app" || pane === "domain" ? "AppPreview" : "Design"} onClose={() => navigate(to.tab(project, pane), { replace: true })} /> : null}
       {view === undefined ? null : <AppDialogs place={place} view={view} shown={shown} account={account.kind === "value" ? account.value.account : undefined} name={card.name} open={appDialog} onClose={() => setAppDialog("none")} />}
-      {open === "export" && downloads(card.access) ? <ExportProject place={place} owner={manageSource(card.access, card.phase)} name={card.name} design={shown?.view.version} app={view?.hosting.app} onClose={() => setOpen("none")} /> : null}
+      {open === "export" && downloads(card.access) ? <ExportProject place={place} owner={manageSource(card.access, card.phase)} name={card.name} design={shown?.view.version} app={view?.hosting.app} advanced={buildDetailOn(state?.gate ?? "Unread", "AppPage")} source={sourceShown(card.access, card.phase, state?.gate ?? "Unread")} onClose={() => setOpen("none")} /> : null}
     </Shell>
   )
 }

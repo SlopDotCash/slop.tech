@@ -38,7 +38,7 @@ const smokeProbes: Readonly<Record<TwinName, SmokeProbe>> = {
   email: { method: "POST", subPath: "/client/v4/accounts/acc_1/email/send", body: {} },
   github: { method: "GET", subPath: "/repos/acme/app" },
   githubusercontent: { method: "GET", subPath: "/.well-known/jwks" },
-  llm: { method: "GET", subPath: "/openai/v1/models" },
+  llm: { method: "GET", subPath: "/v1/models" },
   oauth: { method: "GET", subPath: "/google/.well-known/openid-configuration" },
   r2: { method: "GET", subPath: "/client/v4/accounts/acc_1/r2/buckets" },
   runners: { method: "GET", subPath: "/v1/jobs/missing" },
