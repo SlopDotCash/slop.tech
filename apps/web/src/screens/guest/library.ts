@@ -87,6 +87,17 @@ export const titleFor = (path: string) =>
     .replace(/([a-z])([A-Z])/g, "$1 $2")
 export const pathOf = (path: string, line = 1) => "#plan/file/" + encodeURIComponent(path) + "/" + line
 
+const stopWords = new Set([
+  "an", "as", "at", "be", "by", "do", "if", "in", "is", "it", "me", "my", "of", "on", "or", "so", "to", "we",
+  "and", "are", "can", "does", "for", "from", "happens", "how", "into", "out", "that", "the", "they", "what", "when", "with",
+])
+const terms = (text: string) =>
+  new Set(
+    (text.toLowerCase().match(/[a-z0-9]+/g) ?? [])
+      .filter((t) => t.length >= 2 && !stopWords.has(t))
+      .map((t) => (t.length > 4 ? t.replace(/(?:ing|ed|s)$/, "") : t)),
+  )
+
 export function library(value: unknown, id: Project) {
   const { item, audit } = bundle(value)
   const record = Schema.decodeUnknownSync(Struct({ audit: Schema.Unknown }))(value).audit
@@ -239,42 +250,15 @@ export function library(value: unknown, id: Project) {
       .slice((current?.line ?? 1) - 1, until ? until - 1 : undefined)
       .join("\n")
   }
-  const terms = (q: string): string[] => [
-    ...new Set(
-      (q.toLowerCase().match(/[a-z0-9]+/g) ?? [])
-        .filter(
-          (t) =>
-            t.length >= 3 &&
-            ![
-              "and",
-              "does",
-              "what",
-              "how",
-              "the",
-              "for",
-              "when",
-              "are",
-              "can",
-              "out",
-              "happens",
-              "with",
-              "that",
-              "from",
-              "into",
-              "they",
-            ].includes(t),
-        )
-        .map((t) => (t.length > 4 ? t.replace(/(?:ing|ed|s)$/, "") : t)),
-    ),
-  ]
   function matches(q: string) {
-    const keys = terms(q)
+    const keys = [...terms(q)]
+    if (!keys.length) return []
     const score = (s: string) => {
       const words = terms(s)
-      return keys.reduce((n, k) => n + Number(words.includes(k)), 0)
+      return keys.reduce((n, k) => n + Number(words.has(k)), 0)
     }
     return stories
-      .map(({ d, h }) => ({ d, h, rank: score(h.title) * 10 + score(title(d)) * 4 + score(d.path) }))
+      .map(({ d, h }) => ({ d, h, rank: score(h.title) * 10 + score(title(d)) * 4 + score(d.path.replace(/\.md$/, "")) }))
       .filter((e) => e.rank)
       .sort((a, b) => b.rank - a.rank)
       .slice(0, 4)

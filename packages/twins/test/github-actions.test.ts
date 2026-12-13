@@ -148,6 +148,7 @@ it('Keep my work mine: OAuth discovers only selected installations and repositor
       expect(await created.json()).toMatchObject({ full_name: account + "/source", private: true, permissions: { admin: true } });
       const createdPath = "/github/repos/" + account + "/source";
       expect(await (await h.request(createdPath + "/branches", { headers: user })).json()).toEqual([]);
+      expect(await (await h.request(createdPath + "/tags?per_page=1", { headers: user })).json()).toEqual([]);
       expect(await (await h.request(createdPath, { headers: user })).json()).toMatchObject({ permissions: { admin: true } });
       expect((await h.json("/github" + path, initial, user)).status).toBe(422);
     }
@@ -189,6 +190,8 @@ it('Keep my work mine: authenticated releases retain exact bytes and failed push
     const downloaded = await h.request(asset.url, { headers: { ...h.auth, accept: "application/octet-stream" } });
     expect([...new Uint8Array(await downloaded.arrayBuffer())]).toEqual([0, 255, 10, 13, 42]);
     const refs = await h.request(`${repo}/git/ref/tags/v1.0.0`, { headers: h.auth });
+    expect(await (await h.request(repo + "/tags", { headers: h.auth })).json()).toMatchObject([{ name: "v1.0.0", commit: { sha } }]);
+    expect(await (await h.request(repo + "/tags?per_page=1&page=2", { headers: h.auth })).json()).toEqual([]);
     expect(await refs.json()).toMatchObject({ object: { sha } });
   } finally { await h.close(); }
 });

@@ -1,7 +1,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"
 import { cn, Input } from "@repo/ui"
 import { Effect } from "effect"
-import { Suspense, use, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
+import { memo, Suspense, use, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
 import { clean } from "../../headings.ts"
 import { Icon } from "../../Icon.tsx"
 import { spine } from "../../routes.ts"
@@ -280,12 +280,14 @@ function Plan({
   line,
   part,
   example,
+  last,
 }: {
   mode: string
   keyId: string
   line: number
   part: string
   example: string
+  last: ScenePosition
 }) {
   const { item, docs, linksByPart, scenes, chapters, documentSections, file, codeAt, matches, read } = useLibrary()
   const section =
@@ -316,7 +318,7 @@ function Plan({
   )
   const links = sheet?.headings.filter((h) => inRange(h.line)).flatMap((h) => h.links) ?? []
   const rows = Array.from(new Map(links.map((l) => [l.file, l])).values())
-  const scene = scenes.findIndex((s) => s.spec === path)
+  const scene = scenes[last.index]?.spec === path ? last : { index: scenes.findIndex((s) => s.spec === path) }
   const readTitle = path === item.prd ? "Product requirements" : titleFor(path)
   const focusKey = section + "#" + keyId + "#" + line
   const [panel, setPanel] = useState({ key: "", open: false })
@@ -380,9 +382,9 @@ function Plan({
             <>
               <div className={styles.tools}>
                 {broad && <a href={pathOf(path)}>Full model</a>}
-                {scene >= 0 && (
-                  <a href={sceneOf({ index: scene })}>
-                    View {scenes[scene].name}
+                {scene.index >= 0 && (
+                  <a href={sceneOf(scene)}>
+                    View {scenes[scene.index].name}
                     <Icon name="arrow" />
                   </a>
                 )}
@@ -729,8 +731,48 @@ function Design({ mode, id, example, last }: { mode: string; id: string; example
     </section>
   )
 }
+const Answer = memo(function Answer({ question }: { question: string }) {
+  const { canned, matches, codeAt, read } = useLibrary()
+  const found = matches(question)
+  const first = found[0]
+  const scope = first
+    ? codeAt(first.d, first.h.line)
+        .split("\n")
+        .slice(1)
+        .join("\n")
+        .split(/\n### |\x60{3}/)[0]
+        .trim()
+    : ""
+  return (
+    <div>
+      <p className={styles.bubble}>{question}</p>
+      <div className={styles.response}>
+        <Icon name="brand" className="size-7" />
+        <div>
+          {first ? (
+            <>
+              <h3>{clean(first.h.title)}</h3>
+              {scope && <Text body={scope} path={first.d.path} go={read} />}
+              <Links
+                list={found.map(({ h, d }, n) => (
+                  <a href={pathOf(d.path, h.line)} key={d.path + h.line}>
+                    {n ? clean(h.title) : "Read story · " + title(d)}
+                  </a>
+                ))}
+              />
+            </>
+          ) : (
+            <p>
+              No matching story. <a href="#plan">Search the full plan</a> or try “{canned[0]}”
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+})
 function Chat({ preview }: { preview: string }) {
-  const { item, intro, canned, codeAt, matches, read } = useLibrary()
+  const { item, intro, canned } = useLibrary()
   const [prompt, setPrompt] = useState("")
   const [questions, setQuestions] = useState<{ id: string; question: string }[]>([])
   const send = (q: string) => {
@@ -771,45 +813,9 @@ function Chat({ preview }: { preview: string }) {
             )}
           </div>
         </div>
-        {questions.map(({ question, id }) => {
-          const found = matches(question)
-          const first = found[0]
-          const scope = first
-            ? codeAt(first.d, first.h.line)
-                .split("\n")
-                .slice(1)
-                .join("\n")
-                .split(/\n### |\x60{3}/)[0]
-                .trim()
-            : ""
-          return (
-            <div key={id}>
-              <p className={styles.bubble}>{question}</p>
-              <div className={styles.response}>
-                <Icon name="brand" className="size-7" />
-                <div>
-                  {first ? (
-                    <>
-                      <h3>{clean(first.h.title)}</h3>
-                      {scope && <Text body={scope} path={first.d.path} go={read} />}
-                      <Links
-                        list={found.map(({ h, d }, n) => (
-                          <a href={pathOf(d.path, h.line)} key={d.path + h.line}>
-                            {n ? clean(h.title) : "Read story · " + title(d)}
-                          </a>
-                        ))}
-                      />
-                    </>
-                  ) : (
-                    <p>
-                      No matching story. <a href="#plan">Search the full plan</a> or try “{canned[0]}”
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-          )
-        })}
+        {questions.map(({ question, id }) => (
+          <Answer key={id} question={question} />
+        ))}
       </section>
       <form
         onSubmit={(e) => {
@@ -1131,7 +1137,7 @@ function Explore() {
         <Chat preview={sceneOf(last)} />
       </div>
       {current === "plan" && (
-        <Plan mode={mode} part={a === "components" ? b : ""} example={c} keyId={path} line={Number(detail) || 1} />
+        <Plan mode={mode} part={a === "components" ? b : ""} example={c} keyId={path} line={Number(detail) || 1} last={last} />
       )}
       {current === "build" && <Build preview={sceneOf(last)} />}
       {current === "publish" && <Publish preview={sceneOf(last)} />}

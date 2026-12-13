@@ -5,10 +5,11 @@ import { checksWorkflow } from "@vc/checks"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import { ExportReceipt, ProviderInputs, SourceRequest, SourceResult, SourceRevisionSchema, builderPerson, ids } from "@vc/kit"
 import type { Acting, BuildOwner, CellRef, Evidence, IdemKey, InstanceKey, ProviderInputsShape, Reply, SourceRevision } from "@vc/kit"
-import { MirrorAuthority, buildProjectExportFiles, hmacSha256Hex, projectOperations } from "@vc/projects"
+import { MirrorAuthority, buildProjectExportFiles, hmacSha256Hex, mirrorRefusalMessage, projectOperations } from "@vc/projects"
 import { builds, parseState as organizationOf } from "../gen/identity.effect.vibe"
 import { encodeUtf8, fromBase64Url, timingSafeEqual, toBase64Url } from "./auth.platform.ts"
 import { Cells } from "./cells.vibe"
+import type { D1DatabaseLike } from "./db.vibe"
 import { acting, edgeViewer, membership, permits } from "./edge.auth.vibe"
 import { digest } from "./edge.web.ts"
 import { GitEdge } from "./git.vibe"
@@ -764,13 +765,14 @@ effect function enableMirror(
   if (target.target === "NewRepository") {
     if (!(try verifiedMirror(cells, cell, repo, authority))) throw mirrorDenied
     if (!authorization) throw "Authorize GitHub again to create this repository."
+    const selection = try projectGitHubBinding(cell)
+    if (!selection || selection.epoch !== authority.epoch || selection.status !== "selected" || selection.repo !== repo || selection.repository !== 0) throw mirrorAccess
     const path = authorization.installation.account.type === "User" ? "/user/repos" : "/orgs/" + repo.split("/")[0] + "/repos"
     const created = Schema.decodeUnknownOption(UserRepository)(try githubRequest(config, authorization.token, path, { name: repo.split("/")[1], private: true, auto_init: false }))
     if (Option.isNone(created) || !created.value.permissions.admin || created.value.full_name.toLowerCase() !== repo) throw mirrorAccess
     const grant = Schema.decodeUnknownOption(Installation)(try githubRequest(config, try appAssertion(config), "/repos/" + repo + "/installation"))
     if (Option.isNone(grant) || grant.value.id !== authorization.installation.id || grant.value.suspended_at !== null) throw mirrorAccess
-    const db = try githubConnectionStore()
-    try Effect.tryPromise({ try: () => db.prepare("UPDATE github_connections SET repository = ? WHERE org = ? AND project = ? AND epoch = ? AND status = 'selected'").bind(created.value.id, cell.org, cell.project, authority.epoch).run(), catch: () => mirrorAccess })
+    try assignRepository(db, cell, authority.epoch, created.value.id)
   }
   const token = try mirrorToken(config, cell, repo, "sync")
   const current = try githubRequest(config, token, "/repos/" + repo)
@@ -803,7 +805,20 @@ effect function enableMirror(
   return reply
 }
 
+effect function assignRepository(db: D1DatabaseLike, cell: Project, epoch: string, repository: number) {
+  const assigned = try Effect.tryPromise({ try: () => db.prepare("UPDATE github_connections SET repository = ? WHERE org = ? AND project = ? AND epoch = ? AND repository = 0 AND status = 'selected' RETURNING repository").bind(repository, cell.org, cell.project, epoch).first<number>("repository"), catch: () => mirrorAccess })
+  if (assigned !== repository) throw mirrorAccess
+}
+
 interface GitHubAuthorization { readonly token: string; readonly installation: typeof Installation.Type }
+
+effect function requireEmptyDestination(config: ProviderInputsShape, access: string, repo: string) {
+  for (const kind of ["branches", "tags"]) {
+    const refs = try githubRequest(config, access, "/repos/" + repo + "/" + kind + "?per_page=1")
+    if (!Array.isArray(refs)) throw mirrorAccess
+    if (refs.length > 0) throw mirrorRefusalMessage(repo, "HasHistory") ?? mirrorAccess
+  }
+}
 
 const oauthExpired = "GitHub authorization expired or was already used. Start again from Code settings."
 
@@ -887,15 +902,14 @@ export effect function githubSetup(raw: unknown, evidence: Evidence, callback?: 
     const existing = try projectGitHubBinding(cell)
     if (!isCurrent(existing)) throw oauthExpired
     if (existing?.status === "active" || (existing?.status === "selected" && (existing.repo !== state.repo || existing.person !== evidence.person))) throw "Finish or disconnect the current GitHub connection first."
-    if (existing?.status === "selected" && (existing.installation !== installation.id || (found && existing.repository > 0 && existing.repository !== found.id))) throw mirrorAccess
+    if (existing?.status === "selected" && (existing.installation !== installation.id || (existing.repository > 0 && existing.repository !== found?.id))) throw mirrorAccess
     if (existing?.status === "selected" && !(try verifiedMirror(try Cells, cell, existing.repo, { person: existing.person, epoch: existing.epoch, proof: existing.proof }))) throw mirrorDenied
+    if (found && (existing?.status !== "selected" || existing.repository === 0)) try requireEmptyDestination(config, access, state.repo)
     const epoch = existing?.status === "selected" ? existing.epoch : id
     const proof = existing?.status === "selected" ? existing.proof : state.proof.membership
     const saved = existing?.status === "selected" ? existing.epoch : try Effect.tryPromise({ try: () => db.prepare("INSERT INTO github_connections (org, project, repo, installation, repository, epoch, person, proof, status) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'selected' FROM github_oauth WHERE id = ? AND status = 'claimed' AND expires > ? ON CONFLICT(org, project) DO UPDATE SET repo = excluded.repo, installation = excluded.installation, repository = excluded.repository, epoch = excluded.epoch, person = excluded.person, proof = excluded.proof, status = 'selected' WHERE github_connections.status IN ('disconnected', 'revoked') AND github_connections.epoch = ? AND github_connections.status = ? RETURNING epoch").bind(cell.org, cell.project, state.repo, installation.id, found?.id ?? 0, epoch, evidence.person, proof, id, Date.now(), state.proof.epoch, state.proof.status).first<string>("epoch"), catch: () => mirrorAccess })
     if (saved !== epoch) throw mirrorAccess
-    if (existing?.status === "selected" && found && existing.repository === 0) {
-      try Effect.tryPromise({ try: () => db.prepare("UPDATE github_connections SET repository = ? WHERE org = ? AND project = ? AND epoch = ? AND repository = 0 AND status = 'selected'").bind(found.id, cell.org, cell.project, epoch).run(), catch: () => mirrorAccess })
-    }
+    if (existing?.status === "selected" && found && existing.repository === 0) try assignRepository(db, cell, epoch, found.id)
     const reply = try sourceTool("projects_startMirror", { org: cell.org, project: cell.project, repo: state.repo }, viewer, { quota: evidence.person, archive: evidence.person }, ids.make("IdemKey"), { token: access, installation })
     if (reply.kind !== "done") throw "The repository was authorized. Retry synchronization from Code settings."
     return { href: returnTo }
@@ -1038,6 +1052,7 @@ export effect function sourceTool(
     if (!person) throw mirrorDenied
     const connection = try projectGitHubBinding(cell)
     if (!connection || connection.status !== "selected" || connection.repo !== repo || connection.person !== person) throw mirrorAccess
+    if (!authorization && connection.repository === 0) throw "Authorize GitHub again to create this repository."
     const authority = { person, epoch: connection.epoch, proof: connection.proof }
     if (!(try verifiedMirror(cells, cell, repo, authority))) throw mirrorDenied
     const setup = try execute(cell, access, { kind: "plan" }, undefined, { repo, viewer, authority, authorization })
