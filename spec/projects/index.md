@@ -21,8 +21,15 @@ home header has just the brand and the sign-in or workspace action. The
 brief is usable immediately, even while the session check is pending or
 unavailable. A confirmed session changes Sign in to Open workspace without
 moving focus or replacing work in progress. Only the confirmed owner sees
-a saved personal draft. Opening the workspace or submitting the brief
-resolves the first available organization, setup or recovery.
+a saved personal draft. Typing, clearing the brief or starting a file upload
+before the check finishes leaves that earlier draft and its files intact.
+When the same person returns, they can restore the most recent saved draft
+or keep their current brief and discard the older drafts. Files stay with
+the brief they were added to, even if they finish loading after sign-in.
+Submitting a brief clears only the submitted work. Signing out or confirming
+a different account removes the previous account's drafts and files.
+Opening the workspace or submitting the brief resolves the first available
+organization, setup or recovery.
 
 On screen, a prompt typed on the home page before sign-up is kept through
 sign-up and never asked for again: once the person has connected their

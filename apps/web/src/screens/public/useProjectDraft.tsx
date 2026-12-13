@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from "react"
-import { draftOwner, type HomeDraft, loadHomeDraft, readBrowserFiles, releaseDraftFiles, saveHomeDraft, validateAttachmentBatch } from "../../attachments.ts"
+import { type HomeDraft, loadHomeDraft, readBrowserFiles, releaseDraftFiles, reserveHomeDraftEdit, resolveHomeDraft, saveHomeDraft } from "../../attachments.ts"
 import { storageWarning, storeFiles } from "../../drafts.vibe"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
@@ -19,34 +19,32 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
     setError(saveHomeDraft(next) ? undefined : "This browser could not save your draft. Keep this tab open.")
   }
   const updatePrompt = (prompt: string) => update({ ...draft, prompt })
+  const chooseDraft = (choice: "restore" | "keep") => {
+    if (busy || !draft.person) return
+    setDraft(resolveHomeDraft(draft.person, choice))
+    setError(undefined)
+    fieldRef.current?.focus()
+  }
   const removeAttachment = (id: string) => {
     if (!busy) update({ ...draft, attachments: draft.attachments.filter((file) => file.id !== id) })
   }
   const addFiles = async (files: ReadonlyArray<File>) => {
     if (!files.length || busy) return
+    const current = reserveHomeDraftEdit(draft.person)
     setReading(true)
     const result = await readBrowserFiles(files, draft.attachments)
-    if (!result.ok) {
+    if (!result.ok || !current() || !fieldRef.current) {
       setReading(false)
-      setError(result.message)
+      if (!result.ok && current()) setError(result.message)
       return
     }
     const saved = await attempt(runtime, storeFiles(result.attachments))
     setReading(false)
-    const person = draftOwner()
-    if (!fieldRef.current || (draft.person && draft.person !== person)) {
+    if (!fieldRef.current || !current()) {
       releaseDraftFiles(result.attachments)
       return
     }
-    const restored = loadHomeDraft()
-    const existing = !draft.person && person && restored.person === person ? restored.attachments : draft.attachments
-    const batch = validateAttachmentBatch(result.attachments, existing)
-    if (!batch.ok) {
-      releaseDraftFiles(result.attachments)
-      setError(batch.message)
-      return
-    }
-    update({ person, prompt: fieldRef.current.value, attachments: [...existing, ...result.attachments] })
+    update({ person: loadHomeDraft().person, prompt: fieldRef.current.value, attachments: [...draft.attachments, ...result.attachments] })
     if (saved.kind === "failed") setError(storageWarning)
   }
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -64,5 +62,5 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
     if (!event.clipboardData.getData("text/plain")) event.preventDefault()
     void addFiles([...event.clipboardData.files])
   }
-  return { ...draft, error, setError, busy, dragging, setDragging, fieldRef, fileInputRef, updatePrompt, removeAttachment, handleFileChange, handleDrop, handlePaste }
+  return { ...draft, error, setError, busy, dragging, setDragging, fieldRef, fileInputRef, updatePrompt, chooseDraft, removeAttachment, handleFileChange, handleDrop, handlePaste }
 }

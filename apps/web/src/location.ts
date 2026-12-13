@@ -22,8 +22,10 @@ export interface Here {
   readonly kept: Kept
 }
 
+type Entry = Omit<Here, "kept"> & { readonly kept: Kept | (() => Kept) }
+
 const listeners = new Set<() => void>()
-let here: Here | undefined
+let here: Entry | undefined
 
 const sentTurnOf = (value: unknown): SentTurn | undefined => {
   if (typeof value !== "object" || value === null) return undefined
@@ -38,6 +40,7 @@ const keptOf = (state: unknown): Kept => {
   if (typeof state !== "object" || state === null) return {}
   const record = state as Record<string, unknown>
   const person = typeof record.person === "string" ? record.person : undefined
+  if (person && person !== draftOwner()) return {}
   const prompt = typeof record.prompt === "string" ? record.prompt : undefined
   const attachments = Array.isArray(record.attachments) ? record.attachments.filter(isPromptAttachment) : undefined
   const sentTurn = sentTurnOf(record.sentTurn)
@@ -57,7 +60,7 @@ const keptOf = (state: unknown): Kept => {
   }
 }
 
-function read(): Here {
+function read(): Entry {
   const to = canonical(window.location)
   if (to !== undefined) window.history.replaceState(window.history.state, "", to)
   const { pathname, search, hash } = window.location
@@ -66,10 +69,11 @@ function read(): Here {
     window.history.replaceState(null, "", route.pattern)
     return { href: route.pattern, hash, route, kept: {} }
   }
-  return { href: `${pathname}${search}${hash}`, hash, route, kept: keptOf(window.history.state) }
+  const state: unknown = window.history.state
+  return { href: `${pathname}${search}${hash}`, hash, route, kept: () => keptOf(state) }
 }
 
-function publish(next: Here) {
+function publish(next: Entry) {
   here = next
   for (const listener of [...listeners]) listener()
 }
@@ -110,5 +114,6 @@ const snapshot = () => (here ??= read())
 
 export function useHere(): Here {
   const current = useSyncExternalStore(subscribe, snapshot)
-  return current.kept.person && current.kept.person !== draftOwner() ? { ...current, kept: {} } : current
+  const kept = typeof current.kept === "function" ? current.kept() : current.kept
+  return { ...current, kept: kept.person && kept.person !== draftOwner() ? {} : kept }
 }
