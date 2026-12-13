@@ -282,7 +282,7 @@
         "0bf28b13007c"
       ],
       "Story: Keep published apps up after cancelling / Each of the person's own apps is told the plan whenever it moves, and an app that asks is told it": [
-        "cddfda549090",
+        "159c8a74b07b",
         "c0b116ef9ed0",
         "0bf28b13007c"
       ],
@@ -1974,7 +1974,7 @@
         "cbeebc2d6a17"
       ],
       "Story: Keep the app up / Billing tells the app its owner's plan whenever that plan changes and whenever the app asks, and the app asks until it has heard it": [
-        "d346f768e7f3",
+        "fcde0331628f",
         "437d713fc91a",
         "cbeebc2d6a17"
       ],
@@ -2017,13 +2017,13 @@
         "87c0c553d1b5"
       ],
       "Story: Keep what my app's users save / An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up": [
-        "57ae9a5c79a2",
+        "d346888bcc29",
         "5f885d823d8d",
         "c0eedf6676c7"
       ],
       "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room": [
-        "850494728d1b",
-        "9e2f77b98d5e",
+        "732c2c7fe632",
+        "b9686b65e68f",
         "3e08085d14c7"
       ],
       "Story: Keep what my app's users save / An address records how much it keeps when that moved by 1 MiB, a minute after it last recorded or when it fills or stops being full, once its answer has gone, and as nothing when the purge empties it": [
@@ -2031,9 +2031,9 @@
         "2a07cf11a027"
       ],
       "Story: Keep what my app's users save / One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day": [
-        "24867869ed92",
-        "414a965a8194",
-        "d8dd4541b9d5"
+        "115a5e9919a8",
+        "0177141736e9",
+        "8877a10cca47"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "6a5af5335622"
@@ -2978,13 +2978,13 @@
         "f084e6d1ad99"
       ],
       "Story: Create the app, follow its build and publish it / An address that is full says so on App, with the room its owner's plan gives and what to do: remove what it no longer needs or, below the largest plan, move to a larger one": [
-        "f24816f3a88e",
-        "52f4a35425be",
-        "df56526bc449"
+        "51e3852f143a",
+        "2c5187669429",
+        "fa8e62486bcd"
       ],
       "Story: Create the app, follow its build and publish it / An address whose version may ask for sign-in mail without a puzzle tells its makers on App how to turn on the newest sign-in protection": [
-        "c0cc7e8d98fc",
-        "2b8e93ee8839",
+        "f4280922d5e8",
+        "31f6c107000d",
         "20e68bd9da5f"
       ],
       "## Story: Give the app a domain": [

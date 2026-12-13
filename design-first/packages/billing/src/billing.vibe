@@ -577,10 +577,8 @@ function settled(after: Account, before: unknown, stage: Order["stage"]): Order 
 
 schema PlanAsked { asked: string }
 
-function planTold(after: Account, before: unknown, detail: unknown): { readonly plan: Account["plan"]; readonly app?: string } | undefined {
-  const asked = Schema.decodeUnknownOption(PlanAsked)(detail)
-  if (Option.isSome(asked)) return { plan: after.plan, app: asked.value.asked }
-  return after.plan === (before as Account).plan ? undefined : { plan: after.plan }
+function planTold(after: Account, before: unknown, detail: unknown): { readonly plan: Account["plan"] } | undefined {
+  return Option.isSome(Schema.decodeUnknownOption(PlanAsked)(detail)) || after.plan !== (before as Account).plan ? { plan: after.plan } : undefined
 }
 
 function ownAppsOf(from: CellRef): { readonly cell: CellRef; readonly key: InstanceKey } {
@@ -627,7 +625,7 @@ const billingEmits = [
   emit<Account, unknown, NonNullable<ReturnType<typeof planTold>>>(
     emitBillingPlanHosting.instance,
     planTold,
-    (msg, from) => (msg.app === undefined ? ownAppsOf(from) : appCell(msg.app)),
+    (_msg, from) => ownAppsOf(from),
   ),
   emit<Account, void, { readonly app: string }>(
     emitBillingResumeHosting.instance,

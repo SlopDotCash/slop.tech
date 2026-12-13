@@ -5,7 +5,16 @@ import type { Plan } from "../gen/billing__prices.ts";
 const planNamed = { Free: "Free", P20: "P20", Builder: "Builder", P100: "P100", P200: "P200" } as const satisfies { readonly [P in Plan]: P };
 export const PlanSchema = Schema.Literals(Object.values(planNamed));
 
-export const appRoomsTable = "CREATE TABLE IF NOT EXISTS app_rooms (app TEXT NOT NULL, part TEXT NOT NULL, bytes INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (app, part))";
+export interface RoomsDatabase {
+  readonly exec: (sql: string) => Promise<unknown>;
+  readonly prepare: (sql: string) => { readonly bind: () => { readonly all: () => Promise<{ readonly results: ReadonlyArray<Record<string, unknown>> }> } };
+}
+
+export async function makeAppRooms(db: RoomsDatabase): Promise<void> {
+  await db.exec("CREATE TABLE IF NOT EXISTS app_rooms (app TEXT NOT NULL, part TEXT NOT NULL, bytes INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (app, part))");
+  const columns = await db.prepare("PRAGMA table_info(app_rooms)").bind().all();
+  if (!columns.results.some((column) => column.name === "kept")) await db.exec("ALTER TABLE app_rooms ADD COLUMN kept INTEGER NOT NULL DEFAULT 0");
+}
 
 export interface CloudflareConfig {
   readonly apiUrl: string;

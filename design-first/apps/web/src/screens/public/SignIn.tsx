@@ -48,7 +48,7 @@ export function SignIn({ runtime, invite, invitedAs, plan, back, onEntered }: { 
     if (shared === undefined) onEntered()
   }
   const busy = step.kind === "busy"
-  const proven = gate === "turnstile" ? (proof.kind === "passed" ? proof.token : undefined) : ""
+  const proven = gate === "none" ? "" : gate === "turnstile" && proof.kind === "passed" ? proof.token : undefined
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
       <h1 className="text-2xl font-semibold tracking-tight">{invite === undefined ? "Sign in" : "You are invited to a team"}</h1>
@@ -79,7 +79,7 @@ export function SignIn({ runtime, invite, invitedAs, plan, back, onEntered }: { 
               event.preventDefault()
               const typed = email.trim()
               setTypo(!looksLikeEmail(typed))
-              if (looksLikeEmail(typed)) void enter({ kind: "email", email: typed, ...(proven ? { proof: proven } : {}) })
+              if (looksLikeEmail(typed) && proven !== undefined) void enter({ kind: "email", email: typed, ...(proven ? { proof: proven } : {}) })
             }}
           >
             <div className="flex gap-2">
@@ -94,7 +94,7 @@ export function SignIn({ runtime, invite, invitedAs, plan, back, onEntered }: { 
                 onChange={(event) => setEmail(event.target.value)}
                 className="min-w-0 flex-1"
               />
-              <Button type="submit" variant="secondary" disabled={busy || check.kind === "waiting" || gate === "unready" || proven === undefined}>Email me a link</Button>
+              <Button type="submit" variant="secondary" disabled={busy || proven === undefined}>Email me a link</Button>
             </div>
             {typo ? <span id="email-note" role="alert" className="text-sm text-destructive">Type your email first</span> : null}
             {check.kind === "value" && check.value.check === "turnstile" ? <TurnstileCheck key={tries} siteKey={check.value.siteKey} script={check.value.script} onProof={setProof} /> : null}

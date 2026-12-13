@@ -489,8 +489,11 @@ A new app has not heard it, nor has one just restored, so after each of its
 changes it asks its owner's billing until billing answers. Every move of the
 plan, a larger plan, a lapse to Free or a new plan after it, is told to each
 app the owner has, and hearing it writes the app's address record again, so
-its addresses keep what the new plan gives at once. Until it has heard, an
-app keeps what Free gives. Only billing tells the plan.
+its addresses keep what the new plan gives at once. Until it has heard, its
+address record names no plan, and its addresses keep 1 GiB each, what an
+address record written before plans keeps, so an app older than plans or
+just restored is never squeezed into Free's room by a plan it has not
+heard. Only billing tells the plan.
 
 ```quint
 pure def canHearPlan(a: App, plan: Pr::Plan, by: Sender): bool = by == Billing and not(a.gone)
@@ -843,14 +846,17 @@ pure def lawAWorkedAskIsNeverHeldToTheUnworkedLimits(unworkedToEmailThisHour: in
 
 As hosting puts a version up, at the preview address or as the published
 app, it reads that version's pages and scripts, and notes the version as
-asking only with a puzzle when they fetch a sign-in puzzle, or never ask
-for sign-in mail at all. A version whose pages ask for sign-in mail without
-fetching a puzzle is not noted, nor is one hosting has not put up since it
-began noting versions, so the people using it keep the allowance of the
-rule above. At
+asking only with a puzzle when every page or script that asks for sign-in
+mail also fetches a sign-in puzzle, or none asks at all. A version with any
+page or script that asks for sign-in mail without fetching a puzzle, such
+as a second sign-in page left as it was, is not noted, nor is one hosting
+has not put up since it began noting versions, so the people using it keep
+the allowance of the rule above. Reading a page cannot tell what it does
+when the puzzle fails, so the guide tells every build never to ask without
+an answer, even then. At
 an address whose version is noted, an ask with no answer is refused as a
-wrong answer is, before any limit counts it: no page of that version sends
-one, so only a sender that skips the pages does. The note belongs to the
+wrong answer is, before any limit counts it: a page that follows the guide
+never sends one, so only a sender that skips the pages does. The note belongs to the
 version and is never taken back, so publishing, going back and restoring
 take the allowance away or bring it back with the version that answers.
 The guide every build follows tells it to bring an app's sign-in up to the
@@ -895,7 +901,13 @@ The room is the plan's
 ([Plans](../billing/prices.md#a-built-app-keeps-100-mib-at-each-of-its-addresses-on-free-1-gib-on-20-and-25-5-gib-on-100-and-10-gib-on-200)),
 as the app last heard it, and a larger plan lifts an address that was full
 on a smaller one at once. A full address still takes a record small enough
-to fit what is left, and refuses any that would go past the room. One place is one IPv4 address or one IPv6 network
+to fit what is left, and refuses any that would go past the room. An address
+that keeps more than its room, as after its owner moves to a smaller plan,
+still takes every change that does not make it keep more: an edit that
+leaves a record the same size or smaller, in the inbox too, and a copy of the
+preview's Site no larger than the Site it replaces. The app's people can
+then still tick a todo, fix a typo and remove what they like; only what
+would grow the address is refused until the owner's plan gives it room. One place is one IPv4 address or one IPv6 network
 of 64 bits, so a sender that changes addresses within its network is still
 one place. A flood of inbox records therefore fills only the inbox's
 quarter, and slowly: Mine, Shared and Site keep the rest of the room, and
@@ -911,11 +923,19 @@ pure val inboxAddsPerMinuteInAll = 300
 pure def recordFits(bytes: int, kept: int, plan: Pr::Plan): bool = bytes <= recordBytes and kept + bytes <= Pr::addressBytesOf(plan)
 pure def inboxFits(bytes: int, inboxKept: int, kept: int, plan: Pr::Plan): bool = recordFits(bytes, kept, plan) and inboxKept + bytes <= inboxBytes(plan)
 pure def roomFull(kept: int, plan: Pr::Plan): bool = not(recordFits(recordBytes, kept, plan))
+pure def neverGrows(bytes: int, was: int): bool = bytes <= was and bytes <= recordBytes
+pure def changeFits(bytes: int, was: int, kept: int, plan: Pr::Plan): bool =
+  neverGrows(bytes, was) or recordFits(bytes, kept - was, plan)
+pure def inboxChangeFits(bytes: int, was: int, inboxKept: int, kept: int, plan: Pr::Plan): bool =
+  neverGrows(bytes, was) or inboxFits(bytes, inboxKept - was, kept - was, plan)
+pure def siteCopyFits(delta: int, kept: int, plan: Pr::Plan): bool = delta <= 0 or kept + delta <= Pr::addressBytesOf(plan)
 pure def mayAddToInbox(fromPlaceThisMinute: int, inAllThisMinute: int, fromPlaceToday: int): bool =
   fromPlaceThisMinute < inboxAddsPerMinute and inAllThisMinute < inboxAddsPerMinuteInAll and
   fromPlaceToday < inboxAddsPerPlaceDay
 
 pure val bytesValues = Set(0, 1, 65536, 65537)
+pure val wasValues = Set(0, 1, 65536)
+pure val deltaValues = Set(-1048576, -1, 0, 1, 1048576)
 pure val inboxKeptValues = Set(0, 26148864, 26214399, 26214400, 268369920, 268435455, 268435456)
 pure val keptValues = Set(0, 26214400, 104792064, 104792065, 104857599, 268435456, 1073676288, 1073741823, 10737418239)
 pure val fromPlaceThisMinuteValues = Set(0, 29, 30)
@@ -926,8 +946,18 @@ pure def lawAnInboxNeverTakesTheWholeAddress(bytes: int, inboxKept: int, kept: i
   inboxFits(bytes, inboxKept, kept, plan) implies inboxKept + bytes < Pr::addressBytesOf(plan)
 pure def lawALargerPlanNeverFillsSooner(kept: int, smaller: Pr::Plan, larger: Pr::Plan): bool =
   (Pr::priceOf(smaller) <= Pr::priceOf(larger) and roomFull(kept, larger)) implies roomFull(kept, smaller)
-pure def lawAFullAddressTakesNoRecordOfTheLargestSize(kept: int, plan: Pr::Plan): bool =
-  roomFull(kept, plan) iff not(recordFits(recordBytes, kept, plan))
+pure def lawAFullAddressStillTakesARecordThatFitsWhatIsLeft(bytes: int, kept: int, plan: Pr::Plan): bool =
+  (roomFull(kept, plan) and bytes <= recordBytes and kept + bytes <= Pr::addressBytesOf(plan)) implies recordFits(bytes, kept, plan)
+pure def lawNoRecordGoesPastTheRoom(bytes: int, kept: int, plan: Pr::Plan): bool =
+  kept + bytes > Pr::addressBytesOf(plan) implies not(recordFits(bytes, kept, plan))
+pure def lawAChangeThatDoesNotGrowAlwaysFits(bytes: int, was: int, inboxKept: int, kept: int, plan: Pr::Plan): bool =
+  (bytes <= was and was <= recordBytes) implies (changeFits(bytes, was, kept, plan) and inboxChangeFits(bytes, was, inboxKept, kept, plan))
+pure def lawAChangeThatGrowsStopsAtTheRoom(bytes: int, was: int, kept: int, plan: Pr::Plan): bool =
+  (bytes > was and kept - was + bytes > Pr::addressBytesOf(plan)) implies not(changeFits(bytes, was, kept, plan))
+pure def lawASiteCopyNoLargerAlwaysLands(delta: int, kept: int, plan: Pr::Plan): bool =
+  delta <= 0 implies siteCopyFits(delta, kept, plan)
+pure def lawASiteCopyThatGrowsStopsAtTheRoom(delta: int, kept: int, plan: Pr::Plan): bool =
+  (delta > 0 and kept + delta > Pr::addressBytesOf(plan)) implies not(siteCopyFits(delta, kept, plan))
 pure def lawFreeIsFullJustShortOf100MiB(kept: int): bool =
   roomFull(kept, Pr::Free) iff kept > 104857600 - recordBytes
 pure def lawTheInboxStopsAtEveryRate(fromPlaceThisMinute: int, inAllThisMinute: int, fromPlaceToday: int): bool =
@@ -992,7 +1022,9 @@ first time at an address joins it; one place joins at most 10 new users to
 an address a day, and past that is told to try again tomorrow while the
 app's users go on signing in. What a user keeps counts until they remove it,
 delete themselves or a maker removes them. The app's makers are never held
-to it.
+to it. Like the room, the half takes every change that leaves a record the
+same size or smaller, even while users together keep more than it, as after
+the owner moves to a smaller plan.
 
 ```quint
 pure val userBytes = 67108864
@@ -1003,6 +1035,8 @@ pure val newUsersPerPlaceDay = 10
 pure def userFits(bytes: int, userKept: int): bool = bytes <= recordBytes and userKept + bytes <= userBytes
 pure def mayUserAdd(addedThisMinute: int): bool = addedThisMinute < userAddsPerMinute
 pure def usersFit(bytes: int, usersKept: int, plan: Pr::Plan): bool = bytes <= recordBytes and usersKept + bytes <= allUsersBytes(plan)
+pure def usersChangeFit(bytes: int, was: int, usersKept: int, plan: Pr::Plan): bool =
+  neverGrows(bytes, was) or usersFit(bytes, usersKept - was, plan)
 pure def mayJoin(joinedFromPlaceToday: int): bool = joinedFromPlaceToday < newUsersPerPlaceDay
 
 pure val userKeptValues = Set(0, 67043328, 67108863, 67108864)
@@ -1016,6 +1050,8 @@ pure def lawThe61stAddAMinuteIsRefused(addedThisMinute: int): bool =
   addedThisMinute >= userAddsPerMinute implies not(mayUserAdd(addedThisMinute))
 pure def lawUsersAndTheInboxLeaveTheSiteRoom(bytes: int, usersKept: int, inboxKept: int, plan: Pr::Plan): bool =
   (usersFit(bytes, usersKept, plan) and inboxKept <= inboxBytes(plan)) implies usersKept + bytes + inboxKept < Pr::addressBytesOf(plan)
+pure def lawUsersChangingWithoutGrowingAlwaysFitTheHalf(bytes: int, was: int, usersKept: int, plan: Pr::Plan): bool =
+  (bytes <= was and was <= recordBytes) implies usersChangeFit(bytes, was, usersKept, plan)
 pure def lawThe11thNewUserADayFromOnePlaceIsRefused(joinedFromPlaceToday: int): bool =
   joinedFromPlaceToday >= newUsersPerPlaceDay implies not(mayJoin(joinedFromPlaceToday))
 ```

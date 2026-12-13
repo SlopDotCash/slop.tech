@@ -222,8 +222,8 @@ function Full({ place, view, part, owner }: { readonly place: Place; readonly vi
 }
 
 function SignInProtection({ view, part, updatePaid }: { readonly view: AppView; readonly part: "ThePreview" | "ThePublished"; readonly updatePaid: boolean }) {
-  const protection = protectionAt(view.hosting.app, part)
-  return protection === "Protected" ? null : <p className="text-sm">{protectionSaid(protection, updatePaid)}</p>
+  const protection = protectionAt(view.hosting.app, part, primaryNow(view))
+  return protection === "Protected" || protection === "NothingToPress" ? null : <p className="text-sm">{protectionSaid(protection, updatePaid)}</p>
 }
 
 function Track({ place, view, canEdit, owner, opensPreview, updatePaid }: { readonly place: Place; readonly view: AppView; readonly canEdit: boolean; readonly owner: boolean; readonly opensPreview: boolean; readonly updatePaid: boolean }) {

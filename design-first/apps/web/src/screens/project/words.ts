@@ -154,10 +154,10 @@ export const namerOf = (viewer: string, people: ReadonlyArray<Person>): Namer =>
 
 export const roomSaid = (bytes: number): string => (bytes >= 1_073_741_824 ? `${(bytes / 1_073_741_824).toLocaleString("en-US")} GB` : `${(bytes / 1_048_576).toLocaleString("en-US")} MB`)
 
-const protectionWords: Readonly<Record<Exclude<Protection, "Protected">, string>> = {
+const protectionWords: Readonly<Record<Exclude<Protection, "Protected" | "NothingToPress">, string>> = {
   PublishToProtect: "Publish to turn on the newest sign-in protection.",
   UpdateToProtect: "Update app to turn on the newest sign-in protection.",
 }
 
-export const protectionSaid = (protection: Exclude<Protection, "Protected">, updatePaid: boolean): string =>
+export const protectionSaid = (protection: Exclude<Protection, "Protected" | "NothingToPress">, updatePaid: boolean): string =>
   protection === "UpdateToProtect" && updatePaid ? `${protectionWords[protection]} ${updateAppIsPaid}` : protectionWords[protection]

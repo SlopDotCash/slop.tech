@@ -90,11 +90,11 @@ effect function value<T>(cells: Cells, acting: Acting, tool: string, input: Reco
   return (reply.ok ? reply.value : undefined) as T
 }
 
-effect function passMain(cells: Cells, ref: CellRef, seq: number, script = "") {
+effect function passMain(cells: Cells, ref: CellRef, seq: number, scripts: ReadonlyArray<string> = []) {
   const { endpoints } = try Twins
   if (ref.kind !== "project") return
   const page = { path: "index.html", base64: btoa(`<h1>${ref.org} version ${seq}</h1>`) }
-  const files = script === "" ? [page] : [page, { path: "assets/app.js", base64: btoa(script) }]
+  const files = [page, ...scripts.map((script, at) => ({ path: `assets/app-${at}.js`, base64: btoa(script) }))]
   try Effect.tryPromise(() => putBundle(storeOf(endpoints.r2, cells.namespace), runBundle(ref, `main-${seq}`), { commit: seq.toString(16).padStart(40, "0"), source: [{ path: "app.ts", base64: btoa(`${ref.org} source ${seq}`) }], files }))
   const runtime = try cells.at(ref)
   try runtime.command({
@@ -221,7 +221,7 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
       const nothingYet = try call(cells, owner, "hosting_publish", at)
       try check(!nothingYet.ok, "nothing is published before a version passes its checks")
 
-      try passMain(cells, ref, 1, `fetch("/_slop/sign-in", { method: "POST" })`)
+      try passMain(cells, ref, 1, [`fetch("/_slop/sign-in", { method: "POST" })`])
       const first = try value<Read>(cells, owner, "hosting_readHosting", at)
       try same([first.app.preview, first.app.published, first.previewAnswers, first.behind], [1, 0, true, true])
       try check((try scriptTags(endpoints, config, scripts.preview)).includes("version:1"), "the checked version is the preview")
@@ -232,7 +232,7 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:1"), "Publish serves the preview")
 
       const beforeThePuzzle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean; readonly publishedPuzzleOnly: boolean }
-      try passMain(cells, ref, 2, `const given = await fetch("/_slop/sign-in/puzzle"); fetch("/_slop/sign-in", { method: "POST" })`)
+      try passMain(cells, ref, 2, [`const given = await fetch("/_slop/sign-in/puzzle"); fetch("/_slop/sign-in", { method: "POST" })`])
       try value(cells, memberOf(org, "Editor"), "hosting_publish", at)
       try cells.settle()
       const withThePuzzle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean; readonly publishedPuzzleOnly: boolean }
@@ -273,7 +273,10 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
       try same(stopped.publishedState, "stopped")
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:2"), "the retried publish still uploads version 2")
 
-      for (const seq of [3, 4, 5]) try passMain(cells, ref, seq)
+      try passMain(cells, ref, 3, [`const given = await fetch("/_slop/sign-in/puzzle"); fetch("/_slop/sign-in", { method: "POST" })`, `fetch("/_slop/sign-in", { method: "POST", body: JSON.stringify({ email }) })`])
+      const withAPageLeftAsItWas = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean }
+      try same(withAPageLeftAsItWas.previewPuzzleOnly, false)
+      for (const seq of [4, 5]) try passMain(cells, ref, seq)
       const keptBuilt = try builtKeys(cells, ref)
       const source = try value<AppBundle>(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 1 })
       try same(source.files, [])

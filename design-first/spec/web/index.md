@@ -1860,12 +1860,14 @@ at each address, and what to do: remove what it no longer needs in See
 what your app keeps, or, on any plan but the largest, move to a larger
 plan, which the owner is offered with See plans and anyone else is told to
 ask the owner for. A larger plan lifts it as soon as the app hears the
-plan, without anything removed. What an address keeps is read from the
-record of its room when App opens and again whenever the app changes, so
-App can be behind what was saved since.
+plan, without anything removed. Until the app has heard its owner's plan,
+as when it is new, just restored or older than plans, App says nothing of
+its room, for it would name a plan the owner may not have. What an address
+keeps is read from the record of its room when App opens and again whenever
+the app changes, so App can be behind what was saved since.
 
 ```quint
-pure def fullAt(kept: int, a: H::App): bool = H::roomFull(kept, a.plan)
+pure def fullAt(kept: int, a: H::App): bool = a.planHeard and H::roomFull(kept, a.plan)
 
 pure def largerPlanOffered(a: H::App): bool = Pr::priceOf(a.plan) < Pr::priceOf(Pr::P200)
 
@@ -1879,6 +1881,9 @@ pure def lawTheLargestPlanOffersNoLarger(a: H::App): bool =
 
 pure def lawEveryOtherPlanOffersALargerOne(a: H::App): bool =
   a.plan != Pr::P200 implies largerPlanOffered(a)
+
+pure def lawAnUnheardPlanIsNeverSaidFull(kept: int, a: H::App): bool =
+  not(a.planHeard) implies not(fullAt(kept, a))
 ```
 
 ### An address whose version may ask for sign-in mail without a puzzle tells its makers on App how to turn on the newest sign-in protection
@@ -1889,26 +1894,32 @@ asking for sign-in mail only with a puzzle
 someone who may build reads one line saying how to turn on the newest
 sign-in protection: Publish, beside the published app while publishing
 would put up a version that asks only with a puzzle, and otherwise Update
-app, adding that Update app comes with the paid plans for someone whose
-plan builds no app. An address whose version asks only with a puzzle says
-nothing of it.
+app while the project's button is Update app, adding that Update app comes
+with the paid plans for someone whose plan builds no app. An address whose
+version asks only with a puzzle says nothing of it, and nor does one where
+neither would be offered, so a maker is never told to press a button that
+is not there.
 
 ```quint
-type Protection = Protected | PublishToProtect | UpdateToProtect
+type Protection = Protected | PublishToProtect | UpdateToProtect | NothingToPress
 
-pure def protectionAt(a: H::App, part: H::Part): Protection =
+pure def protectionAt(a: H::App, part: H::Part, primary: Primary): Protection =
   if (H::puzzleOnlyAt(a, part)) Protected
   else if (part == H::ThePublished and H::canPublish(a, H::Owner) and a.puzzleOnly.includes(a.preview)) PublishToProtect
-  else UpdateToProtect
+  else if (primary == UpdateTheApp) UpdateToProtect
+  else NothingToPress
 
 pure def updateIsPaidFor(account: B::Account): bool = seePlansFor(account, UpdateTheApp)
 
-pure def lawSaidOnlyWhereAnAskMayCarryNoPuzzle(a: H::App, part: H::Part): bool =
-  (protectionAt(a, part) == Protected) iff H::puzzleOnlyAt(a, part)
+pure def lawSaidOnlyWhereAnAskMayCarryNoPuzzle(a: H::App, part: H::Part, primary: Primary): bool =
+  (protectionAt(a, part, primary) == Protected) iff H::puzzleOnlyAt(a, part)
 
-pure def lawPublishIsSaidOnlyWhenPublishingTurnsItOn(a: H::App, part: H::Part): bool =
-  protectionAt(a, part) == PublishToProtect implies
+pure def lawPublishIsSaidOnlyWhenPublishingTurnsItOn(a: H::App, part: H::Part, primary: Primary): bool =
+  protectionAt(a, part, primary) == PublishToProtect implies
     (part == H::ThePublished and H::canPublish(a, H::Owner) and H::puzzleOnlyAt(H::publish(a, H::Owner), H::ThePublished))
+
+pure def lawUpdateIsSaidOnlyWhileUpdateAppIsOffered(a: H::App, part: H::Part, primary: Primary): bool =
+  protectionAt(a, part, primary) == UpdateToProtect implies primary == UpdateTheApp
 
 pure def lawUpdateIsPaidOnlyOnAPlanThatBuildsNoApp(account: B::Account): bool =
   updateIsPaidFor(account) iff not(Pr::buildsApps(account.plan))

@@ -18,9 +18,9 @@ export {
 export type { AppRoute, DomainRoute, NameRoute, Serving } from "./hosting.vibe";
 export { passGoodAt } from "./preview.ts";
 export { imitatesABrand, ownedHost, suggestion, wellFormed } from "./names.ts";
-export { appRoomsTable, appScripts, PlanSchema, readRoute } from "./cloudflare.ts";
+export { appScripts, makeAppRooms, PlanSchema, readRoute } from "./cloudflare.ts";
 export type { AppScripts, CloudflareConfig } from "./cloudflare.ts";
-export { allUsersBytes, codeNotKept, copiedToThePublishedApp, inboxBytes, inboxFits, isMaker, linkMs, linkWorks, mayAddRecord, mayAddToInbox, mayAskForMail, mayChangeRecord, mayJoin, mayMailTo, mayReadRecord, maySeeTheData, mayUserAdd, needsAnAnswer, puzzleMs, puzzleWorked, recordBytes, recordFits, roomFull, roomRecordDue, sessionMs, sessionWorks, userFits, usersFit, zerosNeeded } from "../gen/hosting.ts";
+export { allUsersBytes, changeFits, codeNotKept, copiedToThePublishedApp, inboxBytes, inboxChangeFits, inboxFits, isMaker, linkMs, linkWorks, mayAddRecord, mayAddToInbox, mayAskForMail, mayChangeRecord, mayJoin, mayMailTo, mayReadRecord, maySeeTheData, mayUserAdd, needsAnAnswer, puzzleMs, puzzleWorked, recordBytes, recordFits, roomFull, roomRecordDue, sessionMs, sessionWorks, siteCopyFits, userFits, usersChangeFit, usersFit, zerosNeeded } from "../gen/hosting.ts";
 export type { AppShelf, AppVisitor, DayCounts, Puzzle } from "../gen/hosting.ts";
 export { addressBytesOf } from "../gen/billing__prices.ts";
 export type { Plan } from "../gen/billing__prices.ts";

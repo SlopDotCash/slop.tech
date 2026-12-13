@@ -645,8 +645,11 @@ How much a built app keeps follows its owner's plan
 ([Plans](./prices.md#a-built-app-keeps-100-mib-at-each-of-its-addresses-on-free-1-gib-on-20-and-25-5-gib-on-100-and-10-gib-on-200)).
 A subscription taken, a larger plan, a renewal, a new month and a lapse to
 Free each tell every app the person owns the plan they now have. An app
-that has not heard it, being new or just restored, asks, and is told the
-plan as it stands. Asking changes neither the plan nor any credit.
+that has not heard it, being new or just restored, asks, and the plan as it
+stands is told again to every app the person owns, the same way as a move
+and in the order they happened, so an answer never lands after a later
+move and leaves an app on a plan its owner has left. Asking changes
+neither the plan nor any credit.
 
 ```quint
 pure def canAskPlan(a: Account, app: str, by: Party): bool = by == Hosting and app != ""

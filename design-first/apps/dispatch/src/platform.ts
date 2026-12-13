@@ -1,4 +1,4 @@
-import { appRoomsTable } from "@vc/hosting"
+import { makeAppRooms } from "@vc/hosting"
 import { DEFAULT_DOMAIN } from "./hostname.ts"
 import {
   analyticsEngineSink,
@@ -44,6 +44,7 @@ interface PreviewDatabase {
     readonly bind: (...values: (string | number)[]) => {
       readonly run: () => Promise<unknown>
       readonly first: (column: string) => Promise<unknown>
+      readonly all: () => Promise<{ readonly results: ReadonlyArray<Record<string, unknown>> }>
     }
   }
 }
@@ -120,10 +121,10 @@ export type KeepRoom = (room: { readonly app: string; readonly part: "preview" |
 
 const tablesMade = new WeakMap<PreviewDatabase, Set<string>>()
 
-async function madeOnce(db: PreviewDatabase, table: string): Promise<void> {
+async function madeOnce(db: PreviewDatabase, table: string, make: (db: PreviewDatabase) => Promise<unknown>): Promise<void> {
   const made = tablesMade.get(db) ?? new Set<string>()
   if (made.has(table)) return
-  await db.exec(table)
+  await make(db)
   tablesMade.set(db, made.add(table))
 }
 
@@ -134,7 +135,7 @@ export function recordRoomFromEnv(env: DispatchEnv): KeepRoom {
   const db = env.ROUTES_DB
   return async ({ app, part, bytes, kept, at }) => {
     if (db === undefined) return
-    await madeOnce(db, appRoomsTable)
+    await madeOnce(db, "app_rooms", makeAppRooms)
     await db.prepare("INSERT INTO app_rooms (app, part, bytes, kept, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (app, part) DO UPDATE SET bytes = excluded.bytes, kept = excluded.kept, at = excluded.at WHERE excluded.at >= app_rooms.at")
       .bind(app, part, bytes, kept, at).run()
   }
@@ -159,7 +160,7 @@ export function takeOnceFromEnv(env: DispatchEnv, now: number): TakeOnce {
   return async ({ host, nonce, until }) => {
     if (db === undefined) return undefined
     try {
-      await madeOnce(db, redemptionsTable)
+      await madeOnce(db, "preview_redemptions", (made) => made.exec(redemptionsTable))
       await db.prepare("DELETE FROM preview_redemptions WHERE rowid IN (SELECT rowid FROM preview_redemptions WHERE expires <= ? ORDER BY expires LIMIT 64)").bind(now - passLifeMs).run()
       const saved = await db.prepare("INSERT INTO preview_redemptions(host, nonce, expires) VALUES (?, ?, ?) ON CONFLICT(host, nonce) DO NOTHING RETURNING 1 AS accepted")
         .bind(host, nonce, until).first("accepted")

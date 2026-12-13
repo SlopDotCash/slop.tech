@@ -46,7 +46,7 @@ export interface AppRoute {
   readonly epoch: number
   readonly previewDown: boolean
   readonly publishedState: "none" | "answers" | "stopped" | "paused" | "down"
-  readonly plan: Plan
+  readonly plan?: Plan
   readonly previewPuzzleOnly: boolean
   readonly publishedPuzzleOnly: boolean
 }
@@ -320,7 +320,7 @@ export function appRoute(org: string, project: string, app: App, scripts: AppScr
     epoch: app.epoch,
     previewDown: app.previewDown !== "",
     publishedState,
-    plan: app.plan,
+    ...(app.planHeard ? { plan: app.plan } : {}),
     previewPuzzleOnly: Hosting.puzzleOnlyAt(app, "ThePreview"),
     publishedPuzzleOnly: Hosting.puzzleOnlyAt(app, "ThePublished"),
   }
