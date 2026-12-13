@@ -1442,6 +1442,55 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await vi.waitFor(() => assert.include(document.querySelector('table[aria-label="Reports"] tbody')?.textContent ?? "", "The published appIt asks for card numbers"), wait)
   assert.lengthOf(document.querySelectorAll('table[aria-label="Reports"] tbody tr'), 1)
   await reported()
+
+  const preview = "plant-shop--preview.slop.tech"
+  const choosePreview = async (audience: "Anyone" | "Invited") => {
+    const response = await twin.fetch("/api/v1/tools/review_choose", {
+      method: "POST",
+      headers: { "idempotency-key": ids.make("IdemKey") },
+      body: JSON.stringify({ org, project, part: "AppPreview", audience }),
+    })
+    assert.propertyVal(await response.json(), "kind", "done")
+  }
+  await enter(twin, "ines@example.com")
+  await choosePreview("Anyone")
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  const priorAudience = open(twin, `/report?page=${preview}`)
+  await type("#page-report-why", "An issue before the preview was closed")
+  await enter(twin, "ines@example.com")
+  await choosePreview("Invited")
+  await choosePreview("Anyone")
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  await click('button[type="submit"]', "Send report")
+  await unavailable()
+  await priorAudience()
+
+  const previewReport = open(twin, `/report?page=${preview}`)
+  await type("#page-report-why", "The preview impersonates another shop")
+  await click('button[type="submit"]', "Send report")
+  await shows("Thank you. slop.tech will look at it.")
+  await previewReport()
+  const card: unknown = await (await twin.fetch(`/api/v1/page?host=${preview}`)).json()
+  const receipt = typeof card === "object" && card !== null && "receipt" in card ? card.receipt : assert.fail("no preview receipt")
+  for (let n = 1; n <= 199; n++) {
+    const response = await twin.fetch("/api/v1/page/report", {
+      method: "POST",
+      headers: { "idempotency-key": ids.make("IdemKey") },
+      body: JSON.stringify({ host: preview, receipt, why: `Another preview report ${n}` }),
+    })
+    assert.isTrue(response.ok)
+  }
+  await enter(twin, "sam@slop.tech")
+  const allReports = open(twin, "/staff/reports")
+  await vi.waitFor(() => assert.lengthOf(document.querySelectorAll('table[aria-label="Reports"] tbody tr'), 201), wait)
+  await shows("The previewThe preview impersonates another shop")
+  await shows("The published appIt asks for card numbers")
+  await click('table[aria-label="Reports"] a', "A small shop that sells house")
+  await type("#staff-reason", "Check the earliest report about this shop")
+  await click("button", "Open the project")
+  await shows("the preview: The preview impersonates another shop")
+  await shows("the published app: It asks for card numbers")
+  await allReports()
 }, 60_000)
 
 const standing = () => vi.waitFor(() => document.querySelector('section[aria-label="Where the domain stands"]')?.textContent ?? assert.fail("no domain standing"), wait)

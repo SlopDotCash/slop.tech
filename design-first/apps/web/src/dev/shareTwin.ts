@@ -1,7 +1,7 @@
 // spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"
 import { cellName, ids, type ReportedPart } from "@vc/kit"
 import { isPaid } from "../../gen/billing__prices.ts"
-import { type Access, accessTo, admits, type Can, enabled, type Event, initial, linkAccess, type Part, type Sender, type Sharing, shareOf, step } from "../../gen/review.ts"
+import { type Access, accessTo, admits, type Can, emitReviewAudienceHosting, enabled, type Event, initial, linkAccess, type Part, previewOpensToAnyone, type Sender, type Sharing, shareOf, step } from "../../gen/review.ts"
 import { type AccountKept, frameEvent, isRecord, json, type Person, text } from "./accountTwin.ts"
 import type { Done } from "./designTwin.vibe"
 
@@ -71,7 +71,7 @@ const canOf = (value: unknown): Can => (value === "CanEdit" ? "CanEdit" : "CanVi
 
 export const projectSub = (p: { readonly org: string; readonly project: string }, area: string, key: string) => `${cellName({ kind: "project", org: p.org as never, project: p.project as never })}/${area}/${key}`
 
-export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, someone: (email: string) => Person) {
+export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, someone: (email: string) => Person, setAudience: (project: Shared, anyone: boolean, seq: number) => void) {
   const sharingOf = (project: string): Sharing => kept.sharing[project] ?? initial
   const live = (p: Shared) => p.phase !== "Deleted"
   const teamsOf = (who: Person) => kept.teams.filter((t) => t.phase === "Active" && (t.owners.includes(who.id) || t.members.includes(who.id))).map((t) => t.org)
@@ -153,11 +153,16 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
       : { type, part, why: text(input.why).trim() }
     const allowed: ReadonlyArray<Sender> = admits[type]
     if (event === undefined || !allowed.includes(by) || !enabled(sharingOf(p.project), event, by)) return undefined
-    kept.sharing[p.project] = step(sharingOf(p.project), event, by)
-    if (event.type === "report") kept.reports.push({ entry: ids.make("IdemKey"), org: p.org, project: p.project, part, why: event.why, who: who === undefined ? "visitor" : `person:${who.id}`, at: now() })
-    save()
-    tellShared()
-    return { value: kept.sharing[p.project], seq: next() }
+    const seq = next()
+    const state = step(sharingOf(p.project), event, by)
+    kept.sharing[p.project] = state
+    if (emitReviewAudienceHosting.after.some((type) => type === event.type)) setAudience(p, previewOpensToAnyone(state), seq)
+    if (event.type === "report") {
+      kept.reports.push({ entry: ids.make("IdemKey"), org: p.org, project: p.project, part, why: event.why, who: who === undefined ? "visitor" : `person:${who.id}`, at: now() })
+      save()
+      tellShared()
+    }
+    return { value: state, seq }
   }
 
   const present = new Map<string, Array<{ readonly key: symbol; readonly here: Here }>>()

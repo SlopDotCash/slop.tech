@@ -195,8 +195,6 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf, endSubscription } = makeBillingTwin(kept, clock)
   const { someone, addDevice, teamTool, lists, revoke, identityFrame, identitySub, orgFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn, controls: peopleControls } = makePeopleTwin(kept, clock)
 
-  const share = makeShareTwin(kept, clock, someone)
-
   const signIn = (email: string) => {
     const who = someone(email)
     kept.person = who
@@ -245,6 +243,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   }
 
   const app = makeAppTwin(kept, clock, { hold, settle }, shownIn, projectAt, options.buildByHand === true, cardMoved)
+  const share = makeShareTwin(kept, clock, someone, app.setAudience)
 
   const domains = makeDomainTwin(kept, clock, { accountOf, setAccount })
 

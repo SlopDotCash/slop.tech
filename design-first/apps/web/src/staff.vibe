@@ -87,7 +87,10 @@ export const failuresOf = (org: string) => staffList("failures", { org }, BuildR
 
 export const buildsOf = (org: string, project: string, trace = "") => staffList("builds", { org, project, trace }, BuildRowShape, ["builds"])
 
-export const reportsOf = (org: string, project: string) => staffList("reports", { org, project }, ReportRowShape, ["review"])
+export const reportsOf = (org: string, project: string) => {
+  const place = query({ org, project })
+  return listed(place === "" ? "/api/v1/lists/reports" : `/api/v1/lists/reports?${place}`, { areas: ["review"], paged: true }) |> Stream.map(%, rowsOf(ReportRowShape))
+}
 
 export const projectsOf = (person: PersonId) => listed(`/api/v1/lists/mine?${query({ person, limit: "200" })}`, { areas: ["projects"] }) |> Stream.map(%, cardsOf)
 
