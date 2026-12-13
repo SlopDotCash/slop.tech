@@ -85,9 +85,11 @@ const platform: Party = "Platform"
 function decodeAccount(raw: unknown) {
   if (typeof raw !== "object" || raw === null || !("reminder" in raw)) return decodeState(raw)
   const reminder = raw.reminder
-  const state = typeof reminder === "object" && reminder !== null && !("failed" in reminder)
-    ? { ...raw, reminder: { ...reminder, failed: false } }
-    : raw
+  const state = {
+    told: initial.told,
+    ...raw,
+    reminder: typeof reminder === "object" && reminder !== null && !("failed" in reminder) ? { ...reminder, failed: false } : reminder,
+  }
   if (!("periodStarts" in raw) || "heardAt" in raw || "freeFrom" in raw || "back" in raw || "owed" in raw) return decodeState(state)
   return decodeState({ ...state, heardAt: initial.heardAt, freeFrom: raw.periodStarts, back: initial.back, owed: initial.owed })
 }
@@ -97,7 +99,7 @@ export const billingMachine: GenMachine<Account, Event, Sender<Party>, Account> 
   initial,
   apply: (current, event, by) =>
     apply(current, event, by as never).pipe(Effect.mapError(() => ({ kind: "Rejected" as const }))),
-  decodeEvent,
+  decodeEvent: (raw) => decodeEvent(typeof raw === "object" && raw !== null && "type" in raw && raw.type === "tell" && !("project" in raw) ? { ...raw, project: initial.told } : raw),
   decodeState: decodeAccount,
 }
 
@@ -150,6 +152,8 @@ effect function personOf(cell: CellRef): string!{ readonly retryable: boolean } 
   return cell.person
 }
 
+const planAndBilling = "/plan"
+
 const reminderText: Readonly<Record<number, { readonly subject: string; readonly text: string }>> = {
   1: { subject: "Your slop.tech plan has ended", text: "Your paid plan has ended. Your published apps keep running for 30 days; take a plan again in Plan and billing to keep them up." },
   2: { subject: "Your published apps pause in 14 days", text: "Your published apps pause in 14 days. Take a plan in Plan and billing to keep them running." },
@@ -159,9 +163,11 @@ const reminderText: Readonly<Record<number, { readonly subject: string; readonly
 const pastDueText = { subject: "Your slop.tech payment failed", text: "Your monthly payment failed. Your plan stays while Stripe tries again; update your card in Plan and billing." }
 
 const buildText = {
-  ready: { subject: "Your app is ready", text: "Your app is built and ready to try at its preview address. Open the project on slop.tech to see it." },
-  failed: { subject: "Your app could not be built", text: "Something went wrong. Try again: no calls were used, and your preview and published app are as they were." },
+  ready: { subject: "Your app is ready", text: "Your app is built and ready to try at its preview address. Open it on slop.tech:" },
+  failed: { subject: "Your app could not be built", text: "Something went wrong, and no calls were used: your preview and published app are as they were. Try again from your app on slop.tech:" },
 }
+
+const appTabOf = (project: string) => !project ? "/" : `/p/${encodeURIComponent(project)}/app`
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
@@ -220,7 +226,7 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
       const to = try (providers.customerEmail(accepted.customer) |> Effect.mapError(%, retryableOf))
       if (to === undefined) return []
       const mail = accepted.pastDue ? pastDueText : reminderText[accepted.reminded] ?? pastDueText
-      try (providers.sendEmail({ to, ...mail, idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
+      try (providers.sendEmail({ to, ...mail, open: planAndBilling, idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
       return []
     },
   },
@@ -231,7 +237,7 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
       const providers = try BillingProviders
       const to = try (providers.customerEmail(accepted.customer) |> Effect.mapError(%, retryableOf))
       if (to === undefined) return [] as ReadonlyArray<Event>
-      try (providers.sendEmail({ to, ...(ready ? buildText.ready : buildText.failed), idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
+      try (providers.sendEmail({ to, ...(ready ? buildText.ready : buildText.failed), open: appTabOf(accepted.told), idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
       return [] as ReadonlyArray<Event>
     },
   })),
@@ -793,8 +799,8 @@ export const billing = defineArea({
     ),
     accept(
       acceptBuildsTellBilling.instance,
-      Schema.Struct({ ready: Schema.Boolean }),
-      (m) => ({ event: { type: "tell" as const, ready: m.ready } satisfies Event, detail: undefined }),
+      Schema.Struct({ ready: Schema.Boolean, project: Schema.optional(Schema.String) }),
+      (m) => ({ event: { type: "tell" as const, ready: m.ready, project: m.project ?? initial.told } satisfies Event, detail: undefined }),
       fromBuilds,
     ),
     accept(

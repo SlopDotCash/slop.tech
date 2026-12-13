@@ -12,6 +12,7 @@ export interface Mail {
   readonly to: string
   readonly subject: string
   readonly text: string
+  readonly open?: string
   readonly idempotencyKey: string
 }
 
@@ -369,7 +370,7 @@ export function billingProvidersLayer(
           if (emailBase === "" || emailToken === "") throw new BillingProviderError({ message: "email is not configured", retryable: false })
           const request = HttpClientRequest.post(`${emailBase}/client/v4/accounts/${encodeURIComponent(accountId)}/email/send`)
             |> HttpClientRequest.setHeaders(%, { ...namespaced, authorization: `Bearer ${emailToken}`, "idempotency-key": mail.idempotencyKey })
-            |> HttpClientRequest.bodyText(%, JSON.stringify({ from: emailFrom, to: [mail.to], subject: mail.subject, text: mail.text }), "application/json")
+            |> HttpClientRequest.bodyText(%, JSON.stringify({ from: emailFrom, to: [mail.to], subject: mail.subject, text: mail.open === undefined ? mail.text : `${mail.text}\n\n${origin}${mail.open}\n` }), "application/json")
           const response = http.execute(request) catch effect () => {
             throw new BillingProviderError({ message: "email unreachable", retryable: true })
           }
