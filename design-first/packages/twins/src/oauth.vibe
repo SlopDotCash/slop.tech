@@ -81,13 +81,13 @@ export interface AppleClient {
   readonly redirectUris: ReadonlyArray<string>
 }
 
-export const oauthTwinCallback = "https://vibecloud.test/auth/callback"
+export const oauthTwinCallback = "https://sloptech.test/auth/callback"
 
-const appleKey = seededEcKey("vibecloud oauth twin apple sign-in key")
+const appleKey = seededEcKey("slop oauth twin apple sign-in key")
 
 export const oauthTwinClients: { readonly google: SecretClient; readonly apple: AppleClient } = {
   google: { id: "vc-web", secret: "GOCSPX-twin-google-client-secret", redirectUris: [oauthTwinCallback] },
-  apple: { id: "app.vibecloud", teamId: "TWINTEAM01", keyId: "TWINKEY001", privateKey: appleKey.privateKey, publicKey: appleKey.publicKey, redirectUris: [oauthTwinCallback] },
+  apple: { id: "tech.slop", teamId: "TWINTEAM01", keyId: "TWINKEY001", privateKey: appleKey.privateKey, publicKey: appleKey.publicKey, redirectUris: [oauthTwinCallback] },
 }
 
 type Registered =
@@ -401,7 +401,7 @@ export const oauth: Twin = {
     const notifications: Array<AppleNotification> = []
     const clients = new Map<string, Registered>([
       ["google vc-web", { kind: "secret", secret: oauthTwinClients.google.secret, redirectUris: oauthTwinClients.google.redirectUris, limitedInput: false }],
-      ["apple app.vibecloud", { kind: "apple", teamId: oauthTwinClients.apple.teamId, keyId: oauthTwinClients.apple.keyId, publicKey: oauthTwinClients.apple.publicKey, redirectUris: oauthTwinClients.apple.redirectUris }],
+      ["apple tech.slop", { kind: "apple", teamId: oauthTwinClients.apple.teamId, keyId: oauthTwinClients.apple.keyId, publicKey: oauthTwinClients.apple.publicKey, redirectUris: oauthTwinClients.apple.redirectUris }],
     ])
     const controlWorld: OAuthControlWorld = { controls, key, tokens, refreshes, script, clients, hook, notifications }
 

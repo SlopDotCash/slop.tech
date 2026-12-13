@@ -8,7 +8,7 @@ import { Twins, startTwins } from "@vc/twins"
 import { areas } from "../src/areas.vibe"
 import { type Cells, firstFrame } from "../src/cells.vibe"
 import { twinClock } from "../src/clock.vibe"
-import { d1ListsStore } from "../src/lists.vibe"
+import { d1ListsStore, projectAfterPump, projectListHosts } from "../src/lists.vibe"
 import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
 import { managedAreas } from "../src/production.vibe"
@@ -41,7 +41,7 @@ const expectedAreas = [
 const domainCellKinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "person", "cache"]
 const allCellKinds: ReadonlyArray<CellKind> = [...domainCellKinds, "platform"]
 
-it.live(`Deleting a project reaches later threads while two are offline and retries after restart (spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/chat/index.md, "Suspending the organization or deleting the project closes its working and waiting threads, and reinstating or restoring it starts nothing")`, () => effect {
+it.live(`Deleting then purging a project reaches late and draft-only threads while two are offline and retries after restart (spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"; spec/chat/index.md, "Suspending the organization or deleting the project closes its working and waiting threads, and reinstating or restoring it starts nothing")`, () => effect {
   provide startTwins(["clock", "artifacts", "r2"]) {
     const { db, close } = memoryD1()
     const lists = d1ListsStore(db)
@@ -52,24 +52,39 @@ it.live(`Deleting a project reaches later threads while two are offline and retr
     const ref = { kind: "project" as const, org, project }
     const threads = Array.from({ length: 34 }, () => ids.make("ThreadId")).sort()
     const unreachable = new Set([threads[0], threads[32]])
+    const registrations = new Map<string, (now: number) => Effect.Effect<void>>()
     let offline = false
     let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
     let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
     const courier: CourierShape = { deliver: (signal) => deliver(signal) }
     const cells = try inCells(productionAreas([projects, chat], db, courier, lists), {
       secrets: { CF_ACCOUNT_ID: "00000000000000000000000000000001", ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud" },
-      bindHosts: (cell, store, hosts) => cell.kind === "thread" ? threadPolicyHosts(hosts, lists, store, (...args) => read(...args), courier) : hosts,
+      bindHosts: (cell, store, hosts) => {
+        if (cell.kind === "project") return projectListHosts(hosts, lists, store)
+        if (cell.kind !== "thread") return hosts
+        registrations.set(cell.thread, (now) => projectAfterPump(lists, store, cell, now))
+        return threadPolicyHosts(hosts, lists, store, (...args) => read(...args), courier)
+      },
     })
     read = (cell, area, key, viewer) => effect {
       return try firstFrame((try cells.at(cell)).watch(area, key, viewer))
     }
     deliver = (signal) => effect {
-      if (offline && signal.to.kind === "thread" && unreachable.has(signal.to.thread)) throw { kind: "Unreachable" as const }
+      if (offline && signal.to.kind === "thread" && unreachable.has(signal.to.thread)) {
+        if (signal.to.thread === threads[0] && signal.body.kind === "wire" && signal.body.wire === "projectsPurgeChat") return try Effect.never
+        throw { kind: "Unreachable" as const }
+      }
       return try (try cells.at(signal.to)).command({ kind: "signal", signal })
     }
     const stage = (thread: typeof threads[number]) => effect {
       const frame = try read({ kind: "thread", org, project, thread }, "chat", thread as unknown as InstanceKey, acting)
+      if (!frame) return undefined
       return (try Schema.decodeUnknownEffect(Schema.Struct({ stage: Schema.String }))(frame?.state)).stage
+    }
+    const draft = (thread: typeof threads[number], idem: IdemKey) => effect {
+      const target = try cells.at({ kind: "thread", org, project, thread })
+      return try target.command({ kind: "tool", tool: "chat_attachFile", acting, idem,
+        input: { org, project, thread, name: "private.txt", mimeType: "text/plain", content: "unsent", bytes: 6 } })
     }
     try ensuring(effect {
       try cells.transport(acting).tool("projects_create", { org, project, origin: "Named", name: "Listings" }, ids.make("IdemKey"))
@@ -103,6 +118,44 @@ it.live(`Deleting a project reaches later threads while two are offline and retr
       const recovered = try stage(threads[0])
       const other = try stage(threads[32])
       try Effect.try(() => assert.deepStrictEqual([recovered, other], ["Done", "Done"]))
+      const now = try cells.clock.now
+      for (const projectAfter of registrations.values()) try projectAfter(now)
+      const unsent = ids.make("ThreadId")
+      const idem = ids.make("IdemKey")
+      const stored = try draft(unsent, idem)
+      try cells.settle()
+      const registered = try promise(() => lists.threadIds(org, project, "", 100))
+      try Effect.try(() => {
+        assert.strictEqual(stored.kind, "done")
+        assert.sameMembers([...registered], [...threads, unsent])
+      })
+      try promise(() => db.prepare("UPDATE lists_projects SET status = 'Purged' WHERE org_id = ? AND project_id = ?").bind(org, project).run())
+      try promise(() => db.prepare("UPDATE lists_threads SET title = 'Legacy draft' WHERE org_id = ? AND project_id = ?").bind(org, project).run())
+      offline = true
+      try cells.crash(ref)
+      try cells.advance(30 * 86_400_000)
+      try cells.advance(1)
+      const pending = try stage(threads[0])
+      const erased = try stage(threads[33])
+      const replay = try draft(unsent, idem)
+      try Effect.try(() => assert.deepStrictEqual([pending, erased, replay.kind], ["Done", undefined, "refused"]))
+      const legacy = try promise(() => db.prepare("SELECT title FROM lists_threads WHERE org_id = ? AND project_id = ? AND title <> ''").bind(org, project).first())
+      try Effect.try(() => assert.isNull(legacy))
+      const late = ids.make("ThreadId")
+      const incoming = try draft(late, ids.make("IdemKey"))
+      try cells.settle()
+      const afterPurge = try stage(late)
+      try Effect.try(() => assert.deepStrictEqual([incoming.kind, afterPurge], ["done", undefined]))
+      try cells.crash(ref)
+      offline = false
+      try cells.advance(60_000)
+      for (const thread of threads) {
+        const final = try stage(thread)
+        try Effect.try(() => assert.isUndefined(final))
+      }
+      try cells.crash({ kind: "thread", org, project, thread: unsent })
+      const retried = try draft(unsent, idem)
+      try Effect.try(() => assert.strictEqual(retried.kind, "refused"))
     }, Effect.sync(close))
   }
 })
@@ -371,7 +424,8 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       assert.strictEqual(unmatchedEmits.length, 0, `unmatched emits: ${unmatchedEmits.join(", ")}`)
       assert.strictEqual(unmatchedAccepts.length, 0, `unmatched accepts: ${unmatchedAccepts.join(", ")}`)
       assert.strictEqual(mismatchedEndpoints.length, 0, `mismatched wire endpoints: ${mismatchedEndpoints.join(", ")}`)
-      assert.strictEqual(emitMap.size, 80, `expected 80 matched wire pairs, got ${emitMap.size}`)
+      assert.strictEqual(emitMap.size, 81, `expected 81 matched wire pairs, got ${emitMap.size}`)
+      assert.deepStrictEqual(emitMap.get("projectsPurgeChat"), { from: "projects", to: "chat", area: "projects" })
       const snapshots = areas.flatMap((area) => area.listens.filter((listener) => listener.snapshotRevision)
         .map((listener) => [area.name, listener.type] as const))
       assert.deepStrictEqual(snapshots.sort(([a], [b]) => a.localeCompare(b)), [

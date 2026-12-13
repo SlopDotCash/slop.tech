@@ -317,6 +317,12 @@ starts nothing, and neither does restoring the project, which brings its
 threads back as they were left, the closed ones in Done with their branches
 ([Projects](../projects/index.md#an-owner-or-admin-deletes-an-active-project-which-stops-everything-it-runs-at-once-and-keeps-its-repository-its-data-and-its-mirror-setting)).
 
+Once the project's retention period ends, the project's final purge also
+erases each thread, including completed threads. Erase all turns, private
+drafts, file contents, pending commands and saved replies together. Only
+the thread's own project can order this. The thread stays unavailable after
+a restart, a repeated request, or a late result from a job or another area.
+
 ```quint
 type Halt = Suspended | Deleted
 
@@ -1214,6 +1220,11 @@ pure val acceptProjectsHaltChat: W::Wire = {
   name: "projectsHaltChat", side: W::Accept, from: "projects",
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction"),
   to: "chat", does: "halt", as: "VibeCloud", onRefused: W::Drop, machine: reflected
+}
+pure val acceptProjectsPurgeChat: W::Wire = {
+  name: "projectsPurgeChat", side: W::Accept, from: "projects",
+  after: Set("purge"), to: "chat",
+  does: "halt", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsMirrorChat: W::Wire = {
   name: "projectsMirrorChat", side: W::Accept, from: "projects",

@@ -40,7 +40,7 @@ interface Twins {
   readonly reinstate: (project: string, part: "ThePreview" | "ThePublished") => boolean
 }
 
-const staffLists = /^\/api\/v1\/(lists\/(orphans|margins|cells|orgs|calls|reports|failures|builds|find|plans)$|calls\/|support\/)/
+const staffLists = /^\/api\/v1\/(lists\/(margins|calls|reports|failures|builds|find|plans)$|calls\/|support\/)/
 
 
 const namesSub = "platform/hosting__names/"
@@ -51,12 +51,12 @@ const seens = new Set(["Account", "Project", "Record"])
 
 export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, staff: ReadonlyArray<string>, twins: Twins) {
   const isStaff = (who: Person) => staff.includes(who.email)
-  const supporting = (who: Person, headers: Headers, path: string) => isStaff(who) && (headers.get("x-vibecloud-support") === "1" || staffLists.test(path))
+  const supporting = (who: Person, headers: Headers, path: string) => isStaff(who) && (headers.get("x-slop-support") === "1" || staffLists.test(path))
   const people = () => [...kept.people, ...(kept.person !== undefined && !kept.people.some((p) => p.id === kept.person?.id) ? [kept.person] : [])]
   const ownerOf = (org: string) => people().find((p) => p.org === org)
 
   const opened = (who: Person, headers: Headers, org: string, record = false) => {
-    const id = headers.get("x-vibecloud-opening") ?? ""
+    const id = headers.get("x-slop-opening") ?? ""
     const found = kept.openings.find((each) => each.id === id)
     return found !== undefined && found.person === who.id && found.org === org && now() - found.at < openingLasts && (!record || found.seen === "Record")
   }
@@ -144,6 +144,10 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
       const trace = url.searchParams.get("trace") ?? ""
       const rows = inPlace(kept.calls).filter((c) => (trace === "" || c.trace === trace) && opened(who, headers, c.org, true)).toSorted((a, b) => b.openedAt - a.openedAt)
       return page("calls", rows.map(({ asked: _asked, answered: _answered, ...row }) => row))
+    }
+    if (path.startsWith("/api/v1/calls/traces/")) {
+      if (org === "" || project === "") return json({ error: "name the trace's org and project" }, 400)
+      return opened(who, headers, org, true) ? json({ trace: decodeURIComponent(path.slice("/api/v1/calls/traces/".length)), org, project, runs: [] }) : json({ error: "only staff read a build's logs" }, 403)
     }
     const call = decodeURIComponent(path.slice("/api/v1/calls/".length))
     const found = inPlace(kept.calls).find((c) => c.call === call)

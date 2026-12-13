@@ -1,17 +1,15 @@
-// spec/projects/index.md, "Story: Keep my work mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/projects/index.md, "Story: Use GitHub as the source of truth"
-import { syncSource } from "./source.vibe"
+// spec/projects/index.md, "Story: Keep my work mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
 import type { Evidence } from "@vc/kit"
 import { ids, taskBranch } from "@vc/kit"
-import { Cells } from "./cells.vibe"
-import type { D1DatabaseLike } from "./db.vibe"
-import { acting, permits, runTask, teamWorks } from "./edge.auth.vibe"
+import type { Cells } from "./cells.vibe"
+import { readiedOnce, type D1DatabaseLike } from "./db.vibe"
+import { acting, runTask, teamWorks } from "./edge.auth.vibe"
 import { webHeaders } from "./edge.web.ts"
 import {
   PushTooLarge,
   RepoMissing,
   RestDeferred,
   cloneWebResponse,
-  confirmDirectPush,
   defaultAccountWindows,
   defaultPushBodyLimit,
   defaultShareWindows,
@@ -19,8 +17,6 @@ import {
   executeReadProxy,
   gitRouteOf,
   isPushRoute,
-  mintDirectRepoToken,
-  pushId,
   repoName,
   type Allowance,
   type Deferral,
@@ -29,7 +25,6 @@ import {
   type PermitAsk,
   type PermitBucketStore,
   type PermitWindow,
-  type PushedEvent,
   type RepoRef,
 } from "./git.platform.ts"
 
@@ -37,14 +32,11 @@ export {
   PushTooLarge,
   RepoMissing,
   RestDeferred,
-  confirmDirectPush,
   defaultAccountWindows,
   defaultPushBodyLimit,
   defaultShareWindows,
   gitRouteOf,
   isPushRoute,
-  mintDirectRepoToken,
-  pushId,
   repoName,
   type Allowance,
   type Deferral,
@@ -53,7 +45,6 @@ export {
   type PermitAsk,
   type PermitBucketStore,
   type PermitWindow,
-  type PushedEvent,
   type RepoRef,
 }
 
@@ -67,7 +58,7 @@ error BodyLimitExceeded {}
 
 const tooLargeResponse = (limit: number) =>
   HttpServerResponse.text(
-    `this push is larger than the ${limit} bytes the git edge accepts; push with a repository token from the repoToken tool instead\n`,
+    `${new PushTooLarge(limit).message}\n`,
     { status: 413, headers: { connection: "close" } },
   )
 
@@ -110,8 +101,7 @@ export async function ensurePermitTables(db: D1DatabaseLike) {
 }
 
 export function d1PermitStore(db: D1DatabaseLike): PermitBucketStore {
-  let ready: Promise<void> | undefined = undefined
-  const init = () => (ready ??= ensurePermitTables(db))
+  const init = readiedOnce(() => ensurePermitTables(db))
   return {
     take: async (now, asks) => {
       await init()
@@ -221,16 +211,13 @@ export effect function handleGitSmartHttp(
   if (route === undefined) return HttpServerResponse.jsonUnsafe({ error: "unsupported git route" }, { status: 404 })
 
   const pushing = isPushRoute(route)
-  const needed = "Build"
   const mode = pushing ? "write" : "read"
   const who = try Effect.option(acting(evidence, { kind: "project", org, project }, mode, "git"))
   const run = Option.isSome(who) && who.value.principal.kind === "run" ? who.value.principal : undefined
-  if (Option.isNone(who) || !(run !== undefined || permits(who.value, needed, mode))) {
-    return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: needed }, { status: 403 })
-  }
-  if (run !== undefined && !(try teamWorks(org))) return HttpServerResponse.jsonUnsafe({ error: "team_may_not_work" }, { status: 403 })
-  const held = run === undefined || !pushing ? undefined : try runTask(run)
-  if (run !== undefined && pushing && held === undefined) return HttpServerResponse.jsonUnsafe({ error: "this helper's container holds no task" }, { status: 403 })
+  if (run === undefined) return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: "a helper's run token" }, { status: 403 })
+  if (!(try teamWorks(org))) return HttpServerResponse.jsonUnsafe({ error: "team_may_not_work" }, { status: 403 })
+  const held = pushing ? try runTask(run) : undefined
+  if (pushing && held === undefined) return HttpServerResponse.jsonUnsafe({ error: "this helper's container holds no task" }, { status: 403 })
   const ownBranch = held === undefined ? undefined : `refs/heads/${taskBranch(held.goal, held.task)}`
 
   const config = gitSvc.value.config
@@ -243,8 +230,6 @@ export effect function handleGitSmartHttp(
 
   const headers = webHeaders(request.headers)
   const repo: RepoRef = { org, project }
-  const accepted: PushedEvent[] = []
-  const deliver = async (pushed: PushedEvent) => { accepted.push(pushed) }
 
   let bytes: Uint8Array | undefined = undefined
   if (request.method === "POST") {
@@ -260,89 +245,11 @@ export effect function handleGitSmartHttp(
   const outcome = try Effect.result(
     Effect.tryPromise({
       try: () => pushing && !route.advertise
-        ? ownBranch !== undefined
-          ? executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), () => Promise.resolve(), (ref) => ref === ownBranch)
-          : executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), deliver)
+        ? executePushProxy(config, repo, subject, route, headers, bytes ?? new Uint8Array(0), (ref) => ref === ownBranch)
         : executeReadProxy(config, repo, subject, route, request.method, headers, bytes),
       catch: (cause) => new GitUpstreamError({ cause }),
     }),
   )
   if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "git upstream error")
-  if (accepted.length > 0 && !(try routePushes(accepted))) return HttpServerResponse.jsonUnsafe({ error: "Push retained. Check GitHub sync and workflow access." }, { status: 409 })
   return HttpServerResponse.fromWeb(cloneWebResponse(outcome.success))
-}
-
-effect function routePushes(events: ReadonlyArray<PushedEvent>) {
-  const first = events[0]
-  if (!first) return false
-  const main = events.find((event) => event.thread === "main")
-  const synced = try Effect.result(syncSource(first.org, first.project, main?.sha))
-  if (Result.isFailure(synced)) return false
-  if (!synced.success) {
-    const cells = try Cells
-    for (const pushed of events) {
-      try cells.command({ kind: "project", org: pushed.org, project: pushed.project }, {
-        kind: "outside", type: "repo.pushed", body: pushed, id: pushed.id,
-      })
-    }
-  }
-  return true
-}
-
-export effect function handleGitRepoToken(
-  request: HttpServerRequest.HttpServerRequest,
-  evidence: Evidence,
-  subject: string,
-): HttpServerResponse.HttpServerResponse!!(Cells) {
-  const gitSvc = try Effect.serviceOption(GitEdge)
-  if (Option.isNone(gitSvc)) return HttpServerResponse.jsonUnsafe({ error: "git edge is not configured" }, { status: 503 })
-  const raw = (request.json catch () => undefined) as Record<string, unknown> | undefined
-  const org = ids.parse("OrgId", raw?.org)
-  const project = ids.parse("ProjectId", raw?.project)
-  if (org === undefined || project === undefined) return HttpServerResponse.jsonUnsafe({ error: "org and project are required" }, { status: 400 })
-  const who = try Effect.option(acting(evidence, { kind: "project", org, project }, "write", "git"))
-  if (Option.isNone(who) || !permits(who.value, "Build", "write")) {
-    return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: "Build" }, { status: 403 })
-  }
-  const outcome = try Effect.result(
-    Effect.tryPromise({
-      try: () => mintDirectRepoToken(gitSvc.value.config, { org, project }, subject),
-      catch: (cause) => new GitUpstreamError({ cause }),
-    }),
-  )
-  if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "failed to mint repo token")
-  return HttpServerResponse.jsonUnsafe(outcome.success, { status: 200 })
-}
-
-export effect function handleGitDirectPushed(
-  request: HttpServerRequest.HttpServerRequest,
-  evidence: Evidence,
-  subject: string,
-): HttpServerResponse.HttpServerResponse!!(Cells) {
-  const gitSvc = try Effect.serviceOption(GitEdge)
-  if (Option.isNone(gitSvc)) return HttpServerResponse.jsonUnsafe({ error: "git edge is not configured" }, { status: 503 })
-  const raw = (request.json catch () => undefined) as Record<string, unknown> | undefined
-  const org = ids.parse("OrgId", raw?.org)
-  const project = ids.parse("ProjectId", raw?.project)
-  const thread = typeof raw?.thread === "string" && raw.thread !== "" ? raw.thread : undefined
-  const sha = typeof raw?.sha === "string" && /^[0-9a-f]{40}$/.test(raw.sha) ? raw.sha : undefined
-  if (org === undefined || project === undefined || thread === undefined || sha === undefined) {
-    return HttpServerResponse.jsonUnsafe({ error: "org, project, thread and 40-char sha are required" }, { status: 400 })
-  }
-  const who = try Effect.option(acting(evidence, { kind: "project", org, project }, "write", "git"))
-  if (Option.isNone(who) || !permits(who.value, "Build", "write")) {
-    return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: "Build" }, { status: 403 })
-  }
-  const accepted: PushedEvent[] = []
-  const deliver = async (pushed: PushedEvent) => { accepted.push(pushed) }
-  const outcome = try Effect.result(
-    Effect.tryPromise({
-      try: () => confirmDirectPush(gitSvc.value.config, { org, project }, subject, thread, sha, deliver),
-      catch: (cause) => new GitUpstreamError({ cause }),
-    }),
-  )
-  if (Result.isFailure(outcome)) return mapGitError(outcome.failure.cause, "failed to confirm push")
-  if (!outcome.success) return HttpServerResponse.jsonUnsafe({ confirmed: false, error: "upstream ref does not match sha" }, { status: 409 })
-  if (!(try routePushes(accepted))) return HttpServerResponse.jsonUnsafe({ confirmed: true, error: "Push retained. Check GitHub sync and workflow access." }, { status: 409 })
-  return HttpServerResponse.jsonUnsafe({ confirmed: true, id: pushId({ org, project }, thread.startsWith("refs/") ? thread : `refs/heads/${thread}`, sha) }, { status: 200 })
 }

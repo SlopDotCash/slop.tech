@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Approving a plan builds the reviewed wording in one answer"; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts"; spec/chat/index.md, "Failing checks send a thread back to work, and an agent starts on it"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 import {
-  BuildRequester, CellStore, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState,
+  BuildRequester, CellStore, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, eraseThread, host, ids, pushId, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, GenMachine, InstanceKey, Job, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
@@ -1541,6 +1541,7 @@ function orgOf(from: CellRef): OrgId {
 }
 
 schema HaltMsg { why: "Suspended" | "Deleted" }
+schema PurgeMsg { wire: "projectsPurgeChat" }
 schema EmptyMsg { thread?: string }
 schema PauseMsg { paused: boolean }
 schema MirrorMsg { on: boolean }
@@ -1645,6 +1646,18 @@ const chatAccepts = [
     Chat.acceptProjectsHaltChat.instance,
     HaltMsg,
     (msg) => ({ event: { type: "halt" as const, why: msg.why as Halt }, detail: undefined }),
+    () => Effect.succeed("VibeCloud" as Actor),
+  ),
+  accept(
+    Chat.acceptProjectsPurgeChat.instance,
+    PurgeMsg,
+    (_msg, cause, key, target) => effect {
+      const from = cause.cell
+      if (cause.area === "projects" && from.kind === "project" && String(cause.key) === from.project &&
+          target.kind === "thread" && String(key) === target.thread && target.org === from.org &&
+          target.project === from.project && Number.isSafeInteger(cause.seq) && cause.seq > 0) try eraseThread()
+      return []
+    },
     () => Effect.succeed("VibeCloud" as Actor),
   ),
   accept(

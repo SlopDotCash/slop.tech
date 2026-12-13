@@ -170,7 +170,7 @@ function FirstProject({ runtime, person, org, initialPrompt, initialTier, initia
       return
     }
     if (outcome.threadStarted) {
-      clearSubmittedDraft({ prompt: text, attachments })
+      clearSubmittedDraft({ person, prompt: text, attachments })
       navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, tier, attachments } } })
       return
     }
@@ -332,7 +332,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
       return
     }
     if (outcome.threadStarted) {
-      clearSubmittedDraft({ prompt: text, attachments })
+      clearSubmittedDraft({ person: viewer.id, prompt: text, attachments })
       navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, tier, attachments } } })
       return
     }

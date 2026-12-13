@@ -24,6 +24,7 @@ export {
   price,
   smallHourlyMillicents,
 } from "../gen/billing__prices.ts";
+export { cashBasisWallet, readWalletBonus } from "./refunds.vibe";
 export { type UsageReceipt, UsageReceiptSchema } from "./usage.vibe";
 export { budgetFor, canQuoteDomain, canReserveDomain, includedPerBuilder, initial, minimumTopUp, planFee, planPrice, providerCostOf, trialGrant, trialLength, type Wallet } from "../gen/billing.ts";
 export {

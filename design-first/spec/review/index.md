@@ -3,8 +3,9 @@
 Who may open a project besides its owner. A project is shared in two parts
 set on their own, its design and its app preview, each opened to nobody,
 to the people and teams invited, or to anyone with its link. Viewing and
-commenting are free; editing needs the editor's own paid plan. Staff take
-down what breaks the rules and put it back.
+commenting are free; editing needs the editor's own paid plan. Anyone who
+opens a shared part, the app preview or the published app may report it,
+and staff take down what breaks the rules and put it back.
 Why: [PRD, Sharing and teams](../product/prd.md#sharing-and-teams).
 
 ## Story: Share the design
@@ -36,7 +37,9 @@ their address was given when it was first invited, which is the id of
 their account once they have one, and a team by its own id; no person and
 no team share one. The owner is never on the lists: the project is theirs.
 A part staff took down holds the reason the owner is told; an empty reason
-means it is up. Who asks is the owner, someone who can edit the project,
+means it is up. Each part counts the reports made about it, and the
+published app, which is open to everyone and shared with no one, has its
+own count of reports. Who asks is the owner, someone who can edit the project,
 someone signed in who can view it, a visitor of a link, or staff.
 
 ```quint
@@ -48,7 +51,7 @@ type Audience = OnlyMe | Invited | Anyone
 type Can = CanView | CanEdit
 type Access = Closed | Views | Edits
 type Share = { audience: Audience, link: str, viewers: Set[str], editors: Set[str], takenDown: str, reports: int }
-type Sharing = { design: Share, preview: Share }
+type Sharing = { design: Share, preview: Share, appReports: int }
 
 pure val unshared: Share = { audience: OnlyMe, link: "", viewers: Set(), editors: Set(), takenDown: "", reports: 0 }
 
@@ -66,7 +69,7 @@ pure val whoValues = Set(Set("per_ana"), Set("per_bo", "org_crew"), Set("per_bo"
 ### A project is private until it is shared: at first only its owner opens either part
 
 ```quint
-pure val initial: Sharing = { design: unshared, preview: unshared }
+pure val initial: Sharing = { design: unshared, preview: unshared, appReports: 0 }
 ```
 
 ### A part set to Only me opens to nobody but its owner; one set to People I invite opens to the people and teams invited; one set to Anyone with the link also opens to whoever has its link
@@ -233,11 +236,25 @@ pure val eval_witness_sometimesBackOnWithItsLink =
 
 ## Story: Take down what breaks the rules
 
-> As slop.tech's staff, I want anyone who opens a shared part to be able to
-> report it, and to take a part down with the reason its owner is told and
-> put it back, so that nothing harmful stays reachable through slop.tech.
+> As slop.tech's staff, I want anyone who opens a shared part, an app
+> preview or a published app to be able to report it, and to take it down
+> with the reason its owner is told and put it back, so that nothing harmful
+> stays reachable through slop.tech.
 
-A shared design and a shared app preview each carry "Report this page".
+A shared design carries "Report this page" at its foot. Every page of an
+app preview or published app ends in a slim bar with its address and
+"Report this page". A public page also names the app and its maker when
+the directory answers. An invitation-only preview keeps those details
+inside slop.tech. Only someone with current access may read them there.
+The report page checks access again on submission. A public page needs
+no sign-in. A private page needs the same access as the preview.
+The page and its report carry a receipt for the address, project, part
+and served version. A change of target or preview audience invalidates
+the form. Repeating an interrupted submission with the same key and
+reason counts once. Projects saved before published reports keep their
+existing grants and start with zero published reports.
+Staff read every report under Reports and on the project's page in the
+staff console, beside Take down.
 
 ### Anyone who opens a shared part may report it to staff, saying what is wrong
 
@@ -252,7 +269,23 @@ pure def report(s: Sharing, part: Part, why: str, by: Sender): Sharing =
   withShare(part, { ...p, reports: p.reports + 1 }, s)
 
 pure def stepReportsAreKept(before: Sharing, after: Sharing): bool =
-  after.design.reports >= before.design.reports and after.preview.reports >= before.preview.reports
+  after.design.reports >= before.design.reports and after.preview.reports >= before.preview.reports and
+  after.appReports >= before.appReports
+```
+
+### Anyone who opens the published app may report it to staff, saying what is wrong
+
+The published app answers everyone, so who reports it is a viewer, an
+editor or anyone who opened its address, never the owner and never staff.
+The control plane takes a report from the report page only while the
+published app answers at the address it names. Owners and staff cannot
+submit reports. Only the report page on the web may send the command for
+a published app. The general tool interface does not offer it.
+
+```quint
+pure def canReportApp(s: Sharing, why: str, by: Sender): bool =
+  (by == Viewer or by == Editor or by == Visitor) and why != ""
+pure def reportApp(s: Sharing, why: str, by: Sender): Sharing = { ...s, appReports: s.appReports + 1 }
 ```
 
 ### Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back
@@ -261,8 +294,9 @@ This takes down the sharing of a part: the staff console sends it for a
 reported shared link, and the owner is told the reason by email and reads
 it in the Share dialog.
 A reported preview itself, which then answers nobody, its owner included,
-is taken down in [Hosting](../hosting/index.md). The reason is at most 500
-characters.
+is taken down in [Hosting](../hosting/index.md). A reason longer than 500
+characters is refused when it arrives, before this rule, which needs only
+that there is one.
 
 ```quint
 pure def canTakeDown(s: Sharing, part: Part, why: str, by: Sender): bool =
@@ -276,6 +310,14 @@ pure def putBack(s: Sharing, part: Part, by: Sender): Sharing =
 
 pure def lawATakenDownPartOpensToNobody(s: Sharing, part: Part, who: Set[str], link: str, plan: Pr::Plan): bool =
   shareOf(s, part).takenDown != "" implies (accessTo(s, part, who, plan) == Closed and linkAccess(s, part, link) == Closed)
+```
+
+### A published app can be reported
+
+```quint
+pure def sometimesThePublishedAppIsReported(s: Sharing): bool = s.appReports > 0
+
+pure val eval_witness_sometimesThePublishedAppIsReported = ("reportApp", "it copies a shop", Visitor)
 ```
 
 ### A reported design can be taken down
@@ -322,9 +364,10 @@ Choosing who may open a part needs the owner's power over who is in. An
 invitation names an email address or a team, which the control plane turns
 into the grantee before it reaches the machine; inviting and removing need
 the right to build, and the owner and someone who can edit each have their
-own pair of tools, since only the owner makes editors. Reporting needs the
-right to comment, which everyone who opens a part holds. Staff take down and
-put back.
+own pair of tools, since only the owner makes editors. Reporting a part or
+the published app needs the right to comment, which everyone who opens a
+part holds; the report page reaches the same two, for whoever opened the
+address. Staff take down and put back.
 
 ```quint
 import tool as T from "../kinds/tool"
@@ -356,6 +399,10 @@ pure val toolUninviteViewer: T::Tool = {
 pure val toolReport: T::Tool = {
   name: "report", fullName: "review_report", does: T::Sends("report"),
   as: Set("Viewer", "Editor", "Visitor"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolReportApp: T::Tool = {
+  name: "reportApp", fullName: "review_reportApp", does: T::Sends("reportApp"),
+  as: Set("Viewer", "Editor", "Visitor"), needs: "Comment", surfaces: Set(T::Page), machine: reflected
 }
 pure val toolTakeDown: T::Tool = {
   name: "takeDown", fullName: "review_takeDown", does: T::Sends("takeDown"),

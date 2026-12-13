@@ -2,6 +2,7 @@ import type { Twin } from "./twin.vibe"
 import { bodyJson, query, reply } from "./boat.vibe"
 
 schema Pointed { name: string; target: string }
+schema Down { down: boolean }
 
 const cnameType = 5
 
@@ -11,24 +12,30 @@ export const dns: Twin = {
   name: "dns",
   start: () => effect {
     const cnames = new Map<string, string>()
+    const reached = { down: false }
     return {
       answer: (request, path) => effect {
         const asked = query(request)
         const name = plain(asked.get("name") ?? "")
         if (request.method !== "GET" || path !== "/dns-query" || name === "") return try reply({ Status: 1, Answer: [] }, 400)
+        if (reached.down) return try reply({ Status: 2, Answer: [] }, 503)
         const target = cnames.get(name)
         const type = asked.get("type") ?? "A"
         if (target === undefined || (type !== "CNAME" && type !== String(cnameType))) return try reply({ Status: 3, Question: [{ name, type: cnameType }], Answer: [] })
         return try reply({ Status: 0, Question: [{ name, type: cnameType }], Answer: [{ name: `${name}.`, type: cnameType, TTL: 300, data: `${target}.` }] })
       },
       control: (request, action) => effect {
-        if (request.method !== "POST" || action !== "point") return try reply({ ok: false, error: "the dns twin's control is POST /dns/__control/point { name, target }" }, 404)
+        if (request.method === "POST" && action === "down") {
+          reached.down = (try Schema.decodeUnknownEffect(Down)(try bodyJson(request))).down
+          return try reply({ ok: true })
+        }
+        if (request.method !== "POST" || action !== "point") return try reply({ ok: false, error: "the dns twin's control is POST /dns/__control/point { name, target } or /dns/__control/down { down }" }, 404)
         const pointed = try Schema.decodeUnknownEffect(Pointed)(try bodyJson(request))
         if (pointed.target === "") cnames.delete(plain(pointed.name))
         else cnames.set(plain(pointed.name), plain(pointed.target))
         return try reply({ ok: true })
       },
-      snapshot: () => succeed({ cnames: Object.fromEntries(cnames) }),
+      snapshot: () => succeed({ cnames: Object.fromEntries(cnames), down: reached.down }),
     }
   },
 }

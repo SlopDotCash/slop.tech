@@ -1,6 +1,7 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Send from the workspace"; spec/chat/index.md, "Story: Design by chatting"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids } from "@vc/kit"
-import { parseState as parseAccount } from "../../gen/billing.ts"
+import { initial as noAccount, parseState as parseAccount } from "../../gen/billing.ts"
+import type { PaidPlan } from "../../gen/billing__prices.ts"
 import { parseState as parseDomain } from "../../gen/hosting__domains.ts"
 import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
 import { type AppKept, makeAppTwin } from "./appTwin.ts"
@@ -36,7 +37,7 @@ export interface ControlTwin {
   readonly tools: () => ReadonlyArray<string>
   readonly failNextList: (status: number) => void
   readonly failNextRead: () => void
-  readonly stripe: (url: string) => string
+  readonly stripe: (url: string, picked?: PaidPlan) => string
   readonly endSubscription: (email: string) => boolean
   readonly signInElsewhere: (email: string, userAgent: string) => void
   readonly staffRead: (email: string, what: string, about: string, times?: number) => void
@@ -63,12 +64,12 @@ const storageKey = "slop.control-twin"
 const restore = (storage: Storage | undefined): Kept => {
   const raw = storage?.getItem(storageKey)
   const parsed = raw ? parseJson(raw) : undefined
-  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, reports: [], builds: {}, hosting: {}, bundles: {}, names: {}, calls: [], endings: [], domains: {}, suspended: {}, openings: [], reserved: [] }
+  const fresh: Kept = { person: undefined, people: [], signedIn: false, here: "", projects: [], replies: {}, designs: {}, pages: {}, talks: {}, drafts: {}, teams: [], accounts: {}, advanced: {}, devices: {}, record: {}, passkeys: {}, passkeyAt: {}, sharing: {}, reports: [], builds: {}, hosting: {}, bundles: {}, names: {}, calls: [], endings: [], cards: {}, domains: {}, suspended: {}, openings: [], reserved: [] }
   if (!isRecord(parsed)) return fresh
   const kept = { ...fresh, ...(parsed as unknown as Partial<Kept>) }
   for (const [id, account] of Object.entries(isRecord(parsed.accounts) ? parsed.accounts : {})) {
-    if (!isRecord(account) || !isRecord(account.reminder) || "failed" in account.reminder) continue
-    const restored = parseAccount({ ...account, reminder: { ...account.reminder, failed: false } })
+    if (!isRecord(account) || !isRecord(account.reminder)) continue
+    const restored = parseAccount({ told: noAccount.told, ...account, reminder: { failed: false, ...account.reminder } })
     if (restored !== undefined) kept.accounts[id] = restored
   }
   let issued = false
@@ -91,7 +92,7 @@ const added = (now: ReadonlyArray<{ readonly id: number }>, was: ReadonlyArray<{
 
 const appReads = ["builds_readBuild", "hosting_readHosting", "hosting_checkName", "hosting_readDomain"]
 
-const readTools = new Set([...reads, ...appReads, "hosting_downloadSource", "billing_readAccount", "chat_readConversation", "review_readSharing"])
+const readTools = new Set([...reads, ...appReads, "hosting_downloadSource", "builds_download", "billing_readAccount", "chat_readConversation", "review_readSharing"])
 
 const ownerOnly = new Set(["projects_remove", "projects_restore", "review_choose", "review_invite", "review_uninvite"])
 
@@ -135,6 +136,59 @@ type ProjectAddress = Parameters<typeof projectSub>[0]
 const designSub = (project: ProjectAddress) => projectSub(project, "design", "design")
 const chatSub = (project: ProjectAddress) => projectSub(project, "chat", "chat")
 
+function update(kept: { projects: Array<TwinProject> }, project: string, from: TwinPhase, change: (p: TwinProject) => TwinProject) {
+  const at = kept.projects.findIndex((p) => p.project === project && p.phase === from)
+  if (at < 0) return false
+  kept.projects[at] = change(kept.projects[at])
+  return true
+}
+
+interface PageTwin {
+  readonly kept: Kept
+  readonly pageAt: ReturnType<typeof makeAppTwin>["pageAt"]
+  readonly granted: ReturnType<typeof makeShareTwin>["granted"]
+  readonly isStaff: ReturnType<typeof makeStaffTwin>["isStaff"]
+  readonly now: () => number
+  readonly save: () => void
+}
+
+function answerPage({ kept, pageAt, granted, isStaff, now, save }: PageTwin, url: URL, method: string, body: unknown, who: Person | undefined, headers: Headers): Response | undefined {
+  const reading = url.pathname === "/api/v1/page" && method === "GET"
+  if (!reading && (url.pathname !== "/api/v1/page/report" || method !== "POST")) return undefined
+  const asked = isRecord(body) ? body : {}
+  const host = reading ? url.searchParams.get("host") ?? "" : text(asked.host)
+  const found = pageAt(host)
+  const p = found === undefined ? undefined : kept.projects.find((each) => each.org === found.at.org && each.project === found.at.project && each.phase === "Active")
+  if (found === undefined || p === undefined) return json({ error: "not_found" }, 404)
+  const owner = who?.org === p.org
+  if (found.part === "preview" && !found.anyone && !owner && (!who || granted(who, p, "AppPreview") === "Closed")) return json({ error: "not_found" }, 404)
+  if (reading) {
+    const maker = (kept.people.find((each) => each.org === p.org)?.name ?? "").split("@")[0] ?? ""
+    return json({ app: p.name, maker, address: host, part: found.part, receipt: found.receipt })
+  }
+  const why = text(asked.why).trim()
+  if (why === "" || why.length > 500) return json({ error: "say what is wrong with the page, in at most 500 characters" }, 400)
+  if (owner || (who && isStaff(who))) return json({ error: "forbidden" }, 403)
+  if (asked.receipt !== found.receipt) return json({ error: "changed" }, 409)
+  const key = JSON.stringify(["page-report", found.receipt, headers.get("idempotency-key") ?? ids.make("IdemKey"), why])
+  if (kept.replies[key] !== undefined) return json(kept.replies[key])
+  kept.reports.push({ entry: ids.make("IdemKey"), org: found.at.org, project: found.at.project, part: found.part === "preview" ? "AppPreview" : "PublishedApp", why, who: `reviewer:${host}`, at: now() })
+  kept.replies[key] = { reported: true }
+  save()
+  return json(kept.replies[key])
+}
+
+function mineList({ projects, cards }: Kept, who: Person, url: URL) {
+  const one = url.searchParams.get("project")
+  const { limit, offset } = pageOf(url)
+  const items = projects
+    .filter((p) => p.org === who.org && (one === null || p.project === one))
+    .toSorted((a, b) => b.changedAt - a.changedAt)
+    .slice(offset, offset + limit)
+    .map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner", appSeq: cards[p.project] ?? 0 }))
+  return json({ kind: "mine", person: who.id, items, limit, offset })
+}
+
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const now = options.now ?? (() => Date.now())
   const kept = restore(options.storage)
@@ -153,8 +207,6 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf, endSubscription } = makeBillingTwin(kept, clock)
   const { someone, addDevice, teamTool, lists, revoke, identityFrame, identitySub, orgFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn, controls: peopleControls } = makePeopleTwin(kept, clock)
 
-  const share = makeShareTwin(kept, clock, someone)
-
   const signIn = (email: string) => {
     const who = someone(email)
     kept.person = who
@@ -172,19 +224,27 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const designOf = (p: TwinProject) => (kept.designs[p.project] ??= freshDesign(now()))
 
+  const cardMoved = (at: { readonly project: string }) => {
+    kept.cards[at.project] = (kept.cards[at.project] ?? 0) + 1
+    changed()
+  }
+
   const told = (p: TwinProject, done: Done | undefined) => {
-    if (done !== undefined && done.seq > 0) tell(designSub(p), frameEvent(done.seq))
+    if (done !== undefined && done.seq > 0) {
+      tell(designSub(p), frameEvent(done.seq))
+      cardMoved(p)
+    }
     return done
   }
 
   const projectAt = (at: { readonly project: string }) => kept.projects.find((p) => p.project === at.project)
 
-  const landFor = (at: { readonly project: string }, change: HelperChange & { readonly comments: ReadonlyArray<number> }): Landed | undefined => {
+  const landFor = (at: { readonly project: string }, change: HelperChange & { readonly comments: ReadonlyArray<number> }, who: string): Landed | undefined => {
     const p = projectAt(at)
     if (p === undefined) return undefined
     const d = designOf(p)
     const before = d.state.doc
-    if (told(p, landTurn(d, kept.pages, change, now())) === undefined) return undefined
+    if (told(p, landTurn(d, kept.pages, change, now(), who)) === undefined) return undefined
     return { revision: d.state.cursor, screens: added(d.state.doc.screens, before.screens), stories: added(d.state.doc.stories, before.stories) }
   }
 
@@ -194,7 +254,8 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     return { doc: d.state.doc, comments: d.state.comments, design: wholeOf(d, kept.pages), version: d.state.cursor }
   }
 
-  const app = makeAppTwin(kept, clock, { hold, settle }, shownIn, projectAt, options.buildByHand === true)
+  const app = makeAppTwin(kept, clock, { hold, settle }, shownIn, projectAt, options.buildByHand === true, cardMoved)
+  const share = makeShareTwin(kept, clock, someone, app.setAudience)
 
   const domains = makeDomainTwin(kept, clock, { accountOf, setAccount })
 
@@ -217,26 +278,19 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     changed()
   }
 
-  const update = (project: string, from: TwinPhase, change: (p: TwinProject) => TwinProject) => {
-    const at = kept.projects.findIndex((p) => p.project === project && p.phase === from)
-    if (at < 0) return false
-    kept.projects[at] = change(kept.projects[at])
-    return true
-  }
-
   const projectTool = (tool: string, input: Record<string, unknown>, who: Person): boolean => {
     const project = text(input.project)
     if (tool === "projects_create") {
       if (kept.projects.some((p) => p.project === project) || ids.parse("ProjectId", project) === undefined) return false
       const prompt = text(input.prompt)
-      const made: TwinProject = { org: who.org, project, name: text(input.name) || "Untitled", phase: "Provisioning", changedAt: now(), ...(prompt ? { prompt } : {}) }
+      const made: TwinProject = { org: who.org, project, name: text(input.name), phase: "Provisioning", changedAt: now(), ...(prompt ? { prompt } : {}) }
       kept.projects.push(made)
       if (prompt) chat.prompted(made, who, prompt)
       return true
     }
-    if (tool === "projects_rename") return text(input.newName) !== "" && update(project, "Active", (p) => ({ ...p, name: text(input.newName), changedAt: now() }))
-    if (tool === "projects_remove") return update(project, "Active", (p) => ({ ...p, phase: "Deleted", changedAt: now() }))
-    if (tool === "projects_restore") return update(project, "Deleted", (p) => ({ ...p, phase: "Active", changedAt: now() }))
+    if (tool === "projects_rename") return text(input.newName) !== "" && update(kept, project, "Active", (p) => ({ ...p, name: text(input.newName), changedAt: now() }))
+    if (tool === "projects_remove") return update(kept, project, "Active", (p) => ({ ...p, phase: "Deleted", changedAt: now() }))
+    if (tool === "projects_restore") return update(kept, project, "Deleted", (p) => ({ ...p, phase: "Active", changedAt: now() }))
     return false
   }
 
@@ -375,11 +429,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     if (supported !== undefined) return supported
     if (path === "/api/v1/lists/mine") {
       const status = failing.shift()
-      if (status !== undefined) return json({ error: "unavailable" }, status)
-      const one = url.searchParams.get("project")
-      const { limit, offset } = pageOf(url)
-      const items = kept.projects.filter((p) => p.org === who.org && (one === null || p.project === one)).toSorted((a, b) => b.changedAt - a.changedAt).slice(offset, offset + limit)
-      return json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner" })), limit, offset })
+      return status === undefined ? mineList(kept, who, url) : json({ error: "unavailable" }, status)
     }
     if (path === "/api/v1/watch") return watching(url.searchParams.get("sub") ?? "", who, headers, signal) ?? json({ error: "not found" }, 404)
     return lists(url, who) ?? share.lists(url, who) ?? json({ error: "not found" }, 404)
@@ -389,7 +439,10 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://slop.localhost")
     const raw = typeof init?.body === "string" ? init.body : ""
     const body = raw ? parseJson(raw) : undefined
-    return Promise.resolve(handle(url, init?.method ?? "GET", body, new Headers(init?.headers), init?.signal ?? undefined))
+    const method = init?.method ?? "GET"
+    const headers = new Headers(init?.headers)
+    const page = answerPage({ kept, pageAt: app.pageAt, granted: share.granted, isStaff: staff.isStaff, now, save }, url, method, body, person(), headers)
+    return Promise.resolve(page ?? handle(url, method, body, headers, init?.signal ?? undefined))
   }
 
   return {
@@ -405,7 +458,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     tools: () => called,
     failNextList: (status) => void failing.push(status),
     failNextRead: () => void (refusedReads += 1),
-    stripe: (url) => domains.stripe(url) ?? stripe(url),
+    stripe: (url, picked) => domains.stripe(url) ?? stripe(url, picked),
     endSubscription: (email) => endSubscription(someone(email).id),
     teams: () => kept.teams,
     ...peopleControls,

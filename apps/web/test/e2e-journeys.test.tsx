@@ -790,10 +790,17 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           })
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: {
             org: row.id, name: row.name, builders: row.builders, suspended: row.suspended, billCents: row.revenueCents,
-            projects: row.id === organizationId ? [{ id: domainProject, name: "Harbor Booking" }] : [],
+            ...(row.id === organizationId
+              ? { plan: "Builder", planChargedCents: 5000, cashSpentCents: 4000 }
+              : { plan: "Trial", planChargedCents: 0, cashSpentCents: 0 }),
+            projectsTruncated: row.id === organizationId,
+            projects: row.id === organizationId ? [
+              { id: domainProject, name: "Harbor Booking" },
+              ...Array.from({ length: 199 }, (_, index) => ({ id: `project-${index + 2}`, name: `Project ${index + 2}` })),
+            ] : [],
             activity: row.id === organizationId ? [
               ...suspensionHistory.map(({ event_id, summary, occurred_at }) => ({ id: event_id, summary, occurredAt: occurred_at })),
-              { id: "a1", summary: "Deployed v12 of Harbor Booking", occurredAt: 1_750_000_000_000 },
+              { id: "a1", summary: "Approved a request", occurredAt: 1_750_000_000_000 },
             ] : [],
           } })
         }
@@ -3219,6 +3226,13 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await page.shows("Support view · read-only for Trial Heavy")
   await page.shows("Suspended")
   await page.shows("No recent activity")
+  const facts = () => Object.fromEntries([...document.querySelectorAll("dt")].map((term) => [term.textContent, term.nextElementSibling?.textContent]))
+  assert.deepStrictEqual(facts(), {
+    "Workspace plan": "Trial", Builders: "1", "Machines awake": "Unavailable",
+    "Plan charges": "$0.00", "Usage paid from wallet": "$0.00", "Paid this month": "$0.00",
+  })
+  await page.shows("No projects")
+  assert.notInclude(page.text(), "most recently updated")
   assert.notInclude(page.text(), "Slop support opened Trial Heavy read-only")
   assert.notInclude(page.text(), "Harbor Booking")
   await clickButton("Close support view")
@@ -3226,9 +3240,18 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await clickButton("Open read-only", [...document.querySelectorAll("tbody tr")][1] ?? assert.fail("Missing Tidewater Studio"))
   await page.shows("Support view · read-only for Tidewater Studio")
   await page.shows("Not suspended")
+  assert.deepStrictEqual(facts(), {
+    "Workspace plan": "Builder", Builders: "2", "Machines awake": "Unavailable",
+    "Plan charges": "$50.00", "Usage paid from wallet": "$40.00", "Paid this month": "$90.00",
+  })
+  await page.shows("Showing the 200 most recently updated projects.")
+  await page.shows("Spend by project is unavailable.")
+  const projects = document.querySelectorAll('ul[aria-label="Projects"] li')
+  assert.deepStrictEqual([projects.length, projects[0]?.textContent, projects[199]?.textContent], [200, "Harbor Booking", "Project 200"])
   await page.shows("Slop staff reinstated the organization")
   await page.shows("Slop staff suspended the organization")
-  await page.shows("Deployed v12 of Harbor Booking")
+  await page.shows("Approved a request")
+  assert.notInclude(page.text(), "Deployed v12 of Harbor Booking")
   assert.notInclude(page.text(), "Slop support opened Tidewater Studio read-only")
   await page.shows("$90.00")
   await clickButton("Close support view")

@@ -18,6 +18,7 @@ function repositoryOperations(secrets: Readonly<Record<string, string>>, endpoin
   const account = secrets.CF_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef"
   const namespace = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud"
   const token = secrets.ARTIFACTS_TOKEN ?? ""
+  const unavailable = hosted && !(endpoint && secrets.CF_ACCOUNT_ID && secrets.ARTIFACTS_NAMESPACE && token)
   const namespaces = `${endpoint.replace(/\/+$/, "")}/client/v4/accounts/${encodeURIComponent(account)}/artifacts/namespaces`
   const base = `${namespaces}/${encodeURIComponent(namespace)}`
   const retry = { retryable: true }
@@ -46,7 +47,7 @@ function repositoryOperations(secrets: Readonly<Record<string, string>>, endpoin
   return {
     createArtifactsRepo: (repo, importRepo) => Effect.provide(effect {
       const name = artifactsRepoName(repo)
-      if (hosted && !(endpoint && secrets.CF_ACCOUNT_ID && secrets.ARTIFACTS_NAMESPACE && token)) throw retry
+      if (unavailable) throw retry
       if (importRepo !== undefined && (endpoint === "" || publicGitHubRepo(importRepo) !== importRepo)) throw inaccessible
       if (endpoint === "") return { id: `local-${name}`, name, cloneUrl: "", defaultBranch: "main" }
       const destination = `${base}/repos/${encodeURIComponent(name)}`
@@ -92,9 +93,12 @@ function repositoryOperations(secrets: Readonly<Record<string, string>>, endpoin
     }, FetchHttpClient.layer),
     mintRepoToken: (repo, scope, ttl = 3600) => Effect.provide(mint(artifactsRepoName(repo), scope, ttl), FetchHttpClient.layer),
     deleteArtifactsRepo: (repo) => Effect.provide(effect {
+      if (unavailable) throw retry
       if (endpoint === "") return
-      const response = try request(`${base}/repos/${encodeURIComponent(artifactsRepoName(repo))}`, "DELETE")
-      if (response.status !== 404 && (response.status < 200 || response.status >= 300)) throw { retryable: response.status >= 500 || response.status === 429 }
+      const destination = `${base}/repos/${encodeURIComponent(artifactsRepoName(repo))}`
+      const response = try request(destination, "DELETE")
+      if (response.status === 404) return
+      if (response.status < 200 || response.status >= 300 || (try request(destination, "GET")).status !== 404) throw retry
     }, FetchHttpClient.layer),
   }
 }

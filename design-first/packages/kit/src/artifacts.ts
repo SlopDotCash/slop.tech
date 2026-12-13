@@ -36,13 +36,15 @@ export const repoStoreSecrets: ReadonlyArray<string> = ["ARTIFACTS_API_TOKEN", "
 export function repoStoreOf(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): RepoStoreWiring {
   const token = secrets.ARTIFACTS_API_TOKEN ?? secrets.CLOUDFLARE_API_TOKEN ?? ""
   const accountId = secrets.CLOUDFLARE_ACCOUNT_ID ?? ""
+  const namespace = secrets.ARTIFACTS_NAMESPACE ?? ""
   const missing = [
     ...(endpoints.artifacts === "" ? ["VC_ENDPOINTS.artifacts"] : []),
     ...(token === "" ? ["ARTIFACTS_API_TOKEN"] : []),
     ...(accountId === "" ? ["CLOUDFLARE_ACCOUNT_ID"] : []),
+    ...(namespace === "" ? ["ARTIFACTS_NAMESPACE"] : []),
   ]
   if (missing.length > 0) return { kind: "unwired", missing }
-  return { kind: "wired", store: { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: secrets.ARTIFACTS_NAMESPACE ?? "vibecloud", token } }
+  return { kind: "wired", store: { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace, token } }
 }
 
 function namespacesUrl(store: RepoStore): string {
@@ -99,6 +101,14 @@ export async function readRepoFile(store: RepoStore, repo: RepoAt, ref: string, 
   if (response.status === 404) return undefined
   if (!response.ok) throw refusedBy(response.status, `reading ${path} of ${repoName(repo)}`)
   return await response.text()
+}
+
+/** @throws {RepoRefused} */
+export async function headOf(store: RepoStore, repo: RepoAt, ref: string): Promise<string | undefined> {
+  const query = new URLSearchParams({ ref, limit: "1" })
+  const commits = await asked<ReadonlyArray<{ readonly sha?: unknown }>>(store, `${repoUrl(store, repo)}/log?${query.toString()}`, `reading ${ref} of ${repoName(repo)}`)
+  const sha = commits[0]?.sha
+  return typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha) ? sha : undefined
 }
 
 /** @throws {RepoRefused} */

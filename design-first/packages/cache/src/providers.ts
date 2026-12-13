@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from "effect";
-import { storageKeys, type Endpoints } from "@vc/kit";
+import { BundleRefused, bundleStoreOf, dropBundle, ids, sendS3, storageKeys } from "@vc/kit";
+import type { BundleStore, Endpoints } from "@vc/kit";
 import { sha256Hex, verifyTrustedManifest, type TrustedManifestPayload } from "./crypto.ts";
 
 export interface StoredCacheObject {
@@ -29,171 +30,99 @@ export interface CacheR2Shape {
 
 export class CacheR2 extends Context.Service<CacheR2, CacheR2Shape>()("@vc/cache/CacheR2") {}
 
-function trimTrailingSlash(url: string): string {
-  return url.replace(/\/+$/, "");
-}
+const segment = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/;
 
 function cacheObjectKey(namespace: string, kind: string, hash: string): string {
+  if (![namespace, kind, hash].every((part) => segment.test(part))) {
+    throw new BundleRefused("invalid cache path", false);
+  }
   return `${namespace}/${kind}/${hash}`;
 }
 
-function parseListXmlKeys(xml: string): ReadonlyArray<string> {
-  const keys: Array<string> = [];
-  const pattern = /<Key>([^<]+)<\/Key>/g;
-  let match = pattern.exec(xml);
-  while (match !== null) {
-    if (match[1] !== undefined) keys.push(match[1]);
-    match = pattern.exec(xml);
-  }
-  return keys;
+/** @throws {never} */
+export function ownCacheKey(scope: string, kind: string, key: string): boolean {
+  const [namespace, storedKind, hash, extra] = key.split("/");
+  return namespace === scope && (scope === "public" || ids.parse("OrgId", scope) !== undefined) &&
+    storedKind === kind && hash !== undefined && segment.test(hash) && extra === undefined;
 }
 
-function makeAuthHeaders(secrets: Readonly<Record<string, string>>): Record<string, string> {
-  const token = secrets.R2_API_TOKEN;
-  const headers: Record<string, string> = {};
-  if (token !== undefined && token !== "") {
-    headers.authorization = `Bearer ${token}`;
-  }
-  return headers;
+/** @throws {never} */
+export function checksKey(scope: string, key: string): boolean {
+  const [checks, org, project, sha, file, extra] = key.split("/");
+  return checks === "checks" && org === scope && ids.parse("OrgId", org) !== undefined && ids.parse("ProjectId", project) !== undefined &&
+    sha !== undefined && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(sha) && file !== undefined && /^[a-z]+-[0-9a-f]{16}(?:\.trusted)?\.json$/.test(file) && extra === undefined;
+}
+
+function requireSuccess(response: Response): void {
+  const status = response.status;
+  if (!response.ok) throw new BundleRefused(`R2 cache request failed (${status})`, status === 408 || status === 429 || status >= 500);
 }
 
 export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): Layer.Layer<CacheR2> {
-  const baseUrl = trimTrailingSlash(endpoints.r2);
-  const bucket = secrets.CACHE_BUCKET ?? "vc-cache";
+  const wiring = bundleStoreOf(secrets, endpoints);
   const trustedPublicKey = secrets.CACHE_TRUSTED_PUBLIC_KEY;
-  const authHeaders = makeAuthHeaders(secrets);
+  const withStore = <A>(run: (store: BundleStore) => Promise<A>) =>
+    wiring.kind === "unwired"
+      ? Effect.fail({ retryable: false })
+      : Effect.tryPromise({
+          try: () => run(wiring.store),
+          catch: (error) => ({ retryable: error instanceof BundleRefused ? error.retryable : true }),
+        });
 
   const shape: CacheR2Shape = {
-    put: (input) =>
-      Effect.tryPromise({
-        try: async () => {
-          const actualSha256 = await sha256Hex(input.bytes);
-          if (input.expectedSha256 !== undefined && actualSha256 !== input.expectedSha256.toLowerCase()) {
-            throw Object.assign(new Error("cache digest mismatch"), { retryable: false });
-          }
-          const key = cacheObjectKey(input.namespace, input.kind, input.hash);
-          const url = `${baseUrl}/${bucket}/${key}`;
-          const headers: Record<string, string> = {
-            ...authHeaders,
-            "content-type": "application/octet-stream",
-            "x-amz-meta-sha256": actualSha256,
-            "x-amz-meta-kind": input.kind,
-            "x-amz-meta-writer": input.writer ?? "Run",
-          };
-          if (input.manifestSignature !== undefined) {
-            headers["x-amz-meta-manifest-sig"] = input.manifestSignature;
-          }
-          if (endpoints.storage) {
-            const customMetadata = Object.fromEntries(Object.entries(headers).filter(([name]) => name.startsWith("x-amz-meta-")));
-            await endpoints.storage.put("cache/" + key, input.bytes, { customMetadata });
-            return { key, sha256: actualSha256, sizeBytes: input.bytes.byteLength };
-          }
-          const response = await globalThis.fetch(url, {
-            method: "PUT",
-            headers,
-            body: input.bytes,
-          });
-          if (!response.ok) {
-            const retryable = response.status >= 500 || response.status === 429;
-            throw Object.assign(new Error(`r2 put failed: ${response.status}`), { retryable });
-          }
-          return { key, sha256: actualSha256, sizeBytes: input.bytes.byteLength };
-        },
-        catch: (error) => {
-          const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-          return { retryable };
-        },
-      }),
+    put: (input) => withStore(async (store) => {
+      const key = cacheObjectKey(input.namespace, input.kind, input.hash);
+      const bytes = Uint8Array.from(input.bytes);
+      const sha256 = await sha256Hex(bytes);
+      if (input.expectedSha256 !== undefined && sha256 !== input.expectedSha256.toLowerCase()) {
+        throw new BundleRefused("cache digest mismatch", false);
+      }
+      const customMetadata = {
+        "x-amz-meta-sha256": sha256,
+        "x-amz-meta-kind": input.kind,
+        "x-amz-meta-writer": input.writer ?? "Run",
+        ...(input.manifestSignature === undefined ? {} : { "x-amz-meta-manifest-sig": input.manifestSignature }),
+      };
+      if ("storage" in store) {
+        await store.storage.put("cache/" + key, bytes, { customMetadata });
+      } else {
+        requireSuccess(await sendS3(store, "PUT", `${store.bucket}/${key}`, bytes, { "content-type": "application/octet-stream", ...customMetadata }));
+      }
+      return { key, sha256, sizeBytes: bytes.byteLength };
+    }),
 
-    get: (namespace, kind, hash, expectedSha256) =>
-      Effect.tryPromise({
-        try: async () => {
-          const key = cacheObjectKey(namespace, kind, hash);
-          const url = `${baseUrl}/${bucket}/${key}`;
-          const response = endpoints.storage
-            ? await endpoints.storage.get("cache/" + key).then((object) => object === null ? undefined : {
-                status: 200, ok: true, arrayBuffer: () => object.arrayBuffer(),
-                headers: new Headers({ ...object.customMetadata, ...(object.etag ? { etag: object.etag } : {}) }),
-              })
-            : await globalThis.fetch(url, { method: "GET", headers: authHeaders });
-          if (!response) return undefined;
-          if (response.status === 404) return undefined;
-          if (!response.ok) {
-            throw Object.assign(new Error(`r2 get failed: ${response.status}`), { retryable: response.status >= 500 || response.status === 429 });
-          }
-          const bytes = new Uint8Array(await response.arrayBuffer());
-          const actualSha256 = await sha256Hex(bytes);
-          const recordedMeta = response.headers.get("x-amz-meta-sha256");
-          const expected = (expectedSha256 ?? recordedMeta)?.toLowerCase();
-          if (expected !== undefined && expected !== "" && actualSha256 !== expected) {
-            throw Object.assign(new Error("corrupt cache entry"), { retryable: false });
-          }
-          const writer = response.headers.get("x-amz-meta-writer") ?? "Run";
-          const sig = response.headers.get("x-amz-meta-manifest-sig");
-          const signedAtRaw = Number(response.headers.get("x-amz-meta-signed-at") ?? "0");
-          const payload: TrustedManifestPayload = {
-            namespace,
-            kind,
-            hash,
-            sha256: actualSha256,
-            sizeBytes: bytes.byteLength,
-            writer,
-            signedAt: Number.isFinite(signedAtRaw) ? signedAtRaw : 0,
-          };
-          const trusted = await verifyTrustedManifest(payload, sig, trustedPublicKey);
-          return {
-            key,
-            bytes,
-            sha256: actualSha256,
-            trusted,
-            etag: response.headers.get("etag") ?? undefined,
-          };
-        },
-        catch: (error) => {
-          const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-          return { retryable };
-        },
-      }),
+    get: (namespace, kind, hash, expectedSha256) => withStore(async (store) => {
+      const key = cacheObjectKey(namespace, kind, hash);
+      const response = "storage" in store ? await store.storage.get("cache/" + key) : await sendS3(store, "GET", `${store.bucket}/${key}`);
+      if (!response || ("status" in response && response.status === 404)) return undefined;
+      if ("status" in response) requireSuccess(response);
+      const headers = "headers" in response ? response.headers : new Headers({ ...response.customMetadata, ...(response.etag ? { etag: response.etag } : {}) });
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const sha256 = await sha256Hex(bytes);
+      const recorded = headers.get("x-amz-meta-sha256");
+      if ((expectedSha256 !== undefined && sha256 !== expectedSha256.toLowerCase()) || (recorded !== null && sha256 !== recorded.toLowerCase())) {
+        throw new BundleRefused("corrupt cache entry", false);
+      }
+      const payload: TrustedManifestPayload = {
+        namespace, kind, hash, sha256, sizeBytes: bytes.byteLength,
+        writer: headers.get("x-amz-meta-writer") ?? "Run",
+        signedAt: Number(headers.get("x-amz-meta-signed-at") ?? "0"),
+      };
+      const signature = headers.get("x-amz-meta-manifest-sig");
+      const trusted = Number.isFinite(payload.signedAt) && await verifyTrustedManifest(payload, signature, trustedPublicKey);
+      return { key, bytes, sha256, trusted, etag: headers.get("etag") ?? undefined };
+    }),
 
-    remove: (objectKey) =>
-      Effect.tryPromise({
-        try: async () => {
-          const clean = objectKey.replace(/^\/+/, "");
-          if (endpoints.storage) return endpoints.storage.delete("cache/" + clean);
-          const response = await globalThis.fetch(`${baseUrl}/${bucket}/${clean}`, {
-            method: "DELETE",
-            headers: authHeaders,
-          });
-          if (!response.ok && response.status !== 404) {
-            throw Object.assign(new Error(`r2 delete failed: ${response.status}`), { retryable: response.status >= 500 || response.status === 429 });
-          }
-        },
-        catch: (error) => {
-          const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-          return { retryable };
-        },
-      }),
+    remove: (key) => withStore((store) => dropBundle(store, "storage" in store && !key.startsWith("checks/") ? "cache/" + key : key)),
 
-    listKeys: (prefix) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (endpoints.storage) return (await storageKeys(endpoints.storage, "cache/" + prefix)).map((key) => key.slice("cache/".length));
-          const params = new URLSearchParams({ prefix });
-          const response = await globalThis.fetch(`${baseUrl}/${bucket}?${params.toString()}`, {
-            method: "GET",
-            headers: authHeaders,
-          });
-          if (response.status === 404) return [];
-          if (!response.ok) {
-            throw Object.assign(new Error(`r2 list failed: ${response.status}`), { retryable: response.status >= 500 || response.status === 429 });
-          }
-          return parseListXmlKeys(await response.text());
-        },
-        catch: (error) => {
-          const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-          return { retryable };
-        },
-      }),
+    listKeys: (prefix) => withStore(async (store) => {
+      if ("storage" in store) return prefix.startsWith("checks/") ? storageKeys(store.storage, prefix) : (await storageKeys(store.storage, "cache/" + prefix)).map((key) => key.slice("cache/".length));
+      const params = new URLSearchParams({ prefix });
+      const response = await sendS3(store, "GET", `${store.bucket}?${params.toString()}`);
+      if (response.status === 404) return [];
+      requireSuccess(response);
+      return Array.from((await response.text()).matchAll(/<Key>([^<]+)<\/Key>/g), (match) => match[1] ?? "");
+    }),
   };
 
   return Layer.succeed(CacheR2, shape);

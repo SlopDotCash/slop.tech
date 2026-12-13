@@ -35,20 +35,44 @@ export const SpaceRow = Schema.Struct({
 })
 export type SpaceRow = typeof SpaceRow.Type
 
-export const MineRow = Schema.Struct({
-  kind: Schema.Literal("mine"),
-  op: Schema.Literal("project"),
-  orgId: Schema.String,
-  projectId: Schema.String,
-  name: Schema.String,
-  state: Schema.String,
-  changedAt: Schema.Number,
-  seq: Schema.Number,
-})
+export const MineRow = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("mine"),
+    op: Schema.Literal("project"),
+    orgId: Schema.String,
+    projectId: Schema.String,
+    name: Schema.String,
+    state: Schema.String,
+    changedAt: Schema.Number,
+    seq: Schema.Number,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("mine"),
+    op: Schema.Literal("changed"),
+    orgId: Schema.String,
+    projectId: Schema.String,
+    changedAt: Schema.Number,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("mine"),
+    op: Schema.Literal("app"),
+    orgId: Schema.String,
+    projectId: Schema.String,
+    at: Schema.Number,
+  }),
+])
 export type MineRow = typeof MineRow.Type
+
+/** @throws {never} */
+export function cardMoved(orgId: string, projectId: string, at: number): MineRow {
+  return { kind: "mine", op: "app", orgId, projectId, at }
+}
 
 export const SharedPart = Schema.Literals(["Design", "AppPreview"])
 export type SharedPart = typeof SharedPart.Type
+
+export const ReportedPart = Schema.Literals(["Design", "AppPreview", "PublishedApp"])
+export type ReportedPart = typeof ReportedPart.Type
 
 export const ShareAudience = Schema.Literals(["OnlyMe", "Invited", "Anyone"])
 export const ShareCan = Schema.Literals(["CanView", "CanEdit"])
@@ -78,7 +102,7 @@ export const ReportRow = Schema.Struct({
   entry: Schema.String,
   orgId: Schema.String,
   projectId: Schema.String,
-  part: SharedPart,
+  part: ReportedPart,
   why: Schema.String,
   who: Schema.String,
   at: Schema.Number,
@@ -96,7 +120,17 @@ export const BuildRow = Schema.Struct({
   why: Schema.String,
   who: Schema.String,
   at: Schema.Number,
+  log: Schema.Array(Schema.Struct({ task: Schema.Number, title: Schema.String, state: Schema.String })),
+  failing: Schema.String,
 })
 export type BuildRow = typeof BuildRow.Type
+
+/** @throws {never} */
+export function endedLog(build: { readonly steps: Readonly<Record<number, { readonly title: string; readonly state: string }>>; readonly rules: ReadonlyArray<{ readonly text: string; readonly state: string }> }): Pick<BuildRow, "log" | "failing"> {
+  return {
+    log: Object.entries(build.steps).map(([task, step]) => ({ task: Number(task), title: step.title, state: step.state })).toSorted((a, b) => a.task - b.task),
+    failing: build.rules.findLast((rule) => rule.state === "Failing")?.text ?? "",
+  }
+}
 
 export const sendTrace = (project: string, turn: number) => `${project}/turn-${turn}`

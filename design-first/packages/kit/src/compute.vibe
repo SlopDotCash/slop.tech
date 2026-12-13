@@ -14,12 +14,14 @@ export effect function startPaidMachine<A>(work: string | { readonly allocation:
   const replay = typeof work !== "string" && !granted.final && !granted.pending && granted.reserved === boatReserveUnits(seconds)
   if (!granted.granted && !replay) throw { retryable: false }
   const pending = () => Effect.orDie(wallet.settle({ person: wallet.owner, operation, buyerMicro: -1, request: "", final: false }))
-  const sandbox = Effect.onInterrupt(start({ billingOperation: operation, billingPerson: wallet.owner }), pending) catch effect (reason) => {
+  const launch = start({ billingOperation: operation, billingPerson: wallet.owner })
+  const allocated = typeof work === "string" ? launch : Effect.retry(launch, { times: 1, while: (failure) => failure.retryable && Boolean(failure.refusalId) })
+  const sandbox = Effect.onInterrupt(allocated, pending) catch effect (reason) => {
     const refused = Boolean(reason.refusalId)
     try wallet.settle({ person: wallet.owner, operation, buyerMicro: refused ? 0 : -1, request: reason.refusalId ?? "", final: refused })
     throw { retryable: refused && reason.retryable }
   }
-  return { sandbox, operation }
+  return { sandbox, operation, person: wallet.owner }
 }
 
 export function openPaidMachine(boat: BoatAt, input: BoatOneOff, work: string) {
@@ -29,9 +31,9 @@ export function openPaidMachine(boat: BoatAt, input: BoatOneOff, work: string) {
   }))
 }
 
-export effect function closePaidMachine(boat: BoatAt, sandbox: string, operation: string) {
+export effect function closePaidMachine(boat: BoatAt, sandbox: string, operation: string, person?: string) {
   const wallet = Option.getOrUndefined(try Effect.serviceOption(Credits))
   const cost = Effect.tryPromise(() => boatCostMicro(boat, sandbox)) catch () => undefined
-  if (wallet !== undefined) try wallet.settle({ person: wallet.owner, operation, buyerMicro: cost ?? -1, request: sandbox, final: cost !== undefined })
+  if (wallet !== undefined) try wallet.settle({ person: person ?? wallet.owner, operation, buyerMicro: cost ?? -1, request: sandbox, final: cost !== undefined })
   if (cost !== undefined) try Effect.promise(() => dropOneOff(boat, sandbox))
 }

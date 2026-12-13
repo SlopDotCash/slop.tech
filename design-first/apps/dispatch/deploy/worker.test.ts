@@ -56,7 +56,7 @@ const put = (url: string, key: string, record: AppRoute | DomainRoute | NameRout
 const visit = (url: string, host: string, path = "/", headers: Record<string, string> = {}) =>
   Effect.promise(() => fetch(`${url}${path}`, { redirect: "manual", headers: { "x-test-host": host, ...headers } }));
 
-test(`Publish and go back: the Dispatch Worker boots in local workerd with its routes namespace and tenant Worker, routes the published and preview addresses, refuses old thread addresses, strips platform cookies, and serves a connected domain once it is Active (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/domains.md, "Story: Use a domain I own")`, Effect.gen(function* () {
+test(`Publish and go back: the Dispatch Worker boots in local workerd with its routes namespace and tenant Worker, routes the published and preview addresses, refuses old thread addresses, strips platform cookies, serves a connected domain once it is Active, and ends each page a person opens on a published app with the bar naming the app, its maker and its address, with Report this page (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/review/index.md, "Story: Take down what breaks the rules")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
 
@@ -78,7 +78,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   yield* put(url, "app:org_acme/prj_recipe", app);
 
   const previewRes = yield* visit(url, "recipe--preview.apps.example.net", "/hello", {
-    "x-vibecloud-org": "spoofed-org",
+    "x-slop-org": "spoofed-org",
     cookie: "vc_session=secret; theme=dark",
   });
   expect(previewRes.status).toBe(200);
@@ -89,7 +89,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
     method: "GET",
     pathname: "/hello",
     forwardedHost: "recipe--preview.apps.example.net",
-    vibecloudEnv: "preview",
+    slopEnv: "preview",
     spoofedOrg: null,
     cookie: "theme=dark",
   });
@@ -113,7 +113,26 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
 
   const publishedRes = yield* visit(url, "recipe.apps.example.net", "/menu");
   const publishedJson = yield* Effect.promise(() => publishedRes.json() as Promise<Record<string, unknown>>);
-  expect([publishedRes.status, publishedJson.vibecloudEnv]).toEqual([200, "production"]);
+  expect([publishedRes.status, publishedJson.slopEnv]).toEqual([200, "production"]);
+
+  const navigation = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", cookie: "theme=dark", authorization: "Bearer tenant-session" };
+  const page = yield* visit(url, "recipe.apps.example.net", "/page", navigation);
+  const pageHtml = yield* Effect.promise(() => page.text());
+  const bar = pageHtml.match(/^<html><body><h1>Recipes<\/h1><footer data-slop-bar="" [^>]*>(.*)<\/footer><\/body><\/html>$/)?.[1] ?? "";
+  expect([page.status, bar.replace(/<[^>]*>/g, "|").split("|").filter((part) => part !== ""), bar.match(/href="([^"]*)"/)?.[1]]).toEqual([
+    200,
+    ["Recipes &lt;3", "by Ada", "recipe.apps.example.net", "Report this page"],
+    "https://slop.tech/report?page=recipe.apps.example.net",
+  ]);
+  expect(page.headers.get("cache-control")).toBe("private, no-store");
+  for (const name of ["etag", "last-modified", "digest", "content-digest", "repr-digest", "cdn-cache-control"]) expect(page.headers.has(name)).toBe(false);
+  const fetched = yield* visit(url, "recipe.apps.example.net", "/page", { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" });
+  const download = yield* visit(url, "recipe.apps.example.net", "/download", navigation);
+  for (const untouched of [fetched, download]) {
+    expect(yield* Effect.promise(() => untouched.text())).toBe("<html><body><h1>Recipes</h1></body></html>");
+    expect(untouched.headers.get("etag")).toBe('"original"');
+    expect(untouched.headers.get("cache-control")).toBe("public, max-age=3600");
+  }
 
   const thread = yield* visit(url, "recipe--t42.apps.example.net");
   expect(thread.status).toBe(400);
@@ -128,7 +147,11 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   expect(customRes.status).toBe(200);
   const customJson = yield* Effect.promise(() => customRes.json() as Promise<Record<string, unknown>>);
   expect(customJson.forwardedHost).toBe("recipes.acme.example");
-  expect(customJson.vibecloudEnv).toBe("production");
+  expect(customJson.slopEnv).toBe("production");
+  const unavailable = yield* visit(url, "recipes.acme.example", "/page", navigation);
+  const fallback = yield* Effect.promise(() => unavailable.text());
+  expect(fallback.match(/href="([^"]*)"/)?.[1]).toBe("https://slop.tech/report?page=recipes.acme.example");
+  expect(fallback).not.toContain("by Ada");
 
   const telemetry = yield* Effect.promise(() =>
     fetch(`${url}/__test/telemetry`).then((r) => r.json() as Promise<{ readonly usage: ReadonlyArray<unknown>; readonly logs: ReadonlyArray<unknown> }>),

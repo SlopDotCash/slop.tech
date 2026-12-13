@@ -87,7 +87,6 @@ function headersRecord(headers: Headers): Record<string, string> {
 const twinDefaultSecrets: Readonly<Record<string, string>> = {
   STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
   BOAT_WEBHOOK_SECRET: "whsec_boat_twin",
-  ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_twin",
   EMAIL_WEBHOOK_SECRET: "whsec_email_twin",
 }
 
@@ -178,8 +177,8 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
   }
 
   effect function dueIn(served: Live) {
-    const at = try now
-    return served.db.rows<{ readonly id: string; readonly kind: string }>("select id, kind from outbox where due <= ?", at)
+    if (!served.db.rows("select 1 from outbox limit 1").length) return []
+    return served.db.rows<{ readonly id: string; readonly kind: string }>("select id, kind from outbox where due <= ?", try now)
   }
 
   effect function pumpOnce(served: Live) {
@@ -301,7 +300,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     let due = manual
     for (const [index, event] of events.entries()) {
       const target = try cell(event.cell)
-      try target.runtime.command({ kind: "outside", type: event.type, body: event.body, id: `${delivery}/${index}` })
+      try target.runtime.command({ kind: "outside", type: event.type, body: event.body, id: event.id ?? `${delivery}/${index}` })
       if (!due && !pumpedElsewhere(target) && (try dueIn(target)).length > 0) due = true
     }
     if (due) try settle()

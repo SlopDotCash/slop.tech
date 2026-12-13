@@ -1,14 +1,11 @@
-import { allPktLines, parsePktLines, parseReport } from "./git-wire.platform.ts";
+import { parsePktLines } from "./git-wire.platform.ts";
 import { repoName } from "@vc/kit";
-import type { ClockShape, OrgId, ProjectId } from "@vc/kit";
+import type { ClockShape, OrgId, PermitWindow, ProjectId } from "@vc/kit";
 
 export { repoName };
 import * as Effect from "effect/Effect";
 
-export interface PermitWindow {
-  readonly limit: number;
-  readonly windowMs: number;
-}
+export type { PermitWindow };
 
 export type Allowance = "account" | "org" | "person";
 
@@ -34,15 +31,6 @@ export interface RepoRef {
   readonly project: ProjectId;
 }
 
-export interface PushedEvent {
-  readonly id: string;
-  readonly org: OrgId;
-  readonly project: ProjectId;
-  readonly thread: string;
-  readonly sha: string;
-  readonly via: "edge" | "direct";
-}
-
 export interface GitEdgeConfig {
   readonly apiUrl: string;
   readonly accountId: string;
@@ -53,7 +41,6 @@ export interface GitEdgeConfig {
   readonly shareWindows?: ReadonlyArray<PermitWindow>;
   readonly permits: PermitBucketStore;
   readonly clock: ClockShape;
-  readonly waitUntil?: (work: Promise<unknown>) => void;
 }
 
 export type GitService = "git-upload-pack" | "git-receive-pack";
@@ -68,15 +55,12 @@ export const defaultAccountWindows: ReadonlyArray<PermitWindow> = [{ limit: 1200
 export const defaultShareWindows: ReadonlyArray<PermitWindow> = [{ limit: 120, windowMs: 5 * 60_000 }];
 
 const cloudflareBlockMs = 5 * 60_000;
-const zeroSha = "0".repeat(40);
 const decoder = new TextDecoder();
 const shallowLine = /^shallow [0-9a-f]{40}$/;
 const commandLine = /^([0-9a-f]{40}) ([0-9a-f]{40}) (\S+)$/;
 const reportCapabilities: ReadonlySet<string> = new Set(["report-status", "report-status-v2"]);
 const edgeTokenTtl = 300;
 const edgeTokenMarginMs = 60_000;
-const directTokenTtl = 600;
-const directTokenLeftMs = 300_000;
 const gitServices: ReadonlyArray<GitService> = ["git-upload-pack", "git-receive-pack"];
 
 const spentText: Readonly<Record<Allowance, string>> = {
@@ -96,7 +80,7 @@ export class RestDeferred extends Error {
 export class PushTooLarge extends Error {
   readonly limit: number;
   constructor(limit: number) {
-    super(`this push is larger than the ${limit} bytes the git edge accepts; push with a repository token from the repoToken tool instead`);
+    super(`The push exceeds the ${limit}-byte limit. Send a smaller change.`);
     this.limit = limit;
   }
 }
@@ -127,7 +111,6 @@ interface RepoToken {
 
 const remotesCache = new Map<string, string>();
 const edgeTokensCache = new Map<string, RepoToken>();
-const directTokensCache = new Map<string, Map<string, RepoToken>>();
 
 /** @throws {never} */
 export function gitRouteOf(method: string, url: URL, rest: string): GitRoute | undefined {
@@ -148,19 +131,6 @@ export function isPushRoute(route: GitRoute): boolean {
   return route.service === "git-receive-pack";
 }
 
-/** @throws {never} */
-export function pushId(repo: RepoRef, ref: string, sha: string): string {
-  return `repo:${repo.org}/${repo.project}:${ref}:${sha}`;
-}
-
-function threadOf(ref: string): string {
-  return ref.replace(/^refs\/heads\//, "");
-}
-
-function pushedOf(repo: RepoRef, ref: string, sha: string, via: PushedEvent["via"]): PushedEvent {
-  return { id: pushId(repo, ref, sha), org: repo.org, project: repo.project, thread: threadOf(ref), sha, via };
-}
-
 function parseCommands(lines: ReadonlyArray<Uint8Array>): ParsedCommands | undefined {
   const commands: Array<GitCommand> = [];
   let reported = false;
@@ -178,10 +148,10 @@ function parseCommands(lines: ReadonlyArray<Uint8Array>): ParsedCommands | undef
 
 function refusalOf(read: ParsedCommands | undefined): string | undefined {
   if (read === undefined) {
-    return "the git edge reads only shallow lines and plain ref updates before the pack, in its first 64 KiB; push without a push certificate, or with a repository token from the repoToken tool";
+    return "Send a plain ref update without a push certificate. The commands must fit in the first 64 KiB.";
   }
   if (read.commands.length > 0 && !read.reported) {
-    return "the git edge records a push from git's report of it; ask for report-status or report-status-v2 on the first command, as git push does";
+    return "Request report-status or report-status-v2 on the first command.";
   }
   if (new Set(read.commands.map((c) => c.ref)).size !== read.commands.length) {
     return "this push names a ref more than once; name each ref once";
@@ -197,7 +167,6 @@ function repoEndpoint(config: GitEdgeConfig, repo: RepoRef): string {
 function forgetRepo(config: GitEdgeConfig, repo: RepoRef) {
   const url = repoEndpoint(config, repo);
   remotesCache.delete(url);
-  directTokensCache.delete(url);
   edgeTokensCache.delete(`${url} read`);
   edgeTokensCache.delete(`${url} write`);
 }
@@ -267,53 +236,6 @@ async function edgeUpstreamOf(config: GitEdgeConfig, repo: RepoRef, subject: str
 }
 
 /** @throws {Error} */
-export async function mintDirectRepoToken(config: GitEdgeConfig, repo: RepoRef, holder: string) {
-  const now = await Effect.runPromise(config.clock.now);
-  const remote = await remoteOf(config, repo, holder);
-  const endpoint = repoEndpoint(config, repo);
-  const holders = directTokensCache.get(endpoint) ?? new Map<string, RepoToken>();
-  const held = holders.get(holder);
-  const token = held !== undefined && Date.parse(held.expiresAt) - now > directTokenLeftMs
-    ? held
-    : await mintUpstreamToken(config, repo, holder, "write", directTokenTtl);
-  holders.set(holder, token);
-  directTokensCache.set(endpoint, holders);
-  return { remote, token: token.plaintext, expiresAt: token.expiresAt };
-}
-
-async function advertisedShaOf(config: GitEdgeConfig, repo: RepoRef, subject: string, ref: string): Promise<string | undefined> {
-  const { remote, token } = await edgeUpstreamOf(config, repo, subject, "read");
-  const response = await fetch(`${remote}/info/refs?service=git-upload-pack`, {
-    headers: { authorization: `Basic ${btoa(`x:${token.plaintext}`)}` },
-  });
-  if (response.status === 401 || response.status === 403 || response.status === 404) forgetRepo(config, repo);
-  if (!response.ok) return undefined;
-  const lines = allPktLines(new Uint8Array(await response.arrayBuffer()));
-  for (const line of lines) {
-    const [head = ""] = decoder.decode(line).trim().split("\0");
-    const [sha, name] = head.split(" ");
-    if (name === ref && sha !== undefined && /^[0-9a-f]{40}$/.test(sha)) return sha;
-  }
-  return undefined;
-}
-
-/** @throws {Error} */
-export async function confirmDirectPush(
-  config: GitEdgeConfig,
-  repo: RepoRef,
-  subject: string,
-  thread: string,
-  sha: string,
-  deliver: (pushed: PushedEvent) => Promise<unknown>,
-): Promise<boolean> {
-  const ref = thread.startsWith("refs/") ? thread : `refs/heads/${thread}`;
-  const live = await advertisedShaOf(config, repo, subject, ref);
-  if (live !== sha) return false;
-  await deliver(pushedOf(repo, ref, sha, "direct"));
-  return true;
-}
-
-/** @throws {Error} */
 export async function executePushProxy(
   config: GitEdgeConfig,
   repo: RepoRef,
@@ -321,8 +243,7 @@ export async function executePushProxy(
   route: GitRoute,
   headers: Headers,
   bodyBytes: Uint8Array,
-  deliver: (pushed: PushedEvent) => Promise<unknown>,
-  mayUpdate: (ref: string) => boolean = () => true,
+  mayUpdate: (ref: string) => boolean,
 ): Promise<Response> {
   const limit = config.pushBodyLimit ?? defaultPushBodyLimit;
   if (bodyBytes.byteLength > limit) {
@@ -350,21 +271,6 @@ export async function executePushProxy(
   if (upstream.status === 401 || upstream.status === 403 || upstream.status === 404) forgetRepo(config, repo);
   if (!upstream.ok) return upstream;
   const reportBytes = new Uint8Array(await upstream.arrayBuffer());
-  const report = parseReport(reportBytes);
-  const commands = parsed?.commands ?? [];
-  const deliveryWork = (async () => {
-    if (!report.unpacked) return;
-    for (let i = 0; i < commands.length; i++) {
-      const cmd = commands[i];
-      if (cmd !== undefined && cmd.sha !== zeroSha && report.statuses[i] === `ok ${cmd.ref}`) {
-        await deliver(pushedOf(repo, cmd.ref, cmd.sha, "edge"));
-      }
-    }
-  })();
-  if (config.waitUntil !== undefined) {
-    config.waitUntil(deliveryWork);
-  }
-  await deliveryWork;
   return new Response(reportBytes, { status: upstream.status, headers: upstream.headers });
 }
 

@@ -21,8 +21,21 @@ home header has just the brand and the sign-in or workspace action. The
 brief is usable immediately, even while the session check is pending or
 unavailable. A confirmed session changes Sign in to Open workspace without
 moving focus or replacing work in progress. Only the confirmed owner sees
-a saved personal draft. Opening the workspace or submitting the brief
-resolves the first available organization, setup or recovery.
+a saved personal draft. Typing, clearing the brief or starting a file upload
+before the check finishes leaves that earlier draft and its files intact.
+When the same person returns, they can restore the most recent saved draft
+or keep their current brief and discard the older drafts. Files stay with
+the brief they were added to, even if they finish loading after sign-in.
+If the browser cannot save the draft under the confirmed owner, keep it
+in the open tab, warn the person and remove the anonymous copy. Returning
+to a failed first message with attachments restores it only for the same
+owner, submitted prompt and ordered files. Older history entries without
+a prompt still require the same owner and ordered files. Missing or changed
+files never restore just the text of that message.
+Submitting a brief clears only the submitted work. Signing out or confirming
+a different account removes the previous account's drafts and files.
+Opening the workspace or submitting the brief resolves the first available
+organization, setup or recovery.
 
 On screen, a prompt typed on the home page before sign-up is kept through
 sign-up and never asked for again: once the person has connected their
@@ -236,9 +249,9 @@ pure val eval_witness_sometimesPrdFromThePrompt =
 
 ### A builder renames an active project, and its addresses, repository and history stay as they were
 
-A rename changes the project's name and nothing else, and nothing but a
-rename changes it. On screen this is Rename beside the name at the top of
-the project's settings, which only a builder sees.
+A rename changes only the project's name. The name remains until the next
+rename or the final purge, which clears it. A builder sees Rename beside
+the name at the top of the project's settings.
 
 ```quint
 pure val newNameValues = Set("Recipes", "Recipe box")
@@ -248,7 +261,8 @@ pure def rename(p: Project, newName: str, by: Actor): Project = { ...p, name: ne
 
 pure def stepRenameChangesOnlyTheName(before: Project, via: str, after: Project): bool =
   (via == "rename" implies after == { ...before, name: after.name }) and
-  (after.name != before.name implies via == "rename")
+  (after.name != before.name implies (via == "rename" or
+    (via == "purge" and before.phase == Deleted and after.phase == Purged and after.name == "")))
 
 pure def sometimesRenamed(p: Project): bool = p.phase == Active and p.name != ""
 
@@ -741,14 +755,40 @@ pure val eval_witness_sometimesRestoredWithOrganization =
 
 ### After 30 days the sweeper purges a deleted project, and a purged project is gone for ever
 
+Keep only the project's identity and final state so retries cannot recreate
+it. Clear its name, prompt, plans, reviews, stored work, unsent instructions
+and old responses. Billing and audit records remain. From the moment the
+purge takes effect, a saved address, a live subscription or a replay of an
+earlier command cannot return the work.
+
+Erase every registered thread of this project, including one reported late.
+Deliver the purge again to unavailable threads, even after a restart. Keep
+trying to delete the repository and stored files until they are gone.
+Once the project can no longer serve, release its custom hostnames. Retry
+an interrupted release after a restart. A late verification cannot reclaim
+the name. Releasing a hostname does not cancel the domain registration.
+After permanent removal, wait for pending Worker uploads to finish or
+expire. Remove each verified Worker, including unpublished previews, and
+retry until the provider confirms it is gone. Match the dispatch account,
+namespace, organization, project, script name, revision and any recorded
+provider receipt. Leave older or conflicting Workers alone when ownership
+cannot be verified. A shared commit alone never proves ownership.
+Neither cleanup nor a duplicate delivery may affect another project.
+A project purged by an earlier release without completing this cleanup
+finishes erasure when it next opens, before any stored reply is served.
+An export already saved by the owner stays with the owner. The project
+clears its own export record.
+
 ```quint
 pure def canPurge(p: Project, by: Actor): bool =
   by == Sweeper and p.phase == Deleted and p.daysDeleted >= retentionDays
 pure def purge(p: Project, by: Actor): Project =
-  { ...p, phase: Purged, provisioned: 0, mirrored: false, deployed: false, serving: false }
+  { ...initial, phase: Purged, funded: false, daysDeleted: retentionDays }
 
 pure def alwaysPurgedAfterRetention(p: Project): bool =
-  p.phase == Purged implies (p.daysDeleted >= retentionDays and p.provisioned == 0 and not(p.mirrored))
+  p.phase == Purged implies (p.daysDeleted >= retentionDays and p.provisioned == 0 and not(p.mirrored)
+    and p.name == "" and not(p.keptPrompt) and not(p.fromPrompt) and not(p.prdHoldsPrompt)
+    and p.prdStories == 0 and not(p.exported.made) and not(p.deployed))
 
 pure def stepPurgedIsForEver(before: Project, after: Project): bool = before.phase == Purged implies after == before
 
@@ -763,7 +803,8 @@ pure val fair_purge = "weak"
 ```quint
 pure def sometimesRestored(p: Project): bool = p.phase == Active and p.daysDeleted > 0 and p.mirrored
 
-pure def sometimesPurged(p: Project): bool = p.phase == Purged and p.exported.made
+pure def sometimesPurged(p: Project): bool =
+  p.phase == Purged and p.daysDeleted == retentionDays and p.exported == initial.exported
 
 pure val eval_witness_sometimesRestored =
   (("create", Prompted, Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
@@ -821,6 +862,11 @@ pure val emitProjectsHaltChat: W::Wire = {
   name: "projectsHaltChat", side: W::Emit, from: "projects",
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction"),
   to: "chat", does: "halt", as: "VibeCloud", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsPurgeChat: W::Wire = {
+  name: "projectsPurgeChat", side: W::Emit, from: "projects",
+  after: Set("purge"), to: "chat",
+  does: "halt", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val emitProjectsMirrorChat: W::Wire = {
   name: "projectsMirrorChat", side: W::Emit, from: "projects",

@@ -85,10 +85,14 @@ function typeOf(event: unknown) {
 const kitArea = "~kit"
 const quietMs = 5 * 60 * 1000
 const inboxMs = 30 * 24 * 60 * 60 * 1000
+const notesKept = 256
+const noteKinds = "'refused', 'dropped', 'absorbed', 'stuck'"
 const commandsMs = 24 * 60 * 60 * 1000
 const maxBackoffMs = 10 * 60 * 1000
 const permitWaitMs = 24 * 60 * 60 * 1000
 const jobAttempts = 8
+const jobWithin = "20 minutes"
+const inFlightCheckMs = 15 * 60 * 1000
 const ack: Reply = { kind: "ack" }
 
 effect function rows<R>(sql: string, ...binds: ReadonlyArray<SqlValue>) {
@@ -273,15 +277,20 @@ effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly 
 }
 
 effect function refused(onRefused: "Drop" | "Absorb" | "Alert", id: string, body: unknown) {
-  const kind = onRefused === "Drop" ? "dropped" : onRefused === "Absorb" ? "absorbed" : "stuck"
-  try note(kind, id, body)
+  if (onRefused === "Alert") return try stuck(id, body)
+  try note(onRefused === "Drop" ? "dropped" : "absorbed", id, body)
+}
+
+effect function stuck(id: string, why: unknown) {
+  try note("stuck", id, why)
+  try (Effect.logWarning("a cell gave up on a message, event or job") |> Effect.annotateLogs(%, { id, why: toJson(why) }))
 }
 
 effect function acceptWire(r: Run, wire: string, msg: unknown, key: InstanceKey, cause: LogPosition, id: string, who: string | undefined): ("applied" | "refused" | "noLease")!never!Store {
   const rule = r.cell.def.accepts.find((a) => a.wire.name === wire)
   const host = rule === undefined ? undefined : hostOf(r.cell, rule.wire.to)
   if (rule === undefined || host === undefined) {
-    try note("stuck", id, { wire, key, why: "no accepting half in this cell" })
+    try stuck(id, { wire, key, why: "no accepting half in this cell" })
     return "refused"
   }
   const decoded = (decodeWith(rule.decode, msg) |> Effect.map(%, (value) => ({ value }))) catch () => undefined
@@ -452,7 +461,7 @@ effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
   const listener = r.cell.def.listens.find((l) => l.type === c.type)
   const cause = position(r.cell, "~outside", c.id, 0)
   if (listener === undefined) {
-    try note("stuck", c.id, { type: c.type, why: "no listener in this cell" })
+    try stuck(c.id, { type: c.type, why: "no listener in this cell" })
   } else {
     const decoded = (decodeWith(listener.decode, c.body) |> Effect.map(%, (value) => ({ value }))) catch () => undefined
     if (decoded === undefined) {
@@ -597,7 +606,15 @@ effect function onAlarm(r: Run) {
   if (renewAt !== undefined && r.now >= renewAt) try ask(r)
   try run("delete from inbox where at < ?", r.now - inboxMs)
   try run("delete from commands where at < ?", r.now - commandsMs)
+  try run(`delete from row where area = ? and kind in (${noteKinds}) and rowid not in (select rowid from row where area = ? and kind in (${noteKinds}) order by rowid desc limit ?)`, kitArea, kitArea, notesKept)
   return ack
+}
+
+function stepOf(each: unknown): { readonly raw: unknown; readonly detail: unknown } {
+  if (typeof each === "object" && each !== null && !("type" in each) && "event" in each) {
+    return { raw: each.event, detail: "detail" in each ? each.detail : undefined }
+  }
+  return { raw: each, detail: undefined }
 }
 
 effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" | "jobProgress" }>) {
@@ -608,11 +625,12 @@ effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" | "jobPr
   if (host !== undefined) {
     const by = try host.self
     const cause = position(r.cell, "~job", row.id, 0)
-    for (const [i, raw] of c.events.entries()) {
+    for (const [i, each] of c.events.entries()) {
+      const { raw, detail } = stepOf(each)
       const event = (host.decodeEvent(raw) |> Effect.map(%, (value) => value as { readonly type: string })) catch () => undefined
       const why = event === undefined
         ? "not an event"
-        : (step(r, host, target.key, event, by, target.who ?? `service:${target.module}`, cause, undefined, false) |> Effect.map(%, () => undefined)) catch (error) => error
+        : (step(r, host, target.key, event, by, target.who ?? `service:${target.module}`, cause, detail, false) |> Effect.map(%, () => undefined)) catch (error) => error
       if (why !== undefined) try note("refused", `${row.id}:${i}`, { job: target.job, event: typeOf(raw), why })
     }
   }
@@ -631,11 +649,14 @@ effect function dispatch(r: Run, c: Command): Reply!ToolError!Store {
   }
 }
 
-effect function wakeAt(r: Run) {
-  const [out] = try rows<{ readonly due: number | null }>(`select min(due) as due from outbox where ${sendable}`, ...orgQueue(r.cell.ref))
+effect function wakeAt(r: Run, inFlight: ReadonlySet<string>) {
+  const flying = [...inFlight]
+  const notFlying = flying.length === 0 ? "" : ` and id not in (${flying.map(() => "?").join(", ")})`
+  const [out] = try rows<{ readonly due: number | null }>(`select min(due) as due from outbox where ${sendable}${notFlying}`, ...orgQueue(r.cell.ref), ...flying)
+  const checkFlying = flying.length === 0 ? undefined : r.now + inFlightCheckMs
   const [ending] = holdsLeases(r.cell) ? try rows<{ readonly until: number | null }>("select min(until) as until from lease where id like 'lse_%' and until > 0") : []
   const renewAt = try renewal(r)
-  const times = [out?.due, ending?.until, renewAt, ...wakesOfRun(r)].filter((t): t is number => typeof t === "number")
+  const times = [out?.due, ending?.until, renewAt, checkFlying, ...wakesOfRun(r)].filter((t): t is number => typeof t === "number")
   return times.length === 0 ? undefined : Math.min(...times)
 }
 
@@ -716,9 +737,11 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   function changed(touched: Run["touched"]) {
     const all = new Map<string, { readonly area: string; readonly key: InstanceKey }>()
     for (const { area, key } of touched) {
-      all.set(wakeKey(area, key), { area, key })
-      if (!sharesState(area)) continue
-      for (const other of watchers.get(area)?.keys() ?? []) all.set(wakeKey(area, other), { area, key: other })
+      const watching = watchers.get(area)
+      if (!watching) continue
+      if (sharesState(area)) {
+        for (const other of watching.keys()) all.set(wakeKey(area, other), { area, key: other })
+      } else if (watching.has(key)) all.set(wakeKey(area, key), { area, key })
     }
     return all.values()
   }
@@ -733,7 +756,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
       const value = try program(r)
       try sleepUnleased(r)
       if (r.pending.ask) try ask(r)
-      store.setAlarm((try wakeAt(r)) as Instant | undefined)
+      store.setAlarm((try wakeAt(r, sending)) as Instant | undefined)
       return value
     }))
     if (Exit.isSuccess(outcome)) {
@@ -816,7 +839,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
 
   effect function drop(row: OutboxRow, why: unknown) {
     try settle(try clock.now, () => effect {
-      if (why !== undefined) try note("stuck", row.id, why)
+      if (why !== undefined) try stuck(row.id, why)
       try forget(row.id)
     })
   }
@@ -843,6 +866,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
       |> Effect.provideService(%, Peers, peersOn(def.hosts, store))
       |> Effect.provideService(%, Progress, { report: (events) => command({ kind: "jobProgress", job: row.id, events }) |> Effect.asVoid(%) })
       |> Effect.provideService(%, ProviderInputs, definedByArea(job) ? inputs : { secrets: {}, endpoints: inputs.endpoints })
+      |> Effect.timeoutOrElse(%, { duration: jobWithin, orElse: () => Effect.fail({ retryable: true }) })
     const outcome = try Effect.promise((signal) => Effect.runPromiseExit(performed, { signal }))
     if (Exit.isSuccess(outcome)) return try command({ kind: "jobDone", job: row.id, events: outcome.value })
     if (permitted.attempt.asked) return
@@ -850,8 +874,9 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     if (Option.isSome(failure) && failure.value.retryable && row.attempts + 1 < jobAttempts) return try retry(row)
     const attempts = row.attempts + 1
     const why = Option.isSome(failure) ? { job: target, attempts } : { job: target, attempts, died: defectName(outcome.cause) }
+    if (job.keepsTrying === true) return try retry(row)
     if (job.giveUp === undefined) return try drop(row, why)
-    try settle(try clock.now, () => note("stuck", row.id, why))
+    try settle(try clock.now, () => stuck(row.id, why))
     try command({ kind: "jobDone", job: row.id, events: job.giveUp(target.key, fromJson(row.body)) })
   }
 
@@ -860,13 +885,24 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     else try performJob(row)
   }
 
+  const rearm = effect {
+    const now = try clock.now
+    try Semaphore.withPermit(lock, inStore(effect {
+      store.setAlarm((try wakeAt(runAt(cell, now), sending)) as Instant | undefined)
+    }))
+  }
+
   const pump = effect {
     const now = try clock.now
     const due = (try inStore(rows<OutboxRow>(`select id, kind, target, body, due, attempts from outbox where due <= ? and ${sendable} order by due`, now, ...orgQueue(ref))))
       .filter((row) => !sending.has(row.id))
     for (const row of due) sending.add(row.id)
+    if (due.length > 0) try rearm
     for concurrent (const row of due) {
-      try ensuring(deliverRow(row), sync(() => sending.delete(row.id)))
+      try ensuring(deliverRow(row), effect {
+        sending.delete(row.id)
+        try rearm
+      })
     }
   }
 
@@ -893,7 +929,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   const opened = atomically(store, inStore(effect {
     try migrate()
     try wakesOf(cell)
-    store.setAlarm((try wakeAt(runAt(cell, 0))) as Instant | undefined)
+    store.setAlarm((try wakeAt(runAt(cell, 0), sending)) as Instant | undefined)
   }))
   if (Exit.isFailure(opened)) return try orDie(Effect.failCause(opened.cause))
 

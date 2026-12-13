@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids, type RecordRow, spaceOf } from "@vc/kit"
-import { topUp, canTopUp, orderOpened, orderPaid, authorizeUsage, canAuthorizeUsage, settleUsage, canSettleUsage, grantCredits, type Account, type Party, canCancelPlan, canChanged, canCommit, canLapsed, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, lapsed, left, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
+import { topUp, canTopUp, orderOpened, orderPaid, authorizeUsage, canAuthorizeUsage, settleUsage, canSettleUsage, grantCredits, type Account, type Party, canCancelPlan, canChanged, canCommit, canLapsed, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, lapsed, left, monthEnd, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
 import { priceOf, weightOf, allowed, type PaidPlan, creditCents, type Work } from "../../gen/billing__prices.ts"
 import type { Why } from "../../gen/chat.ts"
 import type { Size } from "../../gen/models__sizes.ts"
@@ -71,15 +71,19 @@ export const text = (value: unknown) => (typeof value === "string" ? value : "")
 
 export const frameEvent = (seq: number, state: unknown = {}) => `event: frame\ndata: ${JSON.stringify({ frame: { seq, state } })}\n\n`
 
-const month = 30 * 24 * 60 * 60 * 1000
-
 const nameOf = (email: string) => {
   const local = email.split("@")[0] ?? email
   return local.charAt(0).toUpperCase() + local.slice(1)
 }
 
 export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: TwinClock) {
-  const accountOf = (id: string) => (kept.accounts[id] ??= newPeriod(noAccount, now(), now() + month, "Platform"))
+  const accountOf = (id: string) => {
+    const current = kept.accounts[id]
+    if (current) return current
+    const starts = now()
+    kept.accounts[id] = newPeriod(noAccount, starts, monthEnd(starts, starts), "Platform")
+    return kept.accounts[id]
+  }
 
   const billingSub = (id: string) => `person:${id}/billing/`
 
@@ -108,17 +112,20 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       later(() => setAccount(who.id, orderOpened(accountOf(who.id), order, order, `http://slop.localhost/__stripe/credits/${order}`, "Platform")))
       return { value: viewOf(accountOf(who.id)), seq: next() }
     }
-    if (tool === "billing_startCheckout" && isPaidPlan(plan) && canStartCheckout(a, plan, "Person")) {
-      setAccount(who.id, startCheckout(a, plan, "Person"))
+    const back = text(input.back)
+    if (tool === "billing_startCheckout" && isPaidPlan(plan) && canStartCheckout(a, plan, back, "Person")) {
+      const started = startCheckout(a, plan, back, "Person")
+      setAccount(who.id, started)
       const session = `cs_${ids.make("IdemKey").slice(-12)}`
-      later(() => setAccount(who.id, opened(accountOf(who.id), session, `http://slop.localhost/__stripe/checkout/${session}`, "Platform")))
+      later(() => setAccount(who.id, opened(accountOf(who.id), session, `http://slop.localhost/__stripe/checkout/${session}`, started.session, plan, "Platform")))
       return { value: viewOf(accountOf(who.id)), seq: next() }
     }
     if (tool === "billing_cancelPlan" && canCancelPlan(a, "Person")) {
       const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
       later(() => {
-        const now = accountOf(who.id)
-        if (canChanged(now, eventId, now.subscription, now.plan, true, "Stripe")) setAccount(who.id, changed(now, eventId, now.subscription, now.plan, true, "Stripe"))
+        const current = accountOf(who.id)
+        const made = now()
+        if (canChanged(current, eventId, current.subscription, current.plan, true, made, "Stripe")) setAccount(who.id, changed(current, eventId, current.subscription, current.plan, true, made, "Stripe"))
       })
       return { value: viewOf(a), seq: next() }
     }
@@ -130,7 +137,7 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     return undefined
   }
 
-  const stripe = (url: string): string => {
+  const stripe = (url: string, picked?: PaidPlan): string => {
     const payer = Object.keys(kept.accounts).find((id) => kept.accounts[id]?.orders.some((order) => order.about === "credits" && order.checkout === url && order.stage === "Open"))
     if (payer !== undefined) {
       const account = accountOf(payer)
@@ -144,8 +151,17 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
       const sub = `sub_${ids.make("IdemKey").slice(-12)}`
       const customer = `cus_${id.slice(-12)}`
-      if (canSubscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe")) setAccount(id, grantCredits(subscribed(a, eventId, sub, customer, a.asked, now(), now() + month, "Stripe"), `invoice_${eventId}`, priceOf(a.asked), "Stripe"))
-      return "/plan?checkout=done"
+      const starts = now()
+      const ends = monthEnd(starts, starts)
+      if (canSubscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe")) setAccount(id, grantCredits(subscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe"), `invoice_${eventId}`, priceOf(a.asked), "Stripe"))
+      return `${a.back === "" ? "/plan" : a.back}?checkout=done`
+    }
+    const held = Object.keys(kept.accounts).find((each) => kept.accounts[each]?.portal === url)
+    const b = held === undefined ? undefined : kept.accounts[held]
+    if (held !== undefined && b !== undefined && picked !== undefined) {
+      const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
+      const made = now()
+      if (canChanged(b, eventId, b.subscription, picked, false, made, "Stripe")) setAccount(held, changed(b, eventId, b.subscription, picked, false, made, "Stripe"))
     }
     return url.startsWith("http://slop.localhost/__stripe/portal/") ? "/plan" : url
   }
@@ -175,7 +191,7 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
 
   const endSubscription = (id: string) => {
     const a = accountOf(id)
-    const event = [a, `evt_${ids.make("IdemKey").slice(-12)}`, a.subscription, a.periodEnds, a.periodEnds + month, "Stripe"] as const
+    const event = [a, `evt_${ids.make("IdemKey").slice(-12)}`, a.subscription, a.periodEnds, monthEnd(a.periodEnds, a.periodEnds), "Stripe"] as const
     if (!canLapsed(...event)) return false
     setAccount(id, lapsed(...event))
     return true
@@ -347,6 +363,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
       return json({ id: text(response.id) })
     }
     if (path === "/auth/passkey/delete-passkey") {
+      if ((kept.passkeys[who.id] ?? []).length <= 1) return json({ message: "your last passkey stays: only deleting the account removes it" }, 403)
       if (needsAFreshPasskey(who)) return refusedWithoutAPasskey()
       kept.passkeys[who.id] = (kept.passkeys[who.id] ?? []).filter((key) => key.id !== text(isRecord(body) ? body.id : ""))
       save()

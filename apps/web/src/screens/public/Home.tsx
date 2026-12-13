@@ -7,6 +7,8 @@ import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
   clearSubmittedDraft,
+  hasPreviousHomeDraft,
+  homeDraftUnsaved,
   loadHomeDraft,
   saveHomeDraft,
   restoreHomeDraft,
@@ -55,15 +57,23 @@ function AgentBar({ draft }: { readonly draft: string }) {
   )
 }
 
-export function Home({ runtime, person, kept }: { readonly runtime: AppRuntime; readonly person: PersonId | undefined; readonly kept: Kept }) {
+interface HomeProps {
+  readonly runtime: AppRuntime
+  readonly person: PersonId | undefined
+  readonly kept: Kept
+  readonly retryIdentity: (() => void) | undefined
+}
+
+export function Home({ runtime, person, kept, retryIdentity }: HomeProps) {
   const [starting, setStarting] = useState(false)
   const stored = loadHomeDraft()
-  const initial = !stored.person || stored.person === person ? stored : undefined
-  const history = !kept.person || kept.person === person ? kept : undefined
+  const previous = person && hasPreviousHomeDraft(person)
+  const history = !previous && (!kept.person || kept.person === person) && (kept.prompt !== undefined || kept.attachments?.length)
+  const initial = history ? kept : !stored.person || stored.person === person ? stored : undefined
   const {
     prompt, tier = "Normal", attachments, error: attachError, setError: setAttachError, busy, dragging, setDragging, fieldRef,
-    fileInputRef, updatePrompt, updateTier, removeAttachment, handleFileChange, handleDrop, handlePaste,
-  } = useProjectDraft(runtime, { person, prompt: history?.prompt ?? initial?.prompt ?? "", tier: history?.tier ?? initial?.tier, attachments: history?.attachments ?? initial?.attachments ?? [] }, starting)
+    fileInputRef, updatePrompt, updateTier, chooseDraft, removeAttachment, handleFileChange, handleDrop, handlePaste,
+  } = useProjectDraft(runtime, { person, prompt: initial?.prompt ?? "", tier: initial?.tier, attachments: initial?.attachments ?? [] }, starting)
 
   const start = async () => {
     if (busy) return
@@ -84,7 +94,7 @@ export function Home({ runtime, person, kept }: { readonly runtime: AppRuntime; 
       const verified = await attempt(runtime, resolveFiles(attachments, "saved"))
       if (!fieldRef.current) return
       setStarting(false)
-      if (verified.kind === "failed" || !saved) {
+      if (verified.kind === "failed" || !saved || homeDraftUnsaved()) {
         setAttachError(attachments.length ? storageWarning : "Allow storage in this tab to keep your prompt through sign-in.")
         return
       }
@@ -104,8 +114,8 @@ export function Home({ runtime, person, kept }: { readonly runtime: AppRuntime; 
       prompt: text,
       attachments,
     })
-    if (outcome.ok && outcome.threadStarted && loadHomeDraft().person === home.person) {
-      clearSubmittedDraft({ prompt: text, attachments })
+    if (outcome.ok && outcome.threadStarted) {
+      clearSubmittedDraft({ person: home.person, prompt: text, attachments })
     }
     if (!fieldRef.current) return
     setStarting(false)
@@ -186,6 +196,19 @@ export function Home({ runtime, person, kept }: { readonly runtime: AppRuntime; 
             className="min-h-20 resize-none border-0 bg-transparent px-1 py-1 text-lg font-medium shadow-none focus-visible:ring-0"
           />
           <AttachmentChips attachments={attachments} onRemove={removeAttachment} className="px-1 pt-0.5" />
+          {previous ? (
+            <div className="flex flex-wrap items-center gap-2 px-1">
+              <span className="text-xs text-muted-foreground">Choose which draft to keep.</span>
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => chooseDraft("restore")}>Restore saved draft</Button>
+              <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => chooseDraft("keep")}>Keep current</Button>
+            </div>
+          ) : null}
+          {retryIdentity ? (
+            <div className="flex flex-wrap items-center gap-2 px-1">
+              <span className="text-xs text-muted-foreground">We couldn’t check your sign-in.</span>
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={retryIdentity}>Try again</Button>
+            </div>
+          ) : null}
           {attachError ? (
             <p role="alert" className="px-1 text-xs text-destructive">
               {attachError}

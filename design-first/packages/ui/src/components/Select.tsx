@@ -11,8 +11,6 @@ export type SelectProps = ComponentProps<"select"> & {
 };
 
 export type SelectOptionProps = ComponentProps<"option">;
-export type SelectGroupProps = ComponentProps<"optgroup">;
-
 /** A single-choice dropdown menu backed by a native select control. Name it with a `Label` or `aria-label`. */
 export function Select({
   invalid = false,
@@ -66,9 +64,4 @@ export function Select({
 /** One selectable option inside a `Select`. */
 export function SelectOption(props: SelectOptionProps) {
   return <option {...props} />;
-}
-
-/** A labelled group of options inside a `Select`. */
-export function SelectGroup(props: SelectGroupProps) {
-  return <optgroup {...props} />;
 }

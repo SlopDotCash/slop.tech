@@ -127,6 +127,8 @@ function holdsInputs() {
   return Effect.context<never>() |> Effect.map(%, (context) => Option.isSome(Context.getOption(context, ProviderInputs)))
 }
 
+export const waitingPeeks = new Map<string, Deferred.Deferred<void>>()
+
 export const peeked: Array<Readonly<Record<string, string>>> = []
 
 export const echoed = "echo the bell"
@@ -170,10 +172,15 @@ const spareJobs: ReadonlyArray<Job<SpareEvents, Spare, Permits>> = [{
 const peekJobs: ReadonlyArray<Job<Peek, Peeks, Permits | ProviderInputs>> = [{
   name: "peek",
   when: () => true,
-  perform: () => ProviderInputs.use(({ secrets }) => sync(() => {
-    peeked.push(secrets)
+  perform: (key) => effect {
+    const gate = waitingPeeks.get(key)
+    if (gate) {
+      try Deferred.succeed(gate, undefined)
+      return try Effect.never
+    }
+    peeked.push((try ProviderInputs).secrets)
     return []
-  })),
+  },
 }]
 
 export const called: Array<"boatStart" | "cloudflare"> = []

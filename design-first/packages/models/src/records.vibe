@@ -1,5 +1,5 @@
 // spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A deleted project's calls are forgotten"; spec/models/index.md, "Only staff read a record, and each opening of one is recorded once"; spec/models/index.md, "Only what masking leaves alone is kept"
-import { buyerCost, storageKeys, type Endpoints } from "@vc/kit"
+import { buyerCost, migrateSizes, storageKeys, s3KeysOf, signS3, type Endpoints, type S3Keys } from "@vc/kit"
 import type { Call } from "../gen/models.effect.vibe"
 import { Schemas } from "../gen/models.effect.vibe"
 import { Schemas as SizeSchemas, modelOf } from "../gen/models__sizes.effect.vibe"
@@ -49,17 +49,17 @@ export interface ProjectPlace {
   readonly project: string
 }
 
-export interface HelperTask extends ProjectPlace {
+export interface HelperTrace extends ProjectPlace {
   readonly trace: string
-  readonly task: number
 }
 
 export interface HelperRun {
+  readonly task: number
   readonly attempt: number
   readonly run: string
 }
 
-export interface HelperPlace extends HelperTask, HelperRun {}
+export interface HelperPlace extends HelperTrace, HelperRun {}
 
 export type HelperPart = "exec" | "egress"
 
@@ -75,7 +75,7 @@ export service CallRecords {
   removeTraces(place: ProjectPlace): void!Failure
   putHelper(place: HelperPlace, part: HelperPart, text: string): void!Failure
   getHelper(place: HelperPlace, part: HelperPart): (string | undefined)!Failure
-  helperRuns(place: HelperTask): ReadonlyArray<HelperRun>!Failure
+  helperRuns(place: HelperTrace): ReadonlyArray<HelperRun>!Failure
 }
 
 export const callsBucket = "vc-calls"
@@ -115,14 +115,28 @@ function failed(status: number): Failure {
   return { retryable: status === 429 || status >= 500 }
 }
 
+export type CallsStore = { readonly storage: NonNullable<Endpoints["storage"]> } | {
+  readonly bucket: string
+  readonly keys: S3Keys
+}
+
+export function callsStoreOf(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): CallsStore | undefined {
+  if (endpoints.storage) return { storage: endpoints.storage }
+  const keys = s3KeysOf(secrets)
+  return endpoints.r2 === "" || keys === undefined ? undefined : { bucket: `${endpoints.r2.replace(/\/+$/, "")}/${secrets.CALLS_BUCKET ?? callsBucket}`, keys }
+}
+
+type Method = "GET" | "PUT" | "DELETE"
+
 export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
-  const bucket = `${endpoints.r2.replace(/\/+$/, "")}/${secrets.CALLS_BUCKET ?? callsBucket}`
-  const token = secrets.R2_API_TOKEN ?? ""
-  const signed = (request: HttpClientRequest.HttpClientRequest) =>
-    token === "" ? request : HttpClientRequest.setHeader(request, "authorization", `Bearer ${token}`)
-  effect function sent(request: HttpClientRequest.HttpClientRequest): HttpClientResponse.HttpClientResponse!Failure {
+  const store = callsStoreOf(secrets, endpoints)
+  const bucket = store && "bucket" in store ? store.bucket : ""
+  effect function sent(method: Method, url: string, body?: string): HttpClientResponse.HttpClientResponse!Failure {
+    if (store === undefined || !("keys" in store)) throw { retryable: false }
+    const signed = try Effect.promise(() => signS3(store.keys, method, url, body))
+    const request = HttpClientRequest.make(method)(signed.url) |> HttpClientRequest.setHeaders(%, signed.headers)
     provide FetchHttpClient.layer {
-      const answered = Effect.timeoutOption(HttpClient.execute(signed(request)), storeWithin) catch effect () => { throw { retryable: true } }
+      const answered = Effect.timeoutOption(HttpClient.execute(body === undefined ? request : HttpClientRequest.bodyText(request, body, "application/json")), storeWithin) catch effect () => { throw { retryable: true } }
       if (Option.isNone(answered)) throw { retryable: true }
       return answered.value
     }
@@ -133,9 +147,9 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
   const at = (place: AttemptPlace) => objectAt(`${folder(place)}${place.attempt}/record.json`)
   const wholeAt = (place: AttemptPlace, part: Part) => objectAt(`${folder(place)}${place.attempt}/${part}.json`)
   const tracesFolder = (place: ProjectPlace) => `calls/${[place.org, place.project, "traces"].map(encodeURIComponent).join("/")}/`
-  const helperFolder = (place: HelperTask) => `${tracesFolder(place)}${[place.trace, `task-${place.task}`].map(encodeURIComponent).join("/")}/`
+  const traceFolder = (place: HelperTrace) => `${tracesFolder(place)}${encodeURIComponent(place.trace)}/`
   const helperAt = (place: HelperPlace, part: HelperPart) =>
-    objectAt(`${helperFolder(place)}${place.attempt}/${place.run}/${part}.json`)
+    objectAt(`${traceFolder(place)}task-${place.task}/${place.attempt}/${place.run}/${part}.json`)
   effect function stored<A>(work: () => Promise<A>): A!Failure {
     const answer = Effect.timeoutOption(Effect.tryPromise(work), storeWithin) catch effect () => { throw { retryable: true } }
     if (Option.isNone(answer)) throw { retryable: true }
@@ -146,24 +160,24 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
       try stored(() => storage.put(key, text))
       return
     }
-    const response = try sent(HttpClientRequest.put(key) |> HttpClientRequest.bodyText(%, text, "application/json"))
+    const response = try sent("PUT", key, text)
     if (response.status >= 300) throw failed(response.status)
   }
   effect function get(key: string): (string | undefined)!Failure {
     if (storage) return try stored(async () => (await storage.get(key))?.text())
-    const response = try sent(HttpClientRequest.get(key))
+    const response = try sent("GET", key)
     if (response.status === 404) return undefined
     if (response.status >= 300) throw failed(response.status)
     return response.text catch effect () => { throw { retryable: true } }
   }
   effect function erased(key: string) {
     if (storage) return try stored(() => storage.delete(key))
-    const response = try sent(HttpClientRequest.delete(objectAt(key)))
+    const response = try sent("DELETE", objectAt(key))
     if (response.status >= 300 && response.status !== 404) throw failed(response.status)
   }
   effect function listed(prefix: string): Listing!Failure {
     if (storage) return { keys: try stored(() => storageKeys(storage, prefix)), more: false }
-    const response = try sent(HttpClientRequest.get(`${bucket}?${new URLSearchParams({ prefix })}`))
+    const response = try sent("GET", `${bucket}?${new URLSearchParams({ prefix })}`)
     if (response.status === 404) return { keys: [], more: false }
     if (response.status >= 300) throw failed(response.status)
     const xml = response.text catch effect () => { throw { retryable: true } }
@@ -182,7 +196,8 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
     get: (place) => effect {
       const raw = try get(at(place))
       if (raw === undefined) return undefined
-      return Schema.decodeUnknownEffect(Schema.fromJsonString(storedCall))(raw) catch effect () => { throw { retryable: false } }
+      const parsed = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(raw) catch effect () => { throw { retryable: false } }
+      return Schema.decodeUnknownEffect(storedCall)(migrateSizes(parsed)) catch effect () => { throw { retryable: false } }
     },
     putWhole: (place, part, text) => put(wholeAt(place, part), text),
     getWhole: (place, part) => get(wholeAt(place, part)),
@@ -196,13 +211,13 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
     putHelper: (place, part, text) => put(helperAt(place, part), text),
     getHelper: (place, part) => get(helperAt(place, part)),
     helperRuns: (place) => effect {
-      const prefix = helperFolder(place)
+      const prefix = traceFolder(place)
       const objects = new Set((try listed(prefix)).keys.map((key) => key.slice(prefix.length)))
       const runs = [...objects].flatMap((name) => {
-        const found = /^(\d+)\/([^/]+)\/exec\.json$/.exec(name)
-        return found === null || !objects.has(`${found[1]}/${found[2]}/egress.json`) ? [] : [{ attempt: Number(found[1]), run: found[2] ?? "" }]
+        const found = /^task-(\d+)\/(\d+)\/([^/]+)\/exec\.json$/.exec(name)
+        return found === null || !objects.has(`task-${found[1]}/${found[2]}/${found[3]}/egress.json`) ? [] : [{ task: Number(found[1]), attempt: Number(found[2]), run: found[3] ?? "" }]
       })
-      return runs.sort((a, b) => a.attempt - b.attempt)
+      return runs.sort((a, b) => a.task - b.task || a.attempt - b.attempt)
     },
     remove: (place) => erasedUnder(folder(place)),
     removeTraces: (place) => erasedUnder(tracesFolder(place)),

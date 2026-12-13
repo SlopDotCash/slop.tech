@@ -159,7 +159,7 @@ export default Alchemy.Stack(
     yield* Cloudflare.Queues.Consumer("ControlQueueConsumer", {
       queueId: controlQueue.queueId,
       scriptName: controlWorker.workerName,
-      settings: { batchSize: 10, maxRetries: 3, maxWaitTimeMs: 5000 },
+      settings: { batchSize: 10, maxRetries: 100, maxWaitTimeMs: 5000, retryDelay: 60 },
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
 
     const dispatchWorker = yield* dispatch({

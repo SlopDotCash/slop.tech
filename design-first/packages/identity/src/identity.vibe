@@ -13,6 +13,7 @@ import {
   Projector,
   ProviderInputs,
   Reason,
+  SignIns,
   recordRow,
   type Acting,
   type CellRef,
@@ -29,7 +30,6 @@ import {
   type ToolError,
   type ToolInstance,
   ids,
-  ownerOfSpace,
   spaceOf,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
@@ -42,6 +42,7 @@ import {
   belongs,
   changesTheSpace,
   emitIdentityClosedBilling,
+  emitIdentityLeftDomains,
   emitIdentityTeamClosed,
   emitIdentityStopBuilds,
   emitIdentityStopChecks,
@@ -85,7 +86,6 @@ import {
   type Role,
 } from "../gen/identity.effect.vibe"
 import { verifyAppleS2sJwt } from "./codec.ts"
-import { IdentityProviders, identityProvidersLayer } from "./providers.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
 
 const minuteMs = 60 * 1000
@@ -261,25 +261,11 @@ const usedJob: Job<Event, Org, never> = {
   perform: () => succeed([{ type: "clearDormancy" as const }]),
 }
 
-const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders | Projector | CellStore>> = [
+const identityJobs: ReadonlyArray<Job<Event, Org, Projector | CellStore>> = [
   placeJob,
   teamJob,
   usedJob,
   ...recordJobs,
-  {
-    name: "sendMagicLink",
-    when: (_accepted, event) => event.type === "sendLink",
-    perform: (key, _accepted, idem) => effect {
-      const providers = try IdentityProviders
-      try (providers.sendEmail({
-        to: key.includes("@") ? key : `${key}@slop.tech`,
-        subject: "Sign in to slop.tech",
-        text: "Your one-time slop.tech sign-in link expires in 15 minutes.",
-        idempotencyKey: idem,
-      }) |> Effect.mapError(%, (err) => ({ retryable: err.retryable })))
-      return []
-    },
-  },
 ]
 
 type Team = Pick<Org,
@@ -417,6 +403,7 @@ function ofAnAccount(tool: ToolInstance, eventOf: (input: AccountInput) => Event
   }
 }
 
+// spec/identity/index.md, "Story: Wire and tool bindings for identity"
 const identityTools = bindTools(
   {
     readOrg: toolReadOrg.instance,
@@ -533,6 +520,11 @@ function isStopped(state: Org): boolean {
   return state.suspended || state.phase !== "Active"
 }
 
+function leavingFromOwnSpace(_after: Org, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) {
+  const person = ids.parse("PersonId", key)
+  return person === undefined || from.kind !== "org" || from.org !== spaceOf(person) ? undefined : { person }
+}
+
 const identityEmits = [
   emit(emitIdentityTeamClosed.instance, () => ({}), (_msg, from) => ({ cell: from, key: everyInstance })),
   emit(
@@ -562,11 +554,13 @@ const identityEmits = [
   ),
   emit(
     emitIdentityClosedBilling.instance,
-    (_after: Org, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => {
-      const person = ids.parse("PersonId", key)
-      return person === undefined || from.kind !== "org" || from.org !== spaceOf(person) ? undefined : { person }
-    },
+    leavingFromOwnSpace,
     (msg) => ({ cell: { kind: "person", person: msg.person } as CellRef, key: "" as InstanceKey }),
+  ),
+  emit(
+    emitIdentityLeftDomains.instance,
+    leavingFromOwnSpace,
+    () => ({ cell: { kind: "platform" } as CellRef, key: everyInstance }),
   ),
 ]
 
@@ -616,17 +610,21 @@ const appleS2sWebhook = {
   vendor: "apple-s2s",
   verify: (headers: Headers, body: Uint8Array) => effect {
     const inputs = try Effect.serviceOption(ProviderInputs)
-    if (Option.isNone(inputs)) throw { kind: "Unsigned" as const }
+    const signIns = try Effect.serviceOption(SignIns)
+    if (Option.isNone(inputs) || Option.isNone(signIns)) throw { kind: "Unsigned" as const }
     const clockOpt = try Effect.serviceOption(Clock)
     const nowMs = Option.isSome(clockOpt) ? (try clockOpt.value.now) : Date.now()
     const verified = try Effect.promise(() =>
       verifyAppleS2sJwt(headers, body, inputs.value.endpoints, inputs.value.secrets, nowMs),
     )
     if (verified === null) throw { kind: "Unsigned" as const }
+    const person = try signIns.value.personOf("apple", verified.sub)
+    if (person === undefined) return []
     return [{
-      cell: { kind: "org", org: verified.org } as CellRef,
+      cell: { kind: "org", org: spaceOf(person) } as CellRef,
       type: "apple.s2s",
-      body: { action: verified.action, person: ownerOfSpace(verified.org) },
+      body: { action: verified.action, person },
+      id: `apple-s2s/${verified.jti}`,
     }]
   },
 }
@@ -639,15 +637,13 @@ export const identity = defineArea({
   accepts: identityAccepts,
   listens: identityListens,
   webhooks: [appleS2sWebhook],
-  secrets: ["CF_ACCOUNT_ID", "CF_EMAIL_TOKEN", "CF_API_TOKEN", "EMAIL_FROM", "TURNSTILE_SECRET"],
-  providers: (secrets, endpoints) => identityProvidersLayer(secrets, endpoints),
+  secrets: [],
+  providers: () => Layer.empty,
 })
 
 export {
-  IdentityProviders,
   Schemas,
   belongs,
-  identityProvidersLayer,
   initial,
   inviteLifeDays,
   linkLifeMinutes,

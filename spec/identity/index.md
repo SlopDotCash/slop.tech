@@ -1100,8 +1100,23 @@ pure val eval_witness_sometimesSuspended = ("suspend", Staff)
 ### Staff open an organization only in a read-only support view, and every opening is recorded
 
 The summary shows the organization's plan, builders, machines awake, the
-month's bill, its projects with their spend, and its last 5 Activity
-entries. No thread, PRD, secret, Billing or Team page opens from it. Opening
+month's bill and its projects with their spend. The plan is the workspace
+entitlement in [Billing](../billing/). Builder requires an eligible paid
+term whose end is still in the future. Trial requires an eligible trial
+with credit and days remaining and no prior paid term. Otherwise the
+organization has no plan. Suspension is shown separately. This label
+does not certify any member's seat, approval or access to start work.
+The month's total is the sum of plan charges and usage paid from the
+prepaid wallet. Show both amounts when known. Trial credit, included
+usage and deposits are not payments toward that total.
+
+List up to 200 current projects in order of most recent update and tell
+staff when more projects exist. Working threads do not count as awake
+machines. Organization spend cannot establish spend by project.
+Show the last five Activity entries before this visit as times and
+general descriptions. Do not include personal identities, deployment
+details or free text from the record. No thread, PRD, secret, Billing
+or Team page opens from the summary. Opening
 it changes nothing in the organization but adding one entry to
 Team › Activity, under Staff: "Slop support opened <organization>
 read-only". Only staff open it, and not once the

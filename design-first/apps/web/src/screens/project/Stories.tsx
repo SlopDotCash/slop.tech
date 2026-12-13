@@ -292,7 +292,7 @@ function Editor({ place, shown, draft, cost, asking, send }: EditorProps) {
                 <Label htmlFor={`step-${p.id}`} className="sr-only">{`Step ${n + 1}`}</Label>
                 <Input
                   id={`step-${p.id}`}
-                  autoFocus={p.text === "" && p.id === -draft.fresh && draft.fresh > 1}
+                  autoFocus={p.text === "" && p.id === -draft.fresh && draft.fresh > (draft.story === 0 ? 1 : 0)}
                   defaultValue={p.text}
                   placeholder="What happens next?"
                   onChange={(event) => void send({ type: "editStep", stepId: p.id, text: event.target.value.trim() })}

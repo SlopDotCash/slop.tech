@@ -3,7 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { billing, decodeAccount } from "@vc/billing"
 import { Clock, ProviderInputs, ids, ownerOfSpace } from "@vc/kit"
 import type { CellRef, ContainerId, InstanceKey, OrgId, ProjectId } from "@vc/kit"
-import { defaultPolicy, fullTwinLayer, inCells, toWebHeaders } from "@vc/harness"
+import { defaultPolicy, fullTwinLayer, inCells, sendHttp, toWebHeaders } from "@vc/harness"
 import {
   BoatProvider,
   box,
@@ -79,11 +79,11 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
 
       const cmdOk = try (BoatProvider.use((boat) => boat.execCommand({
         sandboxId: created.id,
-        command: "echo hello-vibecloud",
+        command: "echo hello-slop",
       })) |> Effect.provide(%, boatLayer))
       try Effect.try(() => {
         assert.strictEqual(cmdOk.success, true)
-        assert.isTrue(cmdOk.stdout.includes("hello-vibecloud"))
+        assert.isTrue(cmdOk.stdout.includes("hello-slop"))
       })
 
       const cmdBlocked = try (BoatProvider.use((boat) => boat.execCommand({
@@ -134,11 +134,12 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
   } |> Effect.provide(%, fullTwinLayer(["boat", "clock"])),
 )
 
-it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool, a task container per started task that takes the spare and is deleted when let go, no container while the project is stopped, build gating, and 24h orphan sweep (${cleanUp}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
+it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool, a task container per started task, made like the spare from the helper image, that takes the spare and is deleted when let go, a task that starts once Boat holds no image by that name losing its container instead of getting one without the helper, another organization's project of the same id never touching them, no container while the project is stopped, build gating, and 24h orphan sweep (${cleanUp}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
   effect {
+    const taskImage = `slop-box-pool-${ids.make("IdemKey").toLowerCase().replace(/[^a-z0-9]/g, "")}`.slice(0, 40)
     const namespace = `cont-wires-${ids.make("IdemKey")}`
-    const secrets = { BOAT_API_KEY: "boat_test_key", TWIN_NAMESPACE: namespace }
-    const policy: typeof defaultPolicy = { ...defaultPolicy, permits: { buckets: { ...defaultPolicy.permits.buckets, boatStart: [{ limit: 4, windowMs: 60_000 }] } } }
+    const secrets = { BOAT_API_KEY: "boat_test_key", BOAT_TASK_IMAGE: taskImage, TWIN_NAMESPACE: namespace }
+    const policy: typeof defaultPolicy = { ...defaultPolicy, permits: { buckets: { ...defaultPolicy.permits.buckets, boatStart: [{ limit: 8, windowMs: 60_000 }] } } }
     const cells = try inCells([containers, billing], { schedule: "eager", namespace, secrets, policy })
     try ensuring(effect {
       const org: OrgId = ids.make("OrgId")
@@ -203,10 +204,14 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         try cells.settle()
       }
       const boatLayer = try Effect.try(() => makeBoatProviderLayer(secrets, cells.endpoints))
-      const sandboxesOf = (role: string) =>
-        BoatProvider.use((boat) => boat.listSandboxes({ role, project }))
+      const sandboxesOf = (role: string, of: OrgId = org) =>
+        BoatProvider.use((boat) => boat.listSandboxes({ role, org: of, project }))
           |> Effect.provide(%, boatLayer)
           |> Effect.map(%, (all) => all.map((s) => ({ id: s.id, labels: s.labels })))
+      const inImage = (id: string) => BoatProvider.use((boat) => boat.execCommand({ sandboxId: id, command: "cat image.txt", timeoutSeconds: 10 }))
+        |> Effect.provide(%, boatLayer)
+        |> Effect.map(%, (ran) => ran.stdout)
+      try Effect.tryPromise(() => sendHttp("POST", `${cells.endpoints.boat}/__twin/images`, { namespace, body: { name: taskImage, files: { "image.txt": "the helper image\n" } } }))
       const firstTask = ids.make("ContainerId")
       const secondTask = ids.make("ContainerId")
       try fromSwarm("swarmStartPool", { container: firstTask, goal: "g1", task: 0 })
@@ -245,6 +250,36 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       const sandbox = tasks.find((task) => task.labels?.container === firstTask)?.id ?? assert.fail("Missing task sandbox")
       const measured = try (BoatProvider.use((boat) => boat.getUsage(sandbox, new Date(started).toISOString(), new Date(started + 51_000).toISOString())) |> Effect.provide(%, boatLayer))
       try Effect.try(() => assert.deepStrictEqual([measured.seconds, measured.buyerMicro], [51, 510]))
+      const fromImage = try Effect.forEach(tasks, (task) => inImage(task.id))
+      try Effect.try(() => assert.deepStrictEqual(fromImage, ["the helper image\n", "the helper image\n"]))
+      const otherOrg: OrgId = ids.make("OrgId")
+      const otherRef: CellRef = { kind: "project", org: otherOrg, project }
+      const otherRt = try cells.at(otherRef)
+      const toOther = (wire: string, msg: unknown) => effect {
+        const ack = try otherRt.command({
+          kind: "signal",
+          signal: {
+            id: `other:${wire}:${ids.make("IdemKey")}`,
+            from: otherRef,
+            to: otherRef,
+            key: project as unknown as InstanceKey,
+            body: { kind: "wire", wire, msg },
+            cause: { cell: otherRef, area: wire === "projectsStopPool" ? "projects" : "swarm", key: "g1" as InstanceKey, seq: 1 },
+          },
+        })
+        try Effect.try(() => assert.strictEqual(ack.kind, "ack"))
+        try cells.settle()
+      }
+      const otherTask = ids.make("ContainerId")
+      try toOther("swarmStartPool", { container: otherTask, goal: "g1", task: 0 })
+      try toOther("projectsStopPool", { stopped: true })
+      const ownAfterOther = try sandboxesOf("task")
+      const otherAfterStop = try sandboxesOf("task", otherOrg)
+      const otherSpares = try sandboxesOf("spare", otherOrg)
+      try Effect.try(() => assert.deepStrictEqual(
+        [ownAfterOther.map((s) => s.labels?.container).sort(), otherAfterStop, otherSpares.length],
+        [[firstTask, secondTask].sort(), [], 0],
+      ))
       try fromSwarm("swarmReleasePool", { container: firstTask })
       const settled = try accountNow
       try fromSwarm("swarmReleasePool", { container: firstTask })
@@ -264,20 +299,44 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         assert.deepStrictEqual(poolAfterRelease.held.map((h) => h.container), [secondTask])
       })
 
+      const stale = poolAfterRelease.spare
+      const staleLabels = (try sandboxesOf("spare")).find((spare) => spare.id === stale)?.labels
+      const replacement = ids.make("ContainerId")
+      try (BoatProvider.use((boat) => boat.relabelSandbox(stale, { ...staleLabels, org, project, role: "spare", image: "previous-image" }, 600)) |> Effect.provide(%, boatLayer))
+      try Effect.tryPromise(() => sendHttp("POST", `${cells.endpoints.boat}/__twin/fail`, { namespace, body: { route: "/sandboxes", named: `task-${replacement}`, status: 503, times: 1 } }))
+      try fromSwarm("swarmStartPool", { container: replacement, goal: "g1", task: 2 })
+      try cells.advance(2000)
+      const replaced = (try sandboxesOf("task")).filter((s) => s.labels?.container === replacement)
+      const remaining = try sandboxesOf("spare")
+      const retired = try (BoatProvider.use((boat) => boat.getSandbox(stale)) |> Effect.provide(%, boatLayer))
+      const restored = try Effect.forEach(replaced, (task) => inImage(task.id))
+      try Effect.try(() => assert.deepStrictEqual([retired, restored, remaining.map((s) => s.labels?.image)], [undefined, ["the helper image\n"], [taskImage]]))
+      try fromSwarm("swarmReleasePool", { container: replacement })
+
       try cells.advance(600 * 1000)
       const poolAfterIdle = try readPool(cells, projectRef, project)
       try Effect.try(() => assert.strictEqual(poolAfterIdle.spares, 0))
+      try Effect.tryPromise(() => sendHttp("DELETE", `${cells.endpoints.boat}/saved-snapshots/${taskImage}`, { namespace, headers: { authorization: "Bearer boat_test_key" } }))
+      const imageless = ids.make("ContainerId")
+      try fromSwarm("swarmStartPool", { container: imageless, goal: "g1", task: 3 })
+      const poolWithoutImage = try readPool(cells, projectRef, project)
+      const withoutImage = try sandboxesOf("task")
+      try Effect.try(() => assert.deepStrictEqual(
+        [poolWithoutImage.held.map((h) => h.container), withoutImage.map((s) => s.labels?.container), poolWithoutImage.spares],
+        [[secondTask], [secondTask], 0],
+      ))
 
+      try Effect.tryPromise(() => sendHttp("POST", `${cells.endpoints.boat}/__twin/images`, { namespace, body: { name: taskImage, files: { "image.txt": "the helper image\n" } } }))
       const group = [ids.make("ContainerId"), ids.make("ContainerId"), ids.make("ContainerId")]
       for (const [index, container] of group.entries()) {
         try queueSwarm("swarmStartPool", { container, goal: "g1", task: index + 2 })
       }
       try cells.settle()
       const together = try sandboxesOf("task")
-      const replacement = try sandboxesOf("spare")
+      const remainingSpares = try sandboxesOf("spare")
       try Effect.try(() => {
         assert.deepStrictEqual(together.map((task) => task.labels?.container).sort(), [secondTask, ...group].sort())
-        assert.strictEqual(replacement.length, 1)
+        assert.strictEqual(remainingSpares.length, 1)
       })
       for (const container of group) try queueSwarm("swarmReleasePool", { container })
       try cells.settle()

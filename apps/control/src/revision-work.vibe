@@ -1,9 +1,9 @@
 // spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import { BoatProvider, makeBoatProviderLayer, type LeasedRevisionWork, type BoatProviderShape } from "@vc/containers"
-import { uploadRevision, type DispatchConfig } from "@vc/hosting"
+import { uploadRevision, type RevisionTarget } from "@vc/hosting"
 import { ids, type ActiveBuilds, type BuildOwner, type SourceRevision } from "@vc/kit"
 import type { ProjectAdmission } from "@vc/chat"
-import { isBucket } from "./attachments.vibe"
+import { isBucket, projectFiles } from "./attachments.vibe"
 import { mintBuildRepoRead, type GitEdgeConfig } from "./git.platform.ts"
 import { bootstrapRevisionSandbox, buildRevisionInSandbox, checkoutRevisionInSandbox, revisionLifetime, revisionSeconds, type RevisionBuildConfig } from "./revision.build.vibe"
 import type { mirrorForChecks, MirrorUpdate } from "./source.vibe"
@@ -11,7 +11,7 @@ import { checkRevisionInSandbox, elapsedSeconds } from "./revision.check.vibe"
 import { encodeManifest, nativeAssets } from "./revision.platform.ts"
 
 export function packageKey(source: SourceRevision, scriptName: string) {
-  return `native/v1/${encodeURIComponent(source.org)}/${encodeURIComponent(source.project)}/${source.sha}/${encodeURIComponent(scriptName)}.bin`
+  return `${projectFiles(source, "native")}${source.sha}/${encodeURIComponent(scriptName)}.bin`
 }
 
 export async function checkedFiles(storage: unknown, source: SourceRevision) {
@@ -26,7 +26,7 @@ const revoked = { retryable: false } as const
 export function makeLeasedRevisionWork(
   config: RevisionBuildConfig,
   git: GitEdgeConfig,
-  dispatch: DispatchConfig,
+  dispatch: RevisionTarget,
   managed?: { readonly builds: ActiveBuilds; readonly admit: ProjectAdmission },
   storage?: unknown,
   mirror?: ReturnType<typeof mirrorForChecks>,

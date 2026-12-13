@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
 import { assert, it } from "@effect/vitest"
 import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, ids } from "@vc/kit"
-import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal } from "@vc/kit"
+import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import {
@@ -312,7 +312,7 @@ it.live(`See what is running and decide what waits on me: accept wires for check
   }
 })
 
-it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and text are accepted, persisted on thread turns, and forwarded to coordinator LLM while unsupported and oversized files are refused without mutating draft or thread (${storyAttach})`, () => effect {
+it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and text are accepted, persisted on thread turns, and forwarded to coordinator LLM while unsupported and oversized files are refused without mutating draft or thread. Only this project's purge erases the conversation and its saved replies (${storyAttach}; ${storyWires}; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever")`, () => effect {
   try same(classifyAttachment("hero.png", "image/png"), "Image")
   try same(classifyAttachment("photo.jpg", "image/jpeg"), "Image")
   try same(classifyAttachment("photo.jpeg", "image/jpeg"), "Image")
@@ -351,9 +351,15 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints } = try Twins
     let upgrade = false
+    let threadStore: SqlDriver | undefined
+    const hasFile = () => threadStore?.rows(`SELECT 1 FROM (
+      SELECT body AS content FROM row UNION ALL SELECT result FROM commands
+      UNION ALL SELECT body FROM outbox UNION ALL SELECT target FROM outbox
+    ) WHERE instr(content, 'mockup.png') > 0 LIMIT 1`).length
     const cells = try inCells([chat], {
       secrets: buildSecrets,
       bindHosts: (ref, db, hosts) => {
+        if (ref.kind === "thread") threadStore = db
         if (upgrade && ref.kind === "thread") {
           const rows = JSON.stringify([{ id: "legacy", name: "unclaimed.txt", mimeType: "text/plain", kind: "Text", bytes: 3, content: "old" }])
           db.run("insert into row (area,kind,id,body) values ('chat','draft_attachments',?,?)", ref.thread, rows)
@@ -551,10 +557,38 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
     try check(combinedPrompts.includes("mockup.png") && combinedPrompts.includes("landing.html") && combinedPrompts.includes("pricing.pdf") && combinedPrompts.includes("requirements.md") && combinedPrompts.includes("notes.txt") && combinedPrompts.includes("badge.svg"), "LLM prompt context includes every attached file")
     try check(combinedPrompts.includes("Yoga Studio") && combinedPrompts.includes("Class passes") && combinedPrompts.includes("Keep navigation minimal."), "LLM prompt context includes inline HTML, Markdown, and text content")
     try check(!combinedPrompts.includes("private.txt") && !combinedPrompts.includes("Also me"), "another builder's draft stays out of generation")
-    try transport.tool("chat_discard", base, ids.make("IdemKey"))
+    const closeId = ids.make("IdemKey")
+    try transport.tool("chat_discard", base, closeId)
     try cells.crash(ref)
     const closed = try done<ThreadSnapshot>(try second.tool("chat_readThread", base, ids.make("IdemKey")), "discard clears all unsent files")
     try same([closed.draftAttachments, closed.state.draftBytes, closed.attachments], [[], 0, persisted.attachments])
+
+    const key = thread as unknown as InstanceKey
+    const purge = (source: ProjectId, seq: number): Signal => {
+      const from = { kind: "project" as const, org, project: source }
+      const wire = "projectsPurgeChat"
+      return {
+        ...wireSignal(from, ref, key, wire, { wire }, seq),
+        cause: { cell: from, area: "projects", key: source as unknown as InstanceKey, seq },
+      }
+    }
+    const runtime = try cells.at(ref)
+    try runtime.command({ kind: "signal", signal: purge(ids.make("ProjectId"), 1) })
+    const kept = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "another project cannot purge this thread")
+    try same(kept.attachments, persisted.attachments)
+    try same(hasFile(), 1)
+    const erase = { kind: "signal" as const, signal: purge(project, 2) }
+    try same((try runtime.command(erase)).kind, "ack")
+    try cells.crash(ref)
+    const restarted = try cells.at(ref)
+    try same((try restarted.command(erase)).kind, "ack")
+    const from = { kind: "project" as const, org, project }
+    try restarted.command({ kind: "signal", signal: wireSignal(from, ref, key, "prdSendChat", { prompt: "Start again" }, 3) })
+    const replay = transport.tool("chat_discard", base, closeId) catch (error) => error
+    const read = second.tool("chat_readThread", base, ids.make("IdemKey")) catch (error) => error
+    const reopened = Stream.runHead(restarted.watch("chat", key, acting)) |> Effect.map(%, () => "read") catch (error) => error.kind
+    try same([replay.kind, read.kind, reopened], ["NotPermitted", "NotPermitted", "Forbidden"])
+    try same(hasFile(), 0)
   }
 })
 

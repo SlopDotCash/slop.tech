@@ -1,11 +1,11 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"
-import { ids } from "@vc/kit";
-import type { Endpoints, OrgId } from "@vc/kit";
+import type { Endpoints } from "@vc/kit";
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 const APPLE_S2S_REPLAY_WINDOW_SEC = 300;
 const APPLE_ISSUER_HOST = "appleid.apple.com";
+const APPLE_ISSUER = `https://${APPLE_ISSUER_HOST}`;
 
 /** @throws {never} */
 export function decodeUtf8(bytes: Uint8Array): string {
@@ -49,7 +49,6 @@ interface JwkEntry {
 }
 
 export interface VerifiedAppleS2s {
-  readonly org: OrgId;
   readonly action: string;
   readonly jti: string;
   readonly sub: string;
@@ -62,24 +61,14 @@ function extractJwksKeys(parsed: unknown): ReadonlyArray<JwkEntry> {
   return rawKeys.filter((item): item is JwkEntry => typeof item === "object" && item !== null && !Array.isArray(item));
 }
 
-async function loadAppleJwks(
-  endpoints: Endpoints,
-  secrets: Readonly<Record<string, string>>,
-): Promise<ReadonlyArray<JwkEntry>> {
-  const inline = secrets.APPLE_S2S_JWKS;
-  if (inline !== undefined && inline.trim() !== "") {
-    try {
-      const parsed: unknown = JSON.parse(inline);
-      return extractJwksKeys(parsed);
-    } catch {
-      return [];
-    }
-  }
-  const oauthBase = endpoints.oauth;
-  if (oauthBase === "" || oauthBase === "unwired") return [];
-  const jwksUrl = `${oauthBase.replace(/\/+$/, "")}/apple/auth/keys`;
+function appleKeysUrl(endpoints: Endpoints): string {
+  const oauthBase = endpoints.oauth.replace(/\/+$/, "");
+  return oauthBase === "" ? `${APPLE_ISSUER}/auth/keys` : `${oauthBase}/apple/auth/keys`;
+}
+
+async function loadAppleJwks(endpoints: Endpoints): Promise<ReadonlyArray<JwkEntry>> {
   try {
-    const res = await globalThis.fetch(jwksUrl, { method: "GET" });
+    const res = await globalThis.fetch(appleKeysUrl(endpoints), { method: "GET" });
     if (!res.ok) return [];
     const parsed: unknown = await res.json();
     return extractJwksKeys(parsed);
@@ -127,18 +116,6 @@ function parseEventsClaim(raw: unknown): Record<string, unknown> | null {
   return null;
 }
 
-function isTrustedAppleIssuer(iss: string, expectedIss: string | undefined, altIss: string): boolean {
-  if (iss === "") return false;
-  if (expectedIss !== undefined && expectedIss !== "") return iss === expectedIss || (altIss !== "" && iss === altIss);
-  if (altIss !== "" && iss === altIss) return true;
-  try {
-    const parsed = new URL(iss);
-    return parsed.protocol === "https:" && parsed.hostname === APPLE_ISSUER_HOST && (parsed.pathname === "/" || parsed.pathname === "");
-  } catch {
-    return false;
-  }
-}
-
 export async function verifyAppleS2sJwt(
   headers: Headers,
   body: Uint8Array,
@@ -182,18 +159,17 @@ export async function verifyAppleS2sJwt(
   if (alg !== "RS256" && alg !== "ES256") return null;
   const kid = typeof jwtHeader.kid === "string" ? jwtHeader.kid : undefined;
 
+  const clientId = secrets.APPLE_CLIENT_ID?.trim() ?? "";
   const iss = typeof claims.iss === "string" ? claims.iss : "";
   const aud = typeof claims.aud === "string" ? claims.aud : "";
   const jti = typeof claims.jti === "string" ? claims.jti : "";
   const iat = typeof claims.iat === "number" ? claims.iat : NaN;
-  const expectedIss = secrets.APPLE_S2S_ISSUER;
-  const altIss = endpoints.oauth !== "" ? `${endpoints.oauth.replace(/\/+$/, "")}/apple` : "";
-  if (!isTrustedAppleIssuer(iss, expectedIss, altIss) || aud === "" || jti === "") return null;
+  if (clientId === "" || iss !== APPLE_ISSUER || aud !== clientId || jti === "") return null;
 
   const nowSec = Math.floor(nowMs / 1000);
   if (!Number.isFinite(iat) || Math.abs(nowSec - iat) > APPLE_S2S_REPLAY_WINDOW_SEC) return null;
 
-  const keys = await loadAppleJwks(endpoints, secrets);
+  const keys = await loadAppleJwks(endpoints);
   if (keys.length === 0) return null;
 
   const expectedKty = alg === "RS256" ? "RSA" : "EC";
@@ -211,18 +187,10 @@ export async function verifyAppleS2sJwt(
   if (!verified) return null;
 
   const events = parseEventsClaim(claims.events);
-  const action =
-    typeof events?.type === "string"
-      ? events.type
-      : typeof claims.type === "string"
-        ? claims.type
-        : "";
+  const action = typeof events?.type === "string" ? events.type : "";
   if (action === "") return null;
 
-  const rawOrg = events?.org ?? claims.org ?? bodyObj.org;
-  const org = ids.parse("OrgId", rawOrg);
-  if (org === undefined) return null;
-
-  const sub = typeof events?.sub === "string" ? events.sub : typeof claims.sub === "string" ? claims.sub : "";
-  return { org, action, jti, sub };
+  const sub = typeof events?.sub === "string" ? events.sub : "";
+  if (sub === "") return null;
+  return { action, jti, sub };
 }

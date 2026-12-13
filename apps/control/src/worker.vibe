@@ -6,9 +6,9 @@
 // spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"
 import { parseProject } from "@vc/projects"
 import { mayReviewApproval, parseAsk, type Ask } from "@vc/approvals"
-import { StripeBilling, WalletCheckoutIntent, stripeBillingLayer, stripePlanMode } from "@vc/billing"
+import { StripeBilling, WalletCheckoutIntent, cashBasisWallet, stripeBillingLayer, stripePlanMode } from "@vc/billing"
 import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, parseCellName, publicGitHubRepo, suspensionActivity } from "@vc/kit"
-import { marginOf, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
+import { Schemas as BillingSchemas, generationIncluded, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
@@ -307,6 +307,7 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
 
 const supportDenied = { status: 403, reply: refused({ kind: "NotPermitted", needs: "Staff" }) }
 const supportUnavailable = { status: 503, reply: refused({ kind: "NotAnInput", issues: "Support is unavailable" }) }
+const supportProjectLimit = 200
 schema SupportOrganization { id: string; name: string; builders: number }
 schema SupportProject { project_id: string; name: string }
 schema SupportActivity { event_id: string; event_kind: string; occurred_at: number }
@@ -335,8 +336,12 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
   const name = tenant?.name ?? org
   const summary = `Slop support opened ${name} read-only`
   const eventId = `${tool}:${org}:${reply.seq}`
-  const wallet = walletOf((try cells.read(cell, "billing", wholeOrg, edgeViewer))?.state)
-  const projects = lists ? try promise(() => lists.query({ kind: "projects", orgId: org, limit: 200, offset: 0 })) : []
+  const billing = try cells.read(cell, "billing", wholeOrg, edgeViewer)
+  const stateOfWallet = walletOf(billing?.state)
+  const wallet = stateOfWallet && cashBasisWallet(stateOfWallet, billing?.rows)
+  const asOf = try (try Clock).now
+  const included = wallet && generationIncluded(wallet) && (wallet.paidThroughMs === 0 || asOf < wallet.paidThroughMs)
+  const projects = lists ? try promise(() => lists.query({ kind: "projects", orgId: org, limit: supportProjectLimit + 1, offset: 0 })) : []
   const recent = lists ? try promise(() => lists.query({ kind: "activity", orgId: org, limit: 6, offset: 0 })) : []
   const history = try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportActivity))(recent))
   const activity = try Effect.forEach(history.filter((entry) => entry.event_id !== eventId).slice(0, 5), (entry) => effect {
@@ -351,10 +356,13 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
   const value = {
     org, name, suspended: state.suspended, builders: tenant?.builders ?? (state.owners + state.admins + state.developers),
     ...(wallet?.made ? {
-      plan: wallet.paidFor > 0 ? "Builder" : wallet.trialDays > 0 ? "Trial" : "No plan",
+      plan: !included ? "No plan" : wallet.paidThroughMs > 0 ? "Builder" : "Trial",
       billCents: orgMargin(wallet).revenue,
+      planChargedCents: wallet.planCharged,
+      cashSpentCents: wallet.cashSpent,
     } : {}),
-    projects: (try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportProject))(projects))).map((project) => ({
+    projectsTruncated: projects.length > supportProjectLimit,
+    projects: (try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportProject))(projects.slice(0, supportProjectLimit)))).map((project) => ({
       id: project.project_id, name: project.name,
     })),
     activity,
@@ -396,6 +404,7 @@ effect function verifyPublicImport(url: string) {
     |> Effect.timeout(%, "10 seconds")) catch () => "unavailable"
 }
 
+const StaffMargin = Schema.Struct({ margin: BillingSchemas.OrgMargin, netMargin: Schema.Int })
 const FeeReceipt = Schema.Struct({ fee: Schema.Literals(["Quoted", "Accepted"]), feeCost: Schema.Int })
 
 const pairingTools = new Set(["handoff_requestCode", "handoff_readHandoff", "handoff_confirmCode", "handoff_releaseComputer", "handoff_forgetComputer", "handoff_handOff"])
@@ -572,9 +581,10 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   }
   if (reply.kind === "done" && who.value.principal.kind === "staff") {
     if (name === "billing_readStaffMargin") {
-      const wallet = walletOf(reply.after)
-      if (!wallet) return supportUnavailable
-      return { status: 200, reply: { kind: "done" as const, value: { margin: orgMargin(wallet), netMargin: marginOf(wallet) }, seq: reply.seq } }
+      const result = Schema.decodeUnknownOption(StaffMargin)(reply.value)
+      if (Option.isNone(result)) return supportUnavailable
+      const { margin, netMargin } = result.value
+      return { status: 200, reply: { kind: "done" as const, value: { margin, netMargin }, seq: reply.seq } }
     }
     if (name === "identity_suspend" || name === "identity_reinstate") {
       return { status: 200, reply: { kind: "done" as const, value: { suspended: name === "identity_suspend" }, seq: reply.seq } }

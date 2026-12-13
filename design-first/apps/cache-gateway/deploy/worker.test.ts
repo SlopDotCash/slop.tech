@@ -10,7 +10,7 @@ import { mintCacheToken, sha256Hex } from "../src/crypto.ts";
 import { cacheGateway } from "./cache-gateway.ts";
 
 const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
-const testAuthSecret = "vibecloud-cache-workerd-test-secret-0123456789";
+const testAuthSecret = "slop-cache-workerd-test-secret-0123456789";
 
 const CacheGatewayStack = Alchemy.Stack(
   "CacheGatewayWorkerdTest",

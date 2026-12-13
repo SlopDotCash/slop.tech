@@ -153,8 +153,8 @@ it.live(`Sign in and stay signed in: email emulator sends magic links and pairin
       const auth = { authorization: `Bearer ${emailTwinToken}` }
       const sendUrl = `${endpoints.email}/client/v4/accounts/acc_1/email/send`
 
-      const noAuth = try promise(() => http("POST", sendUrl, { body: { from: "noreply@vibecloud.test", to: "ada@example.test", subject: "Hi", text: "Hello" } }))
-      const badAuth = try promise(() => http("POST", sendUrl, { headers: { authorization: "Bearer wrong_token" }, body: { from: "noreply@vibecloud.test", to: "ada@example.test", subject: "Hi", text: "Hello" } }))
+      const noAuth = try promise(() => http("POST", sendUrl, { body: { from: "noreply@sloptech.test", to: "ada@example.test", subject: "Hi", text: "Hello" } }))
+      const badAuth = try promise(() => http("POST", sendUrl, { headers: { authorization: "Bearer wrong_token" }, body: { from: "noreply@sloptech.test", to: "ada@example.test", subject: "Hi", text: "Hello" } }))
       try same([noAuth.status, noAuth.json.errors[0].code, badAuth.status, badAuth.json.errors[0].code], [401, 9106, 403, 10000])
 
       try promise(() => http("POST", `${origin}/__control/webhooks`, { headers: nsA, body: { twin: "email", url: inbox.url } }))
@@ -162,25 +162,25 @@ it.live(`Sign in and stay signed in: email emulator sends magic links and pairin
       const magic = try promise(() => http("POST", sendUrl, {
         headers: { ...auth, ...nsA, "idempotency-key": "magic-1" },
         body: {
-          from: "VibeCloud <auth@vibecloud.test>",
+          from: "slop.tech <auth@sloptech.test>",
           to: ["ada@example.test"],
           subject: "Your sign-in link",
-          text: "Open https://vibecloud.test/auth/magic?token=tok_abc123 to sign in. Pairing code: ABCD-7890 or 849201.",
+          text: "Open https://sloptech.test/auth/magic?token=tok_abc123 to sign in. Pairing code: ABCD-7890 or 849201.",
         },
       }))
       const replay = try promise(() => http("POST", sendUrl, {
         headers: { ...auth, ...nsA, "idempotency-key": "magic-1" },
         body: {
-          from: "VibeCloud <auth@vibecloud.test>",
+          from: "slop.tech <auth@sloptech.test>",
           to: ["ada@example.test"],
           subject: "Your sign-in link",
-          text: "Open https://vibecloud.test/auth/magic?token=tok_abc123 to sign in. Pairing code: ABCD-7890 or 849201.",
+          text: "Open https://sloptech.test/auth/magic?token=tok_abc123 to sign in. Pairing code: ABCD-7890 or 849201.",
         },
       }))
       const conflict = try promise(() => http("POST", sendUrl, {
         headers: { ...auth, ...nsA, "idempotency-key": "magic-1" },
         body: {
-          from: "VibeCloud <auth@vibecloud.test>",
+          from: "slop.tech <auth@sloptech.test>",
           to: ["ada@example.test"],
           subject: "Different subject",
           text: "Different body",
@@ -208,7 +208,7 @@ it.live(`Sign in and stay signed in: email emulator sends magic links and pairin
           magic: [200, true, "sent", ["ada@example.test"]],
           replay: [200, true, "true"],
           conflict: 409,
-          extractedLinks: ["https://vibecloud.test/auth/magic?token=tok_abc123"],
+          extractedLinks: ["https://sloptech.test/auth/magic?token=tok_abc123"],
           extractedCodes: ["ABCD-7890", "849201"],
           viaRootCount: 1,
           nsBCount: 0,
@@ -226,11 +226,11 @@ it.live(`Sign in and stay signed in: email emulator sends magic links and pairin
       }))
       const partial = try promise(() => http("POST", sendUrl, {
         headers: { ...auth, ...nsA },
-        body: { from: "noreply@vibecloud.test", to: ["ok@example.test", "bounced@example.test"], subject: "Mixed", text: "Hello" },
+        body: { from: "noreply@sloptech.test", to: ["ok@example.test", "bounced@example.test"], subject: "Mixed", text: "Hello" },
       }))
       const rejected = try promise(() => http("POST", sendUrl, {
         headers: { ...auth, ...nsA },
-        body: { from: "noreply@vibecloud.test", to: ["hardreject@example.test"], subject: "Blocked", text: "Nope" },
+        body: { from: "noreply@sloptech.test", to: ["hardreject@example.test"], subject: "Blocked", text: "Nope" },
       }))
       const bounceDeliveries = inbox.deliveries.filter((d) => d.headers["x-cloudflare-email-event"] === "email.bounced")
       try same(
@@ -249,16 +249,16 @@ it.live(`Sign in and stay signed in: email emulator sends magic links and pairin
       )
 
       try promise(() => http("POST", `${endpoints.email}/__control/rate-limit`, { headers: nsB, body: { maxPerMinute: 2 } }))
-      const r1 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "1", text: "1" } }))
-      const r2 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "2", text: "2" } }))
-      const r3 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "3", text: "3" } }))
+      const r1 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@sloptech.test", to: "u@example.test", subject: "1", text: "1" } }))
+      const r2 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@sloptech.test", to: "u@example.test", subject: "2", text: "2" } }))
+      const r3 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@sloptech.test", to: "u@example.test", subject: "3", text: "3" } }))
       try promise(() => http("POST", `${origin}/__control/clock`, { headers: nsB, body: { advance: 61_000 } }))
-      const r4 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "4", text: "4" } }))
+      const r4 = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@sloptech.test", to: "u@example.test", subject: "4", text: "4" } }))
 
       const clientA = controlClient(origin, "email-ns-a")
       try promise(() => clientA.armFault({ method: "POST", path: "/email/client/v4/**", status: 503, remaining: 1 }))
-      const faultedA = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsA }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "F", text: "F" } }))
-      const unaffectedB = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@vibecloud.test", to: "u@example.test", subject: "5", text: "5" } }))
+      const faultedA = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsA }, body: { from: "a@sloptech.test", to: "u@example.test", subject: "F", text: "F" } }))
+      const unaffectedB = try promise(() => http("POST", sendUrl, { headers: { ...auth, ...nsB }, body: { from: "a@sloptech.test", to: "u@example.test", subject: "5", text: "5" } }))
       try same(
         [r1.status, r2.status, r3.status, Number(r3.headers["retry-after"]) > 0, r4.status, faultedA.status, unaffectedB.status],
         [200, 200, 429, true, 200, 503, 200],
@@ -320,7 +320,7 @@ it.live(`Choose a plan: stripe emulator covers products, prices and their lookup
       const setup = try postForm("/v1/setup_intents", { customer: String(cust.json.id), usage: "off_session" })
       const setupConfirmed = try postForm(`/v1/setup_intents/${String(setup.json.id)}/confirm`, { payment_method: "pm_card_visa" })
       const pmId = String(setupConfirmed.json.payment_method)
-      const portal = try postForm("/v1/billing_portal/sessions", { customer: String(cust.json.id), return_url: "https://vibecloud.test/billing" })
+      const portal = try postForm("/v1/billing_portal/sessions", { customer: String(cust.json.id), return_url: "https://sloptech.test/billing" })
       const portalHtml = try promise(() => http("GET", String(portal.json.url), { headers: nsA }))
       const detached = try postForm(`/v1/payment_methods/${pmId}/detach`, {})
       const detachAgain = try postForm(`/v1/payment_methods/${pmId}/detach`, {})
@@ -340,7 +340,7 @@ it.live(`Choose a plan: stripe emulator covers products, prices and their lookup
       const subSession = try postForm("/v1/checkout/sessions", {
         mode: "subscription",
         customer: String(cust.json.id),
-        success_url: "https://vibecloud.test/billing?session_id={CHECKOUT_SESSION_ID}",
+        success_url: "https://sloptech.test/billing?session_id={CHECKOUT_SESSION_ID}",
         "line_items[0][price]": String(price.json.id),
         "line_items[0][quantity]": "2",
         "discounts[0][promotion_code]": "WELCOME25",
@@ -387,14 +387,14 @@ it.live(`Choose a plan: stripe emulator covers products, prices and their lookup
       const planPrice = try postForm("/v1/prices", planFields)
       const sameKey = try postForm("/v1/prices", planFields)
       const byKey = try getApi("/v1/prices?active=true&lookup_keys[]=slop_p100")
-      const planPortal = try postForm("/v1/billing_portal/sessions", { customer: String(cust.json.id), return_url: "https://vibecloud.test/plan" })
+      const planPortal = try postForm("/v1/billing_portal/sessions", { customer: String(cust.json.id), return_url: "https://sloptech.test/plan" })
       const portalForm = (fields: string) => promise(() => http("POST", String(planPortal.json.url), { raw: fields, headers: { ...nsA, "content-type": "application/x-www-form-urlencoded" } }))
       const switched = try portalForm(`action=switch&price=${String(planPrice.json.id)}`)
       const subSwitched = try getApi(`/v1/subscriptions/${subId}`)
       const cancelledAtEnd = try portalForm("action=cancel")
       const subEnding = try getApi(`/v1/subscriptions/${subId}`)
       const subInvoices = try getApi(`/v1/invoices?subscription=${subId}`)
-      const openSession = try postForm("/v1/checkout/sessions", { mode: "subscription", customer: String(cust.json.id), success_url: "https://vibecloud.test/plan", "line_items[0][price]": String(planPrice.json.id), "line_items[0][quantity]": "1" })
+      const openSession = try postForm("/v1/checkout/sessions", { mode: "subscription", customer: String(cust.json.id), success_url: "https://sloptech.test/plan", "line_items[0][price]": String(planPrice.json.id), "line_items[0][quantity]": "1" })
       const expired = try postForm(`/v1/checkout/sessions/${String(openSession.json.id)}/expire`, {})
       const expiredAgain = try postForm(`/v1/checkout/sessions/${String(openSession.json.id)}/expire`, {})
       const expiredPaid = try promise(() => http("POST", String(openSession.json.url), { raw: `card=${stripeTestCards.visa}`, headers: { ...nsA, "content-type": "application/x-www-form-urlencoded" } }))
@@ -418,7 +418,7 @@ it.live(`Choose a plan: stripe emulator covers products, prices and their lookup
         {
           product: [200, "slop_p100", 400, "slop_p100"],
           lookup: [200, "slop_p100", 400, 1, planPrice.json.id],
-          portal: [303, "https://vibecloud.test/plan", "slop_p100", 303, true, "active"],
+          portal: [303, "https://sloptech.test/plan", "slop_p100", 303, true, "active"],
         },
       )
       const canceled = try delApi(`/v1/subscriptions/${subId}`)
@@ -572,10 +572,10 @@ it.live(`Work as a team: oauth emulator keeps each namespace's Google sign-ins a
         aud: "https://appleid.apple.com",
         sub: appleClient.id,
       })
-      const appleAuth = try promise(() => http("GET", `${endpoints.oauth}/apple/auth/authorize?client_id=app.vibecloud&redirect_uri=${encodeURIComponent(back)}&response_type=code&response_mode=form_post&scope=name%20email&state=ap1`, { headers: nsA }))
+      const appleAuth = try promise(() => http("GET", `${endpoints.oauth}/apple/auth/authorize?client_id=tech.slop&redirect_uri=${encodeURIComponent(back)}&response_type=code&response_mode=form_post&scope=name%20email&state=ap1`, { headers: nsA }))
       const appleCode = appleAuth.text.match(/name="code" value="([^"]*)"/)?.[1] ?? ""
       const appleTok = try promise(() => http("POST", `${endpoints.oauth}/apple/auth/token`, {
-        raw: formBody({ grant_type: "authorization_code", code: appleCode, client_id: "app.vibecloud", client_secret: secret, redirect_uri: back }),
+        raw: formBody({ grant_type: "authorization_code", code: appleCode, client_id: "tech.slop", client_secret: secret, redirect_uri: back }),
         headers: { ...nsA, "content-type": "application/x-www-form-urlencoded" },
       }))
       const appleKeys = try promise(() => http("GET", `${endpoints.oauth}/apple/auth/keys`, { headers: nsA }))
@@ -591,7 +591,7 @@ it.live(`Work as a team: oauth emulator keeps each namespace's Google sign-ins a
         body: { type: "account-delete", sub },
       }))
       const refreshAfterRevoke = try promise(() => http("POST", `${endpoints.oauth}/apple/auth/token`, {
-        raw: formBody({ grant_type: "refresh_token", refresh_token: String(appleTok.json.refresh_token), client_id: "app.vibecloud", client_secret: secret }),
+        raw: formBody({ grant_type: "refresh_token", refresh_token: String(appleTok.json.refresh_token), client_id: "tech.slop", client_secret: secret }),
         headers: { ...nsA, "content-type": "application/x-www-form-urlencoded" },
       }))
 
@@ -619,7 +619,7 @@ it.live(`Work as a team: oauth emulator keeps each namespace's Google sign-ins a
           consentHook: [200, true, true],
           deleteHook: [200, true],
           refreshAfterRevoke: [400, "invalid_grant"],
-          d0: ["https://appleid.apple.com", "app.vibecloud", "consent-revoked", sub],
+          d0: ["https://appleid.apple.com", "tech.slop", "consent-revoked", sub],
           d1: ["https://appleid.apple.com", "account-delete", sub],
           faultArmory: [503, 200],
           defaultNs: "default",

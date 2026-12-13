@@ -22,6 +22,7 @@ Normal uses GPT-6.2 Sol and High uses GPT-6.3 Astra. The live
 `GET https://api.surplusintelligence.ai/api/markets` supplies estimates, never
 settlement. Both tiers require trusted providers and at least 50 percent
 marketplace discount. Request 80 percent when available, otherwise the best whole trusted discount. An unavailable offer fails without lowering the floor.
+Deployment stops when the gateway cannot be reached or either selected model is missing from its catalog.
 
 ```quint
 pure def modelOf(s: Size): str = if (s == Normal) "gpt-6.2-sol" else "gpt-6.3-astra"

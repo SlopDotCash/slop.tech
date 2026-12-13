@@ -616,6 +616,48 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   await vi.waitFor(() => assert.strictEqual(window.location.pathname, "/tidewater/harbor/chat"))
   await signedInHome.close()
 
+  const recovering = Promise.withResolvers<void>()
+  let offline = true
+  const delayed = mountApp("/", {
+    authResponse(path) {
+      if (path !== "/auth/get-session") return undefined
+      return offline ? jsonResponse({}, 503) : recovering.promise.then(() => jsonResponse({ user: mara }))
+    },
+  })
+  await delayed.shows("Try again")
+  const brief = document.querySelector<HTMLTextAreaElement>("#app-brief") ?? assert.fail("no home prompt")
+  assert.strictEqual(brief.value, "")
+  assert.notInclude(delayed.text(), "Restore saved draft")
+  setInputValue(brief, "Fresh brief")
+  setInputValue(brief, "")
+  offline = false
+  clickByText("Try again")
+  brief.focus()
+  setInputValue(brief, "Build a lighthouse")
+  assert.notInclude(delayed.text(), "Restore saved draft")
+  recovering.resolve()
+  await delayed.shows("Restore saved draft")
+  assert.strictEqual(document.activeElement, brief)
+  assert.strictEqual(brief.value, "Build a lighthouse")
+  clickByText("Restore saved draft")
+  assert.strictEqual(brief.value, "Build a tide chart")
+  assert.notInclude(delayed.text(), "Keep current")
+  assert.isEmpty(delayed.server.toolCalls)
+  await delayed.close()
+
+  const confirm = Promise.withResolvers<void>()
+  const choosing = mountApp("/", {
+    authResponse: (path) => path === "/auth/get-session" ? confirm.promise.then(() => jsonResponse({ user: mara })) : undefined,
+  })
+  const latest = document.querySelector<HTMLTextAreaElement>("#app-brief") ?? assert.fail("no home prompt")
+  setInputValue(latest, "A new chart")
+  confirm.resolve()
+  await choosing.shows("Keep current")
+  clickByText("Keep current")
+  assert.strictEqual(latest.value, "A new chart")
+  assert.notInclude(choosing.text(), "Restore saved draft")
+  await choosing.close()
+
   const emptyPage = mountApp("/tidewater", { projects: [], role: "Billing" })
   await emptyPage.shows("Owners, Admins and Developers start them.")
   await emptyPage.close()

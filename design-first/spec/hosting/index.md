@@ -12,7 +12,12 @@ The preview answers at `<name>--preview.slop.tech` and the published app at
 `<name>.slop.tech`. Hosting serves the files from a checked build. The
 static host provisions no customer database or sign-in service. Data
 saved in a browser or an external service stays there when someone
-downloads a project or restores a release.
+downloads a project or restores a release. Every page of the
+preview and of the published app ends in slop.tech's slim bar with its
+address and "Report this page". Public pages can also name the app and
+maker. Private previews keep those names off the bar. A slow or unavailable
+directory cannot prevent the page opening. See
+[Sharing](../review/index.md#story-take-down-what-breaks-the-rules).
 
 ## Story: Open the preview
 
@@ -389,8 +394,9 @@ The owner is told why by email and on the App tab, and cannot put it back. A pub
 app taken down shows the takedown as its one status. A preview taken down
 here answers nobody, its owner included; the staff console sends this for a
 reported preview, and Review's takedown of the App preview part only for a
-reported shared link to it, which still opens for its owner. The reason is
-at most 500 characters. Each takedown and each putting back goes in the
+reported shared link to it, which still opens for its owner. A reason
+longer than 500 characters is refused when it arrives, before this rule,
+which needs only that there is one. Each takedown and each putting back goes in the
 space's record, under Publishing, naming the staff member who did it and,
 for a takedown, why.
 
@@ -487,7 +493,7 @@ pure val acceptBillingResumeHosting: W::Wire = {
 
 pure val acceptDomainsMovedHosting: W::Wire = {
   name: "domainsMovedHosting", side: W::Accept, from: "hosting__domains",
-  after: Set("connect", "seeRecord", "findProblem", "abandon", "disconnect", "letGo", "buy", "priced", "unavailable", "paid", "unpaid", "registered", "failRegistration", "use", "setRenews", "remind", "renew", "renewAgain", "quoted", "notQuoted", "movedOut", "renewed", "failRenewal", "expire"),
+  after: Set("connect", "seeRecord", "findProblem", "abandon", "disconnect", "letGo", "buy", "priced", "unavailable", "paid", "unpaid", "registered", "failRegistration", "use", "setRenews", "buyerLeave", "remind", "renew", "renewAgain", "quoted", "notQuoted", "movedOut", "renewed", "failRenewal", "expire"),
   to: "hosting", does: "hearDomain", as: "Domains", onRefused: W::Drop, machine: reflected
 }
 

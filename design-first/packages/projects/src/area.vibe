@@ -1,14 +1,11 @@
-import { CellStore, Clock, Projector, accept, bindTools, defineArea, emit, everyInstance, host, ids, repoStoreSecrets, spaceOf } from "@vc/kit"
+import { CellStore, Clock, Projector, ProviderInputs, accept, bindTools, defineArea, emit, everyInstance, host, ids, repoStoreOf, repoStoreSecrets, spaceOf } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, MineRow, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
-import {
-  ProjectsProvider,
-  makeProjectsProviderLayer,
-  verifyArtifactsWebhook,
-} from "./providers.ts"
+import { ProjectsProvider, makeProjectsProviderLayer, signedArtifactEvent } from "./providers.ts"
 
 const DAY_MS = 24 * 60 * 60 * 1000
+const provisionRetryMs = gen.provisionRetryMinutes * 60 * 1000
 
 export function projectsMachine(): GenMachine<Project, Event, Actor, Project> {
   return {
@@ -83,21 +80,15 @@ schema CopyDetail {
   who: string
 }
 
-schema RepoPushedPayload {
-  repo: string
-  ref: string
-  after: string
+
+function provisionClock(last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next: Instant; readonly upTo: Instant } {
+  const quiet = now - last >= provisionRetryMs
+  const since = quiet ? now : last
+  return { events: quiet ? [{ type: "retryProvision" }] : [], next: (since + provisionRetryMs) as Instant, upTo: since }
 }
 
-schema PurgeCronPayload {
-  sweep: string
-  now: number
-  bucket: number
-  target: string
-  days?: number
-}
-
-function projectClock(state: Project, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
+function projectClock(state: Project, last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant; readonly upTo?: Instant } {
+  if (state.phase === "Provisioning") return provisionClock(last, now)
   if (state.phase !== "Deleted") return { events: [] }
   const elapsedDays = Math.floor(Math.max(0, now - last) / DAY_MS)
   const events: Array<Event> = []
@@ -140,42 +131,16 @@ const mineJob: Job<Event, Project, CellStore | Projector> = {
   },
 }
 
+const provisionedAfter: ReadonlySet<Event["type"]> = new Set(["create", "provision", "retryProvision"])
+
 const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider | CellStore | Projector>> = [
   mineJob,
   {
-    name: "provision_step_1_repo",
-    when: (accepted, event) => event.type === "create" && accepted.phase === "Provisioning" && accepted.provisioned === 0,
-    perform: (_key, _accepted, _idem, cell) => effect {
+    name: "provision_next_part",
+    when: (accepted, event) => provisionedAfter.has(event.type) && accepted.phase === "Provisioning",
+    perform: (_key, accepted, _idem, cell) => effect {
       if (cell.kind !== "project") return []
-      const provider = try ProjectsProvider
-      try provider.createArtifactsRepo(cell)
-      return [{ type: "provision" as const }]
-    },
-  },
-  {
-    name: "provision_step_2_cache",
-    when: (accepted, event) => event.type === "provision" && accepted.phase === "Provisioning" && accepted.provisioned === 1,
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.ensureCacheNamespace(key as string)
-      return [{ type: "provision" as const }]
-    },
-  },
-  {
-    name: "provision_step_3_preview",
-    when: (accepted, event) => event.type === "provision" && accepted.phase === "Provisioning" && accepted.provisioned === 2,
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.preparePreviewEnvironment(key as string)
-      return [{ type: "provision" as const }]
-    },
-  },
-  {
-    name: "provision_step_4_container",
-    when: (accepted, event) => event.type === "provision" && accepted.phase === "Provisioning" && accepted.provisioned === 3,
-    perform: (key) => effect {
-      const provider = try ProjectsProvider
-      try provider.prepareFirstContainer(key as string)
+      if (accepted.provisioned === 0) try (try ProjectsProvider).createArtifactsRepo(cell)
       return [{ type: "provision" as const }]
     },
   },
@@ -188,8 +153,27 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider | CellStor
       try provider.deleteArtifactsRepo(cell)
       return []
     },
+    keepsTrying: true,
+  },
+  {
+    name: "projects_erase_records",
+    when: (_accepted, event) => event.type === "purge",
+    perform: (_key, _accepted, _idem, cell) => effect {
+      if (cell.kind !== "project") return []
+      const store = try CellStore
+      const kept = [...keptAtPurge()]
+      const notKept = kept.map(() => "?").join(", ")
+      store.transaction(() => {
+        for (const table of ["machine", "row", "log", "clock"]) store.run(`delete from ${table} where area not in (${notKept})`, ...kept)
+      })
+      return []
+    },
   },
 ]
+
+function keptAtPurge(): ReadonlySet<string> {
+  return new Set(["projects", "~kit", ...projectEmits.filter((rule) => rule.wire.after.includes("purge")).map((rule) => rule.wire.to)])
+}
 
 const projectAt = (input: { readonly org: string; readonly project: string }) => ({ cell: projectCellOf(input), key: input.project as InstanceKey })
 
@@ -294,6 +278,105 @@ function sameProjectTarget(from: CellRef, key: InstanceKey): { readonly cell: Ce
   return { cell: from, key }
 }
 
+const projectEmits = [
+  emit(
+    gen.emitProjectsStopContainers.instance,
+    (accepted: Project) => ({ stopped: accepted.phase === "Deleted", halted: accepted.phase === "Deleted" }),
+    (_msg, from) => {
+      if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
+      return {
+        cell: { kind: "container", org: from.org, project: from.project, container: from.project as unknown as ContainerId },
+        key: from.project as unknown as InstanceKey,
+      }
+    },
+  ),
+  emit(
+    gen.emitProjectsStopPool.instance,
+    (accepted: Project) => ({ stopped: accepted.phase === "Deleted" }),
+    (_msg, from) => sameProjectTarget(from, (from.kind === "project" ? from.project : "") as InstanceKey),
+  ),
+  emit(
+    gen.emitProjectsStopChecks.instance,
+    (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ project: key as string }),
+    (_msg, from) => hereAt(from, everyInstance),
+  ),
+  emit(gen.emitProjectsWithdrawHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
+  emit(gen.emitProjectsStopBuilds.instance, () => ({}), (_msg, from) => hereAt(from, "builds" as InstanceKey)),
+  emit(gen.emitProjectsForgetHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
+  emit(gen.emitProjectsBringBackHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
+  emit(
+    gen.emitProjectsCopyProjects.instance,
+    (_accepted: Project, before: unknown, detail: unknown) => copyOf(before, detail)?.copy,
+    (msg) => ({ cell: copyCell(msg), key: msg.project as InstanceKey }),
+  ),
+  emit(
+    gen.emitProjectsDuplicateDesign.instance,
+    (_accepted: Project, before: unknown, detail: unknown) => {
+      const made = copyOf(before, detail)
+      return made === undefined ? undefined : { who: made.who, note: "duplicated", org: made.copy.org, project: made.copy.project }
+    },
+    (msg: { readonly org: string; readonly project: string }) => ({ cell: copyCell(msg), key: "design" as InstanceKey }),
+    true,
+  ),
+  emit(
+    gen.emitProjectsPromptChat.instance,
+    (accepted: Project, _before: unknown, detail: unknown) => {
+      const asked = promptOf(detail)
+      if (!accepted.fromPrompt || Option.isNone(asked) || asked.value.prompt === "" || asked.value.who === "") return undefined
+      return { who: asked.value.who, text: asked.value.prompt }
+    },
+    (_msg, from) => hereAt(from, "chat" as InstanceKey),
+  ),
+  emit(gen.emitProjectsPurgeModels.instance, () => ({}), (_msg, from) => hereAt(from, everyInstance)),
+  emit(
+    gen.emitProjectsReleaseDomains.instance,
+    (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => ({ app: from.kind === "project" ? `${from.org}/${key}` : key as string }),
+    () => ({ cell: { kind: "platform" } as CellRef, key: everyInstance }),
+  ),
+  emit(
+    gen.emitProjectsReleaseNames.instance,
+    (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => ({ project: from.kind === "project" ? `${from.org}/${key}` : key as string }),
+    (_msg) => ({ cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }),
+  ),
+]
+
+// spec/projects/index.md, "Story: Use GitHub as the source of truth"
+const artifactEvent = Schema.decodeUnknownOption(Schema.Struct({
+  type: Schema.String,
+  account_id: Schema.String,
+  namespace: Schema.String,
+  repository: Schema.Struct({ name: Schema.String }),
+  data: Schema.Unknown,
+}))
+
+const pushedRefs = Schema.decodeUnknownOption(Schema.Struct({
+  refs: Schema.Array(Schema.Struct({ ref: Schema.String, after: Schema.String })),
+}))
+
+const artifactWebhook = {
+  vendor: "artifacts",
+  verify: (headers: Headers, body: Uint8Array) => effect {
+    const inputs = try Effect.serviceOption(ProviderInputs)
+    if (Option.isNone(inputs)) throw { kind: "Unsigned" as const }
+    const wiring = repoStoreOf(inputs.value.secrets, inputs.value.endpoints)
+    const secret = inputs.value.secrets.ARTIFACTS_WEBHOOK_SECRET
+    if (wiring.kind !== "wired" || !secret) throw { kind: "Unsigned" as const }
+    const clock = try Effect.serviceOption(Clock)
+    const now = Option.isSome(clock) ? (try clock.value.now) : Date.now()
+    const signed = Effect.tryPromise(() => signedArtifactEvent(headers, body, secret, now)) catch () => undefined
+    const event = Option.getOrUndefined(artifactEvent(signed))
+    if (!event || event.account_id !== wiring.store.accountId || event.namespace !== wiring.store.namespace) throw { kind: "Unsigned" as const }
+    if (event.type !== "repo.pushed") return []
+    const parts = event.repository.name.split("--")
+    const org = ids.parse("OrgId", parts[0])
+    const project = ids.parse("ProjectId", parts[1])
+    if (parts.length !== 2 || !org || !project) throw { kind: "Unsigned" as const }
+    const main = Option.getOrUndefined(pushedRefs(event.data))?.refs.find((change) => change.ref === "refs/heads/main")
+    if (!main || !/^[a-f0-9]{40}$/.test(main.after) || /^0+$/.test(main.after)) return []
+    return [{ cell: { kind: "project" as const, org, project }, type: "repo.pushed", body: { ref: main.ref, after: main.after } }]
+  },
+}
+
 export const projects = defineArea({
   name: "projects",
   hosts: [
@@ -306,67 +389,7 @@ export const projects = defineArea({
     }),
   ],
   tools: projectTools,
-  emits: [
-    emit(
-      gen.emitProjectsStopContainers.instance,
-      (accepted: Project) => ({ stopped: accepted.phase === "Deleted", halted: accepted.phase === "Deleted" }),
-      (_msg, from) => {
-        if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
-        return {
-          cell: { kind: "container", org: from.org, project: from.project, container: from.project as unknown as ContainerId },
-          key: from.project as unknown as InstanceKey,
-        }
-      },
-    ),
-    emit(
-      gen.emitProjectsStopPool.instance,
-      (accepted: Project) => ({ stopped: accepted.phase === "Deleted" }),
-      (_msg, from) => sameProjectTarget(from, (from.kind === "project" ? from.project : "") as InstanceKey),
-    ),
-    emit(
-      gen.emitProjectsStopChecks.instance,
-      (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ project: key as string }),
-      (_msg, from) => hereAt(from, everyInstance),
-    ),
-    emit(gen.emitProjectsWithdrawHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
-    emit(gen.emitProjectsStopBuilds.instance, () => ({}), (_msg, from) => hereAt(from, "builds" as InstanceKey)),
-    emit(gen.emitProjectsForgetHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
-    emit(gen.emitProjectsBringBackHosting.instance, () => ({}), (_msg, from) => hereAt(from, "" as InstanceKey)),
-    emit(
-      gen.emitProjectsCopyProjects.instance,
-      (_accepted: Project, before: unknown, detail: unknown) => copyOf(before, detail)?.copy,
-      (msg) => ({ cell: copyCell(msg), key: msg.project as InstanceKey }),
-    ),
-    emit(
-      gen.emitProjectsDuplicateDesign.instance,
-      (_accepted: Project, before: unknown, detail: unknown) => {
-        const made = copyOf(before, detail)
-        return made === undefined ? undefined : { who: made.who, note: "duplicated", org: made.copy.org, project: made.copy.project }
-      },
-      (msg: { readonly org: string; readonly project: string }) => ({ cell: copyCell(msg), key: "design" as InstanceKey }),
-      true,
-    ),
-    emit(
-      gen.emitProjectsPromptChat.instance,
-      (accepted: Project, _before: unknown, detail: unknown) => {
-        const asked = promptOf(detail)
-        if (!accepted.fromPrompt || Option.isNone(asked) || asked.value.prompt === "" || asked.value.who === "") return undefined
-        return { who: asked.value.who, text: asked.value.prompt }
-      },
-      (_msg, from) => hereAt(from, "chat" as InstanceKey),
-    ),
-    emit(gen.emitProjectsPurgeModels.instance, () => ({}), (_msg, from) => hereAt(from, everyInstance)),
-    emit(
-      gen.emitProjectsReleaseDomains.instance,
-      (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => ({ app: from.kind === "project" ? `${from.org}/${key}` : key as string }),
-      () => ({ cell: { kind: "platform" } as CellRef, key: everyInstance }),
-    ),
-    emit(
-      gen.emitProjectsReleaseNames.instance,
-      (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey, from: CellRef) => ({ project: from.kind === "project" ? `${from.org}/${key}` : key as string }),
-      (_msg) => ({ cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }),
-    ),
-  ],
+  emits: projectEmits,
   accepts: [
     accept(
       gen.acceptProjectsCopyProjects.instance,
@@ -388,32 +411,8 @@ export const projects = defineArea({
       event: (closed) => [{ event: { type: "removeWithOrganization" } satisfies Event, detail: undefined, key: closed.project as InstanceKey }],
       sender: () => succeed("Owner" as Actor),
     },
-    {
-      type: "projects.repo.pushed",
-      decode: RepoPushedPayload,
-      event: () => [],
-      sender: () => succeed("Sweeper" as Actor),
-    },
-    {
-      type: "cron.projects_purge_30d",
-      decode: PurgeCronPayload,
-      event: (outside) => {
-        const events: Array<{ readonly event: Event; readonly detail: undefined }> = []
-        if (outside.days !== undefined && outside.days > 0) {
-          events.push({ event: { type: "elapse", days: outside.days }, detail: undefined })
-        }
-        events.push({ event: { type: "purge" }, detail: undefined })
-        return events
-      },
-      sender: () => succeed("Sweeper" as Actor),
-    },
   ],
-  webhooks: [
-    {
-      vendor: "artifacts",
-      verify: verifyArtifactsWebhook,
-    },
-  ],
-  secrets: [...repoStoreSecrets, "ARTIFACTS_WEBHOOK_SECRET", "CACHE_BUCKET", "TWIN_NAMESPACE"],
+  webhooks: [artifactWebhook],
+  secrets: [...repoStoreSecrets, "ARTIFACTS_WEBHOOK_SECRET"],
   providers: (secrets, endpoints) => makeProjectsProviderLayer(secrets, endpoints),
 })

@@ -1,7 +1,7 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/web/index.md, "Story: Share a project and open what is shared"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"; spec/web/index.md, "The owner and anyone who can edit download a copy of the design and its stories; someone who can view does not"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "Story: Send from the workspace"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "Story: Undo, redo and restore"
 import { Alert, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Skeleton, useToast } from "@repo/ui"
 import { ids, type ProjectId } from "@vc/kit"
-import { useCallback, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { actionsOn, downloads, manageSource, planLine, sharedAccess, shareOffers, type Side } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { accountOf, membersOf } from "../../account.vibe"
@@ -31,7 +31,7 @@ import { HistoryPane } from "./History.tsx"
 import { Presence } from "./Presence.tsx"
 import { ShareDialog } from "./ShareDialog.tsx"
 import { StoriesPane } from "./Stories.tsx"
-import { versionSaid } from "./words.ts"
+import { namerOf, versionSaid } from "./words.ts"
 
 const paneIcons: Readonly<Record<Pane, IconName>> = { design: "design", stories: "story", app: "app", history: "history", domain: "link" }
 
@@ -55,6 +55,7 @@ interface Opened {
   readonly card: ProjectCard
   readonly owner: string
   readonly toldOfPlans: boolean
+  readonly preview: boolean
 }
 
 function OpenProject({ runtime, viewer, project, pane, sharing }: FrameProps & { readonly project: ProjectId }) {
@@ -62,22 +63,28 @@ function OpenProject({ runtime, viewer, project, pane, sharing }: FrameProps & {
   const shared = useLive(runtime, `shared/${viewer.id}`, () => sharedWithMe(viewer.id))
   const account = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   const own = live.kind === "value" ? live.value.cards[0] : undefined
-  const row = shared.kind === "value" ? shared.value.find((each) => each.card.project === project) : undefined
+  const found = shared.kind === "value" ? shared.value.rows.find((each) => each.card.project === project) : undefined
+  const row = found === undefined || found.held === "Own" ? undefined : { ...found, can: found.held }
   const plan = account.kind === "value" ? account.value.account.plan : account.kind === "failed" ? "Free" : undefined
-  const opened: Opened | undefined = own !== undefined ? { card: own, owner: viewer.name, toldOfPlans: false }
-    : row !== undefined && plan !== undefined ? { card: { ...row.card, access: sharedAccess(row.can, plan) }, owner: row.owner, toldOfPlans: planLine(row.can, plan) }
+  const opened: Opened | undefined = own !== undefined ? { card: own, owner: viewer.name, toldOfPlans: false, preview: true }
+    : row !== undefined && plan !== undefined ? { card: { ...row.card, access: sharedAccess(row.can, plan) }, owner: row.owner, toldOfPlans: planLine(row.can, plan), preview: row.preview }
     : undefined
-  if (live.kind === "value" && own === undefined && shared.kind !== "waiting" && row === undefined) return <Redirect runtime={runtime} to={to.projects} notice="Project not found" />
+  if (live.kind === "value" && own === undefined && shared.kind === "value" && row === undefined) return <Redirect runtime={runtime} to={to.projects} notice="Project not found" />
   if (own?.phase === "Deleted") return <Redirect runtime={runtime} to={to.deleted} notice={`${own.name} is in Deleted`} />
   if (opened !== undefined) return <Workspace runtime={runtime} viewer={viewer} opened={opened} pane={pane} sharing={sharing} />
   return (
     <Shell runtime={runtime} viewer={viewer} title={live.kind === "waiting" ? <Skeleton className="h-5 w-32" /> : null} full>
-      <h1 className="sr-only">{live.kind === "failed" ? "Project" : "Loading project"}</h1>
-      {live.kind === "failed" ? (
+      {live.kind === "failed" || (own === undefined && shared.kind === "failed") ? (
         <div className="mx-auto w-full max-w-5xl p-4">
-          <LoadFailed why={live.error} retry={live.retry} />
+          <h1 className="sr-only">Project</h1>
+          {live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} /> : shared.kind === "failed" ? <LoadFailed why={shared.error} retry={shared.retry} /> : null}
         </div>
-      ) : <Skeleton className="m-4 flex-1 rounded-xl" />}
+      ) : (
+        <div role="status" className="m-4 flex flex-1 flex-col">
+          <h1 className="sr-only">Opening the project</h1>
+          <Skeleton className="flex-1 rounded-xl" />
+        </div>
+      )}
     </Shell>
   )
 }
@@ -85,13 +92,12 @@ function OpenProject({ runtime, viewer, project, pane, sharing }: FrameProps & {
 type Open = "none" | "rename" | "delete" | "export"
 
 function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, "project"> & { readonly opened: Opened }) {
-  const { card, owner, toldOfPlans } = opened
+  const { card, owner, toldOfPlans, preview } = opened
   const { toast } = useToast()
   const { state, send } = useMachine(runtime)
   const duplicate = useDuplicate(runtime)
   const [open, setOpen] = useState<Open>("none")
   const { org, project } = card
-  const place: Place = { runtime, toast, org, project }
   const design = useLive(runtime, `design/${org}/${project}`, () => designOf(org, project))
   const shown = design.kind === "value" ? design.value : undefined
   const actions = actionsOn(card.access, card.phase)
@@ -104,10 +110,12 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const account = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   const members = useLive(runtime, `members/${org}`, () => membersOf(org))
   const grantees = useLive(runtime, `grantees/${project}`, () => granteesOf(org, project))
-  const people = [
+  const people = useMemo(() => [
     ...(members.kind === "value" ? members.value : []),
     ...(grantees.kind === "value" ? grantees.value.map((g) => ({ key: g.grantee, name: g.name || g.address })) : []),
-  ]
+  ], [members, grantees])
+  const place: Place = useMemo(() => ({ runtime, toast: (input) => toast({ ...input, local: true }), nameOf: namerOf(viewer.id, people), org, project }), [runtime, toast, viewer.id, people, org, project])
+  const { nameOf } = place
   const unloaded = chat.kind === "failed" ? <LoadFailed why={chat.error} retry={chat.retry} subject="The conversation" />
     : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your credit balance" />
     : null
@@ -127,11 +135,11 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       const target = event.target
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select") !== null)) return
       event.preventDefault()
-      void undoOrRedo({ runtime, toast, org, project }, event.shiftKey ? "redo" : "undo", expected)
+      void undoOrRedo(place, event.shiftKey ? "redo" : "undo", expected)
     }
     window.addEventListener("keydown", pressed)
     return () => window.removeEventListener("keydown", pressed)
-  }, [canEdit, runtime, toast, org, project, expected])
+  }, [canEdit, place, expected])
 
   const title = (
     <>
@@ -177,8 +185,8 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
     <div className="flex items-center">
       <button
         type="button"
-        aria-label={undoTo === undefined ? "Undo" : `Undo: ${versionSaid(undoTo, viewer.id)}`}
-        title={undoTo === undefined ? "Nothing to undo" : `Undo: ${versionSaid(undoTo, viewer.id)}`}
+        aria-label={undoTo === undefined ? "Undo" : `Undo: ${versionSaid(undoTo, nameOf)}`}
+        title={undoTo === undefined ? "Nothing to undo" : `Undo: ${versionSaid(undoTo, nameOf)}`}
         disabled={undoTo === undefined || waiting}
         onClick={() => void undoOrRedo(place, "undo", expected)}
         className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
@@ -187,8 +195,8 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       </button>
       <button
         type="button"
-        aria-label={redoTo === undefined ? "Redo" : `Redo: ${versionSaid(redoTo, viewer.id)}`}
-        title={redoTo === undefined ? "Nothing to redo" : `Redo: ${versionSaid(redoTo, viewer.id)}`}
+        aria-label={redoTo === undefined ? "Redo" : `Redo: ${versionSaid(redoTo, nameOf)}`}
+        title={redoTo === undefined ? "Nothing to redo" : `Redo: ${versionSaid(redoTo, nameOf)}`}
         disabled={redoTo === undefined || waiting}
         onClick={() => void undoOrRedo(place, "redo", expected)}
         className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
@@ -201,14 +209,14 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const history = (
     <div className="flex items-center gap-2">
       <Presence runtime={runtime} org={org} project={project} as={viewer.id} />
-      {shares ? <Button asChild size="sm" variant="outline"><Link to={to.share(project, pane)}><Icon name="share" />Share</Link></Button> : null}
+      {shares ? <Button asChild size="sm" variant="outline"><Link to={to.share(project, pane)}><Icon name="share" /><span className="sr-only sm:not-sr-only">Share</span></Link></Button> : null}
       {undo}
       {canEdit && pane !== "app" && pane !== "domain" && view !== undefined ? <PrimaryAction place={place} view={view} account={account.kind === "value" ? account.value.account : undefined} shown={shown} onOpen={setAppDialog} /> : null}
     </div>
   )
 
   const canvas = pane === "history" ? (
-    <HistoryPane place={place} viewer={viewer.id} canEdit={canEdit} />
+    <HistoryPane place={place} canEdit={canEdit} />
   ) : pane === "domain" ? (
     <DomainPane
       place={place}
@@ -229,6 +237,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       canEdit={canEdit}
       owner={card.access === "Owner"}
       onExport={() => setOpen("export")}
+      opensPreview={preview}
       gate={state?.gate ?? "Unread"}
       onOpen={setAppDialog}
     />
@@ -239,7 +248,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   ) : pane === "stories" ? (
     <StoriesPane place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} canEdit={canEdit} builds={view?.build.builds} />
   ) : (
-    <DesignCanvas place={{ runtime, org, project }} shown={shown} talk={talk} canEdit={canEdit} />
+    <DesignCanvas place={{ runtime, org, project, nameOf }} shown={shown} talk={talk} canEdit={canEdit} />
   )
 
   return (
@@ -266,7 +275,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
           {toldOfPlans ? (
             <Alert variant="info" className="m-2">
               <span>You can view and comment. With a paid plan you can edit this project and use its chat. </span>
-              <Link to={to.place("pricing")}>See plans</Link>
+              <Link to={to.plansFrom(place.project)}>See plans</Link>
             </Alert>
           ) : null}
           {canEdit && view !== undefined ? <BuildNotice place={place} view={view} onApp={pane === "app"} onOpen={setAppDialog} /> : null}
@@ -275,8 +284,8 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       </div>
       {open === "rename" ? <RenameProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
       {open === "delete" ? <DeleteProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
-      {sharing && shares ? <ShareDialog runtime={runtime} viewer={viewer} card={card} owner={owner} onClose={() => navigate(to.tab(project, pane), { replace: true })} /> : null}
-      {view === undefined ? null : <AppDialogs place={place} view={view} shown={shown} account={account.kind === "value" ? account.value.account : undefined} viewer={viewer.id} name={card.name} open={appDialog} onClose={() => setAppDialog("none")} />}
+      {sharing && shares ? <ShareDialog runtime={runtime} viewer={viewer} card={card} owner={owner} first={pane === "app" || pane === "domain" ? "AppPreview" : "Design"} onClose={() => navigate(to.tab(project, pane), { replace: true })} /> : null}
+      {view === undefined ? null : <AppDialogs place={place} view={view} shown={shown} account={account.kind === "value" ? account.value.account : undefined} name={card.name} open={appDialog} onClose={() => setAppDialog("none")} />}
       {open === "export" && downloads(card.access) ? <ExportProject place={place} owner={manageSource(card.access, card.phase)} name={card.name} design={shown?.view.version} app={view?.hosting.app} onClose={() => setOpen("none")} /> : null}
     </Shell>
   )

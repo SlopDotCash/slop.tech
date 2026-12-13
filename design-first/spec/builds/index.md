@@ -485,9 +485,10 @@ pure def lawOnlyABuiltAppIsOutOfDate(bs: Builds, whole: str): bool = outOfDate(b
 ### A finish is noticed: the person gets an email and a notice in the project, until they dismiss it
 
 A build that reaches Preview ready or fails is told to the person who
-pressed the button, by email and by a banner in the project and a dot on
-its card. A failed build says "Something went wrong. Try again", never a
-stack trace, and is listed for staff with its trace.
+pressed the button, by an email whose link opens the project's App tab and
+by a banner in the project and a dot on its card. A failed build says
+"Something went wrong. Try again", never a stack trace, and is listed for
+staff with its trace.
 
 ```quint
 pure def canDismiss(bs: Builds, by: Sender): bool = by == Person and bs.notice
@@ -735,6 +736,31 @@ pure def lawNativeActionsAreFree(operation: str): bool =
   nativeReserve(GitHubNative, operation) == (if (operation == "preview") 900000 else 0)
 ```
 
+## Story: Download the app's code
+
+> As a person who built an app, I want to download its code in Advanced
+> mode, so that leaving slop.tech is easy and the app stays mine.
+
+With Advanced mode on, the App tab offers Download app code, which saves one
+zip of the app's code: the files on main as a run of the checks on main
+last built the app's preview from them
+([Checks](../checks/index.md#story-check-every-change)), each under a folder
+named after the app. The source belongs to the last accepted preview. A run
+that is still building, fails, is cancelled or loses its branch cannot
+replace that download.
+
+### Download app code is offered once the app was first built, to anyone who may build it, whatever their plan
+
+Owners and people who can edit download it, on Free as on any plan, and while
+their account is paused, as they download the design and its stories. Before
+the app was first built there is no code to download, and it is not offered.
+
+```quint
+pure def codeOffered(bs: Builds): bool = bs.built >= 0
+
+pure def lawNoCodeBeforeTheFirstBuild(bs: Builds): bool = bs.built < 0 implies not(codeOffered(bs))
+```
+
 ## Story: Wire and tool bindings for builds
 
 > As the control plane, I want the builds' wires and tools declared beside
@@ -754,9 +780,11 @@ build's own goal in the swarm, the goal starts once every step is planned,
 and Stop stops it. The swarm reports each task's work and how the goal
 ended, checks what a run found of the rules, hosting that the preview
 went live, and names the name the project claimed. Billing, which holds
-the person's address with their plan, emails them how the build ended.
-Creating, updating, stopping and dismissing a notice need the right to
-build; reading a build needs the right to open the preview; a task's helper
+the person's address with their plan, emails them how the build ended,
+with a link to the project's App tab.
+Creating, updating, stopping and dismissing a notice, and downloading the
+app's code, need the right to build; reading a build needs the right to open
+the preview; a task's helper
 reads its brief with the run token of the container that holds the task.
 
 ```quint
@@ -868,6 +896,10 @@ pure val toolDismiss: T::Tool = {
 pure val toolReadBuild: T::Tool = {
   name: "readBuild", fullName: "builds_readBuild", does: T::Reads, as: Set(),
   needs: "Preview", surfaces: Set(T::Web), machine: reflected
+}
+pure val toolDownload: T::Tool = {
+  name: "download", fullName: "builds_download", does: T::Reads, as: Set(),
+  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolReadBrief: T::Tool = {
   name: "readBrief", fullName: "builds_readBrief", does: T::Reads, as: Set(),

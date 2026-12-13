@@ -1,7 +1,7 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/review/index.md, "Story: Share the design"
 import type { CellRef, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { Clock, ProviderInputs } from "@vc/kit"
-import { appOfName, previewOf } from "@vc/hosting"
+import { appOfName, servingOf } from "@vc/hosting"
 import { mintPass, parseDispatchHost, passLifeMs, pathBack, refusalResponse, ticketPath } from "@vc/dispatch"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells } from "./cells.vibe"
@@ -38,11 +38,15 @@ function page(request: Request, url: URL, spec: typeof privatePreview | typeof n
 
 const away = (location: string) => HttpServerResponse.redirect(location, { status: 302, headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" } })
 
-effect function projectNamed(name: string) {
+export effect function projectNamed(name: string) {
   const platform: CellRef = { kind: "platform" }
   const names = try (try Cells).read(platform, "hosting__names", "" as InstanceKey, platformActing(platform, "hosting__names", "" as InstanceKey))
   const [org = "", project = ""] = (appOfName(names?.state, name) ?? "").split("/")
   return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
+}
+
+export effect function servingAt(cell: Extract<CellRef, { kind: "project" }>) {
+  return servingOf((try (try Cells).read(cell, "hosting", "" as InstanceKey, platformActing(cell, "hosting", "" as InstanceKey, cell.org)))?.state)
 }
 
 export effect function previewTicket(request: Request, url: URL) {
@@ -54,8 +58,8 @@ export effect function previewTicket(request: Request, url: URL) {
   if (secret === "") return page(request, url, unwired)
   const cell = try projectNamed(host.name)
   if (cell === undefined) return page(request, url, notAnswering)
-  const app = previewOf((try (try Cells).read(cell, "hosting", "" as InstanceKey, platformActing(cell, "hosting", "" as InstanceKey, cell.org)))?.state)
-  if (app === undefined || !app.answers) return page(request, url, notAnswering)
+  const app = try servingAt(cell)
+  if (app === undefined || !app.preview) return page(request, url, notAnswering)
   const visitor = app.anyone ? anyone : try visitorOf(request, cell)
   if (visitor.kind === "signedOut") return away(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
   if (visitor.kind === "uninvited") return page(request, url, privatePreview)
@@ -71,7 +75,7 @@ type Visitor = { readonly kind: "signedOut" } | { readonly kind: "uninvited" } |
 
 const anyone: Visitor = { kind: "admitted", person: "" }
 
-effect function visitorOf(request: Request, cell: CellRef) {
+export effect function visitorOf(request: Request, cell: CellRef) {
   const evidence = try (try Credentials).evidence(request)
   if (evidence?.kind !== "session") return { kind: "signedOut" } satisfies Visitor
   const who = try Effect.option(acting(evidence, cell, "read", "hosting"))

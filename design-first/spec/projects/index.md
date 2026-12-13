@@ -103,12 +103,19 @@ pure def provision(p: Project): Project =
 No provisioning step has a sender or takes an answer: once created, a
 project becomes active on its own, and nothing else can become of it on the
 way. Provisioning, the end of a piece of work and the passing of days are
-the platform's own and have no sender.
+the platform's own and have no sender. A part that could not be set up is
+tried again after a quarter of an hour without news, and again until it is
+there, so an outage of whatever sets it up only delays the project.
 
 ```quint
 pure def leadsToActive(p: Project, later: Project): bool = p.phase == Provisioning implies later.phase == Active
 
 pure val fair_provision = "weak"
+
+pure val provisionRetryMinutes = 15
+
+pure def canRetryProvision(p: Project): bool = canProvision(p)
+pure def retryProvision(p: Project): Project = p
 
 pure def stepProvisioningEndsActive(before: Project, after: Project): bool =
   before.phase == Provisioning implies (after.phase == Provisioning or after.phase == Active)
@@ -322,7 +329,10 @@ its app's name go ([Hosting](../hosting/names.md#a-purged-projects-name-is-relea
 and its app's two addresses stop for good, and disconnects its domain
 ([Domains](../hosting/domains.md#disconnecting-a-domain-stops-the-app-answering-on-it-and-the-domain-is-gone-once-the-platform-has-let-it-go)),
 which the person can then connect to another of their apps. Its build
-helpers' logs are erased within a day. A domain bought for it stays the
+helpers' logs are erased within a day. Its design and every version of it,
+its conversation, its comments, its sharing and reports and its builds are
+erased with it, and deleting its code, its call records and its app's files
+is tried again until each is done. A domain bought for it stays the
 person's.
 
 ```quint
@@ -547,8 +557,11 @@ pure def lawExportNeedsUnchangedGitHub(base: str, internal: str, github: str): b
   sourceSync(base, internal, github) == ExportInternal implies github == base
 ```
 
-Internal Git edge pushes, confirmed direct pushes and Artifacts push deliveries
-request synchronization. A GitHub push must have a valid SHA-256 HMAC over
+A signed Artifacts delivery to /hooks/artifacts requests synchronization when the
+configured account and namespace match the project's repository. Set
+ARTIFACTS_WEBHOOK_SECRET to the signing secret. Helpers can write only to
+their assigned task branch. A session cannot push directly to main through
+the helper endpoint or mint a repository token. A GitHub push must have a valid SHA-256 HMAC over
 its original body and match the immutable installation, repository and branch.
 Its claimed head is never used as authority: live branch tips are read again.
 Replaying or reordering a delivery cannot rewind a branch. Installation
@@ -565,8 +578,7 @@ including after exporting to an empty repository. Adding the workflow
 requires fresh authorization for the same repository and branch. Its filename
 and ID are fixed once selected. Without one, the project uses Slop checks.
 With one, a repository push never starts the
-paid internal checks. The Git edge, confirmed direct pushes, Artifacts and
-GitHub webhooks synchronize first. Only a main revision confirmed at both
+paid internal checks. Artifacts and GitHub webhooks synchronize first. Only a main revision confirmed at both
 tips can request automatic CI. Other branches wait for merge. A stale
 delivery cannot run an old SHA. A durable claim per project, repository,
 workflow ID and SHA prevents duplicate automatic dispatch across retries or

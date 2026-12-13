@@ -13,7 +13,7 @@ module node {
   import { createHash, createHmac, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto"
   import { existsSync } from "node:fs"
   import { createServer, request as httpRequest } from "node:http"
-  import { connect, createServer as createNetServer } from "node:net"
+  import { connect } from "node:net"
   import { createEmulatorControlClient } from "vibestack/emulate"
 
   export { createEmulatorControlClient }
@@ -38,17 +38,6 @@ module node {
         resolve(true)
       })
       socket.once("error", () => resolve(false))
-    })
-  }
-
-  export function freePort(): Promise<number> {
-    return new Promise((resolve) => {
-      const server = createNetServer()
-      server.listen(0, "127.0.0.1", () => {
-        const address = server.address()
-        const port = typeof address === "object" && address !== null ? address.port : 0
-        server.close(() => resolve(port))
-      })
     })
   }
 
@@ -271,7 +260,7 @@ module node {
     return createHmac("sha256", secret).update(text).digest("hex")
   }
 }
-import { alive, answers, appleClientSecret, assetHash, burst, createEmulatorControlClient, exists, freePort, hmac, hostOnly, http, jsonOf, multipart, p256Keys, pkce, receiver, timedOutcome, verifiedClaims, vibecloudStandIn, withHost } from node
+import { alive, answers, appleClientSecret, assetHash, burst, createEmulatorControlClient, exists, hmac, hostOnly, http, jsonOf, multipart, p256Keys, pkce, receiver, timedOutcome, verifiedClaims, vibecloudStandIn, withHost } from node
 
 effect function hooks() {
   return try acquireRelease(promise(() => receiver()), (r) => promise(() => r.close()))
@@ -414,11 +403,15 @@ it.live(`Start working in seconds: the boat twin starts, runs, meters, stops and
         { slow: [true, false], slowStream: ["exit", true], bothWithinTheirTimeouts: true, hostEnv: "unset" },
       )
 
-      const port = try promise(() => freePort())
-      const server = try call("POST", `/sandboxes/${id}/commands`, { command: `node -e "require('http').createServer((q, s) => s.end('hi from the sandbox')).listen(${port}, '127.0.0.1')"`, detached: true })
+      const server = try call("POST", `/sandboxes/${id}/commands`, {
+        command: `exec node -e "const app = require('http').createServer((q, s) => s.end('hi from the sandbox')); app.listen(0, '127.0.0.1', () => require('fs').writeFileSync('.server-port', String(app.address().port)))"`,
+        detached: true,
+      })
       const backgrounded = try call("POST", `/sandboxes/${id}/commands`, { command: "sleep 120 > /dev/null 2>&1 & echo $!" })
       const background = Number(String(backgrounded.json.stdout).trim())
-      try waitFor(() => promise(() => answers(port)), (up) => up)
+      const listening = try waitFor(() => call("POST", `/sandboxes/${id}/commands`, { command: "cat .server-port" }), (result) => result.json.success && Number(result.json.stdout) > 0)
+      const port = Number(listening.json.stdout)
+      try same([Number.isInteger(port) && port > 0, alive(server.json.pid), try promise(() => answers(port))], [true, true, true])
       const unhosted = try promise(() => http("GET", `${boat}/__twin/hosted/${id}/${port}/`))
       const hosted = try call("POST", `/sandboxes/${id}/host`, { port })
       const strangerToPrivate = try promise(() => http("GET", hosted.json.url))

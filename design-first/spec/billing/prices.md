@@ -86,3 +86,23 @@ pure def lawACallCostsNothingNegative(kind: UsageKind, buyerMicro: int): bool = 
 pure def lawGenerationMarkupIsExact(buyerMicro: int): bool =
   buyerMicro >= 0 implies debitOf(SurplusChat, buyerMicro) == buyerMicro * 5
 ```
+
+### Cached input is priced once in token estimates
+
+The cached count belongs to the input count. The quote uses a cached rate
+only for that part of the input. Settlement uses the provider receipt.
+
+```quint
+type Rate = { input: int, output: int, cached: int }
+pure def cachedPart(input: int, cached: int): int = if (cached < input) cached else input
+pure def costOfTokens(rate: Rate, input: int, output: int, cached: int): int =
+  (input - cachedPart(input, cached)) * rate.input + output * rate.output + cachedPart(input, cached) * rate.cached
+pure val rateValues = Set({ input: 2, output: 10, cached: 1 }, { input: 1, output: 2, cached: 1 })
+pure val inputValues = Set(0, 1, 1000)
+pure val outputValues = Set(0, 1, 500)
+pure val cachedValues = Set(0, 900, 2000)
+pure def lawCachedTokensCostNoMoreThanInput(rate: Rate, input: int, output: int, cached: int): bool =
+  (output >= 0 and 0 <= cached and cached <= input and 0 <= rate.cached and rate.cached <= rate.input and rate.output >= 0) implies
+    (costOfTokens(rate, input, output, cached) <= costOfTokens(rate, input, output, 0) and
+     costOfTokens(rate, input, output, cached) == (input - cached) * rate.input + output * rate.output + cached * rate.cached)
+```

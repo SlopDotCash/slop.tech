@@ -104,7 +104,7 @@ import {
 } from "../gen/billing__prices.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
 import { paidPlanNotice, stripePlanMode, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, paidWalletNotice, TopUpAmount, WalletAdjustment } from "./providers.vibe"
-import { DomainUsage, RefundAmount, StripeRefundNotice, checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
+import { DomainUsage, RefundAmount, StripeRefundNotice, cashBasisWallet, checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { ApprovePlanInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
 import { adjustmentEvents, builderPlan, invoiceEvents, invoiceRows, planReceipt, planRows } from "./builder-plans.vibe"
 import { BuyDomainInput, QuoteDomainInput } from "./domain-order.ts"
@@ -315,11 +315,7 @@ const billingTools = bindTools(
       run: (acting, i, send, read) => effect {
         const result = try send(keyOf(i.key), { type: "readStaffMargin" as const }, roleOfActing(acting))
         const wallet = result.after as Wallet
-        const frame = try read
-        const basis = (frame.rows ?? []).map((row) => Schema.decodeUnknownOption(Schema.Struct({
-          kind: Schema.Literal("walletRefunds"), cashBonusSpent: Schema.Number,
-        }))(row)).find(Option.isSome)
-        const cash = { ...wallet, cashSpent: wallet.cashSpent - (basis?.value.cashBonusSpent ?? 0) }
+        const cash = cashBasisWallet(wallet, (try read).rows)
         return { wallet, margin: orgMargin(cash), netMargin: marginOf(cash) }
       },
     },

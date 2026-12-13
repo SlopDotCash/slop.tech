@@ -39,8 +39,9 @@ name by their domain company, a second step shown after the record that
 names both addresses. A name
 being bought that is then not bought says why, on the app it was for, until
 that domain is asked for again. A domain goes on an app that exists, and
-comes with the paid plans: the control plane refuses connecting one for a
-person on Free, the panel offers connecting or buying one only
+comes with the paid plans: the control plane refuses connecting, buying or
+using one for a project that does not exist or is deleted, and connecting
+one for a person on Free, the panel offers connecting or buying one only
 to an owner on a paid plan whose app was created, as
 [Web](../web/index.md#only-the-projects-owner-is-offered-a-way-to-connect-or-buy-a-domain-only-on-a-paid-plan-only-once-the-app-exists-and-only-while-the-app-holds-none)
 says, and paying for one needs a paid plan in
@@ -163,7 +164,9 @@ pure def minutesToNextCheck(d: Domain): int =
 
 A domain still setting up needs attention as soon as its record is seen
 pointing somewhere else, or once an hour of checks has passed without the
-record being seen. A domain the provider refuses to serve needs attention at
+record being seen, including when the record could not be looked up at all.
+A record the domain company serves through its own proxy, as Cloudflare does
+unless it is set to DNS only, is not seen. A domain the provider refuses to serve needs attention at
 once. A domain bought here asks nothing of the person: the Platform sets its
 records again.
 
@@ -183,10 +186,10 @@ pure def findProblem(d: Domain, problem: Problem, now: int, by: Sender): Domain 
 
 pure def whatToDo(d: Domain): str =
   if (d.problem == NoProblem) ""
-  else if (d.problem == DomainRefused) "This domain can't be used here. Check it is spelled right, or use another domain."
   else if (d.purchase != NotBought) "We are setting this domain up again. There is nothing for you to do."
-  else if (d.problem == RecordMissing) "Add the record shown here at your domain company. If it is not seen within a day, the domain is let go."
-  else "The record at your domain company does not match. Change it to the one shown here. If it is not seen within a day, the domain is let go."
+  else if (d.problem == DomainRefused) "This domain can't be used here. Check the spelling or use another domain."
+  else if (d.problem == RecordMissing) "Add the record shown here at your domain company. At Cloudflare, set its Proxy status to DNS only. After a day, Slop disconnects the domain if DNS confirms the record is missing or incorrect."
+  else "The record at your domain company does not match. Change it to the one shown here. After a day, Slop disconnects the domain if DNS confirms the record is missing or incorrect."
 ```
 
 ### A domain the person owns that has needed attention for a day is let go, so that whoever owns it can connect it
@@ -415,6 +418,23 @@ pure def stepABoughtDomainStaysItsBuyers(before: Domain, via: str, after: Domain
   (owned(before) and via != "expire" and via != "movedOut") implies (owned(after) and after.owner == before.owner)
 ```
 
+### When its buyer deletes their account, a bought domain stops renewing and its transfer code is emailed to them
+
+It stays theirs until it ends, and nothing is charged for it again. The
+Platform unlocks it at the registrar and emails the transfer code to the
+address it is registered to, so they can move it to another company; one
+the registrar will not let move yet is emailed the day it can move and an
+address to write to for its code then.
+
+```quint
+pure def canBuyerLeave(d: Domain, person: str, by: Sender): bool =
+  by == Platform and owned(d) and person != "" and d.owner == person
+pure def buyerLeave(d: Domain, person: str, by: Sender): Domain = { ...d, renews: false }
+
+pure def stepABuyerWhoLeftIsNotChargedAgain(before: Domain, via: str, after: Domain): bool =
+  via == "buyerLeave" implies (not(after.renews) and after.owner == before.owner and after.purchase == before.purchase)
+```
+
 ### A bought domain renews five days before it ends, and tries again three days and one day before when a try does not go through, at the registrar's renewal price then, unless its buyer switched renewal off; a reminder with that price goes 30 days and 7 days before
 
 Before each reminder and each renewal the Platform asks the registrar about
@@ -619,6 +639,11 @@ pure val acceptProjectsReleaseDomains: W::Wire = {
   after: Set("purge"), to: "hosting__domains",
   does: "disconnect", as: "Projects", onRefused: W::Drop, machine: reflected
 }
+pure val acceptIdentityLeftDomains: W::Wire = {
+  name: "identityLeftDomains", side: W::Accept, from: "identity",
+  after: Set("deleteAccount"), to: "hosting__domains",
+  does: "buyerLeave", as: "Platform", onRefused: W::Drop, machine: reflected
+}
 
 pure val toolReadDomain: T::Tool = {
   name: "readDomain", fullName: "hosting_readDomain", does: T::Reads, as: Set(),
@@ -702,7 +727,7 @@ now, as [Hosting](index.md#domains-tells-the-app-each-time-its-domain-moves-and-
 ```quint
 pure val emitDomainsMovedHosting: W::Wire = {
   name: "domainsMovedHosting", side: W::Emit, from: "hosting__domains",
-  after: Set("connect", "seeRecord", "findProblem", "abandon", "disconnect", "letGo", "buy", "priced", "unavailable", "paid", "unpaid", "registered", "failRegistration", "use", "setRenews", "remind", "renew", "renewAgain", "quoted", "notQuoted", "movedOut", "renewed", "failRenewal", "expire"),
+  after: Set("connect", "seeRecord", "findProblem", "abandon", "disconnect", "letGo", "buy", "priced", "unavailable", "paid", "unpaid", "registered", "failRegistration", "use", "setRenews", "buyerLeave", "remind", "renew", "renewAgain", "quoted", "notQuoted", "movedOut", "renewed", "failRenewal", "expire"),
   to: "hosting", does: "hearDomain", as: "Domains", onRefused: W::Drop, machine: reflected
 }
 ```

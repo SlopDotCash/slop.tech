@@ -46,11 +46,12 @@ export type Place = keyof typeof places
 
 export type Route =
   | { readonly kind: "home" }
-  | { readonly kind: "signin"; readonly invite: string | undefined; readonly invitedAs: string | undefined; readonly plan: PaidPlan | undefined }
+  | { readonly kind: "signin"; readonly invite: string | undefined; readonly invitedAs: string | undefined; readonly plan: PaidPlan | undefined; readonly next: string | undefined }
   | { readonly kind: "projects"; readonly shelf: Shelf; readonly team: string | undefined }
   | { readonly kind: "project"; readonly project: string; readonly pane: Pane; readonly sharing: boolean }
   | { readonly kind: "shared"; readonly org: string; readonly project: string; readonly link: string }
-  | { readonly kind: "place"; readonly place: Place; readonly plan: PaidPlan | undefined }
+  | { readonly kind: "report"; readonly page: string }
+  | { readonly kind: "place"; readonly place: Place; readonly plan: PaidPlan | undefined; readonly from: string | undefined }
   | { readonly kind: "staff"; readonly page: StaffPage }
   | { readonly kind: "notFound" }
 
@@ -61,6 +62,7 @@ export const to = {
   signin: "/signin",
   invite: (org: string, invitedAs?: string) => `/signin?invite=${encodeURIComponent(org)}${invitedAs === undefined ? "" : `#for=${encodeURIComponent(invitedAs)}`}`,
   choose: (plan: PaidPlan) => `/signin?plan=${plan}`,
+  sharedAs: (invitedAs: string) => `/signin#for=${encodeURIComponent(invitedAs)}`,
   chosen: (plan: PaidPlan) => `/pricing?plan=${plan}`,
   projects: "/projects",
   team: (org: string) => (org === "" ? "/projects" : `/projects?team=${encodeURIComponent(org)}`),
@@ -69,7 +71,9 @@ export const to = {
   tab: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${panePath(pane)}`,
   share: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${panePath(pane)}?dialog=share`,
   shared: (org: string, project: string, link: string) => `/s/${encodeURIComponent(org)}/${encodeURIComponent(project)}/${encodeURIComponent(link)}`,
+  report: (page: string) => `/report?page=${encodeURIComponent(page)}`,
   place: (place: Place) => `/${place}`,
+  plansFrom: (project: string) => `/pricing?from=${encodeURIComponent(project)}`,
   staff: (tab: StaffTab) => (tab === "find" ? "/staff" : `/staff/${tab}`),
   staffPerson: (person: string, opening = "") => `/staff/person?id=${encodeURIComponent(person)}${openingParam(opening)}`,
   staffProject: (org: string, project: string, opening = "") => `/staff/project?org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}${openingParam(opening)}`,
@@ -102,6 +106,15 @@ const param = (search: string, name: string) => new URLSearchParams(search).get(
 
 const isPaidPlan = (value: string | undefined): value is PaidPlan => plans.some((plan) => plan === value && isPaid(plan))
 
+const printable = (value: string) => [...value].every((char) => char.charCodeAt(0) > 0x1f && char.charCodeAt(0) !== 0x7f)
+
+const isOwnPath = (value: string) => value.startsWith("/") && !value.includes("//") && !value.includes("\\") && printable(value)
+
+const nextIn = (search: string) => {
+  const next = param(search, "next")
+  return next !== undefined && isOwnPath(next) ? next : undefined
+}
+
 const planIn = (search: string) => {
   const plan = param(search, "plan")
   return isPaidPlan(plan) ? plan : undefined
@@ -111,12 +124,13 @@ export function match(pathname: string, search = "", hash = ""): Route {
   const segments = pathname.split("/").filter(Boolean).map(decodeSegment)
   const [first, second, third, ...rest] = segments
   if (segments.length === 0) return { kind: "home" }
-  if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite"), invitedAs: param(hash.slice(1), "for"), plan: planIn(search) }
+  if (first === "signin" && second === undefined) return { kind: "signin", invite: param(search, "invite"), invitedAs: param(hash.slice(1), "for"), plan: planIn(search), next: nextIn(search) }
   if (first === "projects" && (second === undefined || ((second === "deleted" || second === "shared") && third === undefined))) {
     return { kind: "projects", shelf: second === "deleted" ? "DeletedProjects" : second === "shared" ? "SharedWithMe" : "MyProjects", team: second === undefined ? param(search, "team") : undefined }
   }
   if (first === "s" && second !== undefined && third !== undefined && rest.length === 1 && rest[0] !== "") return { kind: "shared", org: second, project: third, link: rest[0] ?? "" }
-  if (isPlace(first) && second === undefined) return { kind: "place", place: first, plan: first === "pricing" ? planIn(search) : undefined }
+  if (first === "report" && second === undefined) return { kind: "report", page: param(search, "page") ?? "" }
+  if (isPlace(first) && second === undefined) return { kind: "place", place: first, plan: first === "pricing" ? planIn(search) : undefined, from: first === "pricing" ? param(search, "from") : undefined }
   if (first === "p" && second !== undefined && isPane(third) && rest.length === 0) return { kind: "project", project: second, pane: third, sharing: param(search, "dialog") === "share" }
   if (first === "p" && second !== undefined && third === "app" && rest.length === 1 && rest[0] === "domain") return { kind: "project", project: second, pane: "domain", sharing: param(search, "dialog") === "share" }
   const staff = first === "staff" && third === undefined ? staffPageOf(second, search) : undefined
@@ -151,6 +165,7 @@ export function titleOf(route: Route): string {
   if (route.kind === "signin") return "Sign in"
   if (route.kind === "projects") return route.shelf === "DeletedProjects" ? "Deleted projects" : route.shelf === "SharedWithMe" ? "Shared with me" : "Projects"
   if (route.kind === "shared") return "Shared design"
+  if (route.kind === "report") return "Report this page"
   if (route.kind === "project") return paneTitle(route.pane)
   if (route.kind === "place") return places[route.place]
   if (route.kind === "staff") return `${staffTitles[route.page.kind]} · Staff`

@@ -5,7 +5,7 @@ import { checkedSource } from "@vc/hosting"
 import { CellStore, ids, SourceRevisionSchema, type CellRef, type Command, type InstanceKey, type OrgId, type ProviderInputsShape } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
 import type { Cells } from "./cells.vibe"
-import { edgeViewer } from "./edge.auth.vibe"
+import { edgeViewer, projectPhase } from "./edge.auth.vibe"
 import { interactiveWork, WalletStatus, wholeOrg } from "./policies.vibe"
 import { checkedFiles } from "./revision-work.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -202,7 +202,7 @@ export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cell
 
 const publicPath = /^\/api\/v1\/downloads\/org_[A-Za-z0-9]+\/prj_[A-Za-z0-9]+\/(macos|windows|linux)\/(latest\.json|[a-f0-9]{64}\/[A-Za-z0-9][A-Za-z0-9._-]*\.(dmg|msi|AppImage))$/
 
-export effect function publicDownload(storage: unknown, authority?: ReturnType<typeof nativeAuthority>) {
+export effect function publicDownload(storage: unknown, read: Cells.Shape["read"], authority?: ReturnType<typeof nativeAuthority>) {
   const request = try HttpServerRequest.HttpServerRequest
   const url = URL.parse(request.originalUrl) ?? Option.getOrUndefined(HttpServerRequest.toURL(request))
   const status = /^\/api\/v1\/native\/receipts\/(gha-[a-f0-9]{64})$/.exec(url?.pathname ?? "")
@@ -224,11 +224,15 @@ export effect function publicDownload(storage: unknown, authority?: ReturnType<t
   if ((request.method !== "GET" && request.method !== "HEAD") || !publicPath.test(url.pathname) || !isBucket(storage)) {
     return HttpServerResponse.empty({ status: 404 })
   }
+  const [, , , , orgPart, projectPart] = url.pathname.split("/")
+  const org = ids.parse("OrgId", orgPart)
+  const project = ids.parse("ProjectId", projectPart)
+  if (!org || !project || (try projectPhase(read, org, project)) !== "Active") return HttpServerResponse.empty({ status: 404 })
   const object = Effect.tryPromise(() => storage.get(url.pathname.slice("/api/v1/".length))) catch () => undefined
   if (!object) return HttpServerResponse.empty({ status: 404 })
   const feed = url.pathname.endsWith("latest.json")
   const headers = {
-    "cache-control": feed ? "no-cache" : "public, max-age=31536000, immutable",
+    "cache-control": "no-cache",
     "content-type": feed ? "application/json" : "application/octet-stream",
     "content-length": String(object.size),
     "x-content-type-options": "nosniff",

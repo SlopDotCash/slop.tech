@@ -313,6 +313,15 @@ and isolates scripts from the Slop session. The wildcard excludes staging,
 both cache services and both dedicated tenant hosts. Staging can publish
 its configured test release only to its own dedicated tenant host.
 
+Before uploading a checked Worker, reserve its exact name in the dispatch
+account and namespace for the active project. A Worker carries independent
+evidence of the organization, project and checked revision that made it.
+Keep the upload record even if confirmation is lost or the revision never
+goes live. Retrying the same build reuses that ownership claim immediately.
+Confirmation requires the same active project policy that allowed the upload.
+A deleted project cannot reserve another upload. Its existing
+Workers remain available for restoration until [permanent removal](../projects/#after-30-days-the-sweeper-purges-a-deleted-project-and-a-purged-project-is-gone-for-ever).
+
 The general branch model also allows a thread's checked version to go to
 production before the thread is merged. In that case the deploy merges it,
 and the request and its approval say so
@@ -1273,6 +1282,12 @@ adding a domain again needs its fee accepted again. Nothing else ends a
 domain's monthly fee. The removal is recorded
 with the domain's name
 ([above](#every-database-restore-and-every-custom-domain-added-or-removed-is-recorded-once)).
+
+Deleting a project suspends serving at its custom address. The binding
+stays available for restoration during the 30 days in Trash. On permanent
+purge, release only the binding issued to that project and claim. Confirm
+the provider identity before removing it. A new project can then link the
+name with its own verification.
 
 ```quint
 pure def canRemoveDomain(a: App, by: Role): bool = mayApprove(by) and a.domain != NoDomain

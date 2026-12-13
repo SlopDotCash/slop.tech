@@ -1,8 +1,8 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/projects/index.md, "Story: Use GitHub as the source of truth"
 import { SourceControl } from "./source.vibe"
 import type { GitHubSource } from "./github.platform.ts"
-import type { AreaModule, CellRef, CellRuntime, ClockShape, ProviderInputsShape } from "@vc/kit"
-import { Clock, ProviderInputs } from "@vc/kit"
+import type { AreaModule, CellRef, CellRuntime, ClockShape, ProviderInputsShape, SignInsShape } from "@vc/kit"
+import { Clock, ProviderInputs, SignIns } from "@vc/kit"
 import { Cells, firstFrame } from "./cells.vibe"
 import { Credentials, Invites, Shares, StaffAudit } from "./edge.auth.vibe"
 import { GitEdge, type GitEdgeConfig } from "./git.vibe"
@@ -22,6 +22,7 @@ export interface Local {
   readonly staffAudit?: StaffAudit.Shape
   readonly invites?: Invites.Shape
   readonly providerInputs?: ProviderInputsShape
+  readonly signIns?: SignInsShape
 }
 
 export function localCells(local: Local): Cells.Shape {
@@ -50,5 +51,6 @@ export effect function serveLocal(areas: ReadonlyArray<AreaModule<string>>, loca
   if (local.staffAudit !== undefined) context = Context.add(context, StaffAudit, local.staffAudit)
   if (local.invites !== undefined) context = Context.add(context, Invites, local.invites)
   if (local.providerInputs !== undefined) context = Context.add(context, ProviderInputs, local.providerInputs)
+  if (local.signIns !== undefined) context = Context.add(context, SignIns, local.signIns)
   return HttpEffect.toWebHandlerWith<Cells | Credentials | Clock, Cells | Credentials | Clock | HttpServerRequest.HttpServerRequest | Scope.Scope>(context)(app)
 }

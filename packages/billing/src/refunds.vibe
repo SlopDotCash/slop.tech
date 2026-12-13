@@ -324,18 +324,30 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
   },
 }
 
+const isCashBasis = Schema.is(Schema.Struct({ kind: Schema.Literal("walletRefunds"), cashBonusSpent: Schema.Int }))
+
+export function cashBasisWallet(wallet: Wallet, rows: ReadonlyArray<unknown> = []) {
+  const spent = rows.find(isCashBasis)?.cashBonusSpent ?? 0
+  return { ...wallet, cashSpent: wallet.cashSpent - spent }
+}
+
+export effect function readWalletBonus(key: InstanceKey) {
+  const db = try CellStore
+  const [discount] = db.rows<{ readonly amount: number }>(
+    "select cast(body as integer) as amount from row where area = 'billing' and kind = 'cashBonusSpent' and id = ?", key,
+  )
+  return { kind: "walletRefunds" as const, cashBonusSpent: discount?.amount ?? 0 }
+}
+
 export effect function walletRefundRows(key: InstanceKey) {
   const db = try CellStore
   const [present] = db.rows("select name from sqlite_master where type = 'table' and name = 'billing_wallet_refund'")
   const [suspended] = db.rows("select key from machine where area = 'identity' and json_extract(state, '$.suspended') = 1 limit 1")
-  const [discount] = db.rows<{ readonly amount: number }>(
-    "select cast(body as integer) as amount from row where area = 'billing' and kind = 'cashBonusSpent' and id = ?", key,
-  )
-  const org = { cashBonusSpent: discount?.amount ?? 0, organizationActive: checkoutAllowed(db), ...(suspended ? { organizationSuspended: true } : {}) }
-  if (present === undefined) return [{ kind: "walletRefunds", refundableCents: 0, ...org }]
+  const org = { ...(try readWalletBonus(key)), organizationActive: checkoutAllowed(db), ...(suspended ? { organizationSuspended: true } : {}) }
+  if (present === undefined) return [{ refundableCents: 0, ...org }]
   const [balance] = db.rows<{ readonly total: number }>(
     "select coalesce(sum(available), 0) as total from billing_checkout_payment where wallet = ? and not exists (select 1 from machine where area = 'billing' and key = ? and json_extract(state, '$.domainHold') > 0)", key, key,
   )
   const [latest] = db.rows<{ readonly amount: number; readonly status: RefundStatus }>("select amount, status from billing_wallet_refund where wallet = ? order by rowid desc limit 1", key)
-  return [{ kind: "walletRefunds", refundableCents: balance?.total ?? 0, latest, ...org }]
+  return [{ refundableCents: balance?.total ?? 0, latest, ...org }]
 }

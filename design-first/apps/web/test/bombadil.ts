@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"
+// spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "On a phone the project shows the chat or the tab's canvas, one at a time"
 import { actions, always, eventually } from "@antithesishq/bombadil"
 import { type ActionTemplate, extract } from "@antithesishq/bombadil/browser"
 
@@ -86,6 +86,10 @@ const advancedState = extract((state) => {
 })
 
 export const noAdvancedDetailWithTheSwitchOff = always(() => advancedState.current.on || !advancedState.current.shown)
+
+const sidewaysState = extract((state) => state.document.documentElement.scrollWidth > state.window.innerWidth + 1)
+
+export const thePageNeverScrollsSideways = always(eventually(() => !sidewaysState.current).within(3, "seconds"))
 
 export const noNavigationRail = always(() => !railState.current)
 export const validRouteAndDocumentTitle = always(() => routeState.current)

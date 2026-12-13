@@ -86,11 +86,18 @@ export function changeOf(change: DesignChange, base: number): { readonly change:
   return { change: { doc, removed: distinctIds(change.removed), fresh, comments: distinctIds(change.comments), base }, pages }
 }
 
+export function lineOf(summary: string): string {
+  const [first = "", ...more] = summary.trim().split(/(?<=[.!?])\s+/).filter((sentence) => sentence !== "")
+  const said = first.replace(/[.!?]+$/, "")
+  const line = said === "" ? "changed the design" : /^[A-Z][a-z]/.test(said) ? `${said.charAt(0).toLowerCase()}${said.slice(1)}` : said
+  return more.length === 0 ? line : `${line} and ${more.length} more ${more.length === 1 ? "change" : "changes"}`
+}
+
 export function turnEvent(message: TurnMessage): { readonly event: Event; readonly detail: DesignDetail } {
   const { change, pages } = changeOf(message.change, message.base)
   return {
     event: { type: "applyTurn", turn: message.turn, change },
-    detail: { pages, who: message.who, note: message.change.summary },
+    detail: { pages, who: message.who, note: lineOf(message.change.summary) },
   }
 }
 

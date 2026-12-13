@@ -102,6 +102,7 @@ function makeServer(options: ServerOptions = {}) {
       ...Array.from({ length: 23 }, (_, index) => ({ id: ids.make("OrgId"), name: `Workspace ${index}`, slug: `workspace-${index}`, builders: 1 })),
     ],
     mismatch: false,
+    inconsistentBill: false,
     changed: false,
     visits: new Set<string>(),
   }
@@ -330,6 +331,7 @@ function makeServer(options: ServerOptions = {}) {
         staff.visits.add(idem)
         return jsonResponse({ kind: "done", seq: staff.visits.size, value: {
           org: staff.mismatch ? ids.make("OrgId") : row.id, name: row.name, builders: row.builders, suspended: false, plan: "Trial",
+          ...(staff.inconsistentBill ? { billCents: 1200, planChargedCents: 0, cashSpentCents: 600 } : {}),
           projects: [{ id: "delta", name: "Project Delta" }], activity: [],
         } })
       }
@@ -968,6 +970,12 @@ it(`Staff console sorts organizations lowest margin first, opens read-only suppo
   await page.shows("Could not confirm the support view")
   assert.notInclude(page.text(), "Project Delta")
   staff.mismatch = false
+  staff.inconsistentBill = true
+  clickByText("Try again")
+  await page.shows("Could not confirm the support view")
+  assert.notInclude(page.text(), "$12.00")
+  assert.notInclude(page.text(), "Project Delta")
+  staff.inconsistentBill = false
   clickByText("Try again")
   await page.shows("Support view · read-only for Trial Heavy")
   await page.shows("Project Delta")

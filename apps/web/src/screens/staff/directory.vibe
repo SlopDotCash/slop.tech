@@ -10,6 +10,7 @@ schema StaffAccess { staff: boolean }
 const isAccess = Schema.is(StaffAccess)
 
 export const pageSize = 25
+export const supportProjectLimit = 200
 const decodePage = Schema.decodeUnknownOption(Schema.Struct({
   kind: Schema.Literal("orgs"),
   items: Schema.Array(Schema.Struct({
@@ -32,14 +33,21 @@ const summary = Schema.Struct({
   suspended: Schema.Boolean,
   plan: Schema.optional(Schema.Literals(["Builder", "Trial", "No plan"])),
   billCents: Schema.optional(count),
-  machinesAwake: Schema.optional(count),
-  projects: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, name: Schema.NonEmptyString, spendCents: Schema.optional(count) })),
+  planChargedCents: Schema.optional(count),
+  cashSpentCents: Schema.optional(count),
+  projectsTruncated: Schema.optional(Schema.Boolean),
+  projects: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, name: Schema.NonEmptyString })).check(Schema.isMaxLength(supportProjectLimit)),
   activity: Schema.Array(Schema.Struct({
     id: Schema.NonEmptyString,
     summary: Schema.NonEmptyString,
     occurredAt: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000_000 })),
   })).check(Schema.isMaxLength(5)),
-})
+}).check(
+  Schema.makeFilter(({ projectsTruncated, projects }) => !projectsTruncated || projects.length === supportProjectLimit),
+  Schema.makeFilter(({ planChargedCents, cashSpentCents, billCents }) =>
+    planChargedCents === undefined && cashSpentCents === undefined ||
+    planChargedCents !== undefined && cashSpentCents !== undefined && planChargedCents + cashSpentCents === billCents),
+)
 const decodeOpening = Schema.decodeUnknownOption(Schema.Struct({ kind: Schema.Literal("done"), seq: count, value: summary }))
 
 export type SupportSummary = typeof summary.Type

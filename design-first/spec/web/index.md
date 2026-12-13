@@ -18,9 +18,12 @@ Why: [PRD, Product map](../product/prd.md#product-map),
 [Stories and links](../product/prd.md#stories-and-links),
 [Revisions and undo](../product/prd.md#revisions-and-undo),
 [Sharing and teams](../product/prd.md#sharing-and-teams),
+[App builds and progress](../product/prd.md#app-builds-and-progress),
+[Preview, publish and domains](../product/prd.md#preview-publish-and-domains),
 [Plans and payments](../product/prd.md#plans-and-payments),
-[Identity](../product/prd.md#identity) and
-[Advanced mode](../product/prd.md#advanced-mode).
+[Identity](../product/prd.md#identity),
+[Advanced mode](../product/prd.md#advanced-mode) and
+[Staff](../product/prd.md#staff).
 
 ## Story: Find and manage my projects
 
@@ -28,8 +31,14 @@ Why: [PRD, Product map](../product/prd.md#product-map),
 > first, with what I may do to each in its menu, so that I find my work at a
 > glance and keep it in order.
 
-Projects is the first page after sign-in. New project asks only what to
-make, and the name comes from it; a card's menu renames, duplicates or deletes
+Sign-in opens Projects by default. A link to a project returns the person
+to the same tab after sign-in, with access checked for the account they
+used. New project asks only what to
+make, and the name comes from it: who or what the project is for, so "A page
+for my book club" or "A booking page for my restaurant so guests can book" is
+named Book Club or Restaurant, or else the prompt's first words, or Untitled
+when it has none; a
+card's menu renames, duplicates or deletes
 its project, and a copy is a new private project of the person who made it;
 Delete asks once; Deleted lists what was deleted, each with Restore; Shared
 with me lists the projects others shared with the person, each with its
@@ -38,7 +47,8 @@ makes the person's first project, with nothing asked again.
 
 ### A card shows its project's name, when it last changed and where it is in its life
 
-A card is one row of the person's list of projects, read from the server.
+A card is one row of the person's list of projects, read from the server,
+under a thumbnail of the project's first screen as it is now.
 Who the person is to the project is one of three words: owner, can edit, can
 view.
 
@@ -123,7 +133,8 @@ pure def lawDaysLeftWithinRetention(deletedAt: int, now: int): bool =
 
 ### New project asks only what to make, so every new project is made from a prompt
 
-The name comes from the prompt and can be renamed later.
+The name comes from the prompt, Untitled when the prompt has no words, and
+can be renamed later.
 
 ```quint
 pure def enoughToStart(prompt: str): bool = prompt != ""
@@ -335,6 +346,9 @@ pure def sometimesAChangeWaits(w: Web): bool = w.waiting and w.picked != 0
 
 The person switches between the two, Chat and the tab's name (Design,
 Stories, App or Version history); lighting a step brings the canvas into view.
+Each fits the phone's width: the top bar's buttons wrap rather than push the
+account menu off the screen, and a long label is cut short rather than
+pushing Send off it.
 
 ```quint
 pure def canSwitchSide(w: Web, side: Side): bool = side != w.side
@@ -706,13 +720,14 @@ as a new step, and a step keeps only its links to parts still in the design.
 ```quint
 pure def keptStory(doc: D::Doc, d: Draft): int = if (D::hasStory(doc, d.story)) d.story else 0
 
-pure def oldStep(doc: D::Doc, d: Draft, p: D::Step): bool = p.id > 0 and D::ownStep(doc, keptStory(doc, d), p.id)
+pure def oldStep(doc: D::Doc, d: Draft, p: D::Step): bool = p.id > 0 and D::ownStep(doc, d.story, p.id)
 
 pure def keptLinks(doc: D::Doc, p: D::Step): List[int] = p.links.select(e => D::hasElement(doc, e))
 
 pure def lawADraftSavesOnlyWhatTheDesignHolds(doc: D::Doc, d: Draft): bool =
-  (keptStory(doc, d) == 0 or D::hasStory(doc, keptStory(doc, d))) and
-  d.steps.every(p => keptLinks(doc, p).every(e => D::hasElement(doc, e)))
+  d.steps.every(p =>
+    (oldStep(doc, d, p) implies doc.stories.some(s => s.id == d.story and s.steps.some(q => q.id == p.id))) and
+    keptLinks(doc, p).every(e => doc.elements.some(x => x.id == e)))
 ```
 
 ### A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to
@@ -750,16 +765,23 @@ pure val leadsValues = Set(List(), List({ from: 1, to: 6 }), List({ from: 6, to:
 > compare the four plans, pay for one on Stripe's page and come back to my
 > new credits, so that I always know what I can still do and what more costs.
 
-The top bar of every signed-in page says "N credits left", to two decimal places, and
-leads to Plan and billing. Pricing shows the four plans by their price, the
-credits each paid invoice grants, the actual-cost markup and Create app and Update app estimates. The composer shows current provider rate estimates for each tier. Plan and billing shows the plan, available credits, usage and pending reservations, the next renewal and a waiting change: a plan that ends
-or moves at the end of the paid month, or a payment that failed, with Keep
-my plan beside a plan that ends or moves. Change plan opens Pricing. Card and
+The top bar of every signed-in page shows the available credits to two
+decimal places and leads to Plan and billing. Payment failure emails and
+reminders about a plan that ended open Plan and billing, even when the
+person has to sign in first. Pricing shows the four plans, their prices,
+the credits each paid invoice grants, the actual-cost markup and estimates
+for creating and updating apps. The composer shows current provider rates
+for each tier. Plan and billing shows the plan, available credits, usage,
+pending reservations, the next renewal and a waiting change. It shows a failed payment or a plan
+that ends or moves at the end of the paid month, with Keep my plan beside
+a plan that ends or moves. Change plan opens Pricing. Card and
 receipts and Keep my plan open Stripe's portal. Cancel plan takes two clicks
 and no visit to Stripe: it asks once in its dialog, says what stays, and its
 confirmation cancels the plan at the end of the paid month. Choosing a paid
 plan with none yet opens the Checkout the platform opened for it; back from
-Stripe, credits appear only after the confirmed payment. A signed-out person who chooses a paid plan
+Stripe, the person returns to the project they came from or to Plan and
+billing. New credits appear only after confirmed payment. Pricing reached
+from a project offers a way back to it by name. A signed-out person choosing a paid plan
 signs in and comes back to Pricing with that plan ready to go on to its
 Checkout. If Stripe's page has not opened after half a minute, the person is
 told it did not open. If the account cannot be read, Pricing and Plan and
@@ -787,8 +809,26 @@ pure val accountValues = Set(
   { ...B::initial, customer: "cus_1" },
   { ...B::initial, closed: true },
   { ...B::initial, plan: Pr::P20, subscription: "sub_1", customer: "cus_1",
-    orders: List({ ...B::noOrder, id: "ord_1", about: "www.shop.example", name: "shop.example", amount: 1200, stage: B::Open, checkout: "https://checkout.stripe.com/c/pay/cs_1" }) }
+    orders: List({ ...B::noOrder, id: "ord_1", about: "www.shop.example", name: "shop.example", amount: 1200, stage: B::Open, checkout: "https://checkout.stripe.com/c/pay/cs_1" }) },
+  { ...B::initial, plan: Pr::P100, next: Pr::P20, subscription: "sub_1", customer: "cus_1", periodEnds: 40, used: 9 },
+  { ...B::initial, plan: Pr::P20, subscription: "sub_1", customer: "cus_1", periodEnds: 40, pastDue: true }
 )
+```
+
+### The next renewal shows the next plan’s included credits only while it renews
+
+A past-due payment or ending plan replaces the renewal estimate with an
+alert. The estimate does not add to the available balance.
+
+```quint
+pure def renewalCreditCents(account: B::Account): int =
+  if (account.periodEnds > 0 and not(account.ending) and not(account.pastDue) and Pr::isPaid(account.next))
+    Pr::includedCreditCents(account.next)
+  else 0
+
+pure def lawTheCallsBackAreWhatTheNextMonthGives(account: B::Account): bool =
+  renewalCreditCents(account) > 0 implies
+    renewalCreditCents(account) == Pr::creditCents(Pr::purchased(Pr::priceOf(account.next)))
 ```
 
 ### A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal
@@ -815,7 +855,7 @@ pure def checkoutFor(account: B::Account, plan: Pr::Plan): str =
   if (account.asked == plan and account.checkout != "") account.checkout else ""
 
 pure def lawCheckoutOnlyWhereBillingStartsOne(account: B::Account, plan: Pr::Plan): bool =
-  choiceOn(account, true, plan) == Checkout implies B::canStartCheckout(account, plan, B::Person)
+  choiceOn(account, true, plan) == Checkout implies B::canStartCheckout(account, plan, "", B::Person)
 
 pure def lawThePortalOnlyForACustomer(account: B::Account, plan: Pr::Plan): bool =
   choiceOn(account, true, plan) == Portal implies B::canOpenPortal(account, B::Person)
@@ -826,7 +866,7 @@ pure def lawACheckoutIsForThePlanChosen(account: B::Account, plan: Pr::Plan): bo
 pure def lawFreeEndsThePlanAsPlanAndBillingDoes(account: B::Account, plan: Pr::Plan): bool =
   choiceOn(account, true, plan) == EndPlan implies billingOffers(account).contains(CancelPlan)
 
-pure val planValues = Set(Pr::Free, Pr::P20, Pr::P200)
+pure val planValues = Set(Pr::Free, Pr::P20, Pr::Builder, Pr::P100, Pr::P200)
 ```
 
 ### Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves
@@ -877,7 +917,10 @@ current change" and can be cancelled; the running one can be stopped. A send
 that fails, is stopped or is cancelled retains actual provider charges and says why in plain
 words, and its words and chips come back to the composer, whose own Send
 tries again. The composer holds the words, the chips, the size picker and
-Send. The size picker offers the sizes the plan sends at, each with its hint
+Send; Enter sends, Shift with Enter starts a new line, and the words box
+keeps the focus after a send. Until the design and the conversation have
+loaded, the chat shows that they are loading, never the first project's
+question. The size picker offers the sizes the plan sends at, each with its hint
 and what one message at it uses; on Free the others say "On paid plans".
 Send labels estimated credits; actual cost settles even when work fails. With too few credits left
 for the size, one calm prompt that says when the credits renew and offers See
@@ -947,6 +990,14 @@ pure val askingValues = Set(AskingMessage, AskingStory, AskingUpdate)
 pure val chipCountValues = Set(0, 2)
 
 pure def sometimesTwoSendsFollowed(w: Web): bool = w.sent.length() >= 2
+
+pure val eval_witness_sometimesTwoSendsFollowed = (
+  ("showDesign", "prj_1", 1),
+  ("typeMessage", "Add a booking screen"), ("startSend", "prj_1", AskingMessage, 0),
+  ("sendTaken", "prj_1", 1, "Add a booking screen"),
+  ("typeMessage", "Add a calendar"), ("startSend", "prj_1", AskingMessage, 0),
+  ("sendTaken", "prj_1", 2, "Add a calendar")
+)
 
 pure def sometimesADraftOutAsASend(w: Web): bool = w.drafting and w.draft.sending > 0
 
@@ -1028,7 +1079,7 @@ pure def lawNoSendAtZero(account: B::Account, chosenSize: Sz::Size): bool =
 pure def lawASmallerSizeIsOfferedOnlyWhenOneWorks(account: B::Account, chosenSize: Sz::Size): bool =
   offerOf(account, chosenSize) == TooFewAtThisSize implies Sz::sizes.some(z => B::grants(account, Pr::Send, z))
 
-pure val chosenSizeValues = Set(Sz::Normal, Sz::Normal, Sz::High)
+pure val chosenSizeValues = Set(Sz::Normal, Sz::High)
 ```
 
 ## Story: Work with my teams
@@ -1044,11 +1095,12 @@ free. An invite is mailed to the address typed; its link carries that
 address and opens Sign in with the invitation, which asks a signed-out person
 to sign in with it, offers a signed-in one Join while the invite waits for
 them, and, signed in with another address, names the address it is for and
-offers Sign out. The account
+offers Sign out. Shared with me shows each invitation not yet answered, with
+Join, above what is shared, so what a team shares is found there. The account
 menu's "Show the projects of" lists Just me and each team, only when the
-person has a team; choosing a team opens Projects for it, which lists what is
-shared with the team once a project can be shared with one ([Sharing](../review/))
-and until then says nothing is shared with it yet. A team's actions are
+person has a team; choosing a team opens Projects for it, which lists the
+projects shared with the team ([Sharing](../review/)), the person's own
+included, or says nothing is shared with it yet. A team's actions are
 offered once its people have loaded, so Leave is never offered to the last
 owner of others. A deleted team leaves People and the account menu for
 everyone in it at once, and its invitation says it was deleted. A new
@@ -1174,8 +1226,8 @@ pure def lawADeletedTeamIsNeitherJoinedNorIn(ms: List[Membership], org: str): bo
 > so that the people I choose see the work and comment on it, and nobody
 > pays for looking.
 
-Share sits in the project's top bar beside the avatars of the people who
-have the project open now, and opens one dialog with two parts, Design and
+Share sits in the project's top bar beside the avatars of the other people
+who have the project open now, at most three and how many more, and opens one dialog with two parts, Design and
 App preview. Each part says who may open it: Only me, People I invite or
 Anyone with the link; the owner chooses, and someone who can edit sees the
 choice. Anyone with the link shows the link to copy. Under it are the owner,
@@ -1183,7 +1235,10 @@ then each person and team invited with what they can do, a person who has no
 account yet as invited, and someone invited to edit who has no paid plan as
 viewing and commenting until they choose one; the person's own teams can be
 added with one press. An invitation takes an email address and, from the
-owner on the design, Can view or Can edit. Shared with me on Projects lists
+owner on the design, Can view or Can edit. The email inviting someone to a
+project carries their address and opens Sign in with it, then Shared with
+me; signed in with another address, it names the address it is for and
+offers Sign out. Shared with me on Projects lists
 what others shared with the person, each with its owner and whether they
 can view or edit; a project opened from it shows what the person may do,
 and someone invited to edit without a paid plan sees one line saying what a
@@ -1205,6 +1260,11 @@ comment from someone who can view reaches the composer of those who can
 edit as a chip with their name. Another editor's change appears without a
 reload. The app preview's own address is the way in to it, shared the same
 way. Who may open what is in [Sharing](../review/).
+
+The report form names the page from the current card. Submit the reason
+with that card's receipt. A network failure leaves the reason ready for
+retry. Lost access, a removed page or a changed target closes the form and
+discards the stale card. The visitor can reopen it from the page.
 
 ### The Share dialog lets the owner choose who may open each part, invite to view either part or to edit the design, and remove anyone; someone who can edit invites and removes only viewers; someone who can view shares nothing
 
@@ -1267,8 +1327,11 @@ pure val appValues = Set("", "yoga")
 ### Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan
 
 Each card names the project's owner and whether the person can view or
-edit; while someone invited to edit has no paid plan, the card has no menu,
-the project opens to view and comment, and one line says what a plan adds.
+edit, above when it last changed; while someone invited to edit has no paid
+plan, the card has no menu, the project opens to view and comment, and one
+line says what a plan adds. Only someone the app preview is open to sees
+where the app is on the card and a way to open the preview on App, and
+only someone who can edit sees a way to manage the domain there.
 
 ```quint
 pure def sharedAccess(can: R::Can, plan: Pr::Plan): Access = if (can == R::CanEdit and Pr::isPaid(plan)) Editor else Viewer
@@ -1381,12 +1444,15 @@ for each story it works on, waiting, working, being tidied up ("Nothing for
 you to do") or done, with a rough time left; Stop ends it, using nothing,
 until its work is merged and checked: then it says "Almost done" and offers
 no Stop. Only someone who may build sees Stop, Try again or Close.
-Leaving and coming back, on any device, shows it where it is. A finished
-build shows a banner in the project until it is dismissed, and the project's
-card says so; a failed one says "Something went wrong. Try again" and used
+Leaving and coming back, on any device, shows it where it is. The email
+about a ready or failed build opens that project's App tab, asking the
+person to sign in first if needed. A finished build shows a banner in
+the project until it is dismissed, and the project's
+card says so at once, on a Projects page already open too; a failed one says "Something went wrong. Try again" and used
 nothing. Update app lists what changed since the app was built, and its
 build names only the stories that changed. The preview shows its address
-with Open and Share; the published app its address, Publish while the
+with Open and Share; someone invited to it who is signed out signs in and is
+then taken on to it. The published app shows its address, Publish while the
 preview is newer, "Go back to the previous version", which changes the app
 and not what its users saved, and Stop publishing, whose Undo publishes it
 again; once stopped, it offers to publish that version again and, while the
@@ -1673,15 +1739,42 @@ pure def lawPublishedOnlyWhileItAnswers(bs: Bu::Builds, outOfDate: bool, a: H::A
   cardSaid(bs, outOfDate, a) == SaysPublished implies H::publishedAnswers(a)
 ```
 
-### Update app lists the versions of the design made since the one the app was built from
+### Update app lists the versions of the design made since the one the app was built from, leaving out those undone
+
+A version is listed when it is the one the design shows now or one it was
+made from, newer than the version the app was built from. A version that was
+undone, and so is no longer on the way to what the design shows, is not
+listed, even when it is newer: each version listed but the one shown is the
+one another listed version was made from.
 
 ```quint
-pure def changesSince(versions: List[int], built: int): List[int] = versions.select(v => v > built)
+type Made = { version: int, parent: int }
 
-pure def lawAChangeListedIsLater(versions: List[int], built: int): bool = changesSince(versions, built).every(v => v > built)
+pure def parentIn(made: List[Made], version: int): int = made.foldl(-1, (found, m) => if (m.version == version) m.parent else found)
 
-pure val versionsValues = Set(List(), List(5, 4, 3), List(2))
-pure val builtValues = Set(-1, 3)
+type Walk = { at: int, line: List[int] }
+
+pure def walkFrom(cursor: int): Walk = { at: cursor, line: List() }
+
+pure def walkOn(made: List[Made], walk: Walk): Walk = if (walk.at < 0) walk else { at: parentIn(made, walk.at), line: walk.line.append(walk.at) }
+
+pure def lineOf(made: List[Made], cursor: int): List[int] = made.foldl(walkFrom(cursor), (walk, m) => walkOn(made, walk)).line
+
+pure def changesSince(made: List[Made], cursor: int, built: int): List[int] = lineOf(made, cursor).select(v => v > built)
+
+pure def lawAChangeListedIsLater(made: List[Made], cursor: int, built: int): bool = changesSince(made, cursor, built).every(v => v > built)
+
+pure def lawAnUndoneChangeIsNotListed(made: List[Made], cursor: int, built: int): bool =
+  made.every(m => m.parent < m.version) implies
+    changesSince(made, cursor, built).every(v => v == cursor or changesSince(made, cursor, built).some(w => w != v and parentIn(made, w) == v))
+
+pure val madeValues = Set(
+  List(),
+  List({ version: 3, parent: 2 }, { version: 2, parent: 1 }, { version: 1, parent: 0 }),
+  List({ version: 4, parent: 2 }, { version: 3, parent: 2 }, { version: 2, parent: 1 }, { version: 1, parent: 0 })
+)
+pure val cursorValues = Set(-1, 2, 4)
+pure val builtValues = Set(-1, 1, 3)
 ```
 
 ### Create app and a change of name take a name Names finds free, and a name refused comes with its reason and a free name to use instead
@@ -1982,7 +2075,8 @@ pure val eval_witness_sometimesTheGateOpen = ("knowAdvanced", true)
 ### With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand
 
 Each story's rules show inside the story on Stories, and each build's
-technical detail on App, and only while the switch is on; while it is unread
+technical detail and Download app code on App, and only while the switch is
+on; while it is unread
 they wait. No page, address or menu item of their own holds them, so neither
 a menu nor an address typed by hand reaches them.
 
@@ -2074,8 +2168,12 @@ revenue, model cost and margin, lowest margin first, then lists each
 person's month by name and email; what hosting costs is not recorded yet,
 and Cost says so. Failed builds lists each build that ended in "Something
 went wrong", newest first, with its trace, its project and whose build it
-was. Staff never send a message,
-publish or spend credits as a customer: the console offers none of that. Who reads a record is in
+was. Reports lists each report, newest first, with its project, whether it
+was about the design, the preview or the published app, and why. The report
+page at `/report?page=<address>`, which the bar at the foot of every app
+preview and published app opens, names the app, its maker and its address,
+asks what is wrong and sends it, and asks no one to sign in. Staff never
+send a message, publish or spend credits as a customer. Who reads a record is in
 [Models](../models/index.md#story-read-a-calls-record), suspending in
 [Identity](../identity/index.md#story-suspend-an-account), cost in
 [Billing](../billing/index.md#story-watch-each-persons-margin), takedowns in

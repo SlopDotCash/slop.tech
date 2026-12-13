@@ -195,6 +195,12 @@ function TeamCard({ runtime, viewer, team, onOpen }: { readonly runtime: AppRunt
   )
 }
 
+export function Invitations({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
+  const invited = live.kind === "value" ? openTeams([...live.value]).filter((team) => team.watched === "Invited") : []
+  return invited.map((team) => <InvitedCard key={team.org} runtime={runtime} viewer={viewer} team={team} />)
+}
+
 export function People({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
   const [open, setOpen] = useState<Open>({ kind: "none" })
