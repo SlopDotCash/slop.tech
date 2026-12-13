@@ -99,6 +99,7 @@ export interface ExecCommandInput {
 }
 
 export interface BoatProviderShape {
+  readonly taskImage: string;
   readonly createSandbox: (input: CreateSandboxInput) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }>;
   readonly createTaskSandbox: (input: Omit<CreateSandboxInput, "type" | "from">) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean; readonly reason?: string }>;
   readonly forkSandbox: (input: ForkSandboxInput) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }>;
@@ -274,7 +275,7 @@ function trimSlash(url: string): string {
 }
 
 function classifyRetryable(status: number): boolean {
-  return status >= 500 || status === 429 || status === 409;
+  return status >= 500 || status === 429 || status === 409 || status === 408;
 }
 
 function parseSandbox(raw: unknown): BoatSandboxInfo {
@@ -356,6 +357,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
     ).pipe(Effect.map(({ data }) => parseSandbox(data)));
 
   const shape: BoatProviderShape = {
+    taskImage,
     createSandbox,
 
     createTaskSandbox: (input) =>

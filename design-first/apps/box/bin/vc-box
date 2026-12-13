@@ -1,6 +1,10 @@
 #!/bin/sh
 box="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 case "$1" in
-  task) exec node "$box/dist/vc-box.mjs" ;;
+  task)
+    if [ -f "$box/src/task.vibe" ]; then
+      exec node --import "$box/node_modules/vibelang/register.mjs" "$box/src/task.vibe"
+    fi
+    exec node "$box/dist/vc-box.mjs" ;;
   *) echo "usage: vc-box task" >&2; exit 2 ;;
 esac

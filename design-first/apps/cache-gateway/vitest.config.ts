@@ -1,3 +1,7 @@
 import { project } from "vibestack/testing/vitest";
 
-export default project({ root: import.meta.dirname });
+const tests = process.argv.some((arg) => arg.startsWith("deploy/"))
+  ? ["test/**/*.test.{ts,tsx,vibe}", "generated/stories/stories.test.tsx", "deploy/**/*.test.ts"]
+  : undefined;
+
+export default project({ root: import.meta.dirname, tests });

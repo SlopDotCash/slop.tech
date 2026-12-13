@@ -578,7 +578,9 @@ const buildsTools = bindTools(
     },
     download: {
       at: onProject,
-      run: () => effect {
+      run: (acting, input) => effect {
+        try personOf(acting)
+        if (acting.org !== input.org || (acting.role !== "Owner" && acting.role !== "Editor")) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
         const store = try Effect.serviceOption(CellStore)
         const builds = Option.isSome(store) ? liveIn(store.value) : Builds.initial
         const peers = try Effect.serviceOption(Peers)

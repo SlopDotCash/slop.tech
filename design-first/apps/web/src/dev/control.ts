@@ -142,13 +142,6 @@ function update(kept: { projects: Array<TwinProject> }, project: string, from: T
   return true
 }
 
-function ownProjects(kept: Pick<Kept, "projects" | "cards">, who: Person, url: URL) {
-  const one = url.searchParams.get("project")
-  const { limit, offset } = pageOf(url)
-  const items = kept.projects.filter((p) => p.org === who.org && (one === null || p.project === one)).toSorted((a, b) => b.changedAt - a.changedAt).slice(offset, offset + limit)
-  return json({ kind: "mine", person: who.id, items: items.map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner", appSeq: kept.cards[p.project] ?? 0 })), limit, offset })
-}
-
 interface PageTwin {
   readonly kept: Kept
   readonly pageAt: ReturnType<typeof makeAppTwin>["pageAt"]
@@ -182,6 +175,17 @@ function answerPage({ kept, pageAt, granted, isStaff, now, save }: PageTwin, url
   kept.replies[key] = { reported: true }
   save()
   return json(kept.replies[key])
+}
+
+function mineList({ projects, cards }: Kept, who: Person, url: URL) {
+  const one = url.searchParams.get("project")
+  const { limit, offset } = pageOf(url)
+  const items = projects
+    .filter((p) => p.org === who.org && (one === null || p.project === one))
+    .toSorted((a, b) => b.changedAt - a.changedAt)
+    .slice(offset, offset + limit)
+    .map((p) => ({ org: p.org, project: p.project, name: p.name, changedAt: p.changedAt, state: p.phase, access: "Owner", appSeq: cards[p.project] ?? 0 }))
+  return json({ kind: "mine", person: who.id, items, limit, offset })
 }
 
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
@@ -423,8 +427,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     if (supported !== undefined) return supported
     if (path === "/api/v1/lists/mine") {
       const status = failing.shift()
-      if (status !== undefined) return json({ error: "unavailable" }, status)
-      return ownProjects(kept, who, url)
+      return status === undefined ? mineList(kept, who, url) : json({ error: "unavailable" }, status)
     }
     if (path === "/api/v1/watch") return watching(url.searchParams.get("sub") ?? "", who, headers, signal) ?? json({ error: "not found" }, 404)
     return lists(url, who) ?? share.lists(url, who) ?? json({ error: "not found" }, 404)

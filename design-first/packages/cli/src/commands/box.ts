@@ -10,8 +10,8 @@ import { readFileSync } from "node:fs"
 import { Effect } from "effect"
 import { HELPER_BIN, dropOneOff, imageOf, makeOneOff, readied, runIn, saveImage, writeInto } from "./src/index.ts"
 const job = JSON.parse(readFileSync(process.argv[1], "utf8"))
-const boat = { url: job.url, apiKey: job.key }
-const probeHelper = 'export PATH="' + HELPER_BIN + ':$PATH"; command -v vc-box && vc-box'
+const boat = { url: process.env.BOAT_API_URL, apiKey: process.env.BOAT_API_KEY }
+const probeHelper = 'export PATH="' + HELPER_BIN + ':$PATH"; command -v vc-box && node --check "$HOME/.local/share/slop-box/dist/vc-box.mjs" && vc-box'
 const helperIn = async (sandbox) => {
   const ran = await runIn(boat, sandbox, { command: probeHelper, env: {}, reaches: [], timeoutSeconds: 30 })
   return { found: ran.exitCode === 2 && ran.output.includes("usage: vc-box task"), exitCode: ran.exitCode ?? null, output: ran.output.slice(0, 2000) }
@@ -38,7 +38,9 @@ const machine = async (name, from, labels, work) => {
 }
 const probe = () => machine("vc-box-probe", job.image, { role: "probe" }, async (sandbox) => ({ ready: true, ...(await helperIn(sandbox)) }))
 const publish = async () => {
-  if ((await imageOf(boat, job.image)) === "ready") return { reused: true }
+  const prior = await savedWithin(300)
+  if (prior === "ready") return { reused: true }
+  if (prior === "saving") return { failed: "Boat is still saving the image" }
   return machine(job.image + "-build", undefined, { role: "image" }, async (sandbox) => {
     for (const file of job.files) await writeInto(boat, sandbox, file)
     const installed = await runIn(boat, sandbox, { command: job.script, env: {}, reaches: [], timeoutSeconds: 120 })
@@ -80,14 +82,14 @@ type BoatJob =
   | { readonly action: "probe"; readonly image: string }
   | { readonly action: "publish"; readonly image: string; readonly files: ReadonlyArray<ImageFile>; readonly script: string };
 
-function ran(command: string, args: ReadonlyArray<string>, cwd: string): Promise<{ readonly code: number | null; readonly out: string }> {
+function ran(command: string, args: ReadonlyArray<string>, cwd: string, boat?: BoatTarget): Promise<{ readonly code: number | null; readonly out: string }> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { cwd, env: boat === undefined ? process.env : { ...process.env, BOAT_API_URL: boat.url, BOAT_API_KEY: boat.key }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
-    child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); });
-    child.stderr.on("data", (chunk: Buffer) => { out += chunk.toString(); });
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { out += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { if (boat === undefined) out += chunk; });
     child.once("error", (error) => resolve({ code: null, out: `${out}${error.message}` }));
-    child.once("exit", (code) => resolve({ code, out }));
+    child.once("close", (code) => resolve({ code, out }));
   });
 }
 
@@ -95,13 +97,16 @@ async function onBoat(ctx: CliContext, boat: BoatTarget, job: BoatJob): Promise<
   const dir = await mkdtemp(path.join(os.tmpdir(), "slop-box-job-"));
   try {
     const jobFile = path.join(dir, "job.json");
-    await writeFile(jobFile, JSON.stringify({ ...boat, ...job }));
-    const { out } = await ran(process.execPath, ["--import", "vibelang/register", "--input-type=module", "--eval", ON_BOAT, jobFile], path.join(ctx.rootDir, "packages/kit"));
+    await writeFile(jobFile, JSON.stringify(job));
+    const { code, out } = await ran(process.execPath, ["--import", "vibelang/register", "--input-type=module", "--eval", ON_BOAT, jobFile], path.join(ctx.rootDir, "packages/kit"), boat);
+    if (code !== 0) return { failed: "the Boat command did not complete" };
     const line = out.trim().split("\n").pop() ?? "";
     try {
-      return JSON.parse(line) as OnBoat;
+      const result = JSON.parse(line) as OnBoat;
+      if (job.action === "publish" && result.failed === undefined && typeof result.reused !== "boolean") return { failed: "Boat did not confirm the image" };
+      return result;
     } catch {
-      return { failed: out.trim().slice(-2000) || "no output" };
+      return { failed: "Boat did not return a valid result" };
     }
   } finally {
     await rm(dir, { recursive: true, force: true });

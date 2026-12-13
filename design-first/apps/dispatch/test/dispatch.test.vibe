@@ -182,6 +182,41 @@ module node {
   }
 
   /** @throws {never} */
+  export function streamingMenu() {
+    const finish = Promise.withResolvers<void>()
+    const encoder = new TextEncoder()
+    const opening = `<html><body>${"İ".repeat(2048)}`
+    const binding: DispatchNamespaceBinding = {
+      get: () => ({
+        fetch: async () => new Response(new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode(`${opening}</B`))
+            await finish.promise
+            controller.enqueue(encoder.encode("oDy ></html>"))
+            controller.close()
+          },
+        }), { headers: { "content-type": "text/html; charset=utf-8" } }),
+      }),
+    }
+    const receive = async (response: Response) => {
+      const reader = response.body?.getReader()
+      if (reader === undefined) throw new Error("The menu has no body")
+      const decoder = new TextDecoder()
+      let html = decoder.decode((await reader.read()).value, { stream: true })
+      const early = html.startsWith("<html><body>İ")
+      finish.resolve()
+      while (true) {
+        const next = await reader.read()
+        if (next.done) break
+        html += decoder.decode(next.value, { stream: true })
+      }
+      html += decoder.decode()
+      return { early, intact: html.startsWith(opening), ending: html.slice(opening.length), bytes: encoder.encode(html).length }
+    }
+    return { binding, receive }
+  }
+
+  /** @throws {never} */
   export function setCookies(res: Response): ReadonlyArray<string> {
     return res.headers.getSetCookie()
   }
@@ -259,6 +294,7 @@ import {
   previewCard,
   readHeader,
   readWsId,
+  streamingMenu,
   ticketDatabase,
 } from node
 
@@ -674,10 +710,16 @@ it.live(`Open the preview: a visitor of a preview for the people invited is sent
   for (const html of [privatePage, publicPage]) {
     try same([html.startsWith("<html><body>İstanbul<footer"), html.endsWith("</footer></BoDy ></html>"), html.includes(report)], [true, true, true])
   }
+  const menu = streamingMenu()
+  const metered = memoryMeteringSink()
+  const streamed = try visit("/menu", keptNewer, "GET", { ...env, DISPATCHER: menu.binding, METERING_SINK: metered }, navigation)
+  const seen = try promise(() => menu.receive(streamed))
+  try same([seen.early, seen.intact, seen.ending], [true, true, publicPage.slice(publicPage.indexOf("<footer"))])
   try same([privatePage.includes("Menu"), privatePage.includes("by Bea"), publicPage.includes("Menu"), publicPage.includes("by Bea")], [false, false, true, true])
   for (const CONTROL of [previewCard("other--preview.slop.tech"), previewCard(host, "published"), previewCard(host, "stalled")]) {
     const unavailable = try visit("/menu", keptNewer, "GET", { ...env, CONTROL }, navigation)
     try same([unavailable.status, try promise(() => unavailable.text())], [200, privatePage])
   }
   try promise(() => waits.flush())
+  try same(metered.usage.map((event) => event.egressBytes), [seen.bytes])
 })

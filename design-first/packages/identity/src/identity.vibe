@@ -403,6 +403,7 @@ function ofAnAccount(tool: ToolInstance, eventOf: (input: AccountInput) => Event
   }
 }
 
+// spec/identity/index.md, "Story: Wire and tool bindings for identity"
 const identityTools = bindTools(
   {
     readOrg: toolReadOrg.instance,
