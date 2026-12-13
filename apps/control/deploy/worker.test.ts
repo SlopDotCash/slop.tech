@@ -395,6 +395,7 @@ async function verifyHostedAgents(page: Page, origin: string, org: OrgId, person
 
 async function verifyGuestRecovery(browser: Browser, origin: string) {
   await using page = await browser.newPage({ serviceWorkers: "block" });
+  page.setDefaultTimeout(10000);
   const requests: string[] = [];
   page.on("request", (request) => requests.push(new URL(request.url()).pathname));
   const guestAsset = `${origin}/assets/Guest-*.js`;
@@ -405,18 +406,87 @@ async function verifyGuestRecovery(browser: Browser, origin: string) {
     page.goto(example),
   ]);
   const reload = page.getByRole("button", { name: "Reload page" });
-  await reload.waitFor({ timeout: 10000 });
+  await reload.waitFor();
   await page.unroute(guestAsset);
   const [recovered] = await Promise.all([
-    page.waitForResponse(missing.url(), { timeout: 10000 }),
-    reload.click({ timeout: 10000 }),
+    page.waitForResponse(missing.url()),
+    reload.click(),
   ]);
   expect(recovered.ok()).toBe(true);
-  expect(await page.getByRole("combobox", { name: "Project", exact: true }).inputValue({ timeout: 10000 })).toBe("feed");
-  await page.locator('nav a[aria-current="page"][href="#design"]').waitFor({ timeout: 10000 });
-  await page.locator('iframe[sandbox="allow-scripts"]').first().waitFor({ timeout: 10000 });
+  const project = page.getByRole("combobox", { name: "Project", exact: true });
+  expect(await project.inputValue()).toBe("feed");
+  await page.locator('nav a[aria-current="page"][href="#design"]').waitFor();
+  await page.locator('iframe[sandbox="allow-scripts"]').first().waitFor();
   expect(page.url()).toBe(example);
+  const screen = page.getByRole("combobox", { name: "Start screen" });
+  const markets = `${example}/app/2`;
+  await screen.selectOption({ label: "Markets" });
+  await page.waitForURL(markets);
+  const app = page.locator('iframe[sandbox="allow-scripts"][title="The Feed guest app"]');
+  await app.waitFor();
+  await page.route(`${origin}/guest/feed/components.pack`, (route) => route.abort(), { times: 1 });
+  await page.getByRole("link", { name: "Components", exact: true }).click();
+  const retry = page.getByRole("button", { name: "Try again", exact: true });
+  await retry.click();
+  await page.locator('iframe[sandbox="allow-scripts"]:visible').waitFor();
+  await page.getByRole("link", { name: "App", exact: true }).click();
+  expect(await screen.inputValue()).toBe("2");
+  await app.waitFor();
+  expect(page.url()).toBe(markets);
   expect(requests.filter((path) => /^\/(auth|api)\//.test(path))).toEqual([]);
+  expect((await page.pageErrors()).map(String)).toEqual([]);
+
+  await page.goto(`${origin}/examples/cash#plan`);
+  await page.locator('nav a[aria-current="page"][href="#plan"]').waitFor();
+  const home = page.getByRole("link", { name: "All projects", exact: true });
+  await home.first().click();
+  const prompt = page.getByRole("textbox", { name: "What do you want to build?" });
+  await prompt.waitFor();
+  expect(requests.filter((path) => path.startsWith("/guest/cash/"))).toEqual(["/guest/cash/workspace.pack"]);
+  const reloadsOrWrites: string[] = [];
+  page.on("request", (request) => {
+    if (!["GET", "HEAD", "OPTIONS"].includes(request.method()) || (request.isNavigationRequest() && request.frame() === page.mainFrame())) {
+      reloadsOrWrites.push(request.method() + " " + new URL(request.url()).pathname);
+    }
+  });
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+      if (this === sessionStorage && key === "slop.home-draft.v1") throw new DOMException("Quota exceeded", "QuotaExceededError");
+      write.call(this, key, value);
+    };
+  });
+  const brief = "Build a bakery with a weekly menu";
+  await prompt.fill(brief);
+  await page.locator("main form").getByRole("alert").waitFor();
+  await page.locator('input[type="file"][aria-label="Add files"]').setInputFiles({
+    name: "menu.txt", mimeType: "text/plain", buffer: Buffer.from("Tuesday: sourdough"),
+  });
+  const attachment = page.getByRole("button", { name: "Remove menu.txt" });
+  await attachment.waitFor();
+  await page.route("https://api.surplusintelligence.ai/**", (route) => route.abort());
+  await page.getByRole("button", { name: /^Model quality, Normal,/ }).click();
+  await page.getByRole("button", { name: /^High,/ }).click();
+  const high = page.getByRole("button", { name: /^Model quality, High,/ });
+  await high.waitFor();
+  await page.getByRole("link", { name: "Explore The Feed" }).click();
+  expect(await project.inputValue()).toBe("feed");
+  const pack = `${origin}/guest/cash/workspace.pack`;
+  await page.route(pack, (route) => route.abort());
+  await project.selectOption("cash");
+  await retry.waitFor();
+  await page.unroute(pack);
+  await retry.click();
+  expect(await project.inputValue()).toBe("cash");
+  await project.selectOption("operator");
+  await page.waitForURL(`${origin}/examples/operator`);
+  expect(await project.inputValue()).toBe("operator");
+  await home.last().click();
+  await page.waitForURL(`${origin}/#made`);
+  expect(await prompt.inputValue()).toBe(brief);
+  await attachment.waitFor();
+  await high.waitFor();
+  expect(reloadsOrWrites).toEqual([]);
   expect((await page.pageErrors()).map(String)).toEqual([]);
 }
 

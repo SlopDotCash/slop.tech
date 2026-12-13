@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"
 import { assert, it } from "@effect/vitest"
-import { Suspense } from "react"
+import { Layer, ManagedRuntime } from "effect"
 import { createRoot } from "react-dom/client"
 import { vi } from "vitest"
 import { page } from "vitest/browser"
@@ -10,6 +10,7 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
   const host = document.createElement("div")
   document.body.append(host)
   const root = createRoot(host)
+  const runtime = ManagedRuntime.make(Layer.empty)
   const before = location.href
   const visit = async (hash: string, scope = "") => {
     const link = await vi.waitFor(
@@ -38,11 +39,12 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
       ["cash", "ID", "#plan/file/spec%2Fcontracts%2FsolanaEscrow.md/129"],
       ["feed", "AI", "#plan/file/spec%2Fapp%2Findex.md/256"],
     ] as const) {
-      root.render(
-        <Suspense fallback={null}>
-          <Guest key={project} project={project} />
-        </Suspense>,
-      )
+      root.render(<Guest key={project} project={project} runtime={runtime} />)
+      if (project === "cash") {
+        await vi.waitFor(() => assert.equal(host.querySelector<HTMLSelectElement>('select[aria-label="Project"]')?.value, project), { timeout: 8000 })
+        assert.isNull(host.querySelector("iframe"))
+        await visit("#design", "nav ")
+      }
       await vi.waitFor(
         () => {
           assert.equal(host.querySelector<HTMLSelectElement>('select[aria-label="Project"]')?.value, project)
@@ -79,6 +81,7 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
     )
   } finally {
     root.unmount()
+    await runtime.dispose()
     host.remove()
     history.replaceState(history.state, "", before)
   }
