@@ -167,7 +167,9 @@ jobs:
         with:
           path: design-first/.spec-cache/action-*.json.zst
           key: design-first-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/vibestack.json') }}-${{ steps.store.outputs.tree }}
-          restore-keys: design-first-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/vibestack.json') }}-
+          restore-keys: |
+            design-first-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/vibestack.json') }}-
+            design-first-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/cache/restore@v6
         id: workspace
         with:
