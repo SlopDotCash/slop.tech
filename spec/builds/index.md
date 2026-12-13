@@ -74,6 +74,12 @@ until publisher evidence resolves it. For a completed but interrupted run,
 the protected publisher can reconcile an independently verified store status
 using the saved handoff, exact operation and run, and a fresh signed receipt
 with sequence greater than one. The handoff alone proves no store outcome.
+This also covers a successful submission run whose first receipt Slop never
+saved. Only a complete GitHub artifact list from the approved run can show
+that the receipt is missing or expired. An incomplete response, duplicate
+artifact, wrong origin or invalid signature blocks recovery. Until the
+publisher confirms the outcome, keep the submission unconfirmed and
+refuse another upload.
 
 The default runner retains its existing organization signing vault. GitHub
 runs receive only the checked client download and digest; Slop vault secrets
@@ -101,8 +107,14 @@ Publisher-signed store status receipts bind the same operation and run, increase
 their sequence monotonically and cannot reverse a terminal outcome. Replaying
 the identical receipt is idempotent; an old or conflicting receipt fails closed.
 Test-track promotion requires the confirmed test receipt when one exists, and
-Snap promotion uses that receipt's store revision. Submitted artifacts cannot
-expire. GitHub execution reports zero Slop billed seconds and costs no Slop
+Snap promotion uses that receipt's store revision. Slop retains submitted
+artifacts. If GitHub removes or expires a package, Slop still checks store
+status against the approved run and its saved signed build receipt. Downloads,
+previews and new submissions require the original packages to remain available.
+At preparation and execution Slop checks the package ID against the
+original successful build run, its signed receipt and the approved file.
+An expired or replaced upload cannot be used for a new store handoff.
+GitHub execution reports zero Slop billed seconds and costs no Slop
 credits. Paid Slop device sessions remain a separate operation. For a device
 preview, Slop verifies the signed GitHub artifact against the selected target
 and streams it to the authenticated device host. The host checks the size,
@@ -545,10 +557,11 @@ agent submits a build.
 
 During handoff the chosen package stays pinned. A confirmed receipt counts
 the submission only when its job, package digest, destination and request
-identity all match. If the runner reports no handoff after a failed request,
-the member can try again with a new approval. An uncertain receipt stays
-visible until the runner reconciles it against the store. Checking a
-receipt never sends another copy.
+identity all match. If the runner confirms it stopped before handing off
+the package, Ship removes only that attempt's provisional receipt, shows
+the failure and allows a new approval. Earlier store receipts stay visible.
+An uncertain receipt stays visible until the runner confirms the outcome.
+Checking a receipt never sends another copy.
 
 ```quint
 pure def isStore(target: Platform): bool = target == Ios or target == Android

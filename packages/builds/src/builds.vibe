@@ -676,10 +676,19 @@ function releaseJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         if (request.receipt !== meta.activeSubmissionId || request.jobId !== meta.submissionJob ||
             request.file.sha256 !== meta.submissionDigest) return { kind: "stale" as const }
         const receipt = Option.getOrUndefined(Schema.decodeUnknownOption(NativeReceipt)(result))
+        const absent = current.sending && Schema.is(NoSubmission)(result)
         meta.failure = failureOf(result)
         if (receipt) rememberReceipt(meta, current, receipt)
+        else if (absent && request.receipt && meta.receipts) {
+          const kept = meta.receipts.filter((row) => row.status !== "unconfirmed" || row.id !== request.receipt ||
+            row.jobId !== request.jobId || row.sha256 !== request.file.sha256 || row.track !== current.requestedTrack)
+          if (kept.length !== meta.receipts.length) {
+            meta.receipts = kept
+            meta.activeSubmissionId = undefined
+          }
+        }
         buildsVault.persistTarget(store, meta)
-        if (current.sending && Schema.is(NoSubmission)(result)) {
+        if (absent) {
           return { kind: "accepted" as const, detail: undefined, events: [{ type: "failSubmission" as const }] }
         }
         const events = receipt ? reviewEvents(current, receipt) : []
