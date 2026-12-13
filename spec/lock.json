@@ -473,7 +473,7 @@
         "7ff27a532bb3"
       ],
       "Story: Answer a support question / Staff open an organization only in a read-only support view, and every opening is recorded": [
-        "12c72af70a76",
+        "037604f55c19",
         "7c8815fc6c12",
         "f6a40a4cd519"
       ],
@@ -2988,7 +2988,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "f880dda546d6"
+        "34498b0ba8ef"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
