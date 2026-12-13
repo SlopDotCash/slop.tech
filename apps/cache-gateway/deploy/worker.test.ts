@@ -6,7 +6,7 @@ import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
 import { expect } from "vitest";
 import { resolveStage } from "vibestack/alchemy";
-import { mintCacheToken, sha256Hex } from "../src/crypto.ts";
+import { generateEd25519KeyPair, mintCacheToken, sha256Hex, verifyTrustedManifest } from "../src/crypto.ts";
 import { cacheGateway } from "./cache-gateway.ts";
 
 const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
@@ -16,6 +16,12 @@ const CacheGatewayStack = Alchemy.Stack(
   "CacheGatewayWorkerdTest",
   { providers: providers(), state: Alchemy.localState() },
   Effect.gen(function* () {
+    const pair = yield* Effect.promise(generateEd25519KeyPair);
+    const env = {
+      AUTH_SECRET: testAuthSecret,
+      TRUSTED_SIGNING_KEY: pair.privateKeyJwk,
+      TRUSTED_VERIFY_KEY: pair.publicKeyJwk,
+    };
     const bucket = yield* Cloudflare.R2.Bucket("CacheBucket", {});
     const db = yield* Cloudflare.D1.Database("CacheDb", {});
     const kv = yield* Cloudflare.KV.Namespace("CacheKv", {});
@@ -23,9 +29,9 @@ const CacheGatewayStack = Alchemy.Stack(
       bucket,
       db,
       kv,
-      env: { AUTH_SECRET: testAuthSecret },
+      env,
     });
-    return { url: worker.url };
+    return { url: worker.url, publicKey: pair.publicKeyJwk };
   }),
 );
 
@@ -152,4 +158,21 @@ test(`Never install twice: CacheGateway boots in local workerd with real R2, D1,
   });
   expect((yield* usageOf(sweeperToken)).status).toBe(403);
   expect((yield* usageOf(betaToken)).status).toBe(403);
+  const { publicKey } = yield* stack;
+  const proof = yield* Effect.promise(async () => {
+    const target = `${url}/v1/entries/proof?kind=ProofResults`;
+    const headers = { authorization: `Bearer ${alphaToken}` };
+    const absent = await fetch(target, { method: "HEAD", headers });
+    expect([absent.status, absent.headers.get("x-cache-status")]).toEqual([404, "miss"]);
+    const stored = await fetch(target, { method: "PUT", headers, body: payload });
+    expect(stored.status).toBe(201);
+    const read = await fetch(target, { headers });
+    const manifest = read.headers.get("x-cache-manifest") ?? "";
+    const signature = read.headers.get("x-cache-manifest-signature") ?? "";
+    const signed = Buffer.from(manifest, "base64url").toString();
+    expect(await verifyTrustedManifest(publicKey, signed, signature)).toBe(true);
+    expect(JSON.parse(signed)).toMatchObject({ projectId: "prj_1", kind: "ProofResults", sha256: digest });
+    return sha256Hex(new Uint8Array(await read.arrayBuffer()));
+  });
+  expect(proof).toBe(digest);
 }));

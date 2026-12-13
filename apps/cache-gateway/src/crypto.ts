@@ -121,6 +121,7 @@ export async function verifyCacheToken(secret: string, token: string, nowMs: num
 }
 
 interface Ed25519Jwk {
+  readonly alg?: string;
   readonly kty?: string;
   readonly crv?: string;
   readonly x?: string;
@@ -161,7 +162,8 @@ async function importEd25519PrivateKey(raw: string): Promise<CryptoKey> {
   const trimmed = raw.trim();
   if (trimmed.startsWith("{")) {
     const jwk = JSON.parse(trimmed) as Ed25519Jwk;
-    return crypto.subtle.importKey("jwk", jwk, { name: "Ed25519" }, false, ["sign"]);
+    const key = jwk.alg === "Ed25519" ? { ...jwk, alg: undefined } : jwk;
+    return crypto.subtle.importKey("jwk", key, { name: "Ed25519" }, false, ["sign"]);
   }
   return crypto.subtle.importKey("pkcs8", toArrayBuffer(pemToBytes(trimmed)), { name: "Ed25519" }, false, ["sign"]);
 }
