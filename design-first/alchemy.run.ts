@@ -64,6 +64,10 @@ function runtimeConfig(required: boolean) {
   if (config.ARTIFACTS_API_TOKEN || config.CLOUDFLARE_API_TOKEN) endpoints.artifacts = "https://api.cloudflare.com";
   if (config.CF_API_TOKEN || config.CLOUDFLARE_API_TOKEN) endpoints.cloudflare = "https://api.cloudflare.com";
   if (config.CF_EMAIL_TOKEN) endpoints.email = "https://api.cloudflare.com";
+  if (!config.TURNSTILE_SECRET?.trim() !== !config.TURNSTILE_SITE_KEY?.trim()) {
+    throw new Error("Set TURNSTILE_SITE_KEY and TURNSTILE_SECRET together: the secret alone refuses every email sign-in, the site key alone shows a check nobody verifies.");
+  }
+  if (config.TURNSTILE_SECRET) endpoints.turnstile = "https://challenges.cloudflare.com";
   const env = Object.fromEntries(Object.entries({ ...config, VC_ENDPOINTS: JSON.stringify(endpoints) })
     .map(([key, value]) => [key, Redacted.make(value)]));
   const appMail = endpoints.email && config.CF_EMAIL_TOKEN

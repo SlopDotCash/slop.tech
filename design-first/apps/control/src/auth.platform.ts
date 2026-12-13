@@ -1,47 +1,5 @@
-export interface TurnstileConfig {
-  readonly endpoint: string;
-  readonly secret: string;
-}
-
-export interface TurnstileOutcome {
-  readonly success: boolean;
-  readonly errorCodes: ReadonlyArray<string>;
-  readonly hostname?: string;
-}
-
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-/** @throws {never} */
-export async function verifyTurnstile(config: TurnstileConfig, token: string, remoteip?: string): Promise<TurnstileOutcome> {
-  try {
-    const base = config.endpoint.replace(/\/+$/, "");
-    const response = await fetch(`${base}/turnstile/v0/siteverify`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        secret: config.secret,
-        response: token,
-        ...(remoteip !== undefined ? { remoteip } : {}),
-      }),
-    });
-    const parsed = (await response.json().catch(() => undefined)) as {
-      readonly success?: boolean;
-      readonly "error-codes"?: ReadonlyArray<string>;
-      readonly hostname?: string;
-    } | undefined;
-    if (!response.ok || parsed === undefined) {
-      return { success: false, errorCodes: ["internal-error"] };
-    }
-    return {
-      success: parsed.success === true,
-      errorCodes: parsed["error-codes"] ?? [],
-      hostname: parsed.hostname,
-    };
-  } catch {
-    return { success: false, errorCodes: ["internal-error"] };
-  }
-}
 
 /** @throws {never} */
 export function toBase64Url(bytes: Uint8Array): string {

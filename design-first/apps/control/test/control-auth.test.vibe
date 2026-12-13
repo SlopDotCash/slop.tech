@@ -315,6 +315,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
         CF_ACCOUNT_ID: "00000000000000000000000000000001",
         EMAIL_FROM: "slop.tech <auth@slop.test>",
         TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
+        TURNSTILE_SITE_KEY: "1x00000000000000000000AA",
         GOOGLE_CLIENT_ID: "vc-web",
         GOOGLE_CLIENT_SECRET: "GOCSPX-twin-google-client-secret",
       },
@@ -335,6 +336,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       auth: { handle: (req) => auth.handler(req) },
     })
 
+    const checkGiven = try promise(() => httpCall(handler, `${base}/auth/human-check`, { method: "GET" }))
     const noTurnstile = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -430,6 +432,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
 
     try Effect.try(() => mem.close())
     try Effect.try(() => {
+      assert.deepStrictEqual([checkGiven.status, checkGiven.body], [200, { check: "turnstile", siteKey: "1x00000000000000000000AA", script: `${endpoints.turnstile}/turnstile/v0/api.js?render=explicit` }])
       assert.strictEqual(noTurnstile.status, 403)
       assert.strictEqual(failTurnstile.status, 403)
       assert.strictEqual(sent.status, 200)
