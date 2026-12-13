@@ -111,6 +111,8 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
     expect(corrupted.status).toBe(422);
     expect(((await corrupted.json()) as { error: string }).error).toBe("integrity_check_failed");
+    fx.blobStore.rawMap.set(uploaded.r2Key, { body: payload.slice(1) });
+    expect((await fx.call("/v1/entries/build-1", { method: "HEAD", headers: { authorization: `Bearer ${runToken}` } })).status).toBe(422);
   });
 
   it(`enforces org and project namespace isolation while sharing platform-written packages and toolchains (spec/cache/index.md, "Story: Keep my cache mine")`, async () => {
@@ -167,14 +169,26 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     }
     const owner = { authorization: `Bearer ${orgARun1}` };
     expect(await (await fx.call("/v1/entries/secret-1", { headers: owner })).text()).toBe("org-a-node-modules");
-    const original = await fx.call("/v8/artifacts/shared-hash", { method: "PUT", headers: owner, body: "same-content" });
+    const artifact = "/v8/artifacts/shared-hash";
+    const original = await fx.call(artifact, { method: "PUT", headers: owner, body: "same-content" });
     expect(original.status).toBe(200);
-    const sibling = await fx.call("/v8/artifacts/shared-hash", {
-      method: "PUT", headers: { authorization: `Bearer ${orgARun2}` }, body: "same-content",
-    });
-    expect(sibling.status).toBe(403);
-    const sweeper = await mintCacheToken(AUTH_SECRET, { kind: "sweeper" });
     const peer = { authorization: `Bearer ${orgARun2}` };
+    const firstProject = await fx.metadataIndex.listNamespace("org:org-a", "proj-1");
+    const output = firstProject.find((entry) => entry.kind === "BuildOutput");
+    expect(output).toBeDefined();
+    const privateEntry = `/v1/entries/${encodeURIComponent(output!.key)}`;
+    for (const method of ["HEAD", "GET", "PUT"]) {
+      const request = { method, headers: peer, ...(method === "PUT" ? { body: "same-content" } : {}) };
+      expect((await fx.call(privateEntry, request)).status).toBe(403);
+      expect((await fx.call(`${artifact}?teamId=org-b`, request)).status).toBe(403);
+      if (method !== "PUT") expect((await fx.call(artifact, request)).status).toBe(404);
+    }
+    const sibling = await fx.call(artifact, { method: "PUT", headers: peer, body: "sibling-content" });
+    expect(sibling.status).toBe(200);
+    expect(await sibling.json()).toMatchObject({ alreadyCached: false });
+    expect(await (await fx.call(artifact, { headers: owner })).text()).toBe("same-content");
+    expect(await (await fx.call(artifact, { headers: { authorization: `Bearer ${siblingToken}` } })).text()).toBe("sibling-content");
+    const sweeper = await mintCacheToken(AUTH_SECRET, { kind: "sweeper" });
     expect((await fx.call("/v1/entries/peer?kind=Browsers", { method: "PUT", headers: peer, body: "peer" })).status).toBe(201);
     const usage = (token: string) => fx.call("/v1/usage/org-a?projectId=proj-1", {
       headers: { authorization: `Bearer ${token}`, "x-cache-project-id": "proj-1" },
@@ -187,12 +201,17 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect(await cleanup.json()).toEqual({
       ok: true, sweptAtMs: fx.nowMs(), expiredCount: 0, expiredBytes: 0, evictedCount: 0, evictedBytes: 0,
     });
-    const byProject = { "proj-1": enc.encode("org-a-node-modules").length + enc.encode("same-content").length, "proj-2": 4 };
+    const siblingBytes = enc.encode("sibling-content").length;
+    const byProject = { "proj-1": enc.encode("org-a-node-modules").length + enc.encode("same-content").length, "proj-2": 4 + siblingBytes };
     expect(fx.emittedMetering).toMatchObject([{ orgId: "org-a", byProject }]);
     const orgToken = await mintCacheToken(AUTH_SECRET, { kind: "org", orgId: "org-a" });
+    const organization = { authorization: `Bearer ${orgToken}` };
+    const embeddedProject = `/v8/artifacts/${encodeURIComponent("proj-1/shared-hash")}`;
+    expect((await fx.call(artifact, { headers: organization })).status).toBe(404);
+    expect((await fx.call(embeddedProject, { headers: organization })).status).toBe(404);
     for (const token of [orgToken, platformToken]) {
       expect(await (await usage(token)).json()).toMatchObject({
-        ok: true, orgId: "org-a", entryCount: 3, bytesUsed: byProject["proj-1"] + 4,
+        ok: true, orgId: "org-a", entryCount: 4, bytesUsed: byProject["proj-1"] + byProject["proj-2"],
         byProject, recentMetering: fx.emittedMetering, billedGb: 1,
       });
     }
@@ -201,7 +220,8 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("private, no-store");
       expect(await response.json()).toEqual({
-        ok: true, orgId: "org-a", projectId: "proj-2", entryCount: 1, bytesUsed: 4, byKind: { Browsers: { count: 1, bytes: 4 } },
+        ok: true, orgId: "org-a", projectId: "proj-2", entryCount: 2, bytesUsed: byProject["proj-2"],
+        byKind: { Browsers: { count: 1, bytes: 4 }, BuildOutput: { count: 1, bytes: siblingBytes } },
       });
     }
     for (const token of [platformToken, sweeper]) {
@@ -306,18 +326,27 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
     expect(untrustedDelete.status).toBe(403);
 
+    const probe = (key: string) => fx.call(`/v1/entries/${key}`, { method: "HEAD", headers: { authorization: `Bearer ${mainRun}` } });
+    expect((await probe("proof-branch")).status).toBe(403);
+    const proofHead = await probe("proof-main");
+    expect(proofHead.status).toBe(200);
+    expect(proofHead.headers.get("x-cache-manifest-signature")).toBe(sig);
+    expect([proofHead.headers.get("x-cache-hits"), proofHead.headers.get("x-cache-relied")]).toEqual(["0", "0"]);
+
     const trustedRead = await fx.call("/v1/entries/proof-main", {
       method: "GET",
       headers: { authorization: `Bearer ${mainRun}` },
     });
     expect(trustedRead.status).toBe(200);
     expect(await trustedRead.text()).toBe("verified-dafny-proof");
+    expect(trustedRead.headers.get("x-cache-hits")).toBe("1");
     expect(trustedRead.headers.get("x-cache-relied")).toBe("1");
     expect(trustedRead.headers.get("x-cache-manifest-signature")).toBe(sig);
 
     const storedRecord = await fx.metadataIndex.get("org:org-a", "proof-main");
     expect(storedRecord).not.toBeNull();
     await fx.metadataIndex.put({ ...storedRecord!, manifestSignature: "AAAAtamperedSignature" });
+    expect((await probe("proof-main")).status).toBe(422);
     const tamperedRead = await fx.call("/v1/entries/proof-main", {
       method: "GET",
       headers: { authorization: `Bearer ${mainRun}` },
@@ -399,6 +428,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect((await fx.call("/v1/entries/branch-out", { method: "HEAD", headers: { authorization: `Bearer ${branchToken}` } })).status).toBe(200);
 
     fx.advanceMs(DAY_MS);
+    expect((await fx.call("/v1/entries/branch-out", { method: "GET", headers: { authorization: `Bearer ${branchToken}` } })).status).toBe(404);
     expect((await fx.call("/v1/entries/InstalledPackages", { method: "GET", headers })).status).toBe(404);
     expect((await fx.call("/v1/entries/main-out", { method: "HEAD", headers })).status).toBe(404);
     fx.advanceMs(13 * DAY_MS);
@@ -513,6 +543,13 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     const usageJson = (await usageRes.json()) as { billedGb: number; recentMetering: MeteringRecord[] };
     expect(usageJson.billedGb).toBe(1);
     expect(usageJson.recentMetering.length).toBe(1);
+
+    const probe = (team: string) => fx.call(`/v8/artifacts/hash-abc123?teamId=${team}`, { method: "HEAD", headers: { authorization: `Bearer ${orgToken}` } });
+    fx.advanceMs(13 * DAY_MS);
+    expect((await probe("other-org")).status).toBe(403);
+    expect((await probe("acme")).status).toBe(200);
+    fx.advanceMs(DAY_MS);
+    expect((await probe("acme")).status).toBe(404);
   });
 
   it(`persists metadata cleanly through KV and D1 adapters (spec/cache/index.md, "Story: Never install twice")`, async () => {
@@ -644,11 +681,18 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect(reads.map((response) => response.status)).toEqual([200, 200, 200, 200, 200]);
     expect((await d1Idx.get("org:org-a", "same"))?.hits).toBe(6);
     const downloaded = Promise.withResolvers<void>();
+    const probed = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
-    const delayed = cacheGatewayWorker.fetch(new Request("https://cache.example/v1/entries/same", { headers }), {
+    const pauseRead = (method: "GET" | "HEAD") => cacheGatewayWorker.fetch(new Request("https://cache.example/v1/entries/same", { method, headers }), {
       AUTH_SECRET, CACHE_DB: d1, QUOTA_BYTES: 10,
       blobStore: {
         ...blobStore,
+        async head(key) {
+          const metadata = await blobStore.head(key);
+          probed.resolve();
+          await resume.promise;
+          return metadata;
+        },
         async get(key) {
           const blob = await blobStore.get(key);
           downloaded.resolve();
@@ -657,7 +701,9 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
         },
       },
     });
-    await downloaded.promise;
+    const delayed = pauseRead("GET");
+    const delayedProbe = pauseRead("HEAD");
+    await Promise.all([downloaded.promise, probed.promise]);
     try {
       expect((await call("same", "DELETE")).status).toBe(200);
       expect((await call("same", "PUT", "new value")).status).toBe(201);
@@ -665,6 +711,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       resume.resolve();
     }
     expect((await delayed).status).toBe(404);
+    expect((await delayedProbe).status).toBe(404);
     expect(await (await call("same", "GET")).text()).toBe("new value");
     expect((await d1Idx.get("org:org-a", "same"))?.hits).toBe(1);
     const more = await Promise.all(["next", "last"].map((key) => call(key, "PUT", "1234567")));

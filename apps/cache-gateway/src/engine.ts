@@ -422,22 +422,23 @@ async function readEntry(cfg: ResolvedEngineConfig, input: ReadInput): Promise<R
   } else if (isRelied && record.kind === "ProofResults") {
     return fail(422, "invalid_manifest_signature", "Trusted proof result is missing an Ed25519 manifest signature.");
   }
-  let body: Uint8Array<ArrayBuffer> | undefined;
-  if (input.includeBody) {
-    const blob = await cfg.blobStore.get(record.r2Key);
-    if (blob === null) return fail(404, "not_found", "Stored cache blob is missing.");
-    const actualSha256 = await sha256Hex(blob.body);
-    if (actualSha256 !== record.sha256) {
-      return fail(422, "integrity_check_failed", `Stored blob SHA-256 ${actualSha256} does not match recorded ${record.sha256}.`);
-    }
-    body = blob.body;
-  } else {
+  if (!input.includeBody) {
     const head = await cfg.blobStore.head(record.r2Key);
     if (head === null) return fail(404, "not_found", "Stored cache blob is missing.");
+    if (head.size !== record.sizeBytes) return fail(422, "integrity_check_failed", "Stored cache blob size does not match the recorded size.");
+    const current = await cfg.metadataIndex.get(ns.namespace, input.key);
+    if (current?.r2Key !== record.r2Key) return fail(404, "not_found", "The cache entry changed during the probe.");
+    return { ok: true, entry: record };
+  }
+  const blob = await cfg.blobStore.get(record.r2Key);
+  if (blob === null) return fail(404, "not_found", "Stored cache blob is missing.");
+  const actualSha256 = await sha256Hex(blob.body);
+  if (actualSha256 !== record.sha256) {
+    return fail(422, "integrity_check_failed", `Stored blob SHA-256 ${actualSha256} does not match recorded ${record.sha256}.`);
   }
   const updated = await cfg.metadataIndex.touch(record, { at: nowMs, isLent: ns.kind === "shared", isRelied });
   if (updated === null) return fail(404, "not_found", "The cache entry changed during the restore.");
-  return { ok: true, entry: updated, ...(body !== undefined ? { body } : {}) };
+  return { ok: true, entry: updated, body: blob.body };
 }
 
 async function removeEntry(cfg: ResolvedEngineConfig, input: DeleteInput): Promise<DeleteResult | EngineFailure> {

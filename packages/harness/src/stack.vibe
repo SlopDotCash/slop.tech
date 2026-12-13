@@ -39,6 +39,18 @@ export function fullTwinLayer(which: ReadonlyArray<TwinName> = twinNames) {
   return startTwins(which)
 }
 
+export effect function scriptBoatCommands(namespace: string, count: number, stdout = "checked revision") {
+  const { endpoints } = try Twins
+  const response = try Effect.tryPromise(() => sendHttp("POST", new URL(endpoints.boat).origin + "/__control/fault", {
+    namespace,
+    body: {
+      method: "POST", path: "/boat/sandboxes/*/commands", status: 200, count,
+      body: { ok: true, success: true, exitCode: 0, stdout },
+    },
+  }))
+  if (response.status !== 200) try die(new Error("Could not script the Boat command responses"))
+}
+
 export effect function inStack(areas: ReadonlyArray<AreaModule<string>>, options: StackOptions = {}) {
   const { endpoints } = try Twins
   const twinsOrigin = endpoints.clock.replace(/\/clock$/, "")

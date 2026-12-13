@@ -1135,7 +1135,7 @@
         "3014a2106abb"
       ],
       "Story: Never install twice / A cached entry's content always matches the hash recorded when it was written": [
-        "74d72e03fb1d",
+        "2230c7289e3d",
         "ccf4afbaeeaa",
         "d72c8f096c2b"
       ],
@@ -1145,7 +1145,7 @@
         "d72c8f096c2b"
       ],
       "Story: Never install twice / Only a cached entry is restored, and a restore counts as a use": [
-        "e3b0c44298fc",
+        "fffb4d36ffa2",
         "3577101d65ac",
         "d72c8f096c2b"
       ],
@@ -1160,7 +1160,7 @@
         "d72c8f096c2b"
       ],
       "## Story: Keep my cache mine": [
-        "dedee0eab09c"
+        "6aff682f9be1"
       ],
       "Story: Keep my cache mine / A project can measure only its own private cache": [
         "4a27c7b77b86",
@@ -1593,7 +1593,7 @@
         "d15b2c890db7"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
-        "6cd60969ec54",
+        "bd4317e706ea",
         "d61846e9c7d0",
         "6ac522fb3517"
       ],
@@ -1701,7 +1701,7 @@
         "6ac522fb3517"
       ],
       "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
-        "d0e32032c477",
+        "cf63103908ad",
         "251115c43587",
         "6ac522fb3517"
       ],

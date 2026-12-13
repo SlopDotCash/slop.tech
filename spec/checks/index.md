@@ -104,6 +104,9 @@ pure def reportRevisionChecks(r: Run, seconds: int, restored: bool): Run =
 
 The stage at the run's position runs for some seconds. Only an internal run counts those seconds toward billing.
 Passing it moves the run to the next stage, and the tenth pass ends the run.
+An empty workspace, a different commit or an invalid command response
+cannot pass a stage. A queued job checks that its stage is still current
+before starting a container and again before saving a successful result.
 
 ```quint
 pure def accrued(r: Run, seconds: int): int = if (r.external) 0 else r.billed + seconds
@@ -456,6 +459,10 @@ pure def alwaysOnlyACancelCutsOff(r: Run): bool = r.cutOff implies r.result == C
 It counts as passed, as if it had run, and is shown as reused, free. The
 cache says whether the result it holds was written by a trusted run, a
 check on a merged change.
+Reusing an individual stage requires a verified result for the same
+organization, project, revision, stage and commands through that stage.
+The preview also depends on the supplied preview content. A log line or
+an object listing alone cannot establish a pass or waive a charge.
 
 ```quint
 pure def trustSensitive(s: Stage): bool = s == Model or s == Proofs

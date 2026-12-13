@@ -13,8 +13,7 @@ export {
   orderedStages,
   parseThreadNumber,
   stageDisplayNames,
-  storeStageCache,
   threadFromRunKey,
   verifyArtifactsReachable,
 } from "./providers.ts";
-export type { CacheProbe, ChecksProviderConfig, StageExecution } from "./providers.ts";
+export type { CacheProbe, ChecksProviderConfig, StageExecution, StageInput } from "./providers.ts";

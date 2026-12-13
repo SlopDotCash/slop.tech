@@ -13,7 +13,7 @@ import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
 import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
-import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
+import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
 import { initial as initialIdentity } from "../gen/identity.effect.vibe"
 import { areas as defaultAreas } from "../src/areas.vibe"
@@ -1892,7 +1892,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
   },
 )
 
-it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD, 10-stage Boat checks, WfP preview on Dispatch, and R2 cache (${j1Cite})`, () =>
+it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD, ten Boat command receipts, WfP preview on Dispatch, and R2 cache (${j1Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j1")
@@ -1931,6 +1931,7 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
       const projRef: CellRef = { kind: "project", org, project }
       const projRt = try env.stack.cells.at(projRef)
       try env.stepMachine(projRef, "hosting", "" as InstanceKey, [{ type: "push", thread: 1 }])
+      try scriptBoatCommands(env.namespace, 10)
       try projRt.command({
         kind: "outside",
         type: "repo.pushed",
