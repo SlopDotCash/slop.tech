@@ -235,7 +235,7 @@ const grants = clients.map((client, i) => ({ client, grantId: ids.parse("AgentGr
 function evidenceOf(credential: string): Evidence | undefined {
   const [kind = "", ...parts] = credential.split(":")
   const person = ids.parse("PersonId", parts.at(-1))
-  if (kind === "session" && person !== undefined) return { kind, person, via: "web" }
+  if (kind === "session" && person !== undefined) return { kind, person, via: parts[0] === "email" ? "email" : "web" }
   const ask = ids.parse("AskId", parts[0])
   if (kind === "passkey" && person !== undefined && ask !== undefined) return { kind: "session", person, via: "web", passkey: { ask, at: Number(parts[1]) as Instant } }
   if (kind === "staff" && person !== undefined) return { kind: "access", person }

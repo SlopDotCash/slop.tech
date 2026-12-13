@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Work as a team"
-import type { Acting, CellRef, Command, Frame, InstanceKey, OrgId, PersonId, Reply } from "@vc/kit"
+import type { Acting, CellRef, CellReply, Command, Frame, InstanceKey, OrgId, PersonId } from "@vc/kit"
 import type { SeatedRole } from "../gen/identity.effect.vibe"
 
 export type Forbidden = { readonly kind: "Forbidden" }
@@ -12,7 +12,7 @@ export type MembershipCeiling =
   | { readonly kind: "member"; readonly role: MemberRole; readonly tenure: string | null; readonly revision: number }
 
 export service Cells {
-  command(ref: CellRef, command: Command): Reply!!
+  command(ref: CellRef, command: Command): CellReply!!
   read(ref: CellRef, area: string, key: InstanceKey, viewer: Acting): (Frame | undefined)!!
   readonly watch: (ref: CellRef, area: string, key: InstanceKey, viewer: Acting) => Stream.Stream<Frame, Forbidden>
   readonly membershipCeiling?: (org: OrgId, person: PersonId) => MembershipCeiling!!

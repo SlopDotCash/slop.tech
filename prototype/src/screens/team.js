@@ -4,7 +4,7 @@
 .team-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.75rem; padding: 0.75rem 1rem; border-top: 1px solid var(--border); }
 .team-row:first-child { border-top: 0; }
 .team-role { display: inline-flex; align-items: center; gap: 0.25rem; }
-.team-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.125rem 1rem; padding: 0.75rem 1rem; border-top: 1px solid var(--border); }
+.team-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.125rem 1rem; padding: 0.75rem 1rem; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .team-entry:first-child { border-top: 0; }
 .team-roles .way { align-items: flex-start; flex-wrap: nowrap; }
 .team-roles .way > .stack { flex: 1 1 auto; min-width: 0; }
@@ -13,13 +13,14 @@
 
   Object.assign(VC_SEED.ui, { invite: { email: "", role: "Developer" }, auditKind: "all", teamTab: "members", orgDraft: "" });
 
-  const CHANNELS = { web: "Browser", phone: "Phone", telegram: "Telegram", agent: "Agent", staff: "Staff", store: "Store" };
+  const CHANNELS = { web: "Browser", push: "Push notification", email: "Email", telegram: "Telegram", agent: "Agent", cli: "CLI", guest: "Guest", staff: "Staff", system: "System", store: "Store" };
+  const channelOf = (value) => value === "phone" ? "push" : Object.hasOwn(CHANNELS, value) ? value : undefined;
   const MANAGERS = ["Owner", "Admin"];
-  const KINDS = [["all", "All activity"], ["members", "Members"], ["organization", "Organization"], ["approvals", "Approvals"], ["shipping", "Shipping"], ["money", "Money"], ["staff", "Staff"]];
+  const KINDS = [["all", "All activity"], ["members", "Members"], ["organization", "Organization"], ["projects_create", "Created a project"], ["chat_startThread", "Started a thread"], ["approvals", "Approvals"], ["shipping", "Shipping"], ["money", "Money"], ["staff", "Staff"]];
   const ACTIVITY_LIMIT = 50;
   const INVITE_MIN = 7 * 1440;
   const MEMBERS = /^(Invited |Cancelled the invite |Changed .+'s role |Removed [A-Z][a-z]+ [A-Z]|Left |Deleted the account )/;
-  const kindOf = (r) => (r.channel === "staff" ? "staff"
+  const kindOf = (r) => r.eventKind ?? (r.channel === "staff" ? "staff"
     : /^Renamed the organization /.test(r.what) ? "organization"
     : r.icon === "receipt" ? "money"
       : r.icon === "team" || MEMBERS.test(r.what) ? "members"
@@ -35,11 +36,11 @@
     if (since.getUTCMonth() === 1 && since.getUTCDate() === 29) since.setUTCHours(0, 0, 0, 0);
     since.setUTCFullYear(since.getUTCFullYear() - 1);
     const deploys = (s.projects ?? []).flatMap((p) => VC.records(p.id, s).deploys.map((d) => ({
-      icon: "ship", what: `Deployed ${d.v} of ${p.name}: ${d.what}`, by: d.by, channel: "web", eventId: d.eventId, occurredAt: d.occurredAt, project: p.id,
+      icon: "ship", what: `Deployed ${d.v} of ${p.name}: ${d.what}`, by: d.by, channel: d.channel, eventId: d.eventId, occurredAt: d.occurredAt, project: p.id,
     })));
     return [...(s.audit ?? []), ...deploys].filter((r) => r.occurredAt >= since.getTime() && r.occurredAt <= now)
       .sort((a, b) => b.occurredAt - a.occurredAt).slice(0, ACTIVITY_LIMIT)
-      .map((r) => ({ ...r, minutesAgo: Math.floor((now - r.occurredAt) / 60_000) }));
+      .map((r) => ({ ...r, channel: channelOf(r.channel), minutesAgo: Math.floor((now - r.occurredAt) / 60_000) }));
   };
   VC.record = record;
   const note = (s, icon, what) => s.audit.unshift({ icon, what, by: s.me.name, channel: "web", ...VC.activityStamp() });
@@ -123,14 +124,17 @@
     const shown = record(s, now).filter((r) => s.ui.auditKind === "all" || kindOf(r) === s.ui.auditKind);
     const rows = shown.map((r) => ({
       event_id: r.eventId, event_kind: kindOf(r), actor: r.channel === "staff" ? "Slop staff" : r.by, project_id: r.project ?? "",
-      summary: r.what, occurred_at: new Date(r.occurredAt).toISOString(),
+      channel: r.channel, summary: r.what, occurred_at: new Date(r.occurredAt).toISOString(),
     }));
     const download = rows.length
       ? `<a class="btn sm" download="${esc(s.org.slug)}-activity.json" href="data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(rows, null, 2))}">Export activity</a>`
       : ui.btn("Export activity", null, { size: "sm", disabled: true });
     return `<div class="row between wrap"><label><span class="sr">Show</span><select class="select" id="team-kind" data-model="ui.auditKind" data-model-live style="width:auto">${KINDS.map(([k, label]) => `<option value="${k}"${k === s.ui.auditKind ? " selected" : ""}>${label}</option>`).join("")}</select></label>${download}</div>
       <p class="small quiet">Filter the ${ACTIVITY_LIMIT} most recent events. Export saves the rows shown here.</p>
-      <section class="card flush" aria-label="Activity">${shown.map((r) => `<div class="team-entry"><span>${esc(r.what)}</span><span class="num small quiet">${ui.ago(r.minutesAgo)}</span><span class="small quiet">${r.channel === "staff" ? CHANNELS.staff : r.channel === "system" ? esc(r.by) : `${esc(r.by)} · ${CHANNELS[r.channel] || "Browser"}`}</span></div>`).join("") || `<div class="team-entry quiet">Nothing yet</div>`}</section>`;
+      <section class="card flush" aria-label="Activity">${rows.map((r, index) => {
+        const by = r.channel === "staff" ? r.actor : `${r.actor} · ${CHANNELS[r.channel] ?? "Channel unavailable"}`;
+        return `<div class="team-entry"><span>${esc(r.summary)}</span><span class="num small quiet">${ui.ago(shown[index].minutesAgo)}</span><span class="small quiet">${esc(by)}${r.project_id ? ` · ${esc(r.project_id)}` : ""}</span></div>`;
+      }).join("") || `<div class="team-entry quiet">Nothing yet</div>`}</section>`;
   };
 
   VC.screen("team", {

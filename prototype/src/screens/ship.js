@@ -568,11 +568,11 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   });
 
   /* A version goes live in a project's records; its first deploy makes the production environment at the project's own address. */
-  const goLive = (c, p, what, v = nextVersion(c)) => {
+  const goLive = (c, p, what, v = nextVersion(c), channel = "web") => {
     const me = VC.state.me.name;
     c.deploys.forEach((d) => { if (d.state === "live") d.state = "ok"; });
     const known = c.deploys.find((d) => d.v === v);
-    if (known) known.state = "live"; else c.deploys.unshift({ v, what, minutesAgo: 0, ...VC.activityStamp(), by: me, state: "live" });
+    if (known) known.state = "live"; else c.deploys.unshift({ v, what, channel, minutesAgo: 0, ...VC.activityStamp(), by: me, state: "live" });
     if (!production(c)) {
       c.envs.unshift({ id: "production", name: "Production", url: p.url, state: "ok", version: v, deployedMin: 0, by: me });
       if (!c.ship.domains.length) c.ship.domains.push({ name: p.url, state: "ok" });

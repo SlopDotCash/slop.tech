@@ -6,7 +6,7 @@ import { approvalExpiryHours, approvalPermission, parseAsk } from "@vc/approvals
 import { cashBasisWallet, readWalletBonus } from "@vc/billing"
 import { ReleaseActivity, releaseActivity } from "@vc/builds"
 import { hasPendingMainRequest, pendingMainRelease } from "@vc/hosting"
-import type { AreaModule, AskId, BuildOwner, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
+import type { ActivityChannel, AreaModule, AskId, BuildOwner, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
 import { BuildOwnerSchema, CellStore, Clock, ids, suspensionActivity } from "@vc/kit"
 import { canRestore, parseProject, retentionDays } from "@vc/projects"
 import { Cells } from "./cells.vibe"
@@ -62,6 +62,7 @@ export type ListProjectionUpdate =
   | {
       readonly kind: "threads"
       readonly op: "upsert"
+      readonly source?: "receipt"
       readonly orgId: OrgId
       readonly projectId: ProjectId
       readonly threadId: string
@@ -77,6 +78,7 @@ export type ListProjectionUpdate =
   | {
       readonly kind: "running"
       readonly op: "upsert"
+      readonly source?: "receipt"
       readonly orgId: OrgId
       readonly projectId: ProjectId
       readonly containerId: string
@@ -90,6 +92,7 @@ export type ListProjectionUpdate =
   | {
       readonly kind: "waiting"
       readonly op: "upsert"
+      readonly source?: "receipt"
       readonly orgId: OrgId
       readonly projectId: ProjectId
       readonly askId: string
@@ -143,6 +146,7 @@ export type ListProjectionUpdate =
       readonly orgId: OrgId
       readonly projectId: ProjectId | ""
       readonly eventId: string
+      readonly legacyPrefix?: string
       readonly actor: string
       readonly eventKind: string
       readonly summary: string
@@ -338,6 +342,7 @@ function decodeRow(row: Record<string, unknown>): Record<string, unknown> {
 const dayMs = 86_400_000
 const noNewerThread = "NOT EXISTS (SELECT 1 FROM lists_threads WHERE org_id = ? AND project_id = ? AND thread_id = ? AND seq > ?)"
 const questionPrefix = (projectId: string) => `${projectId}:`
+const sequenceComparison = (source?: "receipt") => source === "receipt" ? ">" : ">="
 
 async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate) {
   const jsonOf = (data?: Record<string, unknown>) => JSON.stringify(data ?? {})
@@ -376,7 +381,11 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
       return
     }
     await db.prepare(
-      "INSERT INTO lists_threads (org_id, project_id, thread_id, title, stage, need, mode, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id, thread_id) DO UPDATE SET title = excluded.title, stage = excluded.stage, need = excluded.need, mode = excluded.mode, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_threads.seq",
+      `INSERT INTO lists_threads (org_id, project_id, thread_id, title, stage, need, mode, seq, updated_at, data_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (org_id, project_id, thread_id) DO UPDATE SET title = excluded.title, stage = excluded.stage, need = excluded.need,
+         mode = excluded.mode, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
+       WHERE excluded.seq ${sequenceComparison(update.source)} lists_threads.seq`,
     ).bind(update.orgId, update.projectId, update.threadId, update.title, update.stage, update.need, update.mode, update.seq, update.updatedAt, jsonOf(update.data)).run()
     return
   }
@@ -389,7 +398,8 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
       `INSERT INTO lists_running (org_id, project_id, container_id, status, started_at, seq, updated_at, data_json)
        SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${noNewerThread}
        ON CONFLICT (org_id, project_id, container_id) DO UPDATE SET status = excluded.status, started_at = excluded.started_at,
-         seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_running.seq`,
+         seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
+       WHERE excluded.seq ${sequenceComparison(update.source)} lists_running.seq`,
     ).bind(update.orgId, update.projectId, update.containerId, update.status, update.startedAt, update.seq, update.updatedAt, jsonOf(update.data),
       update.orgId, update.projectId, update.containerId, update.seq).run()
     return
@@ -447,7 +457,7 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
          ?, ''), ?, ?, ?, ?, ? WHERE ${noNewerThread}
        ON CONFLICT (org_id, ask_id) DO UPDATE SET ask_id = ?, ask_kind = excluded.ask_kind, requested_by = excluded.requested_by,
          expires_at = excluded.expires_at, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
-       WHERE lists_waiting.project_id = excluded.project_id AND excluded.seq >= lists_waiting.seq
+       WHERE lists_waiting.project_id = excluded.project_id AND excluded.seq ${sequenceComparison(update.source)} lists_waiting.seq
        RETURNING requested_by`,
     ).bind(orgId, projectId, scoped, askId, scoped, orgId, projectId, scoped, update.askKind, update.starter ?? null,
       orgId, projectId, askId, update.requestedBy ?? null, update.createdAt, update.expiresAt, update.seq, update.updatedAt,
@@ -465,14 +475,16 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     return
   }
   if (update.kind === "activity") {
+    const legacy = update.eventKind === "projects_create" ? update.eventId : update.legacyPrefix
     await db.prepare(
       `INSERT INTO lists_activity (org_id, project_id, event_id, actor, event_kind, summary, occurred_at, data_json)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE ? <> 'projects_create' OR NOT EXISTS (
-         SELECT 1 FROM lists_activity WHERE org_id = ? AND event_id GLOB ? AND event_kind = 'projects_create'
+       WHERE ? IS NULL OR NOT EXISTS (
+         SELECT 1 FROM lists_activity WHERE org_id = ? AND project_id = ? AND event_kind = ?
+           AND event_id >= ? AND event_id < ? AND event_id = ? || ':' || occurred_at
        ) ON CONFLICT (org_id, event_id) DO NOTHING`,
     ).bind(update.orgId, update.projectId, update.eventId, update.actor, update.eventKind, update.summary, update.occurredAt,
-      jsonOf(update.data), update.eventKind, update.orgId, `${update.eventId}:*`).run()
+      jsonOf(update.data), legacy ?? null, update.orgId, update.projectId, update.eventKind, `${legacy}:`, `${legacy};`, legacy ?? null).run()
     return
   }
   if (update.kind === "margins") {
@@ -782,6 +794,7 @@ export interface ThreadListProjection {
   readonly updatedAt: number
   readonly actor?: string
   readonly eventKind?: string
+  readonly via?: ActivityChannel
   readonly summary?: string
   readonly starter?: PersonId
   readonly requestedBy?: string
@@ -801,6 +814,10 @@ export function withProjectTimer(store: SqlDriver, key: string, frame: Frame): F
   )
   const timer = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ProjectTimer))(row?.body))
   return timer === undefined ? frame : { ...frame, rows: [frame.rows?.[0], timer] }
+}
+
+export function projectTitle(project: ProjectId, name?: string, prompt?: string) {
+  return name?.trim() || prompt?.trim().split(/\s+/).slice(0, 4).join(" ") || project
 }
 
 export function projectSnapshot(
@@ -824,7 +841,7 @@ export function projectSnapshot(
     }
   }
   const prompt = meta?.prompt?.trim()
-  const name = title || prompt?.split(/\s+/).slice(0, 4).join(" ") || ref.project
+  const name = projectTitle(ref.project, title, prompt)
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "project"
   return {
     ...id, op: "upsert", name, slug, status: state.phase,
@@ -942,7 +959,7 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
       return try project({
         kind: "activity", op: "upsert", orgId: cell.org, projectId: "", eventKind,
         eventId: `${eventKind}:${cell.org}:${state.recorded}`, ...suspensionActivity[eventKind],
-        occurredAt: input, data: { identityOrder: state.recorded },
+        occurredAt: input, data: { identityOrder: state.recorded, via: "staff" },
       }, lastAttempt)
     },
     complete,
@@ -1042,9 +1059,11 @@ export effect function registerThread(lists: ListsStore, store: SqlDriver, ref: 
 }
 
 export async function projectThreadState(store: ListsStore, input: ThreadListProjection): Promise<void> {
+  const source = input.eventKind === undefined ? {} : { source: "receipt" as const }
   await store.project({
     kind: "threads",
     op: "upsert",
+    ...source,
     orgId: input.orgId,
     projectId: input.projectId,
     threadId: input.threadId,
@@ -1067,6 +1086,7 @@ export async function projectThreadState(store: ListsStore, input: ThreadListPro
     await store.project({
       kind: "running",
       op: "upsert",
+      ...source,
       orgId: input.orgId,
       projectId: input.projectId,
       containerId: input.threadId,
@@ -1097,6 +1117,7 @@ export async function projectThreadState(store: ListsStore, input: ThreadListPro
     await store.project({
       kind: "waiting",
       op: "upsert",
+      ...source,
       orgId: input.orgId,
       projectId: input.projectId,
       askId: input.threadId,
@@ -1132,12 +1153,13 @@ export async function projectThreadState(store: ListsStore, input: ThreadListPro
       op: "upsert",
       orgId: input.orgId,
       projectId: input.projectId,
-      eventId: `${input.eventKind}:${input.threadId}:${input.seq}:${input.updatedAt}`,
+      eventId: `${input.eventKind}:${input.projectId}:${input.threadId}:${input.seq}`,
+      legacyPrefix: `${input.eventKind}:${input.threadId}:${input.seq}`,
       actor: input.actor ?? "member",
       eventKind: input.eventKind,
       summary: input.summary,
       occurredAt: input.updatedAt,
-      data: { thread: input.threadId, title: input.title, stage: input.stage },
+      data: { thread: input.threadId, title: input.title, stage: input.stage, via: input.via },
     })
   }
   await store.syncProjectCounts(input.orgId, input.projectId, input.updatedAt)

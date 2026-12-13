@@ -7,7 +7,7 @@
 import { parseProject } from "@vc/projects"
 import { mayReviewApproval, parseAsk, type Ask } from "@vc/approvals"
 import { StripeBilling, WalletCheckoutIntent, cashBasisWallet, stripeBillingLayer, stripePlanMode } from "@vc/billing"
-import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, ids, mostSubscriptions, parseCellName, publicGitHubRepo, releaseActivities, suspensionActivity } from "@vc/kit"
+import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, type CellReply, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, chatActivities, ids, mostSubscriptions, parseCellName, publicGitHubRepo, releaseActivities, suspensionActivity } from "@vc/kit"
 import { Schemas as BillingSchemas, generationIncluded, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
@@ -15,7 +15,7 @@ import { Cells, sure } from "./cells.vibe"
 import { Credentials, MisnamedNeeds, ReviewLinks, StaffAudit, acting, edgeViewer, mayStepUp, misnamedNeeds, needsNothing, offers, organizationState, permits, recordStaffSupportAccess, scoped } from "./edge.auth.vibe"
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp, gatewayCredentials } from "./git.vibe"
-import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, suspensionOf, type ListSubscription } from "./lists.vibe"
+import { ListsService, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, projectTitle, suspensionOf, type ListSubscription } from "./lists.vibe"
 import { reviewRequest, stopReviewEmail } from "./review.web.vibe"
 import { downloadArchive, projectOf, acceptGitHubMerge, sourceHistory, sourceTool, githubSetup } from "./source.vibe"
 import { WalletStatus, interactiveWork, wholeOrg, workspaceAccess } from "./policies.vibe"
@@ -177,19 +177,6 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
 
-const chatProjectedTools: ReadonlyMap<string, string> = new Map([
-  ["chat_startThread", "Started a thread"],
-  ["chat_applyCheckpoint", "Queued changes from a paired computer"],
-  ["chat_steer", "Updated a thread"],
-  ["chat_answer", "Answered a question"],
-  ["chat_setMode", "Changed thread mode"],
-  ["chat_mergeThread", "Requested a merge"],
-  ["chat_mergeReady", "Requested a merge"],
-  ["chat_discard", "Discarded a thread"],
-  ["chat_stopAgent", "Stopped an agent"],
-  ["chat_continueThread", "Continued a thread"],
-])
-
 const approvalActivity: ReadonlyMap<string, string> = new Map([
   ["approvals_answer", "Answered a request"],
   ["approvals_approve", "Approved a request"],
@@ -234,12 +221,12 @@ function actorLabelOf(actingViewer: Acting): string {
   return actingViewer.principal.kind
 }
 
-effect function projectToolOutcome(name: string, validated: unknown, reply: Extract<Reply, { readonly kind: "done" }>, actingViewer: Acting) {
-  const chat = chatProjectedTools.has(name)
+effect function projectToolOutcome(name: string, validated: unknown, reply: Extract<Reply, { readonly kind: "done" }>, actingViewer: Acting, acceptance: CellReply["acceptance"]) {
+  const chat = chatActivities.get(name)
   if (!chat && name !== "projects_create" && name !== "projects_rename" && name !== "projects_remove" && name !== "projects_restore") return
   const lists = try Effect.serviceOption(ListsService)
   if (Option.isNone(lists) || !isRecord(validated)) return
-  const now = try (try Clock).now
+  const at = acceptance?.at ?? try (try Clock).now
   const actor = actorLabelOf(actingViewer)
 
   if (chat) {
@@ -260,7 +247,7 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
       ...(typeof buildState?.previewUrl === "string" ? { previewUrl: buildState.previewUrl } : {}),
       ...(typeof buildState?.currentStep === "string" ? { currentStep: buildState.currentStep } : {}),
     }
-    try promise(() => projectThreadState(lists.value.store, {
+    const write = Effect.tryPromise(() => projectThreadState(lists.value.store, {
       orgId,
       projectId,
       threadId,
@@ -270,14 +257,15 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
       mode,
       agents,
       seq: reply.seq,
-      updatedAt: now,
+      updatedAt: at,
       actor,
+      via: acceptance?.via,
       requestedBy: actor,
       eventKind: name,
-      summary: `${name === "chat_applyCheckpoint" ? chatProjectedTools.get(name) : name.replace(/^chat_/, "")} on ${title}`,
+      summary: `${chat} · ${title}`,
       data,
     }))
-    return
+    return Effect.retry(write, { times: 1 }) catch () => true
   }
 
   const orgId = ids.parse("OrgId", validated.org)
@@ -286,12 +274,13 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
   const ref = { kind: "project" as const, org: orgId, project: projectId }
   const frame = try (try Cells).read(ref, "projects", validated.project as InstanceKey, actingViewer)
   if (!frame) return
-  const update = projectSnapshot(ref, frame, now, typeof validated.origin === "string" ? validated.origin : undefined)
+  const updatedAt = frame.seq === reply.seq ? at : try (try Clock).now
+  const update = projectSnapshot(ref, frame, updatedAt, typeof validated.origin === "string" ? validated.origin : undefined)
   if (!update) return
-  const deferred = Effect.tryPromise(() => lists.value.store.project(update)) catch () => true
-  if (deferred) return
-  if (name === "projects_create" && update.op === "upsert") {
-    try promise(() => lists.value.store.project({
+  Effect.tryPromise(() => lists.value.store.project(update)) catch () => undefined
+  if (name === "projects_create" && (update.op === "upsert" || update.removal?.phase === "Deleted")) {
+    const title = projectTitle(projectId, typeof validated.name === "string" ? validated.name : undefined, typeof validated.prompt === "string" ? validated.prompt : undefined)
+    const write = Effect.tryPromise(() => lists.value.store.project({
       kind: "activity",
       op: "upsert",
       orgId,
@@ -299,13 +288,16 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
       eventId: `projects_create:${projectId}:${reply.seq}`,
       actor,
       eventKind: "projects_create",
-      summary: `Created project ${update.name}`,
-      occurredAt: now,
+      summary: `Created project ${title}`,
+      occurredAt: at,
+      data: { via: acceptance?.via },
     }))
+    return Effect.retry(write, { times: 1 }) catch () => true
   }
 }
 
 const supportDenied = { status: 403, reply: refused({ kind: "NotPermitted", needs: "Staff" }) }
+const activityUnavailable = { status: 503, reply: refused({ kind: "NotAnInput", issues: "Could not confirm Activity. Retry the same request.", retryable: true }) }
 const supportUnavailable = { status: 503, reply: refused({ kind: "NotAnInput", issues: "Support is unavailable" }) }
 const supportProjectLimit = 200
 schema SupportOrganization { id: string; name: string; builders: number }
@@ -350,7 +342,7 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
     const id = try promise(() => digest("activity", entry.event_id))
     const label = kind === "identity_suspend" || kind === "identity_reinstate" ? suspensionActivity[kind].summary
       : kind === "projects_create" ? "Created a project"
-      : chatProjectedTools.get(kind) ?? approvalActivity.get(kind) ?? releaseActivities.get(kind)?.label ?? "Organization activity"
+      : chatActivities.get(kind) ?? approvalActivity.get(kind) ?? releaseActivities.get(kind)?.label ?? "Organization activity"
     return { id, summary: label, occurredAt: entry.occurred_at }
   })
   const value = {
@@ -376,7 +368,7 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
   if (lists) {
     try promise(() => lists.project({
       kind: "activity", op: "upsert", orgId: org, projectId: "", eventId, eventKind: tool,
-      actor: "Slop support", summary, occurredAt: openedAt, data: { identityOrder: identityOf(reply.after)?.recorded },
+      actor: "Slop support", summary, occurredAt: openedAt, data: { identityOrder: identityOf(reply.after)?.recorded, via: "staff" },
     }))
   }
   return { status: 200, reply: { kind: "done" as const, value, seq: reply.seq } }
@@ -573,7 +565,10 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     ? try Effect.result(pairingCommand(name, at.cell, who.value, input.value))
     : Result.succeed({ acting: who.value, input: raw })
   if (Result.isFailure(command)) return { status: statusOf(command.failure), reply: refused(command.failure) }
-  const reply = try cells.command(at.cell, { kind: "tool", tool: name, ...command.success, idem })
+  const recorded = name === "projects_create" || chatActivities.has(name)
+  const { acceptance, ...reply } = try cells.command(at.cell, {
+    kind: "tool", tool: name, ...command.success, idem, ...(recorded ? { includeAcceptance: true as const } : {}),
+  })
   if ((name === "identity_restore" || name === "identity_reinstate") && reply.kind === "done" && at.cell.kind === "org") {
     const auth = try Effect.serviceOption(AuthService)
     const project = Option.getOrUndefined(auth)?.projectRoster
@@ -596,7 +591,10 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     const { fee, feeCost } = try orDie(Schema.decodeUnknownEffect(FeeReceipt)(reply.value))
     return { status: 200, reply: { kind: "done" as const, value: { fee, feeCost }, seq: reply.seq } }
   }
-  if (reply.kind === "done") try projectToolOutcome(name, input.value, reply, who.value)
+  if (reply.kind === "done") {
+    if (recorded && !acceptance) return activityUnavailable
+    if (try projectToolOutcome(name, input.value, reply, who.value, acceptance)) return activityUnavailable
+  }
   if (keyedAsk && name === "approvals_presentPasskey" && reply.kind === "done" && isRecord(reply.value)) {
     return { status: 200, reply: { ...reply, after: reply.value.after } }
   }

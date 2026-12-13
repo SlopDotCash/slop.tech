@@ -7,7 +7,7 @@ import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { to, type Where } from "../../shell/where.ts"
-import { callTool, readSource } from "../../transport.vibe"
+import { callTool, launchTool, readSource } from "../../transport.vibe"
 import { watchHosting } from "../ship/release.vibe"
 
 interface SourceProps {
@@ -142,14 +142,14 @@ export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceP
     setBusy(true)
     setError(undefined)
     const prompt = (recovery.action === "undo" ? "Undo " : "Restore ") + recovery.selected.slice(0, 12) + " on " + recovery.branch
-    const response = await attempt(where.runtime, callTool("chat_startThread", {
+    const response = await attempt(where.runtime, launchTool(where.viewer.id, "chat_startThread", {
       org: where.org, project, thread: newThread, mode: "Build", prompt, recovery,
     }, idem))
     setBusy(false)
     if (response.kind === "ok" && response.value.kind === "done") {
       navigate(to.chat(where.org, project, newThread))
     } else {
-      setError("Could not open the recovery thread. Refresh history and compare again.")
+      setError("Could not confirm the recovery thread. Retry this comparison to check the same request.")
     }
   }
   return (

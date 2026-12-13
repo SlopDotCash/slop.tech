@@ -1,5 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
+// spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Only an Owner or an Admin exports the activity record, and exporting changes nothing else"; spec/delivery/index.md, "Story: A message between cells is applied once"
 import {
   Alert,
   Badge,
@@ -28,7 +29,7 @@ import {
   TabsTrigger,
   useToast,
 } from "@repo/ui"
-import { nativeChannels, NativeTrack, type OrgId, releaseActivities, suspensionActivity } from "@vc/kit"
+import { ActivityChannel, chatActivities, nativeChannels, NativeTrack, type OrgId, releaseActivities, suspensionActivity } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useReducer, useState } from "react"
 import type { Watch } from "../../frames.vibe"
@@ -52,6 +53,7 @@ const AuditEntrySchema = Schema.Struct({
   actor: Schema.NonEmptyString,
   project_id: Schema.String,
   summary: Schema.String,
+  data: Schema.optionalKey(Schema.Unknown),
   occurred_at: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000_000 })),
 }).check(Schema.makeFilter((entry) => {
   switch (entry.event_kind) {
@@ -65,7 +67,23 @@ const AuditEntrySchema = Schema.Struct({
   }
 }))
 
-type AuditEntry = typeof AuditEntrySchema.Type
+const hasChannel = Schema.is(Schema.Struct({ via: ActivityChannel }))
+const auditEntry = ({ data, ...entry }: typeof AuditEntrySchema.Type) => ({
+  ...entry, channel: hasChannel(data) ? data.via : undefined,
+})
+type AuditEntry = ReturnType<typeof auditEntry>
+const channelNames = {
+  web: "Browser", push: "Push notification", email: "Email", telegram: "Telegram", agent: "Agent",
+  cli: "CLI", guest: "Guest", staff: "Staff", system: "System", store: "Store",
+} satisfies Record<ActivityChannel, string>
+const activityLabels = new Map([
+  ...chatActivities,
+  ["projects_create", "Created a project"],
+  ["identity_openSupportView", "Opened support view"],
+  ["identity_suspend", "Suspended the organization"],
+  ["identity_reinstate", "Reinstated the organization"],
+  ["approvals_approve", "Approved a request"],
+])
 const Activity = Schema.Union([Schema.Struct({ activity: Schema.Array(AuditEntrySchema) }), Schema.Struct({ unavailable: Schema.Literal(true) })])
 const activityOf = (org: OrgId): Watch<typeof Activity.Type> => ({ schema: Activity, list: { kind: "activity", org } })
 const exported = Schema.is(Schema.Struct({ recordExports: Schema.Int.check(Schema.isGreaterThan(0)) }))
@@ -169,19 +187,19 @@ function ActivityControls({ where, kinds, kind, setKind, filtered }: {
       setDownload("failed")
       return
     }
-    const rows = filtered.map(({ event_id, event_kind, actor, project_id, summary, occurred_at }) => ({
-      event_id, event_kind, actor, project_id, summary, occurred_at: new Date(occurred_at).toISOString(),
+    const rows = filtered.map(({ event_id, event_kind, actor, channel, project_id, summary, occurred_at }) => ({
+      event_id, event_kind, actor, channel, project_id, summary, occurred_at: new Date(occurred_at).toISOString(),
     }))
     setDownload({ url: `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(rows, null, 2))}` })
   }
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex w-full max-w-sm items-center gap-2 [&>span]:min-w-0">
           <Label htmlFor="activity-filter">Filter</Label>
-          <Select disabled={download === "busy"} id="activity-filter" value={kind} onValueChange={setKind} className="w-44">
+          <Select disabled={download === "busy"} id="activity-filter" value={kind} onValueChange={setKind}>
             <SelectOption value="all">All events</SelectOption>
-            {kinds.map((value) => <SelectOption key={value} value={value}>{releaseActivities.get(value)?.label ?? value}</SelectOption>)}
+            {kinds.map((value) => <SelectOption key={value} value={value}>{activityLabels.get(value) ?? releaseActivities.get(value)?.label ?? value}</SelectOption>)}
           </Select>
         </div>
         {typeof download === "object" ? (
@@ -199,7 +217,11 @@ type ActivityContext = { readonly where: Where; readonly members?: ReadonlyArray
 
 function ActivityPanel({ entries, where, members }: ActivityContext & { readonly entries: ReadonlyArray<AuditEntry> }) {
   const [kind, setKind] = useState("all")
-  const projects = new Map<string, string>(where.projects?.map((project) => [project.id, project.name]))
+  const projects = new Map<string, string>()
+  for (const [name, group] of Map.groupBy(where.projects ?? [], (project) => project.name)) {
+    const distinct = group.length > 1 && new Set(group.map(({ id }) => id.slice(-6))).size === group.length
+    for (const { id } of group) projects.set(id, group.length === 1 ? name : `${name} · ${distinct ? id.slice(-6) : id}`)
+  }
   const names = new Map<string, string>()
   for (const member of members ?? []) {
     if ("user" in member && member.user.name) names.set(member.userId, member.user.name)
@@ -207,7 +229,7 @@ function ActivityPanel({ entries, where, members }: ActivityContext & { readonly
   function actorName({ actor, event_kind }: AuditEntry) {
     const by = releaseActivities.get(event_kind)?.by
     if (by === "store" && isStore(actor)) return nativeChannels[actor]
-    return by === "member" ? names.get(actor) ?? actor : actor
+    return by === "member" || chatActivities.has(event_kind) || event_kind === "projects_create" ? names.get(actor) ?? actor : actor
   }
   const kinds = new Set(entries.map((item) => item.event_kind))
   if (kind !== "all") kinds.add(kind)
@@ -227,8 +249,7 @@ function ActivityPanel({ entries, where, members }: ActivityContext & { readonly
             <TableHeader className="@max-3xl:sr-only">
               <TableRow>
                 <TableHead>Event</TableHead>
-                <TableHead>Actor</TableHead>
-                <TableHead>Event type</TableHead>
+                <TableHead>Actor and channel</TableHead>
                 <TableHead className="text-right">When</TableHead>
               </TableRow>
             </TableHeader>
@@ -236,11 +257,13 @@ function ActivityPanel({ entries, where, members }: ActivityContext & { readonly
               {filtered.map((entry) => (
                 <TableRow key={entry.event_id} className="@max-3xl:flex @max-3xl:flex-wrap @max-3xl:items-center @max-3xl:gap-2 @max-3xl:p-4 @max-3xl:[&>td]:p-0">
                   <TableCell className="wrap-anywhere @max-3xl:basis-full">
-                    {releaseActivities.has(entry.event_kind) ? <div className="font-medium">{projects.get(entry.project_id) ?? entry.project_id}</div> : null}
+                    {entry.project_id ? <div title={entry.project_id} className="font-medium">{projects.get(entry.project_id) ?? entry.project_id}</div> : null}
                     {entry.summary}
                   </TableCell>
-                  <TableCell title={entry.actor} className="text-muted-foreground wrap-anywhere @max-3xl:basis-full @max-3xl:text-xs">{actorName(entry)}</TableCell>
-                  <TableCell><Badge variant="neutral">{releaseActivities.get(entry.event_kind)?.label ?? entry.event_kind}</Badge></TableCell>
+                  <TableCell className="wrap-anywhere @max-3xl:text-xs">
+                    <span title={entry.actor}>{actorName(entry)}</span>
+                    <span className="text-muted-foreground"> · {entry.channel ? channelNames[entry.channel] : "Channel unavailable"}</span>
+                  </TableCell>
                   <TableCell className="text-right text-muted-foreground tabular-nums @max-3xl:text-xs">
                     <time dateTime={new Date(entry.occurred_at).toISOString()}>{new Date(entry.occurred_at).toLocaleString()}</time>
                   </TableCell>
@@ -257,7 +280,7 @@ function ActivityPanel({ entries, where, members }: ActivityContext & { readonly
 function ActivityView({ where, members }: ActivityContext) {
   const audit = useFrame(where.runtime, activityOf(where.org), "missing")
   if (audit.kind === "waiting") return <Spinner aria-label="Loading activity" />
-  if (audit.kind === "value" && "activity" in audit.value) return <ActivityPanel key={`${where.viewer.id}/${where.org}`} entries={audit.value.activity} where={where} members={members} />
+  if (audit.kind === "value" && "activity" in audit.value) return <ActivityPanel key={`${where.viewer.id}/${where.org}`} entries={audit.value.activity.map(auditEntry)} where={where} members={members} />
   return <Alert variant="destructive">Recent activity is unavailable. Reopen this tab to try again.</Alert>
 }
 

@@ -723,11 +723,20 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, 200, { kind: "running", org: orgParam, items: runningRows, limit: 50, offset: 0 })
       }
       if (path === "/api/v1/lists/activity" && url.searchParams.get("org") === organizationId) {
+        const threadStart = {
+          org_id: organizationId, event_kind: "chat_startThread", actor: "mara",
+          summary: "Started a thread · Booking deposits", occurred_at: 1_750_010_000_000,
+        }
         return writeJson(req, res, 200, { kind: "activity", org: organizationId, items: [
-          ...[...visits.values()].filter((visit) => visit.org_id === organizationId),
-          ...suspensionHistory,
+          ...[...visits.values(), ...suspensionHistory].filter((visit) => visit.org_id === organizationId).map((visit) => ({ ...visit, data: { via: "staff" } })),
+          { ...threadStart, project_id: harbor, event_id: "start-harbor", data: { thread: "root", via: "web" } },
+          { ...threadStart, project_id: "fieldnotes", event_id: "start-notes", data: { thread: "root", via: "agent" } },
+          { org_id: organizationId, project_id: "fieldnotes", event_id: "create-notes", actor: "mara", event_kind: "projects_create",
+            summary: "Created project Fieldnotes", occurred_at: 1_750_005_000_000, data: { via: "cli" } },
+          { org_id: organizationId, project_id: harbor, event_id: "store-release", actor: "AppStore", event_kind: "builds_releaseInStore",
+            summary: "Released build 12 on App Store", occurred_at: 1_750_001_000_000, data: { via: "store", build: 12 } },
           { org_id: organizationId, project_id: domainProject, event_id: "a1", actor: "mara", event_kind: "approvals_approve",
-            summary: "Deployed v12 of Harbor Booking", occurred_at: 1_750_000_000_000, data: { private: true } },
+            summary: "Deployed v12 of Harbor Booking", occurred_at: 1_750_000_000_000, data: { private: true, via: "legacy" } },
         ] })
       }
       if (path === "/api/v1/lists/sections") {
@@ -3494,7 +3503,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only support view, suspension status, restricted key and cleanup actions, team activity export and passkey closure (spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization")`, async () => {
+it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only support view, suspension status, restricted key and cleanup actions, team activity export and passkey closure (spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Only an Owner or an Admin exports the activity record, and exporting changes nothing else")`, async () => {
   const teamOrg = ids.make("OrgId")
   const page = await mountLoopback("/staff/organizations", { staff: true, checkoutOrg: teamOrg, anotherWorkspace: true })
   await page.shows("Trial Heavy")
@@ -3588,24 +3597,41 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
     return JSON.parse(decodeURIComponent(link.href.split(",")[1] ?? "")) as unknown
   }
   const suspended = {
-    event_id: "a2", event_kind: "identity_suspend", actor: "Slop staff", project_id: "",
+    event_id: "a2", event_kind: "identity_suspend", actor: "Slop staff", project_id: "", channel: "staff",
     summary: "Slop staff suspended the organization", occurred_at: new Date(1_750_020_000_000).toISOString(),
   }
+  const started = {
+    event_kind: "chat_startThread", actor: "mara", summary: "Started a thread · Booking deposits",
+    occurred_at: new Date(1_750_010_000_000).toISOString(),
+  }
+  const threadStarts = [
+    { ...started, project_id: "harbor", event_id: "start-harbor", channel: "web" },
+    { ...started, project_id: "fieldnotes", event_id: "start-notes", channel: "agent" },
+  ]
   assert.deepStrictEqual(await exportActivity(), [{
-    event_id: `identity_openSupportView:${teamOrg}`, event_kind: "identity_openSupportView", actor: "Slop support", project_id: "",
+    event_id: `identity_openSupportView:${teamOrg}`, event_kind: "identity_openSupportView", actor: "Slop support", project_id: "", channel: "staff",
     summary: "Slop support opened Tidewater Studio read-only", occurred_at: new Date(1_750_100_000_000).toISOString(),
   }, {
-    event_id: "a3", event_kind: "identity_reinstate", actor: "Slop staff", project_id: "",
+    event_id: "a3", event_kind: "identity_reinstate", actor: "Slop staff", project_id: "", channel: "staff",
     summary: "Slop staff reinstated the organization", occurred_at: new Date(1_750_050_000_000).toISOString(),
-  }, suspended, {
+  }, suspended, ...threadStarts, {
+    event_id: "create-notes", event_kind: "projects_create", actor: "mara", channel: "cli", project_id: "fieldnotes",
+    summary: "Created project Fieldnotes", occurred_at: new Date(1_750_005_000_000).toISOString(),
+  }, {
+    event_id: "store-release", event_kind: "builds_releaseInStore", actor: "AppStore", channel: "store", project_id: "harbor",
+    summary: "Released build 12 on App Store", occurred_at: new Date(1_750_001_000_000).toISOString(),
+  }, {
     event_id: "a1", event_kind: "approvals_approve", actor: "mara", project_id: page.srv.domainProject,
     summary: "Deployed v12 of Harbor Booking", occurred_at: new Date(1_750_000_000_000).toISOString(),
   }])
-  setSelect(document.querySelector<HTMLSelectElement>("#activity-filter") ?? assert.fail("No activity filter"), "identity_suspend")
+  const filterActivity = (kind: string) => setSelect(document.querySelector<HTMLSelectElement>("#activity-filter") ?? assert.fail("No activity filter"), kind)
+  filterActivity("chat_startThread")
+  assert.deepStrictEqual(await exportActivity(), threadStarts)
+  filterActivity("identity_suspend")
   assert.isNull(document.querySelector("a[download]"))
   assert.notInclude(page.text(), "Slop staff reinstated the organization")
   assert.deepStrictEqual(await exportActivity(), [suspended])
-  assert.lengthOf(page.srv.toolCalls.filter((c) => c.tool === "identity_exportRecord"), 2)
+  assert.lengthOf(page.srv.toolCalls.filter((c) => c.tool === "identity_exportRecord"), 3)
   const resumeAfterSuspension = async (id: string, at: number, count: number) => {
     const entry = { ...suspended, event_id: id, occurred_at: at }
     page.srv.suspensionHistory.unshift({ ...entry, org_id: teamOrg })

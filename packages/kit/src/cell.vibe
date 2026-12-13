@@ -1,13 +1,13 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import type {
-  Acting, AskId, CellDef, CellKind, CellRef, CellRuntime, Command, Frame, IdemKey, InstanceKey, Instant, JobPlan, LogPosition,
+  Acting, AskId, CellDef, CellKind, CellRef, CellReply, CellRuntime, Command, Frame, IdemKey, InstanceKey, Instant, JobPlan, LogPosition,
   PersonId, Policies, Principal, Reply, ServiceName, Signal, SqlValue, ToolError, Verified,
 } from "./kit.ts"
 import { CellStore, Clock, Courier, CurrentArea, ProviderInputs } from "./services.ts"
 import type { CellStore as Store } from "./services.ts"
 import { atomically, cellSchema, decodeWith, fromJson, hmac, randomKey, stepUpUrl, toJson } from "./store.ts"
 import { cellName, ids, parseCellName, sameCell } from "./ids.ts"
-import { mayWatch, principalKey, verifiedFrom } from "./principal.ts"
+import { ActivityChannel, activityChannel, mayWatch, principalKey, verifiedFrom } from "./principal.ts"
 import { definedByArea, listenerArea } from "./compose.ts"
 import { exactForm, revealed, shownForm } from "./shown.ts"
 import { loadsOnlyItsKey } from "./lens.vibe"
@@ -534,6 +534,7 @@ effect function askKey() {
 
 const SavedCommand = Schema.fromJsonString(Schema.Struct({
   digest: Schema.String,
+  via: Schema.optional(ActivityChannel),
   reply: Schema.Struct({
     kind: Schema.Literal("done"),
     value: Schema.optional(Schema.Unknown),
@@ -543,7 +544,7 @@ const SavedCommand = Schema.fromJsonString(Schema.Struct({
   }),
 }))
 
-effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): Reply!ToolError!Store {
+effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): CellReply!ToolError!Store {
   const key = commandKey(c)
   const bound = r.cell.def.tools.find((t) => t.instance.fullName === c.tool)
   if (bound === undefined) return try fail({ kind: "NotAnInput", issues: `no tool ${c.tool} in this cell` })
@@ -551,14 +552,15 @@ effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): Reply!
   const area = c.tool.split("_")[0] ?? ""
   const receipt = hostOf(r.cell, area)?.lens.receipt
   if (asked !== undefined) {
-    const [done] = try rows<{ readonly result: string }>("select result from commands where key = ?", key)
+    const [done] = try rows<{ readonly result: string; readonly at: Instant }>("select result, at from commands where key = ?", key)
     if (done !== undefined) {
       const saved = Schema.decodeUnknownOption(SavedCommand)(done.result)
       if (Option.isNone(saved) || saved.value.digest !== asked.digest) {
         return try fail({ kind: "NotAnInput", issues: "Cannot reuse an idempotency key without matching the original input" })
       }
       const reply = { ...saved.value.reply, value: saved.value.reply.value }
-      return receipt ? receipt(reply) : reply
+      const restored = receipt ? receipt(reply) : reply
+      return c.includeAcceptance ? { ...restored, acceptance: { at: done.at, via: saved.value.via } } : restored
     }
   }
   const approval = bound.instance.stepUp === "Passkey" ? try stepUp(r, c, key, asked) : undefined
@@ -580,7 +582,8 @@ effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): Reply!
   }, CellStore, store)
   const value = try bound.handler.run(c.acting, input, send, read, r.now as Instant)
   const reply: Reply = { kind: "done", value, before: first.stepped?.before, after: first.stepped?.after, seq: first.stepped?.seq ?? 0 }
-  if (asked !== undefined) try run("insert into commands (key, result, at) values (?, ?, ?)", key, toJson({ digest: asked.digest, reply: receipt ? receipt(reply) : reply }), r.now)
+  const via = c.includeAcceptance ? activityChannel(c.acting.principal) : undefined
+  if (asked !== undefined) try run("insert into commands (key, result, at) values (?, ?, ?)", key, toJson({ digest: asked.digest, via, reply: receipt ? receipt(reply) : reply }), r.now)
   if (approval !== undefined) {
     try dropAsks(r, "id = ?", approval.ask.id)
     const passkey = c.acting.principal.kind === "person" ? c.acting.principal.passkey : undefined
@@ -588,7 +591,7 @@ effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): Reply!
       try note("usedPasskey", `${principalKey(c.acting.principal)}:${approval.ask.id}`, { at: passkey.at, usedAt: r.now })
     }
   }
-  return { ...reply, value: revealed(value) }
+  return { ...reply, value: revealed(value), ...(via ? { acceptance: { at: r.now as Instant, via } } : {}) }
 }
 
 effect function stepUp(r: Run, c: ToolCommand, key: string, asked: Asked | undefined) {
@@ -869,7 +872,7 @@ effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" }>) {
   return ack
 }
 
-effect function dispatch(r: Run, c: Command, asked: Asked | undefined): Reply!ToolError!Store {
+effect function dispatch(r: Run, c: Command, asked: Asked | undefined): CellReply!ToolError!Store {
   if (r.cell.erased) {
     const project = r.cell.ref.kind === "project"
     if (c.kind === "tool") {
@@ -1062,7 +1065,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     return outcome.value
   }
 
-  effect function command(c: Command): Reply!! {
+  effect function command(c: Command): CellReply!! {
     const asked = cell.erased ? undefined : try askedFor(def, c, askingKey)
     const outcome = try exclusive(c.kind === "alarm" ? c.now : undefined, (r) => dispatch(r, c, asked))
     if (Exit.isSuccess(outcome)) return outcome.value

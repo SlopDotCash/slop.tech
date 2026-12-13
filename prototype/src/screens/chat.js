@@ -1623,7 +1623,7 @@
       const at = t ? deployWhat(s, t).v : item.v;
       const was = (c.envs.find((e) => e.id === "production") || {}).version;
       if (t && !merged(t)) merge(s, c, p, t, "Merged.", at);
-      const v = VC.goLive(c, p, t ? t.title : item.what, at);
+      const v = VC.goLive(c, p, t ? t.title : item.what, at, el.dataset.channel);
       if (t) { t.deployed = v; VC.sayDeployed(c, t.id, v, was); }
       VC.toast(`Deployed ${v} to production`);
     } else if (item.kind === "spend") {
@@ -1804,7 +1804,13 @@
     } else if (!repo) VC.charge(s.runs[0].costCents, "Checks", s.runs[0].secs);
     Object.assign(s.ui, { newProject: VC_PROJECT_DRAFT(), project: id, thread: "root", dialog: null });
     const c = chat(s);
-    if (promptForWork) userTurn(c, "root", prompt, tier, attachments);
+    const channel = agent ? "agent" : from === "push" ? "cli" : "web";
+    const record = (eventKind, what) => s.audit.unshift({ eventKind, what, project: id, by: s.me.name, channel, ...VC.activityStamp() });
+    record("projects_create", `Created project ${name}`);
+    if (promptForWork) {
+      userTurn(c, "root", prompt, tier, attachments);
+      record("chat_startThread", `Started a thread in ${name}`);
+    }
     if ((prompt || attachments.length) && agent) {
       const by = mine(s).find((a) => a.where === "local" && a.device === draft.device) || mine(s).find((a) => a.where === "local");
       build(s, promptForWork, { tier, via: by?.id });

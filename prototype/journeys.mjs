@@ -87,6 +87,10 @@ const walker = (page, errors) => {
     await press(name, page.locator(".rail"));
   };
   const passkey = async () => { await tap('.dialog [data-act="passkey"]'); };
+  const exportActivity = async () => {
+    const [file] = await Promise.all([page.waitForEvent("download", { timeout: 4000 }), press("Export activity")]);
+    return JSON.parse(await readFile(await file.path(), "utf8"));
+  };
   const offlinePicker = async () => {
     await page.route("https://api.surplusintelligence.ai/api/markets/**", (route) => {
       errors.push("offline picker requested a live Surplus price");
@@ -103,11 +107,11 @@ const walker = (page, errors) => {
       await settle();
     };
   };
-  return { at, see, toast, press, tap, reach, nav, route, fill, wait, open, dialog, visible, has, expect, demo, thread, project, avatar, passkey, offlinePicker, page, step: () => step };
+  return { at, see, toast, press, tap, reach, nav, route, fill, wait, open, dialog, visible, has, expect, demo, thread, project, avatar, passkey, exportActivity, offlinePicker, page, step: () => step };
 };
 
 const JOURNEYS = [
-  ["First app from my agent", "connect", async ({ at, press, toast, see, route, tap, reach, dialog, demo, expect, open }) => {
+  ["First app from my agent", "connect", async ({ at, press, toast, see, route, tap, reach, dialog, demo, expect, open, nav, exportActivity }) => {
     at("pick Claude"); await tap('[data-act="connect-vendor"][data-key="connect"][data-id="claude"]'); await see("https://slop.tech/mcp", "slop login --url https://slop.tech", "slop connect claude", "HBRK-4471");
     at("copy the command"); await press("Copy command"); await toast("Copied");
     at("the page says what the terminal prints"); await see("Your terminal shows a link and a code");
@@ -117,8 +121,19 @@ const JOURNEYS = [
     at("open the project"); await open("connect"); await press("Open Yoga Studio"); await route("chat"); await see("Yoga Studio", "First story", "Open preview"); await expect('.chat-msgs a[target="_blank"][href*="yoga-studio.preview.slop.tech"]', "the first message does not link the preview");
     at("import a repository from GitHub"); await reach('.rail [data-act="new-project"]'); await press("Import from GitHub", dialog()); await press("Connect GitHub", dialog()); await see("Waiting for GitHub"); await demo("github-app"); await toast("GitHub connected on tidewater"); await tap('.dialog [data-act="np-import"][data-repo="slip-waitlist"]'); await route("chat"); await see("Slip waitlist", "Imported github.com/tidewater/slip-waitlist, 142 files", "Checking");
     at("its checks run as on any push"); await expect('.chat-msgs [data-tick^="run-secs-"]', "the import's checks are not running");
+    at("distinguish the agent's first message from a browser import in Activity");
+    await nav("team"); await press("Activity");
+    const rows = await exportActivity();
+    const first = rows.filter((r) => r.project_id === "yoga-studio");
+    if (first.length !== 2 || new Set(first.map((r) => r.event_id)).size !== 2 || first.some((r) => r.channel !== "agent") ||
+        !["projects_create", "chat_startThread"].every((kind) => first.some((r) => r.event_kind === kind))) throw new Error("Activity lost the two distinct agent actions");
+    const imported = rows.filter((r) => r.project_id === "slip-waitlist");
+    if (imported.length !== 1 || imported[0].event_kind !== "projects_create" || imported[0].channel !== "web") throw new Error("a browser import acquired a chat or the wrong channel");
+    const historical = rows.find((r) => r.summary.includes("Import NOAA tide tables"));
+    if (!historical || "channel" in historical) throw new Error("assigned a channel to a historical deployment");
+    await see("Channel unavailable");
   }],
-  ["First app in the browser", "projects", async ({ at, press, toast, see, route, fill, tap, wait, visible, has, expect, demo, avatar, nav, project, thread, open, page, dialog, passkey, offlinePicker }) => {
+  ["First app in the browser", "projects", async ({ at, press, toast, see, route, fill, tap, wait, visible, has, expect, demo, avatar, nav, project, thread, open, page, dialog, passkey, exportActivity, offlinePicker }) => {
     const chooseModel = await offlinePicker();
     at("signed-in home opens the workspace and offers agent links"); await open("home"); await see("Open in your agent", "Claude Desktop", "Antigravity Desktop", "Grok Build", "ChatGPT Desktop");
     if (await has('.public-nav [data-go="connect"]')) throw new Error("header still shows agent link");
@@ -245,6 +260,11 @@ const JOURNEYS = [
     at("each ready thread has its preview"); await thread("t11"); await expect('.chat-foot .strip a[target="_blank"]', "the ready thread has no Open preview"); await see("Open preview");
     at("merge all ready"); await thread("root"); await press("Merge all ready (2)"); await toast("Merged 2"); await see("2 of 2 done", "All 2 done. Checking");
     at("main goes to the project preview"); await wait(50); await see("Checks passed", "Goal done."); await expect('.chat-msgs a[target="_blank"][href*="preview.slop.tech"]', "no Open preview on main");
+    at("credit the browser when a builder submits after connecting the terminal");
+    await nav("team"); await press("Activity");
+    await page.locator("#team-kind").selectOption("chat_startThread");
+    const firstChat = await exportActivity();
+    if (firstChat.length !== 1 || firstChat[0].project_id !== "kayak-rental" || firstChat[0].channel !== "web") throw new Error("Activity attributed the browser request to the connected agent");
     at("enroll a passkey without buying a plan");
     await nav("usage");
     await press("Get Builder quote");
@@ -353,6 +373,13 @@ const JOURNEYS = [
       await fill(`#${screen}-prompt`, brief); await press("Start"); await route("chat"); await see(brief, "Review plan");
     }
     if (!await page.evaluate(() => VC.state.projects.length === 3 && !VC.state.accounts.length)) throw new Error("the trial unexpectedly needed a personal account");
+    at("keep same-name threads distinct across projects");
+    await open("home"); await fill("#home-prompt", "Kiln bookings"); await press("Start"); await route("chat");
+    await nav("team"); await press("Activity");
+    await page.locator("#team-kind").selectOption("chat_startThread");
+    const sameTitle = (await exportActivity()).filter((r) => r.summary.includes("Kiln Bookings"));
+    if (sameTitle.length !== 2 || !sameTitle.every((r) => r.channel === "web" && r.project_id && r.event_id) ||
+        sameTitle[0].project_id === sameTitle[1].project_id || sameTitle[0].event_id === sameTitle[1].event_id) throw new Error("same-name starts lost their project identity");
   }],
   ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect, page, open, route, has, wait, offlinePicker }) => {
     const chooseModel = await offlinePicker();
@@ -651,7 +678,7 @@ const JOURNEYS = [
     if (!(await has("#toasts .toast-undo"))) throw new Error("the rollback has no Undo");
     at("set a secret in Project settings"); await page.evaluate(() => { location.hash = "settings/secrets"; }); await tap('[data-act="settings-secret-add"]'); await fill("#settings-secret-name", "STRIPE_SECRET_KEY"); await fill('input[data-model="ui.secret.value"]', "sk_test_rotated"); await page.locator('form[data-submit="settings-secret-save"]').evaluate((f) => f.requestSubmit()); if (await dialog().count()) await passkey(); await toast("STRIPE_SECRET_KEY");
   }],
-  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav, reach, demo, open, has }) => {
+  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav, reach, demo, open, has, exportActivity }) => {
     at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev", "Not suspended", "Status unavailable");
     at("kite.dev loses money"); await expect('tr:has-text("kite.dev") .tone-fail, .admin-cards > div:has-text("kite.dev") .tone-fail', "kite.dev does not show a loss");
     at("open read-only and show only prior activity within the UTC year");
@@ -766,10 +793,6 @@ const JOURNEYS = [
         { channel: "staff", what: "Slop staff reinstated the organization", ...VC.activityStamp(minutesAgo) },
       );
     });
-    const exportActivity = async () => {
-      const [file] = await Promise.all([page.waitForEvent("download", { timeout: 4000 }), press("Export activity")]);
-      return JSON.parse(await readFile(await file.path(), "utf8"));
-    };
     await nav("team");
     await press("Activity");
     const kind = page.locator("#team-kind");
@@ -777,6 +800,7 @@ const JOURNEYS = [
     const entries = page.locator(".team-entry");
     const rows = await exportActivity();
     if (await entries.count() !== 1 || rows.length !== 1 || rows[0].occurred_at !== "2027-03-01T00:00:00.000Z" || !await entries.filter({ hasText: rows[0].summary }).count()) throw new Error("the Activity export did not match the visible leap-day window");
+    if (rows[0].channel !== "staff" || rows[0].actor !== "Slop staff") throw new Error("the staff action lost its public attribution");
     at("keep the original event time through the last millisecond of the window");
     await page.clock.setFixedTime(new Date("2028-03-01T00:00:00Z"));
     await kind.selectOption("all");
