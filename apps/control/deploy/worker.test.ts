@@ -399,11 +399,17 @@ async function verifyGuestRecovery(browser: Browser, origin: string) {
   page.on("request", (request) => requests.push(new URL(request.url()).pathname));
   const guestAsset = `${origin}/assets/Guest-*.js`;
   const example = `${origin}/examples/feed#design`;
-  await page.route(guestAsset, (route) => route.abort(), { times: 1 });
-  await page.goto(example);
+  await page.route(guestAsset, (route) => route.abort());
+  const [missing] = await Promise.all([
+    page.waitForEvent("requestfailed", { predicate: (request) => /^\/assets\/Guest-[^/]+\.js$/.test(new URL(request.url()).pathname), timeout: 10000 }),
+    page.goto(example),
+  ]);
+  const reload = page.getByRole("button", { name: "Reload page" });
+  await reload.waitFor({ timeout: 10000 });
+  await page.unroute(guestAsset);
   const [recovered] = await Promise.all([
-    page.waitForResponse(guestAsset, { timeout: 10000 }),
-    page.getByRole("button", { name: "Reload page" }).click({ timeout: 10000 }),
+    page.waitForResponse(missing.url(), { timeout: 10000 }),
+    reload.click({ timeout: 10000 }),
   ]);
   expect(recovered.ok()).toBe(true);
   expect(await page.getByRole("combobox", { name: "Project", exact: true }).inputValue({ timeout: 10000 })).toBe("feed");
