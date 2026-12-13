@@ -6,7 +6,7 @@ import { archivePath, ChatProviders, chatWithAdmission, makeChatProviders, repos
 import { checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
-import { checkCustomHostname, ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell } from "@vc/hosting"
+import { checkCustomHostname, ensureDispatchNamespace, hostingWithPublication, previewScriptNameForCell, uploadRevision } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { hmacSha256Hex, projects } from "@vc/projects"
 import { prd } from "@vc/prd"
@@ -35,7 +35,7 @@ import { generationAdmission, policiesFor, projectAdmission } from "../src/polic
 import { makeLeasedRevisionWork } from "../src/revision-work.vibe"
 import { mirrorForChecks } from "../src/source.vibe"
 import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
-import { customerDomains, tenantPublication } from "../src/revision.publish.vibe"
+import { customerDomains, tenantPublication, trackedDispatch } from "../src/revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy } from "../src/revision.policy.vibe"
 import { openEvents, sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
@@ -1156,9 +1156,6 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
         }
         const secrets = { RUNNERS_API_TOKEN: "local-runner-token", CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud", CACHE_BUCKET: "vc-cache" }
         const bucket = attachmentBucket(`${endpoints.r2}/${secrets.CACHE_BUCKET}`)
-        const work = makeLeasedRevisionWork({
-          apiKey: "boat_fixture", endpoints: { ...endpoints, boat: "https://boat.example/api/v1" },
-        }, git, dispatch, undefined, bucket)
         const dir = scratchDir()
         const orgSlug = `org-${org.slice(4).toLowerCase()}`
         const projectSlug = `prj-${project.slice(4).toLowerCase()}`
@@ -1174,6 +1171,10 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           batch: (ops) => Promise.resolve(ops.map((op) => database.rows<Record<string, unknown>>(op.sql, ...op.binds))),
         })
         const routes = database(routesDb)
+        const tracked = trackedDispatch(routes, dispatch, (): number => cells.clockNow())
+        const work = makeLeasedRevisionWork({
+          apiKey: "boat_fixture", endpoints: { ...endpoints, boat: "https://boat.example/api/v1" },
+        }, git, tracked, undefined, bucket)
         const control = database(controlDb)
         const zone = { ...dispatch, zoneId: "00000000000000000000000000000002" }
         const domains = customerDomains(routes, zone)
@@ -1185,7 +1186,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
         const reviews = hostedReview(control, stage === "production" ? "https://slop.tech" : "https://staging.slop.tech")
         const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects, reviews]
         let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
-        const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) }, undefined, undefined, stage === "production" ? domains : undefined)
+        const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) }, undefined, undefined,
+          { dispatch, domains: stage === "production" ? domains : undefined })
         const lists = d1ListsStore(routes)
         try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: accountId, name: secrets.CACHE_BUCKET } }))
         const cells = try inCells(active, {
@@ -1247,11 +1249,14 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           try same(observations.tokens.map((token) => Schema.decodeUnknownSync(Schema.Struct({ repo: Schema.String, scope: Schema.String }))(token)), [{ repo: name, scope: "read" }])
           try same(observations.commands.map((command) => command.env?.SLOP_SHA), [undefined, sha, undefined, undefined, undefined, undefined, undefined])
           try same(observations.commands.filter((command) => command.env !== undefined).length, 1)
-          const scripts = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }))
-          const uploaded = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(scripts.json)
-          const tenant = uploaded.find((script) => script.name.startsWith(`tenant-${sha.slice(0, 12)}-`))
+          const workerNames = effect {
+            const scripts = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }))
+            const uploaded = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ name: Schema.String })))(scripts.json)
+            return uploaded.map((script) => script.name).sort()
+          }
+          const tenant = (try workerNames).find((script) => script.startsWith(`tenant-${sha.slice(0, 12)}-`))
           if (tenant === undefined) return try Effect.die("Expected immutable worker for the checked out revision")
-          const served = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/serve/${accountId}/${dispatch.dispatchNamespace}/${tenant.name}/`, { namespace }))
+          const served = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/serve/${accountId}/${dispatch.dispatchNamespace}/${tenant}/`, { namespace }))
           try same([served.status, served.text], [200, "<h1>Built source</h1>"])
           if (stage === "production") try deliverCheckedWindows(cells, bucket, org, project, person, sha)
           const browser = (target: "Web" | "WebApp") => ({ org, project, key: target === "Web" ? "web" : "pwa", device: "browser", target })
@@ -1357,7 +1362,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           try same([live.status, try Effect.promise(() => live.text())], [200, served.text])
           if (stage === "smoke") try same(publicRoute, undefined)
           else {
-            try same([publicRoute?.orgId, publicRoute?.projectId, publicRoute?.scriptName, publicRoute?.revisionSha], [org, project, tenant.name, sha])
+            try same([publicRoute?.orgId, publicRoute?.projectId, publicRoute?.scriptName, publicRoute?.revisionSha], [org, project, tenant, sha])
             try same(live.headers.get("x-slop-revision"), sha)
           }
           if (stage === "production") {
@@ -1569,6 +1574,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             try same(try statuses(), [200, 200])
           }
           try confirmRemoval("projects_remove", repo)
+          try check((try workerNames).includes(tenant), "the previous revision must remain available for a restore")
           try same(try browserAvailable("Web"), false)
           try same([(try serve(url)).status, (try serve(preview.previewUrl)).status], [404, 404])
           if (stage === "staging") try same((try readPreview())?.lastGood, undefined)
@@ -1696,18 +1702,60 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               const provider = () => Effect.tryPromise(() => checkCustomHostname(zone, domain))
               const linked = () => routesDb.rows("SELECT project_id FROM dispatch_domain_alias WHERE hostname = ?", domain)
               try same(linked(), [{ project_id: project }])
+              const build = (content: string, target = project) => ({
+                revision: { org, project: target, sha, id: "unpublished", ref: "refs/heads/main" },
+                assets: [{ path: "/index.html", content: new TextEncoder().encode(content) }],
+              })
+              const outage = (method: string, path: string, status = 503) => effect {
+                const fault = try Effect.promise(() => sendHttp("POST", `${new URL(endpoints.cloudflare).origin}/__control/fault`, {
+                  body: { namespace, path: `/cloudflare/client/v4/accounts/${accountId}/workers/dispatch/namespaces/${dispatch.dispatchNamespace}/scripts/${path}`, method, status, remaining: 1 },
+                }))
+                try same(fault.status, 200)
+              }
+              try outage("POST", "**")
+              try check(Result.isFailure(try Effect.result(uploadRevision(tracked, build("unpublished")))), "an unavailable asset upload must be retryable")
+              const unpublished = try uploadRevision(tracked, build("unpublished"))
+              const other = try uploadRevision(tracked, build("unpublished", draft))
+              const legacyWorker = try uploadRevision(dispatch, build("legacy"))
+              const replaced = try uploadRevision(tracked, build("replaced"))
+              try uploadRevision(dispatch, build("replaced"))
+              const loseReceipt = (content: string) => effect {
+                routesDb.run("CREATE TRIGGER lose_upload_ack BEFORE UPDATE OF etag ON dispatch_script BEGIN SELECT RAISE(FAIL, 'lost receipt'); END")
+                const lost = try Effect.result(uploadRevision(tracked, build(content)))
+                routesDb.run("DROP TRIGGER lose_upload_ack")
+                const [pending] = routesDb.rows<{ readonly script: string }>("SELECT script FROM dispatch_script WHERE etag IS NULL AND project_id = ?", project)
+                if (!pending || !Result.isFailure(lost)) return try Effect.die("Expected an upload without a recorded receipt")
+                try check((try workerNames).includes(pending.script), "the provider holds the upload whose receipt was lost")
+                return pending.script
+              }
+              const retry = try loseReceipt("lost receipt")
+              try same((try uploadRevision(tracked, build("lost receipt"))).scriptName, retry)
+              const retained = [other.scriptName, legacyWorker.scriptName, replaced.scriptName].sort()
+              const beforePurge = try workerNames
+              try check([tenant, unpublished.scriptName, retry, ...retained].every((script) => beforePurge.includes(script)), "the provider holds all revisions")
               unavailable = true
               try confirmRemoval("projects_remove", repo)
               try cells.advance(30 * dayMs)
               try cells.crash(projectRef)
               try check(!!(try provider()), "failed cleanup must wait for the original claim")
+              try same(try workerNames, beforePurge)
+              try outage("DELETE", tenant)
+              try outage("GET", unpublished.scriptName, 404)
               unavailable = false
+              const pending = try loseReceipt("racing the delayed deactivation")
               try cells.advance(minuteMs)
               try same([linked(), try provider()], [[], undefined])
               try same((try serve(url)).status, 404)
               try same(routesDb.rows("SELECT active FROM dispatch_project_policy WHERE org_id = ? AND project_id = ?", org, project), [{ active: 0 }])
               try same(routesDb.rows("SELECT status, name FROM lists_projects WHERE org_id = ? AND project_id = ?", org, project),
                 [{ status: "Purged", name: "" }])
+              try check(Result.isFailure(try Effect.result(uploadRevision(tracked, build("late")))), "a late build must not recreate a purged project")
+              try check((try workerNames).includes(tenant), "a provider outage must leave a retry")
+              try cells.crash(projectRef)
+              try cells.advance(2 * minuteMs)
+              try same(try workerNames, [...retained, pending].sort())
+              try cells.advance(20 * minuteMs)
+              try same(try workerNames, retained)
             }
           }
         }, effect {

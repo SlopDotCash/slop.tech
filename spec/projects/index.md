@@ -692,6 +692,12 @@ trying to delete the repository and stored files until they are gone.
 Once the project can no longer serve, release its custom hostnames. Retry
 an interrupted release after a restart. A late verification cannot reclaim
 the name. Releasing a hostname does not cancel the domain registration.
+After permanent removal, wait for pending Worker uploads to finish or
+expire. Remove each verified Worker, including unpublished previews, and
+retry until the provider confirms it is gone. Match the dispatch account,
+namespace, organization, project, script name, revision and any recorded
+provider receipt. Leave older or conflicting Workers alone when ownership
+cannot be verified. A shared commit alone never proves ownership.
 Neither cleanup nor a duplicate delivery may affect another project.
 A project purged by an earlier release without completing this cleanup
 finishes erasure when it next opens, before any stored reply is served.

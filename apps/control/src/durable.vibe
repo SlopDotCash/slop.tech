@@ -26,7 +26,7 @@ import { ListsService, persistentListsStore, organizationListHosts, projectAfter
 import { boatPlans, generationAdmission, policiesFor, projectAdmission } from "./policies.vibe"
 import { membershipCeiling } from "./organization.auth.vibe"
 import { serverRegistrar } from "./registration.vibe"
-import { SmokeTarget, customerDomains, tenantPublication } from "./revision.publish.vibe"
+import { SmokeTarget, customerDomains, tenantPublication, trackedDispatch } from "./revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts } from "./revision.policy.vibe"
 import { isMergeQueue, MergeQueue, mirrorForChecks } from "./source.vibe"
 import { makeLeasedRevisionWork } from "./revision-work.vibe"
@@ -385,12 +385,14 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     const domains = publicationTarget === "production" && isD1Like(routes) && accountId && dispatchNamespace && zoneId && hostnameToken
       ? customerDomains(routes, { apiUrl: "https://api.cloudflare.com", accountId, zoneId, token: hostnameToken, dispatchNamespace })
       : undefined
-    if (enabled && publicationTarget && accountId && token && dispatchNamespace) {
-      const dispatch = { apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", accountId, dispatchNamespace, token }
+    const dispatch = publicationTarget && accountId && token && dispatchNamespace
+      ? { apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", accountId, dispatchNamespace, token }
+      : undefined
+    if (enabled && publicationTarget && dispatch) {
       const build = makeLeasedRevisionWork(
         { apiKey: boatKey, endpoints: buildEndpoints },
         git,
-        dispatch, { builds, admit }, env?.STORAGE, mirrorForChecks(wired.inputs, workCells),
+        trackedDispatch(routes, dispatch), { builds, admit }, env?.STORAGE, mirrorForChecks(wired.inputs, workCells),
       )
       active = active.map((area) => {
         if (area.name === "checks") return checksForRevision(() => true)
@@ -401,7 +403,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     }
     const policies = isD1Like(routes) && publicationTarget !== undefined ? routes : undefined
     const withPolicy = (modules: ReadonlyArray<AreaModule<string>>) =>
-      productionAreas(modules, policies, courierOver(reach), lists, env?.STORAGE, domains)
+      productionAreas(modules, policies, courierOver(reach), lists, env?.STORAGE, { domains, dispatch })
     const defs = try Effect.orDie(Effect.try(() => cellsOf(withPolicy(active))))
     const registrationConfig = {
       accountId: secrets.CF_ACCOUNT_ID?.trim(),

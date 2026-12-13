@@ -2408,7 +2408,7 @@
         "3fcf1c0d0452"
       ],
       "## Story: Ship to production safely": [
-        "0bb040613fad"
+        "d65ad7b607c6"
       ],
       "Story: Ship to production safely / A version is offered for production only while it can reach main": [
         "09069338fca7",
@@ -3124,7 +3124,7 @@
         "fba356a73093"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, and a purged project is gone for ever": [
-        "2d64a8393d46",
+        "19c1d267088e",
         "e062c61c4255",
         "4d6cab22b298"
       ],
