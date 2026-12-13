@@ -19,6 +19,7 @@ it('Bind publisher signing to the real workflow context (spec/builds/index.md, "
   const env = { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_REPOSITORY: "publisher/app",
     GITHUB_REPOSITORY_ID: "12", GITHUB_SHA: operation.build.ref, GITHUB_RUN_ID: "100", SLOP_NATIVE_ENVIRONMENT: "native-publisher" };
   expect(workflowOperation(JSON.stringify(operation), env)).toEqual(operation);
+  expect(workflowOperation(JSON.stringify(operation), { ...env, GITHUB_REPOSITORY: "Publisher/App" })).toEqual(operation);
   for (const [key, value] of [["GITHUB_RUN_ATTEMPT", "2"], ["GITHUB_SHA", "f".repeat(40)], ["GITHUB_REPOSITORY_ID", "99"],
     ["GITHUB_REPOSITORY", "attacker/fork"], ["SLOP_NATIVE_ENVIRONMENT", "unprotected"], ["GITHUB_ACTIONS", "false"]]) {
     expect(() => workflowOperation(JSON.stringify(operation), { ...env, [key]: value })).toThrow("authority");

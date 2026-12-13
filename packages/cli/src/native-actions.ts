@@ -20,7 +20,7 @@ export function signNativeReceipt(receipt: typeof GitHubNativeReceipt.Type, priv
 export function workflowOperation(raw: string, env: NodeJS.ProcessEnv) {
   const operation = Schema.decodeUnknownSync(Schema.fromJsonString(GitHubNativeOperation))(raw);
   if (env.GITHUB_ACTIONS !== "true" || env.GITHUB_EVENT_NAME !== "workflow_dispatch" || env.GITHUB_RUN_ATTEMPT !== "1" ||
-      env.GITHUB_REPOSITORY !== operation.binding.githubRepo || Number(env.GITHUB_REPOSITORY_ID) !== operation.binding.repositoryId ||
+      env.GITHUB_REPOSITORY?.toLowerCase() !== operation.binding.githubRepo.toLowerCase() || Number(env.GITHUB_REPOSITORY_ID) !== operation.binding.repositoryId ||
       env.GITHUB_SHA !== operation.workflowSha || (!operation.release && operation.workflowSha !== operation.build.ref) || operation.build.platform !== host ||
       !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? "") || env.SLOP_NATIVE_ENVIRONMENT !== operation.binding.environment ||
       operation.createdAt > Date.now() + 60_000) throw new Error("GitHub native execution does not match its authority");
