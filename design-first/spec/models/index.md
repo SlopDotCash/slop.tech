@@ -228,9 +228,13 @@ pure val fair_keep = "weak"
 
 ### A deleted project's calls are forgotten
 
-Records are deleted with their project; a forgotten call keeps nothing of
+Records are deleted with their project, and only then: a person's calls in a
+project another owns, a team's or one shared with them, stay with that
+project when the person deletes their account. A forgotten call keeps nothing of
 what it was, its input, output, usage, whose it was and its trace included,
-only that it was forgotten.
+only that it was forgotten. What it cost stays only in staff's margins, as
+an amount spent by the person who paid at the time of the call, with no
+project, trace or call to tie it to.
 
 ```quint
 pure def canForget(c: Call, by: Party): bool = by == Projects and c.phase != Unopened and c.phase != Forgotten
@@ -329,6 +333,13 @@ pure def sometimesForgotten(c: Call): bool = c.phase == Forgotten
 > As slop.tech support, I want to read what a call was asked and answered,
 > so that I can explain a result; and as its owner, I want every such
 > reading recorded.
+
+Why: [PRD, Staff](../product/prd.md#staff) and
+[Privacy and records](../product/prd.md#privacy-and-records).
+
+The records of a build are its calls and its log: each step with how far
+it got, the last check that failed, and what each helper ran and which
+addresses it reached, kept beside the calls under the build's trace.
 
 ### Only staff read a record, and each opening of one is recorded once
 

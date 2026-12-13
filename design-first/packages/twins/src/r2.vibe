@@ -1,6 +1,7 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { apiTokens, identifier } from "./cloudflare.vibe"
 import { bodyBytes, bodyJson, header, hmacHex, iso, origin, query, randomToken, reply, segments, sha256Hex } from "./boat.vibe"
+import { s3Signature } from "@vc/kit"
 
 interface StoredObject {
   readonly key: string
@@ -36,6 +37,12 @@ interface TempCredential {
 const bucketNamePattern = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
 const validPermissions = new Set(["admin-read-write", "admin-read-only", "object-read-write", "object-read-only"])
 const twinSigningKey = "r2_twin_secret_key"
+
+export const r2TwinKeys = { id: "r2_twin_key", secret: twinSigningKey } as const
+
+export const r2TwinSecrets: Readonly<Record<string, string>> = { R2_ACCESS_KEY_ID: r2TwinKeys.id, R2_SECRET_ACCESS_KEY: r2TwinKeys.secret }
+
+const signedPattern = /^AWS4-HMAC-SHA256 Credential=([^/,\s]+)\/\d{8}\/([^/,\s]+)\/s3\/aws4_request,\s*SignedHeaders=([a-z0-9;-]+),\s*Signature=([0-9a-f]{64})$/
 
 function escapeXml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;")
@@ -73,12 +80,6 @@ function parseRange(raw: string, total: number): { readonly start: number; reado
   return { start, end }
 }
 
-function accessKeyFromAuth(authHeader: string | undefined): string | undefined {
-  if (authHeader === undefined) return undefined
-  const match = /Credential=([^/,\s]+)/.exec(authHeader)
-  return match?.[1]
-}
-
 function r2Ok(result: unknown, status = 200) {
   return reply({ success: true, errors: [], messages: [], result }, status)
 }
@@ -101,8 +102,8 @@ effect function makeR2World(controls: Controls) {
   const tempCreds = new Map<string, TempCredential>()
   const tokens = try apiTokens()
   const counters = { classAOps: 0, classBOps: 0 }
-  const settings = { requireAuth: false }
-  return { controls, buckets, tempCreds, tokens, counters, settings }
+  const keys = new Map<string, string>([[r2TwinKeys.id, r2TwinKeys.secret]])
+  return { controls, buckets, tempCreds, tokens, counters, keys }
 }
 
 type R2World = Effect.Success<ReturnType<typeof makeR2World>>
@@ -186,15 +187,25 @@ effect function validateS3Auth(world: R2World, request: HttpServerRequest.HttpSe
   }
 
   const authHeader = header(request, "authorization")
-  const accessKey = accessKeyFromAuth(authHeader)
-  if (accessKey !== undefined && accessKey.startsWith("r2tmp_")) {
-    const cred = world.tempCreds.get(accessKey)
-    if (cred === undefined) return s3Error(403, "InvalidAccessKeyId", "The temporary access key does not exist.", resource)
-    return checkCredScope(cred, bucketName, objectKey, request.method, now, amzToken ?? undefined, resource)
-  }
-
-  if (world.settings.requireAuth && authHeader === undefined) return s3Error(403, "AccessDenied", "Access Denied", resource)
-  return undefined
+  if (authHeader === undefined || !authHeader.startsWith("AWS4-HMAC-SHA256 ")) return s3Error(403, "AccessDenied", "Access Denied", resource)
+  const signed = signedPattern.exec(authHeader)
+  if (signed === null) return s3Error(400, "AuthorizationHeaderMalformed", "The authorization header is malformed.", resource)
+  const [, accessKey = "", region = "", names = "", signature = ""] = signed
+  const cred = world.tempCreds.get(accessKey)
+  const secret = cred?.secretAccessKey ?? world.keys.get(accessKey)
+  if (secret === undefined) return s3Error(403, "InvalidAccessKeyId", "The AWS Access Key Id you provided does not exist in our records.", resource)
+  const at = new URL(request.url, "http://r2.twin")
+  const expected = try Effect.promise(() => s3Signature({ id: accessKey, secret }, {
+    method: request.method,
+    path: at.pathname,
+    query: at.search,
+    headers: Object.fromEntries(names.split(";").map((name) => [name, header(request, name) ?? ""])),
+    payloadHash: header(request, "x-amz-content-sha256") ?? "",
+    amzDate: header(request, "x-amz-date") ?? "",
+    region,
+  }))
+  if (expected !== signature) return s3Error(403, "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided.", resource)
+  return cred === undefined ? undefined : checkCredScope(cred, bucketName, objectKey, request.method, now, amzToken ?? undefined, resource)
 }
 
 effect function r2Rest(world: R2World, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>) {
@@ -341,11 +352,6 @@ effect function r2Control(world: R2World, request: HttpServerRequest.HttpServerR
   const action = parts[0] ?? ""
   const now = try world.controls.now
   if (action === "tokens" && request.method === "POST") return try reply(try world.tokens.add(request))
-  if (action === "config" && request.method === "POST") {
-    const input = try bodyJson(request)
-    if (typeof input.requireAuth === "boolean") world.settings.requireAuth = input.requireAuth
-    return try reply({ ...world.settings })
-  }
   if (action === "buckets" && request.method === "POST") {
     const input = try bodyJson(request)
     const account = typeof input.account === "string" && input.account !== "" ? input.account : "acc_default"

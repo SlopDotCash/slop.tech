@@ -2,10 +2,11 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
+import { stageSeconds } from "@vc/checks";
 import type { EgressGuard } from "./egress.ts";
 
 export const DEFAULT_EXEC_TIMEOUT_MS = 60_000;
-export const MAX_EXEC_TIMEOUT_MS = 300_000;
+export const MAX_EXEC_TIMEOUT_MS = stageSeconds * 1000;
 export const DEFAULT_EXEC_MAX_OUTPUT_BYTES = 1_048_576;
 
 const BLOCKED_ENV_EXACT = new Set([

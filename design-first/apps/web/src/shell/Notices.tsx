@@ -1,7 +1,7 @@
 // spec/web/index.md, "Story: Find and manage my projects"
 import { Alert, Button } from "@repo/ui"
 import { Effect, Stream } from "effect"
-import { advancedGate } from "../account.vibe"
+import { advancedGate, goTo } from "../account.vibe"
 import type { NotLoaded } from "../lists.vibe"
 import { useLive } from "../live.ts"
 import { navigate, useHere } from "../location.ts"
@@ -9,6 +9,11 @@ import type { AppRuntime } from "../runtime.vibe"
 
 export function Redirect({ runtime, to, notice }: { readonly runtime: AppRuntime; readonly to: string; readonly notice?: string }) {
   useLive(runtime, `redirect${to}${notice ?? ""}`, () => Stream.fromEffect(Effect.sync(() => navigate(to, { replace: true, notice }))))
+  return null
+}
+
+export function Leave({ runtime, to }: { readonly runtime: AppRuntime; readonly to: string }) {
+  useLive(runtime, `leave${to}`, () => Stream.fromEffect(goTo(to)))
   return null
 }
 

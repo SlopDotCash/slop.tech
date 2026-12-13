@@ -46,7 +46,7 @@ export schema ChangeScreen {
   readonly html: ScreenHtml
 }
 
-export schema HelperScreen {
+schema HelperScreen {
   readonly id?: Kept
   readonly name: string
   readonly html?: KeptHtml

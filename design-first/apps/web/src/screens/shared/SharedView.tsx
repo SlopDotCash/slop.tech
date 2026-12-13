@@ -11,6 +11,8 @@ import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
+import type { Viewer } from "../../session.vibe"
+import { Paused } from "../../shell/Shell.tsx"
 import type { AppRuntime } from "../../runtime.vibe"
 import { projectNamed, report } from "../../sharing.vibe"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
@@ -99,7 +101,7 @@ function Report({ runtime, org, project, onClose }: { readonly runtime: AppRunti
   )
 }
 
-function Visit({ runtime, org, project, link }: { readonly runtime: AppRuntime; readonly org: OrgId; readonly project: ProjectId; readonly link: string }) {
+function Visit({ runtime, viewer, org, project, link }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly org: OrgId; readonly project: ProjectId; readonly link: string }) {
   const { state } = useMachine(runtime)
   const visitor = state?.visitor ?? ""
   const named = useLive(runtime, `named/${project}/${link}`, () => projectNamed(org, project))
@@ -125,10 +127,11 @@ function Visit({ runtime, org, project, link }: { readonly runtime: AppRuntime; 
         <h1 className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight">{name === "" ? "Shared design" : name}</h1>
         <Presence runtime={runtime} org={org} project={project} as={visitor} />
       </header>
+      {viewer ? <Paused runtime={runtime} viewer={viewer} /> : null}
       <main id="view" className="flex min-h-0 flex-1 flex-col md:flex-row">
         <div className="flex min-h-[60dvh] flex-1 flex-col md:min-h-0">
           {shown === undefined ? <Skeleton className="m-4 flex-1 rounded-xl" /> : (
-            <DesignCanvas place={{ runtime, org, project }} shown={shown} talk={undefined} canEdit={false} storiesAt="#stories" ask={visitor === "" ? <GiveName runtime={runtime} /> : undefined} />
+            <DesignCanvas place={{ runtime, org, project, nameOf: () => "Someone" }} shown={shown} talk={undefined} canEdit={false} storiesAt="#stories" ask={visitor === "" ? <GiveName runtime={runtime} /> : undefined} />
           )}
         </div>
         <div className="flex flex-col gap-6 overflow-y-auto border-t border-border p-4 md:w-80 md:border-t-0 md:border-l">
@@ -150,7 +153,7 @@ function Visit({ runtime, org, project, link }: { readonly runtime: AppRuntime; 
   )
 }
 
-export function SharedView({ runtime, org, project, link }: { readonly runtime: AppRuntime; readonly org: string; readonly project: string; readonly link: string }) {
+export function SharedView({ runtime, viewer, org, project, link }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly org: string; readonly project: string; readonly link: string }) {
   const orgId = ids.parse("OrgId", org)
   const projectId = ids.parse("ProjectId", project)
   if (orgId === undefined || projectId === undefined) {
@@ -161,5 +164,5 @@ export function SharedView({ runtime, org, project, link }: { readonly runtime: 
       </div>
     )
   }
-  return <Visit runtime={runtime} org={orgId} project={projectId} link={link} />
+  return <Visit runtime={runtime} viewer={viewer} org={orgId} project={projectId} link={link} />
 }

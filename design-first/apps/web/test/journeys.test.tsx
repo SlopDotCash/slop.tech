@@ -33,17 +33,19 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
   vi.restoreAllMocks()
   window.localStorage.clear()
+  window.sessionStorage.clear()
   assert.deepStrictEqual(errors, [])
 })
 
-const downloads = () => {
+const downloads = (names?: Array<string>) => {
   const saved: Array<Blob> = []
   vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
     if (blob instanceof Blob) saved.push(blob)
     return "blob:copy"
   })
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
-    if (!this.download) HTMLElement.prototype.click.call(this)
+    if (this.download) names?.push(this.download)
+    else HTMLElement.prototype.click.call(this)
   })
   return saved
 }
@@ -52,7 +54,11 @@ const wait = { timeout: 4000 }
 
 const bytes = () => new Uint8Array([1, 2, 3]).buffer
 
-const makePasskey = () => Promise.resolve({ id: "pk_1", rawId: bytes(), type: "public-key", response: { clientDataJSON: bytes(), attestationObject: bytes(), getTransports: () => ["internal"] } } as unknown as Credential)
+let made = 0
+const makePasskey = () => {
+  made += 1
+  return Promise.resolve({ id: `pk_${made}`, rawId: bytes(), type: "public-key", response: { clientDataJSON: bytes(), attestationObject: bytes(), getTransports: () => ["internal"] } } as unknown as Credential)
+}
 
 let presented = "pk_1"
 
@@ -82,15 +88,25 @@ function open(twin: ControlTwin, at: string, redirect?: (url: string) => void) {
 }
 
 const text = () => document.body.textContent ?? ""
+
+async function unzipped(zip: Blob): Promise<ReadonlyArray<readonly [string, string]>> {
+  const files = unzipSync(new Uint8Array(await zip.arrayBuffer()))
+  return Object.entries(files).map(([path, bytes]) => [path, strFromU8(bytes)] as const)
+}
 const shows = (words: string) => vi.waitFor(() => assert.include(text(), words), wait)
 const hides = (words: string) => vi.waitFor(() => assert.notInclude(text(), words), wait)
 const lands = (path: RegExp | string) => vi.waitFor(() => (typeof path === "string" ? assert.strictEqual(window.location.pathname, path) : assert.match(window.location.pathname, path)), wait)
 
-const find = <E extends HTMLElement>(selector: string, label: string) =>
-  vi.waitFor(() => [...document.querySelectorAll<E>(selector)].find((el) => el.getAttribute("aria-label") === label || el.textContent?.trim() === label) ?? assert.fail(`no ${selector} "${label}"`), wait)
+const pick = <E extends HTMLElement>(selector: string, label: string) =>
+  [...document.querySelectorAll<E>(selector)].find((el) => el.getAttribute("aria-label") === label || el.textContent?.trim() === label) ?? assert.fail(`no ${selector} "${label}"`)
+
+const find = <E extends HTMLElement>(selector: string, label: string) => vi.waitFor(() => pick<E>(selector, label), wait)
 
 const click = async (selector: string, label: string) => {
-  const el = await find(selector, label)
+  const el = await vi.waitFor(() => {
+    const found = pick(selector, label)
+    return found.matches(":disabled, [aria-disabled='true']") ? assert.fail(`${selector} "${label}" is disabled`) : found
+  }, wait)
   act(() => el.click())
 }
 
@@ -192,6 +208,16 @@ it('Keep my projects in order (spec/web/index.md, "Story: Find and manage my pro
   await shows(emptyDesign)
   await signedIn()
 
+  let down = true
+  const flaky: ControlTwin = { ...twin, fetch: (input, init) => (down && typeof input === "string" && input.endsWith("/auth/get-session") ? Promise.reject(new TypeError("Failed to fetch")) : twin.fetch(input, init)) }
+  const offline = open(flaky, "/projects")
+  await shows("slop.tech did not load. Check your connection and retry.")
+  assert.notInclude(text(), "Email me a link")
+  down = false
+  await click("button", "Retry")
+  await shows(first.name)
+  await offline()
+
   window.localStorage.setItem("slop.web", JSON.stringify({ kept: prompt, making: "prj_00000000000000000000000001" }))
   open(twin, "/")
   await type('textarea[aria-label="What do you want to make?"]', "A recipe swap for my book club")
@@ -199,8 +225,18 @@ it('Keep my projects in order (spec/web/index.md, "Story: Find and manage my pro
   await shows("Your earlier prompt is still starting a project.")
   await click("button", "Let it go and start this one")
   await lands(/^\/p\/prj_[0-9A-Z]{26}\/design$/)
-  await shows("A recipe swap for my book")
+  await shows("Book Club")
   assert.strictEqual(twin.projects().length, 4)
+  for (const [said, named] of [["A booking page for my restaurant so guests can book a table", "Restaurant"], ["🎉🎂🎈", "Untitled"]] as const) {
+    act(() => navigate("/projects"))
+    await click("button", "New project")
+    await type("#new-prompt", said)
+    await click("button", "Create project")
+    await lands(/^\/p\/prj_[0-9A-Z]{26}\/design$/)
+    await vi.waitFor(() => assert.strictEqual(twin.projects().at(-1)?.name, named), wait)
+  }
+  act(() => navigate("/projects"))
+  await vi.waitFor(() => assert.includeMembers(cardNames(), ["Untitled", "Restaurant"]), wait)
 }, 30_000)
 
 async function enter(twin: ControlTwin, email: string) {
@@ -216,10 +252,19 @@ const signInByLink = async (twin: ControlTwin, email: string) => {
   return twin.openLink(email)
 }
 
+async function followEmail(twin: ControlTwin, destination: string, email: string) {
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  const signIn = open(twin, destination)
+  const back = await signInByLink(twin, email)
+  await signIn()
+  return open(twin, back ?? assert.fail("no sign-in link"))
+}
+
 const address = () => `${window.location.pathname}${window.location.search}`
 
 it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is left"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/prices.md, "Story: Know what a plan gives")', async () => {
-  const twin = makeControlTwin()
+  const storage = window.localStorage
+  const twin = makeControlTwin({ storage })
   const left: Array<string> = []
   const signedOut = open(twin, "/pricing")
   await shows("Never uses a call")
@@ -234,7 +279,7 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await signedOut()
 
   twin.failNextRead()
-  open(twin, chosen ?? "", (url) => left.push(url))
+  const checkout = open(twin, chosen ?? "", (url) => left.push(url))
   await shows("Your plan did not load. Check your connection and retry.")
   await click("button", "Retry")
   await shows("10 calls left")
@@ -249,6 +294,7 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await lands("/billing")
   await shows("300 calls left")
   await shows("calls left of 300")
+  await shows("Back to 300 calls on")
   await click("button", "Card and receipts")
   await vi.waitFor(() => assert.lengthOf(left, 2), wait)
   await click("a", "Change plan")
@@ -264,12 +310,37 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await click('button[type="submit"]', "Cancel plan")
   await shows("Asked Stripe to end the $20 plan at the end of the month you paid for. This page shows the day once Stripe confirms.")
   await shows("Your plan ends on")
+  await hides("Back to 300 calls on")
   await hides("Cancel your plan?")
   assert.isUndefined([...document.querySelectorAll("main button")].find((button) => button.textContent?.trim() === "Cancel plan"))
   await click("button", "Keep my plan")
   await vi.waitFor(() => assert.lengthOf(left, 3), wait)
   assert.deepStrictEqual(left.slice(1).map((url) => [url.startsWith("http://slop.localhost/__stripe/portal/"), twin.stripe(url)]), [[true, "/plan"], [true, "/plan"]])
-  assert.deepStrictEqual(twin.tools(), ["billing_startCheckout", "billing_openPortal", "billing_cancelPlan", "billing_openPortal"])
+  act(() => navigate(twin.stripe(left[2] ?? "", "P100")))
+  await shows("Back to 2,000 calls on")
+  await hides("Your plan ends on")
+  await click("button", "Card and receipts")
+  await vi.waitFor(() => assert.lengthOf(left, 4), wait)
+  act(() => navigate(twin.stripe(left[3] ?? "", "P20")))
+  await shows("You move to the $20 plan on")
+  await shows("Back to 300 calls on")
+  await hides("Back to 2,000 calls on")
+  assert.deepStrictEqual(twin.tools(), ["billing_startCheckout", "billing_openPortal", "billing_cancelPlan", "billing_openPortal", "billing_openPortal"])
+  await checkout()
+  const saved = storage.getItem("slop.control-twin") ?? assert.fail("no saved billing account")
+  storage.setItem("slop.control-twin", JSON.stringify(JSON.parse(saved), (key, value: unknown) => key === "told" ? undefined : value))
+  const restored = makeControlTwin({ storage })
+  const billing = await followEmail(restored, "/plan", "mara@example.com")
+  await lands("/billing")
+  await shows("You move to the $20 plan on")
+  await find("button", "Card and receipts")
+  await billing()
+  await restored.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  restored.passkey("mara@example.com", presented)
+  open(restored, "/plan")
+  await click("button", "Sign in with passkey")
+  await shows("You move to the $20 plan on")
+  await lands("/billing")
 }, 30_000)
 
 const peopleIn = (team: string) => [...document.querySelectorAll(`ul[aria-label="People in ${team}"] li`)].map((li) => li.textContent?.replace(/\s+/g, " ").trim())
@@ -392,18 +463,22 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   assert.deepStrictEqual([copy.person, copy.projects.map((p) => p.design.doc.stories.map((story) => story.title))], ["mara@example.com", [["Join"]]])
   await click("button", "Add a passkey")
   await shows("Passkey added. You can sign in with it on this device")
+  assert.isNull(document.querySelector('button[aria-label^="Remove the passkey"]'))
   twin.passkey("ada@example.com", "pk_ada")
   presented = "pk_ada"
-  await click("button", "Remove the passkey")
+  await click("button", "Add a passkey")
   await shows("That passkey belongs to another account, so nothing changed and this device is signed out.")
   await find("button", "Email me a link")
   presented = "pk_1"
   await settings()
   await enter(twin, "mara@example.com")
   const mine = open(twin, "/settings")
-  await click("button", "Remove the passkey")
-  await shows("Passkey removed")
+  await click("button", "Add a passkey")
+  await shows("Passkey added. You can sign in with it on this device")
+  await click("button", "Remove")
+  await shows("Passkey removed. It can no longer sign in")
   await find("button", "Add a passkey")
+  assert.isNull(document.querySelector('button[aria-label^="Remove the passkey"]'))
   twin.staffRead("mara@example.com", "openedRecord", "To answer your question about a build", 205)
   await shows("To answer your question about a build")
   await vi.waitFor(() => assert.lengthOf([...document.querySelectorAll('ul[aria-label="Who has opened your records"] li')].filter((li) => li.textContent?.startsWith("slop.tech support opened a record of yours,")), 205), wait)
@@ -637,7 +712,7 @@ it('Comment on elements and send (spec/web/index.md, "Story: Send from the works
   await click('button[role="menuitem"]', "Comment")
   await type("#design-note", "Say what we sell")
   await click('button[type="submit"]', "Add comment")
-  await vi.waitFor(() => assert.deepStrictEqual(chipTexts(), ["1This part was removedBigger", "2The Plant shop headingSay what we sell"]), wait)
+  await vi.waitFor(() => assert.deepStrictEqual(chipTexts(), ["1This part was removedBigger", '2The heading "Plant shop"Say what we sell']), wait)
   await vi.waitFor(async () => assert.strictEqual((await inCanvas("Plant shop"))?.getAttribute("data-slop-marks"), "2"), wait)
   const project = /^\/p\/([^/]+)\//.exec(at)?.[1] ?? assert.fail("no project in the address")
   act(() => navigate(`/p/${project}/history`))
@@ -690,6 +765,7 @@ it('Edit a story and the design follows (spec/web/index.md, "Story: Write the st
   await shows("Join the shop")
   await click("button", "Edit Join")
   await click("button", "Add a step")
+  await vi.waitFor(() => assert.strictEqual(document.activeElement, document.querySelector('form[aria-label="Edit story"] li:last-child input')), wait)
   await type('form[aria-label="Edit story"] li:last-child input', "Get a welcome email")
   await find('button[type="submit"]', "Save and update design · 1 call")
   await click("button", "Save only")
@@ -705,7 +781,7 @@ it('Edit a story and the design follows (spec/web/index.md, "Story: Write the st
   await vi.waitFor(async () => assert.deepStrictEqual(await litInCanvas(), ["Plant shop"]), wait)
   await click("button", "Done")
   await lands(/\/stories$/)
-  await shows("The Plant shop heading")
+  await shows('The heading "Plant shop"')
   await click("button", "Save only")
   await shows('Edited the story "Join"')
   await vi.waitFor(async () => assert.notInclude((await stepRow("Get a welcome email")).textContent, "Not in the design yet"), wait)
@@ -720,7 +796,7 @@ it('Edit a story and the design follows (spec/web/index.md, "Story: Write the st
   await vi.waitFor(() => assert.strictEqual(sideShown(), "Design"), wait)
   await shows("Join · step 3 of 3: Get a welcome email")
   await vi.waitFor(async () => assert.deepStrictEqual(await litInCanvas(), ["Plant shop"]), wait)
-  await click(modes, "Comment")
+  await find(`${modes}[aria-pressed="true"]`, "Comment")
   await clickInCanvas("Plant shop")
   await vi.waitFor(async () => assert.include(await popover(), "Step 3 of 3: Get a welcome email"), wait)
 
@@ -770,9 +846,9 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await click("button", `${card.name}, project menu`)
   await click('[role="menuitem"]', "Version history")
   await lands(`/p/${project}/history`)
-  await vi.waitFor(() => assert.deepStrictEqual(versions(), ['You deleted the story "Join"', "Made the shop", "Started the design"]), wait)
+  await vi.waitFor(() => assert.deepStrictEqual(versions(), ['You deleted the story "Join"', "You made the shop", "Started the design"]), wait)
   await shows("Showing now")
-  const older = await vi.waitFor(() => [...document.querySelectorAll<HTMLElement>('ol[aria-label="Versions, newest first"] button')].find((b) => b.textContent?.startsWith("Made the shop")) ?? assert.fail("no older version"), wait)
+  const older = await vi.waitFor(() => [...document.querySelectorAll<HTMLElement>('ol[aria-label="Versions, newest first"] button')].find((b) => b.textContent?.startsWith("You made the shop")) ?? assert.fail("no older version"), wait)
   act(() => older.click())
   await vi.waitFor(() => assert.include(document.querySelector('[aria-label="The version picked"]')?.textContent ?? "", "Join · 2 steps"), wait)
   const saved = downloads()
@@ -781,14 +857,15 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   const copy = JSON.parse(await (saved[0] ?? new Blob()).text()) as { readonly version: number; readonly doc: { readonly stories: ReadonlyArray<{ readonly title: string }> } }
   assert.deepStrictEqual([copy.version, copy.doc.stories.map((story) => story.title)], [1, ["Join"]])
   await click("button", "Restore this version")
-  await shows("Went back to version 2 (made the shop)")
-  await vi.waitFor(() => assert.deepStrictEqual(versions(), ["You went back to version 2 (made the shop)", 'You deleted the story "Join"', "Made the shop", "Started the design"]), wait)
+  await shows("Went back to the version that made the shop")
+  await vi.waitFor(() => assert.deepStrictEqual(versions(), ["You went back to the version that made the shop", 'You deleted the story "Join"', "You made the shop", "Started the design"]), wait)
 
-  await click("button", "Undo: You went back to version 2 (made the shop)")
-  await shows("Took back: went back to version 2 (made the shop)")
+  await click("button", "Undo: You went back to the version that made the shop")
+  await shows("Took back: went back to the version that made the shop")
   await vi.waitFor(() => assert.strictEqual(document.querySelector('ol[aria-label="Versions, newest first"] button[aria-pressed="true"]')?.textContent?.includes('You deleted the story "Join"'), true), wait)
   await click("a", "Stories")
   await shows("No stories yet")
+  await hides("Took back: went back to the version that made the shop")
 
   await click("button", "Undo: You deleted the story \"Join\"")
   await shows("Join the shop")
@@ -811,7 +888,7 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await find("article", "Join")
   await otherTab(1)
   await otherTab()
-  const redoRestored = "Redo: You went back to version 2 (made the shop)"
+  const redoRestored = "Redo: You went back to the version that made the shop"
   await find("button", redoRestored)
   await click('[role="status"] button', "Undo")
   await vi.waitFor(() => assert.isNotNull(document.querySelector('[role="region"] [role="alert"]')), wait)
@@ -819,7 +896,7 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await shows("The design changed. Open version history to pick what to restore.")
   await find("button", 'Undo: You added the story "Join"')
   await click("button", redoRestored)
-  await shows("Made again: went back to version 2 (made the shop)")
+  await shows("Made again: went back to the version that made the shop")
   await shows("Join the shop")
 }, 30_000)
 
@@ -869,13 +946,15 @@ it('Run out of free calls and choose a plan (spec/web/index.md, "Story: Send fro
 
   await click("a", "See plans")
   await lands("/pricing")
+  await find("a", "Back to A small shop that sells house")
   await click("button", "Choose $20")
   await vi.waitFor(() => assert.lengthOf(left, 1), wait)
-  act(() => navigate(twin.stripe(left[0] ?? "")))
-  await lands("/billing")
+  const back = twin.stripe(left[0] ?? "")
+  assert.strictEqual(back, `${at}?checkout=done`)
+  act(() => navigate(back))
+  await lands(at)
   await shows("300 calls left")
 
-  act(() => navigate(at))
   await click("button", "Medium")
   const sizes = await vi.waitFor(() => [...document.querySelectorAll('[role="menuitemradio"]')].map((item) => [item.textContent?.match(/^(Tiny|Small|Medium|Large)/)?.[0], item.hasAttribute("data-disabled")]), wait)
   assert.deepStrictEqual(sizes, [["Tiny", false], ["Small", false], ["Medium", false], ["Large", false]])
@@ -920,7 +999,7 @@ it('Share the design with a stakeholder who comments (spec/web/index.md, "Story:
   assert.isNull(document.querySelector("#chat-input"))
   await click(modes, "Comment")
   await clickInCanvas("Fresh plants every week")
-  await type("#visitor-name", "Sam")
+  await type("#visitor-name", "Sam O’Brien 李")
   await click("button", "Continue")
   await type("#design-note", "Make it friendlier")
   await click('button[type="submit"]', "Add comment")
@@ -934,7 +1013,7 @@ it('Share the design with a stakeholder who comments (spec/web/index.md, "Story:
   await enter(twin, "mara@example.com")
   open(twin, at)
   await vi.waitFor(() => assert.deepStrictEqual(chipTexts().length, 1), wait)
-  await find("button", '"Fresh plants every week": Make it friendlier, from Sam')
+  await find("button", '"Fresh plants every week": Make it friendlier, from Sam O’Brien 李')
   await click("button", "Send")
   await shows("Made it friendlier")
   await vi.waitFor(() => assert.deepStrictEqual(chipTexts(), []), wait)
@@ -957,6 +1036,9 @@ it('Work with a team (spec/web/index.md, "Story: Share a project and open what i
   await type('input[aria-label="Add someone to Studio by email"]', "ada@example.com")
   await click("button", "Add to Studio")
   await shows("Invited ada@example.com to Studio")
+  await type('input[aria-label="Add someone to Studio by email"]', "cy@example.com")
+  await click("button", "Add to Studio")
+  await shows("Invited cy@example.com to Studio")
   const org = twin.teams()[0]?.org ?? assert.fail("no team was made")
   await cleanups.splice(0).reverse().reduce((done, cleanup) => done.then(cleanup), Promise.resolve())
 
@@ -977,26 +1059,78 @@ it('Work with a team (spec/web/index.md, "Story: Share a project and open what i
   const who = () => [...document.querySelectorAll('ul[aria-label="Who can open the design"] li')].map((li) => li.textContent?.replace(/\s+/g, " ").trim())
   await vi.waitFor(() => assert.deepStrictEqual(who(), ["MaraOwner", "bo@example.comCan edit, views and comments until they choose a planRemove", "StudioCan viewRemove"]), wait)
   await sharing()
+  const owning = open(twin, `/projects?team=${org}`)
+  await shows("Projects of Studio")
+  await vi.waitFor(() => assert.deepStrictEqual(cardNames(), ["A small shop that sells house"]), wait)
+  await hides("Nothing is shared with Studio yet")
+  await find("button", "A small shop that sells house, more")
+  await vi.waitFor(() => assert.include(document.querySelector('main ul li iframe[sandbox=""]')?.getAttribute("srcdoc") ?? "", "Fresh plants every week"), wait)
+  await owning()
 
   await enter(twin, "ada@example.com")
   const ada = open(twin, "/projects/shared")
   await shows("Mara · Can view")
+  await shows("Changed just now")
   assert.isNull(document.querySelector('button[aria-label$=", more"]'))
   await click("a", "A small shop that sells house")
   await lands(at)
   await shows("You can view this design and comment on it.")
   assert.isNull(document.querySelector("#chat-input"))
-  await vi.waitFor(() => assert.deepStrictEqual([...document.querySelectorAll('ul[aria-label="Here now"] li')].map((li) => li.getAttribute("title")), ["Ada"]), wait)
+  await vi.waitFor(() => assert.isNull(document.querySelector('ul[aria-label="Here now"]')), wait)
   assert.notInclude(text(), "Share")
+  await click("button", "Ada, your account")
+  await click('[role="menuitem"]', "Studio")
+  await vi.waitFor(() => assert.strictEqual(address(), `/projects?team=${org}`), wait)
+  await shows("Projects of Studio")
+  await vi.waitFor(() => assert.deepStrictEqual(cardNames(), ["A small shop that sells house"]), wait)
+  await hides("Nothing is shared with Studio yet")
+  act(() => navigate("/signin#for=bo%40example.com"))
+  await shows("This invitation is for bo@example.com")
+  await shows("You are signed in as ada@example.com. Sign out, then sign in with bo@example.com to open what was shared with you.")
+  await find("button", "Sign out")
+  await click("button", "Sign out")
+  twin.passkey("ada@example.com", presented)
+  await click("button", "Sign in with passkey")
+  await shows("You are signed in as ada@example.com. Sign out, then sign in with bo@example.com to open what was shared with you.")
+  await click("button", "Sign out")
+  await find("button", "Google")
   await ada()
 
-  await enter(twin, "bo@example.com")
-  open(twin, "/projects/shared")
+  const returns: Array<string> = []
+  const provider = open(twin, "/#signin?for=bo%40example.com", (url) => returns.push(url))
+  await click("button", "Google")
+  await shows("You are signed in as google@example.com. Sign out, then sign in with bo@example.com to open what was shared with you.")
+  await provider()
+  const callback = returns[0] ?? assert.fail("Google did not receive a callback")
+  assert.notInclude(decodeURIComponent(callback), "bo@example.com")
+  const returned = open(twin, callback)
+  await shows("You are signed in as google@example.com. Sign out, then sign in with bo@example.com to open what was shared with you.")
+  act(() => navigate(callback))
+  await lands("/projects/shared")
+  await shows("Nothing is shared with you yet")
+  act(() => navigate("/signin#for=bo%40example.com"))
+  await click("button", "Sign out")
+  await type('input[aria-label="Email"]', "ada@example.com")
+  await click("button", "Email me a link")
+  await shows("Use bo@example.com to open what was shared with you.")
+  assert.strictEqual(await signInByLink(twin, "bo@example.com"), "/projects/shared")
+  await returned()
+
+  const bo = open(twin, "/signin#for=bo%40example.com")
+  await lands("/projects/shared")
   await shows("Mara · Can view")
   await click("a", "A small shop that sells house")
   await lands(at)
   await shows("You can view and comment. With a paid plan you can edit this project and use its chat.")
   assert.isNull(document.querySelector("#chat-input"))
+  await bo()
+
+  await enter(twin, "cy@example.com")
+  open(twin, "/projects/shared")
+  await shows("You are invited to this team. Joining is free.")
+  await click("button", "Join Studio")
+  await shows("You joined Studio")
+  await shows("Mara · Can view")
 }, 30_000)
 
 const stagesSeen = () => [...document.querySelectorAll('ol[aria-label="Stages"] li')].map((li) => li.getAttribute("data-state"))
@@ -1019,7 +1153,7 @@ async function advanced(on: boolean) {
   await vi.waitFor(() => assert.strictEqual(flip.getAttribute("aria-checked"), String(on)), wait)
 }
 
-it(`Create the app, follow its build, publish it and go back (spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so")`, async () => {
+it(`Create the app, follow its build, publish it and go back (spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so"; spec/builds/index.md, "Story: Download the app's code"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong")`, async () => {
   const left: Array<string> = []
   const { twin, close, at } = await startShop("ines@example.com", ({ turn, design }) => changed(turn.text, design, { screens: design.screens.map((s) => (s.name === "Home" ? { ...s, html: s.html.replace(/Fresh plants every week|Hello, plant lover/, turn.text) } : s)) }), (url) => left.push(url))
   const project = at.split("/")[2] ?? ""
@@ -1066,12 +1200,15 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   for (const beat of [4, 5]) assert.isTrue(twin.advanceBuild(project), `beat ${beat}`)
   await shows("Almost done")
   assert.isUndefined([...document.querySelectorAll("main button")].find((b) => b.textContent?.trim() === "Stop"))
+  act(() => navigate("/projects"))
+  await shows("Building the app")
   assert.isTrue(twin.advanceBuild(project), "beat 6")
+  await shows("Preview ready")
+  await hides("Building the app")
+  act(() => navigate(app))
   await shows("Your preview is ready.")
   await shows("my-shop--preview.slop.tech")
   await shows("Not published yet")
-  act(() => navigate("/projects"))
-  await shows("Preview ready")
   act(() => navigate(at))
   await click("header button", "Publish")
   await shows("Published")
@@ -1086,15 +1223,43 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   act(() => navigate(app))
   await click("button", "Technical detail")
   await shows("call-2, recorded")
+  await shows("Stories askedJoin")
+  await shows("2, a first build, preview ready")
+  await shows("Step 1Join: done")
+  assert.notInclude(document.querySelector('section[aria-label="Technical detail"]')?.textContent ?? "", "PreviewReady")
   await shows("Version 1 of the design")
+  const named: Array<string> = []
+  const saved = downloads(named)
+  await click("button", "Download app code")
+  await vi.waitFor(() => assert.lengthOf(saved, 1), wait)
+  const code = await unzipped(saved.shift() ?? new Blob())
+  assert.deepStrictEqual([named, code.map(([path]) => path), (JSON.parse(code[0]?.[1] ?? "{}") as { readonly name?: string }).name, code.some(([path, html]) => path === "my-shop/screens/home.html" && html.includes("Plant shop"))], [["my-shop.zip"], ["my-shop/package.json", "my-shop/screens/home.html", "my-shop/screens/sign-up.html"], "my-shop", true])
+  await click("header a", "Share")
+  await vi.waitFor(() => assert.deepStrictEqual([...document.querySelectorAll('[role="dialog"] h3')].map((h) => h.textContent), ["App preview", "Design"]), wait)
 
   act(() => navigate(at))
   await type("#chat-input", "Hello, plant lover")
   await click("button", "Send")
   await showsInCanvas("Hello, plant lover")
+  await type("#chat-input", "Ferns on sale")
+  const words = document.querySelector<HTMLTextAreaElement>("#chat-input") ?? assert.fail("no composer")
+  press(words, "Enter", { shiftKey: true })
+  assert.strictEqual(words.value, "Ferns on sale")
+  press(words, "Enter")
+  await showsInCanvas("Ferns on sale")
+  await vi.waitFor(() => assert.strictEqual(document.activeElement?.id, "chat-input"), wait)
+  await click("header button", "Undo: You ferns on sale")
+  await showsInCanvas("Hello, plant lover")
+  act(() => navigate(app))
+  await click("button", "Technical detail")
+  await click("button", "Download app code")
+  await vi.waitFor(() => assert.lengthOf(saved, 1), wait)
+  assert.deepStrictEqual(await unzipped(saved.shift() ?? new Blob()), code)
+  act(() => navigate(at))
   await click("header button", "Update app")
   await shows("Since the app was built:")
   await shows("Hello, plant lover")
+  assert.notInclude(document.querySelector('[role="dialog"]')?.textContent ?? "", "Ferns on sale")
   await click('[role="dialog"] button', "Update app · 5 calls")
   await lands(app)
   await shows("Updating your app")
@@ -1111,7 +1276,6 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await shows("Restored app version 2")
   await click("button", "Restore version 1")
   await shows("Restored app version 1")
-  const saved = downloads()
   await click("button", "Export project")
   await click("button", "Download source ZIP")
   await vi.waitFor(() => assert.lengthOf(saved, 1), wait)
@@ -1174,9 +1338,34 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   const viewing = open(twin, app)
   await shows("Something went wrong.")
   assert.deepStrictEqual([...document.querySelectorAll('section[role="alert"] button')].map((b) => b.textContent), [])
+  await shows("my-shop--preview.slop.tech")
+  assert.isNull(document.querySelector('a[aria-label="Open the preview"], a[href^="https://my-shop--preview"]'))
+  act(() => navigate("/projects/shared"))
+  await shows("Ines · Can view")
+  await shows("Changed")
+  assert.notInclude(text(), "The build failed")
+  const unavailable = async () => {
+    await shows("You can’t report this page")
+    assert.isNull(document.querySelector('#page-report-why, section[aria-label="The page reported"]'))
+    assert.notInclude(text(), "Made by Ines")
+  }
+  act(() => navigate("/report?page=my-shop--preview.slop.tech"))
+  await unavailable()
   await viewing()
-  await enter(twin, "ines@example.com")
-  const back = open(twin, app)
+  const ticket = "/api/v1/preview-ticket?host=my-shop--preview.slop.tech&nonce=n1"
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  const invited = open(twin, `/signin?next=${encodeURIComponent(ticket)}`, (url) => left.push(url))
+  assert.strictEqual(await signInByLink(twin, "vi@example.com"), ticket)
+  await invited()
+  const returning = open(twin, `/signin?next=${encodeURIComponent(ticket)}`, (url) => left.push(url))
+  await vi.waitFor(() => assert.strictEqual(left.at(-1), ticket), wait)
+  await returning()
+  const elsewhere = open(twin, `/signin?next=${encodeURIComponent("//elsewhere.example/x")}`, (url) => left.push(url))
+  await lands("/projects")
+  assert.strictEqual(left.at(-1), ticket)
+  await elsewhere()
+  const back = await followEmail(twin, app, "ines@example.com")
+  await lands(app)
   await shows("Something went wrong.")
   await click("button", "Close")
   await hides("Something went wrong.")
@@ -1212,6 +1401,7 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
     act(() => navigate(tab))
     await shows(tab === app ? "plant-shop.slop.tech" : "Join the shop")
     assert.isNull(document.querySelector("[data-advanced]"))
+    assert.notInclude(text(), "Download app code")
   }
   assert.isTrue(twin.endSubscription("ines@example.com"))
   await topBar("See plans")
@@ -1219,6 +1409,112 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await click("main a", "See plans")
   await lands("/pricing")
   await back()
+
+  assert.isTrue(twin.reinstate(project, "ThePublished"))
+  const report = "/report?page=plant-shop.slop.tech"
+  const owner = open(twin, report)
+  await type("#page-report-why", "My own page")
+  await click('button[type="submit"]', "Send report")
+  await unavailable()
+  await owner()
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  const earlier = open(twin, report)
+  await type("#page-report-why", "An issue in the previous version")
+  await enter(twin, "ines@example.com")
+  assert.isTrue(twin.reinstate(project, "ThePreview"))
+  const org = twin.projects().find((p) => p.project === project)?.org
+  const published = await twin.fetch("/api/v1/tools/hosting_publish", { method: "POST", headers: { "idempotency-key": ids.make("IdemKey") }, body: JSON.stringify({ org, project }) })
+  assert.propertyVal(await published.json(), "kind", "done")
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  await click('button[type="submit"]', "Send report")
+  await unavailable()
+  await earlier()
+
+  let missingReceipt = true
+  let lostConfirmation = true
+  const reporting = open({
+    ...twin,
+    fetch: async (input, init) => {
+      const response = await twin.fetch(input, init)
+      if (missingReceipt && typeof input === "string" && input.includes("/api/v1/page?host=")) {
+        missingReceipt = false
+        return new Response(JSON.stringify({ address: "plant-shop.slop.tech", app: "Shop", maker: "Ines", part: "published" }))
+      }
+      if (lostConfirmation && typeof input === "string" && input.endsWith("/api/v1/page/report")) {
+        lostConfirmation = false
+        return new Response(JSON.stringify({ reported: false }))
+      }
+      return response
+    },
+  }, report)
+  await find("h1", "Report this page")
+  await find("button", "Retry")
+  assert.isNull(document.querySelector("#page-report-why"))
+  await click("button", "Retry")
+  await shows("Made by Ines")
+  await shows("plant-shop.slop.tech")
+  assert.isNull(document.querySelector('a[href^="/signin"]'))
+  await type("#page-report-why", "It asks for card numbers")
+  await click('button[type="submit"]', "Send report")
+  await shows("We couldn’t confirm your report.")
+  assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#page-report-why")?.value, "It asks for card numbers")
+  await click('button[type="submit"]', "Send report")
+  await shows("Thank you. slop.tech will look at it.")
+  await reporting()
+  await enter(twin, "sam@slop.tech")
+  const reported = open(twin, "/staff/reports")
+  await vi.waitFor(() => assert.include(document.querySelector('table[aria-label="Reports"] tbody')?.textContent ?? "", "The published appIt asks for card numbers"), wait)
+  assert.lengthOf(document.querySelectorAll('table[aria-label="Reports"] tbody tr'), 1)
+  await reported()
+
+  const preview = "plant-shop--preview.slop.tech"
+  const choosePreview = async (audience: "Anyone" | "Invited") => {
+    const response = await twin.fetch("/api/v1/tools/review_choose", {
+      method: "POST",
+      headers: { "idempotency-key": ids.make("IdemKey") },
+      body: JSON.stringify({ org, project, part: "AppPreview", audience }),
+    })
+    assert.propertyVal(await response.json(), "kind", "done")
+  }
+  await enter(twin, "ines@example.com")
+  await choosePreview("Anyone")
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  const priorAudience = open(twin, `/report?page=${preview}`)
+  await type("#page-report-why", "An issue before the preview was closed")
+  await enter(twin, "ines@example.com")
+  await choosePreview("Invited")
+  await choosePreview("Anyone")
+  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+  await click('button[type="submit"]', "Send report")
+  await unavailable()
+  await priorAudience()
+
+  const previewReport = open(twin, `/report?page=${preview}`)
+  await type("#page-report-why", "The preview impersonates another shop")
+  await click('button[type="submit"]', "Send report")
+  await shows("Thank you. slop.tech will look at it.")
+  await previewReport()
+  const card: unknown = await (await twin.fetch(`/api/v1/page?host=${preview}`)).json()
+  const receipt = typeof card === "object" && card !== null && "receipt" in card ? card.receipt : assert.fail("no preview receipt")
+  for (let n = 1; n <= 199; n++) {
+    const response = await twin.fetch("/api/v1/page/report", {
+      method: "POST",
+      headers: { "idempotency-key": ids.make("IdemKey") },
+      body: JSON.stringify({ host: preview, receipt, why: `Another preview report ${n}` }),
+    })
+    assert.isTrue(response.ok)
+  }
+  await enter(twin, "sam@slop.tech")
+  const allReports = open(twin, "/staff/reports")
+  await vi.waitFor(() => assert.lengthOf(document.querySelectorAll('table[aria-label="Reports"] tbody tr'), 201), wait)
+  await shows("The previewThe preview impersonates another shop")
+  await shows("The published appIt asks for card numbers")
+  await click('table[aria-label="Reports"] a', "A small shop that sells house")
+  await type("#staff-reason", "Check the earliest report about this shop")
+  await click("button", "Open the project")
+  await shows("the preview: The preview impersonates another shop")
+  await shows("the published app: It asks for card numbers")
+  await allReports()
 }, 60_000)
 
 const standing = () => vi.waitFor(() => document.querySelector('section[aria-label="Where the domain stands"]')?.textContent ?? assert.fail("no domain standing"), wait)
@@ -1269,10 +1565,11 @@ it(`Connect or buy a domain (spec/web/index.md, "Story: Give the app a domain"; 
   await shows("Forward dana-plants.com to https://www.dana-plants.com. Where the domain is managed, look for Forwarding or Redirect.")
   assert.notInclude(text(), "shown here")
   await click("button", "Copy the steps to send someone")
-  await vi.waitFor(async () => assert.include(await navigator.clipboard.readText(), "2. Forward dana-plants.com to https://www.dana-plants.com."), wait)
+  await vi.waitFor(async () => assert.include(await navigator.clipboard.readText(), "At Cloudflare, set its Proxy status to DNS only.\n2. Forward dana-plants.com to https://www.dana-plants.com."), wait)
   assert.notInclude(text(), "DNS settings")
   await click("button", "Where do I add it?")
   await shows("GoDaddy:")
+  await shows("Cloudflare: the domain, then DNS, then Records, then Add record, with Proxy status set to DNS only.")
   await shows("Somewhere else:")
   assert.isTrue(twin.domainSeen(project))
   await standsAt("Active")
@@ -1351,6 +1648,9 @@ it(`Answer a support question as staff (spec/web/index.md, "Story: Look after sl
   await shows("The app did not build")
   await vi.waitFor(() => assert.include(document.querySelector('table[aria-label="Failed builds"]')?.textContent ?? "", "A small shop that sells house"), wait)
   assert.notInclude(document.querySelector('table[aria-label="Failed builds"]')?.textContent ?? "", "prj_")
+  assert.include(document.querySelector('table[aria-label="Failed builds"] thead')?.textContent ?? "", "Stopped at")
+  const stoppedAt = document.querySelector('table[aria-label="Failed builds"] tbody tr td:last-child')?.textContent ?? ""
+  assert.notStrictEqual(stoppedAt, "")
   await click("a", "build-1")
   await lands("/staff/record")
   await shows("Why are you opening this?")
@@ -1361,6 +1661,9 @@ it(`Answer a support question as staff (spec/web/index.md, "Story: Look after sl
   assert.isTrue((await find<HTMLButtonElement>("button", "Open the records")).disabled)
   await type("#staff-reason", "Dana asked why her build failed")
   await click("button", "Open the records")
+  await vi.waitFor(() => assert.include(document.querySelector('section[aria-label="Log"]')?.textContent ?? "", `1. ${stoppedAt}`), wait)
+  await click("button", "Open the helpers' logs")
+  await shows("No helper kept a log for this build.")
   await click("button", "Open call-1")
   await shows("Plan the build")
   await click("a", "The project")
@@ -1426,6 +1729,10 @@ it(`Answer a support question as staff (spec/web/index.md, "Story: Look after sl
   assert.notInclude(text(), "Create the app first")
   act(() => navigate("/projects"))
   await shows("Your account is paused: it sends spam")
+  for (const page of ["/", "/privacy"]) {
+    act(() => navigate(page))
+    await shows("Your account is paused: it sends spam")
+  }
   act(() => navigate("/settings"))
   await shows("Your account is paused: it sends spam")
   await shows("slop.tech support opened a record of yours")

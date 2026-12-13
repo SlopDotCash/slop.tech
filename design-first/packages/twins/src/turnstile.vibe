@@ -76,7 +76,7 @@ export const turnstile: Twin = {
   name: "turnstile",
   start: (controls: Controls) => effect {
     const secrets = new Map<string, SecretEntry>([
-      [turnstileTwinSecret, { secret: turnstileTwinSecret, behavior: "pass", hostnames: undefined, defaultHostname: "vibecloud.test" }],
+      [turnstileTwinSecret, { secret: turnstileTwinSecret, behavior: "pass", hostnames: undefined, defaultHostname: "slop.test" }],
       [turnstileTestSecrets.alwaysPass, { secret: turnstileTestSecrets.alwaysPass, behavior: "pass", hostnames: undefined, defaultHostname: "example.com", testingKey: true }],
       [turnstileTestSecrets.alwaysFail, { secret: turnstileTestSecrets.alwaysFail, behavior: "fail", hostnames: undefined, defaultHostname: "example.com", testingKey: true }],
       [turnstileTestSecrets.alreadySpent, { secret: turnstileTestSecrets.alreadySpent, behavior: "spent", hostnames: undefined, defaultHostname: "example.com", testingKey: true }],
@@ -224,14 +224,14 @@ export const turnstile: Twin = {
           : typeof input.hostname === "string" && input.hostname !== ""
             ? [input.hostname]
             : undefined
-        const defaultHostname = hostnames?.[0] ?? (typeof input.defaultHostname === "string" ? input.defaultHostname : "vibecloud.test")
+        const defaultHostname = hostnames?.[0] ?? (typeof input.defaultHostname === "string" ? input.defaultHostname : "slop.test")
         secrets.set(secret, { secret, behavior, hostnames, defaultHostname })
         return try reply({ ok: true, secret, behavior, hostnames: hostnames ?? null, defaultHostname })
       }
       if (action === "tokens" && request.method === "POST") {
         const input = try bodyJson(request)
         const token = typeof input.token === "string" && input.token !== "" ? input.token : `0.${randomToken(24)}`
-        const hostname = typeof input.hostname === "string" && input.hostname !== "" ? input.hostname : "vibecloud.test"
+        const hostname = typeof input.hostname === "string" && input.hostname !== "" ? input.hostname : "slop.test"
         const tokenAction = typeof input.action === "string" ? input.action : ""
         const cdata = typeof input.cdata === "string" ? input.cdata : ""
         const ttlSeconds = typeof input.ttlSeconds === "number" && input.ttlSeconds > 0 ? input.ttlSeconds : 300

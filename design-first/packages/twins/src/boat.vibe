@@ -604,6 +604,15 @@ interface Remembered {
 
 schema SandboxEvent { type: "sandbox.ready" | "sandbox.hydrated" | "sandbox.error" | "sandbox.archived" | "sandbox.degraded" | "sandbox.recovered"; sandboxId: string; reason?: string }
 schema Plan { startsPerDay?: number; maxActive?: number; accountEnv?: Record<string, string> }
+schema Image { name: string; files?: Record<string, string> }
+
+const fileLimitBytes = 5 * 1024 * 1024
+const homeDir = "/home/user"
+
+function homePath(path: string): string | undefined {
+  if (!path.startsWith("/")) return path
+  return path === homeDir || path.startsWith(`${homeDir}/`) ? path.slice(homeDir.length).replace(/^\/+/, "") : undefined
+}
 
 const defaultNetworkPolicy: NetworkPolicy = {
   mode: "open",
@@ -1025,7 +1034,6 @@ function boatLifecycleOps(controls: Controls, world: BoatWorld) {
     const ttlSeconds = ttlOf(input.ttlSeconds, 3600)
     const noEnv = input.noEnv === true
     const dir = try Effect.try(() => scratch("boat"))
-    if (from !== undefined) try promise(() => run("cp", ["-R", `${from.dir}/.`, dir]))
     const sandbox: Sandbox = {
       id: `bx_${randomFrom(idAlphabet, 8)}`,
       name: typeof input.name === "string" ? input.name.slice(0, 120) : `Sandbox ${iso(now).slice(0, 16).replace("T", " ")}`,
@@ -1054,6 +1062,7 @@ function boatLifecycleOps(controls: Controls, world: BoatWorld) {
     sandboxes.set(sandbox.id, sandbox)
     const answer = { ok: true, type: "sandbox.created", status: "provisioning", ttlSeconds, sandbox: view(sandbox, base) }
     if (key !== undefined) remembered.set(key, { body, status: 202, answer })
+    if (from !== undefined) try promise(() => run("cp", ["-R", `${from.dir}/.`, dir]))
     try readyLater(sandbox)
     return try reply(answer, 202)
   }
@@ -1290,6 +1299,22 @@ function boatExecOps(controls: Controls, world: BoatWorld) {
     return try reply({ ok: true, type: "port.hosted", success: true, port, url: `${base}/boat/__twin/hosted/${sandbox.id}/${port}/`, isProtected: access === "private", access, localhost: input.localhost === true })
   }
 
+  effect function writeFile(request: HttpServerRequest.HttpServerRequest, sandbox: Sandbox) {
+    const input = try bodyJson(request)
+    if (typeof input.path !== "string" || typeof input.content !== "string") return try fail(400, "invalid_request", "path and content are required")
+    const encoding = input.encoding === undefined ? "utf8" : input.encoding
+    if (encoding !== "utf8" && encoding !== "base64") return try fail(400, "invalid_request", "encoding must be utf8 or base64")
+    const relative = homePath(input.path)
+    const at = relative === undefined || relative === "" ? undefined : inside(sandbox.dir, relative)
+    if (relative === undefined || at === undefined) return try fail(400, "invalid_path", `${input.path} must resolve under ${homeDir}`)
+    if (sandbox.state === "provisioning") return try fail(409, "boat_starting", "The sandbox is still starting", { "retry-after": "2" }, { retryable: true })
+    if (sandbox.state !== "ready") return try fail(409, "sandbox_not_ready", `The sandbox is ${sandbox.state}`)
+    const bytes = encoding === "base64" ? fromBase64(input.content) : new TextEncoder().encode(input.content)
+    if (bytes.length > fileLimitBytes) return try fail(413, "file_too_large", `Files up to ${fileLimitBytes} bytes; use an upload URL`, {}, { maxBytes: fileLimitBytes, sizeBytes: bytes.length })
+    try Effect.try(() => writeTree(sandbox.dir, { [relative]: bytes }))
+    return try reply({ ok: true, type: "file.written", success: true, path: `${homeDir}/${relative}`, encoding, size: bytes.length })
+  }
+
   effect function snapshot(request: HttpServerRequest.HttpServerRequest) {
     const input = try bodyJson(request)
     const name = input.name
@@ -1333,7 +1358,7 @@ function boatExecOps(controls: Controls, world: BoatWorld) {
     return try reply({ ok: true, type: "snapshot.saved.deleted", name, deleted: true })
   }
 
-  return { usage, command, egressCheck, host, snapshot, listSavedSnapshots, getSavedSnapshot, deleteSavedSnapshot }
+  return { usage, command, writeFile, egressCheck, host, snapshot, listSavedSnapshots, getSavedSnapshot, deleteSavedSnapshot }
 }
 
 effect function boatRunning(controls: Controls) {
@@ -1363,6 +1388,16 @@ effect function boatRunning(controls: Controls) {
       if (input.maxActive !== undefined) plan.maxActive = input.maxActive
       if (input.accountEnv !== undefined) plan.accountEnv = { ...input.accountEnv }
       return try reply(plan)
+    }
+    if (name === "images") {
+      const input = try Schema.decodeUnknownEffect(Image)(try bodyJson(request))
+      const dir = try Effect.try(() => scratch("boat-snapshot"))
+      try Effect.try(() => writeTree(dir, input.files ?? {}))
+      const previous = saved.get(input.name)
+      if (previous !== undefined) discard(previous.dir)
+      const made = { name: input.name, sourceSandboxId: "", dir, type: "default" as const, createdAt: try controls.now }
+      saved.set(input.name, made)
+      return try reply(savedView(made, made.createdAt))
     }
     if (name === "webhooks" && request.method === "GET") return try reply({ ok: true, namespace: controls.namespace, deliveries: webhookDeliveries })
     if (name === "egress-logs" && request.method === "GET") return try reply({ ok: true, namespace: controls.namespace, logs: egressLogs })
@@ -1416,6 +1451,7 @@ effect function boatRunning(controls: Controls) {
     if (route === "POST extend") return try lifeOps.extend(request, sandbox, base)
     if (route === "GET usage") return try execOps.usage(request, sandbox)
     if (route === "POST commands") return try execOps.command(request, sandbox)
+    if (route === "PUT files") return try execOps.writeFile(request, sandbox)
     if (route === "POST host") return try execOps.host(request, sandbox, base)
     if (route === "POST egress-check") return try execOps.egressCheck(request, sandbox)
     if (route === "GET egress-logs") return try reply({ ok: true, sandboxId: sandbox.id, logs: sandbox.egressLogs })

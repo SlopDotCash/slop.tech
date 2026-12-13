@@ -22,6 +22,8 @@ What runs it:
 - [Cache](./cache/): everything generated, stored once
 - [Checks](./checks/): every change simulated, proved and tested
 - [Hosting](./hosting/): the preview, the published app, its name and its domain
+- [System](./system/): leases, so work runs only while its team may work
+- [Delivery](./delivery/): every cross-cell message applied once
 
 Who drives it and who pays:
 

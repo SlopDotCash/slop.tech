@@ -18,7 +18,7 @@ import {
   toolSetAdvanced,
 } from "../gen/identity.effect.vibe"
 import { canForgetAdvanced, canKnowAdvanced, checkoutFor, Machine, type Membership, pausedSaid } from "../gen/web.effect.vibe"
-import { cardsOf, listed, type ProjectCard, read } from "./lists.vibe"
+import { listed, mine, read } from "./lists.vibe"
 import { signOut, viewer } from "./session.vibe"
 import { browserRedirect } from "./shell/browser.ts"
 import { asked, reasonOf, Refused } from "./transport.vibe"
@@ -34,6 +34,11 @@ export function awayLayer(redirect?: (url: string) => void) {
       Effect.try(() => leave(url)) catch () => undefined
     },
   })
+}
+
+export effect function goTo(url: string) {
+  const away = try Away
+  try away.go(url)
 }
 
 const AccountShape = Schema.Struct({ account: BillingSchemas.Account, calls: Schema.Number, allowance: Schema.Number })
@@ -58,8 +63,8 @@ export effect function leaveFor(person: PersonId, url: (view: AccountView) => st
   try away.go(found.value.value)
 }
 
-export effect function choosePlan(person: PersonId, plan: PaidPlan) {
-  try asked(toolStartCheckout.instance.fullName, { person, plan })
+export effect function choosePlan(person: PersonId, plan: PaidPlan, back: string) {
+  try asked(toolStartCheckout.instance.fullName, { person, plan, back })
   try leaveFor(person, (view) => checkoutFor(view.account, plan))
 }
 
@@ -176,6 +181,7 @@ const learnAdvanced = (person: PersonId) =>
     |> Stream.tapError(%, () => forgetAdvanced)
 
 export const advancedGate = viewer
+  |> Stream.ignore(%)
   |> Stream.map(%, (who) => who?.id)
   |> Stream.changes(%)
   |> Stream.switchMap(%, (person) => Stream.concat(Stream.fromEffectDrain(forgetAdvanced), person === undefined ? Stream.empty : learnAdvanced(person)))
@@ -264,20 +270,13 @@ effect function everyStaffRead(org: string, first: ReadonlyArray<unknown>) {
 export const staffReadsOf = (person: PersonId) =>
   listed(staffReadsAt(spaceOf(person), 0), { sub: `list:${spaceOf(person)}:record`, areas: [] }) |> Stream.mapEffect(%, (payload) => everyStaffRead(spaceOf(person), itemsOf(payload)))
 
-const minePage = 200
-
-effect function everyProject() {
-  const all: Array<ProjectCard> = []
-  while (true) {
-    const next = try (listed(`/api/v1/lists/mine?limit=${minePage}&offset=${all.length}`, { areas: [] }) |> Stream.runHead(%))
-    const page = Option.isSome(next) ? cardsOf(next.value) : []
-    all.push(...page)
-    if (page.length < minePage) return all
-  }
+effect function everyProject(person: PersonId) {
+  const listedNow = try (mine(person) |> Stream.runHead(%))
+  return Option.isSome(listedNow) ? listedNow.value.cards : []
 }
 
 export effect function copyOf(person: PersonId, email: string) {
-  const own = (try everyProject()).filter((card) => card.org === spaceOf(person) && card.phase === "Active")
+  const own = (try everyProject(person)).filter((card) => card.org === spaceOf(person) && card.phase === "Active")
   const loaded = try Effect.forEach(own, (card) => read(toolDownload.instance.fullName, { org: card.org, project: card.project }, Schema.Unknown) |> Effect.option(%) |> Effect.map(%, (design) => ({ name: card.name, design })))
   const projects = loaded.flatMap((each) => (Option.isSome(each.design) ? [{ name: each.name, design: each.design.value }] : []))
   return { copy: { person: email, projects }, missed: loaded.filter((each) => Option.isNone(each.design)).map((each) => each.name) }

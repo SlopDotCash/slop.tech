@@ -96,6 +96,7 @@ export function defineArea<Name extends string, R>(area: AreaDraft<Name, R>): Ar
           return Effect.updateContext(inArea, (context: Context.Context<Permits | ProviderInputs | Projector | CellStore | Progress | Clock | Peers>) => Context.omit(ProviderInputs)(context))
         }),
       ...(job.giveUp === undefined ? {} : { giveUp: job.giveUp }),
+      ...(job.keepsTrying === undefined ? {} : { keepsTrying: job.keepsTrying }),
     }
     areaJobs.add(wrapped)
     return wrapped

@@ -192,7 +192,7 @@ it.live(`LLM emulator serves Anthropic, OpenAI/xAI/Meta, and Gemini JSON+SSE+too
     const gemBadAuth = try promise(() => http("POST", `${llm}/gemini/v1beta/models/gemini-4-hydrogen:generateContent`, { headers: nsA, body: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } }))
     const gemJson = try promise(() => http("POST", `${llm}/gemini/v1beta/models/gemini-4-hydrogen:generateContent`, {
       headers: gemHeaders,
-      body: { contents: [{ role: "user", parts: [{ text: "Explain VibeCloud" }] }] },
+      body: { contents: [{ role: "user", parts: [{ text: "Explain slop.tech" }] }] },
     }))
     const gemStream = try promise(() => http("POST", `${llm}/gemini/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse`, {
       headers: gemHeaders,
@@ -206,7 +206,7 @@ it.live(`LLM emulator serves Anthropic, OpenAI/xAI/Meta, and Gemini JSON+SSE+too
       },
       {
         badAuth: [401, "UNAUTHENTICATED"],
-        json: [200, "Echo: Explain VibeCloud", true, true],
+        json: [200, "Echo: Explain slop.tech", true, true],
         stream: [200, true, true, true],
       },
     )

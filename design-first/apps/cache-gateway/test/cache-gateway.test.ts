@@ -39,7 +39,7 @@ async function makeFixture(options?: { readonly quotaBytes?: number; readonly gb
     },
   };
   const call = (path: string, init?: RequestInit) =>
-    cacheGatewayWorker.fetch(new Request(`https://cache.vibecloud.test${path}`, init), env);
+    cacheGatewayWorker.fetch(new Request(`https://cache.sloptech.test${path}`, init), env);
   return {
     env,
     keys,
@@ -345,7 +345,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
         authorization: `Bearer ${orgToken}`,
         "x-artifact-duration": "4321",
         "x-artifact-tag": "signed-tag-1",
-        "x-artifact-client-ci": "VIBECLOUD",
+        "x-artifact-client-ci": "SLOP",
         "x-artifact-sha": sha,
       },
       body: artifactBytes,

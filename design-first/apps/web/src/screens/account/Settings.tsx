@@ -12,6 +12,7 @@ import { attempt, type Outcome } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import { addPasskey, removePasskey, type SignInRefused, signOutDevice, signOutOthers, type Viewer } from "../../session.vibe"
 import { AdvancedFailed, LoadFailed } from "../../shell/Notices.tsx"
+import { type Copy, jsonCopy } from "../../shell/copies.ts"
 import { SavedCopy } from "../../shell/SavedCopy.tsx"
 import { chooseTheme, readTheme, type Theme, themes } from "../../shell/theme.ts"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
@@ -86,15 +87,14 @@ function Passkeys({ runtime, viewer }: { readonly runtime: AppRuntime; readonly 
   if (live.kind === "waiting") return <Skeleton className="h-16 rounded-xl" />
   return (
     <ul aria-label="Passkey" className={list}>
-      {live.value.length === 0 ? (
-        <Row label="Passkey" note="Sign in with your fingerprint or face instead of a link.">
-          <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void change(attempt(runtime, addPasskey()), "Passkey added. You can sign in with it on this device")}><Icon name="key" />Add a passkey</Button>
-        </Row>
-      ) : live.value.map((key) => (
+      {live.value.map((key) => (
         <Row key={key.id} label="Passkey" note={key.added > 0 ? `Added ${dayText(key.added)}` : "Added"}>
-          <Button size="sm" variant="outline" aria-label={live.value.length === 1 ? "Remove the passkey" : `Remove the passkey added ${dayText(key.added)}`} loading={busy} disabled={busy} onClick={() => void change(attempt(runtime, removePasskey(key.id)), "Passkey removed")}>Remove</Button>
+          {live.value.length > 1 ? <Button size="sm" variant="outline" aria-label={`Remove the passkey added ${dayText(key.added)}`} loading={busy} disabled={busy} onClick={() => void change(attempt(runtime, removePasskey(key.id)), "Passkey removed. It can no longer sign in")}>Remove</Button> : null}
         </Row>
       ))}
+      <Row label={live.value.length === 0 ? "Passkey" : "Another passkey"} note={live.value.length === 0 ? "Sign in with your fingerprint or face instead of a link." : "Add one on each device you sign in on."}>
+        <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void change(attempt(runtime, addPasskey()), "Passkey added. You can sign in with it on this device")}><Icon name="key" />Add a passkey</Button>
+      </Row>
     </ul>
   )
 }
@@ -138,19 +138,19 @@ function StaffReads({ runtime, viewer }: { readonly runtime: AppRuntime; readonl
 function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
-  const [copy, setCopy] = useState<{ readonly value: unknown } | undefined>(undefined)
+  const [copy, setCopy] = useState<Copy | undefined>(undefined)
   const download = async () => {
     setBusy(true)
     const outcome = await attempt(runtime, copyOf(viewer.id, viewer.email))
     setBusy(false)
     if (outcome.kind === "failed") return toast({ title: outcome.error?.kind === "Forbidden" ? "Sign in again to download a copy." : "The copy did not download. Try again.", variant: "danger" })
-    setCopy({ value: outcome.value.copy })
+    setCopy(jsonCopy(outcome.value.copy, "slop.tech copy"))
     if (outcome.value.missed.length > 0) toast({ title: `The copy is missing ${outcome.value.missed.join(", ")}, which did not load. Download again to try them.`, variant: "danger" })
   }
   return (
     <>
       <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void download()}><Icon name="download" />Download</Button>
-      {copy === undefined ? null : <SavedCopy copy={copy} name="slop.tech copy" />}
+      {copy === undefined ? null : <SavedCopy copy={copy} />}
     </>
   )
 }

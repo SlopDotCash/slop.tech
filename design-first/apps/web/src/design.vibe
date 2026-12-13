@@ -58,7 +58,7 @@ export schema ScreenView {
   readonly elements: ReadonlyArray<ShownElement>
 }
 
-const HistoryShape = Schema.Array(Schema.Struct({ ...VersionShape.fields, at: Schema.optionalKey(Schema.Number), shown: Schema.Boolean }))
+const HistoryShape = Schema.Array(Schema.Struct({ ...VersionShape.fields, parent: Schema.Number, at: Schema.optionalKey(Schema.Number), shown: Schema.Boolean }))
 export type HistoryEntry = (typeof HistoryShape.Type)[number]
 
 const VersionViewShape = Schema.Struct({ version: Schema.Number, doc: Schemas.Doc, screen: Schema.optionalKey(ScreenView) })
@@ -138,6 +138,13 @@ export function designOf(org: OrgId, project: ProjectId): Stream.Stream<Shown, N
 
 effect function readDocument(org: OrgId, project: ProjectId) {
   return try read(toolReadDocument.instance.fullName, { org, project }, DocumentShape)
+}
+
+export effect function firstScreenOf(org: OrgId, project: ProjectId) {
+  const view = try readDocument(org, project)
+  const first = view.doc.screens[0]
+  if (first === undefined) return undefined
+  return try read(toolReadScreen.instance.fullName, { org, project, screen: first.id }, ScreenView)
 }
 
 export function historyOf(org: OrgId, project: ProjectId): Stream.Stream<ReadonlyArray<HistoryEntry>, NotLoaded, Transport | DesignViews> {

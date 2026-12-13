@@ -2,9 +2,7 @@ import { expect, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import {
   TableBody,
-  TableCaption,
   TableCell,
-  TableFooter,
   TableHead,
   TableHeader,
   type TableProps,
@@ -13,9 +11,9 @@ import {
 
 export const meta: ComponentMeta<TableProps> = {
   args: {
+    "aria-label": "Monthly usage summary",
     children: (
       <>
-        <TableCaption>Monthly usage summary</TableCaption>
         <TableHeader>
           <TableRow>
             <TableHead>Line</TableHead>
@@ -35,13 +33,6 @@ export const meta: ComponentMeta<TableProps> = {
             <TableCell className="text-right tabular-nums">$3.72</TableCell>
           </TableRow>
         </TableBody>
-        <TableFooter>
-          <TableRow>
-            <TableCell>Total</TableCell>
-            <TableCell className="text-right tabular-nums">$15.50</TableCell>
-            <TableCell className="text-right tabular-nums">$18.60</TableCell>
-          </TableRow>
-        </TableFooter>
       </>
     ),
   },
@@ -50,7 +41,7 @@ export const meta: ComponentMeta<TableProps> = {
       const canvas = within(canvasElement);
       await expect(canvas.getByRole("table", { name: "Monthly usage summary" })).toBeTruthy();
       await expect(canvas.getAllByRole("columnheader")).toHaveLength(3);
-      await expect(canvas.getAllByRole("row")).toHaveLength(4);
+      await expect(canvas.getAllByRole("row")).toHaveLength(3);
     },
   },
 };

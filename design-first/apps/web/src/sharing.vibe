@@ -1,10 +1,10 @@
-// spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"
-import { type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
+// spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"
+import { type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
 import { Schemas as DesignSchemas, toolDownload } from "../gen/design.effect.vibe"
 import { type Access } from "../gen/web.effect.vibe"
 import { type Can, type Part, Schemas, toolChooseAudience, toolInvite, toolInviteViewer, toolReadSharing, toolReport, toolUninvite, toolUninviteViewer } from "../gen/review.effect.vibe"
 import type { Audience } from "../gen/review.effect.vibe"
-import { cardsOf, listed, type ProjectCard, read } from "./lists.vibe"
+import { cardsOf, listed, posted, type ProjectCard, read } from "./lists.vibe"
 import { asked, subscribeInvalidation } from "./transport.vibe"
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
@@ -52,17 +52,25 @@ export const granteesOf = (org: OrgId, project: ProjectId) =>
 export interface SharedCard {
   readonly card: Omit<ProjectCard, "access">
   readonly owner: string
-  readonly can: Can
+  readonly held: Can | "Own"
+  readonly preview: boolean
+  readonly teams: ReadonlyArray<string>
+}
+
+export interface Shared {
+  readonly rows: ReadonlyArray<SharedCard>
+  readonly readAt: number
 }
 
 const sharedOf = (row: unknown): ReadonlyArray<SharedCard> => {
-  const can = isRecord(row) ? canOf(row.access) : undefined
-  if (!isRecord(row) || can === undefined) return []
-  return cardsOf({ items: [{ ...row, access: "Viewer" }] }).map((card) => ({ card, owner: stringOf(row.owner), can }))
+  const held = isRecord(row) ? (row.access === "Owner" ? "Own" : canOf(row.access)) : undefined
+  if (!isRecord(row) || held === undefined) return []
+  return cardsOf({ items: [{ ...row, access: "Viewer" }] }).map((card) => ({ card, owner: stringOf(row.owner), held, preview: row.preview === 1 || row.preview === true, teams: stringOf(row.teams).split(",").filter((team) => team !== "") }))
 }
 
 export const sharedWithMe = (person: PersonId) =>
-  listed("/api/v1/lists/shared?limit=200", { sub: `list:${person}:shared`, areas: ["review", "projects"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(sharedOf))
+  listed("/api/v1/lists/shared", { sub: `list:${person}:shared`, areas: ["review", "projects"], paged: true })
+    |> Stream.mapEffect(%, (payload) => Effect.map(Clock.currentTimeMillis, (readAt): Shared => ({ rows: itemsOf(payload).flatMap(sharedOf), readAt })))
 
 export type Here = { readonly kind: "Person"; readonly person: string; readonly name: string } | { readonly kind: "Someone" | "Visitor"; readonly name: string }
 
@@ -98,6 +106,26 @@ export effect function uninvite(org: OrgId, project: ProjectId, part: Part, gran
 
 export effect function report(org: OrgId, project: ProjectId, why: string) {
   try asked(toolReport.instance.fullName, { org, project, part: "Design", why })
+}
+
+const pageCard = (host: string) => Schema.Struct({
+  app: Schema.String,
+  maker: Schema.String,
+  address: Schema.Literal(host.trim().toLowerCase().replace(/:\d+$/, "")),
+  part: Schema.Literals(["preview", "published"]),
+  receipt: Schema.String.check(Schema.isPattern(/^\S{1,512}$/)),
+})
+
+export type PageCard = ReturnType<typeof pageCard>["Type"]
+
+export const pageCardOf = (host: string) =>
+  listed(`/api/v1/page?host=${encodeURIComponent(host)}`, { areas: [] }) |> Stream.mapEffect(%, (payload) => Schema.decodeUnknownEffect(pageCard(host))(payload) |> Effect.mapError(%, () => ({ kind: "Unavailable" as const, status: 502 })))
+
+const reported = Schema.is(Schema.Struct({ reported: Schema.Literal(true) }))
+
+export effect function reportPage(card: PageCard, why: string, idem: IdemKey) {
+  const reply = try posted("/api/v1/page/report", { host: card.address, receipt: card.receipt, why }, idem)
+  if (!reported(reply)) throw { kind: "Unavailable" as const, status: 502 }
 }
 
 const Download = Schema.Struct({

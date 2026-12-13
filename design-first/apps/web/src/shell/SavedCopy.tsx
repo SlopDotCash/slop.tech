@@ -1,5 +1,6 @@
-// spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "Story: Share a project and open what is shared"
-import { useCallback, useMemo } from "react"
+// spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "Story: Share a project and open what is shared"; spec/builds/index.md, "Story: Download the app's code"
+import { useCallback } from "react"
+import type { Copy } from "./copies.ts"
 
 export function SaveBlob({ file, name }: { readonly file: Blob; readonly name: string }) {
   const save = useCallback((link: HTMLAnchorElement | null) => {
@@ -12,7 +13,6 @@ export function SaveBlob({ file, name }: { readonly file: Blob; readonly name: s
   return <a ref={save} download={name} hidden />
 }
 
-export function SavedCopy({ copy, name }: { readonly copy: { readonly value: unknown }; readonly name: string }) {
-  const file = useMemo(() => new Blob([JSON.stringify(copy.value, null, 2)], { type: "application/json" }), [copy])
-  return <SaveBlob file={file} name={`${name}.json`} />
+export function SavedCopy({ copy }: { readonly copy: Copy }) {
+  return <SaveBlob file={copy.blob} name={copy.name} />
 }

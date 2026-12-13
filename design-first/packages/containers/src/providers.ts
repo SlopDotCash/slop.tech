@@ -99,7 +99,9 @@ export interface ExecCommandInput {
 }
 
 export interface BoatProviderShape {
+  readonly taskImage: string;
   readonly createSandbox: (input: CreateSandboxInput) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }>;
+  readonly createTaskSandbox: (input: Omit<CreateSandboxInput, "type" | "from">) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean; readonly reason?: string }>;
   readonly forkSandbox: (input: ForkSandboxInput) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }>;
   readonly extendSandbox: (sandboxId: string, ttlSeconds: number | null) => Effect.Effect<{ readonly id: string; readonly ttlSeconds: number | null }, { readonly retryable: boolean }>;
   readonly stopSandbox: (sandboxId: string) => Effect.Effect<void, { readonly retryable: boolean }>;
@@ -273,7 +275,7 @@ function trimSlash(url: string): string {
 }
 
 function classifyRetryable(status: number): boolean {
-  return status >= 500 || status === 429 || status === 409;
+  return status >= 500 || status === 429 || status === 409 || status === 408;
 }
 
 function parseSandbox(raw: unknown): BoatSandboxInfo {
@@ -295,6 +297,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
   const apiKey = secrets.BOAT_API_KEY ?? "";
   const controlOrigin = trimSlash(secrets.VC_ORIGIN ?? "");
   const runSecret = (secrets.AUTH_SECRET ?? "").trim();
+  const taskImage = (secrets.BOAT_TASK_IMAGE ?? "").trim();
   const network = machineNetwork(controlOrigin);
   const controlEnv: Readonly<Record<string, string>> = gatewayHostOf(controlOrigin) === undefined ? {} : { VC_CONTROL_URL: controlOrigin };
   const launchUnwired = [
@@ -336,23 +339,33 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
     });
   }
 
+  const createSandbox = (input: CreateSandboxInput): Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }> =>
+    requestJson(
+      "POST",
+      "/sandboxes",
+      {
+        name: input.name,
+        type: input.type ?? "default",
+        ...(input.from === undefined ? {} : { from: input.from }),
+        ttlSeconds: input.ttlSeconds === undefined ? 600 : input.ttlSeconds,
+        ...(input.labels === undefined ? {} : { labels: input.labels }),
+        env: { ...input.env, ...controlEnv },
+        ...(input.noEnv === undefined ? {} : { noEnv: input.noEnv }),
+        network,
+      },
+      input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
+    ).pipe(Effect.map(({ data }) => parseSandbox(data)));
+
   const shape: BoatProviderShape = {
-    createSandbox: (input) =>
-      requestJson(
-        "POST",
-        "/sandboxes",
-        {
-          name: input.name,
-          type: input.type ?? "default",
-          ...(input.from === undefined ? {} : { from: input.from }),
-          ttlSeconds: input.ttlSeconds === undefined ? 600 : input.ttlSeconds,
-          ...(input.labels === undefined ? {} : { labels: input.labels }),
-          env: { ...input.env, ...controlEnv },
-          ...(input.noEnv === undefined ? {} : { noEnv: input.noEnv }),
-          network,
-        },
-        input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
-      ).pipe(Effect.map(({ data }) => parseSandbox(data))),
+    taskImage,
+    createSandbox,
+
+    createTaskSandbox: (input) =>
+      taskImage === ""
+        ? Effect.fail({ retryable: false, reason: "task machines are not wired: BOAT_TASK_IMAGE missing" })
+        : createSandbox({ ...input, from: taskImage }).pipe(
+            Effect.mapError((error) => (error.retryable ? error : { retryable: false, reason: `Boat made no task machine from the image ${taskImage}` })),
+          ),
 
     forkSandbox: (input) =>
       requestJson(

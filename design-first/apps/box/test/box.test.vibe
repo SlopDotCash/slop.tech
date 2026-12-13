@@ -1,14 +1,15 @@
-// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/models/index.md, "Story: Record every model call"; spec/builds/index.md, "Story: Create the app"
+// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/containers/pool.md, "Story: Start the next task on a warm spare"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/models/index.md, "Story: Record every model call"; spec/builds/index.md, "Story: Create the app"
 import { assert, it } from "@effect/vitest"
 import { cellName, ids } from "@vc/kit"
 import type { CellRef, ContainerId, InstanceKey } from "@vc/kit"
 import { commands, runCli } from "@repo/cli"
 import { areas, d1FromBridge, d1ListsStore, memoryPermitStore, mintStaffToken, productionCredentials, policiesFor, projectedNow, serveLocal, twinClock } from "@vc/control"
 import { mintRunToken } from "@vc/containers"
+import { builtCheck } from "@vc/checks"
 import { fullTwinLayer, inCells, memorySql, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { initial as orgInitial } from "@vc/identity"
 import { CallRecords, makeCallRecords } from "@vc/models"
-import { DEFAULT_NAMESPACE, Twins } from "@vc/twins"
+import { DEFAULT_NAMESPACE, Twins, r2TwinSecrets } from "@vc/twins"
 import { memberOf } from "./session.auth.vibe"
 
 import {
@@ -30,7 +31,6 @@ import {
   nodeBinary,
   startCacheGatewayEffect,
   startControlSinkEffect,
-  boxPath,
   cloneBranch,
   notServingYet,
   pushMain,
@@ -46,6 +46,7 @@ const keepCacheMine = `spec/cache/index.md, "Story: Keep my cache mine"`
 const runGoal = `spec/swarm/index.md, "Story: Give a goal and let it run"`
 const recordCalls = `spec/models/index.md, "Story: Record every model call"`
 const createApp = `spec/builds/index.md, "Story: Create the app"`
+const warmSpare = `spec/containers/pool.md, "Story: Start the next task on a warm spare"`
 
 it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token auth, expiry, scope enforcement, and scoped Effect lifecycle (${startSeconds})`, () =>
   effect {
@@ -597,7 +598,7 @@ const fixtureReplies = [
   { kind: "text", text: "The work is pushed now." },
   { kind: "tool_use", name: "write_file", input: { path: "hello.txt", content: "hello\n" } },
   { kind: "tool_use", name: "check", input: {} },
-  { kind: "text", text: "The checks pass now." },
+  { kind: "error", status: 400, code: "context_length_exceeded", message: "This model's maximum context length was exceeded." },
 ]
 
 interface Seen { readonly phase: string; readonly tasks: Readonly<Record<string, { readonly stage: string; readonly repairs: number; readonly container: ContainerId }>> }
@@ -610,7 +611,7 @@ effect function cli(argv: ReadonlyArray<string>) {
   return Effect.try(() => JSON.parse(out.join("")) as { readonly data?: { readonly calls?: ReadonlyArray<Record<string, unknown>> } }) catch () => ({ data: undefined })
 }
 
-it.live(`Create app plans one step and a helper builds it: its refused push is handed in by a helper started again, and checks that fail once are repaired on a branch that main, pushed meanwhile, is merged into, with the conflicting file named in what the helper is asked (${createApp}; ${runGoal}; ${recordCalls})`, () =>
+it.live(`Create app plans one step and a helper builds it: its refused push is handed in by a helper started again without an empty commit, and checks that fail once are repaired on a branch that main, pushed meanwhile, is merged into, with the conflicting file named in what the helper is asked, and a model that answers the repair 400 has what exists handed in rather than the goal given up; the helper image is built and published to Boat once, every task machine is made from it, and the Boat probe finds vc-box on the PATH of a new machine made from it (${createApp}; ${runGoal}; ${recordCalls}; ${warmSpare})`, () =>
   effect {
     provide fullTwinLayer() {
       const { endpoints } = try Twins
@@ -625,6 +626,9 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
       const artifactsToken = "cf_twin_token"
       const boatKey = { authorization: "Bearer boat_twin_box_key" }
       const dir = scratchDir()
+      const boatAt = ["--url", endpoints.boat, "--key", "boat_twin_box_key", "--json"]
+      const published = (try cli(["box", "image", ...boatAt])).data as { readonly image?: string; readonly reused?: boolean } | undefined
+      const republished = (try cli(["box", "image", ...boatAt])).data as { readonly image?: string; readonly reused?: boolean } | undefined
       const orgRef: CellRef = { kind: "org", org }
       const projectRef: CellRef = { kind: "project", org, project }
       const dbOf = (ref: CellRef) => openDatabase(`${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`)
@@ -634,23 +638,23 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
         AUTH_SECRET: authSecret,
         VC_ORIGIN: control.url,
         BOAT_API_KEY: "boat_twin_box_key",
+        BOAT_TASK_IMAGE: published?.image ?? "",
         GATEWAY_BUILD_KEY: "inf_twin_build",
         CALLS_BUCKET: "vc-calls",
-        R2_CACHE_BUCKET: "vibecloud-cache",
-        R2_API_TOKEN: "",
+        R2_CACHE_BUCKET: "slop-cache",
+        ...r2TwinSecrets,
         ARTIFACTS_API_TOKEN: artifactsToken,
         CLOUDFLARE_ACCOUNT_ID: accountId,
-        ARTIFACTS_NAMESPACE: "vibecloud",
+        ARTIFACTS_NAMESPACE: "slop",
         TWIN_NAMESPACE: DEFAULT_NAMESPACE,
       }
       const pushLimit = (maxPushBytes: number) => promise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/limits`, { body: { maxPushBytes } }))
       try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls" } }))
-      try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vibecloud-cache" } }))
+      try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "slop-cache" } }))
       try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: fixtureReplies } }))
-      try promise(() => sendHttp("POST", `${endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxPath() } } }))
       const artifacts = { authorization: `Bearer ${artifactsToken}` }
-      try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`, { headers: artifacts, body: { namespace: "vibecloud" } }))
-      const repo = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos`, { headers: artifacts, body: { name: `${org}--${project}` } }))
+      try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`, { headers: artifacts, body: { namespace: "slop" } }))
+      const repo = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/slop/repos`, { headers: artifacts, body: { name: `${org}--${project}` } }))
       try pushLimit(1)
 
       const lists = d1ListsStore(d1FromBridge(memorySql()))
@@ -666,7 +670,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
         lists,
         staffAudit: { open: () => Effect.void, opened: () => Effect.succeed(undefined) },
         providerInputs: { secrets, endpoints },
-        git: { apiUrl: endpoints.artifacts, accountId, namespace: "vibecloud", token: artifactsToken, permits: memoryPermitStore(), clock },
+        git: { apiUrl: endpoints.artifacts, accountId, namespace: "slop", token: artifactsToken, permits: memoryPermitStore(), clock },
       })
       try cells.at(orgRef)
       const orgDb = dbOf(orgRef)
@@ -686,7 +690,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
       const helperLogs = effect {
         provide makeCallRecords(secrets, endpoints) {
           const records = try CallRecords
-          const task = { org, project, trace: goal, task: 0 }
+          const task = { org, project, trace: goal }
           const runs = try records.helperRuns(task)
           return try Effect.forEach(runs, (run) => effect {
             const exec = (try records.getHelper({ ...task, ...run }, "exec")) ?? "[]"
@@ -729,7 +733,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
             return again
           })
           if (startedAgain) {
-            const minted = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/vibecloud/repos/${org}--${project}/tokens`, { headers: artifacts, body: { scope: "write", ttl: 3600 } }))
+            const minted = try promise(() => sendHttp("POST", `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/slop/repos/${org}--${project}/tokens`, { headers: artifacts, body: { scope: "write", ttl: 3600 } }))
             const writeToken = (minted.json as { readonly result: { readonly plaintext: string } }).result.plaintext
             try pushMain((repo.json as { readonly result: { readonly remote: string } }).result.remote, writeToken, { "hello.txt": "hi\n", "main.txt": "main\n" }, "Main moved on")
             stage = "repairing"
@@ -755,6 +759,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
 
       const staffToken = try promise(() => mintStaffToken({ person: staff, exp: at + 60_000 }, staffSecret))
       const listed = try cli(["calls", "list", "--trace", goal, "--reason", "follow a build", "--url", control.url, "--token", staffToken, "--json"])
+      const boxProbe = (try cli(["box", "probe", "--image", published?.image ?? "", ...boatAt])).data as { readonly found?: boolean } | undefined
       const twinSaw = try promise(() => sendHttp("GET", `${endpoints.llm}/__twin/usage`))
       const asks = effect {
         const db = dbOf(projectRef)
@@ -780,17 +785,18 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
       const ran = logs.flatMap((log) => log.frames.flatMap((frame) => frame.type === "started" ? [(frame.cmd ?? []).join(" ")] : []))
       const calls = listed.data?.calls ?? []
       try Effect.try(() => {
-        assert.deepStrictEqual([finished?.phase, task?.stage, task?.repairs, left], ["Done", "Merged", 1, 0])
+        assert.deepStrictEqual([finished?.phase, task?.stage, task?.repairs, left, boxProbe?.found], ["Done", "Merged", 1, 0, true])
+        assert.deepStrictEqual([published?.image?.startsWith("slop-box-"), published?.reused, republished], [true, false, { ...published, reused: true }])
         assert.deepStrictEqual(reported, ["Reading", "Writing", "Commanding", "Testing", "Testing", "Writing", "Testing"])
-        assert.deepStrictEqual([branch.files, branch.subjects.toSorted(), branch.merges], [["hello.txt", "main.txt"], ["Main moved on", `Task 0 of ${goal}`, `Task 0 of ${goal}`, `Task 0 of ${goal}`], [`Task 0 of ${goal}`]])
+        assert.deepStrictEqual([branch.files, branch.subjects.toSorted(), branch.merges], [["hello.txt", "main.txt"], ["Main moved on", `Task 0 of ${goal}`, `Task 0 of ${goal}`], [`Task 0 of ${goal}`]])
         assert.deepStrictEqual([merging.length, merging.every((body) => body.includes(fixtureBrief) && body.includes("Resolve those conflicts."))], [3, true])
         assert.deepStrictEqual(
           [calls.length, [...new Set(calls.map((call) => [call.trace, call.size, call.phase].join(" ")))].toSorted(), (twinSaw.json as { readonly totals: { readonly requests: number } }).totals.requests],
-          [fixtureReplies.length + 1, [`${goal} Large Answered`, `${goal} Medium Answered`], fixtureReplies.length + 1],
+          [fixtureReplies.length + 1, [`${goal} Large Answered`, `${goal} Medium Answered`, `${goal} Medium Failed`], fixtureReplies.length],
         )
         assert.deepStrictEqual(ended, [[0, false], [0, true], [1, true]])
         assert.deepStrictEqual(pushes, Array.from({ length: 3 }, () => `git -c -c push -q ${control.url}/git/${org}/${project}.git HEAD:refs/heads/task/${goal}/0`))
-        assert.includeMembers(ran, ["cat hello.txt", "pnpm check"])
+        assert.includeMembers(ran, ["cat hello.txt", `sh -c true || exit $?\n${builtCheck}`])
         assert.deepStrictEqual([...new Set(logs.flatMap((log) => log.egress.map((entry) => `${entry.host} ${entry.allowed}`)))], [`${new URL(control.url).hostname} true`])
         assert.isFalse(logs.some((log) => log.exec.includes("vc_run_")))
       })

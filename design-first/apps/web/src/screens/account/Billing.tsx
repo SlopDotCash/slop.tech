@@ -3,7 +3,7 @@ import { Alert, Button, Progress, Skeleton, useToast } from "@repo/ui"
 import { useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { callsOf } from "../../../gen/billing__prices.ts"
-import { billingOffers, callsLeft } from "../../../gen/web.effect.vibe"
+import { billingOffers, callsBack, callsLeft } from "../../../gen/web.effect.vibe"
 import { accountOf, cancelPlan, openPortal } from "../../account.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
@@ -63,6 +63,7 @@ function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; read
   const portal = usePortal(runtime, viewer)
   const left = callsLeft(account)
   const gives = callsOf(account.plan)
+  const back = callsBack(account)
   const offers = billingOffers(account)
   const change = waitingChange(account)
   return (
@@ -71,7 +72,7 @@ function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; read
         <span className="text-muted-foreground">{account.plan === "Free" ? "Free" : `${priceText(account.plan)} a month`}</span>
         <p className="flex items-baseline gap-2"><span className="text-4xl font-semibold tracking-tight tabular-nums">{count(left)}</span><span className="text-muted-foreground">{left === 1 ? "call" : "calls"} left of {count(gives)}</span></p>
         <Progress aria-label="Calls left" value={left} max={gives} />
-        {account.periodEnds > 0 && !account.ending ? <p className="text-sm text-muted-foreground">Back to {callsText(gives)} on {dayText(account.periodEnds)}.</p> : null}
+        {back > 0 ? <p className="text-sm text-muted-foreground">Back to {callsText(back)} on {dayText(account.periodEnds)}.</p> : null}
         {change === undefined ? null : (
           <Alert variant={account.pastDue ? "destructive" : "warn"} role="status">
             <div className="flex flex-wrap items-center gap-3">

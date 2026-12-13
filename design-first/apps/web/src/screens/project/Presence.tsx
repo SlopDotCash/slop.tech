@@ -5,18 +5,23 @@ import type { AppRuntime } from "../../runtime.vibe"
 import { presenceOf } from "../../sharing.vibe"
 import { Avatar } from "../../shell/Shell.tsx"
 
+const shownAtMost = 3
+
 export function Presence({ runtime, org, project, as }: { readonly runtime: AppRuntime; readonly org: OrgId; readonly project: ProjectId; readonly as: string }) {
   const here = useLive(runtime, `presence/${project}/${as}`, () => presenceOf(org, project))
-  const names = here.kind === "value" ? [...new Set(here.value.map((each) => each.name).filter((name) => name !== ""))] : []
-  if (names.length === 0) return null
+  const others = here.kind === "value" ? here.value.filter((each) => each.name !== "" && (each.kind === "Person" ? each.person !== as : !(each.kind === "Visitor" && each.name === as))) : []
+  const people = [...new Map(others.map((each) => [each.kind === "Person" ? `person:${each.person}` : `${each.kind}:${each.name}`, each.name])).entries()]
+  if (people.length === 0) return null
+  const more = people.length - shownAtMost
   return (
     <ul aria-label="Here now" className="flex -space-x-1.5">
-      {names.map((name) => (
-        <li key={name} title={name} className="rounded-full ring-2 ring-card">
+      {people.slice(0, shownAtMost).map(([key, name]) => (
+        <li key={key} title={name} className="rounded-full ring-2 ring-card">
           <Avatar name={name} />
           <span className="sr-only">{name}</span>
         </li>
       ))}
+      {more > 0 ? <li title={`${more} more`} className="flex size-7 items-center justify-center rounded-full bg-muted text-xs text-muted-foreground ring-2 ring-card">{`+${more}`}</li> : null}
     </ul>
   )
 }

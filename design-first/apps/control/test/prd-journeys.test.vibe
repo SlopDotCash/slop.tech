@@ -1,13 +1,13 @@
 // spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Watch each person's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Share the design"; spec/cache/index.md, "Story: Never install twice"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"
 import { assert, it } from "@effect/vitest"
-import { ProviderInputs, cellName, ids, putBundle, runBundle, spaceOf } from "@vc/kit"
+import { ProviderInputs, cellName, dropBundle, getBundle, ids, putBundle, runBundle, spaceOf, versionBundle } from "@vc/kit"
 import type { AppAt, CellRef, Command, InstanceKey, Instant, NativeJob, NativeRequest, NativeResponse, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inStack, onMain, openDatabase, pushBranch, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
-import { Twins } from "@vc/twins"
+import { Twins, r2TwinKeys, r2TwinSecrets } from "@vc/twins"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import type { Goal } from "@vc/swarm"
-import { signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
-import type { BuildView } from "@vc/builds"
+import { billingClock, signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
+import type { AppCode, BuildView } from "@vc/builds"
 import type { Conversation, Turn } from "@vc/chat"
 import type { DocumentView, Download } from "@vc/design"
 import { CallRecords, callsBucket, makeCallRecords } from "@vc/models"
@@ -23,7 +23,7 @@ import { serveLocal } from "../src/local.vibe"
 import { policiesFor } from "../src/policies.vibe"
 import { generated, listedNames } from "./registry.ts"
 import { memoryD1 } from "./d1.ts"
-import { stubCredentials } from "./stub.vibe"
+import { sameDayNextMonth, stubCredentials } from "./stub.vibe"
 
 module node {
   import { createHash } from "node:crypto"
@@ -33,9 +33,12 @@ module node {
   import { fileURLToPath } from "node:url"
   import type { StackExecutionContext, WorkerFetchHandler } from "@vc/harness"
   import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
+  import { sendS3 } from "@vc/kit"
+  import { r2TwinKeys } from "@vc/twins"
+  import { commands, runCli } from "@repo/cli"
 
   /** @throws {never} */
-  export function makeControlProxy(getHandler: () => ((req: Request) => Promise<Response>) | undefined): WorkerFetchHandler {
+  export function makeControlProxy(getHandler: () => ((req: Request) => Promise<Response>) | undefined): (request: Request) => Promise<Response> {
     return (request) => {
       const handler = getHandler()
       if (handler === undefined) return Promise.resolve(new Response("control not ready", { status: 503 }))
@@ -64,9 +67,11 @@ module node {
     }
   }
 
-  /** @throws {never} */
-  export function boxBinPath(bin: URL): string {
-    return `${fileURLToPath(bin)}:${process.env.PATH ?? ""}`
+  export async function publishedImage(boatUrl: string, key: string, root: URL): Promise<string> {
+    const out: Array<string> = []
+    const rootDir = fileURLToPath(root)
+    await runCli({ argv: ["box", "image", "--url", boatUrl, "--key", key, "--json"], commands, rootDir, cwd: rootDir, io: { writeOut: (text) => { out.push(text) }, writeErr: () => undefined } })
+    return (JSON.parse(out.join("")) as { readonly data?: { readonly image?: string } }).data?.image ?? ""
   }
 
   /** @throws {never} */
@@ -89,10 +94,12 @@ module node {
     readonly dispatchNamespace: string
     readonly routes: () => string
     readonly forwarded: Array<Forwarded>
+    readonly control: (request: Request) => Promise<Response>
   }): WorkerFetchHandler {
     const twin = (path: string, init: RequestInit = {}) =>
       fetch(`${opts.cloudflareUrl}${path}`, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers).entries()), "x-vibestack-namespace": opts.namespace } })
     const env: DispatchEnv = {
+      CONTROL: { fetch: opts.control },
       DISPATCHER: {
         get: (script) => ({
           fetch: async (request) => {
@@ -125,39 +132,32 @@ module node {
       const match = /^\/v8\/artifacts\/([a-z0-9_-]+)$/i.exec(url.pathname)
       if (match === null) return Response.json({ error: "not found" }, { status: 404 })
       const hash = match[1] ?? ""
-      const objectUrl = `${opts.r2Url}/${encodeURIComponent(opts.bucket)}/${encodeURIComponent(orgHeader)}/${encodeURIComponent(hash)}`
+      const store = { bucket: `${opts.r2Url}/${encodeURIComponent(opts.bucket)}`, keys: r2TwinKeys, namespace: opts.namespace }
+      const objectUrl = `${store.bucket}/${encodeURIComponent(orgHeader)}/${encodeURIComponent(hash)}`
       if (request.method === "PUT") {
         const bytes = new Uint8Array(await request.arrayBuffer())
         const digest = sha256Of(bytes)
-        const putRes = await fetch(objectUrl, {
-          method: "PUT",
-          headers: {
-            "x-vibestack-namespace": opts.namespace,
-            "content-type": "application/octet-stream",
-            "x-amz-meta-sha256": digest,
-          },
-          body: bytes,
-        })
+        const putRes = await sendS3(store, "PUT", objectUrl, bytes, { "content-type": "application/octet-stream", "x-amz-meta-sha256": digest })
         ctx.waitUntil(Promise.resolve())
         return Response.json({ stored: putRes.ok, digest, bytes: bytes.byteLength }, { status: putRes.ok ? 201 : 500 })
       }
-      const getRes = await fetch(objectUrl, { method: "GET", headers: { "x-vibestack-namespace": opts.namespace } })
+      const getRes = await sendS3(store, "GET", objectUrl)
       if (!getRes.ok) return Response.json({ error: "miss" }, { status: 404 })
       const bytes = new Uint8Array(await getRes.arrayBuffer())
       return new Response(bytes, { status: 200, headers: { "content-type": "application/octet-stream", "x-vc-sha256": sha256Of(bytes) } })
     }
   }
 }
-import { boxBinPath, sha256Of, dropWorkspaces, makeCacheWorker, makeControlProxy, makeDispatch, makeGatewayProxy, type BeforeAsk } from node
+import { sha256Of, dropWorkspaces, publishedImage, makeCacheWorker, makeControlProxy, makeDispatch, makeGatewayProxy, type BeforeAsk } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 
-const j1Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"; spec/cache/index.md, "Story: Never install twice"`
-const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Publish and go back"; spec/web/index.md, "Story: Create the app, follow its build and publish it"`
+const j1Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/cache/index.md, "Story: Never install twice"; spec/review/index.md, "Story: Take down what breaks the rules"`
+const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/design/index.md, "Story: Write a story by hand"; spec/hosting/index.md, "Story: Publish and go back"; spec/web/index.md, "Story: Create the app, follow its build and publish it"`
 const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"`
 const j11Cite = `spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use calls"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/hosting/index.md, "Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan"`
 const j12Cite = `spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"`
-const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever"; spec/identity/index.md, "Story: Delete my account"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/index.md, "Purging the project takes its preview and published app away for good"`
+const j13Cite = `spec/billing/index.md, "Each cancel the platform owes Stripe is tried until Stripe takes it"; spec/billing/index.md, "Story: Watch each person's margin"; spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Answer a support question"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever"; spec/models/index.md, "A deleted project's calls are forgotten"; spec/identity/index.md, "Story: Delete my account"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/index.md, "Purging the project takes its preview and published app away for good"`
 
 effect function check(condition: boolean, message: string) {
   try Effect.try(() => assert.isTrue(condition, message))
@@ -194,10 +194,10 @@ effect function openFullStack(tag: string, runner = false) {
   const { endpoints } = try Twins
   const dir = scratchDir()
   const namespace = `e2e-${tag}-${ids.make("RunId")}`
-  const accountId = "acc_vibecloud"
-  const zoneId = "zone_vibecloud"
-  const dispatchNamespace = "vibecloud-apps"
-  const cacheBucket = "vibecloud-cache"
+  const accountId = "acc_slop"
+  const zoneId = "zone_slop"
+  const dispatchNamespace = "slop-apps"
+  const cacheBucket = "slop-cache"
   const staffLog = memoryStaffAudit()
   const forwarded: Array<{ readonly cookie: string | null; readonly auth: string | null }> = []
   const flags = { settling: true }
@@ -237,16 +237,20 @@ effect function openFullStack(tag: string, runner = false) {
     dispatchNamespace,
     routes: () => routes.id,
     forwarded,
+    control: controlProxy,
   })
   const cacheWorker = makeCacheWorker({ r2Url: endpoints.r2, bucket: cacheBucket, namespace })
   const runnerServer = runner ? try promise(() => startWorkerHttpServer(controlProxy)) : undefined
   const runSecret = "e2e-run-secret"
+  const taskImage = runner ? try promise(() => publishedImage(endpoints.boat, "boat_twin_e2e_key", new URL("../../..", import.meta.url))) : "slop-box-bare"
+  if (!runner) try Effect.tryPromise(() => sendHttp("POST", `${endpoints.boat}/__twin/images`, { body: { name: taskImage } }))
 
   const secrets: Readonly<Record<string, string>> = {
     BOAT_API_KEY: "boat_twin_e2e_key",
     RUNNERS_API_TOKEN: "runners_twin_e2e_key",
     RUNNERS_URL: endpoints.runners,
     BOAT_WEBHOOK_SECRET: "whsec_boat_e2e",
+    BOAT_TASK_IMAGE: taskImage,
     CLOUDFLARE_API_TOKEN: "cf_twin_token",
     CLOUDFLARE_ACCOUNT_ID: accountId,
     CLOUDFLARE_ZONE_ID: zoneId,
@@ -256,11 +260,11 @@ effect function openFullStack(tag: string, runner = false) {
     STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
     EMAIL_WEBHOOK_SECRET: "whsec_email_twin",
     ARTIFACTS_API_TOKEN: "cf_twin_token",
-    ARTIFACTS_NAMESPACE: "vibecloud",
-    ARTIFACTS_WEBHOOK_SECRET: "whsec_artifacts_e2e",
+    ARTIFACTS_NAMESPACE: "slop",
     R2_CACHE_BUCKET: cacheBucket,
     CACHE_BUCKET: cacheBucket,
     CALLS_BUCKET: callsBucket,
+    ...r2TwinSecrets,
     GATEWAY_CHAT_KEY: "inf_twin_chat",
     REGISTRAR_USERNAME: "slop-twin",
     REGISTRAR_TOKEN: "registrar_twin_token",
@@ -305,7 +309,7 @@ effect function openFullStack(tag: string, runner = false) {
     staffAudit,
     lists,
     providerInputs: { secrets, endpoints },
-    ...(runner ? { git: { apiUrl: endpoints.artifacts, accountId, namespace: "vibecloud", token: "cf_twin_token", permits: memoryPermitStore(), clock } } : {}),
+    ...(runner ? { git: { apiUrl: endpoints.artifacts, accountId, namespace: "slop", token: "cf_twin_token", permits: memoryPermitStore(), clock } } : {}),
   })
   const closeRunner = runnerServer === undefined ? Effect.void : promise(() => runnerServer.close())
 
@@ -360,15 +364,16 @@ effect function openFullStack(tag: string, runner = false) {
     try stack.cells.settle()
   }
 
-  const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "vibecloud", token: "cf_twin_token" }
+  const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: "cf_twin_token" }
 
-  return { stack, endpoints, dir, namespace, staffLog, forwarded, flags, lists, repos, settle, closeRunner, readMachineState, stepMachine, signUp, apiTool, sweep }
+  const origin = (secrets.VC_ORIGIN ?? "").replace(/\/+$/, "")
+  return { stack, endpoints, dir, namespace, taskImage, origin, staffLog, forwarded, flags, lists, repos, settle, closeRunner, readMachineState, stepMachine, signUp, apiTool, sweep }
 }
 
 type FullStack = Effect.Success<ReturnType<typeof openFullStack>>
 
 effect function builtFromMain(env: FullStack, at: AppAt, runKey: string, page: string) {
-  try promise(async () => await putBundle({ bucket: `${env.stack.endpoints.r2}/vibecloud-cache`, token: "", namespace: env.stack.namespace }, runBundle(at, runKey), { commit: sha256Of(page).slice(0, 40), files: [{ path: "index.html", base64: btoa(page) }] }))
+  try promise(async () => await putBundle({ bucket: `${env.stack.endpoints.r2}/slop-cache`, keys: r2TwinKeys, namespace: env.stack.namespace }, runBundle(at, runKey), { commit: sha256Of(page).slice(0, 40), files: [{ path: "index.html", base64: btoa(page) }] }))
 }
 
 interface ChangeShape {
@@ -427,31 +432,40 @@ it.live(`Journey 1: First app checked and previewed — project create, 10-stage
       const projRef: CellRef = { kind: "project", org, project }
       const projRt = try env.stack.cells.at(projRef)
       try pushBranch(env.repos, { org, project }, "main", { "index.html": "<h1>Yoga Studio</h1>" }, false)
+      const mainRun = "build-1/main-0"
       try projRt.command({
-        kind: "outside",
-        type: "repo.pushed",
-        id: "j1-push-1",
-        body: { id: "j1-push-1", org, project, thread: "refs/heads/main", sha: "a".repeat(40), via: "edge" },
+        kind: "signal",
+        signal: {
+          id: "j1-merge-1",
+          from: projRef,
+          to: projRef,
+          key: mainRun as InstanceKey,
+          body: { kind: "wire", wire: "swarmHandInChecks", msg: { runKey: mainRun, trigger: "Merge" } },
+          cause: { cell: projRef, area: "swarm", key: "build-1" as InstanceKey, seq: 1 },
+        },
       })
       for (let round = 0; round < 15; round++) {
         try env.stack.cells.settle()
-        const probe = try env.apiTool("checks_readChecks", `session:${owner}`, { org, project })
+        const probe = try env.apiTool("checks_readChecks", `session:${owner}`, { org, project, key: mainRun })
         const probeRun = (probe.json.value as { readonly run?: { readonly result?: string } })?.run
         if (probeRun?.result === "Passed" || probeRun?.result === "Failed") break
       }
 
-      const checked = try env.apiTool("checks_readChecks", `session:${owner}`, { org, project })
+      const checked = try env.apiTool("checks_readChecks", `session:${owner}`, { org, project, key: mainRun })
       try same(checked.status, 200)
-      const run = (checked.json.value as { readonly run: { readonly result: string; readonly position: number } }).run
-      try same(run.result, "Passed")
-      try same(run.position, 10)
+      const run = (checked.json.value as { readonly run: { readonly result: string; readonly position: number; readonly skipped: ReadonlyArray<string> } }).run
+      try same([run.result, run.position, run.skipped.length], ["Passed", 10, 9])
 
       const hosted = try env.apiTool("hosting_readHosting", `session:${owner}`, { org, project })
       const app = (hosted.json.value as { readonly app: { readonly preview: number; readonly published: number } }).app
       try same([app.preview, app.published], [1, 0])
 
+      const infrastructure = try env.apiTool("hosting_claimName", `session:${owner}`, { org, project, name: "origin" })
+      const refused = infrastructure.json.value as { readonly named: boolean; readonly refusal: string }
+      try same([refused.named, refused.refusal], [false, "Malformed"])
       const named = try env.apiTool("hosting_claimName", `session:${owner}`, { org, project, name: "yoga" })
       try same((named.json.value as { readonly named: boolean }).named, true)
+      try same(Object.keys(named.json as object).sort(), ["kind", "seq", "value"])
       const privatePreview = try env.stack.fetchDispatch("yoga--preview.slop.tech", "/index.html")
       try same(privatePreview.status, 403)
       try expectStatus(try env.apiTool("hosting_publish", `session:${owner}`, { org, project }), 200, "j1 hosting_publish")
@@ -459,7 +473,7 @@ it.live(`Journey 1: First app checked and previewed — project create, 10-stage
         headers: { cookie: "vc_session=secret; theme=dark", authorization: "Bearer vc_run_secret" },
       })
       try same(publishedRes.status, 200)
-      try same(publishedRes.text, "<h1>Yoga Studio</h1>")
+      try same([publishedRes.text.startsWith("<h1>Yoga Studio</h1><footer data-slop-bar=\"\""), publishedRes.text.includes(">Report this page</a></footer>")], [true, true])
       try same(env.forwarded[0], { cookie: "theme=dark", auth: null })
 
       const putCache = try env.stack.fetchCache<{ readonly stored: boolean }>("/v8/artifacts/hash-j1", {
@@ -478,6 +492,7 @@ it.live(`Journey 1: First app checked and previewed — project create, 10-stage
   },
 )
 
+// spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Wire and tool bindings for names"
 it.live(`Journey 2: First app in the browser — prompt project, checked versions become the preview, publish, publish again and go back (${j2Cite})`, () =>
   effect {
     provide fullTwinLayer() {
@@ -502,6 +517,16 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
       try same((try mine).map(({ at, state, access }) => ({ at, state, access })), [{ at: project, state: "Active", access: "Owner" }])
       try same((try env.apiTool("projects_rename", `session:${owner}`, { org, project, newName: "Kayak Hire" })).status, 200)
       try same(try mine, [{ at: project, name: "Kayak Hire", state: "Active", access: "Owner" }])
+      const changedAt = effect {
+        const listed = try env.stack.fetchControl<{ readonly items: ReadonlyArray<{ readonly changedAt: number }> }>("/api/v1/lists/mine", { headers: { authorization: `Bearer session:${owner}` } })
+        return listed.json.items[0]?.changedAt ?? 0
+      }
+      const renamedAt = try changedAt
+      try env.stack.advanceClock(60_000)
+      try expectStatus(try env.apiTool("design_saveStory", `session:${owner}`, { org, project, story: { title: "Rent a kayak", purpose: "A paddler rents a kayak", steps: [{ text: "Pick a kayak", links: [] }] } }), 200, "j2 a story saved by hand")
+      try env.stack.cells.settle()
+      const savedLater = (try changedAt) - renamedAt
+      try same([savedLater >= 60_000, savedLater < 61_000], [true, true])
 
       const projRef: CellRef = { kind: "project", org, project }
       const projRt = try env.stack.cells.at(projRef)
@@ -685,12 +710,13 @@ it.live(`Give a goal and let it run (${j7Cite})`, () =>
   180_000,
 )
 
-const buildsCite = `spec/builds/index.md, "Story: Create the app"`
+const buildsCite = `spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Download the app's code"`
 const stopCite = `spec/builds/index.md, "Story: Stop a build"`
 
 interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
 
-it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved and tested, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end, and the preview answers with what the helpers wrote, and after Update app with the change; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds, whose account is suspended while it plans, which then sets nothing running, or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
+// spec/builds/index.md, "Story: Wire and tool bindings for builds"
+it.live(`Create the app and watch it build (${buildsCite}): Create app waits for the app's name; on Free it is refused before any model is asked; on a paid plan it holds 25 calls, and a plan with one step it may not take is refused whole, ends failed and gives the calls back; its one recorded planning call names a step per story, titled after the story, with each story's rules and formal models, each helper reads only its own task's brief and works under the build's trace for the person who pressed the button, a step whose checks fail is shown being tidied up and then done, the rules come out proved by the app's proofs script and tested by its test script, the helpers' work is merged into main in git, and the build reaches Preview ready using its 25 calls, with an email for each end whose link opens the project's App tab, and the preview answers with what the helpers wrote, and after Update app with the change, and Download app code, refused before the first build, gives the code on main as the checks built it, without what the build wrote; a build whose preview never goes live cannot be stopped once its work is checked and ends failed half an hour after, with its calls given back; a build whose work can never be merged into main is repaired twice, then ends failed with its calls given back and is listed for staff; a build whose first step is merged and whose second never passes its checks ends failed with its calls given back and the preview as it was; a build stopped while the checks on its merged work wait for a machine cancels those checks, uses no calls and leaves the preview as it was; a design change marks the app out of date until it is undone, Update app builds only the changed story for 5 calls and the other story keeps its rules, and taking a story out is out of date too and is built by a step named after no story; a build stopped before its calls are held, stopped while it builds, whose account is suspended while it plans, which then sets nothing running, or whose project is deleted uses none and lets its machines go (${stopCite})`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -705,6 +731,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const at = { org, project }
         const projRef: CellRef = { kind: "project", org, project }
         const address = `${owner}@tables.test`
+        const appTab = `${env.origin}/p/${project}/app`
         const read = <T>(name: string, body: unknown) => valueOf<T>(env, as, name, body)
         const calls = effect { return (try read<AccountView>("billing_readAccount", { person: owner })).calls }
         const shown = effect { return try read<BuildView>("builds_readBuild", at) }
@@ -759,8 +786,8 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           return [state?.phase ?? "", try taskSandboxes]
         }
         const mails = effect {
-          const inbox = try promise(() => sendHttp<{ readonly messages?: ReadonlyArray<{ readonly subject: string }> }>("GET", `${env.endpoints.email}/__twin/messages?to=${encodeURIComponent(address)}`, { namespace: env.namespace }))
-          return (inbox.json.messages ?? []).map((message) => message.subject)
+          const inbox = try promise(() => sendHttp<{ readonly messages?: ReadonlyArray<{ readonly subject: string; readonly links: ReadonlyArray<string> }> }>("GET", `${env.endpoints.email}/__twin/messages?to=${encodeURIComponent(address)}`, { namespace: env.namespace }))
+          return (inbox.json.messages ?? []).map((message) => [message.subject, message.links] as const)
         }
         const gate = { open: (): void => undefined }
         const held = () => new Promise<unknown>((resolve) => {
@@ -775,12 +802,22 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
             outOfDate: view.outOfDate,
           }
         }
+        const codeOf = effect {
+          const code = try read<AppCode>("builds_download", at)
+          const files = code.files.map((file) => [file.path, new TextDecoder().decode(Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0)))] as const)
+          return {
+            app: code.app,
+            named: files.filter(([path]) => path === "package.json").map(([, text]) => text.includes(`"name":"tables"`)),
+            written: files.filter(([path]) => path.endsWith(".txt")),
+            built: files.filter(([path]) => path.startsWith("dist/") || path.startsWith("node_modules/")).length,
+          }
+        }
         const helper = (path: string, content: string, said: string) => [
           { kind: "tool_use", name: "write_file", input: { path, content } },
           { kind: "text", text: said },
         ]
         const rule = (text: string, proves: boolean) => ({ text, quint: `pure def ${proves ? "alwaysKept" : "sometimesDone"}(s: State): bool = true`, proves })
-        try expectStatus(try promise(() => sendHttp("POST", `${env.endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxBinPath(new URL("../../box/bin", import.meta.url)) } } })), 200, "the box runs slop.tech's runner")
+        try check(env.taskImage.startsWith("slop-box-") && env.taskImage !== "slop-box-bare", `the box runs slop.tech's runner from the published image, not ${env.taskImage}`)
 
         try scripted(env, [changeReply("Made a booking screen and a bookings screen, with a story each.", {
           screens: [
@@ -798,6 +835,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const [book = 0, cancel = 0] = design.doc.stories.map((story) => story.id)
         const cancelButton = design.doc.stories[1]?.steps[0]?.links[0] ?? 0
         const beforeBuild = try shown
+        const noCodeYet = (try env.apiTool("builds_download", as, at)).status
 
         const unnamed = (try env.apiTool("builds_create", as, at)).status
         try expectStatus(try env.apiTool("hosting_claimName", as, { ...at, name: "tables" }), 200, "the app is named")
@@ -823,11 +861,17 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         }))
         const monthStart = Math.floor(env.stack.clockNow() / 1000)
         const subscription = { id: "sub_tables", customer: customer.json.id, status: "active", metadata: { person: owner }, items: { data: [{ current_period_start: monthStart, current_period_end: monthStart + 30 * 86400, price: { product: "slop_p20" } }] } }
-        const paid = JSON.stringify({ id: "evt_tables_created", type: "customer.subscription.created", api_version: stripeApiVersion, data: { object: subscription } })
+        const paid = JSON.stringify({ id: "evt_tables_created", type: "customer.subscription.created", api_version: stripeApiVersion, created: monthStart, data: { object: subscription } })
         const signature = try Effect.promise(() => signStripePayload("whsec_stripe_twin", monthStart, paid))
         try expectStatus(try env.stack.deliverWebhook("stripe", paid, { "stripe-signature": signature }), 200, "the plan is paid")
         try env.settle
         const paidCalls = try calls
+        const member: CellRef = { kind: "person", person: owner }
+        const saved = openDatabase(dbPathFor(env.dir, member))
+        saved.run("update machine set state = json_remove(state, '$.told') where area = 'billing'")
+        saved.close()
+        try env.stack.cells.crash(member)
+        try same(try calls, paidCalls)
 
         try scripted(env, [
           { kind: "tool_use", name: "plan_app", input: { steps: [
@@ -852,6 +896,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           ...helper("book.txt", "book a table\n", "Booking works now."),
           ...helper("cancel.txt", "cancel\n", "Cancelling works."),
         ])
+        try pushBranch(env.repos, at, "main", { "package.json": JSON.stringify({ name: "tables", private: true, scripts: { proofs: "node -e 0", test: "node -e 0", build: "mkdir -p dist && cp *.txt dist/" } }) }, false)
         beforeAsk.skip = 2
         beforeAsk.run = () => sendHttp("POST", `${env.endpoints.boat}/__twin/fail`, { namespace: env.namespace, body: { route: "/commands", status: 403, times: 1 } })
         try read<unknown>("builds_create", at)
@@ -870,6 +915,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           return opened.map((answer) => `${answer.status} ${answer.text}`)
         }
         const createdPreview = try previewed
+        const createdCode = try codeOf
         const createdCalls = try calls
         const createdTrace = try traced("build-3")
         const createdMoves = try moves(3)
@@ -891,6 +937,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const updated = try builtUntil(4)
         const updatedCalls = try calls
         const updatedPreview = try previewed
+        const updatedCode = try codeOf
         const updatedTrace = try traced("build-4")
 
         try read<unknown>("design_deleteStory", { ...at, story: cancel })
@@ -903,6 +950,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         ])
         try read<unknown>("builds_update", at)
         const trimmed = try builtUntil(5)
+        const trimmedCode = try read<AppCode>("builds_download", at)
         const trimmedCalls = try calls
         const [trimmedHelper = ""] = try containersOf("build-5")
         const trimmedBrief = (try env.apiTool("builds_readBrief", `run:${org}:${project}:${trimmedHelper}`, { ...at, goal: "build-5", task: 0 })).json.value
@@ -926,6 +974,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const expiredCalls = try calls
         const expiredMails = try mails
         const expiredMain = try onMain(env.repos, at, "bookings.txt")
+        try same(try read<AppCode>("builds_download", at), trimmedCode)
 
         try scripted(env, [
           { kind: "tool_use", name: "plan_app", input: { steps: [
@@ -942,7 +991,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         const unmergedCalls = try calls
         const unmergedMain = try onMain(env.repos, at, "bookings.txt")
         const unmergedGoal = try env.readMachineState<Goal>(projRef, "swarm", "build-7" as InstanceKey)
-        const staffFailures = try env.stack.fetchControl<{ readonly items: ReadonlyArray<{ readonly project: string; readonly trace: string; readonly why: string; readonly who: string }> }>("/api/v1/lists/failures", { headers: { authorization: `Bearer staff:${ids.make("PersonId")}` } })
+        const staffFailures = try env.stack.fetchControl<{ readonly items: ReadonlyArray<{ readonly project: string; readonly trace: string; readonly why: string; readonly who: string; readonly log: ReadonlyArray<{ readonly state: string }> }> }>("/api/v1/lists/failures", { headers: { authorization: `Bearer staff:${ids.make("PersonId")}` } })
         const failuresForOwner = (try env.stack.fetchControl("/api/v1/lists/failures", { headers: { authorization: `Bearer ${as}` } })).status
 
         const previewBefore = try previewed
@@ -978,6 +1027,16 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try env.settle
         const stoppedResult = try env.readMachineState<{ readonly result: string }>(projRef, "checks", "build-9/main-0" as InstanceKey)
         const stoppedChecking = [viewOf(try shown).stage, try calls, try onMain(env.repos, at, "book.txt"), stoppedResult?.result, try previewed]
+        try same(try read<AppCode>("builds_download", at), trimmedCode)
+        const hosting = try env.readMachineState<{ readonly live: number; readonly preview: number }>(projRef, "hosting", "" as InstanceKey)
+        if (!hosting || hosting.live < 1 || hosting.live >= hosting.preview) return try die(new Error("The failed upload must leave the prior preview live"))
+        const bucket = { bucket: `${env.stack.endpoints.r2}/slop-cache`, keys: r2TwinKeys, namespace: env.stack.namespace }
+        const version = versionBundle(at, hosting.live)
+        const retained = try Effect.tryPromise(() => getBundle(bucket, version))
+        if (!retained) return try die(new Error("The last uploaded preview lost its source"))
+        try Effect.tryPromise(() => dropBundle(bucket, version))
+        try expectStatus(try env.apiTool("builds_download", as, at), 409, "an absent preview cannot export another version")
+        try Effect.tryPromise(() => putBundle(bucket, version, retained))
 
         try read<unknown>("design_editText", { ...at, element: design.doc.stories[0]?.steps[0]?.links[0] ?? 0, words: "Book now" })
         env.flags.settling = false
@@ -1033,6 +1092,16 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         gate.open()
         const deletedGoal = try goalEnded("build-13")
 
+        const beforeRetry = try mails
+        const previous = wireSignal(projRef, member, "" as InstanceKey, "buildsTellBilling", { ready: false }, 9001)
+        const mailbox = try env.stack.cells.at(member)
+        for (const signal of [previous, previous]) {
+          try mailbox.command({ kind: "signal", signal })
+          try env.settle
+        }
+        try same(try mails, [...beforeRetry, ["Your app could not be built", [`${env.origin}/projects`]]])
+        try same(try calls, deleted[1])
+
         const used: Array<string> = []
         for (const goal of ["build-3", "build-4", "build-5", "build-6", "build-7", "build-8", "build-9", "build-12", "build-13"]) used.push(...(try containersOf(goal)))
         dropWorkspaces(used)
@@ -1046,7 +1115,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try same(onFree, [{ stage: "Refused", why: "NotOnPlan", kind: "Create", asked: [book, cancel], repaired: false, steps: [], rules: [], outOfDate: false }, freeCalls, []])
         try same([viewOf(unplanned), unplannedCalls, unplannedTrace, unplannedGoal?.count ?? 0, failedMails], [
           { stage: "Failed", why: "Unplanned", kind: "Create", asked: [book, cancel], repaired: false, steps: [], rules: [], outOfDate: false },
-          paidCalls, ["BuildPlan the person Answered"], 0, ["Your app could not be built"],
+          paidCalls, ["BuildPlan the person Answered"], 0, [["Your app could not be built", [appTab]]],
         ])
         try same([holding, working.builds.current.stage], [paidCalls - 25, "Building"])
         try same([asOther, (asHolder as string).startsWith("Make booking a table work.")], [403, true])
@@ -1056,7 +1125,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           rules: [[...bookRule, "Proved"], [...cancelRule, "Tested"]],
           outOfDate: false,
         })
-        try same([createdCalls, createdTrace, readyMails, builtMain], [paidCalls - 25, ["BuildPlan the person Answered", ...Array.from({ length: 6 }, () => "Run the person Answered")], ["Your app could not be built", "Your app is ready"], ["book a table\n", "cancel\n"]])
+        try same([createdCalls, createdTrace, readyMails, builtMain], [paidCalls - 25, ["BuildPlan the person Answered", ...Array.from({ length: 6 }, () => "Run the person Answered")], [["Your app could not be built", [appTab]], ["Your app is ready", [appTab]]], ["book a table\n", "cancel\n"]])
         try check(createdMoves.indexOf("0 Repairing") > createdMoves.indexOf("0 Working") && createdMoves.lastIndexOf("0 Done") > createdMoves.indexOf("0 Repairing"), `the first step is tidied up and then done: ${createdMoves.join(", ")}`)
         try same([changed, undone, redone], [true, false, true])
         try same(viewOf(updated), {
@@ -1068,9 +1137,14 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
         try same([updated.builds.rules.map((r) => [r.story, r.state]), trimmed.builds.rules.map((r) => [r.story, r.state])], [[[cancel, "Tested"], [book, "Proved"]], [[book, "Proved"]]])
         try same([updatedCalls, updatedTrace], [paidCalls - 30, ["BuildPlan the person Answered", "Run the person Answered", "Run the person Answered"]])
         try same([createdPreview, updatedPreview], [["200 book a table\n", "200 cancel\n"], ["200 book a table\n", "200 cancel this booking\n"]])
+        try same([noCodeYet, createdCode, updatedCode], [
+          409,
+          { app: "tables", named: [true], written: [["book.txt", "book a table\n"], ["cancel.txt", "cancel\n"]], built: 0 },
+          { app: "tables", named: [true], written: [["book.txt", "book a table\n"], ["cancel.txt", "cancel this booking\n"]], built: 0 },
+        ])
         try same([storyTakenOut, viewOf(trimmed), trimmedCalls, trimmedBrief], [true, { stage: "PreviewReady", why: "NoReason", kind: "Update", asked: [], repaired: false, steps: [["", "Done"]], rules: [], outOfDate: false }, paidCalls - 35, "Cancelling a booking was taken out of the design: take it out of the app."])
-        try same([staffFailures.status, staffFailures.json.items.map((row) => [row.project, row.trace, row.why, row.who]), failuresForOwner], [200, [[project, "build-7", "Broken", owner], [project, "build-6", "Broken", owner], [project, "build-2", "Unplanned", owner]], 403])
-        try same([awaiting.builds.current.stage, awaiting.builds.current.merged, stopWhileFinishing, viewOf(expired).stage, viewOf(expired).why, expiredCalls, expiredMails.filter((subject) => subject === "Your app could not be built").length, expiredMain], ["Checking", true, 409, "Failed", "Broken", paidCalls - 35, 2, "cancel\n"])
+        try same([staffFailures.status, staffFailures.json.items.map((row) => [row.project, row.trace, row.why, row.who, row.log.some((step) => step.state !== "Done")]), failuresForOwner], [200, [[project, "build-7", "Broken", owner, true], [project, "build-6", "Broken", owner, false], [project, "build-2", "Unplanned", owner, false]], 403])
+        try same([awaiting.builds.current.stage, awaiting.builds.current.merged, stopWhileFinishing, viewOf(expired).stage, viewOf(expired).why, expiredCalls, expiredMails.filter(([subject]) => subject === "Your app could not be built").length, expiredMain], ["Checking", true, 409, "Failed", "Broken", paidCalls - 35, 2, "cancel\n"])
         try same([viewOf(unmerged).stage, viewOf(unmerged).why, unmergedCalls, unmergedMain, unmergedGoal?.phase, unmergedGoal?.tasks[0]?.repairs], ["Failed", "Broken", paidCalls - 35, "cancel\n", "Failed", 2])
         try same(halfBuiltOutcome, ["Failed", paidCalls - 35, "book in two\n", "Failed", "Merged", previewBefore])
         try same(stoppedChecking, ["Stopped", paidCalls - 35, "book in three\n", "Cancelled", previewBefore])
@@ -1111,7 +1185,16 @@ interface AccountView {
   readonly calls: number
 }
 
-it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, Checkout gives 300 calls at every size, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries, a larger plan in the portal takes effect at once, cancelling from Plan and billing asks Stripe to end the plan at the end of the paid month, once, while the app keeps answering, 30 days later the person's published app is paused and refused, and a new plan resumes it (${j11Cite})`, () =>
+effect function reopenLegacyAccount(env: FullStack, person: PersonId) {
+  const cell = { kind: "person", person } as const
+  const db = openDatabase(dbPathFor(env.dir, cell))
+  db.run("update machine set state = json_remove(state, '$.reminder.failed', '$.heardAt', '$.freeFrom', '$.back', '$.owed', '$.told') where area = 'billing'")
+  db.close()
+  try env.stack.cells.crash(cell)
+}
+
+// spec/billing/index.md, "Story: Wire and tool bindings for billing"
+it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new person is on Free with 10 calls at Medium only, a subscription Stripe says ended before it began is never taken, Free's calls come back on the same day next month and Free gives 10 calls again in its second month, a second Checkout closes the first so only one is paid, a Checkout Stripe no longer finds gives way to a new one, two Checkouts asked for at once for different plans show only the one for the plan last chosen, Checkout gives 300 calls at every size and lands back on Plan and billing, a second subscription paid beside the first is cancelled and refunded, a Stripe event delivered twice changes nothing, the published app answers, the paid month renews with its calls back, a failed payment for anything but the month changes nothing, a failed monthly payment keeps the plan while Stripe retries and is emailed with a link to Plan and billing, a larger plan in the portal takes effect at once, a smaller one waits for the end of the month and Keep my plan stops it, cancelling from Plan and billing asks Stripe to end the plan at the end of the paid month, once, and an older change Stripe delivers late neither takes the ending back nor sets a smaller plan, while the app keeps answering, 30 days later, after three reminders each linking to Plan and billing, the person's published app is paused and refused, and a new plan chosen from the project resumes it and lands back in the project (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j11")
@@ -1123,6 +1206,7 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const app = `${org}/${project}`
       const form = { "content-type": "application/x-www-form-urlencoded" }
       const stripeKey = { ...form, authorization: "Bearer sk_test_twin" }
+      const address = `${owner}@keepup.test`
 
       effect function account() {
         const read = try env.apiTool("billing_readAccount", `session:${owner}`, { person: owner })
@@ -1138,19 +1222,20 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
         return [turn.phase, turn.why, (try account()).calls]
       }
       effect function pay(url: string) {
-        const answered = try env.stack.http.post(url, undefined, { raw: "card=4242424242424242", headers: form })
+        const answered = try env.stack.http.post(url, undefined, { raw: `card=4242424242424242&email=${encodeURIComponent(address)}`, headers: form })
         try env.stack.cells.settle()
-        return answered.status
+        try env.stack.deliverAll()
+        return [answered.status, answered.headers.location ?? ""] as const
       }
-      effect function opened(plan: "P20" | "P100") {
-        try expectStatus(try env.apiTool("billing_startCheckout", `session:${owner}`, { person: owner, plan }), 200, `j11 startCheckout ${plan}`)
+      effect function opened(plan: "P20" | "P100", back = "") {
+        try expectStatus(try env.apiTool("billing_startCheckout", `session:${owner}`, { person: owner, plan, back }), 200, `j11 startCheckout ${plan}`)
         try env.stack.cells.settle()
         const url = (try account()).account.checkout
         try check(url !== "", "j11 Checkout opened")
         return url
       }
-      effect function fromStripe(id: string, type: string, object: unknown) {
-        const body = JSON.stringify({ id, type, api_version: stripeApiVersion, data: { object } })
+      effect function fromStripe(id: string, type: string, object: unknown, created = Math.floor(env.stack.clockNow() / 1000)) {
+        const body = JSON.stringify({ id, type, api_version: stripeApiVersion, created, data: { object } })
         const signature = try Effect.promise(() => signStripePayload("whsec_stripe_twin", Math.floor(env.stack.clockNow() / 1000), body))
         try expectStatus(try env.stack.deliverWebhook("stripe", body, { "stripe-signature": signature }), 200, `j11 ${type}`)
         try env.stack.cells.settle()
@@ -1161,6 +1246,9 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const free = try account()
       const freeLarge = try sent("Large")
       const freeMedium = try sent("Medium")
+      try reopenLegacyAccount(env, owner)
+      const reopened = try account()
+      try same([reopened.calls, reopened.account.freeFrom, reopened.account.periodEnds, reopened.account.told], [9, free.account.periodStarts, free.account.periodEnds, ""])
 
       const monthStart = Math.floor(env.stack.clockNow() / 1000)
       const monthEnd = monthStart + 30 * 86400
@@ -1175,12 +1263,24 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       const abandoned = try opened("P20")
       const replaced = try opened("P20")
       try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: `checkout/sessions/${(try account()).account.session}`, status: 404, times: 1 } }), 200, "j11 Stripe no longer finds the open Checkout")
-      const checkoutUrl = try opened("P20")
+      for (const [asked, plan] of (["P100", "P20"] as const).entries()) try expectStatus(try env.apiTool("billing_startCheckout", `session:${owner}`, { person: owner, plan }, `j11-at-once-${asked}`), 200, "j11 startCheckout at once")
+      try env.stack.cells.settle()
+      const checkoutUrl = (try account()).account.checkout
+      const openCheckouts = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly url: string }> }>("stripe", "/v1/checkout/sessions?status=open", { headers: stripeKey })
+      const unshown = openCheckouts.json.data.filter((session) => session.url !== checkoutUrl).map((session) => session.url)
       const abandonedPaid = try pay(abandoned)
       const firstPaid = try pay(checkoutUrl)
       const subscribed = try account()
       const paidLarge = try sent("Large")
-      const subscriptions = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<unknown> }>("stripe", `/v1/subscriptions?customer=${subscribed.account.customer}`, { headers: stripeKey })
+      const unshownPaid = try Effect.forEach(unshown, (url) => pay(url))
+      const beside = try account()
+      const subscriptions = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly id: string; readonly status: string; readonly latest_invoice: string | null; readonly metadata: { readonly person?: string } }> }>("stripe", "/v1/subscriptions?limit=100", { headers: stripeKey })
+      const strays = subscriptions.json.data.filter((sub) => sub.metadata.person === owner && sub.id !== subscribed.account.subscription)
+      const strayRefunds = try Effect.forEach(strays, (sub) => effect {
+        const payments = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly payment: { readonly payment_intent: string } }> }>("stripe", `/v1/invoice_payments?invoice=${sub.latest_invoice ?? ""}`, { headers: stripeKey })
+        const intent = payments.json.data[0]?.payment.payment_intent ?? ""
+        return env.stack.cells.webhookDeliveries().some((d) => d.vendor === "stripe" && d.body.includes("refund.created") && d.body.includes(intent))
+      })
 
       const deliveries = env.stack.cells.webhookDeliveries().filter((d) => d.vendor === "stripe" && d.body.includes("customer.subscription.created"))
       const first = deliveries[0]
@@ -1229,11 +1329,23 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try check(upgraded.status === 303, `j11 upgraded in the portal: ${upgraded.status}`)
       try env.stack.cells.settle()
       const larger = try account()
+      const smaller = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly id: string }> }>("stripe", "/v1/prices?lookup_keys[]=slop_p100&active=true", { headers: stripeKey })
+      const downgraded = try env.stack.http.post(portal, undefined, { raw: `action=switch&price=${smaller.json.data[0]?.id ?? ""}`, headers: form })
+      try env.stack.cells.settle()
+      try env.stack.deliverAll()
+      const moving = try account()
+      const keptPlan = try env.stack.http.post(portal, undefined, { raw: `action=switch&price=${largest.json.id}`, headers: form })
+      try env.stack.cells.settle()
+      try env.stack.deliverAll()
+      const kept = try account()
 
       try expectStatus(try env.apiTool("billing_cancelPlan", `session:${owner}`, { person: owner }), 200, "j11 cancelPlan")
       try env.stack.cells.settle()
       const ending = try account()
       const cancelledTwice = (try env.apiTool("billing_cancelPlan", `session:${owner}`, { person: owner })).status
+      const before = Math.floor(env.stack.clockNow() / 1000) - 3600
+      try fromStripe("evt_stale_update", "customer.subscription.updated", { id: ending.account.subscription, customer: ending.account.customer, status: "active", cancel_at_period_end: false, metadata: { person: owner }, items: { data: [{ current_period_start: before, current_period_end: Math.floor(ending.account.periodEnds / 1000), price: { product: "slop_p100" } }] } }, before)
+      const stale = try account()
 
       try env.stack.advanceClock(31 * dayMs)
       try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
@@ -1247,8 +1359,11 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try env.stack.deliverAll()
       const graceOver = try account()
       const paused = try published()
+      const planSubjects = ["Your slop.tech payment failed", "Your slop.tech plan has ended", "Your published apps pause in 14 days", "Your published apps pause in 3 days"]
+      const inbox = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<{ readonly subject: string; readonly text: string }> }>("email", `/__twin/messages?to=${encodeURIComponent(address)}`)
+      const planMails = inbox.json.messages.map((m) => [m.subject, m.text.trimEnd().split("\n").at(-1)?.endsWith("/plan")] as const).sort()
 
-      const resumedPaid = try pay(try opened("P100"))
+      const resumedPaid = try pay(try opened("P100", `/p/${project}/design`))
       try env.stack.deliverAll()
       const again = try account()
       const resumed = try published()
@@ -1258,8 +1373,10 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
         ["Free", 10, ["Failed", "NotOnPlan", 10], ["Applied", "NoReason", 9]],
       )
       try same([endedFirst.account.plan, endedFirst.account.subscription, endedFirst.account.ended, endedFirst.calls], ["Free", "", ["sub_early"], 9])
+      try same(sameDayNextMonth(free.account.periodStarts), free.account.periodEnds)
       try same([secondFree.account.plan, secondFree.account.period, secondFree.calls], ["Free", 1, 10])
-      try same([abandonedPaid, firstPaid, subscriptions.json.data.length], [409, 303, 1])
+      try same([abandonedPaid[0], firstPaid[0], firstPaid[1].endsWith("/plan?checkout=done"), unshown.length, unshownPaid.map((paid) => paid[0])], [409, 303, true, 1, [303]])
+      try same([beside.account.plan, beside.account.subscription, beside.calls, strays.map((sub) => sub.status), strayRefunds], ["P20", subscribed.account.subscription, 297, ["canceled"], [true]])
       try same(
         [subscribed.account.plan, subscribed.calls, subscribed.account.subscription !== "", subscribed.account.session, paidLarge],
         ["P20", 300, true, "", ["Applied", "NoReason", 297]],
@@ -1270,13 +1387,16 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): a new pe
       try same([spent.calls, renewed.account.plan, renewed.account.period, renewed.calls, renewed.account.periodEnds > spent.account.periodEnds], [297, "P20", spent.account.period + 1, 300, true])
       try same([failed.account.plan, failed.account.pastDue, failed.account.period, failed.calls], ["P20", true, renewed.account.period, 300])
       try same([lastLarge, larger.account.plan, larger.account.next, larger.calls], [["Applied", "NoReason", 297], "P200", "P200", 4997])
+      try same([downgraded.status, moving.account.plan, moving.account.next, moving.calls, keptPlan.status, kept.account.plan, kept.account.next], [303, "P200", "P100", 4997, 303, "P200", "P200"])
       try same([ending.account.plan, ending.account.ending, cancelledTwice], ["P200", true, 409])
-      try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, lapsed.account.ended.length], ["Free", "", true, false, 2])
+      try same([stale.account.plan, stale.account.next, stale.account.ending], ["P200", "P200", true])
+      try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, lapsed.account.ended.length], ["Free", "", true, false, 3])
       try same(refusal(stillLive), [200, "answers"])
       try same([otherLapsed?.plan, otherLapsed?.appsPaused, otherLapsed?.paused], ["Free", true, []])
       try same([graceOver.account.reminded, graceOver.account.appsPaused, graceOver.account.paused], [3, true, [app]])
       try same(refusal(paused), [503, "app_paused"])
-      try same([resumedPaid, again.account.plan, again.calls, again.account.appsPaused, again.account.paused], [303, "P100", 2000, false, []])
+      try same(planMails, planSubjects.map((subject) => [subject, true] as const).sort())
+      try same([resumedPaid[0], resumedPaid[1].endsWith(`/p/${project}/design?checkout=done`), again.account.plan, again.calls, again.account.appsPaused, again.account.paused], [303, true, "P100", 2000, false, []])
       try same(refusal(resumed), [200, "answers"])
       try env.stack.close()
     }
@@ -1307,7 +1427,7 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
   },
 )
 
-it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 30 days, deleting the account deletes its projects, and 30 days later they are purged with their build helpers' logs and their name is free again (${j13Cite})`, () =>
+it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 30 days, deleting the account deletes its projects and ends its plan with no reminder and no new month or wake for its billing, its cancel is asked of Stripe again until Stripe takes it, its last paid month keeps its plan for staff, a Checkout paid while the account closed is cancelled and refunded, and 30 days later they are purged with their build helpers' logs and their name is free again (${j13Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j13")
@@ -1327,6 +1447,31 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       }
       try subscribe(owner)
       try subscribe(next)
+      const stripeKey = { "content-type": "application/x-www-form-urlencoded", authorization: "Bearer sk_test_twin" }
+      const late = ids.make("PersonId")
+      const lateOrg = try env.signUp(late)
+      try expectStatus(try env.apiTool("billing_startCheckout", `session:${late}`, { person: late, plan: "P20" }), 200, "j13 late billing_startCheckout")
+      try env.stack.cells.settle()
+      const lateCheckout = ((try env.apiTool("billing_readAccount", `session:${late}`, { person: late })).json.value as { readonly account: Account }).account
+      try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: `checkout/sessions/${lateCheckout.session}`, status: 404, times: 1 } }), 200, "j13 the late Checkout is not found while the account closes")
+      try expectStatus(try env.apiTool("identity_deleteAccount", `session:${late}`, { org: lateOrg, key: late }), 200, "j13 late identity_deleteAccount")
+      try env.stack.cells.settle()
+      try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: "invoice_payments", status: 200, times: 1 } }), 200, "Stripe initially returns an incomplete payment list")
+      try env.stack.http.post(lateCheckout.checkout, undefined, { raw: "card=4242424242424242", headers: { "content-type": "application/x-www-form-urlencoded" } })
+      try env.stack.cells.settle()
+      try env.stack.deliverAll()
+      const waiting = try env.readMachineState<Account>({ kind: "person", person: late }, "billing", "" as InstanceKey)
+      try same(waiting?.owed.map((item) => item.refund), [true])
+      try env.stack.advanceClock(60_000)
+      try env.stack.cells.settle()
+      try env.stack.deliverAll()
+      const lateSubs = (try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly id: string; readonly status: string; readonly latest_invoice: string | null; readonly metadata: { readonly person?: string } }> }>("stripe", "/v1/subscriptions?limit=100", { headers: stripeKey })).json.data.filter((sub) => sub.metadata.person === late)
+      const lateRefunds = try Effect.forEach(lateSubs, (sub) => effect {
+        const payments = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly payment: { readonly payment_intent: string } }> }>("stripe", `/v1/invoice_payments?invoice=${sub.latest_invoice ?? ""}`, { headers: stripeKey })
+        const intent = payments.json.data[0]?.payment.payment_intent ?? ""
+        return intent !== "" && env.stack.cells.webhookDeliveries().some((d) => d.vendor === "stripe" && d.body.includes("refund.created") && d.body.includes(intent))
+      })
+      const lateAccount = try env.readMachineState<Account>({ kind: "person", person: late }, "billing", "" as InstanceKey)
       const phaseOf = effect {
         const kept = try env.readMachineState<{ readonly phase: string }>({ kind: "project", org, project }, "projects", project as unknown as InstanceKey)
         return kept?.phase
@@ -1334,6 +1479,12 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
 
       try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Prompted", name: "Exit App", prompt: "Portable app" }), 200, "j13 projects_create")
       try expectStatus(try env.apiTool("hosting_claimName", `session:${owner}`, { org, project, name: "exit-app" }), 200, "j13 hosting_claimName")
+      const exitTurn = try chatted(env, `session:${owner}`, { org, project }, { text: "Make the home screen" }, [changeReply("Made the home screen.", { screens: [{ name: "Home", html: `<main data-el="home"><h1 data-el="title">Exit App</h1></main>` }], stories: [] })])
+      const exitCall = effect {
+        const call = try env.readMachineState<{ readonly phase: string; readonly whose: string; readonly request: string }>({ kind: "project", org, project }, "models", (exitTurn.calls[0] ?? "") as InstanceKey)
+        return [call?.phase, call?.whose, call?.request]
+      }
+      const callBeforePurge = try exitCall
       const host = "www.exit-app.example"
       const connected = (answered: { readonly json: { readonly value?: unknown } }) => (answered.json.value as { readonly connected?: boolean } | undefined)?.connected
       const domainMine = try env.apiTool("hosting_connectDomain", `session:${owner}`, { org, project, host })
@@ -1342,45 +1493,87 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       try expectStatus(try env.apiTool("projects_restore", `session:${owner}`, { org, project }), 200, "j13 projects_restore")
       const restored = try phaseOf
 
-      const helperTask = { org, project, trace: "goal-exit", task: 0 }
+      const helperTask = { org, project, trace: "goal-exit" }
       const helperRuns = effect {
-        provide makeCallRecords({}, env.endpoints) {
+        provide makeCallRecords(r2TwinSecrets, env.endpoints) {
           return try (try CallRecords).helperRuns(helperTask)
         }
       }
-      provide makeCallRecords({}, env.endpoints) {
+      provide makeCallRecords(r2TwinSecrets, env.endpoints) {
         const records = try CallRecords
-        for (const part of ["exec", "egress"] as const) try records.putHelper({ ...helperTask, attempt: 0, run: "lse_exit" }, part, "[]")
+        for (const part of ["exec", "egress"] as const) try records.putHelper({ ...helperTask, task: 0, attempt: 0, run: "lse_exit" }, part, "[]")
       }
       try promise(() => env.lists.noteHelperLogs({ org, project }))
       const loggedRuns = try helperRuns
+      const logsOf = (as: string, reason: string) => env.stack.fetchControl<{ readonly runs?: ReadonlyArray<unknown> }>(`/api/v1/calls/traces/goal-exit?org=${org}&project=${project}&reason=${encodeURIComponent(reason)}`, { headers: { authorization: `Bearer ${as}` } })
+      const staffLogs = try logsOf(`staff:${ids.make("PersonId")}`, "explain a build")
+      const ownerLogs = try logsOf(`session:${owner}`, "")
 
-      try expectStatus(try env.apiTool("identity_signIn", `session:${owner}`, { org, key: owner, door: "Google" }), 200, "j13 identity_signIn")
+      const paidAccount = try env.readMachineState<Account>({ kind: "person", person: owner }, "billing", "" as InstanceKey)
+      const subscriptionOf = effect {
+        const read = try env.stack.fetchTwin<{ readonly status: string }>("stripe", `/v1/subscriptions/${paidAccount?.subscription ?? ""}`, { headers: stripeKey })
+        return read.json.status
+      }
+      try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: `subscriptions/${paidAccount?.subscription ?? ""}`, status: 400, times: 2 } }), 200, "j13 Stripe refuses the cancel at first")
       try expectStatus(try env.apiTool("identity_deleteAccount", `session:${owner}`, { org, key: owner }), 200, "j13 identity_deleteAccount")
       try env.stack.cells.settle()
+      const refusedCancel = [(try env.readMachineState<Account>({ kind: "person", person: owner }, "billing", "" as InstanceKey))?.owed, try subscriptionOf]
       const deleted = try phaseOf
-      const nameTaken = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: ids.make("ProjectId"), name: "exit-app" })
-      const domainTaken = try env.apiTool("hosting_connectDomain", `session:${next}`, { org: nextOrg, project: ids.make("ProjectId"), host })
+      const laterProject = ids.make("ProjectId")
+      try expectStatus(try env.apiTool("projects_create", `session:${next}`, { org: nextOrg, project: laterProject, origin: "Prompted", name: "Next App", prompt: "Another app" }), 200, "j13 next projects_create")
+      try env.stack.cells.settle()
+      const madeUp = { org: nextOrg, project: ids.make("ProjectId") }
+      const madeUpRefused = [(try env.apiTool("hosting_claimName", `session:${next}`, { ...madeUp, name: "exit-app-2" })).status, (try env.apiTool("hosting_connectDomain", `session:${next}`, { ...madeUp, host: "www.squatted.example" })).status]
+      const nameTaken = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: laterProject, name: "exit-app" })
+      const domainTaken = try env.apiTool("hosting_connectDomain", `session:${next}`, { org: nextOrg, project: laterProject, host })
+      const projectAreas = () => {
+        const db = openDatabase(dbPathFor(env.dir, { kind: "project", org, project }))
+        const areas = db.rows<{ readonly area: string }>("select area from machine union select area from row union select area from log order by area").map((row) => row.area)
+        db.close()
+        return areas
+      }
+      const areasBeforePurge = projectAreas()
       try env.stack.advanceClock(31 * dayMs)
       try env.stack.cells.settle()
       const purged = try phaseOf
+      const areasAfterPurge = projectAreas()
+      const callAfterPurge = try exitCall
+      const closedAccount = try env.readMachineState<Account>({ kind: "person", person: owner }, "billing", "" as InstanceKey)
+      const now = env.stack.clockNow() as Instant
+      const closedClock = closedAccount === undefined ? undefined : billingClock(closedAccount, now, now)
+      const cancelTaken = [closedAccount?.owed, try subscriptionOf]
+      const margins = try env.stack.fetchControl<{ readonly items: ReadonlyArray<{ readonly person: string; readonly period: number; readonly plan: string; readonly revenueCents: number }> }>("/api/v1/lists/margins", { headers: { authorization: `Bearer staff:${ids.make("PersonId")}` } })
+      const monthsOf = (person: string) => margins.json.items.filter((row) => row.person === person).map((row) => [row.period, row.plan, row.revenueCents]).toSorted((a, b) => Number(a[0]) - Number(b[0]))
+      try env.stack.deliverAll()
+      const reminders = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<unknown> }>("email", "/__twin/messages?subject=pause%20in")
+      const ended = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<unknown> }>("email", "/__twin/messages?subject=plan%20has%20ended")
       const runsAtPurge = try helperRuns
       try env.sweep()
       const purgedRuns = try helperRuns
-      const laterProject = ids.make("ProjectId")
-      try expectStatus(try env.apiTool("projects_create", `session:${next}`, { org: nextOrg, project: laterProject, origin: "Prompted", name: "Next App", prompt: "Another app" }), 200, "j13 next projects_create")
       const nameFree = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: laterProject, name: "exit-app" })
       const domainFree = try env.apiTool("hosting_connectDomain", `session:${next}`, { org: nextOrg, project: laterProject, host })
       const refusal = (answered: { readonly json: { readonly value?: unknown } }) => (answered.json.value as { readonly refusal?: string } | undefined)?.refusal
       try same([restored, deleted, purged, refusal(nameTaken), refusal(nameFree)], ["Active", "Deleted", "Purged", "Taken", "Free"])
+      try same([areasBeforePurge.includes("chat"), areasAfterPurge.filter((area) => !["hosting", "models", "projects", "~kit"].includes(area))], [true, []])
+      try same([callBeforePurge[0], callBeforePurge[1] !== "", callBeforePurge[2] !== "", callAfterPurge], ["Answered", true, true, ["Forgotten", "", ""]])
       try same([connected(domainMine), connected(domainTaken), connected(domainFree)], [true, false, true])
+      try same(madeUpRefused, [409, 409])
+      try same([refusedCancel, cancelTaken], [[[{ sub: paidAccount?.subscription, refund: false }], "active"], [[], "canceled"]])
+      try same([lateSubs.map((sub) => sub.status), lateRefunds, lateAccount?.owed, lateAccount?.plan, lateAccount?.subscription], [["canceled"], [true], [], "Free", ""])
+      try same([monthsOf(owner), monthsOf(late)], [[[0, "Free", 0], [1, "P20", 2000]], [[0, "Free", 0]]])
       try same([loggedRuns.length, runsAtPurge.length, purgedRuns.length], [1, 1, 0])
+      try same([staffLogs.status, staffLogs.json.runs, ownerLogs.status], [200, [{ task: 0, attempt: 0, run: "lse_exit", exec: [], egress: [] }], 403])
+      try same(
+        [paidAccount?.plan, closedAccount?.closed, closedAccount?.plan, closedAccount?.subscription, closedAccount?.lapsedAt, closedAccount?.period, closedAccount?.periodEnds, closedClock?.events, closedClock?.next, reminders.json.messages.length, ended.json.messages.length],
+        ["P20", true, "Free", "", -1, paidAccount?.period, paidAccount?.periodEnds, [], undefined, 0, 0],
+      )
       try env.stack.close()
     }
   },
 )
 
-it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"): connecting a domain on Free is refused; a name no one can own is refused; a whole domain connects its www name with the one record shown, made for this connect, and how to forward the whole name; a record left pointing at slop.tech's shared address does not make it Active; it goes Setting up then Active, the published app answers on it through dispatch and the app's own address sends visitors there; a bought name is checked again and registers nothing before its one-off Checkout is paid, is registered in the buyer's name with the phone as the registry takes it and its records set, goes Active with nothing to add and its whole name forwards; a name whose price changed before paying is not bought and says why, with nothing paid; a registration the registry refuses is refunded in full without being asked and says why; taken off its app the bought domain is kept for its buyer, who puts it on another app, switches its renewal off and on and gets its transfer code; a domain its buyer moved to another company is let go with no reminder and nothing charged; a renewal reminder with the registrar's renewal price, changed since the purchase, goes to the buyer 30 days before the domain ends; five days before the end it renews from the kept card at that price; a declined renewal and a declined try again are marked and each emails the buyer, the Platform tries again three days before the end without being asked and renews it, and a domain whose renewal is switched off and that reaches its end unrenewed is let go`, () =>
+// spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
+it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"; spec/identity/index.md, "Story: Delete my account"): connecting a domain on Free is refused; a name no one can own is refused; a whole domain connects its www name with the one record shown, made for this connect, and how to forward the whole name; a record left pointing at slop.tech's shared address does not make it Active; it goes Setting up then Active, the published app answers on it through dispatch and the app's own address sends visitors there; a bought name is checked again and registers nothing before its one-off Checkout is paid, is registered in the buyer's name with the phone as the registry takes it and its records set, goes Active with nothing to add and its whole name forwards; a name whose price changed before paying is not bought and says why, with nothing paid; a registration the registry refuses is refunded in full without being asked and says why; a refund already made in Stripe's dashboard while billing tries again counts as made, a refund Stripe refuses is marked for staff and does not hold up the next one; taken off its app the bought domain is kept for its buyer, who puts it on another app, switches its renewal off and on and gets its transfer code; a domain its buyer moved to another company is let go with no reminder and nothing charged; a renewal reminder with the registrar's renewal price, changed since the purchase, goes to the buyer 30 days before the domain ends; five days before the end it renews from the kept card at that price; a declined renewal and a declined try again are marked and each emails the buyer, the Platform tries again three days before the end without being asked and renews it, and when its buyer deletes their account the domain stops renewing, its transfer code is emailed to them, and once it reaches its end unrenewed it is let go`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("domains")
@@ -1440,11 +1633,10 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const onFree = try env.apiTool("hosting_connectDomain", session, { ...at, host: "free.example" })
       try tool("billing_startCheckout", { person: owner, plan: "P20" })
       try pay((try account()).checkout)
-      const savedAccount = openDatabase(dbPathFor(env.dir, { kind: "person", person: owner }))
-      savedAccount.run("update machine set state = json_remove(state, '$.reminder.failed') where area = 'billing'")
-      savedAccount.close()
-      try env.stack.cells.crash({ kind: "person", person: owner })
-      try same((try account()).plan, "P20")
+      const paid = try account()
+      try reopenLegacyAccount(env, owner)
+      const restored = try account()
+      try same([restored.plan, restored.subscription, restored.customer, restored.periodEnds], ["P20", paid.subscription, paid.customer, paid.periodEnds])
       try expectStatus(try env.apiTool("projects_create", session, { ...at, origin: "Prompted", name: "Shopfront", prompt: "A shop front" }), 200, "domains projects_create")
       const projRef: CellRef = { kind: "project", org, project }
       try builtFromMain(env, at, "main-1", "<h1>Shopfront</h1>")
@@ -1473,7 +1665,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try same([recheck.domain.standing, recheck.record?.name, recheck.record?.value === connected.record.value], ["SettingUp", "www", false])
       try activate("www.mine.example", recheck.record?.value ?? "")
       try same((try domainOf(at)).domain.standing, "Active")
-      const hostnames = try env.stack.fetchTwin<{ readonly result: ReadonlyArray<{ readonly hostname: string }> }>("cloudflare", "/client/v4/zones/zone_vibecloud/custom_hostnames", { headers: { authorization: "Bearer cf_twin_token" } })
+      const hostnames = try env.stack.fetchTwin<{ readonly result: ReadonlyArray<{ readonly hostname: string }> }>("cloudflare", "/client/v4/zones/zone_slop/custom_hostnames", { headers: { authorization: "Bearer cf_twin_token" } })
       try tool("hosting_disconnectDomain", { ...at, host: "mine.example" })
       try env.stack.advanceClock(60_000)
       try env.stack.deliverAll()
@@ -1512,6 +1704,24 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const refundEvents = try Effect.try(() => env.stack.cells.webhookDeliveries()
         .filter((d) => d.vendor === "stripe" && d.body.includes("\"charge.refunded\""))
         .map((d) => (JSON.parse(d.body) as { readonly data: { readonly object: { readonly amount: number; readonly amount_refunded: number; readonly payment_intent: string } } }).data.object))
+
+      const third = { org, project: ids.make("ProjectId") }
+      try expectStatus(try env.apiTool("projects_create", session, { ...third, origin: "Prompted", name: "Thirdfront", prompt: "A third shop" }), 200, "domains third projects_create")
+      effect function refusedAndPaid(name: string, refundFails?: { readonly status: number; readonly code: string }) {
+        try env.stack.fetchTwin("registrar", "/__control/refuse", { method: "POST", body: { domainName: name } })
+        try tool("hosting_buyDomain", { ...third, name, price: 1200 })
+        if (refundFails !== undefined) try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: "refunds", ...refundFails, times: 1 } })
+        try pay(orderOf(try account(), `www.${name}`)?.checkout ?? "")
+        try env.stack.deliverAll()
+        try env.stack.cells.settle()
+        return orderOf(try account(), `www.${name}`)
+      }
+      const refundWaits = try refusedAndPaid("dashboard.com", { status: 503, code: "api_error" })
+      try env.stack.fetchTwin("stripe", "/__twin/webhook", { method: "POST", body: { type: "charge.refunded", payment_intent: refundWaits?.payment ?? "" } })
+      try pass(10 * 60_000)
+      const refundedInDashboard = orderOf(try account(), "www.dashboard.com")
+      const refundRefused = try refusedAndPaid("disputed.com", { status: 400, code: "charge_disputed" })
+      const refundAfter = try refusedAndPaid("after.com")
 
       try tool("hosting_disconnectDomain", { ...at, host: "www.shopfront.com" })
       try env.stack.advanceClock(60_000)
@@ -1571,9 +1781,16 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try pass(60_000)
       const late = (try domainOf(elsewhere)).domain
       try same([late.purchase, late.expires, late.renewalFailed], ["Registered", retried.domain.expires, true])
-      try pass(retried.domain.expires - env.stack.clockNow())
-      const lapsed = try domainOf(elsewhere)
       const finalOrders = ordersOf(try account(), "www.shopfront.com").filter((order) => order.renewal).map((order) => order.stage)
+      try expectStatus(try env.apiTool("identity_deleteAccount", session, { org, key: owner }), 200, "domains identity_deleteAccount")
+      try env.stack.deliverAll()
+      try env.stack.cells.settle()
+      const keptDomain = () => env.readMachineState<{ readonly standing: string; readonly purchase: string; readonly owner: string; readonly renews: boolean }>({ kind: "platform" }, "hosting__domains", "www.shopfront.com" as InstanceKey)
+      const afterLeaving = try keptDomain()
+      const handedOver = (try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly subject: string; readonly text: string }> }>("email", "/__twin/messages?subject=Moving")).json.messages
+      const codeGiven = (try registrarHolds()).find((held) => held.domainName === "shopfront.com")
+      try pass(retried.domain.expires - env.stack.clockNow())
+      const lapsed = try keptDomain()
 
       try same(suffix, { connected: false, whatToDo: "Enter a domain such as example.com." })
       try same([onFree.status, onFree.json], [403, { kind: "refused", why: { kind: "NotPermitted", needs: "PaidPlan" } }])
@@ -1594,6 +1811,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try same([repriced.bought, priceChanged.domain.standing, priceChanged.notBought.map((n) => [n.name, n.because]), repricedOrder], [true, "NoDomain", [["pricey.com", "PriceChanged"]], undefined])
       try same([refunded?.stage, refundedDomain.domain.standing, refundedDomain.domain.purchase, refundedDomain.notBought.map((n) => [n.name, n.because]).sort(), (try registrarHolds()).length], ["Refunded", "NoDomain", "NotBought", [["otherfront.com", "NotRegistered"], ["pricey.com", "PriceChanged"]], 1])
       try same(refundEvents.map((charge) => [charge.amount, charge.amount_refunded, charge.payment_intent]), [[1200, 1200, refunded?.payment]])
+      try same([refundWaits?.stage, refundedInDashboard?.stage, refundRefused?.stage, refundAfter?.stage], ["Refunding", "Refunded", "Unrefunded", "Refunded"])
       try same([kept.domain.standing, kept.kept.map((k) => [k.host, k.bare, k.renews]), connectKept], ["NoDomain", [["www.shopfront.com", "shopfront.com", true]], { connected: false, whatToDo: "You bought this domain here. Use it on this app from your domains instead." }])
       try same([used.used, movedOn.domain.standing, movedOn.domain.purchase, movedOn.kept, renewalOff, renewalOn], [true, "Active", "Registered", [], false, true])
       try same([tooSoon.code, tooSoon.whatToDo, stillLocked], ["", "The domain registrar will not let this domain move yet. A domain can move 60 days after it was registered or last moved; nothing changed.", true])
@@ -1605,14 +1823,17 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try same([declined.domain.purchase, declined.domain.expires, declined.domain.renewalFailed, declinedAgain.domain.renewalFailed, declinedOrders], ["Registered", ends + 365 * dayMs, true, true, ["Paid", "Ended", "Ended"]])
       try same(failedMails.json.messages.map((m) => [m.to, m.subject, m.text.includes("Renew again")]), [[["ada@example.com"], "shopfront.com did not renew", true], [["ada@example.com"], "shopfront.com did not renew", true]])
       try same([retried.domain.purchase, retried.domain.expires, retried.domain.renewalFailed], ["Registered", year + 365 * dayMs, false])
-      try same([lapsed.domain.standing, lapsed.domain.purchase, lapsed.kept], ["NoDomain", "NotBought", []])
+      try same([afterLeaving?.purchase, afterLeaving?.owner, afterLeaving?.renews], ["Registered", owner, false])
+      try same(handedOver.map((m) => [m.to, m.subject, m.text.includes(codeGiven?.authCode ?? "no code"), codeGiven?.locked]), [[["ada@example.com"], "Moving shopfront.com away from slop.tech", true, false]])
+      try same([lapsed?.standing, lapsed?.purchase, lapsed?.owner], ["NoDomain", "NotBought", ""])
       try same(finalOrders, [...declinedOrders, "Paid", "Ended"])
       try env.stack.close()
     }
   },
 )
 
-it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version naming the screen and story it added, and another person's project made from a prompt gets its own answer; a send with two element comments shows the helper each step's elements as it must name them, gives it an output budget, makes one call record, which staff can read, lands as one version touching the screen and the story, marks both comments done and no other, even when the answer names another open comment and not its own, and uses one call, while a send carrying a comment that is not open is refused; a failed call lands nothing and uses nothing, and a question back uses nothing (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit whose answer saves another title than the person wrote is asked again once, for free, and lands with its design change as one version, and a new story saved as a send lands with its design change as one version naming the id the design gave it; a change the design refuses fails as overtaken and uses nothing, and so does a change whose design someone edited by hand while the helper wrote, which keeps the hand edit; a send stopped while its calls are held and a waiting send cancelled use nothing (spec/chat/index.md, "Story: Stop or cancel a send"); a story saved by hand is behind the design until "Update design" sends it, whose answer that still marks the story behind is asked again once, for free, and which lands as one version with the story caught up and uses one call; a send stopped while the helper writes lands nothing and uses nothing, and its call is recorded as stopped with what the helper had written and the tokens it used; a visitor on a review link cannot read the conversation; a send whose answer keeps every screen by its id alone lands with those screens as they were; the eleventh send on Free is refused before any call is made; and a send made as the account closes is refused because the account is closed`, () =>
+// spec/chat/index.md, "Story: Wire and tool bindings for chat"
+it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a project made from a prompt sends the prompt as its first message and it lands as one version naming the screen and story it added, and another person's project made from a prompt gets its own answer; a send with two element comments shows the helper each step's elements as it must name them, gives it an output budget, makes one call record, which staff can read, lands as one version touching the screen and the story, marks both comments done and no other, even when the answer names another open comment and not its own, and uses one call, while a send carrying a comment that is not open is refused; a failed call lands nothing and uses nothing, a question back uses nothing, and so does an answer that leaves the design as it was (spec/chat/index.md, "Story: A send that changes nothing uses nothing"); a story edit whose answer saves another title than the person wrote is asked again once, for free, and lands with its design change as one version, and a new story saved as a send lands with its design change as one version naming the id the design gave it; a change the design refuses fails as overtaken and uses nothing, and so does a change whose design someone edited by hand while the helper wrote, which keeps the hand edit; a send stopped while its calls are held and a waiting send cancelled use nothing (spec/chat/index.md, "Story: Stop or cancel a send"); a story saved by hand is behind the design until "Update design" sends it, whose answer that still marks the story behind is asked again once, for free, and which lands as one version with the story caught up and uses one call; a send stopped while the helper writes lands nothing and uses nothing, and its call is recorded as stopped with what the helper had written and the tokens it used; a visitor on a review link cannot read the conversation; a send of a comment on a part that was since removed tells the helper the part is gone, and an answer that changes nothing makes no version, uses nothing and leaves the comment waiting; a reader that holds the earlier turns reads only the later ones; a send whose answer keeps every screen by its id alone lands with those screens as they were; the eleventh send on Free is refused before any call is made; and a send made as the account closes is refused because the account is closed`, () =>
   effect {
     provide fullTwinLayer() {
       const twins = try Twins
@@ -1678,6 +1899,7 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
 
         const failed = try chatted(env, as, at, { text: "Add a schedule screen" }, [{ kind: "error", status: 500, message: "upstream down" }])
         const asked = try chatted(env, as, at, { text: "Add a schedule" }, [{ kind: "text", text: "Which days should the schedule show?" }])
+        const unchanged = try chatted(env, as, at, { text: "Keep it as it is" }, [changeReply("Kept the design as it is.", keptChange(try read<Download>("design_download", at), (html) => html))])
         const afterNothing = [(try read<DocumentView>("design_readDocument", at)).versions, try calls, try recordsOf(failed)]
 
         const edited = try read<Download>("design_download", at)
@@ -1771,6 +1993,16 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         const sharing = (try env.apiTool("review_readSharing", as, at)).json.value as { readonly design: { readonly link: string } }
         const visitorReads = try env.apiTool("chat_readConversation", `review:${sharing.design.link}`, at)
 
+        const withNote = try read<Download>("design_download", at)
+        const noteId = Number(/data-el="(\d+)"[^>]*>Class cancelled/.exec(withNote.screens[0]?.html ?? "")?.[1] ?? 0)
+        const onGone = (try read<DocumentView>("design_comment", { ...at, element: noteId, text: "Make it red" })).comments.find((c) => c.element === noteId)?.id ?? 0
+        try read<DocumentView>("design_deleteElement", { ...at, element: noteId })
+        const beforeGone = [(try read<DocumentView>("design_readDocument", at)).versions, try calls]
+        const gone = try chatted(env, as, at, { comments: [onGone] }, [changeReply("Made the note red.", keptChange(try read<Download>("design_download", at), (html) => html))])
+        const goneBody = try Effect.try(() => JSON.parse(beforeAsk.asked?.at(-1) ?? "{}") as { readonly messages?: ReadonlyArray<{ readonly content?: string }> })
+        const afterGone = [(try read<DocumentView>("design_readDocument", at)).versions, try calls, (try read<DocumentView>("design_readDocument", at)).comments.find((c) => c.id === onGone)?.state]
+        const sinceLast = try read<Conversation>("chat_readConversation", { ...at, since: gone.id - 1 })
+
         const polished: Array<string> = []
         for (let n = 1; n <= 4; n++) {
           const now = try read<Download>("design_download", at)
@@ -1790,7 +2022,6 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         const last = try read<Conversation>("chat_readConversation", at)
         const lastCalls = try calls
 
-        try expectStatus(try env.apiTool("identity_signIn", as, { org, key: owner, door: "Google" }), 200, "chat identity_signIn")
         env.flags.settling = false
         try read<Conversation>("chat_send", { ...at, size: "Medium", text: "One last change" })
         try expectStatus(try env.apiTool("identity_deleteAccount", as, { org, key: owner }), 200, "chat identity_deleteAccount")
@@ -1809,10 +2040,12 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         try same(keptByName, [beforeRename.screens.map((screen) => screen.html), "Book a yoga class now"])
         try same([afterComments.versions, afterComments.comments.map((c) => [c.state, c.turn]), commentCalls, afterCommentSend], [3, [["Done", 2], ["Done", 2], ["Open", 0]], ["Answered"], 8])
         try same([staffRead.status, staffRead.json.call, staffRead.json.state?.phase, staffRead.json.state?.origin], [200, byComments.calls[0], "Answered", "Turn"])
-        try same([shownTurn(failed), shownTurn(asked), asked.reply], [
+        try same([shownTurn(failed), shownTurn(asked), asked.reply, shownTurn(unchanged), unchanged.reply], [
           { phase: "Failed", why: "Busy", revision: -1, screens: [], stories: [] },
           { phase: "AskedBack", why: "NoReason", revision: -1, screens: [], stories: [] },
           "Which days should the schedule show?",
+          { phase: "AskedBack", why: "NoReason", revision: -1, screens: [], stories: [] },
+          "That leaves the design as it is, so nothing changed and no call was used.",
         ])
         try same(afterNothing, [3, 8, ["Failed"]])
         try same([shownTurn(storyEdit), storyEdit.repairs, editCalls, afterEdit.doc.stories[0]?.title, editedVersions, afterEditCalls], [{ phase: "Applied", why: "NoReason", revision: 3, screens: [home], stories: [story?.id ?? 0] }, 1, ["Answered", "Answered"], "Book a yoga class", 4, 7])
@@ -1831,8 +2064,10 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"): a
         try same(updated.repairs, 1)
         try same([shownTurn(stoppedWriting).phase, stoppedWriting.calls.length, stoppedCall?.phase, stoppedCall?.response.includes("Rounded the buttons."), (stoppedCall?.output ?? 0) > 0, afterStoppedWriting], ["Stopped", 1, "Stopped", true, true, [8, 5]])
         try same(visitorReads.status, 403)
-        try same([polished, spentVersions], [Array.from({ length: 5 }, () => "Applied"), 13])
-        try same([eleventh.id, eleventh.phase, eleventh.why, eleventh.calls, lastCalls, last.busy, last.queue.length], [18, "Failed", "OutOfCalls", [], 0, false, 0])
+        try same([noteId > 0, shownTurn(gone), goneBody.messages?.at(-1)?.content?.includes("a part that was removed from the design: Make it red"), afterGone], [true, { phase: "AskedBack", why: "NoReason", revision: -1, screens: [], stories: [] }, true, [...beforeGone, "Open"]])
+        try same(sinceLast.done.map((t) => t.id), [gone.id])
+        try same([polished, spentVersions], [Array.from({ length: 5 }, () => "Applied"), 14])
+        try same([eleventh.id, eleventh.phase, eleventh.why, eleventh.calls, lastCalls, last.busy, last.queue.length], [20, "Failed", "OutOfCalls", [], 0, false, 0])
         try same([closed?.text, closed?.phase, closed?.why, closed?.calls, closing?.busy], ["One last change", "Failed", "Closed", [], false])
         try env.stack.close()
       }
