@@ -1,146 +1,170 @@
-import { Effect } from "effect";
-import { sha256Hex, verifyTrustedManifest, type TrustedManifestPayload } from "./crypto.ts";
+import { Effect, Option, Schema } from "effect";
+import { Schemas } from "../gen/cache.effect.vibe";
+import { base64UrlDecode, sha256Hex, verifyManifestSignature } from "./crypto.ts";
 
 export interface BoxCacheConfig {
   readonly baseUrl: string;
   readonly token?: string;
   readonly namespace: string;
+  readonly projectId: string;
+  readonly trustedRun: boolean;
   readonly kind: string;
   readonly hash: string;
   readonly expectedSha256?: string;
   readonly requireTrusted?: boolean;
   readonly trustedPublicKey?: string;
-  readonly payload?: Uint8Array;
-  readonly onRestored?: (bytes: Uint8Array, sha256: string) => void;
 }
 
-export interface BoxCacheResult {
-  readonly hit: boolean;
+interface CacheReceipt {
+  readonly hit: true;
   readonly key: string;
-  readonly sha256?: string;
-  readonly sizeBytes?: number;
-  readonly trusted?: boolean;
+  readonly sha256: string;
+  readonly sizeBytes: number;
 }
 
-function readEnv(name: string): string | undefined {
-  const proc = (globalThis as { readonly process?: { readonly env?: Readonly<Record<string, string | undefined>> } }).process;
-  const value = proc?.env?.[name];
-  return value !== undefined && value !== "" ? value : undefined;
+type RestoreResult =
+  | { readonly hit: false; readonly key: string }
+  | (CacheReceipt & { readonly bytes: Uint8Array; readonly trusted: boolean });
+
+export type BoxCacheResult = CacheReceipt | RestoreResult;
+
+export class InvalidCachePayload extends Error {}
+
+type Environment = Readonly<Record<string, string | undefined>>;
+
+export interface BoxCacheSettings {
+  readonly cacheUrl?: string;
+  readonly cacheToken?: string;
+  readonly cacheTrustedPublicKey?: string;
+  readonly cacheDefault?: Pick<BoxCacheConfig, "namespace" | "projectId" | "kind" | "hash" | "expectedSha256" | "requireTrusted">;
 }
 
-function buildAuthHeaders(token?: string): Record<string, string> {
-  return token !== undefined && token !== "" ? { authorization: `Bearer ${token}` } : {};
+export function boxCacheSettings(env: Environment): BoxCacheSettings {
+  return {
+    cacheUrl: env.VC_CACHE_URL,
+    cacheToken: env.VC_CACHE_AUTH || env.VC_CACHE_TOKEN,
+    cacheTrustedPublicKey: env.VC_CACHE_TRUSTED_PUBLIC_KEY,
+    cacheDefault: env.VC_CACHE_NAMESPACE && env.VC_PROJECT_ID && env.VC_CACHE_HASH ? {
+      namespace: env.VC_CACHE_NAMESPACE,
+      projectId: env.VC_PROJECT_ID,
+      hash: env.VC_CACHE_HASH,
+      kind: env.VC_CACHE_KIND || "BuildOutput",
+      expectedSha256: env.VC_CACHE_SHA256 || undefined,
+      requireTrusted: env.VC_CACHE_TRUSTED === "1",
+    } : undefined,
+  };
 }
 
-export function restoreFromGateway(config: BoxCacheConfig): Effect.Effect<BoxCacheResult, Error> {
+const isCacheKind = Schema.is(Schemas.Kind);
+
+function entryOf(config: BoxCacheConfig) {
+  if (config.projectId.includes("/") || !isCacheKind(config.kind)) throw new InvalidCachePayload("Invalid cache scope");
+  const band = config.kind === "ProofResults" ? (config.trustedRun || config.requireTrusted ? "trusted/" : "branch/") : "";
+  const artifact = `${band}${config.kind}/${config.hash}`;
+  const gatewayKey = config.namespace === "public" ? artifact : `${config.projectId}/${artifact}`;
+  const key = `${config.namespace}/${gatewayKey}`;
+  const namespace = config.namespace === "public" ? "shared" : `org:${config.namespace}`;
+  const base = config.baseUrl.replace(/\/+$/, "");
+  const url = `${base}/v1/entries/${encodeURIComponent(gatewayKey)}`;
+  const headers = {
+    "x-cache-namespace": namespace,
+    "x-cache-kind": config.kind,
+    ...(config.token ? { authorization: `Bearer ${config.token}` } : {}),
+    "x-cache-project-id": config.projectId,
+    "x-cache-run-trusted": String(config.trustedRun),
+  };
+  return { key, gatewayKey, namespace, url, headers };
+}
+
+const gatewayManifest = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+  v: Schema.Literal(1),
+  namespace: Schema.NonEmptyString,
+  key: Schema.NonEmptyString,
+  kind: Schema.NonEmptyString,
+  orgId: Schema.NonEmptyString,
+  projectId: Schema.NonEmptyString,
+  createdAtMs: Schema.Int,
+  sha256: Schema.NonEmptyString,
+  sizeBytes: Schema.Int,
+})));
+
+async function verifiedRestore(
+  config: BoxCacheConfig,
+  entry: ReturnType<typeof entryOf>,
+  headers: Headers,
+  sha256: string,
+  sizeBytes: number,
+): Promise<boolean> {
+  if (entry.namespace === "shared" || headers.get("x-cache-writer") !== "TrustedRun") return false;
+  const envelope = headers.get("x-cache-manifest");
+  const payload = envelope ? base64UrlDecode(envelope) : undefined;
+  if (!payload || !await verifyManifestSignature(payload, headers.get("x-cache-manifest-signature"), config.trustedPublicKey)) return false;
+  const manifest = Option.getOrUndefined(gatewayManifest(new TextDecoder().decode(payload)));
+  return manifest !== undefined && manifest.createdAtMs >= 0 &&
+    manifest.namespace === entry.namespace && manifest.key === entry.gatewayKey && manifest.kind === config.kind &&
+    manifest.orgId === config.namespace && manifest.projectId === config.projectId &&
+    manifest.sha256 === sha256 && manifest.sizeBytes === sizeBytes;
+}
+
+function readEntry(config: BoxCacheConfig): Effect.Effect<RestoreResult, Error> {
   return Effect.tryPromise({
-    try: async () => {
-      const base = config.baseUrl.replace(/\/+$/, "");
-      const key = `${config.namespace}/${config.kind}/${config.hash}`;
-      const url = `${base}/v1/cache/${encodeURIComponent(config.namespace)}/${encodeURIComponent(config.kind)}/${encodeURIComponent(config.hash)}`;
-      const response = await globalThis.fetch(url, {
-        method: "GET",
-        headers: buildAuthHeaders(config.token),
-      });
-      if (response.status === 404) {
-        return { hit: false, key };
-      }
-      if (!response.ok) {
+    try: async (signal): Promise<RestoreResult> => {
+      const entry = entryOf(config);
+      const { key, url, headers } = entry;
+      const response = await globalThis.fetch(url, { headers, redirect: "error", signal });
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        if (response.status === 404 && response.headers.get("x-cache-status") === "miss") return { hit: false, key };
         throw new Error(`cache restore failed with status ${response.status}`);
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
-      const actualSha256 = await sha256Hex(bytes);
-      const headerSha = response.headers.get("x-cache-sha256") ?? response.headers.get("x-amz-meta-sha256");
-      const expected = (config.expectedSha256 ?? headerSha)?.toLowerCase();
-      if (expected !== undefined && expected !== "" && actualSha256 !== expected) {
+      const sha256 = await sha256Hex(bytes);
+      if (!bytes.byteLength || response.headers.get("x-content-sha256") !== sha256 ||
+          (config.expectedSha256 !== undefined && config.expectedSha256.toLowerCase() !== sha256)) {
         throw new Error(`cache digest mismatch for ${key}`);
       }
-      const writer = response.headers.get("x-cache-writer") ?? response.headers.get("x-amz-meta-writer") ?? "Run";
-      const sig = response.headers.get("x-cache-manifest-signature") ?? response.headers.get("x-amz-meta-manifest-sig");
-      const signedAt = Number(response.headers.get("x-cache-signed-at") ?? "0");
-      const manifest: TrustedManifestPayload = {
-        namespace: config.namespace,
-        kind: config.kind,
-        hash: config.hash,
-        sha256: actualSha256,
-        sizeBytes: bytes.byteLength,
-        writer,
-        signedAt: Number.isFinite(signedAt) ? signedAt : 0,
-      };
-      const trusted = await verifyTrustedManifest(manifest, sig, config.trustedPublicKey);
-      if (config.requireTrusted === true && !trusted) {
+      if (response.headers.get("x-cache-kind") !== config.kind) throw new Error(`cache kind mismatch for ${key}`);
+      const trusted = await verifiedRestore(config, entry, response.headers, sha256, bytes.byteLength);
+      if (!trusted && (config.requireTrusted || (config.trustedRun && config.kind === "ProofResults"))) {
         throw new Error(`cache entry ${key} carries no valid trusted manifest signature`);
       }
-      config.onRestored?.(bytes, actualSha256);
-      return { hit: true, key, sha256: actualSha256, sizeBytes: bytes.byteLength, trusted };
+      return { hit: true, key, sha256, sizeBytes: bytes.byteLength, trusted, bytes };
     },
     catch: (error) => (error instanceof Error ? error : new Error(String(error))),
   });
 }
 
-export function saveToGateway(config: BoxCacheConfig): Effect.Effect<BoxCacheResult, Error> {
+function restore(config: BoxCacheConfig): Effect.Effect<RestoreResult, Error> {
+  const read = readEntry(config);
+  if (config.kind !== "ProofResults" || config.trustedRun || config.requireTrusted || !config.trustedPublicKey) return read;
+  return Effect.flatMap(read, (entry) => entry.hit ? Effect.succeed(entry) : readEntry({ ...config, requireTrusted: true }));
+}
+
+function save(config: BoxCacheConfig, payload: Uint8Array): Effect.Effect<CacheReceipt, Error> {
   return Effect.tryPromise({
-    try: async () => {
-      const bytes = config.payload ?? new Uint8Array();
+    try: async (signal): Promise<CacheReceipt> => {
+      if (!payload.byteLength) throw new InvalidCachePayload("Empty cache entry");
+      if (config.requireTrusted && !config.trustedRun) throw new InvalidCachePayload("Only trusted runs may save trusted entries");
+      const bytes = Uint8Array.from(payload);
       const sha256 = await sha256Hex(bytes);
-      const base = config.baseUrl.replace(/\/+$/, "");
-      const key = `${config.namespace}/${config.kind}/${config.hash}`;
-      const url = `${base}/v1/cache/${encodeURIComponent(config.namespace)}/${encodeURIComponent(config.kind)}/${encodeURIComponent(config.hash)}`;
+      if (config.expectedSha256 !== undefined && config.expectedSha256.toLowerCase() !== sha256) {
+        throw new InvalidCachePayload("Cache digest mismatch");
+      }
+      const { key, url, headers } = entryOf(config);
       const response = await globalThis.fetch(url, {
         method: "PUT",
-        headers: {
-          ...buildAuthHeaders(config.token),
-          "content-type": "application/octet-stream",
-          "x-cache-sha256": sha256,
-        },
+        signal,
+        headers: { ...headers, "content-type": "application/octet-stream", "x-content-sha256": sha256 },
         body: bytes,
+        redirect: "error",
       });
-      if (!response.ok) {
-        throw new Error(`cache save failed with status ${response.status}`);
-      }
+      await response.body?.cancel();
+      if (!response.ok) throw new Error(`cache save failed with status ${response.status}`);
+      if (response.headers.get("x-content-sha256") !== sha256) throw new Error(`cache digest mismatch for ${key}`);
       return { hit: true, key, sha256, sizeBytes: bytes.byteLength };
     },
     catch: (error) => (error instanceof Error ? error : new Error(String(error))),
   });
 }
 
-function configFromEnv(): BoxCacheConfig | undefined {
-  const baseUrl = readEnv("VC_CACHE_URL") ?? readEnv("VC_R2_ENDPOINT");
-  const namespace = readEnv("VC_CACHE_NAMESPACE");
-  const kind = readEnv("VC_CACHE_KIND") ?? "BuildOutput";
-  const hash = readEnv("VC_CACHE_HASH");
-  if (baseUrl === undefined || namespace === undefined || hash === undefined) return undefined;
-  return {
-    baseUrl,
-    token: readEnv("VC_CACHE_TOKEN"),
-    namespace,
-    kind,
-    hash,
-    expectedSha256: readEnv("VC_CACHE_SHA256"),
-    requireTrusted: readEnv("VC_CACHE_TRUSTED") === "1",
-    trustedPublicKey: readEnv("VC_CACHE_TRUSTED_PUBLIC_KEY"),
-  };
-}
-
-export function createBoxCache(config: BoxCacheConfig): {
-  readonly restore: Effect.Effect<BoxCacheResult, Error>;
-  readonly save: Effect.Effect<BoxCacheResult, Error>;
-} {
-  return {
-    restore: restoreFromGateway(config),
-    save: saveToGateway(config),
-  };
-}
-
-export const box: { readonly restore: Effect.Effect<void>; readonly save: Effect.Effect<void> } = {
-  restore: Effect.suspend(() => {
-    const cfg = configFromEnv();
-    if (cfg === undefined) return Effect.void;
-    return restoreFromGateway(cfg).pipe(Effect.asVoid, Effect.catch(() => Effect.void));
-  }),
-  save: Effect.suspend(() => {
-    const cfg = configFromEnv();
-    if (cfg === undefined) return Effect.void;
-    return saveToGateway(cfg).pipe(Effect.asVoid, Effect.catch(() => Effect.void));
-  }),
-};
+export const box = { restore, save };

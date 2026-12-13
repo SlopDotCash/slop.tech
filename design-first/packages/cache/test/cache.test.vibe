@@ -4,7 +4,7 @@ import { ids, sendS3 } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp } from "@vc/harness"
 import { r2TwinKeys, r2TwinSecrets } from "@vc/twins"
-import { box, cache, CacheR2, canonicalManifestPayload, createBoxCache, makeCacheR2Layer } from "../src/index.ts"
+import { box, cache, CacheR2, canonicalManifestPayload, makeCacheR2Layer } from "../src/index.ts"
 import type { Entry } from "../gen/cache.effect.vibe"
 import { driver as cacheDriver } from "./drivers/cache.ts"
 import { memberActing, platformActing, runActing, staffActing } from "./helpers.auth.ts"
@@ -304,26 +304,19 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL counted across 
   } |> Effect.provide(%, fullTwinLayer(["r2", "clock"])),
 )
 
-it.effect(`Never install twice: box.restore and box.save run cleanly without throwing not implemented and verify driver conformance (${neverInstallTwice})`, () =>
+it.effect(`Never install twice: an unavailable gateway cannot acknowledge a save or supply an artifact, and only stored entries can be reused (${neverInstallTwice})`, () =>
   effect {
-    try box.restore
-    try box.save
-
-    let restoredBytes: Uint8Array | undefined
-    const client = try Effect.try(() => createBoxCache({
+    const entry = {
       baseUrl: "http://127.0.0.1:1",
       namespace: "org_demo",
+      projectId: "project_demo",
+      trustedRun: false,
       kind: "BuildOutput",
       hash: "missing",
-      onRestored: (bytes) => {
-        restoredBytes = bytes
-      },
-    }))
-    const err = client.restore |> Effect.map(%, () => "ok") catch () => "failed"
-    try Effect.try(() => {
-      assert.strictEqual(err, "failed")
-      assert.isUndefined(restoredBytes)
-    })
+    }
+    const saved = try Effect.result(box.save(entry, new Uint8Array([1])))
+    const restored = try Effect.result(box.restore(entry))
+    try Effect.try(() => assert.deepStrictEqual([saved._tag, restored._tag], ["Failure", "Failure"]))
 
     try Effect.tryPromise(() => Promise.resolve(cacheDriver.reset()))
     const s1 = try Effect.tryPromise(() => Promise.resolve(cacheDriver.dispatch("k1", { type: "store", kind: "BuildOutput", recorded: 1, digest: 1, gb: 2 }, "Run")))

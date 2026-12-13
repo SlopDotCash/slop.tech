@@ -1,5 +1,4 @@
 import { box as cache } from "@vc/cache"
-import { box as checks } from "@vc/checks"
 import { box as containers } from "@vc/containers"
 
-export const programs = { containers, checks, cache }
+export const programs = { containers, cache }

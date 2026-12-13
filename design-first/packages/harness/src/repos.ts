@@ -8,7 +8,7 @@ import { makeRepo as madeRepo, openRepo, readRepoFile, type RepoAt, type RepoSto
 
 const run = promisify(execFile);
 
-async function pushedBranch(store: RepoStore, repo: RepoAt, branch: string, files: Readonly<Record<string, string>>, onMain: boolean): Promise<void> {
+async function pushedBranch(store: RepoStore, repo: RepoAt, branch: string, files: Readonly<Record<string, string>>, onMain: boolean, alsoPush?: string): Promise<void> {
   const opened = await openRepo(store, repo, "write");
   const dir = mkdtempSync(join(tmpdir(), "swarm-branch-"));
   const git = (...args: ReadonlyArray<string>) =>
@@ -22,7 +22,7 @@ async function pushedBranch(store: RepoStore, repo: RepoAt, branch: string, file
     for (const [path, content] of Object.entries(files)) writeFileSync(join(dir, path), content);
     await git("add", "-A");
     await git("commit", "-q", "-m", `work on ${branch}`);
-    await git("push", "-q", "--force", opened.remote, `HEAD:refs/heads/${branch}`);
+    await git("push", "-q", "--force", opened.remote, `HEAD:refs/heads/${branch}`, ...(alsoPush ? [`HEAD:refs/heads/${alsoPush}`] : []));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -34,8 +34,8 @@ export function makeRepo(store: RepoStore, repo: RepoAt): Effect.Effect<void, un
 }
 
 /** @throws {never} */
-export function pushBranch(store: RepoStore, repo: RepoAt, branch: string, files: Readonly<Record<string, string>>, onMain: boolean): Effect.Effect<void, unknown> {
-  return Effect.tryPromise(() => pushedBranch(store, repo, branch, files, onMain));
+export function pushBranch(store: RepoStore, repo: RepoAt, branch: string, files: Readonly<Record<string, string>>, onMain: boolean, alsoPush?: string): Effect.Effect<void, unknown> {
+  return Effect.tryPromise(() => pushedBranch(store, repo, branch, files, onMain, alsoPush));
 }
 
 /** @throws {never} */

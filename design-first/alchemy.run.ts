@@ -13,7 +13,7 @@ import {
   resolveStage,
   verifyDeploymentEndpoints,
 } from "vibestack/alchemy";
-import { cacheGateway } from "./apps/cache-gateway/deploy/cache-gateway.ts";
+import { cacheGateway, cacheGatewayConfig } from "./apps/cache-gateway/deploy/cache-gateway.ts";
 import { control } from "./apps/control/deploy/control.ts";
 import { dispatch } from "./apps/dispatch/deploy/dispatch.ts";
 
@@ -24,7 +24,9 @@ const WorkerConfig = Schema.fromJsonString(Schema.Record(Schema.String, Schema.S
 function runtimeConfig(required: boolean) {
   const raw = process.env.SLOP_CONTROL_CONFIG?.trim();
   if (!required && !raw) return { env: {}, dispatch: {} };
-  const config = { ...Schema.decodeUnknownSync(WorkerConfig)(raw ?? "{}") };
+  const settings = Schema.decodeUnknownOption(WorkerConfig)(raw ?? "{}");
+  if (settings._tag === "None") throw new Error("SLOP_CONTROL_CONFIG must be a JSON object of strings.");
+  const config = { ...settings.value };
   const buyerKey = process.env.SURPLUS_API_KEY?.trim();
   if (buyerKey) {
     if (!/^inf_(?!admin_)\S+$/.test(buyerKey)) throw new Error("SURPLUS_API_KEY must be a Surplus Intelligence buyer key.");
@@ -135,6 +137,8 @@ export default Alchemy.Stack(
         : resource.pipe(Alchemy.AdoptPolicy.adopt(true), Alchemy.RemovalPolicy.retain());
 
     const config = runtimeConfig(!ctx.dev);
+    const cacheSettings = process.env.SLOP_CACHE_CONFIG?.trim();
+    const cacheEnv = ctx.dev && !cacheSettings ? {} : yield* Effect.promise(() => cacheGatewayConfig(cacheSettings ?? "", config.env));
     const dispatchRoutes = yield* retainStateful(Cloudflare.KV.Namespace("DispatchRoutes", {}));
     const dispatchRoutesDb = yield* retainStateful(Cloudflare.D1.Database("DispatchRoutesDb", {}));
     const dispatchNamespace = ctx.dev
@@ -186,6 +190,7 @@ export default Alchemy.Stack(
     const cacheDb = yield* retainStateful(Cloudflare.D1.Database("CacheDb", {}));
     const cacheKv = yield* retainStateful(Cloudflare.KV.Namespace("CacheKv", {}));
     const cacheGatewayWorker = yield* cacheGateway({
+      env: cacheEnv,
       bucket: cacheBucket,
       db: cacheDb,
       kv: cacheKv,

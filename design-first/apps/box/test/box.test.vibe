@@ -344,7 +344,7 @@ it.live(`Clean up after me: a machine's outbound egress reaches only package sou
     }))
   })
 
-it.live(`Check every change & Never install twice: real checks.run and cache save/restore round-trip with SHA-256 verification (${checkChange}; ${neverInstall}; ${keepCacheMine})`, () =>
+it.live(`Check every change & Never install twice: refuse version-only checks and verify cache save and restore with SHA-256 (${checkChange}; ${neverInstall}; ${keepCacheMine})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-prog-ws-")
     const org = ids.make("OrgId")
@@ -352,18 +352,19 @@ it.live(`Check every change & Never install twice: real checks.run and cache sav
     const container = ids.make("ContainerId")
     const lease = ids.make("LeaseId")
     const signingSecret = "test-signing-material-programs"
+    const expectedSha256 = "80314e77f6004e2b8cefc46b7dd2ca1885e779ff1178d30f044cd23ca9d01584"
     const nowMs = 1_750_000_000_000
 
     try ensuring(effect {
-      const cacheGw = try startCacheGatewayEffect()
+      const cacheGw = try startCacheGatewayEffect(org, project)
       try ensuring(effect {
         const daemon = try startDaemonEffect({
-          org,
-          project,
-          container,
-          runTokenSecret: signingSecret,
-          workspaceDir,
-          cacheUrl: cacheGw.url,
+          ...configFromEnv({
+            VC_ORG_ID: org, VC_PROJECT_ID: project, VC_CONTAINER_ID: container,
+            VC_RUN_SIGNING_MATERIAL: signingSecret, VC_WORKSPACE_DIR: workspaceDir,
+            VC_CACHE_URL: cacheGw.url, VC_CACHE_AUTH: cacheGw.token, VC_CACHE_TRUSTED_PUBLIC_KEY: cacheGw.publicKey,
+            VC_CACHE_NAMESPACE: org, VC_CACHE_HASH: "configured", VC_CACHE_TRUSTED: "1", VC_CACHE_SHA256: expectedSha256,
+          }),
           clock: () => nowMs,
         })
         try ensuring(effect {
@@ -377,9 +378,10 @@ it.live(`Check every change & Never install twice: real checks.run and cache sav
             token,
             body: { version: 3 },
           })
-          assert.strictEqual(checkRes.status, 200)
-          assert.strictEqual(checkRes.body.status, "passed")
-          assert.strictEqual(checkRes.body.version, 3)
+          assert.deepStrictEqual(
+            [checkRes.status, checkRes.body.ok, checkRes.body.status, checkRes.body.version],
+            [404, false, undefined, undefined],
+          )
 
           const missRes = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST",
@@ -389,8 +391,40 @@ it.live(`Check every change & Never install twice: real checks.run and cache sav
           assert.strictEqual(missRes.status, 200)
           assert.strictEqual(missRes.body.hit, false)
 
+          try Effect.scoped(effect {
+            const misrouted = try runBoxDaemon({
+              org, project, container, workspaceDir, runTokenSecret: signingSecret, clock: () => nowMs,
+              cacheUrl: `${cacheGw.url}/wrong-prefix`, cacheToken: cacheGw.token,
+            })
+            const routeError = try httpJson(`${misrouted.url}/cache/restore`, {
+              method: "POST", token, body: { hash: "abc123" },
+            })
+            assert.deepStrictEqual([routeError.status, routeError.body.hit, routeError.body.payloadBase64], [502, undefined, undefined])
+            const noKey = try httpJson(`${misrouted.url}/cache/restore`, { method: "POST", token, body: {} })
+            assert.deepStrictEqual([noKey.status, noKey.body.error, noKey.body.hit], [400, "cache_key_required", undefined])
+          })
+
+          try Effect.scoped(effect {
+            const offline = try runBoxDaemon({ org, project, container, workspaceDir, runTokenSecret: signingSecret, clock: () => nowMs })
+            const noEntry = try httpJson(`${offline.url}/cache/restore`, { method: "POST", token, body: { hash: "abc123" } })
+            const refused = try httpJson(`${offline.url}/cache/save`, {
+              method: "POST", token, body: { hash: "abc123", payloadBase64: utf8ToBase64("x") },
+            })
+            assert.deepStrictEqual([noEntry.status, noEntry.body.error, noEntry.body.hit, refused.status, refused.body.error], [503, "cache_unavailable", undefined, 503, "cache_unavailable"])
+          })
+
           const payloadText = "compiled-artifact-v1"
           const payloadBase64 = utf8ToBase64(payloadText)
+          const rejected = []
+          for (const invalid of [{}, { payloadBase64: "" }, { payloadBase64: payloadBase64 + "!" },
+            { payloadBase64, expectedSha256: "0".repeat(64) }, { payloadBase64, expectedSha256: false }]) {
+            const result = try httpJson(`${daemon.url}/cache/save`, {
+              method: "POST", token, body: { hash: "abc123", ...invalid },
+            })
+            rejected.push(result.status)
+          }
+          const afterRefusals = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: { hash: "abc123" } })
+          assert.deepStrictEqual([rejected, afterRefusals.body.hit], [[400, 400, 400, 422, 400], false])
           const saveRes = try httpJson(`${daemon.url}/cache/save`, {
             method: "POST",
             token,
@@ -398,14 +432,20 @@ it.live(`Check every change & Never install twice: real checks.run and cache sav
           })
           assert.strictEqual(saveRes.status, 200)
           assert.strictEqual(saveRes.body.hit, true)
-          assert.strictEqual(typeof saveRes.body.sha256, "string")
+          assert.strictEqual(saveRes.body.sha256, expectedSha256)
+          const wrongDigest = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST", token, body: { hash: "abc123", expectedSha256: "0".repeat(64) },
+          })
+          assert.deepStrictEqual([wrongDigest.status, wrongDigest.body.payloadBase64], [502, undefined])
 
+          cacheGw.corruptNextGet("unsigned")
           const unsignedRes = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST",
             token,
             body: { kind: "BuildOutput", hash: "abc123", requireTrusted: true },
           })
           assert.deepStrictEqual([unsignedRes.status, String(unsignedRes.body.error ?? "").includes("no valid trusted manifest signature")], [502, true])
+          cacheGw.corruptNextGet("unsigned")
           const hitRes = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST",
             token,
@@ -416,7 +456,109 @@ it.live(`Check every change & Never install twice: real checks.run and cache sav
           assert.strictEqual(hitRes.body.trusted, false)
           assert.strictEqual(hitRes.body.payloadBase64, payloadBase64)
 
-          cacheGw.setCorruptNextGet(true)
+          const signedHit = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST", token, body: { kind: "BuildOutput", hash: "abc123", requireTrusted: true },
+          })
+          assert.deepStrictEqual([signedHit.status, signedHit.body.hit, signedHit.body.trusted, signedHit.body.payloadBase64],
+            [200, true, true, payloadBase64])
+
+          const peer = ids.make("ProjectId")
+          const peerCredential = try Effect.tryPromise(() => cacheGw.projectToken(peer))
+          const peerToken = try mintTokenEffect({ org, project: peer, container, lease, trusted: true, exp: nowMs + 60_000 }, signingSecret)
+          try Effect.scoped(effect {
+            const sibling = try runBoxDaemon({
+              ...configFromEnv({
+                VC_ORG_ID: org, VC_PROJECT_ID: peer, VC_CONTAINER_ID: container,
+                VC_BOX_SIGNING_MATERIAL: signingSecret, VC_WORKSPACE_DIR: workspaceDir,
+                VC_CACHE_URL: cacheGw.url, VC_CACHE_TOKEN: peerCredential, VC_CACHE_TRUSTED_PUBLIC_KEY: cacheGw.publicKey,
+              }),
+              clock: () => nowMs,
+            })
+            const lookup = { method: "POST", token: peerToken, body: { hash: "abc123", requireTrusted: true } }
+            const cold = try httpJson(`${sibling.url}/cache/restore`, lookup)
+            const peerBytes = utf8ToBase64("sibling build")
+            const put = try httpJson(`${sibling.url}/cache/save`, { ...lookup, body: { ...lookup.body, payloadBase64: peerBytes } })
+            const warm = try httpJson(`${sibling.url}/cache/restore`, lookup)
+            const original = try httpJson(`${daemon.url}/cache/restore`, { ...lookup, token })
+            assert.deepStrictEqual([cold.status, cold.body.hit, put.status, warm.body.payloadBase64, original.body.payloadBase64],
+              [200, false, 200, peerBytes, payloadBase64])
+          })
+
+          const other = { kind: "BuildOutput", hash: "def456" }
+          const secondSave = try httpJson(`${daemon.url}/cache/save`, { method: "POST", token, body: { ...other, payloadBase64 } })
+          assert.strictEqual(secondSave.status, 200)
+          for (const fault of ["replay", "signature"] as const) {
+            cacheGw.corruptNextGet(fault)
+            const invalid = try httpJson(`${daemon.url}/cache/restore`, {
+              method: "POST", token, body: { ...other, requireTrusted: true },
+            })
+            assert.deepStrictEqual([invalid.status, invalid.body.payloadBase64], [502, undefined])
+            assert.include(String(invalid.body.error), "no valid trusted manifest signature")
+          }
+          const branch = try mintTokenEffect({ org, project, container, lease, trusted: false, exp: nowMs + 60_000 }, signingSecret)
+          const proof = { kind: "ProofResults", hash: "model/merged" }
+          const mismatched = try httpJson(`${daemon.url}/cache/save`, {
+            method: "POST", token: branch, body: { ...proof, payloadBase64 },
+          })
+          assert.strictEqual(mismatched.status, 502)
+          assert.include(String(mismatched.body.error), "403")
+          const branchCredential = try Effect.tryPromise(() => cacheGw.projectToken(project, false))
+          try Effect.scoped(effect {
+            const feature = try runBoxDaemon({
+              ...configFromEnv({
+                VC_ORG_ID: org, VC_PROJECT_ID: project, VC_CONTAINER_ID: container,
+                VC_BOX_SIGNING_MATERIAL: signingSecret, VC_WORKSPACE_DIR: workspaceDir,
+                VC_CACHE_URL: cacheGw.url, VC_CACHE_TOKEN: branchCredential, VC_CACHE_TRUSTED_PUBLIC_KEY: cacheGw.publicKey,
+              }),
+              clock: () => nowMs,
+            })
+            const branchProof = utf8ToBase64("feature proof")
+            const save = (body: unknown) => httpJson(`${feature.url}/cache/save`, { method: "POST", token: branch, body })
+            const restore = (body: unknown) => httpJson(`${feature.url}/cache/restore`, { method: "POST", token: branch, body })
+            const mainFirst = { ...proof, hash: "model/main-first" }
+            const firstWrite = try httpJson(`${daemon.url}/cache/save`, { method: "POST", token, body: { ...mainFirst, payloadBase64 } })
+            const firstRead = try restore(mainFirst)
+            assert.deepStrictEqual([firstWrite.status, firstRead.body.trusted, firstRead.body.payloadBase64], [200, true, payloadBase64])
+            cacheGw.corruptNextGet("unsigned")
+            const unverified = try restore(mainFirst)
+            assert.deepStrictEqual([unverified.status, unverified.body.payloadBase64], [502, undefined])
+            const branchPut = try save({ ...proof, payloadBase64: branchProof })
+            assert.strictEqual(branchPut.status, 200)
+            const required = { ...proof, requireTrusted: true }
+            const forgedTrust = try save({ ...required, payloadBase64: branchProof })
+            assert.strictEqual(forgedTrust.status, 422)
+            const noTrusted = try restore(required)
+            const mainMiss = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: proof })
+            assert.deepStrictEqual([noTrusted.status, noTrusted.body.hit, mainMiss.status, mainMiss.body.hit], [200, false, 200, false])
+            const savedProof = try httpJson(`${daemon.url}/cache/save`, { method: "POST", token, body: { ...proof, payloadBase64 } })
+            assert.strictEqual(savedProof.status, 200)
+            const ordinary = try restore(proof)
+            const verified = try restore(required)
+            assert.deepStrictEqual([ordinary.body.trusted, ordinary.body.payloadBase64, verified.body.trusted, verified.body.payloadBase64],
+              [false, branchProof, true, payloadBase64])
+            const alias = try restore({ kind: "trusted", hash: `ProofResults/${proof.hash}` })
+            assert.deepStrictEqual([alias.status, alias.body.payloadBase64], [422, undefined])
+          })
+          cacheGw.corruptNextGet("unsigned")
+          const invalidProof = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: proof })
+          assert.deepStrictEqual([invalidProof.status, invalidProof.body.payloadBase64], [502, undefined])
+          const signedProof = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: proof })
+          assert.deepStrictEqual([signedProof.status, signedProof.body.trusted, signedProof.body.payloadBase64], [200, true, payloadBase64])
+          const withoutKey = try Effect.scoped(effect {
+            const unconfigured = try runBoxDaemon({
+              ...configFromEnv({
+                VC_ORG_ID: org, VC_PROJECT_ID: project, VC_CONTAINER_ID: container,
+                VC_BOX_SIGNING_MATERIAL: signingSecret, VC_WORKSPACE_DIR: workspaceDir,
+                VC_CACHE_URL: cacheGw.url, VC_CACHE_TOKEN: cacheGw.token,
+              }),
+              clock: () => nowMs,
+            })
+            return try httpJson(`${unconfigured.url}/cache/restore`, { method: "POST", token, body: proof })
+          })
+          assert.deepStrictEqual([withoutKey.status, withoutKey.body.payloadBase64], [502, undefined])
+          assert.include(String(withoutKey.body.error), "no valid trusted manifest signature")
+
+          cacheGw.corruptNextGet("body")
           const corruptRes = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST",
             token,
@@ -432,6 +574,20 @@ it.live(`Check every change & Never install twice: real checks.run and cache sav
           })
           assert.strictEqual(fallbackRes.status, 200)
           assert.strictEqual(fallbackRes.body.delegated, "programs.cache")
+          assert.strictEqual(fallbackRes.body.hit, false)
+          const override = try httpJson(`${daemon.url}/cache/save`, {
+            method: "POST", token, body: { hash: "configured", payloadBase64, expectedSha256: "0".repeat(64) },
+          })
+          assert.deepStrictEqual([override.status, override.body.error], [422, "cache_digest_mismatch"])
+          const configured = try httpJson(`${daemon.url}/cache/save`, {
+            method: "POST", token, body: { payloadBase64, expectedSha256: saveRes.body.sha256 },
+          })
+          assert.deepStrictEqual([configured.status, configured.body.hit, configured.body.sha256], [200, true, saveRes.body.sha256])
+          const restored = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: {} })
+          assert.deepStrictEqual([restored.status, restored.body.trusted, restored.body.payloadBase64], [200, true, payloadBase64])
+          cacheGw.corruptNextGet("unsigned")
+          const invalidDefault = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: { requireTrusted: false } })
+          assert.deepStrictEqual([invalidDefault.status, invalidDefault.body.payloadBase64], [502, undefined])
         }, closeDaemonEffect(daemon))
       }, cacheGw.close())
     }, Effect.sync(() => {
@@ -456,7 +612,7 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
     makeSymlink(outsideDir, `${workspaceDir}/escape-link`)
 
     try ensuring(effect {
-      const cacheGw = try startCacheGatewayEffect()
+      const cacheGw = try startCacheGatewayEffect(org, ids.make("ProjectId"))
       try ensuring(effect {
         const daemon = try startDaemonEffect({
           org,
@@ -465,6 +621,7 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
           runTokenSecret: signingSecret,
           workspaceDir,
           cacheUrl: cacheGw.url,
+          cacheToken: cacheGw.token,
           maxBodyBytes: 1024,
           clock: () => nowMs,
         })
@@ -490,6 +647,18 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
           assert.strictEqual(crossOrg.status, 403)
           assert.strictEqual(crossOrg.body.error, "cache_namespace_forbidden")
 
+          const wrongCredential = try httpJson(`${daemon.url}/cache/save`, {
+            method: "POST", token, body: { hash: "wrong-project", payloadBase64: utf8ToBase64("x") },
+          })
+          assert.strictEqual(wrongCredential.status, 502)
+          assert.include(String(wrongCredential.body.error), "403")
+
+          const wrongRead = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST", token, body: { hash: "wrong-project" },
+          })
+          assert.deepStrictEqual([wrongRead.status, wrongRead.body.hit, wrongRead.body.payloadBase64], [502, undefined, undefined])
+          assert.include(String(wrongRead.body.error), "403")
+
           const savePublic = try httpJson(`${daemon.url}/cache/save`, {
             method: "POST",
             token,
@@ -505,6 +674,16 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
           })
           assert.strictEqual(restorePublic.status, 200)
           assert.strictEqual(restorePublic.body.hit, false)
+
+          const shared = try httpJson(`${cacheGw.url}/v1/entries/PackageStore/common?namespace=shared&kind=PackageStore`, {
+            method: "PUT", token: cacheGw.platformToken, body: { shared: true },
+          })
+          assert.strictEqual(shared.status, 201)
+          const common = try httpJson(`${daemon.url}/cache/restore`, {
+            method: "POST", token, body: { namespace: "public", kind: "PackageStore", hash: "common" },
+          })
+          assert.deepStrictEqual([common.status, common.body.hit, common.body.trusted, common.body.payloadBase64],
+            [200, true, false, utf8ToBase64('{"shared":true}')])
 
           const loopbackBlocked = try httpJson(`${daemon.url}/egress/check`, {
             method: "POST",
