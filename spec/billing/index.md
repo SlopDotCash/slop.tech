@@ -159,7 +159,7 @@ receipts report cumulative seconds for one resource. Replaying a receipt or
 receiving an older reading adds nothing. Changes to its project, rate or
 model usage are refused. GitHub Actions never submits a wallet receipt.
 Each project carries fractional credit and provider cost between readings.
-A pause discards unpayable usage, even after a refill. Provider costs remain
+A paused or empty wallet records provider cost without debiting any funds. Unpayable usage stays forgiven after a refill. Provider costs remain
 visible when only part of the quote was payable. Billing shows the monthly
 totals separately from the latest 100 receipts. Each receipt retains its
 date, project, model and token counts or platform and elapsed seconds,
@@ -172,15 +172,17 @@ pure val providerMilliValues = Set(0, 1, 80000)
 pure def canSettleUsage(w: Wallet, due: int, providerMilli: int, by: Role): bool =
   w.made and by == Staff and due >= 0 and providerMilli >= 0
 pure def settleUsage(w: Wallet, due: int, providerMilli: int, by: Role): Wallet =
-  payQuotedUsage(if (w.projectPaused or w.buildsPaused) 0 else due, providerMilli, w)
+  if (w.projectPaused or w.buildsPaused or funds(w) <= 0)
+    { ...w, machineProviderMilli: w.machineProviderMilli + providerMilli }
+  else payQuotedUsage(due, providerMilli, w)
 pure def lawSettlementStaysWithinBothCaps(w: Wallet, due: int, providerMilli: int, by: Role): bool =
   val after = settleUsage(w, due, providerMilli, by)
   val paid = after.spent - w.spent
   canSettleUsage(w, due, providerMilli, by) implies and {
     paid == funds(w) - funds(after),
-    paid <= machineBudget(w),
+    0 <= paid, paid <= machineBudget(w),
     paid <= due,
-    (w.projectPaused or w.buildsPaused) implies paid == 0,
+    (w.projectPaused or w.buildsPaused or funds(w) <= 0) implies paid == 0,
     after.machineProviderMilli == w.machineProviderMilli + providerMilli,
   }
 ```

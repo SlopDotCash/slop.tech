@@ -378,7 +378,7 @@ pure def canAskToBuild(t: StoreTarget, by: Actor): bool =
 pure def askToBuild(t: StoreTarget, by: Actor): StoreTarget = { ...t, waiting: true }
 
 pure def alwaysABuildWaitsOnlyWhilePaused(t: StoreTarget): bool =
-  t.waiting implies (t.paused and hasWhatABuildNeeds(t) and not(underway(t)))
+  t.waiting implies (t.engine == InternalNative and t.paused and hasWhatABuildNeeds(t) and not(underway(t)))
 
 pure def stepAWaitingBuildStartsWhenBuildsResume(before: StoreTarget, after: StoreTarget): bool =
   (before.waiting and not(after.waiting)) implies

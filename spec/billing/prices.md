@@ -20,7 +20,8 @@ pure val subscriptionCents = 2500
 pure val infrastructureCredit = 3750
 pure def creditGrant(cents: int): int = if (cents <= 0) 0 else cents * 3 / 2
 pure def refundableCash(remaining: int, granted: int, paid: int): int =
-  if (remaining <= 0 or granted <= 0 or paid <= 0) 0 else atMost(paid, remaining * paid / granted)
+  if (remaining <= 0 or granted <= 0 or paid <= 0) 0
+  else if (remaining >= granted) paid else remaining * paid / granted
 pure def reversedGrant(granted: int, paid: int, reversed: int): int =
   if (granted <= 0 or paid <= 0 or reversed <= 0) 0
   else if (reversed >= paid) granted
