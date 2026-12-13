@@ -164,7 +164,12 @@ visible when only part of the quote was payable. Billing shows the monthly
 totals separately from the latest 100 receipts. Each receipt retains its
 date, project, model and token counts or platform and elapsed seconds,
 provider cost, pre-rounding credit value and actual debit. Later price
-changes leave those measurements intact.
+changes leave those measurements intact. Before sending a paid generation,
+record its operation key. Persist the provider identifiers, model and token
+counts before looking up a missing charge. A minute sweep retries price lookup
+and wallet delivery independently of Boat until acknowledgement. An ambiguous
+response never triggers a second generation. Without a provider identifier,
+retain the attempt for investigation and do not guess a charge.
 
 ```quint
 pure val dueValues = Set(0, 1, 144)

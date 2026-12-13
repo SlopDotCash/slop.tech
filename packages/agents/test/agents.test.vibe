@@ -109,10 +109,16 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
       const unavailable = provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals") catch () => undefined
       assert.isUndefined(unavailable)
       assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 1)
-      try inject("POST", "anthropic/v1/messages", hidden, 2)
+      try inject("POST", "anthropic/v1/messages", hidden, 4)
       const missingPrice = try Effect.result(provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals"))
       assert.isTrue(Result.isFailure(missingPrice) && !missingPrice.failure.retryable)
-      try inject("GET", "v1/requests/msg_hidden", { buyer_cost_micro: 117 })
+      for (const wrong of [{ request_id: "msg_other", buyer_cost_micro: 117 }, { buyer_cost_micro: 117, usage: { buyer_cost_micro: 90 } }]) {
+        try inject("GET", "v1/requests/msg_hidden", wrong)
+        const conflict = try Effect.result(provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals"))
+        assert.isTrue(Result.isFailure(conflict) && !conflict.failure.retryable)
+        assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 1)
+      }
+      try inject("GET", "v1/requests/msg_hidden", { request: { id: "msg_hidden", buyer_cost_micro: 117 } })
       const billed = try provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals")
       assert.strictEqual(billed.credits, 117 * 2.5 / 1_000_000)
       assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 2)

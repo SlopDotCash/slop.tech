@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/agents/index.md, "Story: Bring my own subscriptions"
-import type { IdemKey, UsageReading, UsageSink } from "./kit.ts"
+import type { IdemKey, SurplusEntry, UsageReading, UsageSink } from "./kit.ts"
 import { fingerprint } from "./store.ts"
 
 export schema SurplusTier = "Normal" | "High"
@@ -63,7 +63,44 @@ const Receipt = Schema.Struct({
     buyer_cost_micro: Schema.optional(nonnegative),
   }),
 })
-const Charge = Schema.Struct({ buyer_cost_micro: nonnegative })
+const ChargeFields = {
+  request_id: Schema.optional(Schema.NonEmptyString),
+  buyer_cost_micro: Schema.optional(nonnegative),
+  idempotency_key: Schema.optional(Schema.NonEmptyString),
+}
+const Charge = Schema.Struct({
+  ...ChargeFields,
+  request: Schema.optional(Schema.Struct({ ...ChargeFields, id: Schema.optional(Schema.NonEmptyString) })),
+  usage: Schema.optional(Schema.Struct({ buyer_cost_micro: Schema.optional(nonnegative) })),
+})
+const RequestId = Schema.Struct({ request_id: Schema.NonEmptyString })
+
+export function recoverSurplus(entry: SurplusEntry, sink: UsageSink, base: string, apiKey: string) {
+  return Effect.provide(effect {
+    const { org, project, key, requestId, receipt, model, inputTokens, outputTokens } = entry
+    let buyerCostMicro = entry.buyerCostMicro
+    if (buyerCostMicro === undefined) {
+      const lookup = HttpClientRequest.get(`${base}/v1/requests/${encodeURIComponent(requestId)}`)
+      const result = Effect.timeout(HttpClient.execute(HttpClientRequest.setHeader(lookup, "authorization", `Bearer ${apiKey}`)), "8 seconds") catch effect () => { throw unresolvedCharge }
+      const detail = result.json catch effect () => { throw unresolvedCharge }
+      if (result.status !== 200 || !Schema.is(Charge)(detail)) throw unresolvedCharge
+      const ids = [detail.request_id, detail.request?.id, detail.request?.request_id]
+      const keys = [detail.idempotency_key, detail.request?.idempotency_key]
+      const prices = [detail.buyer_cost_micro, detail.request?.buyer_cost_micro, detail.usage?.buyer_cost_micro].filter((p) => p !== undefined)
+      if (ids.some((id) => id !== undefined && id !== requestId) || keys.some((id) => id !== undefined && id !== key) ||
+        prices[0] === undefined || !prices.every((price) => price === prices[0])) throw unresolvedCharge
+      buyerCostMicro = prices[0]
+      if (sink.surplus) try sink.surplus.record({ ...entry, buyerCostMicro })
+    }
+    const postReceipt = sink({ org, project, kind: "surplus", receipt, model, buyerCostMicro, inputTokens, outputTokens })
+    Effect.retry(postReceipt, { times: 2, schedule: Schedule.exponential("250 millis"), while: (failure) => failure.retryable }) catch effect () => {
+      throw { ...terminal, message: "Slop could not confirm this charge with your wallet. Check recent usage in Billing before sending a new request." }
+    }
+    if (sink.surplus) try sink.surplus.finish(key, "settled")
+    return buyerCostMicro
+  }, FetchHttpClient.layer)
+}
+
 const Message = Schema.Struct({
   type: Schema.Literal("message"),
   model: Schema.String,
@@ -90,42 +127,46 @@ export function generateSurplus(
     }
     const body = JSON.stringify({ model, max_tokens: maxTokens, system, messages: [{ role: "user", content }] })
     const post = HttpClientRequest.bodyText(HttpClientRequest.post(`${base}/anthropic/v1/messages`), body, "application/json")
+    const key = fingerprint([org, project, operation, model])
+    const attempt = { org, project, key, model }
+    if (settle.surplus) try settle.surplus.begin(attempt)
     const headers = {
       "x-api-key": apiKey,
       "anthropic-version": "2023-06-01",
       "x-min-discount": String(quote.minimumDiscount),
-      "idempotency-key": fingerprint([org, project, operation, model]),
+      "idempotency-key": key,
     }
     const response = Effect.timeout(HttpClient.execute(HttpClientRequest.setHeaders(post, headers)), "3 minutes") catch effect () => { throw unresolvedCharge }
-    const canRetry = response.status === 429 || response.headers["x-should-retry"] === "true"
     const raw = response.json catch () => undefined
+    const requestId = response.headers["x-request-id"] || (Schema.is(RequestId)(raw) ? raw.request_id : undefined)
     if (!Schema.is(Receipt)(raw)) {
+      if (!raw || response.status === 200 || response.status === 408 || response.status >= 500) {
+        if (requestId && settle.surplus) {
+          settle.surplus.record({ ...attempt, requestId, receipt: requestId, inputTokens: 0, outputTokens: 0 }) catch effect () => { throw unresolvedCharge }
+        }
+        throw unresolvedCharge
+      }
+      if (settle.surplus) try settle.surplus.finish(key, "declined")
       if (response.status === 404) throw { ...terminal, message: "The selected model no longer has an eligible seller. Retry or choose another model." }
-      if (canRetry) throw retryable
-      if (!raw || response.status === 200 || response.status === 408 || response.status >= 500) throw unresolvedCharge
+      if (response.status === 429 || response.headers["x-should-retry"] === "true") throw retryable
       throw terminal
     }
-    const { usage } = raw
-    const receipt = raw.id
+    const { usage, id: receipt } = raw
     const header = response.headers["x-si-buyer-cost-micro"]
-    let buyerCostMicro = usage.buyer_cost_micro ?? (header && /^\d+$/.test(header) ? Number(header) : undefined)
-    if (buyerCostMicro === undefined) {
-      const lookup = HttpClientRequest.get(`${base}/v1/requests/${encodeURIComponent(response.headers["x-request-id"] || receipt)}`)
-      const result = Effect.timeout(HttpClient.execute(HttpClientRequest.setHeader(lookup, "authorization", `Bearer ${apiKey}`)), "8 seconds") catch effect () => { throw unresolvedCharge }
-      const detail = result.json catch effect () => { throw unresolvedCharge }
-      if (result.status !== 200 || !Schema.is(Charge)(detail)) throw unresolvedCharge
-      buyerCostMicro = detail.buyer_cost_micro
-    }
+    const quoted = header && /^\d+$/.test(header) ? Number(header) : undefined
+    const buyerCostMicro = quoted !== undefined && usage.buyer_cost_micro !== undefined && quoted !== usage.buyer_cost_micro
+      ? undefined : usage.buyer_cost_micro ?? quoted
     const inputTokens = usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
     const outputTokens = usage.output_tokens
-    if (!Number.isSafeInteger(buyerCostMicro) || !Number.isSafeInteger(inputTokens)) throw terminal
-    const postReceipt = settle({ org, project, kind: "surplus", receipt, model, buyerCostMicro, inputTokens, outputTokens })
-    Effect.retry(postReceipt, { times: 2, schedule: Schedule.exponential("250 millis"), while: (failure) => failure.retryable }) catch effect () => {
-      throw { ...terminal, message: "Slop could not confirm this charge with your wallet. Check recent usage in Billing before sending a new request." }
+    if ((buyerCostMicro !== undefined && !Number.isSafeInteger(buyerCostMicro)) || !Number.isSafeInteger(inputTokens)) throw unresolvedCharge
+    const entry = { ...attempt, receipt, requestId: requestId || receipt, buyerCostMicro, inputTokens, outputTokens }
+    if (settle.surplus) {
+      Effect.retry(settle.surplus.record(entry), { times: 2, while: (failure) => failure.retryable }) catch effect () => { throw unresolvedCharge }
     }
+    const cost = recoverSurplus(entry, settle, base, apiKey) catch effect () => { throw unresolvedCharge }
     if (response.status !== 200 || !Schema.is(Message)(raw) || raw.model !== model || !outputTokens) throw terminal
     const text = raw.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").trim()
     if (text === "") throw terminal
-    return { text, model, inputTokens, outputTokens, stopReason: raw.stop_reason, credits: surplusCredits(buyerCostMicro) }
+    return { text, model, inputTokens, outputTokens, stopReason: raw.stop_reason, credits: surplusCredits(cost) }
   }, FetchHttpClient.layer)
 }

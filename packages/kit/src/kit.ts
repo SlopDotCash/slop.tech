@@ -370,14 +370,40 @@ export type UsageReading = {
   | { readonly kind: "boat" | "runner"; readonly seconds: number; readonly platform?: string }
   | {
     readonly kind: "surplus"
-    readonly model: "gpt-6.2-sol" | "gpt-6.3-astra"
+    readonly model: SurplusAttempt["model"]
     readonly buyerCostMicro: number
     readonly inputTokens: number
     readonly outputTokens: number
   }
 )
 
-export type UsageSink = (reading: UsageReading) => BuildEffect<void>
+const tokenCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export const SurplusAttempt = Schema.Struct({
+  key: Schema.NonEmptyString,
+  org: Schema.NonEmptyString,
+  project: Schema.NonEmptyString,
+  model: Schema.Literals(["gpt-6.2-sol", "gpt-6.3-astra"]),
+})
+export type SurplusAttempt = typeof SurplusAttempt.Type
+export const SurplusEntry = Schema.Struct({
+  ...SurplusAttempt.fields,
+  receipt: Schema.NonEmptyString,
+  requestId: Schema.NonEmptyString,
+  inputTokens: tokenCount,
+  outputTokens: tokenCount,
+  buyerCostMicro: Schema.optional(tokenCount),
+})
+export type SurplusEntry = typeof SurplusEntry.Type
+export interface SurplusJournal {
+  readonly begin: (attempt: SurplusAttempt) => BuildEffect<void>
+  readonly record: (entry: SurplusEntry) => BuildEffect<void>
+  readonly finish: (key: string, outcome: "settled" | "declined") => BuildEffect<void>
+}
+
+export interface UsageSink {
+  (reading: UsageReading): BuildEffect<void>
+  readonly surplus?: SurplusJournal
+}
 
 export interface ProviderInputsShape {
   readonly admitUsage?: (org: string, project: string, person?: string) => BuildEffect<void>
