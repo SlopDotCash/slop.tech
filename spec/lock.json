@@ -1289,7 +1289,7 @@
         "547474d05233"
       ],
       "## Story: Talk to one chat per project": [
-        "2e0ec75a2401"
+        "f620b82881d2"
       ],
       "Story: Talk to one chat per project / A thread is not started, working, waiting on me, ready for review or done": [
         "8f369178fbbe",
@@ -1417,7 +1417,7 @@
         "165f1a7f1a17"
       ],
       "Story: Decide what waits on me / A thread stops only for a question, an approval or a try again, and only the person's answer sends it back to work": [
-        "7768a37b7fb0",
+        "52b115bcd57c",
         "7faa2c19b777",
         "08a75e89b8d0"
       ],
@@ -2105,7 +2105,7 @@
     },
     "spec/delivery/index.md": {
       "@document": [
-        "a3660b312f32"
+        "de9b9d532c60"
       ],
       "## Story: A message between cells is applied once": [
         "dedf8612e056"
