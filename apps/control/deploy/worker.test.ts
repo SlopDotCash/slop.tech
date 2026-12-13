@@ -700,14 +700,18 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
   const { control: url } = yield* urls;
   const { origin, post, signIn, createWorkspace } = workspaceClient(url);
   yield* Effect.promise(async () => {
-    const session = () => fetch(`${url}/auth/get-session`);
+    const headers = { cookie: "better-auth.session_token=expired" };
+    const session = () => fetch(`${url}/auth/get-session`, { headers });
     const leave = new AbortController();
-    const initial = httpRequest(`${url}/auth/get-session`, { signal: leave.signal });
+    const initial = httpRequest(`${url}/auth/get-session`, { headers, signal: leave.signal });
     const interrupted = once(initial, "error");
     initial.once("finish", () => leave.abort());
     initial.end();
     expect((await interrupted)[0]).toMatchObject({ name: "AbortError" });
-    const concurrent = await Promise.all([session(), session()]);
+    const [guest, ...concurrent] = await Promise.all([fetch(`${url}/auth/get-session`), session(), session()]);
+    expect(guest.status).toBe(200);
+    expect(guest.headers.get("cache-control")).toContain("no-store");
+    expect(await guest.json()).toBeNull();
     for (const reply of [...concurrent, await session()]) {
       expect(reply.status).toBe(200);
       expect(await reply.json()).toBeNull();
