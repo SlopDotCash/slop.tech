@@ -90,7 +90,7 @@ export function DeleteProject({ runtime, card, onClose }: CardProps) {
   return (
     <FormDialog title={`Delete ${card.name}?`} open busy={busy} problem={problem} submit="Delete" destructive onClose={onClose} onSubmit={() => void submit()}>
       <p className="text-sm">Its links, its preview and its published app stop working straight away.</p>
-      <p className="text-sm text-muted-foreground">You can bring it back from Deleted for 30 days.</p>
+      <p className="text-sm text-muted-foreground">You can bring it back from Deleted for 30 days. What your app's users saved is deleted with it after 30 days.</p>
     </FormDialog>
   )
 }

@@ -14,7 +14,9 @@
       "..",
       "../.vibe/declarations",
       "../../../packages/kit",
-      "../../../packages/kit/.vibe/declarations"
+      "../../../packages/kit/.vibe/declarations",
+      "../../../packages/hosting",
+      "../../../packages/hosting/.vibe/declarations"
     ]
   },
   "include": [

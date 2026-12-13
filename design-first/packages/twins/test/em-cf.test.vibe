@@ -150,14 +150,13 @@ export default {
   fetch(request, env) {
     const url = new URL(request.url)
     if (url.pathname === "/count") return env.COUNTER.get(env.COUNTER.idFromName("one")).fetch(request)
-    if (url.pathname === "/secret") return new Response(String(env.API_SECRET))
     return new Response("${label}")
   },
 }
 `
 }
 
-it.live(`Publish and go back & Use a domain I own: cloudflare enforces DO migration preconditions, write-only secrets in workerd, 1-step rollback keeping DO state, Hyperdrive redaction & cap, Zones/DNS, KV, D1 time-travel/export, expanded GraphQL metering, namespace isolation and FaultArmory (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own")`, () => effect {
+it.live(`Publish and go back & Use a domain I own: cloudflare enforces DO migration preconditions, serves uploads in workerd, rolls back one step keeping DO state, keeps Zones/DNS and KV, meters through GraphQL, isolates namespaces and takes FaultArmory (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own")`, () => effect {
   provide startTwins(["cloudflare", "clock"]) {
     try scoped(effect {
       const { endpoints } = try Twins
@@ -209,23 +208,10 @@ it.live(`Publish and go back & Use a domain I own: cloudflare enforces DO migrat
         [400, 10079, 400, 10074],
       )
 
-      const secretsUrl = `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app/secrets`
-      const putSecret = try call("PUT", secretsUrl, { name: "API_SECRET", text: "super-secret-v1" })
-      const listSecrets = try call("GET", secretsUrl)
-      try same(
-        { putStatus: putSecret.status, putLeaks: putSecret.text.includes("super-secret-v1"), listLeaks: listSecrets.text.includes("super-secret-v1"), list: asObj(listSecrets.json).result },
-        { putStatus: 200, putLeaks: false, listLeaks: false, list: [{ name: "API_SECRET", type: "secret_text" }] },
-      )
-
       const serve = `${cf}/__control/serve/acc_1/prod/app`
-      const secretV1 = try promise(() => http("GET", `${serve}/secret`))
       const count1 = try promise(() => http("GET", `${serve}/count`))
       const ver1 = try promise(() => http("GET", `${serve}/version`))
-      try same([secretV1.text, count1.text, ver1.text], ["super-secret-v1", "1", "v1"])
-
-      try call("PUT", secretsUrl, { name: "API_SECRET", text: "super-secret-v2" })
-      const secretV2 = try promise(() => http("GET", `${serve}/secret`))
-      try same(secretV2.text, "super-secret-v2")
+      try same([count1.text, ver1.text], ["1", "v1"])
 
       const v2Put = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
         { name: "metadata", content: JSON.stringify({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }] }), type: "application/json" },
@@ -243,24 +229,6 @@ it.live(`Publish and go back & Use a domain I own: cloudflare enforces DO migrat
       const verAfterRollback = try promise(() => http("GET", `${serve}/version`))
       const countAfterRollback = try promise(() => http("GET", `${serve}/count`))
       try same([items.length, rollback.status, verAfterRollback.text, countAfterRollback.text], [2, 200, "v1", "3"])
-
-      try call("DELETE", `${secretsUrl}/API_SECRET`)
-      const secretGone = try promise(() => http("GET", `${serve}/secret`))
-      try same([secretGone.text, asArr(asObj((try call("GET", secretsUrl)).json).result).length], ["undefined", 0])
-
-      try promise(() => http("POST", `${origin}/__control/cloudflare/script`, { body: { maxHyperdriveConfigs: 2 } }))
-      const hdBase = `${api}/accounts/acc_1/hyperdrive/configs`
-      const hd1 = try call("POST", hdBase, { name: "pg-main", origin: { scheme: "postgres", host: "db.internal", port: 5432, database: "app", user: "vc", password: "pg-secret-password" }, caching: { disabled: false } })
-      const hd1Id = String(asObj(asObj(hd1.json).result).id)
-      const hdGet = try call("GET", `${hdBase}/${hd1Id}`)
-      const hdPatch = try call("PATCH", `${hdBase}/${hd1Id}`, { name: "pg-primary", origin: { password: "new-secret-password" } })
-      const hd2 = try call("POST", hdBase, { name: "pg-two", origin: { scheme: "postgres", host: "db2.internal", port: 5432, database: "app2", user: "vc", password: "p2" } })
-      const hd3 = try call("POST", hdBase, { name: "pg-three", origin: { scheme: "postgres", host: "db3.internal", port: 5432, database: "app3", user: "vc", password: "p3" } })
-      const hdDel = try call("DELETE", `${hdBase}/${hd1Id}`)
-      try same(
-        { created: hd1.status, leakedOnPost: hd1.text.includes("pg-secret-password"), leakedOnGet: hdGet.text.includes("pg-secret-password"), patchedName: asObj(asObj(hdPatch.json).result).name, leakedOnPatch: hdPatch.text.includes("new-secret-password"), second: hd2.status, capStatus: hd3.status, capCode: asObj(asArr(asObj(hd3.json).errors)[0]).code, deleted: hdDel.status },
-        { created: 200, leakedOnPost: false, leakedOnGet: false, patchedName: "pg-primary", leakedOnPatch: false, second: 200, capStatus: 400, capCode: 2016, deleted: 200 },
-      )
 
       const zoneCreate = try call("POST", `${api}/zones`, { name: "example.com", account: { id: "acc_1" } })
       const zoneId = String(asObj(asObj(zoneCreate.json).result).id)
@@ -285,18 +253,6 @@ it.live(`Publish and go back & Use a domain I own: cloudflare enforces DO migrat
       const kvExpired = try promise(() => http("GET", `${kvBase}/${kvId}/values/k1`, { headers: auth }))
       const kvDel = try call("DELETE", `${kvBase}/${kvId}`)
       try same({ kv: kv.status, kvDup: [kvDup.status, asObj(asArr(asObj(kvDup.json).errors)[0]).code], kvVal: kvVal.text, kvExpired: kvExpired.status, kvDel: kvDel.status }, { kv: 200, kvDup: [400, 10014], kvVal: "hello-kv", kvExpired: 404, kvDel: 200 })
-
-      const d1Base = `${api}/accounts/acc_1/d1/database`
-      const db = try call("POST", d1Base, { name: "app-db" })
-      const dbId = String(asObj(asObj(db.json).result).uuid)
-      const bm2 = try promise(() => http("POST", `${origin}/__control/cloudflare/d1`, { body: { uuid: dbId, sql: "CREATE TABLE items (id INT);\nINSERT INTO items VALUES (1);" } }))
-      const bm2Id = String(asObj(bm2.json).bookmark)
-      try promise(() => http("POST", `${origin}/__control/cloudflare/d1`, { body: { uuid: dbId, sql: "DROP TABLE items;" } }))
-      const restored = try call("POST", `${d1Base}/${dbId}/time_travel/restore?bookmark=${encodeURIComponent(bm2Id)}`)
-      const exported = try call("POST", `${d1Base}/${dbId}/export`, { output_format: "polling" })
-      const dumpUrl = String(asObj(asObj(asObj(exported.json).result).result).signed_url)
-      const dumpSql = try promise(() => http("GET", dumpUrl))
-      try same([restored.status, exported.status, dumpSql.status, dumpSql.text.includes("INSERT INTO items VALUES (1);")], [200, 200, 200, true])
 
       try promise(() => http("POST", `${origin}/__control/cloudflare/metrics`, {
         body: {

@@ -38,7 +38,6 @@ export function mayWatch(cell: CellRef, viewer: Acting): boolean {
     case "cache": return cell.scope === "public" || member(viewer, cell.scope)
     case "org":
     case "project":
-    case "thread":
     case "container": return member(viewer, cell.org)
   }
 }
@@ -46,8 +45,7 @@ export function mayWatch(cell: CellRef, viewer: Acting): boolean {
 /** @throws {never} */
 function runSees(cell: CellRef, run: Extract<Principal, { kind: "run" }>): boolean {
   switch (cell.kind) {
-    case "project":
-    case "thread": return cell.org === run.org && cell.project === run.project
+    case "project": return cell.org === run.org && cell.project === run.project
     case "container": return cell.org === run.org && cell.project === run.project && cell.container === run.container
     case "platform":
     case "person":

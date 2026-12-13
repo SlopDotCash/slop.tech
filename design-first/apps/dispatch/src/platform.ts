@@ -8,6 +8,9 @@ import {
   type UsageEvent,
   type UsageOutcome,
 } from "./metering.ts"
+import type { AppStores, StoreEnv } from "./api.ts"
+import { durableAppStores, type DurableNamespaceLike } from "./appStore.ts"
+import type { KvSweepable } from "./sweep.ts"
 import { kvRouteStore, type KvNamespaceLike, type RouteEnv, type RouteStore } from "./routes.ts"
 
 export type WebRequest = globalThis.Request
@@ -15,6 +18,11 @@ export type WebResponse = globalThis.Response
 
 export interface DispatchWorkerFetcher {
   readonly fetch: (request: WebRequest) => Promise<WebResponse>
+}
+
+export interface CardCache {
+  readonly match: (request: WebRequest) => Promise<WebResponse | undefined>
+  readonly put: (request: WebRequest, response: WebResponse) => Promise<void>
 }
 
 export interface DispatchNamespaceBinding {
@@ -38,18 +46,20 @@ interface PreviewDatabase {
   }
 }
 
-export interface DispatchEnv {
+export interface DispatchEnv extends StoreEnv {
   readonly ROUTES_DB?: PreviewDatabase
   readonly DISPATCHER: DispatchNamespaceBinding
-  readonly ROUTES?: KvNamespaceLike
+  readonly APP_STORES?: DurableNamespaceLike
+  readonly APP_STORE_HOST?: AppStores
+  readonly ROUTES?: KvNamespaceLike & Partial<Pick<KvSweepable, "list" | "delete">>
   readonly ROUTE_STORE?: RouteStore
   readonly USAGE_ANALYTICS?: AnalyticsEngineLike
   readonly METERING_SINK?: MeteringSink
   readonly DOMAIN?: string
   readonly CONTROL_ORIGIN?: string
   readonly CONTROL?: DispatchWorkerFetcher
+  readonly CARD_CACHE?: CardCache
   readonly PREVIEW_PASS_SECRET?: string
-  readonly CLOCK_NOW?: () => number
 }
 
 export interface ExecutionContextLike {
@@ -73,10 +83,29 @@ export function controlFetcherFromEnv(env: DispatchEnv): DispatchWorkerFetcher {
 }
 
 /** @throws {never} */
+function isCardCache(found: unknown): found is CardCache {
+  return typeof found === "object" && found !== null && "match" in found && typeof found.match === "function" && "put" in found && typeof found.put === "function"
+}
+
+/** @throws {never} */
+export function cardCacheFromEnv(env: DispatchEnv): CardCache | undefined {
+  if (env.CARD_CACHE !== undefined) return env.CARD_CACHE
+  const storage: unknown = Reflect.get(globalThis, "caches")
+  const found: unknown = typeof storage === "object" && storage !== null ? Reflect.get(storage, "default") : undefined
+  return isCardCache(found) ? found : undefined
+}
+
+/** @throws {never} */
 export function routeStoreFromEnv(env: DispatchEnv): RouteStore | undefined {
   if (env.ROUTE_STORE !== undefined) return env.ROUTE_STORE
   if (env.ROUTES !== undefined) return kvRouteStore(env.ROUTES)
   return undefined
+}
+
+/** @throws {never} */
+export function appStoresFromEnv(env: DispatchEnv): AppStores | undefined {
+  if (env.APP_STORE_HOST !== undefined) return env.APP_STORE_HOST
+  return env.APP_STORES === undefined ? undefined : durableAppStores(env.APP_STORES)
 }
 
 /** @throws {never} */

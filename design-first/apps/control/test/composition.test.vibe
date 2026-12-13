@@ -13,7 +13,7 @@ import { generated, listedNames } from "./registry.ts"
 import { owner, stubCredentials } from "./stub.vibe"
 
 const hostingCellKinds: ReadonlyArray<CellKind> = ["org", "project", "container", "cache"]
-const allCellKinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "person", "cache", "platform"]
+const allCellKinds: ReadonlyArray<CellKind> = ["org", "project", "container", "person", "cache", "platform"]
 
 type Handler = (request: Request) => Promise<Response>
 
@@ -91,12 +91,10 @@ it.live(`Work runs only while the team may work: every area with a spec composes
     const person = ids.make("PersonId")
     const org = spaceOf(person)
     const project = ids.make("ProjectId")
-    const thread = ids.make("ThreadId")
     const container = ids.make("ContainerId")
     const cellRefs: ReadonlyArray<CellRef> = [
       { kind: "org", org },
       { kind: "project", org, project },
-      { kind: "thread", org, project, thread },
       { kind: "container", org, project, container },
       { kind: "person", person },
       { kind: "cache", scope: org },

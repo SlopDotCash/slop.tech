@@ -1508,8 +1508,12 @@ Test the copy before deleting or switching any running service.
 In the design-first workspace, download the design and stories before the first build.
 The owner can also obtain the project archive with retained app files
 and source. Older previews without a source snapshot need a fresh build.
-The static provider has no customer database. Browser storage and data
-kept by outside services need their own backup.
+In Advanced mode, choose **Download app code** for the source alone.
+For saved records and user data, open **See what your app keeps** on the
+App tab and download the data from each address separately. The preview
+and published app have independent stores. Publishing leaves the records
+in place. Copying the preview’s Site replaces only the published Site.
+Browser storage and data kept by outside services need their own backup.
 
 #### Where can I test and publish?
 

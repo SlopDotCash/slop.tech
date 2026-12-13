@@ -98,6 +98,14 @@ export function hostOnlyCookies(response: Response): Response {
 }
 
 /** @throws {never} */
+export function framedOnlyHere(response: Response, control: string): Response {
+  if (response.status === 101) return response
+  const headers = new Headers(response.headers)
+  headers.append("content-security-policy", `frame-ancestors 'self' ${URL.parse(control)?.origin ?? ""}`)
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+
+/** @throws {never} */
 export function sanitizeForwardHeaders(incoming: Headers, verifiedHost: string, proto: string, env: RouteEnv): Headers {
   const out = new Headers()
   incoming.forEach((value, key) => {

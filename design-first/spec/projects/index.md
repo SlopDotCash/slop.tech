@@ -14,6 +14,10 @@ Why: [PRD, Projects](../product/prd.md#projects).
 On screen, a prompt typed on the home page before sign-up is kept through
 sign-up and never asked for again: once the person has signed in, the
 project is made from it and opens with the prompt as its first message.
+The project is named after what the prompt is for ("a booking page for my
+yoga studio" is Yoga Studio), or else after the prompt's first phrase ("A
+small shop that sells house plants" is Small shop), never cut off inside a
+phrase; that name is also the address Create app suggests.
 
 ### A project is absent, provisioning, active, deleted or purged
 
@@ -326,8 +330,11 @@ pure def stepOnlyTheOwnerBringsItBack(before: Project, via: str, after: Project)
 The purge forgets the project's model calls
 ([Models](../models/index.md#a-deleted-projects-calls-are-forgotten)), lets
 its app's name go ([Hosting](../hosting/names.md#a-purged-projects-name-is-released))
-and its app's two addresses stop for good, and disconnects its domain
-([Domains](../hosting/domains.md#disconnecting-a-domain-stops-the-app-answering-on-it-and-the-domain-is-gone-once-the-platform-has-let-it-go)),
+and its app's two addresses stop for good, with what its app's users saved
+and the users themselves
+([Hosting](../hosting/index.md#each-address-keeps-its-own-saved-data-and-users-publishing-going-back-stopping-a-pause-a-takedown-deleting-restoring-and-renaming-keep-them-only-the-purge-erases-them)),
+and disconnects its domain
+([Domains](../hosting/domains.md#disconnecting-a-domain-stops-the-app-answering-on-it-once-the-platform-has-let-it-go-a-connected-domain-is-gone-and-a-bought-one-is-kept-for-its-buyer)),
 which the person can then connect to another of their apps. Its build
 helpers' logs are erased within a day. Its design and every version of it,
 its conversation, its comments, its sharing and reports and its builds are
@@ -496,7 +503,8 @@ pure val toolRestoreProject: T::Tool = {
 
 The default remains the internal Artifacts Git repository, durable design
 history, checked app bundles, hosting and explicit native release approvals.
-The Export dialog offers source connection management to the active owner.
+The Export dialog offers source connection management to the active owner
+while Advanced mode is on.
 Connecting requires a short-lived, single-use OAuth state bound to that
 person, project and current connection epoch. An invalid workflow or repository
 does not reserve the binding. Connecting, disconnecting or revoking rotates

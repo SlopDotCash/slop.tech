@@ -15,7 +15,7 @@ export { readied } from "./ready.vibe";
 export type { BoatAt, BoatCommand, BoatFile, BoatOneOff, BoatRan } from "./boat.ts";
 export { RepoRefused, dropRepo, headOf, makeRepo, openRepo, readRepoFile, repoStoreOf, repoStoreSecrets } from "./artifacts.ts";
 export type { OpenedRepo, RepoAt, RepoStore, RepoStoreWiring } from "./artifacts.ts";
-export { AppBundle, BundleRefused, bundleStoreOf, bundleStoreSecrets, dropBundle, dropBundles, dropVersionsBut, getBundle, putBundle, runBundle, sendS3, storageKeys, storagePages, storageReady, versionBundle } from "./bundles.ts";
+export { AppBundle, BundleRefused, bundleStoreOf, bundleStoreSecrets, dropBundle, dropBundles, dropVersionsBut, getBundle, getSource, keepSource, putBundle, runBundle, sendS3, sourceOfBundle, storageKeys, storagePages, storageReady, versionBundle } from "./bundles.ts";
 export type { AppAt, AppFile, BundleStore, BundleStoreWiring } from "./bundles.ts";
 export { nativeClient, nativeArtifact, NativeArtifact, NativeJob, NativeReceipt, NativeSession, NativeTrack, validRunnerUrl } from "@repo/native";
 export type { NativeStart, NativeRelease } from "@repo/native";
@@ -36,3 +36,5 @@ export { nativeHost, nativeKey, nativeSettlement } from "./native-meter.vibe";
 
 export { s3KeySecrets, s3KeysOf, s3Signature, signS3 } from "./s3.ts";
 export type { S3Keys, S3Signed, S3Signing } from "./s3.ts";
+export { RecordSent, SignInAsked, appDataErrors, callsAppData, appDataRoot, appDataRoutes, appGuide, collectionPattern, recordIdPattern, shelfNames, shelfWords } from "./appPlatform.ts";
+export type { AppDataError, AppDataRoute, ShelfName } from "./appPlatform.ts";

@@ -1,7 +1,7 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/names.md, "Story: Wire and tool bindings for names"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
-import { BundleRefused, CellStore, Clock, MailRefused, Projector, ProviderInputs, Reason, accept, bindTools, bundleStoreOf, cardMoved, cellName, bundleStoreSecrets, defineArea, dropBundle, dropBundles, dropVersionsBut, emailConfigFrom, emit, getBundle, host, ids, mailSecrets, originLabel, putBundle, recordRow, runBundle, sendTransactionalEmail, versionBundle, wholeState } from "@vc/kit"
+import { BundleRefused, CellStore, Clock, MailRefused, Projector, ProviderInputs, Reason, accept, bindTools, bundleStoreOf, cardMoved, cellName, bundleStoreSecrets, defineArea, dropBundle, dropBundles, dropVersionsBut, emailConfigFrom, emit, getBundle, getSource, host, ids, keepSource, mailSecrets, originLabel, putBundle, recordRow, runBundle, sendTransactionalEmail, versionBundle, wholeState } from "@vc/kit"
 import type { TransactionalMail } from "@vc/kit"
-import type { Acting, AppAt, AppBundle, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, PersonId, ProjectId, ToolError } from "@vc/kit"
+import type { Acting, AppAt, AppBundle, AppFile, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, PersonId, ProjectId, ToolError } from "@vc/kit"
 import * as Hosting from "../gen/hosting.effect.vibe"
 import type { App, Event as HostingEvent, Part, Sender as HostingSender } from "../gen/hosting.effect.vibe"
 import * as Names from "../gen/hosting__names.effect.vibe"
@@ -60,12 +60,15 @@ export const routeKeys = {
   named: (app: string) => `named:${app}`,
   domain: (host: string) => `domain:${host.toLowerCase()}`,
   forwards: (app: string) => `forwards:${app}`,
+  erase: (app: string) => `erase:${app}`,
 }
 
 export service HostingProvider {
   upload(script: string, version: number, built: AppBundle): void!HostingProviderError
   builtApp(key: string): (AppBundle | undefined)!HostingProviderError
   keepBuiltApp(key: string, built: AppBundle): void!HostingProviderError
+  builtSource(key: string): (ReadonlyArray<AppFile> | undefined)!HostingProviderError
+  keepBuiltSource(from: string, to: string): void!HostingProviderError
   dropBuiltApp(key: string): void!HostingProviderError
   keepOnlyVersions(app: AppAt, versions: ReadonlyArray<number>): void!HostingProviderError
   dropBuiltApps(app: AppAt): void!HostingProviderError
@@ -180,6 +183,8 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
       }),
     builtApp: (key) => storing(async (store) => await getBundle(store, key)),
     keepBuiltApp: (key, built) => storing(async (store) => { await putBundle(store, key, built) }),
+    builtSource: (key) => storing(async (store) => await getSource(store, key)),
+    keepBuiltSource: (from, to) => storing(async (store) => { await keepSource(store, from, to) }),
     dropBuiltApp: (key) => tidying(async (store) => { await dropBundle(store, key) }),
     keepOnlyVersions: (app, versions) => tidying(async (store) => { await dropVersionsBut(store, app, versions) }),
     dropBuiltApps: (app) => tidying(async (store) => { await dropBundles(store, app) }),
@@ -346,6 +351,7 @@ effect function builtVersion(app: AppAt, version: number) {
   const run = try runOfVersion(version)
   const staged = run === undefined ? undefined : try provider.builtApp(runBundle(app, run))
   if (staged === undefined) throw new HostingProviderError({ retryable: false, message: `version ${version} of the app was never built` })
+  try provider.keepBuiltSource(runBundle(app, run ?? ""), versionBundle(app, version))
   try provider.keepBuiltApp(versionBundle(app, version), staged)
   try provider.dropBuiltApp(runBundle(app, run ?? ""))
   return staged
@@ -491,7 +497,9 @@ const hostingJobs = [
         if (cell.kind !== "project") return [] as ReadonlyArray<HostingEvent>
         const provider = try HostingProvider
         const scripts = try scriptsOf(cell.org, cell.project)
-        try provider.deleteRoute(routeKeys.app(appKey(cell.org, cell.project)))
+        const app = appKey(cell.org, cell.project)
+        try provider.putRoute(routeKeys.erase(app), { app, at: try nowHere() })
+        try provider.deleteRoute(routeKeys.app(app))
         try provider.deleteScript(scripts.preview)
         try provider.deleteScript(scripts.published)
         try provider.dropBuiltApps(cell)
@@ -1149,17 +1157,22 @@ const hostingTools = bindTools(
       run: (acting, input) => effect {
         const app = try appNow
         const by = try projectBuilder(acting, input.org)
-        if (input.archive === "project" && by !== "Owner") throw { kind: "NotPermitted" as const, needs: "Owner" }
         if (!Hosting.mayExportVersion(app, input.version, by)) throw { kind: "Rejected" as const, event: "downloadSource" }
+        if (input.archive === "project" && !Hosting.mayExportProject(app, input.version, by)) throw { kind: "NotPermitted" as const, needs: "Owner" }
         return input
       },
       outside: (decided) => effect {
         const request = Schema.decodeUnknownEffect(VersionInput)(decided) catch effect (error) => { throw { kind: "NotAnInput" as const, issues: String(error) } }
         const { secrets, endpoints } = try ProviderInputs
         const provider = makeHostingProvider(secrets, endpoints)
-        const bundle = provider.builtApp(versionBundle(projectAt(request).cell, request.version)) catch () => undefined
-        if (bundle?.source === undefined || bundle.commit === undefined) throw { kind: "Rejected" as const, event: "downloadSource" }
-        return { ...bundle, files: request.archive === "project" ? bundle.files : [], customerData: { status: "not-provisioned", hosting: "static-assets" } }
+        const key = versionBundle(projectAt(request).cell, request.version)
+        const bundle = provider.builtApp(key) catch () => undefined
+        if (bundle === undefined) throw { kind: "Rejected" as const, event: "downloadSource" }
+        const files = request.archive === "project" ? bundle.files : []
+        const customerData = { status: "kept-on-slop", addresses: ["preview", "published"], included: false } as const
+        if (bundle.commit === undefined) return { files, customerData }
+        const source = provider.builtSource(key) catch effect () => { throw { kind: "Rejected" as const, event: "downloadSource" } }
+        return { commit: bundle.commit, files, ...(source === undefined ? {} : { source }), customerData }
       },
     },
     stopPublishing: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "stopPublishing" }, hostingSenderOf(acting)) },

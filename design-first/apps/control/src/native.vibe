@@ -6,7 +6,7 @@ import { sourceBinding } from "./github.platform.ts"
 import { nativeGitHub } from "./native-github.platform.ts"
 import { Schemas as BillingSchemas } from "@vc/billing"
 import { nativeEngine, nativeQuoteMatches, type NativeEngine } from "@vc/builds"
-import { cellName, ownerOfSpace, GitHubNativeOperation, type CellRef, type Acting, nativeHost, nativeKey, nativeSettlement, RunnerError, type NativeBudget, type Credits, NativeRequest, creditsFor, nativeBudget, nativePrices, type NativeAction, bundleStoreOf, getBundle, ids, nativeArtifact, type nativeClient, nativeDestinations, ProviderInputs, versionBundle, type Evidence, type InstanceKey, type NativeJob } from "@vc/kit"
+import { cellName, ownerOfSpace, GitHubNativeOperation, type CellRef, type Acting, nativeHost, nativeKey, nativeSettlement, RunnerError, type NativeBudget, type Credits, NativeRequest, creditsFor, nativeBudget, nativePrices, type NativeAction, bundleStoreOf, callsAppData, getBundle, ids, nativeArtifact, type nativeClient, nativeDestinations, ProviderInputs, versionBundle, type Evidence, type InstanceKey, type NativeJob } from "@vc/kit"
 import { Cells } from "./cells.vibe"
 import { acting, edgeViewer, permits } from "./edge.auth.vibe"
 import { parseState as identity } from "../gen/identity.effect.vibe"
@@ -210,6 +210,8 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
     const bundle = Effect.tryPromise(() => getBundle(storage.store, versionBundle(cell, version))) catch () => undefined
     const ref = bundle?.commit
     if (!bundle || !ref || !/^[0-9a-f]{40}$/.test(ref)) return fail("Update the app to create a checked package.")
+    const reachesData = Effect.try(() => callsAppData(bundle.files)) catch () => true
+    if (reachesData) return fail("This app saves what its users add or signs them in through its address, which a store app cannot reach yet. Share its address instead.")
     if ((prior && prior.ref !== ref) || (try permitted()) !== version) return stale()
     const clientReference = reference(appId, version, ref)
     const key = github ? (prior ? JSON.stringify([clientReference, prior.id]) : clientReference)

@@ -109,18 +109,17 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
     const member = cells.transport(memberOf(org))
     const visitor = cells.transport(visitorOf(org, "Sam"))
     const projectCell: CellRef = { kind: "project", org, project }
-    const threadCell: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
     const runtime = try cells.at(projectCell)
     let seq = 0
     const turn = (message: TurnMessage) => effect {
       seq += 1
       const signal: Signal = {
         id: `sig:chatTurn:${seq}`,
-        from: threadCell,
+        from: projectCell,
         to: projectCell,
         key: designKey,
         body: { kind: "wire", wire: turnWire.name, msg: message },
-        cause: { cell: threadCell, area: "chat", key: designKey, seq },
+        cause: { cell: projectCell, area: "chat", key: designKey, seq },
       }
       try runtime.command({ kind: "signal", signal })
     }

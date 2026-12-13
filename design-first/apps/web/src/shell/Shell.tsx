@@ -109,7 +109,7 @@ export function Shell({ runtime, viewer, title, center, actions, full = false, c
           <Icon name="brand" className="size-5.5" />
           {title === undefined ? <span className="pl-1">slop.tech</span> : null}
         </Link>
-        {title === undefined ? null : <div className="flex min-w-0 flex-1 items-center gap-1 md:flex-none">{title}</div>}
+        {title === undefined ? null : <div className="flex min-w-28 flex-1 items-center gap-1 md:min-w-0 md:flex-none">{title}</div>}
         {center === undefined ? null : <div className="order-last flex w-full justify-center md:order-none md:w-auto md:flex-1">{center}</div>}
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
           {actions}

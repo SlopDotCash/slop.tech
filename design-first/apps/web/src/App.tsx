@@ -102,7 +102,7 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
     case "shared":
       return <SharedView key={route.link} runtime={runtime} viewer={viewer} org={route.org} project={route.project} link={route.link} />
     case "report":
-      return <ReportPage runtime={runtime} page={route.page} person={viewer?.id} />
+      return <ReportPage key={`${viewer?.id ?? ""}/${route.page}`} runtime={runtime} page={route.page} person={viewer?.id} />
     case "place":
       if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} from={route.from} /></Shell> : <PublicLayout runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} from={undefined} /></PublicLayout>
       if (route.place === "privacy") return <PublicLayout runtime={runtime} viewer={viewer}><Privacy viewer={viewer} /></PublicLayout>
@@ -130,7 +130,7 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
   const viewer = useLive(runtime, "viewer", () => viewerStream)
   const title = titleOf(route)
   return (
-    <ToastProvider scope={href.split("?")[0]}>
+    <ToastProvider scope={href.split("?")[0]} limit={1}>
       <title>{title ? `${title} · slop.tech` : "slop.tech"}</title>
       <LearnAdvanced runtime={runtime} />
       {viewer.kind === "waiting" ? <Loading /> : viewer.kind === "failed" ? <Unreachable retry={viewer.retry} /> : <Page runtime={runtime} viewer={viewer.value} route={route} />}

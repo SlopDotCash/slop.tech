@@ -48,6 +48,7 @@ export interface ControlTwin {
   readonly failBuild: (project: string) => boolean
   readonly takeDown: (project: string, part: "ThePreview" | "ThePublished", why: string) => boolean
   readonly reinstate: (project: string, part: "ThePreview" | "ThePublished") => boolean
+  readonly forgetCode: (project: string, version: number) => boolean
   readonly domainSeen: (project: string) => boolean
 }
 
@@ -92,7 +93,7 @@ const added = (now: ReadonlyArray<{ readonly id: number }>, was: ReadonlyArray<{
 
 const appReads = ["builds_readBuild", "hosting_readHosting", "hosting_checkName", "hosting_readDomain"]
 
-const readTools = new Set([...reads, ...appReads, "hosting_downloadSource", "builds_download", "billing_readAccount", "chat_readConversation", "review_readSharing"])
+const readTools = new Set([...reads, ...appReads, "hosting_downloadSource", "billing_readAccount", "chat_readConversation", "review_readSharing"])
 
 const ownerOnly = new Set(["projects_remove", "projects_restore", "review_choose", "review_invite", "review_uninvite"])
 
@@ -163,8 +164,8 @@ function answerPage({ kept, pageAt, granted, isStaff, now, save }: PageTwin, url
   const owner = who?.org === p.org
   if (found.part === "preview" && !found.anyone && !owner && (!who || granted(who, p, "AppPreview") === "Closed")) return json({ error: "not_found" }, 404)
   if (reading) {
-    const maker = (kept.people.find((each) => each.org === p.org)?.name ?? "").split("@")[0] ?? ""
-    return json({ app: p.name, maker, address: host, part: found.part, receipt: found.receipt })
+    const maker = (kept.people.find((each) => each.org === p.org)?.name ?? "").trim()
+    return json({ app: p.name, maker, address: host, part: found.part, receipt: found.receipt, own: owner })
   }
   const why = text(asked.why).trim()
   if (why === "" || why.length > 500) return json({ error: "say what is wrong with the page, in at most 500 characters" }, 400)

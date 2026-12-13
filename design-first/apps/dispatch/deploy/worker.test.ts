@@ -4,14 +4,19 @@ import { providers } from "@alchemy.run/cloudflare/Providers";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Scope from "effect/Scope";
 import * as Redacted from "effect/Redacted";
 import { expect } from "vitest";
 import { resolveStage } from "vibestack/alchemy";
 import type { AppRoute, DomainRoute, NameRoute } from "../src/index.ts";
 import { mintPass, passCookie, passLifeMs, ticketPath } from "../src/pass.ts";
+import { mailTwin } from "../test/mailTwin.vibe";
 import { dispatch } from "./dispatch.ts";
 
 const previewSecret = "local-workerd-preview-secret";
+const twinScope = Effect.runSync(Scope.make());
+const mail = await Effect.runPromise(mailTwin(twinScope));
 const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
 
 const DispatchStack = Alchemy.Stack(
@@ -20,14 +25,14 @@ const DispatchStack = Alchemy.Stack(
   Effect.gen(function* () {
     const routes = yield* Cloudflare.KV.Namespace("DispatchRoutes", {});
     const routesDb = yield* Cloudflare.D1.Database("DispatchRoutesDb", {});
-    const tenant = yield* dispatch({ name: "DispatchTenant", entry: "tenant-worker.ts" });
+    const tenant = yield* dispatch({ name: "DispatchTenant", entry: "tenant-worker.ts", stores: false });
     const gateway = yield* dispatch({
       name: "DispatchGateway",
       entry: "test-worker.ts",
       routes,
       routesDb,
       domain: "apps.example.net",
-      env: { TENANT: tenant, PREVIEW_PASS_SECRET: Redacted.make(previewSecret), CONTROL_ORIGIN: "https://control.example.net" },
+      env: { TENANT: tenant, PREVIEW_PASS_SECRET: Redacted.make(previewSecret), CONTROL_ORIGIN: "https://control.example.net", EMAIL_API: mail, CF_EMAIL_TOKEN: Redacted.make("cf_twin_token"), CF_ACCOUNT_ID: "00000000000000000000000000000001" },
     });
     return { url: gateway.url };
   }),
@@ -37,6 +42,7 @@ const { test, beforeAll, afterAll, deploy, destroy } = Test.make({ providers: pr
 
 const stack = beforeAll(deploy(DispatchStack));
 afterAll(destroy(DispatchStack));
+afterAll(Scope.close(twinScope, Exit.void));
 
 const gatewayUrl = Effect.gen(function* () {
   const outputs = yield* stack;
@@ -44,7 +50,7 @@ const gatewayUrl = Effect.gen(function* () {
   return outputs.url;
 });
 
-const put = (url: string, key: string, record: AppRoute | DomainRoute | NameRoute) =>
+const put = (url: string, key: string, record: AppRoute | DomainRoute | NameRoute | { readonly app: string; readonly at: number }) =>
   Effect.promise(() =>
     fetch(`${url}/__test/route`, {
       method: "POST",
@@ -56,12 +62,12 @@ const put = (url: string, key: string, record: AppRoute | DomainRoute | NameRout
 const visit = (url: string, host: string, path = "/", headers: Record<string, string> = {}) =>
   Effect.promise(() => fetch(`${url}${path}`, { redirect: "manual", headers: { "x-test-host": host, ...headers } }));
 
-test(`Publish and go back: the Dispatch Worker boots in local workerd with its routes namespace and tenant Worker, routes the published and preview addresses, refuses old thread addresses, strips platform cookies, serves a connected domain once it is Active, and ends each page a person opens on a published app with the bar naming the app, its maker and its address, with Report this page (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/review/index.md, "Story: Take down what breaks the rules")`, Effect.gen(function* () {
+test(`Publish and go back: the Dispatch Worker boots in local workerd with its routes namespace and tenant Worker, routes the published and preview addresses, refuses old thread addresses, strips platform cookies, serves a connected domain once it is Active, and ends each page a person opens on a published app with the bar naming the app, its maker and its address, with Report this page, answering 304 to a browser that already holds that page (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/review/index.md, "Story: Take down what breaks the rules")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
 
   const health = yield* Effect.promise(() => fetch(`${url}/__test/health`).then((r) => r.json()));
-  expect(health).toEqual({ ok: true, hasKv: true, hasTenant: true });
+  expect(health).toEqual({ ok: true, hasKv: true, hasTenant: true, hasStores: true });
 
   const app: AppRoute = {
     org: "org_acme",
@@ -103,7 +109,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   const nonce = location.searchParams.get("nonce");
   const cookie = request.headers.get("set-cookie")?.split(";")[0];
   if (!nonce || !cookie) throw new Error("Preview did not request a browser-bound pass");
-  const pass = yield* Effect.promise(() => mintPass(previewSecret, { host, nonce, person: "per_chef", exp: Date.now() + passLifeMs, epoch: 2 }));
+  const pass = yield* Effect.promise(() => mintPass(previewSecret, { app: "org_acme/prj_recipe", host, nonce, person: "per_chef", exp: Date.now() + passLifeMs, epoch: 2 }));
   const exchange = visit(url, host, `${ticketPath}?pass=${encodeURIComponent(pass)}`, { cookie });
   const answers = yield* Effect.all([exchange, exchange], { concurrency: "unbounded" });
   expect(answers.map((res) => res.status).sort()).toEqual([302, 403]);
@@ -124,8 +130,11 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
     ["Recipes &lt;3", "by Ada", "recipe.apps.example.net", "Report this page"],
     "https://control.example.net/report?page=recipe.apps.example.net",
   ]);
-  expect(page.headers.get("cache-control")).toBe("private, no-store");
-  for (const name of ["etag", "last-modified", "digest", "content-digest", "repr-digest", "cdn-cache-control"]) expect(page.headers.has(name)).toBe(false);
+  expect([page.headers.get("cache-control"), page.headers.get("content-security-policy")]).toEqual(["private, no-cache", "frame-ancestors 'self' https://control.example.net"]);
+  for (const name of ["last-modified", "digest", "content-digest", "repr-digest", "cdn-cache-control"]) expect(page.headers.has(name)).toBe(false);
+  const tag = page.headers.get("etag") ?? "";
+  const again = yield* visit(url, "recipe.apps.example.net", "/page", { ...navigation, "if-none-match": tag });
+  expect([tag.startsWith('W/"'), tag.includes("original"), again.status, yield* Effect.promise(() => again.text())]).toEqual([true, false, 304, ""]);
   const fetched = yield* visit(url, "recipe.apps.example.net", "/page", { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" });
   const download = yield* visit(url, "recipe.apps.example.net", "/download", navigation);
   for (const untouched of [fetched, download]) {
@@ -158,4 +167,86 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   );
   expect(telemetry.usage.length).toBeGreaterThanOrEqual(3);
   expect(telemetry.logs.length).toBeGreaterThanOrEqual(3);
+}));
+
+const ask = (url: string, host: string, method: string, path: string, cookie = "", body?: unknown, extra: Record<string, string> = {}) =>
+  Effect.promise(() =>
+    fetch(`${url}${path}`, {
+      method,
+      redirect: "manual",
+      headers: { "x-test-host": host, "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookie === "" ? {} : { cookie }), ...extra },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }),
+  );
+
+const readJson = (answered: Response) => Effect.promise(() => answered.json() as Promise<Record<string, unknown>>);
+
+test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each address's records and users in its own SQLite Durable Object behind /_slop/, signs a user in when they press Sign in on the page the link mailed from slop.tech opens, ignores a spoofed store header, never shows the sign-in to the app, keeps the records when a new version is uploaded, and the sweep erases them once the purge left its tombstone, after which the address keeps nothing (spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out")`, Effect.gen(function* () {
+  const url = yield* gatewayUrl;
+  const host = "soup.apps.example.net";
+  const app: AppRoute = {
+    org: "org_acme",
+    project: "prj_soup",
+    preview: "tenant-soup-preview",
+    published: "tenant-soup-published",
+    audience: "Anyone",
+    epoch: 1,
+    previewDown: false,
+    publishedState: "answers",
+  };
+  yield* put(url, "name:soup", { name: "soup", app: "org_acme/prj_soup" });
+  yield* put(url, "named:org_acme/prj_soup", { name: "soup", app: "org_acme/prj_soup" });
+  yield* put(url, "app:org_acme/prj_soup", app);
+
+  const spoof = { "x-slop-store": JSON.stringify({ kind: "erase", app: "org_acme/prj_soup", host: "", maker: true, now: 0, from: "", email: "", report: "" }) };
+  const asked = yield* ask(url, host, "POST", "/_slop/sign-in", "", { email: "ada@soup.test", next: "/bowls" }, spoof);
+  const mails = yield* Effect.promise(() => fetch(`${mail}/__twin/messages?to=ada@soup.test`).then((r) => r.json() as Promise<{ readonly messages: ReadonlyArray<{ readonly subject: string; readonly text: string }> }>));
+  const link = new URL(mails.messages.at(-1)?.text.match(/https:\/\/\S+\/_slop\/sign-in\?\S+/)?.[0] ?? "https://nowhere.invalid/");
+  const opened = yield* ask(url, host, "GET", `${link.pathname}${link.search}`, "", undefined, { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+  const page = yield* Effect.promise(() => opened.text());
+  const fields = Object.fromEntries([...page.matchAll(/<input type="hidden" name="([a-z]+)" value="([^"]*)">/g)].map((match) => [match[1] ?? "", match[2] ?? ""]));
+  const used = yield* Effect.promise(() =>
+    fetch(`${url}/_slop/sign-in/link`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "x-test-host": host, "content-type": "application/x-www-form-urlencoded", origin: `https://${host}` },
+      body: new URLSearchParams(fields).toString(),
+    }),
+  );
+  const cookie = (used.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  const added = yield* ask(url, host, "POST", "/_slop/mine/bowls", cookie, { data: { soup: "Leek" } }, spoof);
+  const me = yield* readJson(yield* ask(url, host, "GET", "/_slop/me", cookie, undefined, spoof));
+  const tenantSaw = yield* readJson(yield* ask(url, host, "GET", "/hello", `${cookie}; theme=dark`));
+
+  yield* put(url, "app:org_acme/prj_soup", { ...app, published: "tenant-soup-published-2" });
+  const afterUpload = yield* readJson(yield* ask(url, host, "GET", "/_slop/mine/bowls", cookie));
+  const previewSees = yield* readJson(yield* ask(url, "soup--preview.apps.example.net", "GET", "/_slop/mine/bowls", cookie));
+
+  yield* put(url, "erase:org_acme/prj_soup", { app: "org_acme/prj_soup", at: 1 });
+  const swept = yield* Effect.promise(() => fetch(`${url}/__test/sweep`, { method: "POST" }).then((r) => r.json()));
+  const afterSweep = yield* readJson(yield* ask(url, host, "GET", "/_slop/me", cookie));
+
+  expect({
+    asked: asked.status,
+    subject: mails.messages.at(-1)?.subject,
+    used: [used.status, used.headers.get("location"), cookie.startsWith("__Host-slop_app=")],
+    added: added.status,
+    me: [(me.user as { readonly email?: string } | null)?.email, me.maker],
+    tenantSaw: tenantSaw.cookie,
+    afterUpload: Array.isArray(afterUpload.records) ? afterUpload.records.map((record: { readonly data: unknown }) => record.data) : afterUpload,
+    previewSees: previewSees.error,
+    swept,
+    afterSweep: afterSweep.error,
+  }).toEqual({
+    asked: 202,
+    subject: "Sign in to soup.apps.example.net",
+    used: [303, "/bowls", true],
+    added: 201,
+    me: ["ada@soup.test", false],
+    tenantSaw: "theme=dark",
+    afterUpload: [{ soup: "Leek" }],
+    previewSees: "sign_in_needed",
+    swept: { erased: ["org_acme/prj_soup"] },
+    afterSweep: "not_found",
+  });
 }));

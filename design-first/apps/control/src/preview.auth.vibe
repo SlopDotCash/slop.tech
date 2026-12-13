@@ -1,8 +1,8 @@
-// spec/hosting/index.md, "Story: Open the preview"; spec/review/index.md, "Story: Share the design"
+// spec/hosting/index.md, "Story: Open the preview"; spec/review/index.md, "Story: Share the design"; spec/hosting/index.md, "A maker is someone whose slop.tech account may build the project: its owner and its editors"
 import type { CellRef, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { Clock, ProviderInputs } from "@vc/kit"
-import { appOfName, servingOf } from "@vc/hosting"
-import { mintPass, parseDispatchHost, passLifeMs, pathBack, refusalResponse, ticketPath } from "@vc/dispatch"
+import { appOfDomain, appOfName, isMaker, servingOf } from "@vc/hosting"
+import { makerTicketPath, mintPass, parseDispatchHost, passLifeMs, pathBack, refusalResponse, ticketPath } from "@vc/dispatch"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, platformActing } from "./edge.auth.vibe"
@@ -38,23 +38,64 @@ function page(request: Request, url: URL, spec: typeof privatePreview | typeof n
 
 const away = (location: string) => HttpServerResponse.redirect(location, { status: 302, headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" } })
 
-export effect function projectNamed(name: string) {
+effect function projectNamed(name: string) {
   const platform: CellRef = { kind: "platform" }
   const names = try (try Cells).read(platform, "hosting__names", "" as InstanceKey, platformActing(platform, "hosting__names", "" as InstanceKey))
   const [org = "", project = ""] = (appOfName(names?.state, name) ?? "").split("/")
   return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
 }
 
-export effect function servingAt(cell: Extract<CellRef, { kind: "project" }>) {
+effect function servingAt(cell: Extract<CellRef, { kind: "project" }>) {
   return servingOf((try (try Cells).read(cell, "hosting", "" as InstanceKey, platformActing(cell, "hosting", "" as InstanceKey, cell.org)))?.state)
 }
 
-export effect function previewTicket(request: Request, url: URL) {
+effect function domainApp(host: string) {
+  const platform: CellRef = { kind: "platform" }
+  const domain = try (try Cells).read(platform, "hosting__domains", host as InstanceKey, platformActing(platform, "hosting__domains", host as InstanceKey))
+  const [org = "", project = ""] = (appOfDomain(domain?.state) ?? "").split("/")
+  return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
+}
+
+effect function previewInputs() {
   const inputs = Option.getOrUndefined(try Effect.serviceOption(ProviderInputs))
-  const host = parseDispatchHost(url.searchParams.get("host") ?? "", inputs?.secrets.PREVIEW_DOMAIN)
+  return { domain: inputs?.secrets.PREVIEW_DOMAIN, secret: (inputs?.secrets.PREVIEW_PASS_SECRET ?? "").trim() }
+}
+
+export effect function addressAt(raw: string) {
+  const parsed = parseDispatchHost(raw, (try previewInputs()).domain)
+  if (parsed.kind === "invalid") return undefined
+  const part = parsed.kind === "app" ? parsed.part : "published"
+  const cell = parsed.kind === "app" ? try projectNamed(parsed.name) : try domainApp(parsed.host)
+  if (cell === undefined) return undefined
+  const serving = try servingAt(cell)
+  const answers = serving !== undefined && (part === "preview" ? serving.preview : serving.published)
+  return answers ? { cell, part, host: parsed.host, serving } : undefined
+}
+
+effect function makerTicket(request: Request, url: URL) {
+  const nonce = url.searchParams.get("nonce") ?? ""
+  const { secret } = try previewInputs()
+  const at = try addressAt(url.searchParams.get("host") ?? "")
+  if (at === undefined || nonce === "") return page(request, url, notAnswering)
+  if (secret === "") return page(request, url, unwired)
+  const back = new URL(`https://${at.host}${makerTicketPath}`)
+  back.searchParams.set("back", pathBack(url.searchParams.get("back")))
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence?.kind !== "session") return url.searchParams.get("quiet") === "1" ? away(back.toString()) : away(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+  const who = try Effect.option(acting(evidence, at.cell, "write", "hosting"))
+  if (Option.isSome(who) && who.value.role !== undefined && isMaker(who.value.role)) {
+    const now = try (try Clock).now
+    back.searchParams.set("pass", try promise(() => mintPass(secret, { app: `${at.cell.org}/${at.cell.project}`, host: at.host, person: evidence.person, epoch: at.serving.epoch, exp: now + passLifeMs, nonce }, "maker")))
+  }
+  return away(back.toString())
+}
+
+export effect function previewTicket(request: Request, url: URL) {
+  if (url.searchParams.get("purpose") === "maker") return try makerTicket(request, url)
+  const { domain, secret } = try previewInputs()
+  const host = parseDispatchHost(url.searchParams.get("host") ?? "", domain)
   const nonce = url.searchParams.get("nonce") ?? ""
   if (host.kind !== "app" || host.part !== "preview" || nonce === "") return page(request, url, notAnswering)
-  const secret = (inputs?.secrets.PREVIEW_PASS_SECRET ?? "").trim()
   if (secret === "") return page(request, url, unwired)
   const cell = try projectNamed(host.name)
   if (cell === undefined) return page(request, url, notAnswering)
@@ -64,7 +105,7 @@ export effect function previewTicket(request: Request, url: URL) {
   if (visitor.kind === "signedOut") return away(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
   if (visitor.kind === "uninvited") return page(request, url, privatePreview)
   const now = try (try Clock).now
-  const pass = try promise(() => mintPass(secret, { host: host.host, person: visitor.person, epoch: app.epoch, exp: now + passLifeMs, nonce }))
+  const pass = try promise(() => mintPass(secret, { app: `${cell.org}/${cell.project}`, host: host.host, person: visitor.person, epoch: app.epoch, exp: now + passLifeMs, nonce }))
   const back = new URL(`https://${host.host}${ticketPath}`)
   back.searchParams.set("pass", pass)
   back.searchParams.set("back", pathBack(url.searchParams.get("back")))

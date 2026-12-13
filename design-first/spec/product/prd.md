@@ -224,7 +224,7 @@ the prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 | 7 | **Share the design with a stakeholder who comments** | Press Share → under Design choose "Anyone with the link" and copy the link that appears → the stakeholder opens it with no account, clicks through, gives a name and comments on an element → the owner finds the comment as a chip in the composer and presses Send | `#project/design?dialog=share`, `#shared/design`, `#project/design` | [Sharing and teams](#sharing-and-teams), [Design canvas and comments](#design-canvas-and-comments) |
 | 8 | **Run out of trial credits and choose a plan** | Spend the ten-credit trial → the composer offers See plans; everything stays open, shareable and downloadable → choose Builder for $25 → pay on Stripe's page → return with 37.5 purchased credits and both tiers | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
 | 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · Est. 25 credits" and confirm the app's address → Planning, Building and Checking pass, with lines such as "Building the booking screen" and the same rough time left the App tab gave before → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
-| 10 | **Preview, publish and go back** | Open the preview at its address → in Share, under App preview, invite a stakeholder, who opens it → press Publish: the app is live at its own address → later press "Go back to the previous version", and the earlier version is live again | `#project/app`, `#project/app?dialog=share`, `#shared/app` | [Preview, publish and domains](#preview-publish-and-domains), [Sharing and teams](#sharing-and-teams) |
+| 10 | **Preview, publish and go back** | Open the preview at its address → in Share, under App preview, invite a stakeholder, who opens it → sign in and save on the preview → press Publish: the app is live at its own address and starts empty → later press "Go back to the previous version", and the earlier version is live again | `#project/app`, `#project/app?dialog=share`, `#shared/app` | [Preview, publish and domains](#preview-publish-and-domains), [Sharing and teams](#sharing-and-teams) |
 | 11 | **Update the app after a design change** | Change the design by chat → the primary button turns to Update app, with a dot → press "Update app · Est. 5 credits" → the build names only what changed → the preview is new and Publish shows a dot → press Publish | `#project/design`, `#project/app` | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
 | 12 | **Connect or buy a domain** | On App open Domain → search a name, see its price per year, pay on Stripe's page → the domain reads Setting up, then Active, and the published app answers on it; or choose "Use one I own", add the one record shown, and wait for Active | `#project/app/domain`, `#checkout` | [Preview, publish and domains](#preview-publish-and-domains), [Plans and payments](#plans-and-payments) |
 | 13 | **Work with a team** | Open People from the account menu → make a team and add people by email → in a project's Share dialog add the team as "Can view" → each member finds the project under "Shared with me" → a member invited as "Can edit" who has no paid plan views and comments, and sees what a plan adds | `#people`, `#project/design?dialog=share`, `#projects/shared` | [Sharing and teams](#sharing-and-teams), [Identity](#identity) |
@@ -465,12 +465,14 @@ Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
 19. The project's menu offers "Download a copy" of the design and the stories
     to the owner and to anyone who can edit; Settings downloads every project
     the person owns. Once a build exists, this menu and Export project in
-    App also offer a ZIP of the source for the preview or a chosen published
-    version. Only the owner can download the full project ZIP. It adds the
+    App open the export dialog, which offers a ZIP of the source for the
+    preview or a chosen published version only while Advanced mode is on.
+    Only the owner can download the full project ZIP. It adds the
     current design, stories, rendered screens and built website. Its manifest
     identifies the design revision, app version and Git commit separately.
-    The static hosting provider provisions no customer database. The manifest
-    records that explicitly. External services, data saved in browsers,
+    What the app's users saved and their sign-ins stay on slop.tech, at the
+    preview's and the published app's address, and are not in the archive;
+    the dialog and the manifest say so. External services, data saved in browsers,
     account credentials and environment files stay out of the archive.
 20. A link, a preview address and a published app each carry a way to report
     it to staff. A visitor of a published app sees a slim bar naming the app,
@@ -511,7 +513,9 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
 16. A domain is paid for on a one-off Stripe Checkout, apart from the plan.
 17. A download of the design and the stories is always available. A download
     of the app's code is available in Advanced mode. Neither depends on the
-    plan.
+    owner's plan: the owner downloads both on Free. Someone invited to edit
+    downloads them while they are an editor, which takes a paid plan of their
+    own.
 18. The product shows credits and estimates before work, never charges another person's wallet, and never hides charges until after the
     button is pressed.
 19. When a provider disconnects, the reservation stays open. Billing checks the original request again without repeating the work.
@@ -630,8 +634,9 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
    app shows whenever the design is ahead of the app.
 6. "Go back to the previous version" makes the last published version live
    again in one press. It changes the app, not what the app's users have
-   saved, and says so. Published versions lets an editor restore any
-   retained release and move forward again. It checks that the live version
+   saved, and says so. Published versions lets an editor go back to any
+   older retained version, or publish a newer one again, in the same words,
+   without repeating the previous version. It checks that the live version
    is still the one shown before switching.
 7. An app's name is unique across slop.tech. A name that is taken, reserved
    or imitates a known brand, digits for letters included ("paypa1",
@@ -641,9 +646,15 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
    made, that the old address will stop working.
 9. A built app has storage, and sign-in for its own users, without the person
    choosing or setting up either. No database or hosting choice is shown.
-   The current static hosting provider does not yet provision this storage
-   or sign-in. Downloading the site cannot recover data the browser or an
-   external service stores.
+   The preview keeps its own data and users, and publishing copies nothing,
+   so the published app starts empty. The app's users sign in with a link
+   emailed by slop.tech. The person and their editors see and tidy
+   everything the app keeps on slop.tech's own page at each address, which
+   "See what your app keeps" on the App tab opens: they read records, remove
+   the ones they tick, a whole collection or a person with what they saved,
+   download everything as one file, and copy what they put up on the
+   preview's Site to the published app. Going back or downloading the
+   project leaves what the app's users saved where it is.
 10. Domain offers two ways: connect a domain the person owns, or search for
     one and buy it.
 11. Connecting shows the one record to add at the person's domain company and
@@ -836,6 +847,17 @@ The privacy page says this in the same plain words.
   deletes its own projects with all their records, while what the person
   sent in a project another owns stays with that project until it is
   deleted. Platform logs are kept 30 days.
+- **An app's own users.** The emails and data of the people who use an app
+  someone built live only in that app's two stores, one for the preview and
+  one for the published app, are deleted with the project, and a user of
+  the app can delete themselves and everything they saved in it. The app's
+  makers see, download and remove them. To limit sign-in mail, slop.tech
+  keeps a keyed digest of each email and network that asked, never the
+  email or address itself, for two days.
+- **Your name on your app.** The bar at the foot of every public page of an
+  app names its maker by the name on their account, as Google or Apple gave
+  it, so anyone who opens the app sees it. Someone with no name on their
+  account is left off the bar, and no part of their email is shown.
 - **What is never held.** Card numbers stay with Stripe. slop.tech holds no
   password.
 
@@ -856,7 +878,7 @@ money. The table says what each need runs on and where it stands today.
 | Build machines | Sandboxes from Boat, each made from the helper image (a Boat saved snapshot named by `BOAT_TASK_IMAGE`, published with `pnpm cli box image`) and running the helper `vc-box task` from `apps/box`; warm spares from `containers`; one machine per check run | Exists; egress narrows to the gateway proxy and package sources, a check machine's to package sources and the repository; a task machine is never made without the image |
 | Build cache | Stage results in R2 under the hash of their inputs, recorded by `cache`; the cache-gateway Worker is deployed and nothing calls it yet | Exists, unseen |
 | The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Built: hosting writes each app's routes, dispatch lets an invite-only preview open only with a pass from slop.tech, and it ends every page of a preview or published app with its address and "Report this page". Public pages can also name the app and maker |
-| An app's storage and its users' sign-in | SQLite Durable Objects belonging to the app | Not built: a version is uploaded as its static files only; Postgres and long-running services on Railway are removed |
+| An app's storage and its users' sign-in | A SQLite Durable Object of the dispatch Worker per app address (`AppStore`), at `/_slop/` on the app's own address | Built: four shelves (mine, shared, site, inbox), sign-in by emailed link, makers through slop.tech's preview pass, erased by the purge; Postgres and long-running services on Railway are removed |
 | Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Built |
 | Bought domains | A registrar reseller's API, behind one interface | Built: search, buy, renew and move out, paid through Stripe |
 | Sign-in | Better Auth on Workers | Exists; device codes and agent sign-in are removed |
@@ -1114,7 +1136,12 @@ tenant domain. Configure proxied wildcard DNS and TLS for
 `CLOUDFLARE_API_TOKEN` for tenant script and asset uploads and route KV
 writes. The deployment binds the tenant wildcard route to Dispatch and the
 custom Control hostname to Control. It passes the Control origin and the
-same preview secret to Dispatch. The Cloudflare account, dispatch namespace
+same preview secret to Dispatch, and, when `CF_EMAIL_TOKEN` is set, the mail
+settings Dispatch needs to send an app's sign-in links: the email endpoint,
+`CF_EMAIL_TOKEN`, `CF_ACCOUNT_ID` and `EMAIL_FROM`. Dispatch also gains the
+`AppStore` Durable Object class, which keeps each app address's saved records
+and users, and a sweep every 15 minutes. Never rename or remove the Dispatch
+Worker or that class: either erases every app's saved data. The Cloudflare account, dispatch namespace
 and route KV namespace come from the resources created for this stage.
 
 Control uses its private R2 binding for checked output, source, call records,
@@ -1130,7 +1157,10 @@ Use a dedicated runner per OS. Each runner accepts only the configured
 organization, project, application ID and target. Before enrollment, test
 the publisher's own shell with its normal signing tools. Keep the shell
 outside the repository and the results directory. Only checked client
-assets go into its fresh `dist` directory. An exported project cannot
+assets go into its fresh `dist` directory. A shell serves them from its own
+origin, where an app's `/_slop/` calls cannot reach its address, so control
+refuses a native release of a version whose client files call `/_slop/` and
+says to share the app's address instead. An exported project cannot
 choose a build command or supply its own signing shell.
 
 1. Prepare a private JSON file with `origin` (the runner's HTTPS origin),

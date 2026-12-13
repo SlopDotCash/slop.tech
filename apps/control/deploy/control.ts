@@ -57,7 +57,8 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
     { path: "/", bodyIncludes: ['id="root"', ...linked] },
     { path: "/signin", expectedHeaders: { "content-type": "text/html" }, bodyIncludes: linked },
     { path: "/signin", headers: { accept: "text/html" }, expectedHeaders: { "content-type": "text/html" }, bodyIncludes: [shell, "</body>"] },
-    { path: "/auth/get-session", expectJson: (session) => session === null },
+    { path: "/auth/get-session", expectedHeaders: { "cache-control": "no-store" }, expectJson: (session) => session === null },
+    { path: "/auth/ok", expectJson: (body) => typeof body === "object" && body !== null && "ok" in body && body.ok === true },
     ...assetsToCheck.map(({ path, mime }) => (mime ? { path, expectedHeaders: { "content-type": mime } } : { path })),
   ], {
     assetHash: assets.hash,

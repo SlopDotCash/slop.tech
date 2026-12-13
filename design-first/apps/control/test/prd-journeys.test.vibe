@@ -1,13 +1,13 @@
 // spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Every attempted generation settles its usage"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use credits"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Watch each person's margin"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Publish and go back"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/review/index.md, "Story: Share the design"; spec/cache/index.md, "Story: Never install twice"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"
 import { assert, it } from "@effect/vitest"
-import { creditsFor, nativePrices, ProviderInputs, cellName, dropBundle, getBundle, ids, putBundle, runBundle, spaceOf, versionBundle } from "@vc/kit"
+import { creditsFor, nativePrices, ProviderInputs, cellName, dropBundle, getBundle, getSource, ids, putBundle, runBundle, spaceOf, versionBundle } from "@vc/kit"
 import type { AppAt, CellRef, Command, InstanceKey, Instant, NativeJob, NativeRequest, NativeResponse, PersonId, Signal } from "@vc/kit"
 import { fullTwinLayer, inStack, onMain, openDatabase, pushBranch, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { Twins, r2TwinKeys, r2TwinSecrets } from "@vc/twins"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import type { Goal } from "@vc/swarm"
 import { billingClock, signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
-import type { AppCode, BuildView } from "@vc/builds"
+import type { BuildView } from "@vc/builds"
 import type { Conversation, Turn } from "@vc/chat"
 import type { DocumentView, Download } from "@vc/design"
 import { CallRecords, callsBucket, makeCallRecords } from "@vc/models"
@@ -27,12 +27,13 @@ import { sameDayNextMonth, stubCredentials } from "./stub.vibe"
 
 module node {
   import { createHash } from "node:crypto"
+  import { DatabaseSync } from "node:sqlite"
   import { rmSync } from "node:fs"
   import { tmpdir } from "node:os"
   import { join } from "node:path"
   import { fileURLToPath } from "node:url"
   import { startWorkerHttpServer, type StackExecutionContext, type WorkerFetchHandler } from "@vc/harness"
-  import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
+  import { handleDispatch, sqlAppStores, sweep as sweepStores, type DispatchEnv, type Sql, type SqlRow } from "@vc/dispatch"
   import { sendS3 } from "@vc/kit"
   import { r2TwinKeys } from "@vc/twins"
   import { commands, runCli } from "@repo/cli"
@@ -104,7 +105,18 @@ module node {
     readonly routes: () => string
     readonly forwarded: Array<Forwarded>
     readonly control: (request: Request) => Promise<Response>
-  }): WorkerFetchHandler {
+    readonly email: string
+    readonly now: () => number
+  }): { readonly handler: WorkerFetchHandler; readonly sweep: () => Promise<ReadonlyArray<string>> } {
+    const kept = new Map<string, Sql>()
+    const sqlAt = (address: string): Sql => {
+      const db = new DatabaseSync(":memory:")
+      const sql = kept.get(address) ?? { exec: (query, ...binds) => db.prepare(query).all(...binds) as ReadonlyArray<SqlRow> }
+      kept.set(address, sql)
+      return sql
+    }
+    const kv = (key = "") => `/client/v4/accounts/${encodeURIComponent(opts.accountId)}/storage/kv/namespaces/${encodeURIComponent(opts.routes())}/${key}`
+    const bearer = { authorization: "Bearer cf_twin_token" }
     const twin = (path: string, init: RequestInit = {}) =>
       fetch(`${opts.cloudflareUrl}${path}`, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers).entries()), "x-vibestack-namespace": opts.namespace } })
     const env: DispatchEnv = {
@@ -122,12 +134,21 @@ module node {
       },
       ROUTES: {
         get: async (key) => {
-          const found = await twin(`/client/v4/accounts/${encodeURIComponent(opts.accountId)}/storage/kv/namespaces/${encodeURIComponent(opts.routes())}/values/${encodeURIComponent(key)}`, { headers: { authorization: "Bearer cf_twin_token" } })
+          const found = await twin(kv(`values/${encodeURIComponent(key)}`), { headers: bearer })
           return found.ok ? found.text() : null
         },
+        list: async ({ prefix }) => {
+          const listed = (await (await twin(`${kv("keys")}?prefix=${encodeURIComponent(prefix)}`, { headers: bearer })).json()) as { readonly result?: ReadonlyArray<{ readonly name: string }> }
+          return { keys: listed.result ?? [], list_complete: true }
+        },
+        delete: async (key) => {
+          await twin(kv(`values/${encodeURIComponent(key)}`), { method: "DELETE", headers: bearer })
+        },
       },
+      APP_STORE_HOST: sqlAppStores(sqlAt, { EMAIL_API: opts.email, CF_EMAIL_TOKEN: "cf_twin_token", TWIN_NAMESPACE: opts.namespace }),
+      CLOCK_NOW: opts.now,
     }
-    return (request, ctx) => handleDispatch(request, env, ctx)
+    return { handler: (request, ctx) => handleDispatch(request, env, ctx), sweep: () => sweepStores(env) }
   }
 
   /** @throws {never} */
@@ -162,11 +183,11 @@ import { sha256Of, dropWorkspaces, publishedImage, makeCacheWorker, makeControlP
 const dayMs = 24 * 60 * 60 * 1000
 
 const j1Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/cache/index.md, "Story: Never install twice"; spec/review/index.md, "Story: Take down what breaks the rules"`
-const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/design/index.md, "Story: Write a story by hand"; spec/hosting/index.md, "Story: Publish and go back"; spec/web/index.md, "Story: Create the app, follow its build and publish it"`
+const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/design/index.md, "Story: Write a story by hand"; spec/hosting/index.md, "Story: Publish and go back"; spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"`
 const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Publish and go back"`
 const j11Cite = `spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Use credits"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/hosting/index.md, "Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan"`
 const j12Cite = `spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"`
-const j13Cite = `spec/billing/index.md, "Each cancel the platform owes Stripe is tried until Stripe takes it"; spec/billing/index.md, "Story: Watch each person's margin"; spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Answer a support question"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever"; spec/models/index.md, "A deleted project's calls are forgotten"; spec/identity/index.md, "Story: Delete my account"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/index.md, "Purging the project takes its preview and published app away for good"`
+const j13Cite = `spec/billing/index.md, "Each cancel the platform owes Stripe is tried until Stripe takes it"; spec/billing/index.md, "Story: Watch each person's margin"; spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Answer a support question"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever"; spec/models/index.md, "A deleted project's calls are forgotten"; spec/identity/index.md, "Story: Delete my account"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/index.md, "Purging the project takes its preview and published app away for good"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"`
 
 effect function check(condition: boolean, message: string) {
   try Effect.try(() => assert.isTrue(condition, message))
@@ -239,6 +260,7 @@ effect function openFullStack(tag: string, runner = false) {
   let localHandler: ((req: globalThis.Request) => Promise<globalThis.Response>) | undefined = undefined
   const controlProxy = makeControlProxy(() => localHandler)
 
+  const stackClock = { now: () => Date.now() }
   const dispatchWorker = makeDispatch({
     cloudflareUrl: endpoints.cloudflare,
     namespace,
@@ -247,6 +269,8 @@ effect function openFullStack(tag: string, runner = false) {
     routes: () => routes.id,
     forwarded,
     control: controlProxy,
+    email: endpoints.email,
+    now: () => stackClock.now(),
   })
   const cacheWorker = makeCacheWorker({ r2Url: endpoints.r2, bucket: cacheBucket, namespace })
   const runnerServer = runner ? try promise(() => startWorkerHttpServer(controlProxy)) : undefined
@@ -288,7 +312,7 @@ effect function openFullStack(tag: string, runner = false) {
     namespace,
     policy: policiesFor("20"),
     control: controlProxy,
-    dispatch: dispatchWorker,
+    dispatch: dispatchWorker.handler,
     cache: cacheWorker,
     secrets,
     projector: projectedNow(lists),
@@ -300,6 +324,7 @@ effect function openFullStack(tag: string, runner = false) {
     }),
   })
 
+  stackClock.now = () => stack.clockNow()
   const clock = { now: sync(() => stack.clockNow() as Instant) }
   const settling = try Semaphore.make(1)
   const settle = Semaphore.withPermit(settling, stack.cells.settle())
@@ -371,6 +396,7 @@ effect function openFullStack(tag: string, runner = false) {
       try dispatchSweep("thirty_day_purge", try clock.now)
     }
     try stack.cells.settle()
+    return try promise(() => dispatchWorker.sweep())
   }
 
   const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: "cf_twin_token" }
@@ -382,7 +408,10 @@ effect function openFullStack(tag: string, runner = false) {
 type FullStack = Effect.Success<ReturnType<typeof openFullStack>>
 
 effect function builtFromMain(env: FullStack, at: AppAt, runKey: string, page: string) {
-  try promise(async () => await putBundle({ bucket: `${env.stack.endpoints.r2}/slop-cache`, keys: r2TwinKeys, namespace: env.stack.namespace }, runBundle(at, runKey), { commit: sha256Of(page).slice(0, 40), files: [{ path: "index.html", base64: btoa(page) }] }))
+  try promise(async () => await putBundle({ bucket: `${env.stack.endpoints.r2}/slop-cache`, keys: r2TwinKeys, namespace: env.stack.namespace }, runBundle(at, runKey), { commit: sha256Of(page).slice(0, 40), files: [
+    { path: "index.html", base64: btoa(page) },
+    { path: "help.txt", base64: btoa("Web apps can sign in through /_slop/me.") },
+  ] }))
 }
 
 interface ChangeShape {
@@ -502,7 +531,7 @@ it.live(`Journey 1: First app checked and previewed — project create, 10-stage
 )
 
 // spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Wire and tool bindings for names"
-it.live(`Journey 2: First app in the browser — prompt project, checked versions become the preview, publish, publish again and go back (${j2Cite})`, () =>
+it.live(`Journey 2: First app in the browser — prompt project, checked versions become the preview, a user signs in and saves on the preview, publish and the published app starts empty, publish again and go back, each address keeps what its users saved, and a store release of an app that saves through its address is refused (${j2Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j2")
@@ -545,11 +574,35 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
         return [app.preview, app.published, app.previous]
       }
       const passMain = (seq: number) => effect {
-        try builtFromMain(env, { org, project }, `main-${seq}`, `<h1>Kayak Hire version ${seq}</h1>`)
+        const client = [
+          'fetch("/_slop/me")',
+          'const base = "/_slop"; fetch(base + "/me")',
+          'const endpoint = "/me"; fetch(`/_slop${endpoint}`)',
+        ][seq - 3]
+        try builtFromMain(env, { org, project }, `main-${seq}`, `<h1>Kayak Hire version ${seq}</h1>${client ? "<script>" + client + "</script>" : ""}`)
         try projRt.command({ kind: "signal", signal: wireSignal(projRef, projRef, "" as InstanceKey, "checksPassMainHosting", { runKey: `main-${seq}`, billed: 0, reused: 0 }, seq) })
         try env.stack.cells.settle()
       }
 
+      const preview = "kayak-hire--preview.slop.tech"
+      const published = "kayak-hire.slop.tech"
+      const fromPage = { "content-type": "application/json", "sec-fetch-site": "same-origin" }
+      const appCall = (host: string, method: string, path: string, cookie: string, body?: unknown) =>
+        env.stack.fetchDispatch<{ readonly records?: ReadonlyArray<{ readonly data: unknown }>; readonly user?: { readonly email: string } | null }>(host, path, { method, headers: { ...fromPage, ...(cookie === "" ? {} : { cookie }) }, ...(body === undefined ? {} : { body }) })
+      const signIn = (host: string, email: string) => effect {
+        try expectStatus(try appCall(host, "POST", "/_slop/sign-in", "", { email }), 202, `j2 a sign-in link is sent from ${host}`)
+        const mailed = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<{ readonly text: string }> }>("email", `/__twin/messages?to=${encodeURIComponent(email)}`)
+        const link = new URL(mailed.json.messages.at(-1)?.text.match(/https:\/\/\S+\/_slop\/sign-in\?\S+/)?.[0] ?? "https://nowhere.invalid/")
+        const page = try appCall(link.host, "GET", `${link.pathname}${link.search}`, "")
+        const form = Object.fromEntries(Array.from((page.text ?? "").matchAll(/name="(\w+)" value="([^"]*)"/g), (field) => [field[1] ?? "", field[2] ?? ""]))
+        const used = try env.stack.fetchDispatch(link.host, "/_slop/sign-in/link", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" }, raw: new URLSearchParams(form).toString() })
+        return [link.host, page.status === 200 ? used.status : page.status, (used.headers["set-cookie"] ?? "").split(";")[0] ?? ""] as const
+      }
+      const trips = (host: string, cookie: string) => effect {
+        return ((try appCall(host, "GET", "/_slop/mine/trips", cookie)).json.records ?? []).map((record) => record.data)
+      }
+
+      try expectStatus(try env.apiTool("hosting_claimName", `session:${owner}`, { org, project, name: "kayak-hire" }), 200, "j2 the app is named")
       const native = (body: NativeRequest, as = owner, idem = ids.make("IdemKey")) => env.stack.fetchControl<NativeResponse>("/api/v1/native", {
         method: "POST", body, headers: { authorization: "Bearer session:" + as, "idempotency-key": idem },
       })
@@ -678,8 +731,15 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
       try same(blockedHistory.json.jobs.map((item) => item.id), [retried.id, initial.id])
       try same((try details({ ...selected(retried), action: "refresh" })).job.id, retried.id)
       try wallet.settle({ person: owner, operation: "other-paid-work", buyerMicro: 0, request: "unused", final: true })
+      try expectStatus(try env.apiTool("review_choose", `session:${owner}`, { org, project, part: "AppPreview", audience: "Anyone" }), 200, "j2 the preview is opened to anyone")
+      const [previewHost, previewUsed, onPreview] = try signIn(preview, "pat@kayak.test")
+      const savedOnPreview = (try appCall(preview, "POST", "/_slop/mine/trips", onPreview, { data: { kayak: "Red" } })).status
       try expectStatus(try env.apiTool("hosting_publish", `session:${owner}`, { org, project }), 200, "j2 first publish")
       try same(try read, [1, 1, 0])
+      const previewSessionOnPublished = (try appCall(published, "GET", "/_slop/me", onPreview)).json.user
+      const [, , onPublished] = try signIn(published, "pat@kayak.test")
+      const publishedAtFirst = try trips(published, onPublished)
+      const savedOnPublished = (try appCall(published, "POST", "/_slop/mine/trips", onPublished, { data: { kayak: "Blue" } })).status
       try passMain(2)
       try same(try read, [2, 1, 0])
       try expectStatus(try native(draft), 403, "superseded preview")
@@ -689,6 +749,19 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
       try same(try read, [2, 2, 1])
       try expectStatus(try env.apiTool("hosting_goBack", `session:${owner}`, { org, project }), 200, "j2 go back")
       try same(try read, [2, 1, 0])
+      try passMain(3)
+      const savesData = try native({ ...draft, version: 3 })
+      try same([savesData.status, (savesData.json as { readonly error?: string }).error?.startsWith("This app saves what its users add")], [409, true])
+      const beforeBlocked = (try balance).used
+      for (const version of [4, 5]) {
+        try passMain(version)
+        const sharedBase = try native({ ...draft, version })
+        try same([sharedBase.status, (try balance).used], [409, beforeBlocked])
+      }
+      try same(
+        [previewHost, previewUsed, savedOnPreview, previewSessionOnPublished, publishedAtFirst, savedOnPublished, try trips(published, onPublished), try trips(preview, onPreview)],
+        [preview, 303, 201, null, [], 201, [{ kayak: "Blue" }], [{ kayak: "Red" }]],
+      )
       try env.stack.close()
     }
   },
@@ -881,11 +954,15 @@ it.live(`Create the app and watch it build (${buildsCite}; ${stopCite}): validat
             outOfDate: view.outOfDate,
           }
         }
+        const sourceNow = effect {
+          const live = (try env.readMachineState<{ readonly live: number }>(projRef, "hosting", "" as InstanceKey))?.live ?? 0
+          return try read<{ readonly commit: string; readonly source?: ReadonlyArray<{ readonly path: string; readonly base64: string }> }>("hosting_downloadSource", { ...at, version: live, archive: "source" })
+        }
         const codeOf = effect {
-          const code = try read<AppCode>("builds_download", at)
-          const files = code.files.map((file) => [file.path, new TextDecoder().decode(Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0)))] as const)
+          const code = try sourceNow
+          const files = (code.source ?? []).map((file) => [file.path, new TextDecoder().decode(Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0)))] as const)
           return {
-            app: code.app,
+            app: (try shown).builds.app,
             named: files.filter(([path]) => path === "package.json").map(([, text]) => text.includes(`"name":"tables"`)),
             written: files.filter(([path]) => path.endsWith(".txt")),
             built: files.filter(([path]) => path.startsWith("dist/") || path.startsWith("node_modules/")).length,
@@ -914,7 +991,7 @@ it.live(`Create the app and watch it build (${buildsCite}; ${stopCite}): validat
         const [book = 0, cancel = 0] = design.doc.stories.map((story) => story.id)
         const cancelButton = design.doc.stories[1]?.steps[0]?.links[0] ?? 0
         const beforeBuild = try shown
-        const noCodeYet = (try env.apiTool("builds_download", as, at)).status
+        const noCodeYet = (try env.apiTool("hosting_downloadSource", as, { ...at, version: 1, archive: "source" })).status
 
         const unnamed = (try env.apiTool("builds_create", as, at)).status
         try expectStatus(try env.apiTool("hosting_claimName", as, { ...at, name: "tables" }), 200, "the app is named")
@@ -1033,7 +1110,7 @@ it.live(`Create the app and watch it build (${buildsCite}; ${stopCite}): validat
         ])
         try read<unknown>("builds_update", at)
         const trimmed = try builtUntil(5)
-        const trimmedCode = try read<AppCode>("builds_download", at)
+        const trimmedCode = try sourceNow
         const trimmedCalls = try calls
         const [trimmedHelper = ""] = try containersOf("build-5")
         const trimmedBrief = (try env.apiTool("builds_readBrief", `run:${org}:${project}:${trimmedHelper}`, { ...at, goal: "build-5", task: 0 })).json.value
@@ -1057,7 +1134,7 @@ it.live(`Create the app and watch it build (${buildsCite}; ${stopCite}): validat
         const expiredCalls = try calls
         const expiredMails = try mails
         const expiredMain = try onMain(env.repos, at, "bookings.txt")
-        try same(try read<AppCode>("builds_download", at), trimmedCode)
+        try same(try sourceNow, trimmedCode)
 
         try scripted(env, [
           { kind: "tool_use", name: "plan_app", input: { steps: [
@@ -1112,16 +1189,17 @@ it.live(`Create the app and watch it build (${buildsCite}; ${stopCite}): validat
         const stoppedResult = try env.readMachineState<{ readonly result: string }>(projRef, "checks", "build-9/main-0" as InstanceKey)
         const stoppedCheckingSpent = try calls
         const stoppedChecking = [viewOf(try shown).stage, try onMain(env.repos, at, "book.txt"), stoppedResult?.result, try previewed]
-        try same(try read<AppCode>("builds_download", at), trimmedCode)
+        try same(try sourceNow, trimmedCode)
         const hosting = try env.readMachineState<{ readonly live: number; readonly preview: number }>(projRef, "hosting", "" as InstanceKey)
         if (!hosting || hosting.live < 1 || hosting.live >= hosting.preview) return try die(new Error("The failed upload must leave the prior preview live"))
         const bucket = { bucket: `${env.stack.endpoints.r2}/slop-cache`, keys: r2TwinKeys, namespace: env.stack.namespace }
         const version = versionBundle(at, hosting.live)
         const retained = try Effect.tryPromise(() => getBundle(bucket, version))
-        if (!retained) return try die(new Error("The last uploaded preview lost its source"))
+        const retainedSource = try Effect.tryPromise(() => getSource(bucket, version))
+        if (!retained || !retainedSource?.length) return try die(new Error("The last uploaded preview lost its source"))
         try Effect.tryPromise(() => dropBundle(bucket, version))
-        try expectStatus(try env.apiTool("builds_download", as, at), 409, "an absent preview cannot export another version")
-        try Effect.tryPromise(() => putBundle(bucket, version, retained))
+        try expectStatus(try env.apiTool("hosting_downloadSource", as, { ...at, version: hosting.live, archive: "source" }), 409, "an absent preview cannot export another version")
+        try Effect.tryPromise(() => putBundle(bucket, version, { ...retained, source: retainedSource }))
 
         try read<unknown>("design_editText", { ...at, element: design.doc.stories[0]?.steps[0]?.links[0] ?? 0, words: "Book now" })
         env.flags.settling = false
@@ -1679,7 +1757,8 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       const reminders = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<unknown> }>("email", "/__twin/messages?subject=pause%20in")
       const ended = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<unknown> }>("email", "/__twin/messages?subject=plan%20has%20ended")
       const runsAtPurge = try helperRuns
-      try env.sweep()
+      try env.stack.advanceClock(3 * 60_000)
+      const erased = try env.sweep()
       const purgedRuns = try helperRuns
       const nameFree = try env.apiTool("hosting_claimName", `session:${next}`, { org: nextOrg, project: laterProject, name: "exit-app" })
       const domainFree = try env.apiTool("hosting_connectDomain", `session:${next}`, { org: nextOrg, project: laterProject, host })
@@ -1692,7 +1771,7 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       try same([refusedCancel, cancelTaken], [[[{ sub: paidAccount?.subscription, refund: false }], "active"], [[], "canceled"]])
       try same([lateSubs.map((sub) => sub.status), lateRefunds, lateAccount?.owed, lateAccount?.plan, lateAccount?.subscription], [["canceled"], [true], [], "Free", ""])
       try same([monthsOf(owner), monthsOf(late)], [[[0, "Free", 0], [1, "Builder", 2500]], [[0, "Free", 0]]])
-      try same([loggedRuns.length, runsAtPurge.length, purgedRuns.length], [1, 1, 0])
+      try same([loggedRuns.length, runsAtPurge.length, purgedRuns.length, erased.includes(`${org}/${project}`)], [1, 1, 0, true])
       try same([staffLogs.status, staffLogs.json.runs, ownerLogs.status], [200, [{ task: 0, attempt: 0, run: "lse_exit", exec: [], egress: [] }], 403])
       try same(
         [paidAccount?.plan, closedAccount?.closed, closedAccount?.plan, closedAccount?.subscription, closedAccount?.lapsedAt, closedAccount?.period, closedAccount?.periodEnds, closedClock?.events, closedClock?.next, reminders.json.messages.length, ended.json.messages.length],

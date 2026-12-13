@@ -1,1 +1,1 @@
-export { default } from "../src/index.ts";
+export { default, AppStore } from "../src/index.ts";

@@ -91,7 +91,7 @@ function Look({ place, entry, expected, versions, canEdit, onRestored }: LookPro
   return (
     <section aria-label="The version picked" className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
       <div className="flex flex-wrap items-center gap-3">
-        <p className="flex min-w-0 flex-1 flex-col">
+        <p className="flex min-w-48 flex-1 flex-col">
           <strong className="font-medium">{historySaid(entry, place.nameOf)}</strong>
           <span className="text-xs text-muted-foreground">{whenSaid(entry.at)}</span>
         </p>

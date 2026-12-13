@@ -1,5 +1,5 @@
 import type { Controls, Twin } from "./twin.vibe"
-import { type Json, bearer, bodyJson, header, iso, query, randomToken, reply, segments } from "./boat.vibe"
+import { bearer, bodyJson, header, iso, randomToken, reply, segments } from "./boat.vibe"
 
 module node {
   import {
@@ -48,16 +48,6 @@ module node {
     return rawFormatCannedSseStream(chunks, options)
   }
 
-  export type LlmVendor = "anthropic" | "openai" | "xai" | "meta" | "gemini" | "gateway"
-
-  export interface LlmModelInfo {
-    readonly id: string
-    readonly vendor: LlmVendor
-    readonly displayName: string
-    readonly createdAt: string
-    readonly createdUnix: number
-  }
-
   export interface LlmUsageOverride {
     readonly buyerCostMicro?: number
     readonly inputTokens?: number
@@ -76,7 +66,6 @@ module node {
     | { readonly kind: "error"; readonly status: number; readonly errorType?: string; readonly code?: string; readonly message: string; readonly retryAfter?: number; readonly inBody?: boolean; readonly usage?: LlmUsageOverride }
 
   export interface MatchInput {
-    readonly vendor: LlmVendor
     readonly path: string
     readonly model: string
     readonly text: string
@@ -91,7 +80,6 @@ module node {
 
   export interface ScriptRuleInput {
     readonly id?: string
-    readonly vendor?: string
     readonly model?: string
     readonly path?: string
     readonly tool?: string
@@ -231,7 +219,6 @@ module node {
     const textContains = typeof rawContains === "string" ? rawContains : asStringArray(rawContains)
     return {
       id: asString(rec.id),
-      vendor: asString(rec.vendor),
       model: asString(rec.model),
       path: asString(rec.path),
       tool: asString(rec.tool),
@@ -261,7 +248,6 @@ module node {
       ...(r.caseSensitive !== undefined ? { caseSensitive: r.caseSensitive } : {}),
       ...(r.turn !== undefined ? { turn: r.turn } : {}),
       ...(r.callCount !== undefined ? { callCount: r.callCount } : {}),
-      ...(r.vendor !== undefined ? { match: (req: MatchInput) => req.vendor === r.vendor } : {}),
       ...(r.respond !== undefined ? { respond: r.respond } : {}),
       ...(r.sequence !== undefined ? { sequence: r.sequence } : {}),
     }))
@@ -292,7 +278,7 @@ module node {
       return {
         kind: "unmatched",
         message: error instanceof Error ? error.message : String(error),
-        requestSummary: `vendor=${input.vendor}, model=${input.model}`,
+        requestSummary: `model=${input.model}`,
         availableRules: [],
       }
     }
@@ -301,45 +287,17 @@ module node {
   /** @throws {never} */
   export function extractText(value: unknown): string {
     if (typeof value === "string") return value
-    if (Array.isArray(value)) {
-      const parts: Array<string> = []
-      for (const item of value) {
-        const text = extractText(item)
-        if (text !== "") parts.push(text)
-      }
-      return parts.join("\n").trim()
-    }
-    const rec = asRecord(value)
-    if (rec === undefined) return ""
-    const type = asString(rec.type)
-    if (type === "text" || type === "input_text" || type === "output_text") return asString(rec.text) ?? ""
-    if (type === "tool_result" || type === "function_call_output") return extractText(rec.content ?? rec.output)
-    if (typeof rec.text === "string") return rec.text
-    if (rec.parts !== undefined) return extractText(rec.parts)
-    if (rec.content !== undefined) return extractText(rec.content)
-    if (rec.functionResponse !== undefined) return JSON.stringify(rec.functionResponse)
-    return ""
+    if (Array.isArray(value)) return value.map(extractText).filter((text) => text !== "").join("\n").trim()
+    return asString(asRecord(value)?.text) ?? ""
   }
 
   /** @throws {never} */
   export function extractToolNames(rawTools: unknown): ReadonlyArray<string> {
     if (!Array.isArray(rawTools)) return []
-    const names: Array<string> = []
-    for (const item of rawTools) {
-      const rec = asRecord(item)
-      if (rec === undefined) continue
-      const direct = asString(rec.name)
-      if (direct !== undefined) names.push(direct)
-      const fn = asRecord(rec.function)
-      const fnName = asString(fn?.name)
-      if (fnName !== undefined) names.push(fnName)
-      const decls = Array.isArray(rec.functionDeclarations) ? rec.functionDeclarations : Array.isArray(rec.function_declarations) ? rec.function_declarations : []
-      for (const decl of decls) {
-        const declName = asString(asRecord(decl)?.name)
-        if (declName !== undefined) names.push(declName)
-      }
-    }
-    return names
+    return rawTools.flatMap((item) => {
+      const name = asString(asRecord(asRecord(item)?.function)?.name)
+      return name === undefined ? [] : [name]
+    })
   }
 }
 
@@ -363,41 +321,22 @@ import type {
   CannedSseChunk,
   LlmContentBlock,
   LlmMatcherBox,
-  LlmModelInfo,
-  LlmVendor,
   ScriptedLlmReply,
   ScriptRuleInput,
 } from node
 
-export const llmTwinKeys = {
-  anthropic: "sk-ant-twin-test",
-  openai: "sk-openai-twin-test",
-  siwc: "siwc_twin_test",
-  siwcLimited: "siwc_limited_twin_test",
-  xai: "xai-twin-test",
-  meta: "meta-twin-test",
-  gemini: "AIzaTwinTestKey",
-} as const
+const gatewayModels: ReadonlyArray<{ readonly id: string; readonly created: number }> = [
+  { id: "gpt-6.2-sol", created: 1788220800 },
+  { id: "gpt-6.3-astra", created: 1796083200 },
+  { id: "deepseek-v4.1-flash", created: 1790812800 },
+  { id: "claude-haiku-5.5", created: 1790812800 },
+  { id: "claude-sonnet-5.5", created: 1790812800 },
+  { id: "claude-opus-5.5", created: 1790812800 },
+]
 
-const seededModels: ReadonlyArray<LlmModelInfo> = [
-  { id: "claude-sonnet-4-6", vendor: "anthropic", displayName: "Claude Sonnet 4.6", createdAt: "2026-02-17T00:00:00Z", createdUnix: 1771286400 },
-  { id: "claude-opus-4-6", vendor: "anthropic", displayName: "Claude Opus 4.6", createdAt: "2026-02-05T00:00:00Z", createdUnix: 1770249600 },
-  { id: "claude-haiku-4-5-20251001", vendor: "anthropic", displayName: "Claude Haiku 4.5", createdAt: "2025-10-01T00:00:00Z", createdUnix: 1759276800 },
-  { id: "gpt-6.2-sol", vendor: "openai", displayName: "GPT-6.2 Sol", createdAt: "2026-09-01T00:00:00Z", createdUnix: 1788220800 },
-  { id: "gpt-6.2-astra", vendor: "openai", displayName: "GPT-6.2 Astra", createdAt: "2026-09-01T00:00:00Z", createdUnix: 1788220800 },
-  { id: "gpt-6.1-terra", vendor: "openai", displayName: "GPT-6.1 Terra", createdAt: "2026-06-01T00:00:00Z", createdUnix: 1780272000 },
-  { id: "gpt-6-luna", vendor: "openai", displayName: "GPT-6 Luna", createdAt: "2026-03-01T00:00:00Z", createdUnix: 1772323200 },
-  { id: "grok-4.7", vendor: "xai", displayName: "Grok 4.7", createdAt: "2026-08-15T00:00:00Z", createdUnix: 1786752000 },
-  { id: "muse-spark-1.3", vendor: "meta", displayName: "Muse Spark 1.3", createdAt: "2026-09-15T00:00:00Z", createdUnix: 1789430400 },
-  { id: "gemini-4-hydrogen", vendor: "gemini", displayName: "Gemini 4 Hydrogen", createdAt: "2026-08-01T00:00:00Z", createdUnix: 1785542400 },
-  { id: "gemini-4-neon", vendor: "gemini", displayName: "Gemini 4 Neon", createdAt: "2026-08-01T00:00:00Z", createdUnix: 1785542400 },
-  { id: "gemini-4-carbon", vendor: "gemini", displayName: "Gemini 4 Carbon", createdAt: "2026-08-01T00:00:00Z", createdUnix: 1785542400 },
-  { id: "gpt-6.2-sol", vendor: "gateway", displayName: "GPT-6.2 Sol", createdAt: "2026-09-01T00:00:00Z", createdUnix: 1788220800 },
-  { id: "gpt-6.3-astra", vendor: "gateway", displayName: "GPT-6.3 Astra", createdAt: "2026-12-01T00:00:00Z", createdUnix: 1796083200 },
-  { id: "deepseek-v4.1-flash", vendor: "gateway", displayName: "DeepSeek V4.1 Flash", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
-  { id: "claude-haiku-5.5", vendor: "gateway", displayName: "Claude Haiku 5.5", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
-  { id: "claude-sonnet-5.5", vendor: "gateway", displayName: "Claude Sonnet 5.5", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
-  { id: "claude-opus-5.5", vendor: "gateway", displayName: "Claude Opus 5.5", createdAt: "2026-10-01T00:00:00Z", createdUnix: 1790812800 },
+const markets = [
+  { model: "gpt-6.2-sol", best_trusted_offer_discount_pct: 90 },
+  { model: "gpt-6.3-astra", best_trusted_offer_discount_pct: 75.06 },
 ]
 
 interface TokenMeter {
@@ -411,11 +350,9 @@ interface RecordedCall {
   readonly buyerCostMicro?: number
   readonly seq: number
   readonly id: string
-  readonly vendor: LlmVendor
   readonly path: string
   readonly model: string
   readonly stream: boolean
-  readonly store: boolean
   readonly prompt: string
   readonly tools: ReadonlyArray<string>
   readonly stopReason: string
@@ -426,7 +363,6 @@ interface RecordedCall {
 }
 
 interface OverloadRule {
-  readonly vendor: string | undefined
   readonly status: number
   remaining: number
   readonly retryAfter: number
@@ -446,15 +382,12 @@ interface LlmWorld {
   readonly queue: Array<ScriptedLlmReply>
   matcherBox: LlmMatcherBox
   currentRules: ReadonlyArray<ScriptRuleInput>
-  siwcLimit: boolean
   readonly overloads: Array<OverloadRule>
   readonly allowedKeys: Set<string>
-  readonly storedResponses: Map<string, Json>
   readonly replays: Map<string, ScriptedLlmReply | undefined>
   readonly receipts: Map<string, { readonly key: string; readonly attempt?: string; readonly buyerMicro?: number }>
   readonly recorded: Array<RecordedCall>
   readonly totals: TokenMeter
-  readonly byVendor: Map<string, TokenMeter>
   readonly byModel: Map<string, TokenMeter>
 }
 
@@ -462,11 +395,11 @@ function emptyMeter(): TokenMeter {
   return { requests: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 }
 }
 
-function addMeter(target: TokenMeter, inputTokens: number, outputTokens: number, cachedTokens: number): void {
+function addMeter(target: TokenMeter, turn: ResolvedTurn): void {
   target.requests += 1
-  target.inputTokens += inputTokens
-  target.outputTokens += outputTokens
-  target.cachedTokens += cachedTokens
+  target.inputTokens += turn.inputTokens
+  target.outputTokens += turn.outputTokens
+  target.cachedTokens += turn.cachedTokens
 }
 
 function makeLlmWorld(controls: Controls): LlmWorld {
@@ -476,70 +409,43 @@ function makeLlmWorld(controls: Controls): LlmWorld {
     queue: [],
     matcherBox: buildMatcher([], false),
     currentRules: [],
-    siwcLimit: false,
     overloads: [],
-    allowedKeys: new Set<string>(Object.values(llmTwinKeys)),
-    storedResponses: new Map(),
+    allowedKeys: new Set<string>(),
     replays: new Map(),
     receipts: new Map(),
     recorded: [],
     totals: emptyMeter(),
-    byVendor: new Map(),
     byModel: new Map(),
   }
 }
 
-function recordUsage(world: LlmWorld, vendor: LlmVendor, model: string, turn: ResolvedTurn): void {
-  addMeter(world.totals, turn.inputTokens, turn.outputTokens, turn.cachedTokens)
-  const v = world.byVendor.get(vendor) ?? emptyMeter()
-  addMeter(v, turn.inputTokens, turn.outputTokens, turn.cachedTokens)
-  world.byVendor.set(vendor, v)
+function resetScript(world: LlmWorld): void {
+  world.queue.length = 0
+  world.currentRules = []
+  world.matcherBox = buildMatcher([], false)
+  world.overloads.length = 0
+}
+
+function recordUsage(world: LlmWorld, model: string, turn: ResolvedTurn): void {
+  addMeter(world.totals, turn)
   const m = world.byModel.get(model) ?? emptyMeter()
-  addMeter(m, turn.inputTokens, turn.outputTokens, turn.cachedTokens)
+  addMeter(m, turn)
   world.byModel.set(model, m)
 }
 
-function takeOverload(world: LlmWorld, vendor: LlmVendor): OverloadRule | undefined {
-  const idx = world.overloads.findIndex((o) => o.remaining > 0 && (o.vendor === undefined || o.vendor === vendor))
-  if (idx < 0) return undefined
-  const found = world.overloads[idx]
-  if (found === undefined) return undefined
-  found.remaining -= 1
+function takeOverload(world: LlmWorld): OverloadRule | undefined {
+  const found = world.overloads.find((o) => o.remaining > 0)
+  if (found !== undefined) found.remaining -= 1
   return found
 }
 
-function anthropicAuthOk(world: LlmWorld, request: HttpServerRequest.HttpServerRequest): boolean {
-  const direct = (header(request, "x-api-key") ?? "").trim()
-  if (direct === "") return false
-  return world.allowedKeys.has(direct) || direct.startsWith("sk-ant-")
-}
-
-function openaiAuthToken(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, vendor: LlmVendor): string | undefined {
-  const token = (bearer(request) ?? "").trim()
-  if (token === "") return undefined
-  if (world.allowedKeys.has(token)) return token
-  if (vendor === "openai" && (token.startsWith("sk-") || token.startsWith("siwc_"))) return token
-  if (vendor === "xai" && (token.startsWith("xai-") || token.startsWith("sk-"))) return token
-  if (vendor === "meta" && (token.startsWith("meta-") || token.startsWith("sk-"))) return token
-  return undefined
-}
-
-function geminiAuthOk(world: LlmWorld, request: HttpServerRequest.HttpServerRequest): boolean {
-  const viaHeader = (header(request, "x-goog-api-key") ?? "").trim()
-  const viaQuery = (query(request).get("key") ?? "").trim()
-  const viaBearer = (bearer(request) ?? "").trim()
-  const key = viaHeader !== "" ? viaHeader : viaQuery !== "" ? viaQuery : viaBearer
-  if (key === "") return false
-  return world.allowedKeys.has(key) || key.startsWith("AIza") || key.startsWith("ya29.")
-}
-
-function resolveScripted(world: LlmWorld, vendor: LlmVendor, path: string, model: string, prompt: string, tools: ReadonlyArray<string>):
+function resolveScripted(world: LlmWorld, path: string, model: string, prompt: string, tools: ReadonlyArray<string>):
   | { readonly kind: "reply"; readonly scripted: ScriptedLlmReply | undefined }
   | { readonly kind: "unmatched"; readonly message: string; readonly requestSummary: string; readonly availableRules: ReadonlyArray<string> } {
   const queued = world.queue.shift()
   if (queued !== undefined) return { kind: "reply", scripted: queued }
   if (world.matcherBox.ruleCount > 0 || world.matcherBox.strict) {
-    const outcome = runMatcher(world.matcherBox, { vendor, path, model, text: prompt, tools, turn: world.seq + 1 })
+    const outcome = runMatcher(world.matcherBox, { path, model, text: prompt, tools, turn: world.seq + 1 })
     if (outcome.kind === "matched") return { kind: "reply", scripted: outcome.reply }
     if (outcome.kind === "unmatched") return outcome
   }
@@ -573,29 +479,18 @@ function blocksFromReply(scripted: ScriptedLlmReply | undefined, lastUserText: s
 function computeUsage(
   inputText: string,
   blocks: ReadonlyArray<LlmContentBlock>,
-  cacheHint: boolean,
   override?: { readonly inputTokens?: number; readonly outputTokens?: number; readonly cachedTokens?: number },
 ) {
   const inputTokens = override?.inputTokens ?? estimateTokens(inputText)
   const outputText = blocks.map((b) => b.type === "text" ? b.text : `${b.name} ${JSON.stringify(b.input)}`).join(" ")
   const outputTokens = override?.outputTokens ?? estimateTokens(outputText)
-  const cachedTokens = override?.cachedTokens ?? (cacheHint ? Math.floor(inputTokens / 2) : 0)
+  const cachedTokens = override?.cachedTokens ?? 0
   return { inputTokens, outputTokens, cachedTokens }
 }
 
-function anthropicError(status: number, errorType: string, message: string, retryAfter?: number) {
-  const headers: Record<string, string> = retryAfter !== undefined ? { "retry-after": String(Math.ceil(retryAfter)) } : {}
-  return reply({ type: "error", error: { type: errorType, message } }, status, headers)
-}
-
-function openaiError(status: number, type: string, code: string, message: string, retryAfter?: number) {
+function gatewayError(status: number, type: string, code: string, message: string, retryAfter?: number) {
   const headers: Record<string, string> = retryAfter !== undefined ? { "retry-after": String(Math.ceil(retryAfter)) } : {}
   return reply({ error: { message, type, param: null, code } }, status, headers)
-}
-
-function geminiError(status: number, statusName: string, message: string, retryAfter?: number) {
-  const headers: Record<string, string> = retryAfter !== undefined ? { "retry-after": String(Math.ceil(retryAfter)) } : {}
-  return reply({ error: { code: status, message, status: statusName } }, status, headers)
 }
 
 function unmatchedResponse(message: string, requestSummary: string, availableRules: ReadonlyArray<string>) {
@@ -605,98 +500,7 @@ function unmatchedResponse(message: string, requestSummary: string, availableRul
   }, 500)
 }
 
-function anthropicSse(messageId: string, model: string, turn: ResolvedTurn): string {
-  const chunks: Array<CannedSseChunk> = [
-    {
-      event: "message_start",
-      data: {
-        type: "message_start",
-        message: {
-          id: messageId,
-          type: "message",
-          role: "assistant",
-          model,
-          content: [],
-          stop_reason: null,
-          stop_sequence: null,
-          usage: { input_tokens: turn.inputTokens, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: turn.cachedTokens },
-        },
-      },
-    },
-    { event: "ping", data: { type: "ping" } },
-  ]
-  for (let index = 0; index < turn.blocks.length; index += 1) {
-    const block = turn.blocks[index]
-    if (block === undefined) continue
-    if (block.type === "text") {
-      chunks.push({ event: "content_block_start", data: { type: "content_block_start", index, content_block: { type: "text", text: "" } } })
-      for (const piece of chunkText(block.text, 24)) {
-        chunks.push({ event: "content_block_delta", data: { type: "content_block_delta", index, delta: { type: "text_delta", text: piece } } })
-      }
-      chunks.push({ event: "content_block_stop", data: { type: "content_block_stop", index } })
-    } else {
-      chunks.push({ event: "content_block_start", data: { type: "content_block_start", index, content_block: { type: "tool_use", id: block.id, name: block.name, input: {} } } })
-      for (const piece of chunkText(JSON.stringify(block.input), 32)) {
-        chunks.push({ event: "content_block_delta", data: { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: piece } } })
-      }
-      chunks.push({ event: "content_block_stop", data: { type: "content_block_stop", index } })
-    }
-  }
-  chunks.push({ event: "message_delta", data: { type: "message_delta", delta: { stop_reason: turn.stopReason, stop_sequence: null }, usage: { output_tokens: turn.outputTokens } } })
-  chunks.push({ event: "message_stop", data: { type: "message_stop" } })
-  return formatCannedSseStream(chunks)
-}
-
-function openaiResponsesOutput(blocks: ReadonlyArray<LlmContentBlock>) {
-  const output: Array<Json> = []
-  const texts: Array<string> = []
-  for (const block of blocks) {
-    if (block.type === "text") {
-      texts.push(block.text)
-      output.push({ id: `msg_${randomToken(6)}`, type: "message", status: "completed", role: "assistant", content: [{ type: "output_text", text: block.text, annotations: [] }] })
-    } else {
-      output.push({ id: `fc_${randomToken(6)}`, type: "function_call", status: "completed", call_id: block.id, name: block.name, arguments: JSON.stringify(block.input) })
-    }
-  }
-  return { output, outputText: texts.join("") }
-}
-
-function openaiResponsesSse(responseId: string, model: string, createdAt: number, store: boolean, turn: ResolvedTurn): string {
-  const { output, outputText } = openaiResponsesOutput(turn.blocks)
-  const usage = {
-    input_tokens: turn.inputTokens,
-    output_tokens: turn.outputTokens,
-    total_tokens: turn.inputTokens + turn.outputTokens,
-    cached_tokens: turn.cachedTokens,
-    input_tokens_details: { cached_tokens: turn.cachedTokens },
-  }
-  const chunks: Array<CannedSseChunk> = [
-    { event: "response.created", data: { type: "response.created", response: { id: responseId, object: "response", created_at: createdAt, status: "in_progress", model, store, output: [] } } },
-  ]
-  for (let i = 0; i < turn.blocks.length; i += 1) {
-    const block = turn.blocks[i]
-    const item = output[i]
-    if (block === undefined || item === undefined) continue
-    chunks.push({ event: "response.output_item.added", data: { type: "response.output_item.added", output_index: i, item } })
-    if (block.type === "text") {
-      for (const piece of chunkText(block.text, 24)) {
-        chunks.push({ event: "response.output_text.delta", data: { type: "response.output_text.delta", output_index: i, content_index: 0, delta: piece } })
-      }
-      chunks.push({ event: "response.output_text.done", data: { type: "response.output_text.done", output_index: i, content_index: 0, text: block.text } })
-    } else {
-      const serialized = JSON.stringify(block.input)
-      for (const piece of chunkText(serialized, 32)) {
-        chunks.push({ event: "response.function_call_arguments.delta", data: { type: "response.function_call_arguments.delta", output_index: i, call_id: block.id, delta: piece } })
-      }
-      chunks.push({ event: "response.function_call_arguments.done", data: { type: "response.function_call_arguments.done", output_index: i, call_id: block.id, arguments: serialized } })
-    }
-    chunks.push({ event: "response.output_item.done", data: { type: "response.output_item.done", output_index: i, item } })
-  }
-  chunks.push({ event: "response.completed", data: { type: "response.completed", response: { id: responseId, object: "response", created_at: createdAt, status: "completed", model, store, output, output_text: outputText, usage } } })
-  return formatCannedSseStream(chunks, { doneSentinel: true })
-}
-
-function openaiChatSse(completionId: string, model: string, created: number, turn: ResolvedTurn, buyerCostMicro?: number): string {
+function openaiChatSse(completionId: string, model: string, created: number, turn: ResolvedTurn, buyerCostMicro: number): string {
   const chunks: Array<CannedSseChunk> = [
     { data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] } },
   ]
@@ -723,183 +527,24 @@ function openaiChatSse(completionId: string, model: string, created: number, tur
       created,
       model,
       choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
-      usage: { ...(buyerCostMicro === undefined ? {} : { buyer_cost_micro: buyerCostMicro }), prompt_tokens: turn.inputTokens, completion_tokens: turn.outputTokens, total_tokens: turn.inputTokens + turn.outputTokens, prompt_tokens_details: { cached_tokens: turn.cachedTokens } },
+      usage: { buyer_cost_micro: buyerCostMicro, prompt_tokens: turn.inputTokens, completion_tokens: turn.outputTokens, total_tokens: turn.inputTokens + turn.outputTokens, prompt_tokens_details: { cached_tokens: turn.cachedTokens } },
     },
   })
   return formatCannedSseStream(chunks, { doneSentinel: true })
 }
 
-function geminiParts(blocks: ReadonlyArray<LlmContentBlock>): ReadonlyArray<Json> {
-  return blocks.map((block) => block.type === "text" ? { text: block.text } : { functionCall: { name: block.name, args: block.input } })
-}
-
-function geminiSse(model: string, turn: ResolvedTurn): string {
-  const usageMetadata = {
-    promptTokenCount: turn.inputTokens,
-    candidatesTokenCount: turn.outputTokens,
-    cachedContentTokenCount: turn.cachedTokens,
-    totalTokenCount: turn.inputTokens + turn.outputTokens,
-  }
-  const chunks: Array<CannedSseChunk> = []
-  for (const block of turn.blocks) {
-    if (block.type === "text") {
-      const pieces = chunkText(block.text, 24)
-      for (let i = 0; i < pieces.length; i += 1) {
-        const isLast = i === pieces.length - 1
-        chunks.push({
-          data: {
-            candidates: [{ index: 0, content: { role: "model", parts: [{ text: pieces[i] ?? "" }] }, ...(isLast ? { finishReason: turn.stopReason === "max_tokens" ? "MAX_TOKENS" : "STOP" } : {}) }],
-            modelVersion: model,
-            ...(isLast ? { usageMetadata } : {}),
-          },
-        })
-      }
-    } else {
-      chunks.push({
-        data: {
-          candidates: [{ index: 0, content: { role: "model", parts: [{ functionCall: { name: block.name, args: block.input } }] }, finishReason: "STOP" }],
-          modelVersion: model,
-          usageMetadata,
-        },
-      })
-    }
-  }
-  return formatCannedSseStream(chunks)
-}
-
-effect function handleAnthropic(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {
-  if (!anthropicAuthOk(world, request)) return try anthropicError(401, "authentication_error", "Invalid x-api-key header.")
-  const version = (header(request, "anthropic-version") ?? "").trim()
-  if (version === "") return try anthropicError(400, "invalid_request_error", "anthropic-version header is required.")
-  if (rest[0] === "v1" && rest[1] === "models" && request.method === "GET") {
-    const models = seededModels.filter((m) => m.vendor === "anthropic").map((m) => ({ id: m.id, type: "model", display_name: m.displayName, created_at: m.createdAt }))
-    if (rest.length === 2) return try reply({ data: models, has_more: false, first_id: models[0]?.id ?? null, last_id: models[models.length - 1]?.id ?? null })
-    const found = models.find((m) => m.id === rest[2])
-    if (found === undefined) return try anthropicError(404, "not_found_error", `model: ${rest[2] ?? ""}`)
-    return try reply(found)
-  }
-  if (rest[0] === "v1" && rest[1] === "messages" && rest[2] === "count_tokens" && request.method === "POST") {
-    const body = try bodyJson(request)
-    const model = asString(body.model)
-    const messages = Array.isArray(body.messages) ? body.messages : undefined
-    if (model === undefined || messages === undefined || messages.length === 0) return try anthropicError(400, "invalid_request_error", "model and non-empty messages are required.")
-    const msgText = messages.map((m) => extractText(asRecord(m)?.content)).join("\n")
-    return try reply({ input_tokens: estimateTokens(`${extractText(body.system)}\n${msgText}`) })
-  }
-  if (rest[0] === "v1" && rest[1] === "messages" && rest.length === 2 && request.method === "POST") {
-    const overloaded = takeOverload(world, "anthropic")
-    if (overloaded !== undefined) {
-      const errType = overloaded.status === 529 ? "overloaded_error" : overloaded.status === 429 ? "rate_limit_error" : "api_error"
-      const errMsg = overloaded.status === 529 ? "Anthropic API is temporarily overloaded." : "Number of request tokens has exceeded your rate limit."
-      return try anthropicError(overloaded.status, errType, errMsg, overloaded.retryAfter)
-    }
-    const body = try bodyJson(request)
-    const model = asString(body.model)
-    const maxTokens = asNumber(body.max_tokens)
-    const messages = Array.isArray(body.messages) ? body.messages : undefined
-    if (model === undefined || maxTokens === undefined || !Number.isInteger(maxTokens) || maxTokens <= 0 || messages === undefined || messages.length === 0) {
-      return try anthropicError(400, "invalid_request_error", "model, positive integer max_tokens, and non-empty messages are required.")
-    }
-    const stream = asBoolean(body.stream) === true
-    const tools = extractToolNames(body.tools)
-    let lastUserText = ""
-    let inputText = extractText(body.system)
-    let cacheHint = Array.isArray(body.system) && body.system.some((b) => asRecord(b)?.cache_control !== undefined)
-    for (const item of messages) {
-      const msg = asRecord(item)
-      const text = extractText(msg?.content)
-      inputText += `\n${text}`
-      if (asString(msg?.role) === "user") lastUserText = text
-      if (Array.isArray(msg?.content) && msg.content.some((c) => asRecord(c)?.cache_control !== undefined)) cacheHint = true
-    }
-    const resolved = resolveScripted(world, "anthropic", fullPath, model, inputText.trim(), tools)
-    if (resolved.kind === "unmatched") return try unmatchedResponse(resolved.message, resolved.requestSummary, resolved.availableRules)
-    if (resolved.scripted?.kind === "error") {
-      const fallbackType = resolved.scripted.status === 529 ? "overloaded_error" : resolved.scripted.status === 429 ? "rate_limit_error" : "api_error"
-      return try anthropicError(resolved.scripted.status, resolved.scripted.errorType ?? fallbackType, resolved.scripted.message, resolved.scripted.retryAfter)
-    }
-    const { blocks, stopReason } = blocksFromReply(resolved.scripted, lastUserText)
-    const usage = computeUsage(inputText, blocks, cacheHint, resolved.scripted?.usage)
-    const turn: ResolvedTurn = { blocks, stopReason, ...usage }
-    world.seq += 1
-    const id = `msg_twin_${String(world.seq).padStart(4, "0")}`
-    recordUsage(world, "anthropic", model, turn)
-    world.recorded.push({ seq: world.seq, id, vendor: "anthropic", path: fullPath, model, stream, store: false, prompt: lastUserText, tools, stopReason, ...usage, at: iso(try world.controls.now) })
-    if (stream) return sseResponse(anthropicSse(id, model, turn))
-    return try reply({
-      id,
-      type: "message",
-      role: "assistant",
-      model,
-      content: blocks,
-      stop_reason: stopReason,
-      stop_sequence: null,
-      usage: { input_tokens: turn.inputTokens, output_tokens: turn.outputTokens, cache_creation_input_tokens: 0, cache_read_input_tokens: turn.cachedTokens },
-    })
-  }
-  return try anthropicError(404, "not_found_error", `Unknown Anthropic route: ${request.method} ${fullPath}`)
-}
-
-effect function handleOpenAiResponses(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, token: string, fullPath: string) {
-  if (world.siwcLimit || token.startsWith("siwc_limited_")) {
-    return try openaiError(429, "insufficient_quota", "subscription_sharing_usage_limit_exceeded", "Subscription sharing usage limit exceeded. Manage usage at https://chatgpt.com/settings/usage.")
-  }
-  const overloaded = takeOverload(world, "openai")
+effect function handleChat(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, fullPath: string) {
+  const overloaded = takeOverload(world)
   if (overloaded !== undefined) {
-    return try openaiError(overloaded.status, "rate_limit_error", overloaded.status === 429 ? "rate_limit_exceeded" : "server_error", "OpenAI API rate limit or overload.", overloaded.retryAfter)
-  }
-  const body = try bodyJson(request)
-  const model = asString(body.model)
-  if (model === undefined || body.input === undefined) return try openaiError(400, "invalid_request_error", "invalid_request", "model and input are required.")
-  const stream = asBoolean(body.stream) === true
-  const store = body.store === undefined ? true : asBoolean(body.store) !== false
-  const tools = extractToolNames(body.tools)
-  const promptText = extractText(body.input)
-  const inputText = `${asString(body.instructions) ?? ""}\n${promptText}`.trim()
-  const resolved = resolveScripted(world, "openai", fullPath, model, inputText, tools)
-  if (resolved.kind === "unmatched") return try unmatchedResponse(resolved.message, resolved.requestSummary, resolved.availableRules)
-  if (resolved.scripted?.kind === "error") {
-    const code = resolved.scripted.code ?? (resolved.scripted.status === 429 ? "rate_limit_exceeded" : "server_error")
-    return try openaiError(resolved.scripted.status, resolved.scripted.errorType ?? "api_error", code, resolved.scripted.message, resolved.scripted.retryAfter)
-  }
-  const { blocks, stopReason } = blocksFromReply(resolved.scripted, promptText)
-  const usage = computeUsage(inputText, blocks, asString(body.prompt_cache_key) !== undefined, resolved.scripted?.usage)
-  const turn: ResolvedTurn = { blocks, stopReason, ...usage }
-  world.seq += 1
-  const nowMs = try world.controls.now
-  const createdAt = Math.floor(nowMs / 1000)
-  const id = `resp_twin_${String(world.seq).padStart(4, "0")}`
-  recordUsage(world, "openai", model, turn)
-  world.recorded.push({ seq: world.seq, id, vendor: "openai", path: fullPath, model, stream, store, prompt: promptText, tools, stopReason, ...usage, at: iso(nowMs) })
-  const { output, outputText } = openaiResponsesOutput(blocks)
-  const responseObj: Json = {
-    id,
-    object: "response",
-    created_at: createdAt,
-    status: "completed",
-    model,
-    store,
-    output,
-    output_text: outputText,
-    usage: { input_tokens: turn.inputTokens, output_tokens: turn.outputTokens, cached_tokens: turn.cachedTokens, total_tokens: turn.inputTokens + turn.outputTokens, input_tokens_details: { cached_tokens: turn.cachedTokens } },
-  }
-  if (store) world.storedResponses.set(id, responseObj)
-  if (stream) return sseResponse(openaiResponsesSse(id, model, createdAt, store, turn))
-  return try reply(responseObj)
-}
-
-effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "meta" | "gateway", request: HttpServerRequest.HttpServerRequest, fullPath: string, catalog?: ReadonlyArray<string>) {
-  const overloaded = takeOverload(world, vendor)
-  if (overloaded !== undefined) {
-    return try openaiError(overloaded.status, "rate_limit_error", overloaded.status === 429 ? "rate_limit_exceeded" : "server_error", `${vendor} API temporarily overloaded.`, overloaded.retryAfter)
+    return try gatewayError(overloaded.status, "rate_limit_error", overloaded.status === 429 ? "rate_limit_exceeded" : "server_error", "The gateway is temporarily overloaded.", overloaded.retryAfter)
   }
   const body = try bodyJson(request)
   const model = asString(body.model)
   const messages = Array.isArray(body.messages) ? body.messages : undefined
   if (model === undefined || messages === undefined || messages.length === 0) {
-    return try openaiError(400, "invalid_request_error", "invalid_request", "model and non-empty messages are required.")
+    return try gatewayError(400, "invalid_request_error", "invalid_request", "model and non-empty messages are required.")
   }
-  if (catalog !== undefined && !catalog.includes(model)) return try openaiError(404, "invalid_request_error", "no_sellers_for_model", `No trusted seller serves '${model}'.`)
+  if (!gatewayModels.some((known) => known.id === model)) return try gatewayError(404, "invalid_request_error", "no_sellers_for_model", `No trusted seller serves '${model}'.`)
   const stream = asBoolean(body.stream) === true
   const tools = extractToolNames(body.tools)
   let lastUserText = ""
@@ -910,21 +555,21 @@ effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "me
     inputText += `\n${text}`
     if (asString(msg?.role) === "user") lastUserText = text
   }
-  const replayKey = vendor === "gateway" ? header(request, "idempotency-key") : undefined
+  const replayKey = header(request, "idempotency-key")
   const replayAt = replayKey === undefined || replayKey === "" ? undefined : `${bearer(request) ?? ""}\n${replayKey}`
   const resolved = replayAt !== undefined && world.replays.has(replayAt)
     ? { kind: "reply" as const, scripted: world.replays.get(replayAt) }
-    : resolveScripted(world, vendor, fullPath, model, inputText.trim(), tools)
+    : resolveScripted(world, fullPath, model, inputText.trim(), tools)
   if (resolved.kind === "unmatched") return try unmatchedResponse(resolved.message, resolved.requestSummary, resolved.availableRules)
   if (replayAt !== undefined && resolved.scripted?.kind !== "error") world.replays.set(replayAt, resolved.scripted)
   if (resolved.scripted?.kind === "error") {
     const code = resolved.scripted.code ?? (resolved.scripted.status === 429 ? "rate_limit_exceeded" : "server_error")
-    const buyerCostMicro = vendor === "gateway" ? resolved.scripted.usage?.buyerCostMicro : undefined
+    const buyerCostMicro = resolved.scripted.usage?.buyerCostMicro
     if (buyerCostMicro !== undefined) {
       world.seq += 1
       const id = `req_failed_${world.seq}`
       world.receipts.set(id, { key: bearer(request) ?? "", attempt: replayKey, buyerMicro: buyerCostMicro })
-      world.recorded.push({ seq: world.seq, id, vendor, buyerCostMicro, path: fullPath, model, stream, store: false, prompt: lastUserText, tools, stopReason: "error", inputTokens: 0, outputTokens: 0, cachedTokens: 0, at: iso(try world.controls.now) })
+      world.recorded.push({ seq: world.seq, id, buyerCostMicro, path: fullPath, model, stream, prompt: lastUserText, tools, stopReason: "error", inputTokens: 0, outputTokens: 0, cachedTokens: 0, at: iso(try world.controls.now) })
       if (resolved.scripted.inBody === true) {
         return sseResponse(formatCannedSseStream([{ data: { error: { message: resolved.scripted.message, type: resolved.scripted.errorType ?? "api_error", code } } }]), id)
       }
@@ -933,20 +578,20 @@ effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "me
     if (resolved.scripted.inBody === true) {
       return sseResponse(formatCannedSseStream([{ data: { error: { message: resolved.scripted.message, type: resolved.scripted.errorType ?? "api_error", code } } }]))
     }
-    return try openaiError(resolved.scripted.status, resolved.scripted.errorType ?? "api_error", code, resolved.scripted.message, resolved.scripted.retryAfter)
+    return try gatewayError(resolved.scripted.status, resolved.scripted.errorType ?? "api_error", code, resolved.scripted.message, resolved.scripted.retryAfter)
   }
   const { blocks, stopReason } = blocksFromReply(resolved.scripted, lastUserText)
-  const usage = computeUsage(inputText, blocks, false, resolved.scripted?.usage)
+  const usage = computeUsage(inputText, blocks, resolved.scripted?.usage)
   const turn: ResolvedTurn = { blocks, stopReason, ...usage }
   world.seq += 1
   const nowMs = try world.controls.now
   const created = Math.floor(nowMs / 1000)
-  const id = `chatcmpl_${vendor}_${String(world.seq).padStart(4, "0")}`
-  const buyerCostMicro = vendor === "gateway" ? resolved.scripted?.usage?.buyerCostMicro ?? (turn.inputTokens * 2 + turn.outputTokens * 10) : undefined
-  if (vendor === "gateway") world.receipts.set(id, { key: bearer(request) ?? "", attempt: replayKey, buyerMicro: buyerCostMicro })
-  recordUsage(world, vendor, model, turn)
-  world.recorded.push({ seq: world.seq, id, vendor, buyerCostMicro, path: fullPath, model, stream, store: false, prompt: lastUserText, tools, stopReason, ...usage, at: iso(nowMs) })
-  if (stream) return sseResponse(openaiChatSse(id, model, created, turn, buyerCostMicro), vendor === "gateway" ? id : undefined)
+  const id = `chatcmpl_gateway_${String(world.seq).padStart(4, "0")}`
+  const buyerCostMicro = resolved.scripted?.usage?.buyerCostMicro ?? (turn.inputTokens * 2 + turn.outputTokens * 10)
+  world.receipts.set(id, { key: bearer(request) ?? "", attempt: replayKey, buyerMicro: buyerCostMicro })
+  recordUsage(world, model, turn)
+  world.recorded.push({ seq: world.seq, id, buyerCostMicro, path: fullPath, model, stream, prompt: lastUserText, tools, stopReason, ...usage, at: iso(nowMs) })
+  if (stream) return sseResponse(openaiChatSse(id, model, created, turn, buyerCostMicro), id)
   const textParts = blocks.filter((b): b is { readonly type: "text"; readonly text: string } => b.type === "text").map((b) => b.text)
   const toolCalls = blocks
     .filter((b): b is { readonly type: "tool_use"; readonly id: string; readonly name: string; readonly input: Readonly<Record<string, unknown>> } => b.type === "tool_use")
@@ -958,34 +603,8 @@ effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "me
     created,
     model,
     choices: [{ index: 0, message: { role: "assistant", content: textParts.length > 0 ? textParts.join("\n") : null, ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}) }, finish_reason: finishReason }],
-    usage: { ...(buyerCostMicro === undefined ? {} : { buyer_cost_micro: buyerCostMicro }), prompt_tokens: turn.inputTokens, completion_tokens: turn.outputTokens, total_tokens: turn.inputTokens + turn.outputTokens, prompt_tokens_details: { cached_tokens: turn.cachedTokens } },
-  }, 200, vendor === "gateway" ? { "x-request-id": id } : {})
-}
-
-effect function handleOpenAiLike(world: LlmWorld, vendor: "openai" | "xai" | "meta", request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {
-  const token = openaiAuthToken(world, request, vendor)
-  if (token === undefined) return try openaiError(401, "invalid_request_error", "invalid_api_key", "Incorrect API key provided.")
-  if (rest[0] === "v1" && rest[1] === "models" && request.method === "GET") {
-    const models = seededModels
-      .filter((m) => vendor === "openai" ? (m.vendor === "openai" || m.vendor === "xai" || m.vendor === "meta") : m.vendor === vendor)
-      .map((m) => ({ id: m.id, object: "model", created: m.createdUnix, owned_by: m.vendor }))
-    if (rest.length === 2) return try reply({ object: "list", data: models })
-    const found = models.find((m) => m.id === rest[2])
-    if (found === undefined) return try openaiError(404, "invalid_request_error", "model_not_found", `The model '${rest[2] ?? ""}' does not exist`)
-    return try reply(found)
-  }
-  if (vendor === "openai" && rest[0] === "v1" && rest[1] === "responses" && rest.length === 3 && request.method === "GET") {
-    const found = world.storedResponses.get(rest[2] ?? "")
-    if (found === undefined) return try openaiError(404, "invalid_request_error", "not_found", `Response '${rest[2] ?? ""}' not found.`)
-    return try reply(found)
-  }
-  if (vendor === "openai" && rest[0] === "v1" && rest[1] === "responses" && rest.length === 2 && request.method === "POST") {
-    return try handleOpenAiResponses(world, request, token, fullPath)
-  }
-  if (rest[0] === "v1" && rest[1] === "chat" && rest[2] === "completions" && rest.length === 3 && request.method === "POST") {
-    return try handleOpenAiChat(world, vendor, request, fullPath)
-  }
-  return try openaiError(404, "invalid_request_error", "not_found", `Unknown ${vendor} route: ${request.method} ${fullPath}`)
+    usage: { buyer_cost_micro: buyerCostMicro, prompt_tokens: turn.inputTokens, completion_tokens: turn.outputTokens, total_tokens: turn.inputTokens + turn.outputTokens, prompt_tokens_details: { cached_tokens: turn.cachedTokens } },
+  }, 200, { "x-request-id": id })
 }
 
 function gatewayAuthOk(world: LlmWorld, request: HttpServerRequest.HttpServerRequest): boolean {
@@ -994,100 +613,36 @@ function gatewayAuthOk(world: LlmWorld, request: HttpServerRequest.HttpServerReq
 }
 
 effect function handleGateway(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {
-  if (!gatewayAuthOk(world, request)) return try openaiError(401, "authentication_error", "invalid_api_key", "Invalid API key.")
-  const models = seededModels.filter((m) => m.vendor === "gateway")
+  if (!gatewayAuthOk(world, request)) return try gatewayError(401, "authentication_error", "invalid_api_key", "Invalid API key.")
   if (rest[0] === "models" && rest.length === 1 && request.method === "GET") {
-    return try reply({ object: "list", data: models.map((m) => ({ id: m.id, object: "model", created: m.createdUnix, owned_by: "surplus", pricing: { prompt: "0.000002", completion: "0.00001" } })) })
+    return try reply({ object: "list", data: gatewayModels.map(({ id, created }) => ({ id, object: "model", created, owned_by: "surplus", pricing: { prompt: "0.000002", completion: "0.00001" } })) })
   }
   if (rest[0] === "requests" && rest.length === 2 && request.method === "GET") {
     const found = world.receipts.get(rest[1] ?? "")
-    return !found || found.key !== bearer(request) ? try openaiError(404, "not_found", "not_found", "No request") : try reply({ request_id: rest[1], idempotency_key: found.attempt, buyer_cost_micro: found.buyerMicro })
+    return !found || found.key !== bearer(request) ? try gatewayError(404, "not_found", "not_found", "No request") : try reply({ request_id: rest[1], idempotency_key: found.attempt, buyer_cost_micro: found.buyerMicro })
   }
   if (rest[0] === "chat" && rest[1] === "completions" && rest.length === 2 && request.method === "POST") {
-    return try handleOpenAiChat(world, "gateway", request, fullPath, models.map((m) => m.id))
+    return try handleChat(world, request, fullPath)
   }
-  return try openaiError(404, "invalid_request_error", "not_found", `Unknown gateway route: ${request.method} ${fullPath}`)
-}
-
-effect function handleGemini(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {
-  if (!geminiAuthOk(world, request)) return try geminiError(401, "UNAUTHENTICATED", "API key not valid.")
-  if (rest[0] === "v1beta" && rest[1] === "models" && rest.length === 2 && request.method === "GET") {
-    const models = seededModels.filter((m) => m.vendor === "gemini").map((m) => ({ name: `models/${m.id}`, displayName: m.displayName, supportedGenerationMethods: ["generateContent", "streamGenerateContent"] }))
-    return try reply({ models })
-  }
-  if (rest[0] === "v1beta" && rest[1] === "models" && rest.length === 3 && request.method === "POST") {
-    const target = rest[2] ?? ""
-    const colon = target.lastIndexOf(":")
-    const model = colon > 0 ? target.slice(0, colon) : ""
-    const action = colon > 0 ? target.slice(colon + 1) : ""
-    if (model === "" || (action !== "generateContent" && action !== "streamGenerateContent")) return try geminiError(404, "NOT_FOUND", `Unknown Gemini action: ${target}`)
-    const overloaded = takeOverload(world, "gemini")
-    if (overloaded !== undefined) return try geminiError(overloaded.status, overloaded.status === 429 ? "RESOURCE_EXHAUSTED" : "UNAVAILABLE", "Gemini API quota or capacity exceeded.", overloaded.retryAfter)
-    const body = try bodyJson(request)
-    const contents = Array.isArray(body.contents) ? body.contents : undefined
-    if (contents === undefined || contents.length === 0) return try geminiError(400, "INVALID_ARGUMENT", "contents must be a non-empty array.")
-    const stream = action === "streamGenerateContent"
-    const tools = extractToolNames(body.tools)
-    let lastUserText = ""
-    let inputText = extractText(body.systemInstruction ?? body.system_instruction)
-    for (const item of contents) {
-      const entry = asRecord(item)
-      const text = extractText(entry?.parts ?? entry)
-      inputText += `\n${text}`
-      const role = asString(entry?.role)
-      if (role === undefined || role === "user") lastUserText = text
-    }
-    const resolved = resolveScripted(world, "gemini", fullPath, model, inputText.trim(), tools)
-    if (resolved.kind === "unmatched") return try unmatchedResponse(resolved.message, resolved.requestSummary, resolved.availableRules)
-    if (resolved.scripted?.kind === "error") {
-      const statusName = resolved.scripted.status === 429 ? "RESOURCE_EXHAUSTED" : resolved.scripted.status === 503 ? "UNAVAILABLE" : "INTERNAL"
-      return try geminiError(resolved.scripted.status, resolved.scripted.errorType ?? statusName, resolved.scripted.message, resolved.scripted.retryAfter)
-    }
-    const { blocks, stopReason } = blocksFromReply(resolved.scripted, lastUserText)
-    const usage = computeUsage(inputText, blocks, asString(body.cachedContent) !== undefined, resolved.scripted?.usage)
-    const turn: ResolvedTurn = { blocks, stopReason, ...usage }
-    world.seq += 1
-    const id = `gem_twin_${String(world.seq).padStart(4, "0")}`
-    recordUsage(world, "gemini", model, turn)
-    world.recorded.push({ seq: world.seq, id, vendor: "gemini", path: fullPath, model, stream, store: false, prompt: lastUserText, tools, stopReason, ...usage, at: iso(try world.controls.now) })
-    const payload = {
-      candidates: [{ index: 0, content: { role: "model", parts: geminiParts(blocks) }, finishReason: stopReason === "max_tokens" ? "MAX_TOKENS" : "STOP" }],
-      usageMetadata: { promptTokenCount: turn.inputTokens, candidatesTokenCount: turn.outputTokens, cachedContentTokenCount: turn.cachedTokens, totalTokenCount: turn.inputTokens + turn.outputTokens },
-      modelVersion: model,
-    }
-    if (stream) return query(request).get("alt") === "json" ? try reply([payload]) : sseResponse(geminiSse(model, turn))
-    return try reply(payload)
-  }
-  return try geminiError(404, "NOT_FOUND", `Unknown Gemini route: ${request.method} ${fullPath}`)
+  return try gatewayError(404, "invalid_request_error", "not_found", `Unknown gateway route: ${request.method} ${fullPath}`)
 }
 
 effect function handleLlmControl(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, action: string) {
   if (action === "script" && request.method === "DELETE") {
-    world.queue.length = 0
-    world.currentRules = []
-    world.matcherBox = buildMatcher([], false)
-    world.siwcLimit = false
-    world.overloads.length = 0
+    resetScript(world)
     return try reply({ ok: true, namespace: world.controls.namespace, strict: false, queued: 0, ruleCount: 0 })
   }
   if (action === "script" && request.method === "POST") {
     const input = try bodyJson(request)
-    if (asBoolean(input.reset) === true) {
-      world.queue.length = 0
-      world.currentRules = []
-      world.matcherBox = buildMatcher([], false)
-      world.siwcLimit = false
-      world.overloads.length = 0
-    }
+    if (asBoolean(input.reset) === true) resetScript(world)
     const extraKeys = asStringArray(input.apiKeys)
     if (extraKeys !== undefined) for (const k of extraKeys) world.allowedKeys.add(k)
-    if (asBoolean(input.siwcLimit) !== undefined) world.siwcLimit = asBoolean(input.siwcLimit) === true
     const overloadRec = asRecord(input.overload)
     if (overloadRec !== undefined) {
       const status = asNumber(overloadRec.status) ?? 529
       const times = Math.max(1, Math.floor(asNumber(overloadRec.times ?? overloadRec.remaining) ?? 1))
       const retryAfter = asNumber(overloadRec.retryAfter ?? overloadRec.retry_after) ?? 5
-      world.overloads.push({ vendor: asString(overloadRec.vendor), status, remaining: times, retryAfter })
+      world.overloads.push({ status, remaining: times, retryAfter })
     }
     const strict = asBoolean(input.strict) ?? world.matcherBox.strict
     if (Array.isArray(input.rules)) {
@@ -1110,17 +665,11 @@ effect function handleLlmControl(world: LlmWorld, request: HttpServerRequest.Htt
         world.queue.push(parsed)
       }
     }
-    return try reply({ ok: true, namespace: world.controls.namespace, strict: world.matcherBox.strict, queued: world.queue.length, ruleCount: world.matcherBox.ruleCount, siwcLimit: world.siwcLimit })
+    return try reply({ ok: true, namespace: world.controls.namespace, strict: world.matcherBox.strict, queued: world.queue.length, ruleCount: world.matcherBox.ruleCount })
   }
   if (action === "messages" && request.method === "GET") return try reply({ ok: true, namespace: world.controls.namespace, messages: world.recorded })
   if (action === "usage" && request.method === "GET") {
-    return try reply({
-      ok: true,
-      namespace: world.controls.namespace,
-      totals: { ...world.totals },
-      byVendor: Object.fromEntries(world.byVendor.entries()),
-      byModel: Object.fromEntries(world.byModel.entries()),
-    })
+    return try reply({ ok: true, namespace: world.controls.namespace, totals: { ...world.totals }, byModel: Object.fromEntries(world.byModel.entries()) })
   }
   return try reply({ ok: false, error: `unknown llm control ${request.method} ${action}` }, 404)
 }
@@ -1133,19 +682,9 @@ export const llm: Twin = {
       answer: (request, path) => effect {
         const parts = segments(path)
         if (parts[0] === "__twin") return try handleLlmControl(world, request, parts.slice(1).join("/"))
-        if (parts[0] === "api" && parts[1] === "markets" && request.method === "GET") {
-          return try reply({ markets: [
-            { model: "gpt-6.2-sol", best_trusted_offer_discount_pct: 90 },
-            { model: "gpt-6.3-astra", best_trusted_offer_discount_pct: 75.06 },
-          ] })
-        }
-        const vendor = parts[0] ?? ""
-        const rest = parts.slice(1)
-        if (vendor === "anthropic") return try handleAnthropic(world, request, rest, path)
-        if (vendor === "openai" || vendor === "xai" || vendor === "meta") return try handleOpenAiLike(world, vendor, request, rest, path)
-        if (vendor === "gemini") return try handleGemini(world, request, rest, path)
-        if (vendor === "v1") return try handleGateway(world, request, rest, path)
-        return try reply({ error: `Unknown LLM vendor route ${request.method} ${path}` }, 404)
+        if (parts[0] === "api" && parts[1] === "markets" && request.method === "GET") return try reply({ markets })
+        if (parts[0] === "v1") return try handleGateway(world, request, parts.slice(1), path)
+        return try reply({ error: `Unknown LLM route ${request.method} ${path}` }, 404)
       },
       control: (request, action) => handleLlmControl(world, request, action),
       snapshot: () => succeed({
@@ -1153,7 +692,6 @@ export const llm: Twin = {
         strict: world.matcherBox.strict,
         queued: world.queue.length,
         ruleCount: world.matcherBox.ruleCount,
-        siwcLimit: world.siwcLimit,
         totals: { ...world.totals },
         recordedCount: world.recorded.length,
       }),

@@ -17,6 +17,11 @@ function staffAllowlistFrom(raw: string | undefined): ReadonlySet<string> {
 
 type WaitUntil = (work: Promise<void>) => void
 
+async function authUnavailable(stage: "initialization" | "request") {
+  await Effect.runPromise(Effect.logError("Authentication failed during " + stage))
+  return makeJsonWebResponse({ error: "Authentication is temporarily unavailable" }, 503)
+}
+
 export function productionAuthBundle(deps: AuthWorkerDeps, waitUntil?: WaitUntil): AuthWorkerBundle {
   const reviewLinks = d1ReviewLinks(deps.db, deps.routes)
   const staffAudit = d1StaffAudit(deps.db)
@@ -82,12 +87,18 @@ export function productionAuthBundle(deps: AuthWorkerDeps, waitUntil?: WaitUntil
       if (authSecret === "") {
         return makeJsonWebResponse({ error: "authentication is not configured: AUTH_SECRET is required" }, 503)
       }
-      const requestOrigin = new URL(request.url).origin
-      if (configuredOrigin !== undefined && requestOrigin !== configuredOrigin) {
+      const url = new URL(request.url)
+      if (configuredOrigin !== undefined && url.origin !== configuredOrigin) {
         return makeJsonWebResponse({ error: "authentication requires the configured origin" }, 421)
       }
-      const instance = await getAuth(requestOrigin)
-      return handleBrowserAuth(request, instance.handler)
+      if (request.method === "GET" && url.pathname === "/auth/get-session" && url.search === ""
+        && !request.headers.has("cookie") && !request.headers.has("authorization") && !request.headers.has("x-slop-person")) {
+        return makeJsonWebResponse(null, 200)
+      }
+      return getAuth(url.origin).then(
+        (instance) => handleBrowserAuth(request, instance.handler).catch(() => authUnavailable("request")),
+        () => authUnavailable("initialization"),
+      )
     },
   }
 
