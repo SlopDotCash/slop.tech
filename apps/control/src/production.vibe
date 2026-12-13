@@ -113,7 +113,7 @@ export function productionAuthBundle(deps: AuthWorkerDeps, waitUntil?: WaitUntil
 // spec/hosting/index.md, "Story: Ship to production safely"
 export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
   const organizationTools = new Set(["readOrg", "closeOrganization", "restore", "suspend", "reinstate", "openSupportView", "exportRecord"])
-  const computerTools = new Set(["readHandoff", "requestCode", "confirmCode", "forgetComputer", "releaseComputer", "handOff"])
+  const computerTools = new Set(["readHandoff", "requestCode", "confirmCode", "forgetComputer", "releaseComputer", "offerCheckpoint", "handOff"])
   const approvalTools = new Set(["readPending", "requireApproval", "setSpendLimit", "requestApproval", "presentPasskey", "approve", "refuse", "actOwn"])
   return areas.filter((area) => area.name !== "agents").map((area) => {
     if (area.name === "hosting") return leasedHosting

@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { hash } from "node:crypto";
+import { devNull } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { ids as kitIds, OrgId, ProjectId } from "@vc/kit";
@@ -52,10 +53,32 @@ export async function runGit(
   cwd: string,
   extraEnv?: Readonly<Record<string, string | undefined>>,
 ): Promise<GitRunResult> {
+  return executeGit(args, cwd, { ...process.env, GIT_TERMINAL_PROMPT: "0", ...extraEnv });
+}
+
+export async function isolatedGit(cwd: string, args: readonly string[], credential?: { remote: string; token: string }) {
+  const result = await executeGit([
+    "--no-optional-locks", "-c", `core.hooksPath=${devNull}`, "-c", "core.fsmonitor=false",
+    "-c", "credential.helper=", "-c", "http.followRedirects=false", "-c", "submodule.recurse=false",
+    ...args,
+  ], cwd, {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+    GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1",
+    GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "http:https", GIT_NO_REPLACE_OBJECTS: "1",
+    ...(credential && {
+      GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `http.${credential.remote}.extraHeader`,
+      GIT_CONFIG_VALUE_0: `Authorization: Bearer ${credential.token}`,
+    }),
+  }, 60_000);
+  if (result.code !== 0) throw new Error("Git could not verify the repository or checked thread revision. Check your access and retry.");
+  return result.stdout;
+}
+
+async function executeGit(args: readonly string[], cwd: string, env: NodeJS.ProcessEnv, timeout?: number): Promise<GitRunResult> {
   try {
     const { stdout, stderr } = await execFileAsync("git", [...args], {
       cwd,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...extraEnv },
+      env, timeout,
       maxBuffer: 16 * 1024 * 1024,
     });
     return { code: 0, stdout, stderr };
@@ -114,14 +137,14 @@ function parseGitRepoPath(ids: typeof kitIds, rawPath: string | undefined, fallb
   return { org: fallbackOrg, project: parts[0] };
 }
 
-function gitEndpoint(raw: string): URL | undefined {
+export function gitEndpoint(raw: string): URL | undefined {
   const url = URL.parse(raw);
   if (!url || url.username || url.password || url.search || url.hash) return undefined;
   const local = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   return url.protocol === "https:" || local ? url : undefined;
 }
 
-async function mintRepoToken(
+export async function mintRepoToken(
   controlUrl: string,
   accessToken: string,
   coords: { readonly org?: string; readonly project?: string; readonly host?: string; readonly path?: string },
@@ -130,7 +153,7 @@ async function mintRepoToken(
   const fetcher = fetchImpl ?? fetch;
   try {
     const response = await fetcher(`${controlUrl}/api/v1/git/repo-token`, {
-      method: "POST", redirect: "error",
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
       headers: {
         "content-type": "application/json",
         accept: "application/json",

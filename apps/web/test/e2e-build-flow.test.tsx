@@ -1017,10 +1017,48 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   stopped()
   visit("Chat")
   const composer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"))
+  srv.generation.kind = "subscriptionRequired"
+  act(() => { window.dispatchEvent(new Event("pageshow")) })
+  await page.shows("A Builder subscription is required")
+  const edits = [
+    { id: "u8", role: "user", kind: "message", tier: "High", mode: "Build", text: "Group tasks by priority", createdAt: 8 },
+    { id: "u9", role: "user", kind: "message", action: "applyCheckpoint", mode: "Build", text: "Keep headings visible", createdAt: 9 },
+  ]
+  const held = { ...meta, savedBuild: { turnId: "turn_10" }, turns: [...edits, { ...meta.turns[0], id: "turn_10", text: "Saved the local changes.", createdAt: 10 }] }
+  act(() => srv.publish(chatSub, saved, [held]))
+  await page.shows("Saved the local changes.")
+  unavailable()
+  act(() => srv.publish(chatSub, saved, [{ ...held, savedBuild: {} }]))
+  await page.shows("Only the original builder")
+  unavailable()
+  act(() => srv.publish(chatSub, saved, [{ ...held, savedBuild: { turnId: "turn_10", checkpoint: true } }]))
+  await clickButton("Resume saved build")
+  await vi.waitFor(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").slice(4), [
+    { tool: "chat_answer", input: { org: srv.orgId, project: projectId, thread: threadId, resumeBuild: "turn_10" } },
+  ]))
+  const applying = { ...writing[0], turns: edits, applyingCheckpoint: true }
+  act(() => srv.publish(chatSub, running, [applying]))
+  await page.shows("Stop leaves the original files on the computer")
+  await vi.waitFor(() => assert.isFalse(composer.disabled))
   setInput(composer, "Keep the assignment filter")
+  assert.isTrue(composer.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
+  assert.deepStrictEqual([...document.querySelectorAll<HTMLButtonElement>('[aria-label="Composer mode"] [role="tab"]')].map((tab) => tab.disabled), [true, true])
+  act(() => {
+    composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }))
+    composer.form?.requestSubmit()
+  })
+  await clickButton("Stop")
+  await vi.waitFor(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_stopAgent").length, 2))
+  act(() => srv.publish(chatSub, { ...running, stopped: true, agents: 0 }, [{ ...writing[0], turns: edits }]))
+  await vi.waitFor(stopped)
+  assert.isFalse(srv.toolCalls.some((c) => c.tool === "chat_steer"))
+  assert.strictEqual(composer.value, "Keep the assignment filter")
+  srv.generation.kind = "trial"
+  await clickButton("Check again")
+  await page.shows("Surplus generation uses your trial credits")
   await clickButton("Send")
   await vi.waitFor(() => {
-    assert.strictEqual(srv.toolCalls.find((c) => c.tool === "chat_steer")?.input.thread, threadId)
+    assert.deepInclude(srv.toolCalls.find((c) => c.tool === "chat_steer")?.input ?? {}, { thread: threadId, tier: "High" })
     assert.isNotNull(document.querySelector('[aria-label="Build progress"]'))
   })
   const later = { ...meta.turns[0], id: "turn_12", createdAt: 12, text: "Changed the assignment filter." }

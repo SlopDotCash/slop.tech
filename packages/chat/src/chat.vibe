@@ -1,10 +1,10 @@
 // spec/chat/index.md, "Approving a plan builds the reviewed wording in one answer"; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts"; spec/chat/index.md, "Failing checks send a thread back to work, and an agent starts on it"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 import {
-  BuildOwnerSchema, BuildRequester, CellStore, ListingSchema, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, eraseThread, host, ids, pushId, threadNumberOf, wholeState,
+  BuildOwnerSchema, BuildRequester, CellStore, ListingSchema, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checksRunKey, defineArea, emit, eraseThread, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
-  Acting, ActiveBuilds, BuildOwner, CellRef, GenMachine, IdemKey, InstanceKey, Job, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
+  Acting, ActiveBuilds, BuildOwner, CellRef, Checkpoint, GenMachine, IdemKey, InstanceKey, Job, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
 } from "@vc/kit"
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, AttachmentKind, Event, Halt, Mode, Need, Thread } from "../gen/chat.effect.vibe"
@@ -33,11 +33,12 @@ export type { ThreadBuildState, ThreadDiffFile, ThreadTurn }
 
 export type ThreadGroup = "Unstarted" | "Working" | "Waiting on you" | "Ready for review" | "Done"
 
-interface SavedBuildView {
-  readonly savedBuild?: { readonly turnId?: string }
+interface PublicationView {
+  readonly savedBuild?: { readonly turnId?: string; readonly checkpoint?: true }
+  readonly applyingCheckpoint?: true
 }
 
-export interface ThreadSnapshot extends SavedBuildView {
+export interface ThreadSnapshot extends PublicationView {
   readonly state: Thread
   readonly group: ThreadGroup
   readonly title: string
@@ -59,7 +60,7 @@ export interface ThreadSnapshot extends SavedBuildView {
   readonly buildState: ThreadBuildState
 }
 
-export interface ChatMetaRow extends SavedBuildView {
+export interface ChatMetaRow extends PublicationView {
   readonly kind: "chat_meta"
   readonly requiresFreshInstruction?: true
   readonly title: string
@@ -197,7 +198,7 @@ interface StoredTurn extends ThreadTurn {
   readonly preview?: typeof PreviewContext.Type
 }
 
-const freshRequest = (text: string | undefined, attachments: ReadonlyArray<PromptAttachment>) =>
+const freshRequest = (text: string | undefined, attachments: ReadonlyArray<unknown>) =>
   attachments.length > 0 || (!!text?.trim() && !/^retry(?: build)?$/i.test(text.trim()))
 
 const requiresFreshInstruction = (turns: ReadonlyArray<StoredTurn>) =>
@@ -267,6 +268,23 @@ effect function writeBuildState(key: InstanceKey, state: ThreadBuildState): void
   try writeRowJson("build_state", key, state)
 }
 
+effect function applyingCheckpoint(key: InstanceKey): boolean!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return false
+  const [job] = store.value.rows(`select 1 from machine m join outbox o
+    on o.kind = 'job' and json_extract(o.target, '$.module') = 'chat'
+    and json_extract(o.target, '$.job') = 'coordinate' and json_extract(o.target, '$.key') = m.key
+    and json_extract(o.target, '$.input.steers') = json_extract(m.state, '$.steers')
+    and json_extract(o.target, '$.input.prepared.checkpoint') is not null
+    where m.area = 'chat' and m.key = ? and json_extract(m.state, '$.stage') = 'Working'
+    and json_extract(m.state, '$.agents') > 0 limit 1`, key)
+  return job !== undefined
+}
+
+effect function requireFreeTurn(key: InstanceKey) {
+  if (try applyingCheckpoint(key)) throw { kind: "NotAnInput" as const, issues: "Wait for the edits from your computer to finish or stop the transfer." }
+}
+
 const threadView = (person?: PersonId) => ({
   load: (key: InstanceKey) => effect {
     const state = try baseThreadLens.load(key)
@@ -290,6 +308,7 @@ const threadView = (person?: PersonId) => ({
     const meta: ChatMetaRow = {
       kind: "chat_meta",
       ...(buildState.phase === "waiting" ? try savedBuildView(key, person) : {}),
+      ...(try applyingCheckpoint(key) ? { applyingCheckpoint: true as const } : {}),
       ...(requiresFreshInstruction(turns) ? { requiresFreshInstruction: true } : {}),
       title,
       turns,
@@ -311,7 +330,11 @@ const threadLens = {
   receipt: ({ value, before, after, ...reply }: Extract<Reply, { kind: "done" }>) => ({
     ...reply, before: publicState(before), after: publicState(after),
     value: typeof value === "object" && value !== null && "state" in value
-      ? { ...value, state: publicState(value.state), draftAttachments: [], ...("savedBuild" in value ? { savedBuild: {} } : {}) } : value,
+      ? {
+          ...value, state: publicState(value.state),
+          ...("draftAttachments" in value ? { draftAttachments: [] } : {}),
+          ...("savedBuild" in value ? { savedBuild: {} } : {}),
+        } : value,
   }),
 }
 
@@ -321,6 +344,7 @@ effect function snapshotFor(key: InstanceKey, state: Thread, acting: Acting): Th
   const turns = try readTurns(key)
   const buildState = try readBuildState(key)
   const snapshot = snapshotOf(state, { title, draftAttachments, turns, buildState })
+  if (state.stage === "Working" && (try applyingCheckpoint(key))) return { ...snapshot, applyingCheckpoint: true }
   if (state.stage !== "Waiting") return snapshot
   return { ...snapshot, ...(try savedBuildView(key, draftOwner(acting))) }
 }
@@ -454,7 +478,10 @@ function threadAt(input: { readonly org: string; readonly project: string; reado
   }
 }
 
-const Submission = Schema.Struct({ ...BuildRequester.fields, tier: Schema.optional(SurplusTier), runKey: Schema.String, queuedAt: Schema.optional(Schema.Int) })
+const Submission = Schema.Struct({
+  ...BuildRequester.fields, tier: Schema.optional(SurplusTier), runKey: Schema.String,
+  queuedAt: Schema.optional(Schema.Int), checkpointId: Schema.optional(Schema.NonEmptyString),
+})
 
 interface ThreadLink {
   readonly prdVersion?: number
@@ -464,6 +491,7 @@ interface ThreadLink {
 }
 
 interface ThreadDetail extends ThreadLink {
+  readonly checkpoint?: Checkpoint
   readonly resumeBuild?: string
   readonly replaceBuild?: string
   readonly tier?: SurplusTier
@@ -504,7 +532,7 @@ interface CoordinateJobInput {
   readonly commitMessage?: string
   readonly publication?: IdemKey
   readonly tier?: SurplusTier
-  readonly prepared?: PreparedChanges & { readonly baseSha: string | null }
+  readonly prepared?: PreparedChanges & { readonly baseSha: string | null; readonly checkpoint?: string }
   readonly expectedSha?: string
   readonly queuedAt: number
   readonly waitMs?: number
@@ -549,6 +577,7 @@ const SavedBuild = Schema.Struct({
   previousFiles: Schema.Record(Schema.String, Schema.String),
   prepared: Schema.Struct({
     kind: Schema.Literal("changes"),
+    checkpoint: Schema.optional(Schema.NonEmptyString),
     summary: Schema.String,
     files: Schema.Array(AppFile),
     baseSha: Schema.NullOr(Revision),
@@ -557,10 +586,12 @@ const SavedBuild = Schema.Struct({
   }),
 })
 
-effect function savedBuildView(key: InstanceKey, person?: PersonId): SavedBuildView!! {
+effect function savedBuildView(key: InstanceKey, person?: PersonId): PublicationView!! {
   const saved = try readRowJson<unknown>("savedBuild", key)
   if (!Schema.is(SavedBuilder)(saved)) return {}
-  return { savedBuild: saved.owner.person === person ? { turnId: saved.turnId } : {} }
+  if (saved.owner.person !== person) return { savedBuild: {} }
+  const checkpoint = Schema.is(SavedBuild)(saved) && saved.prepared.checkpoint !== undefined
+  return { savedBuild: { turnId: saved.turnId, ...(checkpoint ? { checkpoint: true as const } : {}) } }
 }
 
 type CoordinateJobResult =
@@ -667,7 +698,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (!Chat.hasAStarter(thread)) return "inactive" as const
       return ready
     }
-    const admission = check(jobInput.rebaseSha === undefined && !jobInput.recovery ? "generation" : "infrastructure")
+    const admission = check(jobInput.rebaseSha === undefined && !jobInput.recovery && !jobInput.prepared?.checkpoint ? "generation" : "infrastructure")
     const canPublish = admission |> Effect.map(%, (status) => status === "ready")
     const publication = jobInput.publication ?? operationId
     const hold = (message: string) => effect {
@@ -851,10 +882,12 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       baseSha: base,
       expectedSha: jobInput.expectedSha,
       createOnly: jobInput.threadSha === undefined,
-      context,
+      context: jobInput.prepared?.checkpoint ? undefined : context,
       commitMessage,
     }) catch () => ({ pushed: false as const, message: "Could not reach the build machine. Check the connection and retry." })
     if (!exec.pushed) {
+      if (jobInput.prepared?.checkpoint && exec.changed) return stopped("The thread changed after your local checkout. Keep your local files and review the new revision.", { retirePreview: true })
+      if (exec.invalid) return stopped(exec.message)
       if (exec.changed && jobInput.publication) return stopped("The branch changed since this build was saved. Review the latest version and send a new instruction.", { retirePreview: true })
       if (jobInput.expectedSha && exec.changed) return stalePreview()
       if (jobInput.prepared && !exec.changed) return try hold(exec.message)
@@ -902,7 +935,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
       if (origin?.resumeBuild !== undefined) {
         const saved = Option.getOrUndefined(Schema.decodeUnknownOption(SavedBuild)(stored))
         if (event.type !== "answer" || cell.kind !== "thread" || accepted.mode !== "Build" ||
-            !saved || saved.turnId !== origin.resumeBuild ||
+            !saved || saved.turnId !== origin.resumeBuild || (saved.prepared.checkpoint && accepted.autoMerge) ||
             saved.org !== cell.org || saved.project !== cell.project || saved.thread !== cell.thread ||
             origin.person !== saved.owner.person || origin.owner?.person !== saved.owner.person ||
             origin.owner.tenure !== saved.owner.tenure || (saved.threadSha && !saved.prepared.baseSha)) {
@@ -996,6 +1029,14 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
     requirements: buildState.requirements,
     listing: buildState.listing,
     ...pending,
+    ...(origin?.checkpoint ? {
+      prepared: {
+        kind: "changes" as const, checkpoint: origin.checkpoint.id, files: origin.checkpoint.files,
+        baseSha: origin.checkpoint.baseSha, summary: "Changes from the paired computer.",
+      },
+      commitMessage: "Apply changes from the paired computer",
+      expectedSha: origin.checkpoint.baseSha,
+    } : {}),
     previousFiles,
     ...(buildState.sandboxId === undefined ? {} : { sandboxId: buildState.sandboxId }),
     branch: buildState.branch ?? `thread/${key as string}`,
@@ -1035,7 +1076,9 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           role: "assistant",
           kind: "summary",
           mode: "Build",
-          text: `${job.prepared.summary}\n\n${result.message} I saved the files so you can resume without another model charge.`,
+          text: job.prepared.checkpoint
+            ? `${result.message} The files from your computer are saved. Resume when you’re ready to run checks.`
+            : `${job.prepared.summary}\n\n${result.message} I saved the files so you can resume without another model charge.`,
           attachments: [],
           createdAt: now,
         })
@@ -1047,7 +1090,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         } satisfies typeof SavedBuild.Type)
         try writeBuildState(key, {
           ...current, phase: "waiting", currentStep: "Build saved", updatedAt: now,
-          steps: updateBuildStep(current, "code", { status: "done", finishedAt: now, detail: "Generated files saved" }),
+          steps: updateBuildStep(current, "code", { status: "done", finishedAt: now, detail: job.prepared.checkpoint ? "Local edits saved" : "Generated files saved" }),
         })
         return { kind: "accepted" as const, detail }
       }
@@ -1093,7 +1136,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           role: "assistant",
           kind: "error",
           text: result.message,
-          ...(result.retirePreview ? { preview: { kind: "retired" as const } } : {}),
+          ...(result.retirePreview || job.prepared?.checkpoint ? { preview: { kind: "retired" as const } } : {}),
           attachments: [],
           createdAt: now,
         })
@@ -1120,7 +1163,9 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
       const ref = `refs/heads/${job.branch}`
       const source: SourceRevision = { org: job.org, project: job.project, ref, sha: result.sha, id: pushId(job, ref, result.sha) }
       const runKey = checksRunKey(source.ref, source.sha)
-      try writeRowJson("submission", key, { runKey, person: job.person, owner: job.owner, queuedAt: job.queuedAt, tier: job.tier } satisfies typeof Submission.Type)
+      try writeRowJson("submission", key, {
+        runKey, person: job.person, owner: job.owner, queuedAt: job.queuedAt, tier: job.tier, checkpointId: job.prepared?.checkpoint,
+      } satisfies typeof Submission.Type)
       try writeFiles(key, result.files)
       const steps = [
         { id: "provision" as const, label: "Provision workspace", status: "done" as const, startedAt: current.steps[0]?.startedAt ?? now, finishedAt: now },
@@ -1314,6 +1359,7 @@ effect function stageInlineAttachments(
 
 function ackTextFor(action: ThreadTurnAction, mode: Mode): string {
   if (mode === "Plan") return "I’m drafting the product requirements for your review."
+  if (action === "applyCheckpoint") return "Applying the reviewed files from your computer."
   if (action === "steer") return "On it — applying your follow-up changes and refreshing the preview."
   if (action === "answer") return "Thanks — continuing the build with your answer."
   return "Got it — setting up your workspace and building your app."
@@ -1335,7 +1381,7 @@ effect function recordUserAndAck(
       ...(clientId === undefined ? {} : { clientId }),
       role: "user",
       kind: "message",
-      tier: tier ?? "Normal",
+      ...(action === "applyCheckpoint" ? {} : { tier: tier ?? "Normal" }),
       ...(expectedSha ? { preview: { kind: "marked" as const, sha: expectedSha } } : {}),
       action,
       mode,
@@ -1383,6 +1429,7 @@ const chatTools = bindTools(
     setMode: Chat.toolSetMode.instance,
     startThread: Chat.toolStartThread.instance,
     steer: Chat.toolSteer.instance,
+    applyCheckpoint: Chat.toolApplyCheckpoint.instance,
     discard: Chat.toolDiscardThread.instance,
     stopAgent: Chat.toolStopAgent.instance,
     stopSubagent: Chat.toolStopSubagent.instance,
@@ -1403,6 +1450,7 @@ const chatTools = bindTools(
     setMode: SetModeInput,
     startThread: StartThreadInput,
     steer: SteerInput,
+    applyCheckpoint: Schema.Struct({ ...ThreadAddress.fields, computerId: Schema.NonEmptyString, id: Schema.NonEmptyString }),
     discard: ThreadAddress,
     stopAgent: ThreadAddress,
     stopSubagent: ThreadAddress,
@@ -1431,6 +1479,7 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
+        try requireFreeTurn(key)
         const { after } = try send(key, { type: "setMode", m: input.mode as Mode }, actorFor(acting), baseDetail(acting, input))
         return try snapshotFor(key, after as Thread, acting)
       },
@@ -1464,7 +1513,11 @@ const chatTools = bindTools(
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
         const current = try readThreadState(key, acting)
+        try requireFreeTurn(key)
         const text = input.note ?? input.message
+        if (!current.draftAttachments && !freshRequest(text, input.attachments ?? []) && requiresFreshInstruction(try readTurns(key))) {
+          throw { kind: "NotAnInput" as const, issues: "Send a new instruction to start another build." }
+        }
         if (input.expectedSha !== undefined) {
           const build = try readBuildState(key)
           if (current.stage !== "Review" || !current.checksPassed || !Chat.canSteer(current, actor) ||
@@ -1484,6 +1537,33 @@ const chatTools = bindTools(
         try recordUserAndAck(key, "steer", effectiveMode, text, turnAttachments, input.clientId, input.tier, input.expectedSha)
         const { after } = try send(key, { type: "steer" }, actor, detail)
         return try snapshotFor(key, after as Thread, acting)
+      },
+    },
+    applyCheckpoint: {
+      at: threadAt,
+      run: (acting, input, send) => effect {
+        const { org, project, thread, computerId, id } = input
+        const key = thread as InstanceKey
+        const current = try readThreadState(key, acting)
+        const build = try readBuildState(key)
+        if (!acting.owner || acting.principal.kind !== "person" || !Chat.mayApplyCheckpoint(current, actorFor(acting)) ||
+            build.branch !== `thread/${thread}` || !build.sha || (build.threadSha ?? build.sha) !== build.sha ||
+            build.runKey !== checksRunKey(`refs/heads/${build.branch}`, build.sha) || (try readRowJson("savedBuild", key)) !== undefined) {
+          throw { kind: "NotAnInput" as const, issues: "Review the latest checked Build and clear draft attachments before applying local changes." }
+        }
+        const store = try Effect.serviceOption(CellStore)
+        const checkpoint = Option.isSome(store) ? takeCheckpoint(store.value, acting, computerId, id) : undefined
+        const previous = try readFiles(key)
+        if (!checkpoint || checkpoint.baseSha !== build.sha || !changedViews(checkpoint, previous, build)) {
+          throw { kind: "NotAnInput" as const, issues: "Refresh the paired computer and review the current edits before applying them." }
+        }
+        try recordUserAndAck(key, "applyCheckpoint", "Build", checkpoint.note, [], undefined)
+        const { after } = try send(key, { type: "steer" }, "Person", { ...baseDetail(acting, input), checkpoint })
+        const { phase, currentStep } = try readBuildState(key)
+        return {
+          org, project, thread, computerId, id, queued: true,
+          state: after, title: try readTitle(key), buildState: { phase, currentStep },
+        }
       },
     },
     discard: {
@@ -1541,7 +1621,7 @@ const chatTools = bindTools(
         const answer = input.answer ?? input.message
         if (!current.draftAttachments && !input.attachments?.length && (!answer?.trim() || /^retry(?: build)?$/i.test(answer.trim())) &&
             requiresFreshInstruction(try readTurns(key))) {
-          throw { kind: "NotAnInput" as const, issues: "The preview changed. Send a new instruction for the latest version." }
+          throw { kind: "NotAnInput" as const, issues: "Send a new instruction for the latest version." }
         }
         const turnAttachments = try stageInlineAttachments(key, input.attachments, acting, detail, send)
         if (input.approvePlan) try send(key, { type: "setMode", m: "Build" }, actor, detail)
@@ -1569,6 +1649,11 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
+        if (input.allowed) {
+          try requireFreeTurn(key)
+          const saved = try readRowJson<unknown>("savedBuild", key)
+          if (Schema.is(SavedBuild)(saved) && saved.prepared.checkpoint) throw { kind: "Rejected" as const, event: "setAutoMerge" }
+        }
         const { after } = try send(key, { type: "setAutoMerge", allowed: input.allowed }, actorFor(acting), baseDetail(acting, input))
         return try snapshotFor(key, after as Thread, acting)
       },
@@ -1819,19 +1904,23 @@ const chatAccepts = [
         msg.failedStage ? `${msg.failedStage} failed.` : "Checks failed for this revision.",
         msg.diagnostic,
       ].filter(Boolean).join(" ")
+      const submission = try readRowJson<unknown>("submission", key)
+      const submitted = Schema.is(Submission)(submission) && submission.runKey === msg.runKey ? submission : undefined
+      const repairable = msg.repairable && submitted !== undefined && !submitted.checkpointId
       if (problem) {
         try appendTurn(key, {
           role: "system",
-          kind: msg.repairable ? "progress" : "error",
+          kind: repairable ? "progress" : "error",
           mode: "Build",
-          text: problem,
+          text: submitted?.checkpointId ? `${problem} Send a new instruction if you want the model to fix the file.` : problem,
+          ...(submitted?.checkpointId ? { preview: { kind: "retired" as const } } : {}),
           attachments: [],
           createdAt: now,
         })
       }
       try writeBuildState(key, {
         ...build,
-        repairable: msg.repairable,
+        repairable,
         phase: msg.passed ? "previewing" : "failed",
         currentStep: msg.passed ? "Waiting for preview" : "Checks failed",
         steps: updateBuildStep(build, "checks", { status: msg.passed ? "done" : "failed", finishedAt: now }),

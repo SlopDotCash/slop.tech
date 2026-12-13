@@ -577,8 +577,8 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
           result: Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString })) }),
         }))(inventory.body);
         const names = result.tools.map((tool) => tool.name);
-        expect(names).toEqual(expect.arrayContaining(["billing_readWallet", "projects_create", "projects_readProject", "handoff_requestCode", "handoff_readHandoff", "handoff_releaseComputer"]));
-        for (const restricted of ["billing_topUp", "identity_pairComputer", "handoff_confirmCode", "handoff_forgetComputer", "handoff_handOff", "projects_exportProject"]) expect(names).not.toContain(restricted);
+        expect(names).toEqual(expect.arrayContaining(["billing_readWallet", "projects_create", "projects_readProject", "handoff_requestCode", "handoff_readHandoff", "handoff_releaseComputer", "handoff_offerCheckpoint"]));
+        for (const restricted of ["billing_topUp", "identity_pairComputer", "handoff_confirmCode", "handoff_forgetComputer", "handoff_handOff", "chat_applyCheckpoint", "projects_exportProject"]) expect(names).not.toContain(restricted);
         const tool = (name: string, input: object) => rpc("tools/call", { name, arguments: input }, sessionHeaders);
         const done = (value: object) => ({
           status: 200, body: { result: { isError: false, structuredContent: { kind: "done", value } } },

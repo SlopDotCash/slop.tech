@@ -5,7 +5,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { ids } from "@vc/kit";
+import { checkpointId, checksRunKey, ids } from "@vc/kit";
+import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONTROL_URL, loadSession, runGit, runInContainer, runVibecloudCli, saveSession, sessionFilePath } from "../src/index.ts";
 
@@ -44,7 +45,6 @@ async function execCli(
     readonly env?: Readonly<Record<string, string | undefined>>;
     readonly nowImpl?: () => number;
     readonly sleepImpl?: (ms: number) => Promise<void>;
-    readonly isActiveImpl?: (beat: number) => boolean | Promise<boolean>;
   },
 ): Promise<CliCapture> {
   let stdout = "";
@@ -57,7 +57,6 @@ async function execCli(
     env: options.env ?? {},
     nowImpl: options.nowImpl,
     sleepImpl: options.sleepImpl,
-    isActiveImpl: options.isActiveImpl,
     io: {
       writeOut: (chunk) => {
         stdout += chunk;
@@ -925,138 +924,238 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     }
   });
 
-  it(`handoff captures branch, uncommitted diff, untracked files, and note, and daemon detects 2-minute quiet threshold (spec/handoff/index.md, "Story: Start on my computer, continue in the browser")`, async () => {
+  it(`A paired computer checks out a verified thread, previews tracked edits and offers them once without running a daemon (spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/handoff/index.md, "Only the paired computer can offer edits for its owner to review")`, async () => {
     const configDir = makeTempDir("ho-cfg");
     const repoDir = makeTempDir("ho-repo");
-    const headSha = await initTempGitRepo(repoDir, "feat/checkout");
-
-    fs.writeFileSync(path.join(repoDir, "README.md"), "# Recipe Box\n\nCheckout WIP\n", "utf8");
-    fs.writeFileSync(path.join(repoDir, "checkout.ts"), "export const checkout = true;\n", "utf8");
-
-    let capturedHandoff: Record<string, unknown> | undefined;
+    const bareRoot = makeTempDir("ho-bare");
     const target = { org: ids.make("OrgId"), project: ids.make("ProjectId"), thread: ids.make("ThreadId") };
+    const branch = `thread/${target.thread}`;
     const computerId = ids.make("ComputerId");
     const proof = "e".repeat(64);
-    let transfers = false;
-    let receipt: Record<string, unknown> = { ok: true, ...target, threadId: target.thread, target: "Cloud", url: "https://slop.test/chat" };
-    let heartbeat: Record<string, unknown> = { ok: true };
-    let offered = true;
-    let refuseOffer = false;
-    const heartbeats: Record<string, unknown>[] = [];
-    const quietNotices: Record<string, unknown>[] = [];
-
-    const server = await startHttpServer((req, res, body) => {
-      const tool = req.url?.startsWith("/api/v1/tools/") ? decodeURIComponent(req.url.slice("/api/v1/tools/".length)) : "";
+    const accessToken = "vc_ho_secret_token";
+    const gitToken = "slopgit.short_lived_token";
+    const oldSha = await initTempGitRepo(repoDir, branch);
+    fs.mkdirSync(path.join(repoDir, "src"));
+    const app = "src/App.tsx";
+    const initial = "export default function App() { return null }\n";
+    fs.writeFileSync(path.join(repoDir, app), initial);
+    await runGit(["add", app], repoDir);
+    await runGit(["commit", "-m", "App"], repoDir);
+    const baseSha = (await runGit(["rev-parse", "HEAD"], repoDir)).stdout.trim();
+    const slug = `${target.org}/${target.project}.git`;
+    fs.mkdirSync(path.join(bareRoot, target.org));
+    expect((await runGit(["clone", "--bare", repoDir, path.join(bareRoot, slug)], bareRoot)).code).toBe(0);
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# Recipe Box\n\nCheckout WIP\n");
+    fs.writeFileSync(path.join(repoDir, "checkout.ts"), "export const checkout = true;\n");
+    const note = "Finishing checkout tests";
+    const content = "export default function App() { return <p>Checkout ✓</p> }\n";
+    const edits = { baseSha, note, files: [{ path: app, content }] };
+    const id = checkpointId(computerId, edits);
+    const offered = { ...target, computerId, id, baseSha, offered: true };
+    let enabled = false;
+    let passing = true;
+    let checked = baseSha;
+    let pending: string | undefined;
+    let consumeOnRead = false;
+    let stored: string | undefined;
+    let receipt: Record<string, unknown> = offered;
+    const submissions: { readonly key: string | string[] | undefined; readonly input: unknown }[] = [];
+    const unexpected: unknown[] = [];
+    const gitAuth: Array<string | undefined> = [];
+    const server = await startHttpServer(async (req, res, body) => {
+      const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (parsed.pathname.startsWith("/git/")) {
+        gitAuth.push(req.headers.authorization);
+        if (req.headers.authorization !== `Bearer ${gitToken}` || !parsed.pathname.startsWith(`/git/${slug}/`)) {
+          res.writeHead(403).end();
+          return;
+        }
+        const cgi = await runGitHttpBackend(bareRoot, parsed.pathname.slice(4), parsed.search.slice(1), req, body);
+        res.writeHead(cgi.status, cgi.headers).end(cgi.body);
+        return;
+      }
+      if (req.headers.authorization !== `Bearer ${accessToken}`) {
+        res.writeHead(401).end();
+        return;
+      }
       const input = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-      if (tool === "handoff_handOff" && input.patch !== undefined) {
-        capturedHandoff = input;
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value: receipt }));
+      if (parsed.pathname === "/api/v1/git/repo-token" && input.org === target.org && input.project === target.project) {
+        res.writeHead(200).end(JSON.stringify({ token: gitToken, remote: `http://${req.headers.host}/git/${slug}` }));
         return;
       }
+      const tool = parsed.pathname.slice("/api/v1/tools/".length);
+      const done = (value: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value }));
       if (tool === "handoff_readHandoff" && input.proof === proof) {
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value: {
+        done({
           ...target, key: "", state: { access: "SignedIn" },
-          pairing: { computerId, name: "ada-mac", status: "paired", ...(transfers ? { transfers } : {}) },
-        } }));
-        return;
+          pairing: {
+            computerId, name: "ada-mac", status: "paired",
+            ...(enabled ? { checkpointVersion: 1 } : { transfers: true }),
+            ...(pending ? { checkpoint: { id: pending } } : {}),
+          },
+        });
+      } else if (tool === "chat_readThread" && input.org === target.org && input.project === target.project && input.thread === target.thread) {
+        if (consumeOnRead) pending = undefined;
+        done({
+          state: { stage: "Review", checksPassed: passing, checksFailed: !passing, mode: "Build", setAside: false, merging: false, autoMerge: false, merged: false },
+          buildState: { branch, sha: checked, runKey: checksRunKey(`refs/heads/${branch}`, checked) },
+        });
+      } else if (tool === "handoff_offerCheckpoint") {
+        submissions.push({ key: req.headers["idempotency-key"], input });
+        pending = stored;
+        done(receipt);
+      } else {
+        unexpected.push({ tool, input });
+        res.writeHead(404).end();
       }
-      if (tool === "handoff_readHandoff") {
-        heartbeats.push(input);
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kind: "done", value: heartbeat }));
-        return;
-      }
-      if (tool === "handoff_handOff") {
-        quietNotices.push(input);
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(
-          refuseOffer ? { kind: "refused", why: { kind: "NotPermitted" } } : { kind: "done", value: { offeredCloud: offered } },
-        ));
-        return;
-      }
-      res.writeHead(404).end();
     });
 
     try {
       saveSession({
-        controlUrl: server.url,
-        accessToken: "vc_ho_secret_token",
-        tokenType: "Bearer",
+        controlUrl: server.url, accessToken, tokenType: "Bearer",
         computer: { id: computerId, name: "ada-mac", pairedAt: "2026-12-06T00:00:00.000Z", target },
         pairingProof: proof,
       }, configDir);
-
       const cliOptions = { cwd: repoDir, configDir };
+      const local = () => execCli(["handoff", "--target", "local", "--dir", repoDir, "--json"], cliOptions);
       const unavailable = await execCli(["handoff", "--json"], cliOptions);
       expect(unavailable).toMatchObject({ code: 1, stdout: "" });
       expect(unavailable.stderr).toContain("slop push");
-      expect((await execCli(["daemon", "--max-beats", "1"], cliOptions)).code).toBe(1);
-      transfers = true;
-      expect((await execCli(["handoff"], cliOptions)).code).toBe(1);
-      await runGit(["remote", "add", "slop", `${server.url}/git/${target.org}/${target.project}.git`], repoDir);
+      const daemon = (beats: number) => execCli(["daemon", "--thread", target.thread, "--interval", "60000", "--quiet", "120000", "--max-beats", String(beats), "--dir", repoDir, "--json"], cliOptions);
+      expect(await daemon(1)).toMatchObject({ code: 1, stdout: "" });
+      enabled = true;
+      expect((await local()).code).toBe(1);
+      const remote = `${server.url}/git/${slug}`;
+      await runGit(["remote", "add", "slop", remote], repoDir);
+      await runGit(["config", "url.https://example.invalid/.insteadOf", remote], repoDir);
+      expect((await local()).code).toBe(1);
+      await runGit(["config", "--unset", "url.https://example.invalid/.insteadOf"], repoDir);
       expect((await execCli(["handoff", "--thread", ids.make("ThreadId")], cliOptions)).code).toBe(1);
-      const link = path.join(repoDir, "credentials");
-      fs.symlinkSync(sessionFilePath(configDir), link);
-      expect((await execCli(["handoff"], cliOptions)).code).toBe(1);
-      expect((await execCli(["daemon", "--max-beats", "1"], cliOptions)).code).toBe(1);
-      fs.unlinkSync(link);
-      expect(capturedHandoff).toBeUndefined();
-      expect(heartbeats).toHaveLength(0);
-      const ho = await execCli(["handoff", "--thread", target.thread, "--note", "Finishing checkout tests", "--dir", repoDir, "--json"], {
-        cwd: repoDir,
-        configDir,
-      });
-      expect(ho.code).toBe(0);
-      expect(JSON.parse(ho.stdout)).toMatchObject({ threadId: target.thread, target: "cloud" });
-      expect(capturedHandoff?.thread).toBe(target.thread);
-      expect(capturedHandoff?.branch).toBe("feat/checkout");
-      expect(capturedHandoff?.commitSha).toBe(headSha);
-      expect(capturedHandoff?.note).toBe("Finishing checkout tests");
-      expect(capturedHandoff?.uncommittedFiles).toEqual(["README.md", "checkout.ts"]);
-      const patch = typeof capturedHandoff?.patch === "string" ? capturedHandoff.patch : "";
-      expect(patch).toContain("+Checkout WIP");
-      expect(patch).toContain("+export const checkout = true;");
-      expect(JSON.stringify(capturedHandoff)).not.toContain("vc_ho_secret_token");
-
       expect((await execCli(["handoff", "--target", "locla"], cliOptions)).code).toBe(1);
-      for (receipt of [
-        {}, { threadId: target.thread }, { ok: false, threadId: target.thread }, { ok: true, threadId: target.thread, error: "Refused" },
-        { ok: true, ...target, threadId: "th_other", target: "Cloud" },
-        { ok: true, ...target, threadId: target.thread, project: "elsewhere", target: "Cloud" },
-        { ok: true, ...target, threadId: target.thread, target: "Local" },
-      ]) {
-        const failed = await execCli(["handoff", "--thread", target.thread, "--json"], cliOptions);
-        expect(failed).toMatchObject({ code: 1, stdout: "" });
-      }
+      passing = false;
+      expect((await local()).code).toBe(1);
+      expect(gitAuth).toHaveLength(0);
+      passing = true;
+      checked = oldSha;
+      expect((await local()).code).toBe(1);
+      checked = baseSha;
+      const download = await local();
+      expect(download.code, download.stderr).toBe(0);
+      const copy = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+        kind: Schema.Literal("checkout"), target: Schema.Literal("local"), branch: Schema.String, baseSha: Schema.String,
+        threadId: Schema.String, directory: Schema.NonEmptyString,
+      })))(download.stdout);
+      expect(copy).toMatchObject({ kind: "checkout", target: "local", branch, baseSha, threadId: target.thread });
+      const directory = copy.directory;
+      if (directory === repoDir) throw new Error("Expected an isolated checkout");
+      tempDirs.push(directory);
+      expect(gitAuth.length).toBeGreaterThan(0);
+      expect(new Set(gitAuth)).toEqual(new Set([`Bearer ${gitToken}`]));
+      expect((await runGit(["rev-parse", "HEAD"], directory)).stdout.trim()).toBe(baseSha);
+      expect(fs.readFileSync(path.join(directory, app), "utf8")).toBe(initial);
+      expect(fs.readFileSync(path.join(repoDir, "README.md"), "utf8")).toContain("Checkout WIP");
+      expect(fs.existsSync(path.join(directory, "checkout.ts"))).toBe(false);
+      const config = fs.readFileSync(path.join(directory, ".git/config"), "utf8");
+      expect(config).toContain(remote);
+      for (const secret of [accessToken, gitToken, proof]) expect(config + download.stdout + download.stderr).not.toContain(secret);
 
-      let virtualClock = 1_700_000_000_000;
-      const runDaemon = (beats: number) => execCli(["daemon", "--thread", target.thread, "--interval", "60000", "--quiet", "120000", "--max-beats", String(beats), "--dir", repoDir, "--json"], {
-        ...cliOptions,
-        nowImpl: () => virtualClock,
-        sleepImpl: (ms: number) => {
-          virtualClock += ms;
-          return Promise.resolve();
-        },
-        isActiveImpl: (beat: number) => beat === 1 || beat === 5,
-      });
-      const daemon = await runDaemon(7);
-      expect(daemon.code).toBe(0);
-      const summary = JSON.parse(daemon.stdout) as { beatsSent: number; wentQuiet: boolean; quietAtBeat: number };
-      expect(summary.beatsSent).toBe(7);
-      expect(summary.wentQuiet).toBe(true);
-      expect(summary.quietAtBeat).toBe(3);
-      expect(heartbeats.map((h) => h.quiet)).toEqual([false, false, true, true, false, false, true]);
-      expect(quietNotices.map((notice) => notice.timestamp)).toEqual([heartbeats[2]?.timestamp, heartbeats[6]?.timestamp]);
-      offered = false;
-      expect(await runDaemon(3)).toMatchObject({ code: 1, stdout: "" });
-      refuseOffer = true;
-      expect(await runDaemon(3)).toMatchObject({ code: 1, stdout: "" });
-      heartbeat = { thread: target.thread, state: {} };
-      expect(await runDaemon(3)).toMatchObject({ code: 1, stdout: "" });
-      expect(quietNotices).toHaveLength(4);
+      const offer = (args: readonly string[] = [], message = note) => execCli([
+        "handoff", "--thread", target.thread, "--note", message, "--dir", directory, "--json", ...args,
+      ], cliOptions);
+      expect((await execCli(["handoff", "--note", note], cliOptions)).code).toBe(1);
+      expect((await offer()).code).toBe(1);
+      const file = path.join(directory, app);
+      fs.unlinkSync(file);
+      fs.symlinkSync(sessionFilePath(configDir), file);
+      expect((await offer()).code).toBe(1);
+      fs.unlinkSync(file);
+      for (const invalid of [Buffer.from([0xff]), Buffer.from("a\0b"), Buffer.alloc(128 * 1024 + 1, "a")]) {
+        fs.writeFileSync(file, invalid);
+        expect((await offer()).code).toBe(1);
+      }
+      fs.writeFileSync(file, content);
+      const extra = path.join(directory, "credentials");
+      fs.writeFileSync(extra, "untracked-secret");
+      expect((await offer()).code).toBe(1);
+      fs.unlinkSync(extra);
+      expect((await offer(["--confirm"])).code).toBe(1);
+      expect((await offer([], "unsafe\nnote")).code).toBe(1);
+      const preview = await offer();
+      expect(preview.code, preview.stderr).toBe(0);
+      const readPreview = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+        kind: Schema.Literal("preview"), target: Schema.Literal("cloud"), branch: Schema.String, baseSha: Schema.String,
+        threadId: Schema.String, digest: Schema.NonEmptyString, replacing: Schema.Boolean, paths: Schema.Array(Schema.String),
+      })));
+      const review = readPreview(preview.stdout);
+      expect(review).toMatchObject({ kind: "preview", target: "cloud", threadId: target.thread, baseSha, branch, paths: [app], replacing: false });
+      expect(review.digest).toMatch(/^[a-f0-9]{64}$/);
+      const confirm = ["--confirm", review.digest];
+      expect((await offer(confirm, "Different note")).code).toBe(1);
+      fs.writeFileSync(file, content + "\n");
+      expect((await offer(confirm)).code).toBe(1);
+      fs.writeFileSync(file, content);
+      expect(submissions).toHaveLength(0);
+      for (receipt of [
+        {}, { threadId: target.thread }, { ...offered, offered: false }, { ...offered, id: "f".repeat(64) },
+        { ...offered, computerId: ids.make("ComputerId") }, { ...offered, project: ids.make("ProjectId") },
+        { ...offered, thread: ids.make("ThreadId") }, { ...offered, baseSha: oldSha },
+      ]) {
+        expect(await offer(confirm)).toMatchObject({ code: 1, stdout: "" });
+      }
+      receipt = offered;
+      stored = "a".repeat(64);
+      expect(await offer(confirm)).toMatchObject({ code: 1, stdout: "" });
+      expect((await offer(confirm)).code).toBe(1);
+      pending = undefined;
+      stored = id;
+      const sent = await offer(confirm);
+      expect(sent.code, sent.stderr).toBe(0);
+      expect(JSON.parse(sent.stdout)).toMatchObject({ kind: "offered", id, paths: [app], threadId: target.thread, baseSha });
+      expect(submissions.at(-1)?.input).toEqual({ ...target, computerId, proof, replaces: null, ...edits });
+      const count = submissions.length;
+      expect((await offer(confirm)).code).toBe(0);
+      consumeOnRead = true;
+      expect(await offer(confirm)).toMatchObject({ code: 1, stdout: "" });
+      consumeOnRead = false;
+      pending = id;
+      expect(submissions).toHaveLength(count);
+      const replacement = { ...edits, note: "Simplify checkout" };
+      const next = readPreview((await offer([], replacement.note)).stdout);
+      expect(next).toMatchObject({ kind: "preview", replacing: true, paths: [app] });
+      const replaceArgs = ["--confirm", next.digest];
+      pending = undefined;
+      expect((await offer(replaceArgs, replacement.note)).code).toBe(1);
+      expect(submissions).toHaveLength(count);
+      pending = id;
+      stored = checkpointId(computerId, replacement);
+      receipt = { ...offered, id: stored };
+      expect((await offer(replaceArgs, replacement.note)).code).toBe(0);
+      expect((await offer(replaceArgs, replacement.note)).code).toBe(0);
+      expect(submissions).toHaveLength(count + 1);
+      expect(submissions.at(-1)?.input).toEqual({ ...target, computerId, proof, replaces: id, ...replacement });
+      const firstReplacementKey = submissions.at(-1)?.key;
+      const back = readPreview((await offer()).stdout);
+      stored = id;
+      receipt = offered;
+      expect((await offer(["--confirm", back.digest])).code).toBe(0);
+      stored = checkpointId(computerId, replacement);
+      receipt = { ...offered, id: stored };
+      expect((await offer(replaceArgs, replacement.note)).code).toBe(0);
+      expect(submissions).toHaveLength(count + 3);
+      expect(submissions.at(-1)?.key).not.toBe(firstReplacementKey);
+      for (const secret of [accessToken, gitToken, proof, content]) {
+        expect(preview.stdout + preview.stderr + sent.stdout + sent.stderr).not.toContain(secret);
+      }
+      expect(await daemon(7)).toMatchObject({ code: 1, stdout: "" });
+      expect(await daemon(3)).toMatchObject({ code: 1, stdout: "" });
+      expect(unexpected).toEqual([]);
+      expect(loadSession(configDir)?.computer?.id).toBe(computerId);
+      expect(fs.readFileSync(file, "utf8")).toBe(content);
+      expect(fs.readFileSync(path.join(repoDir, app), "utf8")).toBe(initial);
     } finally {
       await server.close();
     }
   });
-
   it(`contract parity: every Control tool called by apps/vibecloud exists in generated domain specs (spec/handoff/index.md, "Story: Connect the agent I already use")`, () => {
     const repoRoot = path.resolve(import.meta.dirname, "../../..");
     const packagesDir = path.join(repoRoot, "packages");

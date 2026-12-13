@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"
-import { ListingSchema, type SurplusTier } from "@vc/kit"
+import { ListingSchema, viewPath, type SurplusTier } from "@vc/kit"
 import { Option, Schema } from "effect"
 import starter from "./starter.json" with { type: "json" }
 import type { Mode } from "../gen/chat.ts"
@@ -7,7 +7,7 @@ import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
 export type ThreadTurnKind = "message" | "ack" | "progress" | "question" | "summary" | "error"
-export type ThreadTurnAction = "startThread" | "steer" | "answer" | "addToGoal" | "merge"
+export type ThreadTurnAction = "startThread" | "steer" | "applyCheckpoint" | "answer" | "addToGoal" | "merge"
 
 export interface ThreadTurn {
   readonly seq: number
@@ -194,8 +194,6 @@ export function chatSystemPrompt(mode: Mode): string {
     "Preserve existing functionality on edits. Only import React and project source. No external packages, remote fonts, fabricated data services or credentials.",
   ].join("\n")
 }
-
-export const viewPath = /^src\/(?:App\.tsx|styles\.css|components\/[A-Za-z][A-Za-z0-9_-]*\.tsx)$/
 
 export function entryWithListing(listing: typeof ListingSchema.Type | undefined): string {
   if (!listing) return starter["index.html"]

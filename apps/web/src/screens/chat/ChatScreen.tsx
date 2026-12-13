@@ -390,7 +390,7 @@ function ChatMessagesCard({
           <Switch
             id="chat-auto-merge"
             checked={!mirror && autoMerge}
-            disabled={!canBuild || !!mirror || busy}
+            disabled={!canBuild || !!mirror || busy || active.applyingCheckpoint}
             onCheckedChange={onToggleAutoMerge}
           />
           <Label htmlFor="chat-auto-merge" className="text-xs text-muted-foreground">Auto-merge when checks pass</Label>
@@ -421,7 +421,7 @@ interface ChatComposerProps {
   readonly attachments: ReadonlyArray<PromptAttachment>
   readonly attachError: string | undefined
   readonly busy: boolean
-  readonly disabledAttach: boolean
+  readonly applyingCheckpoint?: true
   readonly sendLabel: string
   readonly onModeChange: (mode: "plan" | "build") => void
   readonly onDraftChange: (value: string) => void
@@ -441,7 +441,7 @@ function ChatComposer({
   attachments,
   attachError,
   busy,
-  disabledAttach,
+  applyingCheckpoint,
   sendLabel,
   onModeChange,
   onDraftChange,
@@ -517,8 +517,8 @@ function ChatComposer({
       ) : !isWaiting ? (
         <Tabs value={mode} variant="segmented" onValueChange={(v) => onModeChange(v as "plan" | "build")}>
           <TabsList aria-label="Composer mode">
-            <TabsTrigger value="plan" disabled={busy}>Plan</TabsTrigger>
-            <TabsTrigger value="build" disabled={busy}>Build</TabsTrigger>
+            <TabsTrigger value="plan" disabled={busy || applyingCheckpoint}>Plan</TabsTrigger>
+            <TabsTrigger value="build" disabled={busy || applyingCheckpoint}>Build</TabsTrigger>
           </TabsList>
         </Tabs>
       ) : null}
@@ -566,7 +566,7 @@ function ChatComposer({
               type="button"
               variant="ghost"
               size="sm"
-              disabled={busy || disabledAttach}
+              disabled={busy || isDone}
               onClick={() => fileInputRef.current?.click()}
               className="h-8 gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
             >
@@ -589,7 +589,7 @@ function ChatComposer({
           </div>
           <Button
             type="submit"
-            disabled={busy || markInvalid || (draft.trim().length === 0 && attachments.length === 0)}
+            disabled={busy || applyingCheckpoint || markInvalid || (draft.trim().length === 0 && attachments.length === 0)}
             loading={busy}
           >
             {isDone ? "Start new thread" : sendLabel}
@@ -1005,7 +1005,7 @@ function createChatActions(args: {
   }
 
   const handleModeChange = async (next: "plan" | "build") => {
-    if (draftFiles.busy) return
+    if (draftFiles.busy || active.applyingCheckpoint) return
     if (canBuild && ids.parse("ThreadId", active.id)) {
       setBusy(true)
       const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_setMode", {
@@ -1026,7 +1026,7 @@ function createChatActions(args: {
 
   const sendMessage = async () => {
     const note = draftFiles.text.trim()
-    if ((!note && !draftFiles.attachments.length) || !canBuild || draftFiles.busy || args.markInvalid) return
+    if ((!note && !draftFiles.attachments.length) || !canBuild || draftFiles.busy || active.applyingCheckpoint || args.markInvalid) return
     const mark = draftFiles.mark
     const text = mark ? [previewLocation(mark.point), note].filter(Boolean).join("\n") : note
     setBusy(true)
@@ -1180,6 +1180,11 @@ function useThreadWorkspace(where: Where) {
 }
 
 function ThreadRecovery({ where, project, active }: { where: Where; project: ProjectId; active: Thread }) {
+  if (active.applyingCheckpoint) return (
+    <p role="status" className="text-sm text-muted-foreground">
+      Applying edits from a paired computer. You can keep drafting in Chat. Stop leaves the original files on the computer.
+    </p>
+  )
   if (!active.buildState?.sha || (active.state !== "review" && active.state !== "done")) return null
   const sha = active.buildState.sha
   const branch = active.merged ? "main" : active.buildState.branch ?? "thread/" + active.id
@@ -1297,17 +1302,22 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const mode: "plan" | "build" = modeByThread[scope] ?? active.mode ?? (here.kept.sentTurn ? "plan" : "build")
 
   const messages = reconcileMessages(active, here.kept.sentTurn, localMessages[scope] ?? [])
-  const tier = draftFiles.retry?.tier ?? draftFiles.tier ?? messages.findLast((message) => message.from === "user")?.tier ?? "Normal"
+  const tier = draftFiles.retry?.tier ?? draftFiles.tier ?? messages.findLast((message) => message.from === "user" && message.tier)?.tier ?? "Normal"
   const asleepDevice = active.asleepDevice ?? handoffLive?.asleepDevice
   const showConflict = active.conflict === true
   const goalActive = live?.goal?.running === true && !goalStopped
   const sendAction = sendActionFor(active, mode, goalActive)
-  const savedTurn = active.state === "waiting" && active.need === "Question" && !active.paused && !active.starterLeft && !active.requiresFreshInstruction
+  const savedTurn = active.state === "waiting" && active.need === "Question" && !active.paused && !active.starterLeft && !active.requiresFreshInstruction && !active.applyingCheckpoint
     ? active.savedBuild?.turnId : undefined
   const sha = active.buildState?.sha
   const target = canBuild && canMerge && preview.state === "Live" && thread && sha && sendAction.tool === "chat_steer"
     ? { sha, url: preview.url } : undefined
   const { mark } = draftFiles
+  const checkpointBase = active.state === "review" && active.checksPassed && checks.result === "Passed" && !stale &&
+    active.buildState?.branch === `thread/${active.id}` && active.mode === "build" && mode === "build" &&
+    !autoMerge && serverAutoMerge === false && !active.paused && !active.starterLeft &&
+    !active.conflict && !active.savedBuild && !active.draftAttachments?.length && !busy && !mark &&
+    !draftFiles.text && !draftFiles.attachments.length && !draftFiles.retry ? sha : undefined
   const changedPreview = !!mark && (mark.sha !== target?.sha || mark.url !== target.url)
   const markInvalid = changedPreview && !draftFiles.retry
   const startNewThread = () => navigate(to.chat(where.org, projectId, ids.make("ThreadId")))
@@ -1351,6 +1361,18 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         context={context} recovery={recovery} inspector={inspector} runAction={runAction} />
     )
   }
+  const resume = !savedTurn ? null : draftFiles.attachments.length || active.draftAttachments?.length ? (
+    <span>Remove your draft files to resume, or send them with a new instruction.</span>
+  ) : active.mode !== "build" || mode !== "build" ? (
+    <Button type="button" size="sm" disabled={busy} onClick={() => void handleModeChange("build")}>
+      Switch to Build
+    </Button>
+  ) : (
+    <Button type="button" size="sm" disabled={busy}
+      onClick={() => void runAction("chat_answer", { resumeBuild: savedTurn }, "Resuming saved build")}>
+      Resume saved build
+    </Button>
+  )
   return (
     <div className={cn("mx-auto grid w-full grid-cols-1 items-start gap-7", design ? "max-w-screen-2xl xl:grid-cols-[minmax(0,1fr)_24rem]" : showInspector ? "max-w-7xl xl:grid-cols-[13rem_minmax(0,1fr)_minmax(0,1fr)]" : "max-w-5xl lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-14")}>
       {design ? (reviewingPlan ? (
@@ -1409,6 +1431,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             title={activeTitle}
             options={canBuild && !design && thread && active.state !== "unstarted" && ids.parse("OrgId", where.org) && ids.parse("ProjectId", projectId)
               ? <ThreadComputer key={scope} where={where} target={{ org: where.org, project: projectId, thread }} title={activeTitle}
+                  checkpointBase={checkpointBase}
                   canPair={projectLive?.phase === "Active" && !active.merged && !active.setAside} />
               : null}
             messages={messages}
@@ -1454,19 +1477,9 @@ export function ChatScreen({ where }: { readonly where: Where }) {
 
         {canBuild && (!draftFiles.retry || live?.threads.some((entry) => entry.id === active.id)) ? (
           <>
+            {active.savedBuild?.checkpoint && resume ? <div className="text-sm">{resume}</div> : null}
             <GenerationStatus where={where} compact key={draftFiles.attachError ?? active.id}
-              whenCovered={!savedTurn ? null : draftFiles.attachments.length || active.draftAttachments?.length ? (
-                <span>Remove your draft files to resume, or send them with a new instruction.</span>
-              ) : active.mode !== "build" || mode !== "build" ? (
-                <Button type="button" size="sm" disabled={busy} onClick={() => void handleModeChange("build")}>
-                  Switch to Build
-                </Button>
-              ) : (
-                <Button type="button" size="sm" disabled={busy}
-                  onClick={() => void runAction("chat_answer", { resumeBuild: savedTurn }, "Resuming saved build")}>
-                  Resume saved build
-                </Button>
-              )} />
+              whenCovered={active.savedBuild?.checkpoint ? null : resume} />
             {mark ? (
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm">
                 <span role="status" className="min-w-0 flex-1">
@@ -1487,7 +1500,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
               attachments={draftFiles.attachments}
               attachError={draftFiles.attachError}
               busy={busy}
-              disabledAttach={active.state === "done"}
+              applyingCheckpoint={active.applyingCheckpoint}
               sendLabel={mark && draftFiles.retry ? "Retry send" : sendAction.label}
               onModeChange={(next) => void handleModeChange(next)}
               onDraftChange={draftFiles.setDraft}
