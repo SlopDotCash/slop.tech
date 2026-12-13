@@ -869,8 +869,21 @@ function hostOf(input: { readonly host: string }): string {
 
 const domainKeyAt = (input: { readonly host: string }) => ({ cell: { kind: "platform" as const } as CellRef, key: namesAsked(hostOf(input)).host as InstanceKey })
 
-export function addressOf(name: string): { readonly published: string; readonly preview: string } {
-  return { published: `${name}.${platformDomain}`, preview: `${name}--preview.${platformDomain}` }
+export function addressOf(name: string, domain: string = platformDomain): { readonly published: string; readonly preview: string } {
+  return { published: `${name}.${domain}`, preview: `${name}--preview.${domain}` }
+}
+
+effect function addressed(decision: unknown, input: { readonly name?: string }) {
+  if (typeof decision !== "object" || decision === null) return decision
+  const name = "name" in decision && typeof decision.name === "string" ? decision.name
+    : "named" in decision && decision.named === true ? input.name : undefined
+  if (name === undefined) return decision
+  const domain = (try ProviderInputs).secrets.PREVIEW_DOMAIN
+  return {
+    ...decision,
+    ...(domain ? { domain } : {}),
+    ...(name === "" ? {} : { addresses: addressOf(name, domain) }),
+  }
 }
 
 function answer(names: NamesState, name: string, project: string): { readonly refusal: Refusal; readonly suggestion: string } {
@@ -1082,6 +1095,7 @@ const hostingTools = bindTools(
     reinstate: { at: projectAt, run: (acting, input, send) => send("" as InstanceKey, { type: "reinstate", part: input.part }, hostingSenderOf(acting)) },
     checkName: {
       at: platformAt,
+      outside: addressed,
       whose: (input) => projectAt(input).cell,
       run: (_acting, input) =>
         effect {
@@ -1090,13 +1104,13 @@ const hostingTools = bindTools(
           const name = Names.nameOf(names, app)
           return {
             name,
-            ...(name === "" ? {} : { addresses: addressOf(name) }),
             ...(input.name === undefined ? {} : answer(names, input.name, app)),
           }
         },
     },
     claimName: {
       at: platformAt,
+      outside: addressed,
       whose: (input) => projectAt(input).cell,
       run: (acting, input, send) =>
         effect {
@@ -1106,11 +1120,12 @@ const hostingTools = bindTools(
           const said = answer(names, input.name, app)
           if (said.refusal !== "Free") return { named: false, ...said }
           try send("" as InstanceKey, { type: "claim", name: input.name, project: app }, by)
-          return { named: true, ...said, addresses: addressOf(input.name) }
+          return { named: true, ...said }
         },
     },
     renameApp: {
       at: platformAt,
+      outside: addressed,
       whose: (input) => projectAt(input).cell,
       run: (acting, input, send) =>
         effect {
@@ -1120,7 +1135,7 @@ const hostingTools = bindTools(
           const said = answer(names, input.name, app)
           if (said.refusal !== "Free") return { named: false, ...said }
           try send("" as InstanceKey, { type: "rename", name: input.name, project: app }, by)
-          return { named: true, ...said, addresses: addressOf(input.name) }
+          return { named: true, ...said }
         },
     },
     reserveName: { at: platformAt, run: (_acting, input, send) => send("" as InstanceKey, { type: "reserve", name: input.name }, "Staff" as NamesSender) },
@@ -1428,6 +1443,6 @@ export const hosting: AreaModule<"hosting"> = defineArea<"hosting", HostingProvi
   accepts: hostingAccepts,
   listens: [],
   webhooks: [],
-  secrets: [...new Set([...Object.values(cloudflareSecrets), ...Object.values(registrarSecrets), "TWIN_NAMESPACE", ...bundleStoreSecrets])],
+  secrets: [...new Set([...Object.values(cloudflareSecrets), ...Object.values(registrarSecrets), "PREVIEW_DOMAIN", "TWIN_NAMESPACE", ...bundleStoreSecrets])],
   providers: (secrets, endpoints) => Layer.merge(Layer.succeed(HostingProvider, makeHostingProvider(secrets, endpoints)), registrarLayer(secrets, endpoints)),
 })

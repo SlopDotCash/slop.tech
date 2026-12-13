@@ -151,6 +151,7 @@ const checksMachine: GenMachine<CheckedRun, ChecksEvent, unknown, Run> = {
 
 function configFrom(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): ChecksProviderConfig {
   return {
+    storage: endpoints.storage,
     r2Url: endpoints.r2,
     r2Token: secrets.R2_TOKEN ?? "",
     r2AccountId: secrets.R2_ACCOUNT_ID ?? "",

@@ -4,6 +4,7 @@ import { providers } from "@alchemy.run/cloudflare/Providers";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 import { expect } from "vitest";
 import { resolveStage } from "vibestack/alchemy";
 import type { AppRoute, DomainRoute, NameRoute } from "../src/index.ts";
@@ -25,7 +26,8 @@ const DispatchStack = Alchemy.Stack(
       entry: "test-worker.ts",
       routes,
       routesDb,
-      env: { TENANT: tenant, PREVIEW_PASS_SECRET: previewSecret },
+      domain: "apps.example.net",
+      env: { TENANT: tenant, PREVIEW_PASS_SECRET: Redacted.make(previewSecret), CONTROL_ORIGIN: "https://control.example.net" },
     });
     return { url: gateway.url };
   }),
@@ -75,7 +77,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   yield* put(url, "named:org_acme/prj_recipe", { name: "recipe", app: "org_acme/prj_recipe" });
   yield* put(url, "app:org_acme/prj_recipe", app);
 
-  const previewRes = yield* visit(url, "recipe--preview.slop.tech", "/hello", {
+  const previewRes = yield* visit(url, "recipe--preview.apps.example.net", "/hello", {
     "x-vibecloud-org": "spoofed-org",
     cookie: "vc_session=secret; theme=dark",
   });
@@ -86,17 +88,18 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
     tenant: "workerd-tenant",
     method: "GET",
     pathname: "/hello",
-    forwardedHost: "recipe--preview.slop.tech",
+    forwardedHost: "recipe--preview.apps.example.net",
     vibecloudEnv: "preview",
     spoofedOrg: null,
     cookie: "theme=dark",
   });
 
-  const host = "recipe--preview.slop.tech";
+  const host = "recipe--preview.apps.example.net";
   yield* put(url, "app:org_acme/prj_recipe", { ...app, audience: "Invited", epoch: 2 });
   const request = yield* visit(url, host, "/", { "sec-fetch-dest": "document" });
   expect(request.status).toBe(302);
   const location = new URL(request.headers.get("location") ?? "", url);
+  expect(location.origin).toBe("https://control.example.net");
   const nonce = location.searchParams.get("nonce");
   const cookie = request.headers.get("set-cookie")?.split(";")[0];
   if (!nonce || !cookie) throw new Error("Preview did not request a browser-bound pass");
@@ -108,11 +111,11 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   if (!kept) throw new Error("Successful exchange did not issue a preview cookie");
   expect((yield* visit(url, host, "/", { cookie: kept })).status).toBe(200);
 
-  const publishedRes = yield* visit(url, "recipe.slop.tech", "/menu");
+  const publishedRes = yield* visit(url, "recipe.apps.example.net", "/menu");
   const publishedJson = yield* Effect.promise(() => publishedRes.json() as Promise<Record<string, unknown>>);
   expect([publishedRes.status, publishedJson.vibecloudEnv]).toEqual([200, "production"]);
 
-  const thread = yield* visit(url, "recipe--t42.slop.tech");
+  const thread = yield* visit(url, "recipe--t42.apps.example.net");
   expect(thread.status).toBe(400);
 
   const domain = { host: "recipes.acme.example", bare: "", app: "org_acme/prj_recipe" };

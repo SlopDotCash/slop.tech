@@ -1079,18 +1079,36 @@ Targets, to be confirmed against the first measured weeks.
 ## Design-first worker configuration
 
 For an independent deployment set the stage's `SLOP_CONTROL_CONFIG` to a JSON
-object of strings. Use this worker's own `AUTH_SECRET`, `VC_ORIGIN`, Artifacts
-namespace and repository credentials. Keep the main Studio's keys and
-databases separate. Add the GitHub App settings in the projects spec to
-enable GitHub. Set `CLOUDFLARE_ACCOUNT_ID`, `ARTIFACTS_API_TOKEN` and a
-distinct `ARTIFACTS_NAMESPACE` for internal Git. The stage can provide
+object of strings. Use this worker's own `AUTH_SECRET`, HTTPS `VC_ORIGIN`
+and an independent random `PREVIEW_PASS_SECRET`. Keep the main Studio's keys
+and databases separate. Add the GitHub App settings in the projects spec to
+enable GitHub. Set `ARTIFACTS_API_TOKEN` and a distinct `ARTIFACTS_NAMESPACE`
+for internal Git. Use the same Cloudflare account as the deployment.
+The stage can provide
 `BOAT_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and a Surplus
 buyer key, `SURPLUS_API_KEY`, separately. Use `GATEWAY_CHAT_KEY` or
 `GATEWAY_BUILD_KEY` for an independent buyer key on that workload.
 Use `VC_ENDPOINTS` as an encoded JSON object for the remaining services.
-Configure the private object endpoint `r2`, `CALLS_BUCKET`, `R2_API_TOKEN`
-and the cache and bundle storage credentials for build helpers. The deploy
-step redacts the values and pins keyed services to their production endpoints.
+The deploy step redacts the values and pins keyed services to their
+production endpoints.
+
+Set `PREVIEW_DOMAIN` to a dedicated domain for tenant apps, such as
+`apps.example.net`. Use a different host for Control, such as
+`studio.example.net`. Set `CLOUDFLARE_ZONE_ID` to the zone containing the
+tenant domain. Configure proxied wildcard DNS and TLS for
+`*.apps.example.net` in that zone. Supply a scoped runtime
+`CLOUDFLARE_API_TOKEN` for tenant script and asset uploads and route KV
+writes. The deployment binds the tenant wildcard route to Dispatch and the
+custom Control hostname to Control. It passes the Control origin and the
+same preview secret to Dispatch. The Cloudflare account, dispatch namespace
+and route KV namespace come from the resources created for this stage.
+
+Control uses its private R2 binding for checked output, source, call records,
+helper logs and cache objects. Each has its own key prefix. Only checked
+site files go to the tenant Worker. No R2 access key or HTTP object gateway
+is needed. Before sharing a release, open the invite-only preview as an
+invited person and as a signed-out visitor, then verify the served version
+and a rollback at the published hostname.
 
 ## Native packaging and release operations
 

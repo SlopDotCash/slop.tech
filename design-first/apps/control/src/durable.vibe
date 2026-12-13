@@ -6,7 +6,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
 import { RuntimeContext } from "alchemy/RuntimeContext"
-import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, PersonId, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
+import type { StorageBucket, AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, PersonId, Policies, ProjectorShape, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
 import { CellStore, Clock, Courier, Projector, ProviderInputs, cellName, cellsOf, parseCellName, repoStoreOf, repoStoreSecrets, serveCell, unwiredEndpoints } from "@vc/kit"
 import { Cells, firstFrame, sure } from "./cells.vibe"
 import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
@@ -111,11 +111,20 @@ type Namespaces = Effect.Success<ReturnType<typeof cellNamespaces>>
 
 interface Reach { namespaces: Namespaces | undefined; lists: ListsStore | undefined; forget: ((person: PersonId) => Promise<void>) | undefined }
 
+function isStorage(value: unknown): value is StorageBucket {
+  return typeof value === "object" && value !== null && "get" in value && typeof value.get === "function" &&
+    "put" in value && typeof value.put === "function" && "delete" in value && typeof value.delete === "function" &&
+    "head" in value && typeof value.head === "function" && "list" in value && typeof value.list === "function"
+}
+
 effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
   const configured = try Effect.orDie(Config.option(Config.String("VC_ENDPOINTS")))
-  const endpoints: Endpoints = Option.isNone(configured)
-    ? unwiredEndpoints
-    : { ...unwiredEndpoints, ...(try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(configured.value))) }
+  const env = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
+  const endpoints: Endpoints = {
+    ...unwiredEndpoints,
+    ...(Option.isNone(configured) ? {} : try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(configured.value))),
+    ...(isStorage(env?.STORAGE) ? { storage: env.STORAGE } : {}),
+  }
   const secrets: Record<string, string> = {}
   for (const name of new Set([...areas.flatMap((area) => area.secrets), ...controlSecretNames])) {
     const secret = try Effect.orDie(Config.option(Config.String(name)))

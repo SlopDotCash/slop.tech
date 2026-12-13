@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: Every attempted generation settles its usage"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
-import { CellStore, Clock, migrateSizes, HelperChange, Peers, Progress, WholeChange, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, host, ids, keptId, keptIdsIn, replyOf, samePage, sendTrace, shownBy } from "@vc/kit"
+import { CellStore, Clock, migrateSizes, HelperChange, Peers, Progress, WholeChange, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, storageReady, host, ids, keptId, keptIdsIn, replyOf, samePage, sendTrace, shownBy } from "@vc/kit"
 import type { Acting, CellRef, ChangeStep, ChangeStory, GenMachine, TurnMessage, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Chat from "../gen/chat.effect.vibe"
@@ -672,5 +672,5 @@ export const chat = defineArea({
   webhooks: [],
   secrets: ["GATEWAY_CHAT_KEY"],
   providers: (secrets, endpoints) =>
-    Layer.succeed(ChatGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_CHAT_KEY ?? "", kept: endpoints.r2 !== "" }) }),
+    Layer.succeed(ChatGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_CHAT_KEY ?? "", kept: storageReady(endpoints) }) }),
 })

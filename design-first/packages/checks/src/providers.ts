@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
-import { repoName, RepoRefused, type RepoAt, type RepoStore } from "@vc/kit";
+import { repoName, RepoRefused, type RepoAt, type RepoStore, type StorageBucket } from "@vc/kit";
 import { Schema } from "effect";
 import type { Stage, Trigger } from "../gen/checks.ts";
 
@@ -21,6 +21,7 @@ export async function branchCommit(store: RepoStore, repo: RepoAt, ref: string) 
 }
 
 export interface ChecksProviderConfig {
+  readonly storage?: StorageBucket;
   readonly r2Url: string;
   readonly r2Token: string;
   readonly r2AccountId: string;
@@ -249,6 +250,11 @@ export async function lookupStageCache(
   runKey: string,
   stage: Stage,
 ): Promise<CacheProbe> {
+  if (config.storage) {
+    const object = await config.storage.head("checks/" + cacheObjectKey(scope, runKey, stage));
+    const metadata = object?.customMetadata;
+    return { hit: metadata?.passed === "true", trusted: metadata?.trusted === "true", digest: object?.etag };
+  }
   if (config.r2Url === "" || config.r2Bucket === "") {
     return { hit: false, trusted: false };
   }
@@ -275,10 +281,16 @@ export async function storeStageCache(
   trigger: Trigger,
   output: string,
 ): Promise<boolean> {
+  const body = JSON.stringify({ runKey, stage, trigger, passed: true, output });
+  if (config.storage) {
+    await config.storage.put("checks/" + cacheObjectKey(scope, runKey, stage), body, {
+      customMetadata: { trusted: String(trigger === "Merge"), passed: "true" },
+    });
+    return true;
+  }
   if (config.r2Url === "" || config.r2Bucket === "") return false;
   const objectKey = cacheObjectKey(scope, runKey, stage);
   const url = `${trimSlash(config.r2Url)}/${encodeURIComponent(config.r2Bucket)}/${objectKey}`;
-  const body = JSON.stringify({ runKey, stage, trigger, passed: true, output });
   const response = await fetch(url, {
     method: "PUT",
     headers: baseHeaders(config, {

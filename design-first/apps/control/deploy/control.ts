@@ -13,6 +13,7 @@ import { controlCrons } from "../src/scheduled.vibe";
 
 export interface ControlDeployOptions {
   readonly db?: D1.Database;
+  readonly domain?: string;
   readonly env?: Record<string, unknown>;
   readonly crons?: ReadonlyArray<string>;
   readonly port?: number;
@@ -70,6 +71,7 @@ export const control = (assets?: HashedAssetDirectory, options?: ControlDeployOp
       {
         main,
         workersDev: true,
+        ...(options?.domain ? { domain: options.domain } : {}),
         crons: [...(options?.crons ?? controlCrons)],
         ...(options?.port !== undefined ? { dev: { port: options.port } } : {}),
         ...(hasEnv ? { env: env as never } : {}),

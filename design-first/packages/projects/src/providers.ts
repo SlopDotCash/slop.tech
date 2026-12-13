@@ -156,11 +156,17 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
       Effect.tryPromise({
         try: async () => {
           const markerKey = `namespaces/${sanitizeRepoName(projectKey)}/.ready`;
-          await globalThis.fetch(`${r2Base}/${cacheBucket}/${markerKey}`, {
+          const body = JSON.stringify({ project: projectKey, ready: true });
+          if (endpoints.storage) {
+            await endpoints.storage.put("cache/" + markerKey, body);
+            return;
+          }
+          const response = await globalThis.fetch(`${r2Base}/${cacheBucket}/${markerKey}`, {
             method: "PUT",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ project: projectKey, ready: true }),
+            headers: { "content-type": "application/json", ...(secrets.TWIN_NAMESPACE ? { "x-vibestack-namespace": secrets.TWIN_NAMESPACE } : {}) },
+            body,
           });
+          if (!response.ok) throw new Error("The project cache could not be prepared.");
         },
         catch: () => ({ retryable: true }),
       }),

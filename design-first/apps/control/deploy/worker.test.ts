@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import type { Providers } from "@alchemy.run/cloudflare/Providers";
+import { providers } from "@alchemy.run/cloudflare/Providers";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
@@ -11,7 +11,7 @@ import * as Exit from "effect/Exit";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import { expect } from "vitest";
-import { resolveStage, workerOnlyProviders } from "vibestack/alchemy";
+import { resolveStage } from "vibestack/alchemy";
 import { controlWorker } from "../src/durable.vibe";
 import { cellName, ids } from "@vc/kit";
 import { clockTwin, container, everyCell, misnamed, notesKey, org, outsider, owner, payer, project, stubAreas, stubCredentials } from "../test/stub.vibe";
@@ -26,23 +26,19 @@ const localCells = path.resolve(import.meta.dirname, "..", ".alchemy", "local");
 
 const baseStage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
 const stage = `${baseStage}-worker-${process.pid}`;
-const providers = await workerOnlyProviders<Providers>({ from: import.meta.url });
-
-const stub = Effect.flatMap(Effect.promise(() => prebuild("stub.ts")), (main) =>
-  Cloudflare.Worker("ControlStub", { main, dev: { port: 14101 } }, controlWorker(stubAreas, stubCredentials)),
-);
-
 const ControlStack = Alchemy.Stack(
   "ControlWorkerdTest",
-  { providers, state: Alchemy.localState() },
+  { providers: providers(), state: Alchemy.localState() },
   Effect.gen(function* () {
-    const worker = yield* control(undefined, { port: 14100 });
-    const stubbed = yield* stub;
+    const storage = yield* Cloudflare.R2.Bucket("ControlStorage", {});
+    const worker = yield* control(undefined, { port: 14100, env: { STORAGE: storage } });
+    const main = yield* Effect.promise(() => prebuild("stub.ts"));
+    const stubbed = yield* Cloudflare.Worker("ControlStub", { main, dev: { port: 14101 }, env: { STORAGE: storage } }, controlWorker(stubAreas, stubCredentials));
     return { url: worker.url, stub: stubbed.url };
   }),
 );
 
-const { test, beforeAll, afterAll, deploy, destroy } = Test.make({ providers, dev: true, sidecar: false, stage });
+const { test, beforeAll, afterAll, deploy, destroy } = Test.make({ providers: providers(), dev: true, sidecar: false, stage });
 
 const stack = beforeAll(deploy(ControlStack));
 afterAll(destroy(ControlStack));
@@ -108,6 +104,20 @@ test("Work as a team: in local workerd the control Worker answers its routes, re
     jotted.push([cell.kind, reply]);
   }
   expect(jotted).toEqual(everyCell.map((cell) => [cell.kind, { kind: "done", value: { notes: ["booted"] }, before: { notes: [] }, after: { notes: ["booted"] }, seq: 1 }]));
+}));
+
+test('Publish and go back: Control keeps checked files and source in its bound R2 bucket and deletes only the requested versions and project (spec/hosting/index.md, "Story: Publish and go back")', Effect.gen(function* () {
+  const { stub } = yield* urls;
+  const other = ids.make("ProjectId");
+  const store = (id: string, text: string) => call(stub, "notes_release", { org, project: id, text }).pipe(Effect.map((reply) => reply.body.value));
+  const files = [{ path: "index.html", base64: "Ym9keQ==" }];
+  const first = { commit: "a".repeat(40), source: [{ path: "src/main.ts", base64: "aGk=" }], files };
+  expect(yield* store(project, "Ym9keQ==")).toEqual({ first, second: first });
+  yield* store(other, "Ym9keQ==");
+  expect(yield* store(project, "retain")).toEqual({ first });
+  expect(yield* store(project, "withdraw")).toEqual({});
+  expect(yield* store(other, "read")).toEqual({ first, second: first });
+  yield* store(other, "withdraw");
 }));
 
 test("Work runs only while the team may work: in workerd a box asks its team for a lease through the courier and works once granted (spec/system/index.md, \"Story: Work runs only while the team may work\")", Effect.gen(function* () {

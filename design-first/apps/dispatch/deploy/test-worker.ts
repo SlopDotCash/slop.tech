@@ -12,7 +12,7 @@ interface KvWritable {
   readonly put: (key: string, value: string) => Promise<void>;
 }
 
-interface TestDispatchEnv extends Pick<DispatchEnv, "ROUTES_DB" | "PREVIEW_PASS_SECRET"> {
+interface TestDispatchEnv extends Pick<DispatchEnv, "ROUTES_DB" | "PREVIEW_PASS_SECRET" | "CONTROL_ORIGIN" | "DOMAIN"> {
   readonly ROUTES?: KvWritable;
   readonly TENANT?: DispatchWorkerFetcher;
 }
@@ -61,6 +61,8 @@ export default {
       ...(env.ROUTES === undefined ? {} : { ROUTE_STORE: kvRouteStore(env.ROUTES) }),
       ROUTES_DB: env.ROUTES_DB,
       PREVIEW_PASS_SECRET: env.PREVIEW_PASS_SECRET,
+      CONTROL_ORIGIN: env.CONTROL_ORIGIN,
+      DOMAIN: env.DOMAIN,
       METERING_SINK: telemetry,
     };
 

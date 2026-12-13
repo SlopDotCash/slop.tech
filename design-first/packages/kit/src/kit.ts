@@ -292,7 +292,23 @@ export interface PeersShape {
 export const Peers: Context.Service<"Peers", PeersShape> = peersTag
 export type Peers = "Peers"
 
+interface StorageObject {
+  readonly etag?: string
+  readonly customMetadata?: Readonly<Record<string, string>>
+}
+
+export interface StorageBucket {
+  put(key: string, data: string | Uint8Array, options?: { customMetadata?: Record<string, string> }): Promise<unknown>
+  get(key: string): Promise<(StorageObject & { text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> }) | null>
+  head(key: string): Promise<StorageObject | null>
+  delete(keys: string | string[]): Promise<void>
+  list(query: { prefix: string; cursor?: string }): Promise<{
+    objects: ReadonlyArray<{ key: string }>
+  } & ({ truncated: true; cursor: string } | { truncated: false })>
+}
+
 export interface Endpoints {
+  readonly storage?: StorageBucket
   readonly stripe: string; readonly boat: string; readonly artifacts: string; readonly github: string
   readonly cloudflare: string
   readonly oauth: string; readonly clock: string

@@ -67,6 +67,7 @@ module node {
     readonly scripts: string
     readonly routes: string
     readonly secret: string
+    readonly domain: string
     readonly control: string
     readonly now: () => number
     readonly seen: Array<string | null>
@@ -93,6 +94,7 @@ module node {
         },
       },
       ROUTES_DB: wiring.db,
+      DOMAIN: wiring.domain,
       CONTROL_ORIGIN: wiring.control,
       PREVIEW_PASS_SECRET: wiring.secret,
       CLOCK_NOW: wiring.now,
@@ -940,6 +942,7 @@ effect function wholeStack(tag: string) {
     CLOUDFLARE_DISPATCH_NAMESPACE: scripts,
     CLOUDFLARE_ROUTES_NAMESPACE: routes,
     PREVIEW_PASS_SECRET: previewPassSecret,
+    PREVIEW_DOMAIN: "apps.example.net",
     ARTIFACTS_API_TOKEN: "cf_twin_token",
     CACHE_BUCKET: bucket,
     R2_CACHE_BUCKET: bucket,
@@ -1081,7 +1084,7 @@ effect function wholeStack(tag: string) {
   const recordOf = (org: OrgId) => promise(() => lists.query({ kind: "record", orgId: org, limit: 200, offset: 0 }))
 
   const appSeen: Array<string | null> = []
-  const preview = previewDispatch({ db, cloudflare: endpoints.cloudflare, namespace, account: accountId, scripts, routes, secret: previewPassSecret, control: base, now: () => stack.clockNow(), seen: appSeen })
+  const preview = previewDispatch({ db, domain: secrets.PREVIEW_DOMAIN, cloudflare: endpoints.cloudflare, namespace, account: accountId, scripts, routes, secret: previewPassSecret, control: base, now: () => stack.clockNow(), seen: appSeen })
 
   effect function sharesKept(org: OrgId) {
     const counted = try promise(() => db.prepare("SELECT (SELECT COUNT(*) FROM lists_shares WHERE org_id = ?) + (SELECT COUNT(*) FROM lists_share_grants WHERE org_id = ?) AS n").bind(org, org).first<{ readonly n: number }>())
@@ -1553,7 +1556,8 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       cause: { cell: projectRef, area: "checks", key: "" as InstanceKey, seq: 1 },
     } })
     try env.stack.cells.settle()
-    const previewAt = "https://yoga--preview.slop.tech"
+    const address = (try env.tool("hosting_checkName", ada, at)).body as { readonly value: { readonly addresses: { readonly preview: string; readonly published: string } } }
+    const previewAt = "https://" + address.value.addresses.preview
     const openPreview = (path: string, cookie = "") => promise(() => httpCall(env.preview, `${previewAt}${path}`, { headers: cookie === "" ? {} : { cookie } }))
     const jarOf = (answered: { readonly setCookies: ReadonlyArray<string> }) => cookiePair(answered.setCookies.filter((cookie) => !/^[^=]+=;/.test(cookie)))
     const ticketAs = (authorization: string, sentTo: string) => promise(() => httpCall(env.handler, sentTo, { headers: authorization === "" ? {} : { authorization } }))
@@ -1572,7 +1576,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       headers: { authorization: `Bearer session:${ada}`, "content-type": "application/json", origin },
       body: JSON.stringify(at),
     }))
-    const origins = [(try fromOrigin(previewAt)).status, (try fromOrigin("https://yoga.slop.tech")).status, (try fromOrigin(base)).status]
+    const origins = [(try fromOrigin(previewAt)).status, (try fromOrigin("https://" + address.value.addresses.published)).status, (try fromOrigin(base)).status]
     const previewChosen = (try env.tool("review_choose", ada, { ...at, part: "AppPreview", audience: "Invited" })).status
     const keptAfterChange = (try openPreview("/menu", kept)).status
     const sentAgain = (try openPreview("/menu")).headers.location ?? ""
@@ -1702,6 +1706,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       assert.deepStrictEqual([calRemoved, calOut, strangerTeam], [200, [403, [200, []]], 409])
       assert.deepStrictEqual([calBack, teamDeleted, calAfterTeam], [[200, 200, 200], 200, [403, [200, []]]])
       assert.deepStrictEqual([beaShares, danSeesBeas], [[200, 200], [200, [[beaAt.project, bea.toLowerCase(), "CanView"]]]])
+      assert.deepStrictEqual(address.value.addresses, { published: "yoga.apps.example.net", preview: "yoga--preview.apps.example.net" })
       assert.deepStrictEqual([appNamed, visitor.status, new URL(sentTo).pathname, new URL(sentTo).searchParams.get("back"), nonce !== ""], [200, 302, "/api/v1/preview-ticket", "/menu", true])
       assert.deepStrictEqual([signedOut.status, signedOut.headers.location?.startsWith("/signin?next="), danTicket.status, beaTicket.status, adaTicket.status], [302, true, 403, 302, 302])
       assert.deepStrictEqual([exchanged.status, exchanged.headers.location, served.status, seenWhenServed, replayed.status], [302, "/menu", 200, ["theme=dark"], 403])
@@ -1714,7 +1719,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
         ["The shared link to the design of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/design`]],
         ["The shared link to the app preview of Yoga was taken down", "Why: It copies a shop", [`${base}/p/${project}/app`]],
       ])
-      assert.deepStrictEqual([anyoneOpens, invitedAgain], [[200, 302, { host: "yoga--preview.slop.tech", person: "" }, 302, "/menu", 200, 1], 200])
+      assert.deepStrictEqual([anyoneOpens, invitedAgain], [[200, 302, { host: "yoga--preview.apps.example.net", person: "" }, 302, "/menu", 200, 1], 200])
     })
     try env.stack.close()
   }

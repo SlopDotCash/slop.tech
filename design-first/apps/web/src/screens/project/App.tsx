@@ -463,13 +463,13 @@ export function AppPane({ place, view, failed, shown, account, canEdit, gate, on
   )
 }
 
-function NameField({ name, onName, refused }: { readonly name: string; readonly onName: (name: string) => void; readonly refused: NameRefused | undefined }) {
+function NameField({ domain, name, onName, refused }: { readonly domain: string; readonly name: string; readonly onName: (name: string) => void; readonly refused: NameRefused | undefined }) {
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor="app-name">Address</Label>
       <span className="flex items-center gap-1">
         <Input id="app-name" value={name} aria-invalid={refused !== undefined} onChange={(event) => onName(event.target.value)} />
-        <span className="text-muted-foreground">.slop.tech</span>
+        <span className="text-muted-foreground">.{domain}</span>
       </span>
       {refused === undefined || refused.refusal === "Free" ? null : (
         <p role="alert" className="text-sm">
@@ -482,6 +482,7 @@ function NameField({ name, onName, refused }: { readonly name: string; readonly 
 }
 
 interface NamingProps {
+  readonly domain: string
   readonly title: string
   readonly start: string
   readonly submit: string
@@ -493,7 +494,7 @@ interface NamingProps {
   readonly onDone: () => void
 }
 
-function Naming({ title, start, submit, note, disabled = false, runtime, run, onClose, onDone }: NamingProps) {
+function Naming({ domain, title, start, submit, note, disabled = false, runtime, run, onClose, onDone }: NamingProps) {
   const [name, setName] = useState(start)
   const [busy, setBusy] = useState(false)
   const [refused, setRefused] = useState<NameRefused | undefined>(undefined)
@@ -513,7 +514,7 @@ function Naming({ title, start, submit, note, disabled = false, runtime, run, on
         <DialogTitle>{title}</DialogTitle>
         <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void go() }}>
           {problem === undefined ? null : <Alert variant="destructive">{problem}</Alert>}
-          <NameField name={name} onName={(next) => { setName(next); setRefused(undefined) }} refused={refused} />
+          <NameField domain={domain} name={name} onName={(next) => { setName(next); setRefused(undefined) }} refused={refused} />
           {note}
           <div className="flex justify-end gap-2">
             <DialogClose asChild><Button type="button" variant="ghost">Cancel</Button></DialogClose>
@@ -536,13 +537,14 @@ export function AppDialogs({ place, view, shown, account, viewer, name, open, on
     const run = (chosen: string) => createApp(place.org, place.project, chosen, held)
     return (
       <Naming
+        domain={view.name.domain ?? "slop.tech"}
         title="Create app"
         start={held === "" ? slugOf(name) : held}
         submit={costSaid("CreateApp")}
         disabled={!granted || (shown?.view.doc.screens.length ?? 0) === 0}
         note={(
           <>
-            {held === "" ? null : <p className="text-sm text-muted-foreground">{`${held}.slop.tech is already this app's. Another address lets that one go.`}</p>}
+            {held === "" ? null : <p className="text-sm text-muted-foreground">{`${addressesOf(view).published} is already this app's. Another address lets that one go.`}</p>}
             <p className="text-sm text-muted-foreground">It is built from your design and stories as they are now. The calls are set aside while it builds and used only when the preview is ready.</p>
             {account !== undefined && !granted ? <Short work="CreateApp" account={account} /> : null}
           </>
@@ -559,6 +561,7 @@ export function AppDialogs({ place, view, shown, account, viewer, name, open, on
     const { published, preview } = addressesOf(view)
     return (
       <Naming
+        domain={view.name.domain ?? "slop.tech"}
         title="Change the app's address"
         start={view.name.name}
         submit="Change address"

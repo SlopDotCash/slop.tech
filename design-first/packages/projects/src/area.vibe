@@ -414,6 +414,6 @@ export const projects = defineArea({
       verify: verifyArtifactsWebhook,
     },
   ],
-  secrets: [...repoStoreSecrets, "ARTIFACTS_WEBHOOK_SECRET", "CACHE_BUCKET"],
+  secrets: [...repoStoreSecrets, "ARTIFACTS_WEBHOOK_SECRET", "CACHE_BUCKET", "TWIN_NAMESPACE"],
   providers: (secrets, endpoints) => makeProjectsProviderLayer(secrets, endpoints),
 })

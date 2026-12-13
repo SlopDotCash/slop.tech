@@ -1,5 +1,5 @@
 import { Context, Effect, Layer } from "effect";
-import type { Endpoints } from "@vc/kit";
+import { storageKeys, type Endpoints } from "@vc/kit";
 import { sha256Hex, verifyTrustedManifest, type TrustedManifestPayload } from "./crypto.ts";
 
 export interface StoredCacheObject {
@@ -83,6 +83,11 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
           if (input.manifestSignature !== undefined) {
             headers["x-amz-meta-manifest-sig"] = input.manifestSignature;
           }
+          if (endpoints.storage) {
+            const customMetadata = Object.fromEntries(Object.entries(headers).filter(([name]) => name.startsWith("x-amz-meta-")));
+            await endpoints.storage.put("cache/" + key, input.bytes, { customMetadata });
+            return { key, sha256: actualSha256, sizeBytes: input.bytes.byteLength };
+          }
           const response = await globalThis.fetch(url, {
             method: "PUT",
             headers,
@@ -105,7 +110,13 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
         try: async () => {
           const key = cacheObjectKey(namespace, kind, hash);
           const url = `${baseUrl}/${bucket}/${key}`;
-          const response = await globalThis.fetch(url, { method: "GET", headers: authHeaders });
+          const response = endpoints.storage
+            ? await endpoints.storage.get("cache/" + key).then((object) => object === null ? undefined : {
+                status: 200, ok: true, arrayBuffer: () => object.arrayBuffer(),
+                headers: new Headers({ ...object.customMetadata, ...(object.etag ? { etag: object.etag } : {}) }),
+              })
+            : await globalThis.fetch(url, { method: "GET", headers: authHeaders });
+          if (!response) return undefined;
           if (response.status === 404) return undefined;
           if (!response.ok) {
             throw Object.assign(new Error(`r2 get failed: ${response.status}`), { retryable: response.status >= 500 || response.status === 429 });
@@ -148,6 +159,7 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
       Effect.tryPromise({
         try: async () => {
           const clean = objectKey.replace(/^\/+/, "");
+          if (endpoints.storage) return endpoints.storage.delete("cache/" + clean);
           const response = await globalThis.fetch(`${baseUrl}/${bucket}/${clean}`, {
             method: "DELETE",
             headers: authHeaders,
@@ -165,6 +177,7 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
     listKeys: (prefix) =>
       Effect.tryPromise({
         try: async () => {
+          if (endpoints.storage) return (await storageKeys(endpoints.storage, "cache/" + prefix)).map((key) => key.slice("cache/".length));
           const params = new URLSearchParams({ prefix });
           const response = await globalThis.fetch(`${baseUrl}/${bucket}?${params.toString()}`, {
             method: "GET",

@@ -46,11 +46,11 @@ effect function projectNamed(name: string) {
 }
 
 export effect function previewTicket(request: Request, url: URL) {
-  const host = parseDispatchHost(url.searchParams.get("host") ?? "")
+  const inputs = Option.getOrUndefined(try Effect.serviceOption(ProviderInputs))
+  const host = parseDispatchHost(url.searchParams.get("host") ?? "", inputs?.secrets.PREVIEW_DOMAIN)
   const nonce = url.searchParams.get("nonce") ?? ""
   if (host.kind !== "app" || host.part !== "preview" || nonce === "") return page(request, url, notAnswering)
-  const inputs = try Effect.serviceOption(ProviderInputs)
-  const secret = Option.isNone(inputs) ? "" : (inputs.value.secrets.PREVIEW_PASS_SECRET ?? "").trim()
+  const secret = (inputs?.secrets.PREVIEW_PASS_SECRET ?? "").trim()
   if (secret === "") return page(request, url, unwired)
   const cell = try projectNamed(host.name)
   if (cell === undefined) return page(request, url, notAnswering)
