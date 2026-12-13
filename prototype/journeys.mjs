@@ -666,7 +666,7 @@ const JOURNEYS = [
     await open("admin/org/kite-dev");
     await route("signin?mode=in");
   }],
-  ["Explore projects without signing in", null, async ({ page, at }) => {
+  ["Explore projects without signing in", null, async ({ page, at, offlinePicker }) => {
     const mime = { jpg: "image/jpeg", svg: "image/svg+xml", webp: "image/webp", woff2: "font/woff2", mp4: "video/mp4", pack: "application/octet-stream", html: "text/html" };
     const allowed = (path) => path === "/prototype/index.html" || path === "/favicon.ico" ||
       /^\/apps\/web\/public\/(?:icon\.svg|(?:showcase|fonts|guest\/(?:cash|feed|operator))\/[a-zA-Z]+\.(?:jpg|webp|mp4|woff2|pack))$/.test(path);
@@ -687,9 +687,26 @@ const JOURNEYS = [
         const url = new URL(request.url());
         if (url.origin !== origin || request.method() !== "GET" || !allowed(url.pathname)) leaks.push(request.url());
       });
-      await page.goto(origin + "/prototype/index.html#home");
+      const prototype = origin + "/prototype/index.html";
+      await page.goto(prototype);
+      const brief = "Build a kayak rental with weekly passes";
+      const prompt = page.locator("#home-prompt");
+      const signedOut = page.getByRole("button", { name: "Sign in", exact: true });
+      const checkDraft = async () => {
+        await signedOut.waitFor({ timeout: 4000 });
+        if (await prompt.inputValue() !== brief) throw new Error("Exploring the examples lost the home prompt");
+        await page.getByRole("button", { name: "Remove notes.txt" }).waitFor({ timeout: 4000 });
+        await page.getByRole("button", { name: /^Model quality, High,/ }).waitFor({ timeout: 4000 });
+      };
+      at("prepare a signed-out draft with a file and model");
+      await prompt.fill(brief);
+      await page.locator("#home-prompt-files").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Two boats") });
+      const chooseModel = await offlinePicker();
+      await chooseModel("Normal", "High");
+      await checkDraft();
       at("select the Build scene");
       const showcase = page.locator('slop-studio[view="showcase"]');
+      const gallery = showcase.locator("#made:focus");
       await showcase.getByRole("button", { name: "Build" }).click();
       await showcase.locator('video[src$="/build.mp4"]').waitFor({ timeout: 4000 });
       for (const [id, name, query, screen, role, control] of [
@@ -825,9 +842,35 @@ const JOURNEYS = [
           await page.waitForURL(projects, { timeout: 4000 });
           await projectsInView();
         }
+        if (id === "feed") {
+          at("switch to Sloperator and revisit both examples through browser history");
+          const feed = page.url();
+          const project = page.getByRole("combobox", { name: "Project", exact: true });
+          await project.selectOption("operator");
+          const operator = page.getByTitle("Sloperator guest app", { exact: true });
+          await operator.waitFor({ timeout: 10000 });
+          await page.goBack();
+          await page.waitForURL(feed, { timeout: 4000 });
+          await app.waitFor({ timeout: 10000 });
+          await page.goForward();
+          await operator.waitFor({ timeout: 10000 });
+        }
         await link("All projects").first().click();
-        await showcase.locator("#made").waitFor({ timeout: 4000 });
+        await gallery.waitFor({ timeout: 4000 });
+        await checkDraft();
       }
+      at("return from a direct Plan link and reopen it with Back");
+      await page.goto(prototype + "?example=cash#plan");
+      const plan = page.locator('nav a[aria-current="page"][href="#plan"]');
+      await plan.waitFor({ timeout: 10000 });
+      await page.getByRole("link", { name: "All projects", exact: true }).first().click();
+      await gallery.waitFor({ timeout: 4000 });
+      await signedOut.waitFor({ timeout: 4000 });
+      await page.goBack();
+      await plan.waitFor({ timeout: 10000 });
+      await page.goForward();
+      await gallery.waitFor({ timeout: 4000 });
+      await signedOut.waitFor({ timeout: 4000 });
       if (leaks.length) throw new Error("Unexpected example request " + leaks[0]);
     } finally {
       server.closeAllConnections();

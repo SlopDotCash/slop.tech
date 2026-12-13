@@ -25,6 +25,20 @@ Plan link and returning to Design opens that screen at the same section,
 even when several screens share one model. A plan opened directly can show
 the first screen for that model.
 
+Switching examples and choosing All projects stays in the same tab without
+reloading it. The return link moves focus to the examples. A brief,
+its selected model and attached files survive the trip even when browser
+storage is full. If an example’s data fails to load, retry in place at the
+same stage or return to the gallery. If the viewer script itself cannot
+load, offer both a page reload and a way back without a reload.
+
+Load the app preview when first requested. Opening Chat, Plan, Build or
+Publish directly does not start a hidden app. While exploring a project,
+returning to a preview keeps its place. Retrying a failed component
+preview leaves the app and its selected screen in place. Switching
+projects or leaving the viewer stops outstanding downloads and releases
+its saved previews.
+
 The home header has just the brand and the sign-in or workspace action. The
 brief is usable immediately, even while the session check is pending or
 unavailable. A confirmed session changes Sign in to Open workspace without

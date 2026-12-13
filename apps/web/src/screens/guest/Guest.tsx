@@ -1,9 +1,12 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"
 import { cn, Input } from "@repo/ui"
-import { Effect } from "effect"
-import { memo, Suspense, use, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
+import { type Effect, type ManagedRuntime, Stream } from "effect"
+import { createContext, memo, use, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType, type ReactNode } from "react"
 import { clean } from "../../headings.ts"
 import { Icon } from "../../Icon.tsx"
+import { Link } from "../../Link.tsx"
+import { useLive } from "../../live.ts"
+import { navigate } from "../../location.ts"
 import { spine } from "../../routes.ts"
 import { frameDocument } from "./frame.ts"
 import {
@@ -18,32 +21,43 @@ import {
   type Part,
   type Project,
 } from "./library.ts"
-import { loadClient, loadWorkspace, type Preview } from "./packs.vibe"
+import { loadWorkspace, type Preview } from "./packs.vibe"
 import { Text } from "./Text.tsx"
 import { styles } from "./appearance.ts"
 
-function resources<A>(load: (project: Project, kind: Preview) => Effect.Effect<A, string>) {
-  const requests = new Map<string, Promise<A | null>>()
-  return (project: Project, kind: Preview = "app") => {
-    const key = project + "/" + kind
-    const existing = requests.get(key)
-    if (existing) return existing
-    const request = Effect.runPromise(load(project, kind)).catch(() => null)
-    requests.set(key, request)
-    return request
-  }
+interface Navigation {
+  readonly GalleryLink: ComponentType<Omit<ComponentProps<"a">, "href">>
+  readonly select: (project: string) => void
 }
-const workspace = resources(loadWorkspace)
-const preview = resources(loadClient)
 
-function Missing() {
+const site: Navigation = {
+  GalleryLink: (props) => <Link {...props} to="/#made" />,
+  select: (id) => navigate("/examples/" + id),
+}
+
+interface Packs {
+  readonly GalleryLink: Navigation["GalleryLink"]
+  readonly runtime: ManagedRuntime.ManagedRuntime<never, never>
+  readonly preview: Effect.Success<ReturnType<typeof loadWorkspace>>["preview"]
+  readonly retry: () => void
+}
+
+const PacksContext = createContext<Packs | null>(null)
+
+function usePacks() {
+  const packs = use(PacksContext)
+  if (!packs) throw Error("Missing example data")
+  return packs
+}
+
+function Missing({ retry, GalleryLink }: Pick<Packs, "retry" | "GalleryLink">) {
   return (
     <div className="m-auto flex flex-wrap items-center justify-center gap-4 p-8" role="alert">
       <span>Couldn’t load this example.</span>
-      <button className="text-primary" onClick={() => location.reload()}>
+      <button className="text-primary" onClick={retry}>
         Try again
       </button>
-      <a href="/#made">All projects</a>
+      <GalleryLink>All projects</GalleryLink>
     </div>
   )
 }
@@ -56,15 +70,16 @@ function Loading() {
   )
 }
 
-function Content({ pack, route, name, standalone }: { pack: Preview; route: string; name: string; standalone?: boolean }) {
-  const { item, scenes, live } = useLibrary()
-  const data = use(preview(item.id, pack))
-  const html = useMemo(
-    () => (data?.revision === item.sha ? frameDocument(data, route, live) : null),
-    [data, route, live, item.sha],
-  )
+interface FrameProps {
+  readonly route: string
+  readonly name: string
+  readonly standalone?: boolean
+}
+
+function Content({ data, route, name, standalone }: FrameProps & { readonly data: Parameters<typeof frameDocument>[0] }) {
+  const { scenes, live } = useLibrary()
+  const html = useMemo(() => frameDocument(data, route, live), [data, route, live])
   const [notice, setNotice] = useState(false)
-  if (!html || !data) return <Missing />
   return (
     <>
       <iframe
@@ -105,12 +120,16 @@ function Content({ pack, route, name, standalone }: { pack: Preview; route: stri
     </>
   )
 }
-function Frame(props: Parameters<typeof Content>[0]) {
-  return (
-    <Suspense fallback={<Loading />}>
-      <Content key={props.route} {...props} />
-    </Suspense>
-  )
+
+function Frame({ pack, ...props }: FrameProps & { readonly pack: Preview }) {
+  const { item } = useLibrary()
+  const { GalleryLink, runtime, preview, retry } = usePacks()
+  const [attempt, setAttempt] = useState(0)
+  const client = useLive(runtime, `guest/${item.id}/${item.sha}/${pack}/${attempt}`, () => Stream.fromEffect(preview(pack)))
+  if (client.kind === "waiting") return <Loading />
+  if (client.kind === "failed") return <Missing GalleryLink={GalleryLink} retry={() => setAttempt(attempt + 1)} />
+  if (client.value.revision !== item.sha) return <Missing GalleryLink={GalleryLink} retry={retry} />
+  return <Content key={props.route} {...props} data={client.value} />
 }
 
 const paths = spine.map(([, label]) => label.toLowerCase())
@@ -622,6 +641,8 @@ function Design({ mode, id, example, last }: { mode: string; id: string; example
 
   const [device, setDevice] = useState(false)
   const app = !["styles", "components"].includes(mode)
+  const [opened, setOpened] = useState(app)
+  if (app && !opened) setOpened(true)
   const which = last.index
   const selected = scenes[which]
   const path = sceneRoute(selected.path, last.anchor)
@@ -709,11 +730,13 @@ function Design({ mode, id, example, last }: { mode: string; id: string; example
           desktop && device && styles.full,
         )}
       >
-        <Frame
-          name={item.name + " guest app"}
-          pack={path.startsWith("/prototype/") ? "prototype" : "app"}
-          route={path}
-        />
+        {opened && (
+          <Frame
+            name={item.name + " guest app"}
+            pack={path.startsWith("/prototype/") ? "prototype" : "app"}
+            route={path}
+          />
+        )}
       </div>
       {app && (
         <div className={styles.disclaimer}>
@@ -1060,7 +1083,7 @@ function Publish({ preview }: { preview: string }) {
     </section>
   )
 }
-function Explore() {
+function Explore({ GalleryLink, select }: Navigation) {
   const { item, scenes } = useLibrary()
   const hash = useSyncExternalStore(refresh, () => location.hash)
   const [raw, mode = "", key = "", detail = ""] = hash.slice(1).split("?")[0].split("/")
@@ -1074,9 +1097,9 @@ function Explore() {
     const anchor = mode === "app" && scenes[Number(key)] ? anchorOf(detail) : ""
     if (index !== last.index || anchor !== last.anchor) setLast({ index, anchor })
   }
-  const [previous, setPrevious] = useState(["", "", ""])
+  const [previous, setPrevious] = useState<string[]>([])
   if (current === "design" && previous.join("/") !== [mode, key, detail].join("/")) setPrevious([mode, key, detail])
-  const [a, b, c] = current === "design" ? [mode, key, detail] : previous
+  const [a = "", b = "", c = ""] = current === "design" ? [mode, key, detail] : previous
   let path: string
   try {
     path = decodeURIComponent(key)
@@ -1098,14 +1121,14 @@ function Explore() {
           <h1 className="sr-only">{item.name} · {spine[paths.indexOf(current)]?.[1]}</h1>
         ) : null}
         <div className={styles.identity}>
-          <a href="/#made" aria-label="All projects">
+          <GalleryLink aria-label="All projects">
             <Icon name="brand" className="size-7" />
-          </a>
+          </GalleryLink>
           <span>/</span>
           <select
             aria-label="Project"
             value={item.id}
-            onChange={(e) => (location.href = "/examples/" + e.target.value)}
+            onChange={(e) => select(e.currentTarget.value)}
           >
             {Object.entries(apps).map(([id, name]) => (
               <option key={id} value={id}>
@@ -1125,13 +1148,13 @@ function Explore() {
             </a>
           ))}
         </nav>
-        <a className={styles.back} href="/#made">
+        <GalleryLink className={styles.back}>
           <Icon name="arrow" className="rotate-180" />
           All projects
-        </a>
+        </GalleryLink>
       </header>
       <div className={styles.body} hidden={current !== "design"}>
-        <Design last={last} mode={a} id={b} example={c} />
+        {previous.length > 0 && <Design last={last} mode={a} id={b} example={c} />}
       </div>
       <div className={styles.body} hidden={current !== "chat"}>
         <Chat preview={sceneOf(last)} />
@@ -1145,13 +1168,23 @@ function Explore() {
   )
 }
 
-export default function Guest({ project }: { project: Project }) {
-  const data = use(workspace(project))
-  return data ? (
-    <Library value={data}>
-      <Explore />
-    </Library>
-  ) : (
-    <Missing />
+interface GuestProps {
+  readonly project: Project
+  readonly runtime: Packs["runtime"]
+  readonly navigation?: Navigation
+}
+
+export default function Guest({ project, runtime, navigation = site }: GuestProps) {
+  const [attempt, setAttempt] = useState(0)
+  const workspace = useLive(runtime, `guest/${project}/${attempt}`, () => Stream.fromEffect(loadWorkspace(project)))
+  if (workspace.kind === "waiting") return <Loading />
+  const retry = () => setAttempt(attempt + 1)
+  if (workspace.kind === "failed") return <Missing GalleryLink={navigation.GalleryLink} retry={retry} />
+  return (
+    <PacksContext value={{ GalleryLink: navigation.GalleryLink, runtime, preview: workspace.value.preview, retry }}>
+      <Library value={workspace.value.data}>
+        <Explore {...navigation} />
+      </Library>
+    </PacksContext>
   )
 }

@@ -33,7 +33,6 @@ const bundle = await build({
         if (id.endsWith("/Showcase.tsx")) return code.replaceAll('"/showcase/', '"' + assets + '/showcase/');
         if (id.endsWith("/packs.vibe")) return code.replace('"/guest/', '"' + assets + '/guest/');
         if (id.endsWith("/Icon.tsx")) return code.replace('"/icon.svg#brand"', '"' + assets + '/icon.svg#brand"');
-        if (id.endsWith("/Guest.tsx")) return code.replaceAll('"/#made"', '"?#made"').replace('"/examples/"', '"?example="');
       },
     },
     vibelang(),

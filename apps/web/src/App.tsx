@@ -3,6 +3,7 @@ import { Button, Spinner } from "@repo/ui"
 import { Stream } from "effect"
 import { lazy, Suspense, useReducer } from "react"
 import { useLive } from "./live.ts"
+import { Link } from "./Link.tsx"
 import { useHere } from "./location.ts"
 import { Connect } from "./screens/public/Connect.tsx"
 import { Home } from "./screens/public/Home.tsx"
@@ -12,7 +13,13 @@ import { identity, viewer } from "./session.vibe"
 import type { AppRuntime } from "./shell/watches.ts"
 
 function PageUnavailable() {
-  return <div className="flex justify-center p-8"><Button onClick={() => window.location.reload()}>Reload page</Button></div>
+  const { route } = useHere()
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-4 p-8">
+      <Button onClick={() => window.location.reload()}>Reload page</Button>
+      {route?.place === "example" ? <Link to="/#made">All projects</Link> : null}
+    </div>
+  )
 }
 
 const SessionPage = lazy(() => import("./SessionPage.tsx").catch(() => ({ default: PageUnavailable })))
@@ -32,7 +39,7 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
           </PublicLayout>
         )
           : project === "feed" || project === "cash" || project === "operator"
-          ? <Suspense fallback={<Spinner />}><Guest key={project} project={project} /></Suspense>
+          ? <Suspense fallback={<Spinner />}><Guest key={project} project={project} runtime={runtime} /></Suspense>
           : <NotFound viewer={undefined} />}
       </>
     )

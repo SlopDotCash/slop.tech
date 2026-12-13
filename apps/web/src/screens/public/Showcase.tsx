@@ -106,15 +106,17 @@ export function Showcase() {
 
 
 function focusGallery(node: HTMLElement | null) {
-  if (node && window.location.hash === "#made") node.scrollIntoView()
+  if (!node || window.location.hash !== "#made") return
+  node.focus({ preventScroll: true })
+  node.scrollIntoView()
 }
 
 export function Gallery({ standalone = false }: { standalone?: boolean }) {
   const Title = standalone ? "h1" : "h2"
   return (
-      <section id="made" ref={focusGallery} className="scroll-mt-6 space-y-7 border-t border-border pt-10">
+      <section id="made" ref={focusGallery} tabIndex={-1} aria-labelledby="made-heading" className="scroll-mt-6 space-y-7 border-t border-border pt-10">
         <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <Title className={heading}>Explore projects</Title>
+          <Title id="made-heading" className={heading}>Explore projects</Title>
           <span className="text-muted-foreground">No sign-in required</span>
         </div>
         <div className="grid gap-6 sm:grid-cols-3">
