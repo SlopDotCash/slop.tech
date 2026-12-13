@@ -39,7 +39,10 @@ const open = (to: string) => {
   }
   mounted.push(close)
   const text = () => document.body.textContent ?? ""
-  const shows = (words: string) => vi.waitFor(() => assert.include(text(), words), { timeout: 2000 })
+  const shows = async (words: string) => {
+    await act(vi.dynamicImportSettled)
+    await vi.waitFor(() => assert.include(text(), words), { timeout: 2000 })
+  }
   const lands = (address: string) => vi.waitFor(() => assert.strictEqual(here(), address), { timeout: 2000 })
   return { text, shows, lands, close: () => close().then(() => void mounted.splice(mounted.indexOf(close), 1)) }
 }
