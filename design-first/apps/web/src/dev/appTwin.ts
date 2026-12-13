@@ -259,7 +259,9 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     if (tool === "hosting_downloadSource" && typeof input.version === "number" && Hosting.mayExportVersion(appOf(at), input.version, by)) {
       if (input.archive === "project" && !Hosting.mayExportProject(appOf(at), input.version, by)) return undefined
       const bundle = kept.bundles[`${at.project}/${input.version}`]
-      return bundle === undefined ? undefined : { ...bundle, files: input.archive === "project" ? bundle.files : [], customerData: { status: "kept-on-slop", addresses: ["preview", "published"], included: false } }
+      if (bundle === undefined) return undefined
+      if (bundle.source === undefined && input.archive !== "project") return { whatToDo: Hosting.codeNotKept }
+      return { ...bundle, files: input.archive === "project" ? bundle.files : [], customerData: { status: "kept-on-slop", addresses: ["preview", "published"], included: false } }
     }
     const event: Hosting.Event | undefined = tool === "hosting_restoreRelease" && typeof input.version === "number" && typeof input.expected === "number"
       ? { type: "restoreRelease", version: input.version, expected: input.expected }

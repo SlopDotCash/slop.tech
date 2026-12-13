@@ -1,7 +1,7 @@
-// spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
+// spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"; spec/hosting/index.md, "Story: Keep what my app's users save"
 import { assert, it } from "@effect/vitest"
 import { billing, decodeAccount } from "@vc/billing"
-import { bundleStoreOf, cellName, getBundle, getSource, headOf, ids, ownerOfSpace, runBundle, runIn, sendS3, taskBranch } from "@vc/kit"
+import { bundleStoreOf, cellName, getBundle, getSource, headOf, ids, ownerOfSpace, puzzleSolver, runBundle, runIn, sendS3, taskBranch } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
 import { cache } from "@vc/cache"
 import { inCells, makeRepo, openDatabase, pushBranch, scratchDir, sendHttp } from "@vc/harness"
@@ -37,6 +37,7 @@ interface CachedEntry {
 const storyCheck = `spec/checks/index.md, "Story: Check every change"`
 const storyStale = `spec/checks/index.md, "Story: Stop paying for stale runs"`
 const storyWires = `spec/checks/index.md, "Story: Wire and tool bindings for checks"`
+const storyKeep = `spec/hosting/index.md, "Story: Keep what my app's users save"`
 
 const twinsLayer = startTwins(["boat", "r2", "artifacts", "clock"])
 const bucket = "slop-cache"
@@ -51,14 +52,48 @@ effect function same(actual: unknown, expected: unknown) {
   try Effect.try(() => assert.deepStrictEqual(actual, expected))
 }
 
-effect function ensureR2Bucket(r2Url: string, namespace: string) {
+const signsInAndSaves = [
+  puzzleSolver,
+  "const api = process.env.SLOP_API",
+  "const json = { \"content-type\": \"application/json\" }",
+  "const puzzle = await (await fetch(`${api}/_slop/sign-in/puzzle`)).json()",
+  "const asked = await fetch(`${api}/_slop/sign-in`, { method: \"POST\", headers: json, body: JSON.stringify({ email: \"ada@example.com\", proof: await solvePuzzle(puzzle) }) })",
+  "const { mails } = await (await fetch(`${api}/_slop/test/inbox?email=ada@example.com`)).json()",
+  "const signed = await fetch(`${api}/_slop/sign-in/link`, { method: \"POST\", redirect: \"manual\", headers: { \"content-type\": \"application/x-www-form-urlencoded\" }, body: new URLSearchParams({ token: mails[0]?.token ?? \"\" }) })",
+  "const cookie = (signed.headers.getSetCookie()[0] ?? \"\").split(\";\")[0]",
+  "const added = await fetch(`${api}/_slop/mine/kayaks`, { method: \"POST\", headers: { ...json, cookie }, body: JSON.stringify({ data: { name: \"Sea kayak\" } }) })",
+  "const saved = await (await fetch(`${api}/_slop/mine/kayaks`, { headers: { cookie } })).json()",
+  "const me = await (await fetch(`${api}/_slop/me`, { headers: { cookie } })).json()",
+  "const joined = []",
+  "for (let i = 0; i < 12; i++) {",
+  "  const email = `paddler${i}@example.com`",
+  "  const given = await (await fetch(`${api}/_slop/sign-in/puzzle`)).json()",
+  "  await fetch(`${api}/_slop/sign-in`, { method: \"POST\", headers: json, body: JSON.stringify({ email, proof: await solvePuzzle(given) }) })",
+  "  const [mail] = (await (await fetch(`${api}/_slop/test/inbox?email=${email}`)).json()).mails",
+  "  joined.push((await fetch(`${api}/_slop/sign-in/link`, { method: \"POST\", redirect: \"manual\", headers: { \"content-type\": \"application/x-www-form-urlencoded\" }, body: new URLSearchParams({ token: mail?.token ?? \"\" }) })).status)",
+  "}",
+  "const seen = [asked.status, mails.length, signed.status, added.status, saved.records?.[0]?.data?.name, me.user?.email, joined.join(\",\")].join(\" \")",
+  "if (seen !== \"202 1 303 201 Sea kayak ada@example.com 303,303,303,303,303,303,303,303,303,303,303,303\") throw new Error(`the app did not sign in and save: ${seen}`)",
+].join("\n")
+
+const helperImage = "slop-box-checks"
+const helper = new URL("../../../apps/box/bin/vc-box", import.meta.url).pathname
+
+effect function ensureTwins(endpoints: { readonly r2: string; readonly boat: string }, namespace: string) {
   const res = try Effect.tryPromise(() =>
-    sendHttp("POST", `${r2Url}/__control/buckets`, {
+    sendHttp("POST", `${endpoints.r2}/__control/buckets`, {
       namespace,
       body: { account: "acc_checks", name: bucket },
     }),
   )
   try check(res.status === 200, `r2 bucket setup returned ${res.status}`)
+  const image = try Effect.tryPromise(() =>
+    sendHttp("POST", `${endpoints.boat}/__twin/images`, {
+      namespace,
+      body: { name: helperImage, files: { ".local/bin/vc-box": `#!/bin/sh\nexec "${helper}" "$@"\n` }, executables: [".local/bin/vc-box"] },
+    }),
+  )
+  try check(image.status === 200, `the helper image setup returned ${image.status}`)
 }
 
 effect function creditsOf(cells: Effect.Success<ReturnType<typeof inCells>>, org: OrgId) {
@@ -71,6 +106,7 @@ effect function creditsOf(cells: Effect.Success<ReturnType<typeof inCells>>, org
 function secretsFor(namespace: string) {
   return {
     BOAT_API_KEY: "boat_twin_checks_key",
+    BOAT_TASK_IMAGE: helperImage,
     R2_CACHE_BUCKET: bucket,
     ...r2TwinSecrets,
     TWIN_NAMESPACE: namespace,
@@ -128,12 +164,12 @@ effect function activeMachines(boatUrl: string, namespace: string) {
   return sandboxes.filter((sandbox) => sandbox.state !== "deleted").map((sandbox) => sandbox.id)
 }
 
-it.live(`${storyCheck} — a hand-in of an app with no package.json skips every stage but its preview deploy in one machine and lets it go; a branch that is not in the repository fails at Set up, saying so; an app whose package.json builds nothing fails at its task's Deploy preview with what the build left out; a run cancelled while its machine is made lets the machine go; a run whose machine cannot be had ends cancelled and billed nothing`, () =>
+it.live(`${storyCheck} — a hand-in of an app with no package.json skips every stage but its preview deploy in one machine and lets it go; a branch that is not in the repository fails at Set up, saying so; an app whose package.json builds nothing fails at its task's Deploy preview with what the build left out, and one whose code is over 25 MiB fails there with its size, before any merge; a run cancelled while its machine is made lets the machine go; a run whose machine cannot be had ends cancelled and billed nothing`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
       const namespace = `checks-files-${ids.make("RunId")}`
-      try ensureR2Bucket(endpoints.r2, namespace)
+      try ensureTwins(endpoints, namespace)
       const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: artifactsToken }
       const cells = try inCells([checks, billing], { namespace, webhooks: false, secrets: secretsFor(namespace) })
       const org = ids.make("OrgId")
@@ -201,17 +237,24 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
       try same([strandedRun.result, strandedRun.position, strandedRun.billed, strandedRun.cutOff], ["Cancelled", 9, 0, false])
       const refused = try creditsOf(cells, org)
       try same([refused.used, refused.held, refused.usages.slice(account.usages.length).map((entry) => [entry.final, entry.pending])], [account.used, 0, [[true, false]]])
+
+      try pushBranch(repos, { org, project }, taskBranch("build-1", 4), { "package.json": JSON.stringify({ name: "kayaks", private: true, scripts: { build: "mkdir -p dist && cp index.html dist/index.html" } }), "index.html": "<h1>Kayaks</h1>", "film.txt": "kayak ".repeat(4_500_000) }, false)
+      try handIn(cells, ref, "build-1/task-4-0", "Push")
+      const huge = try callReadChecks(cells, org, project, "build-1/task-4-0")
+      try same([huge.run.result, huge.nextStage, huge.run.openedIn, huge.found?.stage], ["Failed", "Preview", "ItsTask", "Deploy preview"])
+      try check(huge.found?.output.includes("The app's code could not be kept: the app's code is 26 MiB, more than 25 MiB") === true, `a task whose code is over 25 MiB fails, saying so, got ${huge.found?.output}`)
+      try same((try activeMachines(endpoints.boat, namespace)).length, 0)
       try cells.close()
     }
   },
 )
 
-it.live(`${storyStale} — an app with a package.json runs the scripts it declares in one machine that installs once, reaches only package sources and its repository, and never hands a stage the repository token; its unchanged stages are reused by the next hand-in and bill nothing, the cache records each stage it ran under the hash of its inputs as Run, and main reruns an untrusted proof and keeps its own trusted result beside it, builds the app it keeps for its preview, pins the filtered source to the checked commit, rejects stale and empty previews, and records its stages as TrustedRun (${storyCheck})`, () =>
+it.live(`${storyStale} — an app with a package.json runs the scripts it declares in one machine, made from the helper image, that installs once, and its tests sign in and save through the helper's local stand-in for /_slop, where a dozen new users sign in from one machine; it reaches only package sources and its repository, and never hands a stage the repository token; its unchanged stages are reused by the next hand-in and bill nothing, the cache records each stage it ran under the hash of its inputs as Run, and main reruns an untrusted proof and keeps its own trusted result beside it, builds the app it keeps for its preview, pins the filtered source to the checked commit, rejects stale and empty previews, and records its stages as TrustedRun (${storyCheck}; ${storyKeep})`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
       const namespace = `checks-app-${ids.make("RunId")}`
-      try ensureR2Bucket(endpoints.r2, namespace)
+      try ensureTwins(endpoints, namespace)
       const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: artifactsToken }
       const store = bundleStoreOf(secretsFor(namespace), endpoints)
       if (store.kind === "unwired") throw new StageCacheUnwired({ missing: store.missing })
@@ -225,7 +268,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
         scripts: {
           typecheck: "node -e \"process.exit(Object.keys(process.env).some((name) => name.startsWith('GIT_CONFIG')) ? 1 : 0)\"",
           proofs: "node -e 0",
-          test: "node -e \"require('fs').writeFileSync('tested', String(Date.now()))\"",
+          test: "node slop.test.mts",
           build: "mkdir -p site/out && cp index.html site/out/index.html",
         },
         slop: { dist: "site/out" },
@@ -234,6 +277,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       const files = {
         "package.json": packageJson,
         "index.html": "<h1>Kayaks to go</h1>",
+        "slop.test.mts": signsInAndSaves,
         "pnpm-lock.yaml": lockfile,
         ".gitattributes": "empty.txt export-ignore\nindex.html export-ignore\n",
         "empty.txt": "",
@@ -295,7 +339,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       try check(!siteObject.includes("package.json"), "the site's bundle carries no app code, so a deploy never loads it")
       try same([built?.commit, merged.position], [mainSha, 10])
       try same(built?.files.map((file) => [file.path, atob(file.base64)]), [["index.html", "<h1>Kayaks to go</h1>"]])
-      try same(builtSource?.map((file) => [file.path, atob(file.base64)]), [[".gitattributes", files[".gitattributes"]], ["empty.txt", ""], ["index.html", "<h1>Kayaks to go</h1>"], ["package.json", packageJson], ["pnpm-lock.yaml", lockfile]])
+      try same(builtSource?.map((file) => [file.path, atob(file.base64)]), [[".gitattributes", files[".gitattributes"]], ["empty.txt", ""], ["index.html", "<h1>Kayaks to go</h1>"], ["package.json", packageJson], ["pnpm-lock.yaml", lockfile], ["slop.test.mts", signsInAndSaves]])
       try same(try Effect.tryPromise(() => getBundle(store.store, `previews/${org}/${project}/code.json`)), undefined)
       const restoreEntry = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Restore", stageCommand("Restore", app) ?? "", false))
       try same((try cachedEntry(cells, org, restoreEntry)).writer, "TrustedRun")
@@ -351,7 +395,7 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
     provide twinsLayer {
       const { endpoints } = try Twins
       const namespace = `checks-lifecycle-${ids.make("RunId")}`
-      try ensureR2Bucket(endpoints.r2, namespace)
+      try ensureTwins(endpoints, namespace)
       const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: artifactsToken }
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")

@@ -18,7 +18,7 @@ import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from
 import { ListsService, d1ListsStore, listingMine, toOwnProjects, type ListsStore, type Reaching } from "./lists.vibe"
 import { boatPlans, policiesFor } from "./policies.vibe"
 import { present } from "./presence.vibe"
-import { dispatchQueue, dispatchScheduled, isQueueBinding, projectedNow, queued, type QueueMessageLike } from "./scheduled.vibe"
+import { dispatchQueue, dispatchScheduled, isQueueBinding, keepDeadLetters, projectedNow, queued, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
 
 export interface CellShape {
@@ -370,7 +370,7 @@ export function controlWorker(
     const wired = try wiring(areas)
     const workerEnv = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
     const db = resolveDatabase(workerEnv, namespaces)
-    const listsStore = d1ListsStore(db)
+    const listsStore = d1ListsStore(db, isD1Like(workerEnv?.ROUTES_DB) ? workerEnv.ROUTES_DB : undefined)
     reach.lists = listsStore
     const gitConfig = buildGitConfig(wired, db)
     const cells: Cells.Shape = {
@@ -428,16 +428,18 @@ export function controlWorker(
           ).pipe(Effect.provideService(ProviderInputs, wired.inputs), Effect.ignoreCause)
         }
         if (event.type === "queue") {
-          const batch = event.input as { readonly messages: ReadonlyArray<QueueMessageLike> }
+          const batch = event.input as { readonly queue?: string; readonly messages: ReadonlyArray<QueueMessageLike> }
+          const dead = batch.queue !== undefined && batch.queue === workerEnv?.CONTROL_DEAD_LETTERS
+          const handled: void!!(Cells | ListsService | Clock) = dead ? Effect.asVoid(keepDeadLetters(batch.messages)) : Effect.asVoid(dispatchQueue(batch.messages))
           return Effect.provideService(
             Effect.provideService(
-              Effect.asVoid(dispatchQueue(batch.messages)),
+              handled,
               Cells,
               cells,
             ),
             ListsService,
             { store: listsStore },
-          ).pipe(Effect.provideService(ProviderInputs, wired.inputs), Effect.ignoreCause)
+          ).pipe(Effect.provideService(ProviderInputs, wired.inputs), Effect.provideService(Clock, wired.clock), Effect.ignoreCause)
         }
         return undefined
       })

@@ -3,7 +3,7 @@ import type { Controls, Twin } from "./twin.vibe"
 module node {
   import { spawn } from "node:child_process"
   import { createHash, createHmac, generateKeyPairSync, randomBytes, sign as signWith, timingSafeEqual } from "node:crypto"
-  import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+  import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
   import { homedir, tmpdir } from "node:os"
   import { dirname, join, resolve, sep } from "node:path"
 
@@ -70,12 +70,13 @@ module node {
     rmSync(dir, { recursive: true, force: true })
   }
 
-  export function writeTree(root: string, files: Readonly<Record<string, string | Uint8Array>>): void {
+  export function writeTree(root: string, files: Readonly<Record<string, string | Uint8Array>>, executables: ReadonlyArray<string> = []): void {
     for (const [path, content] of Object.entries(files)) {
       const file = resolve(root, path)
       if (!file.startsWith(resolve(root) + sep)) throw new Error(`${path} is outside ${root}`)
       mkdirSync(dirname(file), { recursive: true })
       writeFileSync(file, content)
+      if (executables.includes(path)) chmodSync(file, 0o755)
     }
   }
 
@@ -396,13 +397,14 @@ export interface Refusal {
   readonly status: number
   readonly code?: string
   readonly named?: string
+  readonly method?: string
 }
 
-schema RefuseNext { route: string; times?: number; status: number; code?: string; named?: string }
+schema RefuseNext { route: string; times?: number; status: number; code?: string; named?: string; method?: string }
 
 export interface Refusals {
   readonly add: (request: HttpServerRequest.HttpServerRequest) => Refusal!unknown
-  readonly take: (path: string, fits?: (refusal: Refusal) => boolean) => (Refusal | undefined)!!
+  readonly take: (path: string, fits?: (refusal: Refusal) => boolean, method?: string) => (Refusal | undefined)!!
 }
 
 export effect function refusals() {
@@ -414,9 +416,9 @@ export effect function refusals() {
       try Ref.update(queued, (all) => [...all, refusal])
       return refusal
     },
-    take: (path, fits = () => true) => effect {
+    take: (path, fits = () => true, method) => effect {
       const all = try Ref.get(queued)
-      const index = all.findIndex((r) => r.times > 0 && path.includes(r.route) && fits(r))
+      const index = all.findIndex((r) => r.times > 0 && path.includes(r.route) && (r.method === undefined || r.method.toUpperCase() === method?.toUpperCase()) && fits(r))
       if (index < 0) return undefined
       try Ref.set(queued, all.map((r, i) => i === index ? { ...r, times: r.times - 1 } : r))
       return all[index]
@@ -604,7 +606,7 @@ interface Remembered {
 
 schema SandboxEvent { type: "sandbox.ready" | "sandbox.hydrated" | "sandbox.error" | "sandbox.archived" | "sandbox.degraded" | "sandbox.recovered"; sandboxId: string; reason?: string }
 schema Plan { startsPerDay?: number; maxActive?: number; accountEnv?: Record<string, string> }
-schema Image { name: string; files?: Record<string, string> }
+schema Image { name: string; files?: Record<string, string>; executables?: Array<string> }
 
 const fileLimitBytes = 5 * 1024 * 1024
 const homeDir = "/home/user"
@@ -1392,7 +1394,7 @@ effect function boatRunning(controls: Controls) {
     if (name === "images") {
       const input = try Schema.decodeUnknownEffect(Image)(try bodyJson(request))
       const dir = try Effect.try(() => scratch("boat-snapshot"))
-      try Effect.try(() => writeTree(dir, input.files ?? {}))
+      try Effect.try(() => writeTree(dir, input.files ?? {}, input.executables ?? []))
       const previous = saved.get(input.name)
       if (previous !== undefined) discard(previous.dir)
       const made = { name: input.name, sourceSandboxId: "", dir, type: "default" as const, createdAt: try controls.now }

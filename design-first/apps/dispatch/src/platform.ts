@@ -1,3 +1,4 @@
+import { appRoomsTable } from "@vc/hosting"
 import { DEFAULT_DOMAIN } from "./hostname.ts"
 import {
   analyticsEngineSink,
@@ -12,6 +13,7 @@ import type { AppStores, StoreEnv } from "./api.ts"
 import { durableAppStores, type DurableNamespaceLike } from "./appStore.ts"
 import type { KvSweepable } from "./sweep.ts"
 import { kvRouteStore, type KvNamespaceLike, type RouteEnv, type RouteStore } from "./routes.ts"
+import { passLifeMs } from "./pass.ts"
 
 export type WebRequest = globalThis.Request
 export type WebResponse = globalThis.Response
@@ -112,6 +114,60 @@ export function appStoresFromEnv(env: DispatchEnv): AppStores | undefined {
 export function meteringSinkFromEnv(env: DispatchEnv): MeteringSink | undefined {
   if (env.METERING_SINK !== undefined) return env.METERING_SINK
   return env.USAGE_ANALYTICS === undefined ? undefined : analyticsEngineSink(env.USAGE_ANALYTICS)
+}
+
+export type KeepRoom = (kept: { readonly app: string; readonly part: "preview" | "published"; readonly bytes: number; readonly at: number }) => Promise<void>
+
+const tablesMade = new WeakMap<PreviewDatabase, Set<string>>()
+
+async function madeOnce(db: PreviewDatabase, table: string): Promise<void> {
+  const made = tablesMade.get(db) ?? new Set<string>()
+  if (made.has(table)) return
+  await db.exec(table)
+  tablesMade.set(db, made.add(table))
+}
+
+const redemptionsTable = "CREATE TABLE IF NOT EXISTS preview_redemptions (host TEXT, nonce TEXT, expires INTEGER NOT NULL, PRIMARY KEY(host, nonce));\nCREATE INDEX IF NOT EXISTS preview_expirations ON preview_redemptions(expires)"
+
+/** @throws {never} */
+export function recordRoomFromEnv(env: DispatchEnv): KeepRoom {
+  const db = env.ROUTES_DB
+  return async ({ app, part, bytes, at }) => {
+    if (db === undefined) return
+    await madeOnce(db, appRoomsTable)
+    await db.prepare("INSERT INTO app_rooms (app, part, bytes, at) VALUES (?, ?, ?, ?) ON CONFLICT (app, part) DO UPDATE SET bytes = excluded.bytes, at = excluded.at WHERE excluded.at >= app_rooms.at")
+      .bind(app, part, bytes, at).run()
+  }
+}
+
+/** @throws {never} */
+export function keepRoomFromEnv(env: DispatchEnv, ctx?: ExecutionContextLike): KeepRoom {
+  const record = recordRoomFromEnv(env)
+  const kept = (room: Parameters<KeepRoom>[0]) => record(room).catch(() => undefined)
+  if (ctx === undefined) return kept
+  return (room) => {
+    ctx.waitUntil(kept(room))
+    return Promise.resolve()
+  }
+}
+
+export type TakeOnce = (taken: { readonly host: string; readonly nonce: string; readonly until: number }) => Promise<boolean | undefined>
+
+/** @throws {never} */
+export function takeOnceFromEnv(env: DispatchEnv, now: number): TakeOnce {
+  const db = env.ROUTES_DB
+  return async ({ host, nonce, until }) => {
+    if (db === undefined) return undefined
+    try {
+      await madeOnce(db, redemptionsTable)
+      await db.prepare("DELETE FROM preview_redemptions WHERE rowid IN (SELECT rowid FROM preview_redemptions WHERE expires <= ? ORDER BY expires LIMIT 64)").bind(now - passLifeMs).run()
+      const saved = await db.prepare("INSERT INTO preview_redemptions(host, nonce, expires) VALUES (?, ?, ?) ON CONFLICT(host, nonce) DO NOTHING RETURNING 1 AS accepted")
+        .bind(host, nonce, until).first("accepted")
+      return saved === 1
+    } catch {
+      return undefined
+    }
+  }
 }
 
 /** @throws {never} */

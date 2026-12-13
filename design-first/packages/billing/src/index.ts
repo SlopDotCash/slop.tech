@@ -27,3 +27,4 @@ export {
 } from "./billing.vibe";
 export { recoverCharge } from "./providers.vibe";
 export { isPaid } from "../gen/billing__prices.effect.vibe";
+export { roomCentsAMonth } from "../gen/billing.effect.vibe";

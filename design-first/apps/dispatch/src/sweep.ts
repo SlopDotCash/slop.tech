@@ -2,6 +2,7 @@
 import { Schema } from "effect"
 import * as Option from "effect/Option"
 import { eraseApp, type AppStores } from "./api.ts"
+import type { KeepRoom } from "./platform.ts"
 import { routeKeys } from "./routes.ts"
 
 const Erasing = Schema.Struct({ app: Schema.NonEmptyString, at: Schema.Finite })
@@ -23,21 +24,21 @@ async function erasing(kv: KvSweepable, key: string): Promise<typeof Erasing.Typ
   }
 }
 
-async function swept(kv: KvSweepable, stores: AppStores, key: string, now: number): Promise<string | undefined> {
+async function swept(kv: KvSweepable, stores: AppStores, key: string, now: number, keepRoom: KeepRoom): Promise<string | undefined> {
   const tombstone = await erasing(kv, key)
   if (tombstone === undefined || key !== routeKeys.erase(tombstone.app) || tombstone.at < 0 || now < tombstone.at + eraseAfterMs) return undefined
-  await eraseApp(stores, tombstone.app)
+  await eraseApp(stores, tombstone.app, keepRoom, now)
   await kv.delete(key)
   return tombstone.app
 }
 
-export async function sweepErased(kv: KvSweepable, stores: AppStores, now: number): Promise<ReadonlyArray<string>> {
+export async function sweepErased(kv: KvSweepable, stores: AppStores, now: number, keepRoom: KeepRoom): Promise<ReadonlyArray<string>> {
   const erased: Array<string> = []
   let cursor: string | undefined = undefined
   for (;;) {
     const page = await kv.list({ prefix: routeKeys.erase(""), ...(cursor === undefined ? {} : { cursor }) })
     for (const { name } of page.keys) {
-      const app = await swept(kv, stores, name, now).catch(() => undefined)
+      const app = await swept(kv, stores, name, now, keepRoom).catch(() => undefined)
       if (app !== undefined) erased.push(app)
     }
     if (page.list_complete || page.cursor === undefined) return erased

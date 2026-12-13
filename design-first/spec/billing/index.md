@@ -33,7 +33,7 @@ the person's published apps are paused and which apps were, the
 subscriptions that have ended, the Stripe events it has taken, whether
 the person deleted their account, the one-off orders it was asked to
 pay for domains, the last domain renewal it was asked to remind the
-person of, and the project whose build's end was last told. Each entitlement reservation
+person of with the page its link opens, and the project whose build's end was last told. Each entitlement reservation
 names who holds it and the month it was made in. The person sends to their
 own account; provider operations reserve and settle credits on the account
 of the person who pressed the button; Hosting asks for a domain's
@@ -51,7 +51,7 @@ type Order = {
   id: str, about: str, name: str, back: str, amount: int, renewal: bool, stage: OrderStage,
   session: str, checkout: str, payment: str
 }
-type Reminder = { about: str, amount: int, renews: bool, ends: int, failed: bool }
+type Reminder = { about: str, amount: int, renews: bool, ends: int, failed: bool, page: str }
 type Usage = { id: str, source: str, kind: UsageKind, reserved: int, debited: int, buyerMicro: int, request: str, pending: bool, final: bool }
 type Receipt = { payment: str, paid: int, reversed: int }
 type Owed = { sub: str, refund: bool }
@@ -68,7 +68,7 @@ pure val noHold: Hold = { id: "", units: 0, period: -1, by: Platform }
 pure val noOrder: Order = {
   id: "", about: "", name: "", back: "", amount: 0, renewal: false, stage: Ended, session: "", checkout: "", payment: ""
 }
-pure val noReminder: Reminder = { about: "", amount: 0, renews: false, ends: 0, failed: false }
+pure val noReminder: Reminder = { about: "", amount: 0, renews: false, ends: 0, failed: false, page: "" }
 pure val initial: Account = {
   receipts: List(), version: 2, granted: allowanceOf(Free), trialRemaining: allowanceOf(Free), usages: List(), reconcileAt: 0,
   plan: Free, next: Free, subscription: "", customer: "", ending: false, pastDue: false, heardAt: 0,
@@ -889,12 +889,17 @@ pure val eval_witness_sometimesARefundedOrder = (
 Telling only notes the reminder as the last one asked for, and a closed
 account is told nothing. A renewal that failed is told the same way: that
 it did not go through, when the domain ends, and how to renew it again.
+Each of the three emails, renews on, ends on and did not renew, links to
+the page Hosting names: the Domain page of the project whose app the
+domain is on, or, for a domain kept for its buyer on no app, their
+projects, where Domain on any of their apps offers it
+([Domains](../hosting/domains.md#a-bought-domain-stays-its-buyers-only-they-put-it-on-an-app-switch-its-renewal-or-move-it-out-and-taken-off-an-app-it-is-kept-for-them)).
 
 ```quint
-pure def canRemindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, failed: bool, by: Party): bool =
+pure def canRemindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, failed: bool, page: str, by: Party): bool =
   by == Hosting and a.customer != "" and not(a.closed)
-pure def remindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, failed: bool, by: Party): Account =
-  { ...a, reminder: { about: about, amount: amount, renews: renews, ends: ends, failed: failed } }
+pure def remindRenewal(a: Account, about: str, amount: int, renews: bool, ends: int, failed: bool, page: str, by: Party): Account =
+  { ...a, reminder: { about: about, amount: amount, renews: renews, ends: ends, failed: failed, page: page } }
 
 pure def sometimesAPaidOrder(a: Account): bool = a.orders.some(o => o.stage == Paid and o.renewal)
 
@@ -937,6 +942,39 @@ pure def lawLowestMarginFirstOrdersByMargin(m: Margin, m1: Margin, m2: Margin): 
   lowestMarginFirst(m, m) and
   (lowestMarginFirst(m, m1) or lowestMarginFirst(m1, m)) and
   ((lowestMarginFirst(m, m1) and lowestMarginFirst(m1, m2)) implies lowestMarginFirst(m, m2))
+```
+
+### Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured
+
+Each preview and published address records how much its saved data and
+users take, measured by its own SQLite store, as
+[Hosting](../hosting/index.md#an-address-records-how-much-it-keeps-when-that-moved-by-1-mib-or-a-minute-after-it-last-recorded-once-its-answer-has-gone-and-as-nothing-when-the-purge-empties-it)
+says: when that moved by 1 MiB or a minute after it last recorded, and as
+nothing when the purge empties it. An address
+is measured first the next time something is saved there, and Cost says
+so while none has been: it never says an app keeps nothing when it has
+only not been measured. Cost lists those addresses, largest first, with
+what each costs a month at the Durable Objects storage price of $0.20 a
+GB-month, and the total of every address measured, not only those shown.
+While control cannot read the record, Cost says it could not load it. It
+says plainly what is not measured: the
+requests, compute time and traffic built apps use, and what slop.tech's own
+cells keep for each project. None of it is set against a person's margin,
+which stays revenue against their calls' cost.
+
+```quint
+pure val roomCentsPerGigabyteMonth = 20
+pure val gigabyte = 1000000000
+
+pure def roomCentsAMonth(bytes: int): int = bytes * roomCentsPerGigabyteMonth / gigabyte
+
+pure val bytesValues = Set(0, 1, 49999999, 50000000, 1000000000, 1073741824, 10000000000)
+pure val moreValues = bytesValues
+
+pure def lawMoreRoomNeverCostsLess(bytes: int, more: int): bool =
+  bytes <= more implies roomCentsAMonth(bytes) <= roomCentsAMonth(more)
+pure def lawEachGigabyteAMonthCosts20Cents(bytes: int): bool =
+  bytes >= 0 implies roomCentsAMonth(bytes + gigabyte) == roomCentsAMonth(bytes) + roomCentsPerGigabyteMonth
 ```
 
 ## Story: Wire and tool bindings for billing

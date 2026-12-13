@@ -7,6 +7,7 @@ import { type Forbidden, type HttpOptions, setConnectionState, sseEvents, subscr
 export interface Unavailable {
   readonly kind: "Unavailable"
   readonly status: number
+  readonly code?: string
 }
 
 export type NotLoaded = Forbidden | Unavailable
@@ -42,6 +43,7 @@ export const onShelf = (cards: ReadonlyArray<ProjectCard>, shelf: Shelf): Readon
 }
 
 const unreadable: NotLoaded = { kind: "Unavailable", status: 502 }
+const hasErrorCode = Schema.is(Schema.Struct({ error: Schema.String }))
 
 const notLoadedOf = (why: ToolError): NotLoaded => (why.kind === "NotPermitted" ? { kind: "Forbidden" } : unreadable)
 
@@ -151,7 +153,7 @@ export function makeHttpLists(options: HttpOptions = {}) {
     })
     if (response.status === 401 || response.status === 403) throw { kind: "Forbidden" as const } satisfies NotLoaded
     const payload = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined
-    if (!response.ok || payload === undefined) throw { kind: "Unavailable" as const, status: response.status } satisfies NotLoaded
+    if (!response.ok || payload === undefined) throw { kind: "Unavailable" as const, status: response.status, ...(hasErrorCode(payload) ? { code: payload.error } : {}) } satisfies NotLoaded
     return payload as unknown
   }
 

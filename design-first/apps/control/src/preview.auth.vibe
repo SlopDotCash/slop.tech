@@ -56,7 +56,7 @@ effect function domainApp(host: string) {
   return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
 }
 
-effect function previewInputs() {
+export effect function previewInputs() {
   const inputs = Option.getOrUndefined(try Effect.serviceOption(ProviderInputs))
   return { domain: inputs?.secrets.PREVIEW_DOMAIN, secret: (inputs?.secrets.PREVIEW_PASS_SECRET ?? "").trim() }
 }

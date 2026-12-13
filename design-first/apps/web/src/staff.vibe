@@ -20,6 +20,7 @@ const ExecFrameShape = Schema.Struct({ type: Schema.String, cmd: Schema.optional
 
 const HelperLogShape = Schema.Struct({ task: Schema.Number, attempt: Schema.Number, run: Schema.String, exec: Schema.Array(ExecFrameShape), egress: Schema.Array(Schema.Struct({ host: Schema.String, allowed: Schema.Boolean })) })
 
+const RoomRowShape = Schema.Struct({ org: Schema.String, project: Schema.String, name: Schema.String, part: Schema.Literals(["preview", "published"]), bytes: Schema.Number, centsAMonth: Schema.Number, at: Schema.Number, allBytes: Schema.Number })
 const PlanRowShape = Schema.Struct({ plan: Schema.String, people: Schema.Number, revenueCents: Schema.Number, costCents: Schema.Number, pendingCost: Schema.optionalKey(Schema.Boolean), marginCents: Schema.Number })
 
 const FoundShape = Schema.Struct({ kind: Schema.Literals(["Person", "Project"]), person: Schema.String, name: Schema.String, email: Schema.String, org: Schema.String, project: Schema.String })
@@ -61,6 +62,7 @@ const NamesShape = Schema.Struct({ claims: Schema.Array(Schema.Struct({ name: Sc
 export type MarginRow = typeof MarginRowShape.Type
 export type BuildRow = typeof BuildRowShape.Type
 export type PlanRow = typeof PlanRowShape.Type
+export type RoomRow = typeof RoomRowShape.Type
 export type Found = typeof FoundShape.Type
 export type ReportRow = typeof ReportRowShape.Type
 export type CallRow = typeof CallRowShape.Type
@@ -83,6 +85,8 @@ const staffList = <A>(kind: string, params: Readonly<Record<string, string>>, sh
 export const marginsOf = (person: string) => staffList("margins", { person }, MarginRowShape, ["billing"])
 
 export const plansCost = staffList("plans", {}, PlanRowShape, ["billing"])
+
+export const roomsCost = staffList("rooms", {}, RoomRowShape, ["projects"])
 
 export const failuresOf = (org: string) => staffList("failures", { org }, BuildRowShape, ["builds"])
 

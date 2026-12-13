@@ -1,3 +1,5 @@
+import { puzzleMs, puzzleWorked, zerosNeeded } from "@vc/hosting"
+import { leadingZeros, type PuzzleGiven } from "@vc/kit"
 import { Schema } from "effect"
 import * as Option from "effect/Option"
 
@@ -18,8 +20,11 @@ export type PreviewPass = typeof PreviewPass.Type
 const KeptPass = Schema.Struct({ app: Schema.String, host: Schema.String, person: Schema.String, epoch: Schema.Number, checked: Schema.Number })
 export type KeptPass = typeof KeptPass.Type
 
+const MadePuzzle = Schema.Struct({ for: Schema.String, made: Schema.Number, nonce: Schema.String })
+type MadePuzzle = typeof MadePuzzle.Type
+
 export type PassPurpose = "pass" | "maker"
-type Purpose = PassPurpose | "kept" | "makerKept"
+type Purpose = PassPurpose | "kept" | "makerKept" | "puzzle"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -44,7 +49,7 @@ function keyOf(secret: string): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"])
 }
 
-async function sealed(secret: string, purpose: Purpose, value: PreviewPass | KeptPass): Promise<string> {
+async function sealed(secret: string, purpose: Purpose, value: PreviewPass | KeptPass | MadePuzzle): Promise<string> {
   const body = toBase64Url(encoder.encode(JSON.stringify(value)))
   const signature = await crypto.subtle.sign("HMAC", await keyOf(secret), encoder.encode(`${purpose}:${body}`))
   return `${body}.${toBase64Url(new Uint8Array(signature))}`
@@ -84,6 +89,25 @@ export function keepPass(secret: string, kept: KeptPass, purpose: PassPurpose = 
 
 export function openKept(secret: string, token: string | undefined, purpose: PassPurpose = "pass"): Promise<KeptPass | undefined> {
   return opened(secret, keptPurpose(purpose), KeptPass, token)
+}
+
+export async function makePuzzle(secret: string, purpose: string, now: number): Promise<PuzzleGiven> {
+  return { puzzle: await sealed(secret, "puzzle", { for: purpose, made: now, nonce: freshNonce() }), zeros: zerosNeeded }
+}
+
+export interface PuzzleTaken {
+  readonly nonce: string
+  readonly until: number
+}
+
+export async function workedPuzzle(secret: string, proof: string | undefined, purpose: string, now: number): Promise<PuzzleTaken | undefined> {
+  const cut = proof?.lastIndexOf(".") ?? -1
+  if (proof === undefined || cut < 0 || !/^\d{1,12}$/.test(proof.slice(cut + 1))) return undefined
+  const made = await opened(secret, "puzzle", MadePuzzle, proof.slice(0, cut))
+  if (made === undefined) return undefined
+  const zeros = leadingZeros(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(proof))))
+  const worked = puzzleWorked({ puzzleFor: made.for, puzzleMadeMs: made.made, puzzleZeros: zeros, puzzleTaken: false }, purpose, now)
+  return worked ? { nonce: made.nonce, until: made.made + puzzleMs } : undefined
 }
 
 export async function nonceDigest(nonce: string): Promise<string> {

@@ -771,8 +771,9 @@ is outside the customer product and no customer menu leads to it.
    Each opening is recorded with who, when and why, and the person can see it
    in Settings.
 3. Staff see revenue against model cost, per plan and per person, lowest
-   margin first. Hosting cost is not recorded per person yet, and Cost says
-   so.
+   margin first. Cost also lists what each app address keeps and what that
+   storage costs a month; the requests, compute time and traffic of built
+   apps are not measured yet, and Cost says so.
 4. Staff see every build that ended in "Something went wrong", with its trace.
 5. Staff take down a shared link, a preview or a published app that was
    reported and breaks the rules, and the owner is told why: by email, and
@@ -872,13 +873,13 @@ money. The table says what each need runs on and where it stands today.
 | A project's document: screens, elements, stories, links, versions, conversation | One SQLite Durable Object cell per project | Built: the `design` package keeps the document and its versions, and `chat` the conversation |
 | Screen HTML, version snapshots, thumbnails, call-record bodies, build output | R2, addressed by the hash of the content | Bound: call-record bodies are kept there; screens and versions stay in the project's cell, and a card's thumbnail is drawn from its first screen |
 | Lists and indexes: projects, shares, plans, the call-record index | D1 | Exists |
-| Work that must not delay a reply: writing records, starting builds, email | The control Queue | Exists |
+| Work that must not delay a reply: writing records, starting builds, email | The control Queue, with a dead-letter queue | Exists: a control message that fails 100 times is kept as a dead letter in control's D1 with why it last failed, which kind of message it is and the space it names; only staff list and resend them, with `pnpm cli queue dead` (`GET /api/v1/queue/dead`, `POST /api/v1/queue/dead/redrive`); the list leaves out what a letter carries, and a staff member reads that only by opening one letter with a reason (`pnpm cli queue dead <id> --why <reason>`, `POST /api/v1/queue/dead/open`), recorded as a staff opening of its space; a resent letter that goes through is forgotten, one that fails again stays, with its new reason, and one whose space was purged is forgotten without running; the purge of a space forgets its letters, and a letter is forgotten a year after it died |
 | Model calls | One gateway client in the `models` package, to surplusintelligence.ai's `/v1/chat/completions`, always streamed | Built: every call is recorded with its trace, usage, input and output |
 | A build | A build record in `builds`, over the existing `swarm` and `checks` machines | Built: one planner call per build, then helpers in sandboxes, then the checks |
-| Build machines | Sandboxes from Boat, each made from the helper image (a Boat saved snapshot named by `BOAT_TASK_IMAGE`, published with `pnpm cli box image`) and running the helper `vc-box task` from `apps/box`; warm spares from `containers`; one machine per check run | Exists; egress narrows to the gateway proxy and package sources, a check machine's to package sources and the repository; a task machine is never made without the image |
+| Build machines | Sandboxes from Boat, each made from the helper image (a Boat saved snapshot named by `BOAT_TASK_IMAGE`, published with `pnpm cli box image`) and running the helper `vc-box task` from `apps/box`; warm spares from `containers`; one machine per check run, made from the same image, whose tests and click-through run under `vc-box app-api`, a local `/_slop/` | Exists; egress narrows to the gateway proxy and package sources, a check machine's to package sources and the repository; no task or check machine is made without the image |
 | Build cache | Stage results in R2 under the hash of their inputs, recorded by `cache`; the cache-gateway Worker is deployed and nothing calls it yet | Exists, unseen |
 | The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Built: hosting writes each app's routes, dispatch lets an invite-only preview open only with a pass from slop.tech, and it ends every page of a preview or published app with its address and "Report this page". Public pages can also name the app and maker |
-| An app's storage and its users' sign-in | A SQLite Durable Object of the dispatch Worker per app address (`AppStore`), at `/_slop/` on the app's own address | Built: four shelves (mine, shared, site, inbox), sign-in by emailed link, makers through slop.tech's preview pass, erased by the purge; Postgres and long-running services on Railway are removed |
+| An app's storage and its users' sign-in | A SQLite Durable Object of the dispatch Worker per app address (`AppStore`), at `/_slop/` on the app's own address | Built: four shelves (mine, shared, site, inbox), sign-in by emailed link asked for with a browser-worked puzzle instead of a captcha, makers through slop.tech's preview pass, each pass and puzzle taken once, erased by the purge; Postgres and long-running services on Railway are removed |
 | Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Built |
 | Bought domains | A registrar reseller's API, behind one interface | Built: search, buy, renew and move out, paid through Stripe |
 | Sign-in | Better Auth on Workers | Exists; device codes and agent sign-in are removed |

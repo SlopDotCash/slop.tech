@@ -140,10 +140,13 @@ export const goBack = (org: OrgId, project: ProjectId, version: number, expected
   Effect.asVoid(asked(toolGoBack.instance.fullName, { org, project, version, expected }))
 export const restoreRelease = (org: OrgId, project: ProjectId, version: number, expected: number) =>
   Effect.asVoid(asked(toolRestoreRelease.instance.fullName, { org, project, version, expected }))
-const ExportedApp = Schema.Struct({
-  ...AppBundle.fields,
-  customerData: Schema.Struct({ status: Schema.Literal("kept-on-slop"), addresses: Schema.Tuple([Schema.Literal("preview"), Schema.Literal("published")]), included: Schema.Literal(false) }),
-})
+const ExportedApp = Schema.Union([
+  Schema.Struct({
+    ...AppBundle.fields,
+    customerData: Schema.Struct({ status: Schema.Literal("kept-on-slop"), addresses: Schema.Tuple([Schema.Literal("preview"), Schema.Literal("published")]), included: Schema.Literal(false) }),
+  }),
+  Schema.Struct({ whatToDo: Schema.String }),
+])
 export const sourceOf = (org: OrgId, project: ProjectId, version: number, archive: "source" | "project") =>
   read(toolDownloadSource.instance.fullName, { org, project, version, archive }, ExportedApp)
 export const stopPublishing = sent(toolStopPublishing.instance.fullName)

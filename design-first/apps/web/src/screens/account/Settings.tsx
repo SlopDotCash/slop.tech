@@ -76,11 +76,12 @@ function AdvancedSwitch({ runtime, viewer }: { readonly runtime: AppRuntime; rea
 function Passkeys({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const { toast } = useToast()
   const live = useLive(runtime, `passkeys/${viewer.id}`, () => passkeysOf())
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<typeof live>()
+  const busy = pending === live
   const change = async (asked: Promise<Outcome<void, { readonly reason?: string } | undefined>>, done: string) => {
-    setBusy(true)
+    setPending(live)
     const outcome = await asked
-    setBusy(false)
+    if (outcome.kind === "failed") setPending(undefined)
     toast(outcome.kind === "failed" ? { title: outcome.error?.reason ?? "Your passkey did not change. Try again.", variant: "danger" } : { title: done, variant: "success" })
   }
   if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="Your passkey" />

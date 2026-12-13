@@ -127,6 +127,7 @@ jobs:
     timeout-minutes: 90
     env:
       TURBO_CACHE_DIR: .turbo/ci-cache
+      TURBO_CONCURRENCY: "50%"
     steps:
       - uses: actions/checkout@v7
         with:

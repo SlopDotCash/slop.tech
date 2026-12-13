@@ -2200,8 +2200,12 @@ down, which asks first, and Put back. A record lists the build's outcome
 and, when it failed, why, and the calls of the send or build with their
 size, usage and outcome; each opens to what it was asked and answered. Cost totals each plan's month, people,
 revenue, model cost and margin, lowest margin first, then lists each
-person's month by name and email; what hosting costs is not recorded yet,
-and Cost says so. Failed builds lists each build that ended in "Something
+person's month by name and email, then what each app's preview and
+published address keeps, largest first, with what that costs a month and
+the total of every address measured, or, before any has been, that each is
+measured the next time it saves something; it says plainly that the requests, compute time and traffic
+built apps use, and what slop.tech keeps for each project, are not
+measured, and that none of it is in the margins. Failed builds lists each build that ended in "Something
 went wrong", newest first, with its trace, its project and whose build it
 was. Reports lists each report, newest first, with its project, whether it
 was about the design, the preview or the published app, and why. The report

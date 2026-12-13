@@ -1,10 +1,10 @@
-// spec/billing/index.md, "Story: Settle provider usage in credits"
+// spec/billing/index.md, "Story: Settle provider usage in credits"; spec/billing/prices.md, "Paid dollars grant 1.5 credits and the trial does not receive a bonus"; spec/billing/prices.md, "Surplus charges 2.5 times actual buyer cost and infrastructure 1.80 times actual cost"
 import { Effect } from "effect";
 import { expect, it } from "vitest";
 import { billingHost, senderOf, decodeAccount, initial } from "../src/billing.vibe";
 import { driver } from "./drivers/billing.ts";
 
-it('grants paid dollars once and settles provider costs independently of work outcomes (spec/billing/index.md, "Story: Settle provider usage in credits")', async () => {
+it('grants paid dollars once and settles provider costs independently of work outcomes (spec/billing/index.md, "Story: Settle provider usage in credits"; spec/billing/prices.md, "Paid dollars grant 1.5 credits and the trial does not receive a bonus"; spec/billing/prices.md, "Surplus charges 2.5 times actual buyer cost and infrastructure 1.80 times actual cost")', async () => {
   await driver.reset();
   expect(await driver.dispatch("wallet", { type: "grantCredits", payment: "invoice_1", cents: 2500 }, "Stripe")).toBe("accepted");
   expect((await driver.observe("wallet")).granted).toBe(initial.granted + 75_000_000);
@@ -31,7 +31,7 @@ it('grants paid dollars once and settles provider costs independently of work ou
   expect(account.held).toBe(0);
 });
 
-it('retains unknown costs, stops new work, and reconciles without a free retry (spec/billing/index.md, "Story: Settle provider usage in credits")', async () => {
+it('retains unknown costs, stops new work, and reconciles without a free retry (spec/billing/index.md, "Story: Settle provider usage in credits"; spec/billing/prices.md, "Surplus charges 2.5 times actual buyer cost and infrastructure 1.80 times actual cost")', async () => {
   await driver.reset();
   await driver.dispatch("wallet", { type: "authorizeUsage", operation: "one", source: "project", kind: "SurplusBuild", reserveUnits: 2_000_000 }, "Platform");
   await driver.dispatch("wallet", { type: "settleUsage", operation: "one", source: "project", buyerMicro: -1, request: "req_1", final: true }, "Platform");
@@ -44,7 +44,7 @@ it('retains unknown costs, stops new work, and reconciles without a free retry (
   expect(await driver.dispatch("wallet", { type: "authorizeUsage", operation: "retry", source: "project", kind: "SurplusBuild", reserveUnits: 1 }, "Platform")).toBe("refused");
 });
 
-it('settles cumulative compute receipts without charging the same seconds twice (spec/billing/index.md, "Story: Settle provider usage in credits")', async () => {
+it('settles cumulative compute receipts without charging the same seconds twice (spec/billing/index.md, "Story: Settle provider usage in credits"; spec/billing/prices.md, "Surplus charges 2.5 times actual buyer cost and infrastructure 1.80 times actual cost")', async () => {
   await driver.reset();
   await driver.dispatch("wallet", { type: "authorizeUsage", operation: "boat", source: "project/sha", kind: "Compute", reserveUnits: 2_000_000 }, "Platform");
   for (const [buyerMicro, final] of [[1, false], [2, false], [2, true]] as const) {
@@ -72,7 +72,7 @@ it('converts old quarter balances at their paid face value exactly once (spec/bi
   expect(trial.used).toBe(2_000_000);
 });
 
-it('grants only paid top-ups and preserves purchased credits across trial renewal (spec/billing/index.md, "Story: Settle provider usage in credits"; spec/billing/index.md, "Story: Pay for a domain")', async () => {
+it('grants only paid top-ups and preserves purchased credits across trial renewal (spec/billing/index.md, "Story: Settle provider usage in credits"; spec/billing/index.md, "Story: Pay for a domain"; spec/billing/prices.md, "Paid dollars grant 1.5 credits and the trial does not receive a bonus")', async () => {
   await driver.reset();
   await driver.dispatch("wallet", { type: "newPeriod", now: 0, ends: 100 }, "Platform");
   await driver.dispatch("wallet", { type: "topUp", order: "top_up" }, "Person");

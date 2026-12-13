@@ -1,5 +1,5 @@
 import { handleDispatch } from "./dispatch.vibe"
-import { appStoresFromEnv, clockNow, type DispatchEnv, type ExecutionContextLike, type WebRequest, type WebResponse } from "./platform.ts"
+import { appStoresFromEnv, clockNow, recordRoomFromEnv, type DispatchEnv, type ExecutionContextLike, type WebRequest, type WebResponse } from "./platform.ts"
 import { sweepErased, type KvSweepable } from "./sweep.ts"
 
 export { DEFAULT_DOMAIN, parseDispatchHost, type ParsedHost, type Part } from "./hostname.ts"
@@ -41,6 +41,7 @@ export {
   makerCookie,
   makerPath,
   makerTicketPath,
+  makePuzzle,
   mintPass,
   nonceCookie,
   nonceCookieFor,
@@ -51,6 +52,7 @@ export {
   pathBack,
   ticketPath,
   ticketRoute,
+  workedPuzzle,
   type KeptPass,
   type PassPurpose,
   type PreviewPass,
@@ -76,7 +78,8 @@ export {
   type WebResponse,
 } from "./platform.ts"
 export { dispatchEffect, handleDispatch } from "./dispatch.vibe"
-export { answerApp, answerStore, appAddress, appCookie, eraseApp, placeOf, routeOf, sqlAppStores, storeHeader, type AppStores, type StoreEnv, type StoreFetcher } from "./api.ts"
+export { answerApp, answerStore, appAddress, appCookie, eraseApp, isAppData, problem, routeOf, sqlAppStores, storeHeader, type Answering, type AppStores, type StoreEnv, type StoreFetcher } from "./api.ts"
+export { reportUrl } from "./bar.ts"
 export { AppStore, durableAppStores, durableSql, type DurableNamespaceLike, type DurableStateLike } from "./appStore.ts"
 export { add, askLink, erase, list, ready, useLink, visitorOf, type Sql, type SqlRow, type SqlValue, type WireRecord } from "./store.ts"
 export { eraseAfterMs, sweepErased, type KvSweepable } from "./sweep.ts"
@@ -88,7 +91,7 @@ export async function sweep(env: DispatchEnv): Promise<ReadonlyArray<string>> {
   const drop = kv?.delete
   if (stores === undefined || kv === undefined || list === undefined || drop === undefined) return []
   const sweepable: KvSweepable = { get: (key, type) => kv.get(key, type), list: (options) => list.call(kv, options), delete: (key) => drop.call(kv, key) }
-  return sweepErased(sweepable, stores, clockNow(env))
+  return sweepErased(sweepable, stores, clockNow(env), recordRoomFromEnv(env))
 }
 
 export default {

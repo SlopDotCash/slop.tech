@@ -1,0 +1,175 @@
+// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/checks/index.md, "Story: Check every change"
+
+module node {
+  import { spawn } from "node:child_process"
+  import { randomBytes } from "node:crypto"
+  import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+  import type { AddressInfo } from "node:net"
+  import { constants } from "node:os"
+  import { DatabaseSync } from "node:sqlite"
+  import { Schema } from "effect"
+  import * as Option from "effect/Option"
+  import { answerApp, appAddress, isAppData, pathBack, problem, reportUrl, sqlAppStores, type Answering, type AppStores, type Sql, type SqlRow } from "@vc/dispatch"
+
+  export interface Mail {
+    readonly subject: string
+    readonly text: string
+    readonly link: string
+    readonly token: string
+  }
+
+  interface Local {
+    readonly stores: AppStores
+    readonly mails: Map<string, Array<Mail>>
+    readonly taken: Set<string>
+    readonly secret: string
+  }
+
+  const app = "local/app"
+  const makerCookie = "slop_local_maker"
+  const mailSent = /^\/client\/v4\/accounts\/[^/]+\/email\/send$/
+  const usage = "usage: vc-box app-api -- <command>"
+  const MailSent = Schema.Struct({ to: Schema.Array(Schema.String), subject: Schema.String, text: Schema.String })
+
+  /** @throws {never} */
+  function memoryStores(): (address: string) => Sql {
+    const kept = new Map<string, Sql>()
+    return (address) => {
+      const found = kept.get(address)
+      if (found !== undefined) return found
+      const db = new DatabaseSync(":memory:")
+      const sql: Sql = { exec: (query, ...binds) => db.prepare(query).all(...binds) as ReadonlyArray<SqlRow> }
+      kept.set(address, sql)
+      return sql
+    }
+  }
+
+  /** @throws {never} */
+  function linkIn(text: string): { readonly link: string; readonly token: string } | undefined {
+    for (const word of text.split(/\s+/)) {
+      const url = URL.parse(word)
+      const token = url?.searchParams.get("token")
+      if (url?.pathname === "/_slop/sign-in" && token) return { link: `${url.pathname}${url.search}`, token }
+    }
+    return undefined
+  }
+
+  async function keepMail(local: Local, request: Request): Promise<Response> {
+    const sent = Option.getOrUndefined(Schema.decodeUnknownOption(MailSent)(await request.json().catch(() => undefined)))
+    const link = sent === undefined ? undefined : linkIn(sent.text)
+    if (sent === undefined || link === undefined) return Response.json({ success: false, errors: [{ message: "only sign-in mail is kept here" }] }, { status: 400 })
+    for (const to of sent.to) {
+      const email = to.trim().toLowerCase()
+      local.mails.set(email, [{ subject: sent.subject, text: sent.text, ...link }, ...(local.mails.get(email) ?? [])])
+    }
+    return Response.json({ success: true, result: { id: randomBytes(8).toString("hex"), status: "delivered", delivered: sent.to } })
+  }
+
+  /** @throws {never} */
+  function inbox(local: Local, url: URL): Response {
+    const email = (url.searchParams.get("email") ?? "").trim().toLowerCase()
+    return Response.json({ mails: local.mails.get(email) ?? [] }, { headers: { "cache-control": "no-store" } })
+  }
+
+  /** @throws {never} */
+  function madeMaker(url: URL): Response {
+    const headers = new Headers({ location: pathBack(url.searchParams.get("next")), "cache-control": "no-store" })
+    headers.append("set-cookie", `${makerCookie}=1; Path=/; HttpOnly; SameSite=Lax`)
+    return new Response(null, { status: 303, headers })
+  }
+
+  /** @throws {never} */
+  function isMaker(request: Request): boolean {
+    return (request.headers.get("cookie") ?? "").split(";").some((pair) => pair.trim() === `${makerCookie}=1`)
+  }
+
+  async function answered(local: Local, request: Request): Promise<Response> {
+    const url = new URL(request.url)
+    const method = request.method.toUpperCase()
+    if (method === "POST" && mailSent.test(url.pathname)) return keepMail(local, request)
+    if (!isAppData(url.pathname)) return problem("not_found")
+    if (method === "GET" && url.pathname === "/_slop/test/inbox") return inbox(local, url)
+    if (method === "GET" && url.pathname === "/_slop/maker") return madeMaker(url)
+    const answering: Answering = {
+      stores: local.stores,
+      app,
+      address: appAddress(app, "preview"),
+      host: url.host,
+      maker: isMaker(request),
+      now: Date.now(),
+      report: reportUrl("https://slop.tech", url.host),
+      secret: local.secret,
+      takeOnce: async ({ nonce }) => {
+        if (local.taken.has(nonce)) return false
+        local.taken.add(nonce)
+        return true
+      },
+      keepRoom: async () => undefined,
+    }
+    return answerApp(request, answering)
+  }
+
+  /** @throws {never} */
+  function placeOfItsOwn(): string {
+    const hex = randomBytes(6).toString("hex")
+    return `fd00:${hex.slice(0, 4)}:${hex.slice(4, 8)}:${hex.slice(8, 12)}::1`
+  }
+
+  async function requestOf(incoming: IncomingMessage): Promise<Request> {
+    const headers = new Headers()
+    for (const [name, value] of Object.entries(incoming.headers)) {
+      for (const one of typeof value === "string" ? [value] : value ?? []) headers.append(name, one)
+    }
+    if (!headers.has("origin") && !headers.has("sec-fetch-site")) headers.set("sec-fetch-site", "same-origin")
+    headers.set("cf-connecting-ip", placeOfItsOwn())
+    const method = incoming.method ?? "GET"
+    const chunks: Array<Buffer> = []
+    for await (const chunk of incoming) chunks.push(chunk as Buffer)
+    const body = method === "GET" || method === "HEAD" ? undefined : Buffer.concat(chunks)
+    return new Request(`http://${incoming.headers.host ?? "127.0.0.1"}${incoming.url ?? "/"}`, { method, headers, ...(body === undefined ? {} : { body }) })
+  }
+
+  async function reply(answer: Response, outgoing: ServerResponse): Promise<void> {
+    const headers: Record<string, string | Array<string>> = {}
+    answer.headers.forEach((value, name) => {
+      if (name !== "set-cookie") headers[name] = value
+    })
+    const cookies = answer.headers.getSetCookie()
+    if (cookies.length > 0) headers["set-cookie"] = cookies
+    outgoing.writeHead(answer.status, headers)
+    outgoing.end(Buffer.from(await answer.arrayBuffer()))
+  }
+
+  async function served(local: Local, incoming: IncomingMessage, outgoing: ServerResponse): Promise<void> {
+    const answer = await requestOf(incoming).then((request) => answered(local, request)).catch(() => problem("unavailable"))
+    await reply(answer, outgoing).catch(() => outgoing.destroy())
+  }
+
+  export function serveAppApi(args: ReadonlyArray<string>): void {
+    const [program, ...rest] = args[0] === "--" ? args.slice(1) : args
+    if (program === undefined) {
+      process.stderr.write(`${usage}\n`)
+      process.exit(2)
+    }
+    const server = createServer()
+    server.listen(0, "127.0.0.1", () => {
+      const api = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      const local: Local = { stores: sqlAppStores(memoryStores(), { EMAIL_API: api, CF_EMAIL_TOKEN: "local" }), mails: new Map(), taken: new Set(), secret: randomBytes(32).toString("hex") }
+      server.on("request", (incoming: IncomingMessage, outgoing: ServerResponse) => void served(local, incoming, outgoing))
+      const child = spawn(program, rest, { stdio: "inherit", env: { ...process.env, SLOP_API: api } })
+      const end = (code: number) => {
+        server.close()
+        process.exit(code)
+      }
+      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => child.kill(signal))
+      child.once("error", (error) => {
+        process.stderr.write(`vc-box app-api: ${program} did not start: ${error.message}\n`)
+        end(127)
+      })
+      child.once("exit", (code, signal) => end(code ?? 128 + (signal === null ? 0 : constants.signals[signal])))
+    })
+  }
+}
+
+import { serveAppApi } from node
+export { serveAppApi }

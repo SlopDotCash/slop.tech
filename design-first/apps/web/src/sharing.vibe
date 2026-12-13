@@ -1,10 +1,10 @@
-// spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"
-import { type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
+// spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "A report sent while nobody is signed in carries a puzzle the reporter's browser worked out for that page, taken once"
+import { type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, PuzzleGiven, solvePuzzle, Transport } from "@vc/kit"
 import { Schemas as DesignSchemas, toolDownload } from "../gen/design.effect.vibe"
 import { type Access } from "../gen/web.effect.vibe"
 import { type Can, type Part, Schemas, toolChooseAudience, toolInvite, toolInviteViewer, toolReadSharing, toolReport, toolUninvite, toolUninviteViewer } from "../gen/review.effect.vibe"
 import type { Audience } from "../gen/review.effect.vibe"
-import { cardsOf, listed, posted, type ProjectCard, read } from "./lists.vibe"
+import { cardsOf, listed, type NotLoaded, posted, type ProjectCard, read } from "./lists.vibe"
 import { asked, subscribeInvalidation } from "./transport.vibe"
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
@@ -124,8 +124,18 @@ export const pageCardOf = (host: string) =>
 
 const reported = Schema.is(Schema.Struct({ reported: Schema.Literal(true) }))
 
-export effect function reportPage(card: PageCard, why: string, idem: IdemKey) {
-  const reply = try posted("/api/v1/page/report", { host: card.address, receipt: card.receipt, why }, idem)
+effect function workedPuzzleFor(card: PageCard) {
+  const given = try Stream.runHead(listed(`/api/v1/page/puzzle?host=${encodeURIComponent(card.address)}`, { areas: [] }))
+  const puzzle = try Effect.mapError(Schema.decodeUnknownEffect(PuzzleGiven)(Option.getOrUndefined(given)), () => ({ kind: "Unavailable" as const, status: 502 }))
+  return try Effect.tryPromise({ try: () => solvePuzzle(puzzle), catch: () => ({ kind: "Unavailable" as const, status: 502 }) })
+}
+
+const puzzleNeeded = (failed: NotLoaded) => failed.kind === "Unavailable" && failed.status === 400 && failed.code === "puzzle_needed"
+
+export effect function reportPage(card: PageCard, why: string, idem: IdemKey, signedIn: boolean) {
+  const send = (proof: string | undefined) => posted("/api/v1/page/report", { host: card.address, receipt: card.receipt, why, proof }, idem)
+  const first = signedIn ? undefined : try workedPuzzleFor(card)
+  const reply = try Effect.catchIf(send(first), puzzleNeeded, () => Effect.flatMap(workedPuzzleFor(card), send))
   if (!reported(reply)) throw { kind: "Unavailable" as const, status: 502 }
 }
 

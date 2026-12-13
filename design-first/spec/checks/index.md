@@ -39,9 +39,26 @@ where its helper repairs it, and not first on main. Each successful main
 run keeps its checked Git commit and the files at that commit alongside
 its built preview for recovery. Git metadata, dependencies, local
 environment files and common credential and signing files are excluded.
-Private source and published output are each limited to 25 MiB. A Git
+Private source and published output are each limited to 25 MiB, and every
+run's preview deploy, a hand-in's too, measures both: an app whose built
+files or whose code at the checked commit are over 25 MiB fails its preview
+deploy with "The built app could not be collected" or "The app's code could
+not be kept" and the size it found, so its helper trims it on its task and
+the merge never meets the limit first on main. A Git
 archive exclusion does not remove an ordinary file from the checked source.
 Only a preview accepted by Hosting can replace the source offered for download.
+Every check machine starts from the helper image a task's machine starts
+from ([Container pool](../containers/pool.md#story-start-the-next-task-on-a-warm-spare)),
+so a run checks the app where its helper did, and while no image is named
+no check machine is made. So that no stage, the preview deploy included,
+ever waits on a missing or stale image, slop.tech is deployed only against
+one: wherever Boat is wired, `pnpm cli deploy` first probes the named image,
+and refuses to deploy unless it is the image that commit builds and a new
+machine made from it runs the helper, its `vc-box app-api` answering. The tests and the click-through each run beside
+a local stand-in for the app's `/_slop/` storage and sign-in
+([Hosting](../hosting/index.md#story-keep-what-my-apps-users-save)), empty
+for each stage, so an app that saves or signs people in does so in its
+checks before its preview does.
 
 ### A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled
 

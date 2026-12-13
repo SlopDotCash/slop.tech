@@ -286,7 +286,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       {open === "delete" ? <DeleteProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
       {sharing && shares ? <ShareDialog runtime={runtime} viewer={viewer} card={card} owner={owner} first={pane === "app" || pane === "domain" ? "AppPreview" : "Design"} onClose={() => navigate(to.tab(project, pane), { replace: true })} /> : null}
       {view === undefined ? null : <AppDialogs place={place} view={view} shown={shown} account={account.kind === "value" ? account.value.account : undefined} name={card.name} open={appDialog} onClose={() => setAppDialog("none")} />}
-      {open === "export" && downloads(card.access) ? <ExportProject place={place} owner={manageSource(card.access, card.phase)} name={card.name} design={shown?.view.version} app={view?.hosting.app} advanced={buildDetailOn(state?.gate ?? "Unread", "AppPage")} source={sourceShown(card.access, card.phase, state?.gate ?? "Unread")} onClose={() => setOpen("none")} /> : null}
+      {open === "export" && downloads(card.access) ? <ExportProject place={place} owner={manageSource(card.access, card.phase)} name={card.name} design={shown?.view.version} app={view?.hosting.app} advanced={buildDetailOn(state?.gate ?? "Unread", "AppPage")} source={sourceShown(card.access, card.phase, state?.gate ?? "Unread")} free={account.kind === "value" && account.value.account.plan === "Free"} onClose={() => setOpen("none")} /> : null}
     </Shell>
   )
 }

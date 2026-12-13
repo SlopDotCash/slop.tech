@@ -68,7 +68,7 @@ export service ChecksRunner {
   lookup(entry: string): CacheProbe!ChecksRunnerError
   machine(runKey: string, repo: RepoAt, pin: Pin): Machine!ChecksRunnerError
   current(repo: RepoAt, pin: Pin): boolean!ChecksRunnerError
-  execute(sandbox: string, stage: Stage, command: string, shipTo: ShipTo | undefined): (StageExecution | { readonly superseded: true; readonly seconds: number })!ChecksRunnerError
+  execute(sandbox: string, stage: Stage, command: string, sha: string, shipTo: ShipTo | undefined): (StageExecution | { readonly superseded: true; readonly seconds: number })!ChecksRunnerError
   keep(entry: string, trusted: boolean, body: string): KeptStage!ChecksRunnerError
   release(machine: Machine): void!ChecksRunnerError
 }
@@ -242,6 +242,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
   const store = repoStoreOf(secrets, endpoints)
   const bundles = bundleStoreOf(secrets, endpoints)
   const boat = boatOf(secrets, endpoints.boat)
+  const image = (secrets.BOAT_TASK_IMAGE ?? "").trim()
   const unwired = (what: string, missing: ReadonlyArray<string>) => new ChecksRunnerError({ retryable: false, message: `${what} is not wired: ${missing.join(", ")} missing` })
   const creditError = (failure: { readonly retryable: boolean }) => new ChecksRunnerError({ retryable: failure.retryable, message: "Compute credits are unavailable or a receipt is pending" })
   const release = ({ sandbox, operation, person }: Machine) =>
@@ -282,12 +283,11 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
     if (store.kind === "unwired") throw unwired("checking a build's work", store.missing)
     return pin.sha === (try Effect.tryPromise({ try: () => headOf(store.store, repo, pin.ref), catch: runnerFailed }))
   }
-  const kept = (sandbox: string, sha: string): ({ readonly kind: "built"; readonly bundle: AppBundle } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
+  const coded = (sandbox: string, sha: string): ({ readonly kind: "files"; readonly files: ReadonlyArray<SiteFile> } | { readonly kind: "refused"; readonly why: string })!ChecksRunnerError => effect {
     const made = try ranIn(sandbox, codeScript, quickSeconds, { SHA: sha })
     if (try vanished(sandbox, made)) throw new ChecksRunnerError({ retryable: true, message: "the check machine went away while the app's code was taken out of git" })
     if (made.exitCode !== 0) return { kind: "refused" as const, why: made.output.slice(0, 2000) }
-    const code = try sited(sandbox, "code")
-    return code.kind === "refused" ? code : try collected(sandbox, "code", code.files)
+    return try sited(sandbox, "code")
   }
   return {
     current,
@@ -309,6 +309,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
       effect {
         if (boat === undefined) throw unwired("checks", ["VC_ENDPOINTS.boat or BOAT_API_KEY"])
         if (store.kind === "unwired") throw unwired("checking a build's work", store.missing)
+        if (image === "") throw unwired("check machines", ["BOAT_TASK_IMAGE"])
         if (pin.sandbox !== undefined) {
           const previous = { ...pin, sandbox: pin.sandbox }
           if ((try stateOf(pin.sandbox)) === "ready") return previous
@@ -317,7 +318,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
         const opened = try Effect.tryPromise({ try: () => openRepo(store.store, repo, "read"), catch: runnerFailed })
         const repoHost = new URL(opened.remote).hostname
         const work = `check:${repo.org}/${repo.project}/${runKey}:${pin.sha}`
-        const machine = try (openPaidMachine(boat, { name: `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 40) || "run"}-${pin.sha.slice(0, 8)}`, ttlSeconds: runSeconds, labels: { role: "check", org: repo.org, project: repo.project }, reaches: [...PACKAGE_SOURCES, repoHost] }, work) |> Effect.mapError(%, creditError))
+        const machine = try (openPaidMachine(boat, { name: `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 40) || "run"}-${pin.sha.slice(0, 8)}`, ttlSeconds: runSeconds, from: image, labels: { role: "check", org: repo.org, project: repo.project }, reaches: [...PACKAGE_SOURCES, repoHost] }, work) |> Effect.mapError(%, creditError))
         const { sandbox } = machine
         const checkout = effect {
           const state = try stateOf(sandbox)
@@ -328,7 +329,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
         }
         return try Effect.onError(checkout, () => Effect.orDie(release(machine)))
       },
-    execute: (sandbox, stage, command, shipTo) =>
+    execute: (sandbox, stage, command, sha, shipTo) =>
       effect {
         const started = try Clock.currentTimeMillis
         const ran = try ranIn(sandbox, `cd app && ${command}`, stageSeconds)
@@ -343,11 +344,13 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
         if (!execution.passed || stage !== "Preview") return execution
         const site = try sited(sandbox, "site")
         if (site.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe built app could not be collected: ${site.why}` }
+        const source = try coded(sandbox, sha)
+        if (source.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe app's code could not be kept: ${source.why}` }
         if (shipTo === undefined) return execution
         if (bundles.kind === "unwired") throw unwired("keeping the built app", bundles.missing)
         const built = try collected(sandbox, "site", site.files)
         if (built.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe built app could not be collected: ${built.why}` }
-        const code = try kept(sandbox, shipTo.pin.sha)
+        const code = try collected(sandbox, "code", source.files)
         if (code.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe app's code could not be kept: ${code.why}` }
         if (!(try current(shipTo.repo, shipTo.pin))) return { superseded: true as const, seconds: execution.seconds }
         const version = { ...built.bundle, source: code.bundle.files, commit: shipTo.pin.sha }
@@ -427,7 +430,7 @@ const runStageJob = {
         try forgetPin(key)
         return []
       }
-      const outcome = runner.execute(sandbox, stage, command, fresh ? { repo, runKey: key, pin } : undefined) catch effect (err) => {
+      const outcome = runner.execute(sandbox, stage, command, pin.sha, fresh ? { repo, runKey: key, pin } : undefined) catch effect (err) => {
         throw { retryable: err.retryable }
       }
       const seconds = Math.max(1, outcome.seconds)
@@ -615,7 +618,7 @@ export const checks: AreaModule<"checks"> = defineArea({
   accepts: checksAccepts,
   listens: [],
   webhooks: [],
-  secrets: [...new Set(["BOAT_API_KEY", "TWIN_NAMESPACE", ...repoStoreSecrets, ...bundleStoreSecrets])],
+  secrets: [...new Set(["BOAT_API_KEY", "BOAT_TASK_IMAGE", "TWIN_NAMESPACE", ...repoStoreSecrets, ...bundleStoreSecrets])],
   providers: (secrets, endpoints) => Layer.succeed(ChecksRunner, makeChecksRunner(secrets, endpoints)),
 })
 

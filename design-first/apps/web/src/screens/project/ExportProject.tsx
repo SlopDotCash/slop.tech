@@ -2,7 +2,7 @@
 import { Alert, Button, Dialog, DialogContent, DialogTitle, Label, Select, SelectOption } from "@repo/ui"
 import { strToU8 } from "fflate"
 import { useState } from "react"
-import { type App, mayExportVersion } from "../../../gen/hosting.ts"
+import { type App, mayExportVersion, updateAppIsPaid } from "../../../gen/hosting.ts"
 import { sourceOf } from "../../building.vibe"
 import { GitHubSource } from "./GitHubSource.tsx"
 import { Icon } from "../../Icon.tsx"
@@ -40,10 +40,11 @@ interface ExportProps {
   readonly app: App | undefined
   readonly advanced: boolean
   readonly source: boolean
+  readonly free: boolean
   readonly onClose: () => void
 }
 
-export function ExportProject({ place, name, owner, design, app, advanced, source, onClose }: ExportProps) {
+export function ExportProject({ place, name, owner, design, app, advanced, source, free, onClose }: ExportProps) {
   const versions = app === undefined ? [] : [...new Set([app.live, ...app.released])].filter((version) => mayExportVersion(app, version, "Editor")).sort((a, b) => b - a)
   const [picked, setPicked] = useState<number>()
   const version = versions.find((v) => v === picked) ?? versions.find((v) => v === app?.live) ?? versions[0]
@@ -60,11 +61,11 @@ export function ExportProject({ place, name, owner, design, app, advanced, sourc
         setProblem("That version could not be downloaded just now. Try again in a moment, or pick another version.")
         return
       }
-      const { source, files, commit, customerData } = built.value
-      if (source === undefined && kind === "source") {
-        setProblem(`Version ${version} was built before slop.tech kept its code, so it has none to download. Every version built from now on keeps it.`)
+      if ("whatToDo" in built.value) {
+        setProblem(free ? `${built.value.whatToDo} ${updateAppIsPaid}` : built.value.whatToDo)
         return
       }
+      const { source, files, commit, customerData } = built.value
       const archive: Record<string, Uint8Array> = source === undefined ? {} : archiveFiles("source", source)
       const manifest = { format: "slop.tech/v1", project: place.project, name, appVersion: version, commit: commit ?? null, source: source === undefined ? "not-kept" : "source/" }
       if (kind === "project") {

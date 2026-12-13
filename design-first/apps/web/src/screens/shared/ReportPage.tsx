@@ -50,9 +50,10 @@ interface FormProps {
   readonly onWhy: (why: string) => void
   readonly stale: string | undefined
   readonly onChanged: () => void
+  readonly signedIn: boolean
 }
 
-function ReportForm({ runtime, card, why, onWhy, stale, onChanged }: FormProps) {
+function ReportForm({ runtime, card, why, onWhy, stale, onChanged, signedIn }: FormProps) {
   const [state, setState] = useState<Submission>({ kind: stale === card.receipt ? "refused" : "ready" })
   const said = why.trim()
   const busy = state.kind === "sending"
@@ -61,7 +62,7 @@ function ReportForm({ runtime, card, why, onWhy, stale, onChanged }: FormProps) 
     if (busy || said === "") return
     const idem = state.kind === "failed" && state.why === said ? state.idem : ids.make("IdemKey")
     setState({ kind: "sending" })
-    const outcome = await attempt(runtime, reportPage(card, said, idem))
+    const outcome = await attempt(runtime, reportPage(card, said, idem, signedIn))
     if (outcome.kind === "ok") {
       onWhy("")
       setState({ kind: "sent" })
@@ -103,7 +104,7 @@ export function ReportPage({ runtime, page, person }: { readonly runtime: AppRun
       <h1 className="text-2xl font-semibold tracking-tight">Report this page</h1>
       {card.kind === "waiting" ? <Skeleton className="h-20 rounded-xl" /> : card.kind === "failed"
         ? closed(card.error) ? <Closed /> : <LoadFailed why={card.error} retry={card.retry} subject="The page" />
-        : card.value.own ? <OwnApp /> : <ReportForm key={card.value.receipt} runtime={runtime} card={card.value} why={why} onWhy={setWhy} stale={stale} onChanged={() => setStale(card.value.receipt)} />}
+        : card.value.own ? <OwnApp /> : <ReportForm key={card.value.receipt} runtime={runtime} card={card.value} why={why} onWhy={setWhy} stale={stale} onChanged={() => setStale(card.value.receipt)} signedIn={person !== undefined} />}
     </main>
   )
 }

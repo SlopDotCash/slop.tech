@@ -3,6 +3,7 @@ import { Alert, Badge, Button, CodeBlock, Dialog, DialogClose, DialogContent, Di
 import { ids, isAppName, type OrgId, ownerOfSpace, type PersonId, type ProjectId, sendTrace, spaceOf } from "@vc/kit"
 import type { Effect } from "effect"
 import { type FormEvent, type ReactNode, useState } from "react"
+import { roomCentsAMonth } from "../../../gen/billing.ts"
 import type { Plan, weightOf } from "../../../gen/billing__prices.ts"
 import type { Stage, StepState, Why } from "../../../gen/builds.ts"
 import type { Phase } from "../../../gen/chat.ts"
@@ -18,7 +19,7 @@ import type { AppRuntime, AppServices } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { Paused } from "../../shell/Shell.tsx"
 import { LoadFailed } from "../../shell/Notices.tsx"
-import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HelperLog, helperLogsOf, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, type ReportRow, reportsOf, reserveName, sendOf, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
+import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HelperLog, helperLogsOf, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, type RoomRow, roomsCost, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, type ReportRow, reportsOf, reserveName, sendOf, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
 import { Refused } from "../../transport.vibe"
 import { priceText } from "../account/words.ts"
 import { domainWords } from "../project/words.ts"
@@ -26,6 +27,8 @@ import { domainWords } from "../project/words.ts"
 type Act = (program: Effect.Effect<unknown, unknown, AppServices>, done: string) => Promise<boolean>
 
 const money = (cents: number) => `${cents < 0 ? "−" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`
+const sizeOf = (bytes: number) => bytes >= 1_000_000_000 ? `${(bytes / 1_000_000_000).toFixed(2)} GB` : bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : `${Math.ceil(bytes / 1000).toLocaleString("en-US")} KB`
+const partSaid: Record<RoomRow["part"], string> = { preview: "Preview", published: "Published" }
 
 const when = (at: number) => new Date(at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
 
@@ -731,7 +734,7 @@ function Cost({ runtime }: { readonly runtime: AppRuntime }) {
   return (
     <div className="flex flex-col gap-4">
       <Heading title="Cost" />
-      <p className="text-sm text-muted-foreground">Each plan's month, then each person's, lowest margin first. Cost is what their model calls cost; what hosting costs is not recorded yet.</p>
+      <p className="text-sm text-muted-foreground">Each plan's month, then each person's, lowest margin first. Cost is what their model calls cost; what their apps keep is below, apart.</p>
       {plans.kind === "failed" ? <Unloaded why={plans.error} retry={plans.retry} subject="Plans" /> : plans.kind === "waiting" ? <Waiting /> : plans.value.length === 0 ? null : (
         <Table aria-label="By plan">
           <TableHeader><TableRow><TableHead>Plan</TableHead><TableHead>People</TableHead><TableHead>Paid</TableHead><TableHead>Cost</TableHead><TableHead>Margin</TableHead><TableHead /></TableRow></TableHeader>
@@ -774,7 +777,40 @@ function Cost({ runtime }: { readonly runtime: AppRuntime }) {
         </Table>
       )}
       {margins.kind === "value" ? <Cut shown={margins.value.length} what="months, lowest margin first," /> : null}
+      <Rooms runtime={runtime} />
     </div>
+  )
+}
+
+function Rooms({ runtime }: { readonly runtime: AppRuntime }) {
+  const rooms = useLive(runtime, "staff/rooms", () => roomsCost)
+  return (
+    <section aria-label="What apps keep" className="flex flex-col gap-2">
+      <h3 className="text-sm font-medium">What apps keep</h3>
+      <p className="text-sm text-muted-foreground">Each address's saved data and users, as its own store measures them, largest first, at $0.20 a GB-month. Not measured: the requests, compute time and traffic built apps use, and what slop.tech keeps for each project. None of it is in the margins above.</p>
+      {rooms.kind === "failed" ? <Unloaded why={rooms.error} retry={rooms.retry} subject="What apps keep" /> : rooms.kind === "waiting" ? <Waiting /> : rooms.value.length === 0 ? <EmptyState title="No address has been measured yet. Each is measured the next time it saves something." /> : (
+        <Table aria-label="App storage">
+          <TableHeader><TableRow><TableHead>App</TableHead><TableHead>Address</TableHead><TableHead>Keeps</TableHead><TableHead>A month</TableHead></TableRow></TableHeader>
+          <TableBody>
+            {rooms.value.map((row) => (
+              <TableRow key={`${row.org}/${row.project}/${row.part}`}>
+                <TableCell><Link to={to.staffProject(row.org, row.project)}>{row.name || row.project}</Link></TableCell>
+                <TableCell>{partSaid[row.part]}</TableCell>
+                <TableCell className="tabular-nums">{sizeOf(row.bytes)}</TableCell>
+                <TableCell className="tabular-nums">{money(row.centsAMonth)}</TableCell>
+              </TableRow>
+            ))}
+            <TableRow>
+              <TableCell>Every address</TableCell>
+              <TableCell />
+              <TableCell className="tabular-nums">{sizeOf(rooms.value[0]?.allBytes ?? 0)}</TableCell>
+              <TableCell className="tabular-nums">{money(roomCentsAMonth(rooms.value[0]?.allBytes ?? 0))}</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      )}
+      {rooms.kind === "value" ? <Cut shown={rooms.value.length} what="addresses, largest first," /> : null}
+    </section>
   )
 }
 

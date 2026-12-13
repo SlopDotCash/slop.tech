@@ -16,7 +16,9 @@ project keeps. Why: [PRD, App builds and progress](../product/prd.md#app-builds-
 Every spare and every task's container is made from slop.tech's helper
 image: a Boat saved snapshot, named by the `BOAT_TASK_IMAGE` setting, that
 holds the helper `vc-box` built from `apps/box` and is published with
-`pnpm cli box image`. A task's helper is started there as `vc-box task`.
+`pnpm cli box image`. A task's helper is started there as `vc-box task`;
+the checks' machines start from the same image and run an app's tests and
+click-through under its `vc-box app-api`.
 While no image is named, or Boat holds none by that name, no container is
 made from anything else: the task's container could not be made, and it is
 let go as

@@ -12,8 +12,9 @@ import { keepHelperLog, proxyCompletion, readCall, readTrace, readModelPrices } 
 import { handleGitSmartHttp } from "./git.vibe"
 import { sourceCallback, sourceRequest, sourceWebhook, syncSource } from "./source.vibe"
 import { nativeDelivery, nativeClientDownload, nativeStoreStatus, nativeWorkflowApproval } from "./native.vibe"
-import { pageCard, reportPage } from "./page.auth.vibe"
+import { pageCard, pagePuzzle, reportPage } from "./page.auth.vibe"
 import { previewTicket } from "./preview.auth.vibe"
+import { redriveDeadLetters } from "./scheduled.vibe"
 import { ListsService, authorizeListRead, handleGetList, holdDeletion, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
 
 export service AuthService {
@@ -255,6 +256,50 @@ effect function reconcileCredits(edge: Edge) {
   return json({ operation, request: receipt.request, buyerMicro: receipt.buyerMicro })
 }
 
+effect function queueStaff(edge: Edge) {
+  const evidence = try signedIn(edge)
+  if (evidence?.kind !== "access" || evidence.opening) return undefined
+  const who = try Effect.option(acting(evidence, { kind: "platform" }, "write", "queue", true))
+  return Option.isSome(who) && who.value.role === "Staff" ? evidence.person : undefined
+}
+
+const LetterId = Schema.String.check(Schema.isMaxLength(256), Schema.isPattern(/\S/))
+const Redrive = Schema.Struct({ ids: Schema.Array(LetterId).check(Schema.isMaxLength(1000)) })
+
+effect function deadLettersRoute(edge: Edge) {
+  if ((try queueStaff(edge)) === undefined) return json({ error: "Staff access required" }, 403)
+  const lists = try Effect.serviceOption(ListsService)
+  if (Option.isNone(lists)) return json({ error: "Lists unavailable" }, 503)
+  return json({ letters: try promise(() => lists.value.store.deadLetters()) })
+}
+
+const OpenLetter = Schema.Struct({ id: LetterId, why: Reason })
+
+effect function openDeadLetterRoute(edge: Edge) {
+  const staff = try queueStaff(edge)
+  if (staff === undefined) return json({ error: "Staff access required" }, 403)
+  const asked = Schema.decodeUnknownOption(OpenLetter, { onExcessProperty: "error" })(try body(edge))
+  const why = Option.isSome(asked) ? asked.value.why.trim() : ""
+  if (Option.isNone(asked) || !mayReadRecord("Staff", why)) return json({ error: "Name the dead letter to open as id, and why you open it, in at most 500 characters" }, 400)
+  const lists = try Effect.serviceOption(ListsService)
+  if (Option.isNone(lists)) return json({ error: "Lists unavailable" }, 503)
+  if (Option.isNone(try Effect.serviceOption(StaffAudit))) return json({ error: "Audit service unavailable" }, 503)
+  const letter = try promise(() => lists.value.store.deadLetter(asked.value.id))
+  const org = letter === undefined ? undefined : ids.parse("OrgId", letter.org)
+  if (letter === undefined || letter.spaceGone || org === undefined || !(try supportOpens(org))) return json({ error: "No dead letter can be opened for that id" }, 404)
+  try openSupport(staff, org, "Record", `Open dead letter ${letter.id}. ${why}`, ids.make("IdemKey"))
+  return json({ letter: { id: letter.id, kind: letter.kind, org: letter.org, diedAt: letter.diedAt, triedAt: letter.triedAt, why: letter.why, body: letter.body } })
+}
+
+effect function redriveRoute(edge: Edge) {
+  if ((try queueStaff(edge)) === undefined) return json({ error: "Staff access required" }, 403)
+  const asked = Schema.decodeUnknownOption(Redrive, { onExcessProperty: "error" })(try body(edge))
+  if (Option.isNone(asked)) return json({ error: "Send an ids array of dead letters, or an empty array for all" }, 400)
+  const lists = try Effect.serviceOption(ListsService)
+  if (Option.isNone(lists)) return json({ error: "Lists unavailable" }, 503)
+  return json(try redriveDeadLetters(lists.value.store, asked.value.ids))
+}
+
 effect function health() {
   return json({ ok: true })
 }
@@ -481,6 +526,9 @@ export const routes: ReadonlyArray<Route> = [
   } },
   { method: "GET", under: "api", path: /^\/v1\/health$/, answer: () => health() },
   { method: "POST", under: "api", path: /^\/v1\/billing\/reconcile$/, answer: (edge) => reconcileCredits(edge) },
+  { method: "GET", under: "api", path: /^\/v1\/queue\/dead$/, answer: (edge) => deadLettersRoute(edge) },
+  { method: "POST", under: "api", path: /^\/v1\/queue\/dead\/redrive$/, answer: (edge) => redriveRoute(edge) },
+  { method: "POST", under: "api", path: /^\/v1\/queue\/dead\/open$/, answer: (edge) => openDeadLetterRoute(edge) },
   { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
   { method: "POST", under: "api", path: /^\/v1\/tools\/([^/]+)$/, answer: (edge, matched) => runTool(edge, matched) },
   { method: "GET", under: "api", path: /^\/v1\/lists\/([^/]+)$/, answer: (edge, matched) => listReadModel(edge, matched) },
@@ -493,6 +541,7 @@ export const routes: ReadonlyArray<Route> = [
   { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },
   { method: "GET", under: "api", path: /^\/v1\/preview-ticket$/, answer: (edge) => previewTicket(edge.request, edge.url) },
   { method: "GET", under: "api", path: /^\/v1\/page$/, answer: (edge) => pageCard(edge.request, edge.url) },
+  { method: "GET", under: "api", path: /^\/v1\/page\/puzzle$/, answer: (edge) => pagePuzzle(edge.url) },
   { method: "POST", under: "api", path: /^\/v1\/page\/report$/, answer: (edge) => reportPage(edge.request) },
   { method: "*", under: "auth", path: /^(?:\/.*)?$/, answer: (edge) => forwardAuth(edge) },
   { method: "GET", under: "git", path: /^\/([^/]+)\/([^/]+)\.git(\/.*)$/, answer: (edge, matched) => gitSmartRoute(edge, matched) },

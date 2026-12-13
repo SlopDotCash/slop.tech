@@ -1118,7 +1118,7 @@ effect function cfDispatchApi(w: CfWorld, request: HttpServerRequest.HttpServerR
   if (scope === "zones" && id !== "" && !w.tokens.allows(grant.zones, id)) return try w.fail(403, 10000, "Authentication error")
   const capped = try w.limited(bearer(request) ?? header(request, "x-auth-key") ?? "")
   if (capped !== undefined) return capped
-  const refusal = try w.refused.take(parts.join("/"))
+  const refusal = try w.refused.take(parts.join("/"), undefined, request.method)
   if (refusal !== undefined) return try w.fail(refusal.status, refusal.status === 429 ? 971 : 10013, refusal.status === 429 ? "Please wait and consider throttling your request speed" : "Refused by /cloudflare/__twin/fail", refusal.status === 429 ? { "retry-after": "60" } : {})
   if (scope === "graphql") return try graphql(request, w.invocations, w.doMetrics, w.r2Metrics, w.logMetrics, (account) => w.tokens.allows(grant.accounts, account))
   if (scope === "zones" && section === "") return try cfZones(w, request, grant, id === "" ? undefined : id)

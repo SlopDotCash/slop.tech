@@ -1,6 +1,4 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
-import * as NodeServices from "@effect/platform-node/NodeServices"
 import { defaultWorkspaceDir } from "./main.ts"
 import { helpTask } from "./runner.vibe"
 import { taskBranch } from "@vc/kit"
@@ -24,5 +22,3 @@ export effect function main() {
   }
   try helpTask(helper, brief)
 }
-
-NodeRuntime.runMain(Effect.provide(main(), NodeServices.layer))

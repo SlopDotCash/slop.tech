@@ -478,6 +478,13 @@ pure def stepHearingADomainChangesNothing(before: App, via: str, after: App): bo
 > let them sign in, without my choosing or setting up anything, so that what
 > I made works like a real app.
 
+Before an app reaches its preview, its tests and click-through already save
+and sign people in: the checks run them beside `vc-box app-api`, a local
+stand-in for `/_slop/` that answers the same routes from the same code as
+every address, empty for each run. It sends no mail: the sign-in mail it
+would send waits in a local inbox the tests read, and opening `/_slop/maker`
+there makes whoever opens it a maker. Neither exists on slop.tech.
+
 ### Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them
 
 The preview keeps its own records and users and the published app its own:
@@ -489,7 +496,8 @@ though its users sign in again at the new address. The app reaches what it
 keeps only through `/_slop/` on its own address, never a database, server,
 key or sign-in of its own. An address the purge erased keeps nothing again:
 it answers that there is nothing there. Keep the purge request until its
-project matches the stored address and both stores have confirmed removal.
+project matches the stored address, both stores have confirmed removal and
+each emptied address is recorded as keeping nothing.
 Who reads and changes each record, how a user
 signs in and what limits hold are the rules below.
 
@@ -554,7 +562,9 @@ pure def lawAMakerMayDoAnything(s: AppShelf, someone: str, owner: str): bool =
 
 A maker opens the app's `/_slop/maker` once at an address, which asks
 slop.tech, as an invited preview does, and comes back seeing and tidying
-every record there. Their pass names the app, as a preview's does. Who stops
+every record there. Their pass names the app and works once, as a
+preview's does, so one copied from the address bar or sent again opens
+nothing. Who stops
 being able to build stops being a maker within ten minutes: the app's
 requests count someone as a maker only for ten minutes after slop.tech last
 said they may build, and opening a page of the app after that asks slop.tech
@@ -705,6 +715,91 @@ pure def lawMailUnderEveryLimitGoes(toEmailThisHour: int, fromPlaceThisHour: int
     mayMail(toEmailThisHour, fromPlaceThisHour, fromNetworkThisHour, fromAppToday, fromAccountToday)
 ```
 
+### Asking for sign-in mail carries a puzzle the asker's browser worked out, made for that address within five minutes and taken once
+
+No app shows a captcha. Before it asks for a sign-in mail, the app's page
+fetches a puzzle from its own address and its browser works it out, which
+takes a moment and asks nothing of the person; the ask carries the answer.
+A puzzle is made for one purpose at one address, holds for five minutes
+and is taken once. An ask with a wrong answer, one made for another
+address or purpose, one more than five minutes old, or one sent again is
+refused before any limit counts it and before any mail goes, so every mail
+asked for with an answer costs whoever asks for it a puzzle of its own. An
+ask with no answer at all, which is what an app built before the puzzle
+sends, is held to the tighter limits of the next rule instead of being
+refused, so the people using such an app still sign in. The same puzzle, made for
+the page reported, guards a report sent while nobody is signed in, as
+[Sharing](../review/index.md#a-report-sent-while-nobody-is-signed-in-carries-a-puzzle-the-reporters-browser-worked-out-for-that-page-taken-once)
+says.
+
+```quint
+type Puzzle = { puzzleFor: str, puzzleMadeMs: int, puzzleZeros: int, puzzleTaken: bool }
+
+pure val puzzleMs = 300000
+pure val zerosNeeded = 16
+
+pure def puzzleWorked(p: Puzzle, purpose: str, atMs: int): bool =
+  not(p.puzzleTaken) and p.puzzleFor == purpose and p.puzzleZeros >= zerosNeeded and
+  p.puzzleMadeMs <= atMs and atMs < p.puzzleMadeMs + puzzleMs
+
+pure def lawAPuzzleIsTakenOnce(p: Puzzle, purpose: str, atMs: int): bool =
+  not(puzzleWorked({ ...p, puzzleTaken: true }, purpose, atMs))
+pure def lawAPuzzleServesOnlyWhatItWasMadeFor(p: Puzzle, purpose: str, atMs: int): bool =
+  puzzleWorked(p, purpose, atMs) implies purpose == p.puzzleFor
+pure def lawAnUnworkedPuzzleIsRefused(p: Puzzle, purpose: str, atMs: int): bool =
+  p.puzzleZeros < zerosNeeded implies not(puzzleWorked(p, purpose, atMs))
+pure def lawAPuzzleLastsFiveMinutes(p: Puzzle, purpose: str): bool =
+  not(puzzleWorked(p, purpose, p.puzzleMadeMs + puzzleMs))
+
+pure val pValues = Set(
+  { puzzleFor: "sign-in a.slop.tech", puzzleMadeMs: 0, puzzleZeros: 16, puzzleTaken: false },
+  { puzzleFor: "sign-in a.slop.tech", puzzleMadeMs: 0, puzzleZeros: 16, puzzleTaken: true },
+  { puzzleFor: "sign-in a.slop.tech", puzzleMadeMs: 0, puzzleZeros: 15, puzzleTaken: false },
+  { puzzleFor: "report a.slop.tech", puzzleMadeMs: 5, puzzleZeros: 20, puzzleTaken: false },
+  { puzzleFor: "", puzzleMadeMs: 0, puzzleZeros: 0, puzzleTaken: false }
+)
+pure val purposeValues = Set("sign-in a.slop.tech", "sign-in b.slop.tech", "report a.slop.tech")
+pure val atMsValues = Set(-1, 0, 4, 299999, 300000, 300005)
+```
+
+### An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address
+
+An app built before slop.tech asked for a puzzle sends no answer, and its
+maker may not build it again soon; its people did nothing wrong. Such an
+ask still goes, counted against every limit an ask with an answer meets,
+and against two more, kept for the address it was asked at, apart from the
+maker's other apps and apart from the preview: 3 an hour for one email,
+however it is +tagged, and 10 an hour for one place. A person whose link
+ran out asks again within the hour, a few people behind one shared
+connection sign in to one app together, and a sender that skips the puzzle
+gets no more than 10 mails an hour from each place it holds at each
+address. An ask that carries an answer is never held to these two, and the
+app's builder tells the next version of it to send one.
+
+```quint
+pure val unworkedMailsPerEmailHour = 3
+pure val unworkedMailsPerPlaceHour = 10
+
+pure def mayMailUnworked(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  unworkedToEmailThisHour < unworkedMailsPerEmailHour and unworkedFromPlaceThisHour < unworkedMailsPerPlaceHour
+
+pure def mayAskForMail(worked: bool, unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  worked or mayMailUnworked(unworkedToEmailThisHour, unworkedFromPlaceThisHour)
+
+pure val unworkedToEmailThisHourValues = Set(0, 2, 3, 4)
+pure val unworkedFromPlaceThisHourValues = Set(0, 9, 10, 11)
+pure val workedValues = Set(true, false)
+
+pure def lawUnworkedAsksUnderBothLimitsGo(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  (unworkedToEmailThisHour <= 2 and unworkedFromPlaceThisHour <= 9) implies mayAskForMail(false, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
+pure def lawTheFourthUnworkedAskAnHourForOneEmailIsRefused(unworkedFromPlaceThisHour: int): bool =
+  not(mayAskForMail(false, 3, unworkedFromPlaceThisHour))
+pure def lawThe11thUnworkedAskAnHourFromOnePlaceIsRefused(unworkedToEmailThisHour: int): bool =
+  not(mayAskForMail(false, unworkedToEmailThisHour, 10))
+pure def lawAWorkedAskIsNeverHeldToTheUnworkedLimits(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  mayAskForMail(true, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
+```
+
 ### A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room
 
 One place is one IPv4 address or one IPv6 network of 64 bits, so a sender
@@ -739,6 +834,44 @@ pure def lawAnInboxNeverTakesTheWholeAddress(bytes: int, inboxKept: int, kept: i
 pure def lawTheInboxStopsAtEveryRate(fromPlaceThisMinute: int, inAllThisMinute: int, fromPlaceToday: int): bool =
   (fromPlaceThisMinute >= 30 or inAllThisMinute >= 300 or fromPlaceToday >= 200) implies
     not(mayAddToInbox(fromPlaceThisMinute, inAllThisMinute, fromPlaceToday))
+```
+
+### An address records how much it keeps when that moved by 1 MiB or a minute after it last recorded, once its answer has gone, and as nothing when the purge empties it
+
+Staff's Cost reads what each address keeps from a record of every
+address's room
+([Billing](../billing/index.md#staff-see-what-each-app-address-keeps-and-what-that-costs-a-month-and-are-told-what-hosting-cost-is-not-measured)).
+An address writes that record after a change only when its room moved by 1
+MiB or more since it last recorded, or a minute or more has passed, and the
+first change it saves records it. A copy of the preview's Site still
+arriving is not part of what the address keeps: while one is part-way in,
+the address does not record, and it records again when that copy lands or
+is refused, or when a new copy starts and throws the unfinished one away.
+The record is written once the answer to
+the change has gone, so it never holds up or refuses a write. The record
+lives beside what takes previews' passes and sign-in puzzles once, and
+writing it this seldom keeps the busiest app from slowing those for every
+app. The purge always records an address it empties as keeping nothing:
+when that record cannot be written, the purge keeps its note and erases and
+records the address again on its next round.
+
+```quint
+pure val roomStepBytes = 1048576
+pure val roomEveryMs = 60000
+
+pure def roomWorthRecording(bytes: int, recorded: int, sinceRecordedMs: int): bool =
+  bytes - recorded >= roomStepBytes or recorded - bytes >= roomStepBytes or sinceRecordedMs >= roomEveryMs
+
+pure val roomBytesValues = Set(0, 1, 1048575, 1048576, 2097152)
+pure val recordedValues = Set(0, 1, 1048576)
+pure val sinceRecordedMsValues = Set(0, 59999, 60000, 1765000000000)
+
+pure def lawARoomThatMovedAMebibyteIsRecorded(recorded: int, sinceRecordedMs: int): bool =
+  roomWorthRecording(recorded + roomStepBytes, recorded, sinceRecordedMs) and roomWorthRecording(recorded - roomStepBytes, recorded, sinceRecordedMs)
+pure def lawAMinuteLaterAnyRoomIsRecorded(roomBytes: int, recorded: int): bool =
+  roomWorthRecording(roomBytes, recorded, roomEveryMs)
+pure def lawASmallChangeWithinAMinuteIsNotRecorded(recorded: int, sinceRecordedMs: int): bool =
+  sinceRecordedMs < roomEveryMs implies not(roomWorthRecording(recorded + roomStepBytes - 1, recorded, sinceRecordedMs))
 ```
 
 ### One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day
@@ -787,13 +920,23 @@ pure def lawThe11thNewUserADayFromOnePlaceIsRefused(joinedFromPlaceToday: int): 
 > project's record are checked against the spec.
 
 Downloading a version's code, through Export project or Advanced mode's
-Download app code, needs the right to build and only reads.
+Download app code, needs the right to build and only reads. A version built
+before slop.tech kept app code has none: asked for its code, Hosting answers
+with what to do in place of the code, as its domain tools answer what to do
+in place of what was asked. It tells the person to pick a newer version, or
+to change the design and choose Update app to build one that keeps its
+code. Someone on the free plan, who is never offered Update app, is also
+told that it comes with the paid plans. The project archive of that
+version is still made, without code, its manifest saying so.
 
 ### Hosting declares its cross-area wires and tools
 
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
+
+pure val codeNotKept: str = "This version was built before slop.tech kept app code, so it has no code to download. Pick a newer version, or change the design and choose Update app to build one that keeps its code."
+pure val updateAppIsPaid: str = "Update app comes with the paid plans."
 
 pure val acceptChecksPassMainHosting: W::Wire = {
   name: "checksPassMainHosting", side: W::Accept, from: "checks",

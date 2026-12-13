@@ -8,7 +8,7 @@ export default defineConfig({
   logLevel: "warn",
   ssr: { noExternal: true, target: "node" },
   build: {
-    ssr: "src/task.vibe",
+    ssr: "src/cli.vibe",
     outDir: "dist",
     emptyOutDir: true,
     target: "node24",

@@ -40,7 +40,7 @@ interface Twins {
   readonly reinstate: (project: string, part: "ThePreview" | "ThePublished") => boolean
 }
 
-const staffLists = /^\/api\/v1\/(lists\/(margins|calls|reports|failures|builds|find|plans)$|calls\/|support\/)/
+const staffLists = /^\/api\/v1\/(lists\/(margins|calls|reports|failures|builds|find|plans|rooms)$|calls\/|support\/)/
 
 
 const namesSub = "platform/hosting__names/"
@@ -133,6 +133,7 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
     const inPlace = <A extends Place>(rows: ReadonlyArray<A>) => rows.filter((row) => (org === "" || row.org === org) && (project === "" || row.project === project))
     if (path === "/api/v1/lists/margins") return page("margins", marginRows().filter((row) => person === "" || row.person === person))
     if (path === "/api/v1/lists/plans") return page("plans", planRows())
+    if (path === "/api/v1/lists/rooms") return page("rooms", [])
     if (path === "/api/v1/lists/find") return page("find", foundRows((url.searchParams.get("q") ?? "").trim(), person, project))
     if (path === "/api/v1/lists/failures") return page("failures", buildRows(inPlace(kept.endings).filter((row) => row.outcome === "Failed").toSorted((a, b) => b.at - a.at)))
     if (path === "/api/v1/lists/builds") {

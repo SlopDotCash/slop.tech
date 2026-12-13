@@ -1168,10 +1168,13 @@ const hostingTools = bindTools(
         const key = versionBundle(projectAt(request).cell, request.version)
         const bundle = provider.builtApp(key) catch () => undefined
         if (bundle === undefined) throw { kind: "Rejected" as const, event: "downloadSource" }
-        const files = request.archive === "project" ? bundle.files : []
+        const project = request.archive === "project"
+        const files = project ? bundle.files : []
         const customerData = { status: "kept-on-slop", addresses: ["preview", "published"], included: false } as const
-        if (bundle.commit === undefined) return { files, customerData }
+        const notKept = { whatToDo: Hosting.codeNotKept }
+        if (bundle.commit === undefined) return project ? { files, customerData } : notKept
         const source = provider.builtSource(key) catch effect () => { throw { kind: "Rejected" as const, event: "downloadSource" } }
+        if (source === undefined && !project) return notKept
         return { commit: bundle.commit, files, ...(source === undefined ? {} : { source }), customerData }
       },
     },
@@ -1416,14 +1419,14 @@ const hostingEmits = [
     },
     (msg) => ({ cell: { kind: "project", org: msg.org as OrgId, project: msg.project as ProjectId }, key: "" as InstanceKey }),
   ),
-  emit<Domain, void, { readonly person: string; readonly about: string; readonly amount: number; readonly renews: boolean; readonly ends: number; readonly failed: boolean }>(
+  emit<Domain, void, { readonly person: string; readonly about: string; readonly amount: number; readonly renews: boolean; readonly ends: number; readonly failed: boolean; readonly page: string }>(
     Domains.emitHostingRemindBilling.instance,
     (after, before) => {
       const was = before as Domain
       const failed = Domains.renewalJustFailed(was, after)
       const reminded = was.asking && !after.asking && was.order === ""
       return after.owner === "" || !(failed || reminded) ? undefined
-        : { person: after.owner, about: after.bare, amount: after.price, renews: after.renews, ends: after.expires, failed }
+        : { person: after.owner, about: after.bare, amount: after.price, renews: after.renews, ends: after.expires, failed, page: after.app === "" ? "/projects" : backTo(after.app) }
     },
     (msg) => buyerAt(msg.person),
   ),

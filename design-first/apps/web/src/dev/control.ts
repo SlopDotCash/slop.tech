@@ -1,7 +1,8 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Send from the workspace"; spec/chat/index.md, "Story: Design by chatting"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
-import { ids } from "@vc/kit"
+import { ids, leadingZeros, placeOf } from "@vc/kit"
 import { initial as noAccount, parseState as parseAccount } from "../../gen/billing.ts"
 import type { PaidPlan } from "../../gen/billing__prices.ts"
+import { puzzleMs } from "../../gen/hosting.ts"
 import { parseState as parseDomain } from "../../gen/hosting__domains.ts"
 import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
 import { type AppKept, makeAppTwin } from "./appTwin.ts"
@@ -70,7 +71,7 @@ const restore = (storage: Storage | undefined): Kept => {
   const kept = { ...fresh, ...(parsed as unknown as Partial<Kept>) }
   for (const [id, account] of Object.entries(isRecord(parsed.accounts) ? parsed.accounts : {})) {
     if (!isRecord(account) || !isRecord(account.reminder)) continue
-    const restored = parseAccount({ told: noAccount.told, ...account, reminder: { failed: false, ...account.reminder } })
+    const restored = parseAccount({ told: noAccount.told, ...account, reminder: { failed: false, page: "", ...account.reminder } })
     if (restored !== undefined) kept.accounts[id] = restored
   }
   let issued = false
@@ -151,16 +152,39 @@ interface PageTwin {
   readonly isStaff: ReturnType<typeof makeStaffTwin>["isStaff"]
   readonly now: () => number
   readonly save: () => void
+  readonly puzzles: Map<string, { readonly host: string; readonly made: number }>
 }
 
-function answerPage({ kept, pageAt, granted, isStaff, now, save }: PageTwin, url: URL, method: string, body: unknown, who: Person | undefined, headers: Headers): Response | undefined {
+const twinZeros = 8
+
+async function puzzleWorked(puzzles: PageTwin["puzzles"], host: string, proof: unknown, now: number): Promise<boolean> {
+  const sent = text(proof)
+  const cut = sent.lastIndexOf(".")
+  if (cut < 0 || !/^\d{1,12}$/.test(sent.slice(cut + 1))) return false
+  const puzzle = sent.slice(0, cut)
+  const given = puzzles.get(puzzle)
+  if (given?.host !== host || now < given.made || now >= given.made + puzzleMs) return false
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sent))
+  return leadingZeros(new Uint8Array(hash)) >= twinZeros && puzzles.delete(puzzle)
+}
+
+async function answerPage({ kept, pageAt, granted, isStaff, now, save, puzzles }: PageTwin, url: URL, method: string, body: unknown, who: Person | undefined, headers: Headers): Promise<Response | undefined> {
   const reading = url.pathname === "/api/v1/page" && method === "GET"
-  if (!reading && (url.pathname !== "/api/v1/page/report" || method !== "POST")) return undefined
+  const asking = url.pathname === "/api/v1/page/puzzle" && method === "GET"
+  if (!reading && !asking && (url.pathname !== "/api/v1/page/report" || method !== "POST")) return undefined
   const asked = isRecord(body) ? body : {}
-  const host = reading ? url.searchParams.get("host") ?? "" : text(asked.host)
+  const host = reading || asking ? url.searchParams.get("host") ?? "" : text(asked.host)
   const found = pageAt(host)
   const p = found === undefined ? undefined : kept.projects.find((each) => each.org === found.at.org && each.project === found.at.project && each.phase === "Active")
   if (found === undefined || p === undefined) return json({ error: "not_found" }, 404)
+  if (asking) {
+    if (found.part === "preview" && !found.anyone) return json({ error: "not_found" }, 404)
+    const made = now()
+    for (const [key, given] of puzzles) if (made >= given.made + puzzleMs) puzzles.delete(key)
+    const puzzle = crypto.randomUUID()
+    puzzles.set(puzzle, { host, made })
+    return json({ puzzle, zeros: twinZeros })
+  }
   const owner = who?.org === p.org
   if (found.part === "preview" && !found.anyone && !owner && (!who || granted(who, p, "AppPreview") === "Closed")) return json({ error: "not_found" }, 404)
   if (reading) {
@@ -171,7 +195,10 @@ function answerPage({ kept, pageAt, granted, isStaff, now, save }: PageTwin, url
   if (why === "" || why.length > 500) return json({ error: "say what is wrong with the page, in at most 500 characters" }, 400)
   if (owner || (who && isStaff(who))) return json({ error: "forbidden" }, 403)
   if (asked.receipt !== found.receipt) return json({ error: "changed" }, 409)
-  const key = JSON.stringify(["page-report", found.receipt, headers.get("idempotency-key") ?? ids.make("IdemKey"), why])
+  if (who === undefined && !(await puzzleWorked(puzzles, host, asked.proof, now()))) return json({ error: "puzzle_needed" }, 400)
+  const visitor = who?.id ?? placeOf(headers.get("cf-connecting-ip") ?? "")
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([found.receipt, visitor])))
+  const key = "page-report:" + Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
   if (kept.replies[key] !== undefined) return json(kept.replies[key])
   kept.reports.push({ entry: ids.make("IdemKey"), org: found.at.org, project: found.at.project, part: found.part === "preview" ? "AppPreview" : "PublishedApp", why, who: `reviewer:${host}`, at: now() })
   kept.replies[key] = { reported: true }
@@ -436,14 +463,14 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     return lists(url, who) ?? share.lists(url, who) ?? json({ error: "not found" }, 404)
   }
 
-  const fetch: typeof globalThis.fetch = (input, init) => {
+  const puzzles: PageTwin["puzzles"] = new Map()
+  const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://slop.localhost")
     const raw = typeof init?.body === "string" ? init.body : ""
     const body = raw ? parseJson(raw) : undefined
     const method = init?.method ?? "GET"
     const headers = new Headers(init?.headers)
-    const page = answerPage({ kept, pageAt: app.pageAt, granted: share.granted, isStaff: staff.isStaff, now, save }, url, method, body, person(), headers)
-    return Promise.resolve(page ?? handle(url, method, body, headers, init?.signal ?? undefined))
+    return (await answerPage({ kept, pageAt: app.pageAt, granted: share.granted, isStaff: staff.isStaff, now, save, puzzles }, url, method, body, person(), headers)) ?? handle(url, method, body, headers, init?.signal ?? undefined)
   }
 
   return {
