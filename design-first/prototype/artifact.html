@@ -3609,7 +3609,7 @@ const VC_SEED = VC.model.seed();
       if (!p) return notHere("This project is not here any more.");
       if (!mine(p)) return notHere("Only the owner can delete this project.");
       const stops = stopping(p);
-      const kept = `You can bring it back from Deleted for ${KEEP_DAYS} days.${p.domain ? `<br>${esc(p.domain.name)} stays yours.` : ""}`;
+      const kept = `You can bring it back from Deleted for ${KEEP_DAYS} days. What your app's users saved is deleted with it after ${KEEP_DAYS} days.${p.domain ? `<br>${esc(p.domain.name)} stays yours.` : ""}`;
       return `<div class="stack loose">
         ${stops.length ? `<div class="stack"><p>These stop working straight away:</p>
           <ul class="card flush list pstops">${stops.map(([what, where]) => `<li><span class="nowrap">${what}</span><span class="grow clip quiet">${esc(where)}</span></li>`).join("")}</ul>
@@ -4906,7 +4906,7 @@ const VC_SEED = VC.model.seed();
     const v = m.buildView(p);
     const top = v && v.state === "running" ? progress(s, p, v) : v && v.state === "failed" ? failure(s, p, v) : "";
     if (!p.app) return wrap(top ? top + technical(s, p) : intro(s, p, st));
-    return wrap(`<h2 class="sr">Your app</h2>${top}${p.build?.state === "done" ? `<p class="small quiet">${m.creditWords(p.build.chargedUnits)} used for this build; unused credits released.</p>` : ""}${track(s, p, st)}${details(s, p)}${technical(s, p)}`);
+    return wrap(`<h2 class="sr">Your app</h2>${top}${p.build?.state === "done" ? `<p class="small quiet">${m.creditWords(p.build.chargedUnits)} used for this build; unused credits released.</p>` : ""}${track(s, p, st)}<p class="small quiet">Anything saved in the preview stays in the preview. Your published app keeps its own.</p>${details(s, p)}${technical(s, p)}`);
   };
 
   /* Domain: buy one here, or connect one the person owns; then its state in four plain words. */
@@ -5046,7 +5046,7 @@ const VC_SEED = VC.model.seed();
       const adr = m.addresses(p);
       return `<form class="stack loose" data-submit="app-rename">
         ${nameField(v, bad)}
-        <p class="small ap-wrap">${esc(adr.published)} and ${esc(adr.preview)} will stop working. Anyone who kept the old address will need the new one.</p>
+        <p class="small ap-wrap">${esc(adr.published)} and ${esc(adr.preview)} will stop working. Anyone who kept the old address will need the new one. People signed in to your app sign in again.</p>
         ${closeRow(ui.btn("Change address", null, { kind: "primary", submit: true, disabled: same || !!bad }))}
       </form>`;
     },
