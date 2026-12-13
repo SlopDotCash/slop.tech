@@ -252,7 +252,7 @@ pure def lawAChargeAddsItsLineToTheBill(w: Wallet, cost: int, meter: Meter, inPr
   val shown = billLine(cost, meter, heldFor(w, meter, inProject))
   val after = charge(w, cost, meter, inProject)
   after.spent - w.spent == shown.provider + shown.markup and after.markupSpent - w.markupSpent == shown.markup
-pure def alwaysMarkupColumnWithinTwentyPercent(w: Wallet): bool =
+pure def alwaysMarkupWithinHighestMeterRate(w: Wallet): bool =
   0 <= w.markupSpent and w.markupSpent * 100 <= (w.spent - w.markupSpent) * inferenceMarkupPercent
 ```
 

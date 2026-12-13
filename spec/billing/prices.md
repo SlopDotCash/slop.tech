@@ -62,7 +62,7 @@ pure def markup(cost: int, meter: Meter): int =
 pure def price(cost: int, meter: Meter): int =
   if (meter == OwnInference or cost <= 0) 0 else cost + markup(cost, meter)
 
-pure def lawPriceIsCostPlusTwentyPercent(cost: int, meter: Meter): bool =
+pure def lawPriceAppliesTheMetersMarkup(cost: int, meter: Meter): bool =
   val paid = price(cost, meter)
   if (meter == OwnInference or cost <= 0) paid == 0 and markup(cost, meter) == 0
   else

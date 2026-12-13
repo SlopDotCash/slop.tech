@@ -94,7 +94,7 @@ pure def usagePrice(cost: int, terms: Terms, percent: int, room: int): int =
   else if (terms == PercentOff) cost + markupOn(cost) - share(markupOn(cost), percent)
   else cost + markupOn(cost)
 
-pure def lawListPriceIsCostPlusTwentyPercent(cost: int, percent: int, room: int): bool =
+pure def lawListPriceAddsInfrastructureMarkup(cost: int, percent: int, room: int): bool =
   val paid = usagePrice(cost, ListPrice, percent, room)
   (cost > 0 implies (paid == cost + markupOn(cost) and paid * 100 <= cost * 180 and paid * 100 > cost * 180 - 100)) and
   usagePrice(100, ListPrice, percent, room) == 180 and planFee(ListPrice, percent) == 2500
